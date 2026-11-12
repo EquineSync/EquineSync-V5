@@ -187,15 +187,31 @@ async def care_plan_decision(db, barn_id: str, source_id: str, target_id: str) -
     - the head, with the changes and review needs that follow it, moves only when this horse has neither a head nor a
       plan, so a change history never lands under another plan and this horse's own log is never overwritten;
     - when the plan moves without its head, the move is recorded as one change on this horse, for its staff to review
-      (``record``; horse_merge_run._record_care_plan_brought_across)."""
+      (``record``; horse_merge_run._record_care_plan_brought_across). So it is when the head moves too but all its
+      history is from before this horse arrived in the barn: that history is not current here
+      (``history_before_arrival``), so on its own it would ask nobody."""
     async def has(collection: str, horse_id: str) -> bool:
         return bool(await db[collection].find_one(unit_query(collection, barn_id, horse_id), {"_id": 1}))
     kept_plan, kept_head = await has("horse_care_profiles", target_id), await has("care_instruction_heads", target_id)
     dup_plan, dup_head = await has("horse_care_profiles", source_id), await has("care_instruction_heads", source_id)
     move_plan = dup_plan and not kept_plan
     move_head = dup_head and not kept_head and not kept_plan
+    record = move_plan and (not move_head or await history_before_arrival(db, barn_id, source_id, target_id))
     return {"kept_plan": kept_plan, "kept_head": kept_head, "dup_plan": dup_plan, "dup_head": dup_head,
-            "move_plan": move_plan, "move_head": move_head, "record": move_plan and not move_head}
+            "move_plan": move_plan, "move_head": move_head, "record": record}
+
+
+async def history_before_arrival(db, barn_id: str, history_horse_id: str, kept_id: str) -> bool:
+    """Whether the instruction history held under ``history_horse_id`` in this barn has no change from the kept horse's
+    current stay in the barn. Care counts only changes made since a horse arrived (care_instruction_reviews._this_stay,
+    by ``moved_at``), so a history from before then opens no review need and its open needs are closed as unassigned.
+    False when the kept horse has no arrival time in this barn: then all its history counts."""
+    kept = await db.horses.find_one({"id": kept_id}, {"_id": 0, "barn_id": 1, "moved_at": 1}) or {}
+    arrived = kept.get("moved_at")
+    if kept.get("barn_id") != barn_id or not isinstance(arrived, str) or not arrived:
+        return False
+    return not await db.care_instruction_changes.find_one({"horse_id": history_horse_id, "barn_id": barn_id,
+                                                           "created_at": {"$gte": arrived}}, {"_id": 1})
 
 
 def unit_query(collection: str, barn_id: str, horse_id: str, not_ids: Optional[List[Any]] = None) -> Dict[str, Any]:
@@ -240,7 +256,7 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
         "own_care_plan_stays": plan["dup_plan"] and plan["kept_plan"],
         # This horse has none, so the other's comes across without its history, recorded as a change here.
         "care_plan_comes_across": plan["record"],
-        "other_history_stays": plan["record"] and plan["dup_head"],
+        "other_history_stays": plan["record"] and plan["dup_head"] and not plan["move_head"],
         # Only while care-instruction reviews are on, and only if the plan holds anything someone carries out.
         "staff_asked_to_review": plan["record"] and care_instruction_reviews.enabled()
         and bool(await _instructions_in(db, care_instruction_reviews, source_id)),

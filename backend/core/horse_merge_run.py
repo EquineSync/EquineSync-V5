@@ -410,9 +410,10 @@ async def _settle_brought_across(db, run: Dict[str, Any]) -> None:
 
 
 async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
-    """When this run brought the other profile's care plan across without its head, record that once on the kept horse
-    as a change for its staff to review (urgent if the other profile's current change was urgent). Only while
-    care-instruction reviews are on. Exactly once: a change with this merge as its source is looked for first, and the
+    """When this run brought the other profile's care plan across without its head, or with a head whose history is all
+    from before the kept horse arrived in the barn (so not current there, preview.history_before_arrival), record that
+    once on the kept horse as a change for its staff to review (urgent if the other profile's current change was
+    urgent). Only while care-instruction reviews are on. Exactly once: a change with this merge as its source is looked for first, and the
     database refuses a second (care_instruction_reviews' cic_merge_once index) if two workers get here together.
     Raising leaves the run running, so the next pass tries again."""
     from core import care_instruction_reviews as cir
@@ -421,8 +422,10 @@ async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
     merge_id, source, target = run["merge_id"], run["source_horse_id"], run["target_horse_id"]
     if not await db[ITEMS].find_one({"merge_id": merge_id, "collection": "horse_care_profiles", "state": "moved"}, {"_id": 1}):
         return
-    if await db[ITEMS].find_one({"merge_id": merge_id, "collection": "care_instruction_heads", "state": "moved"}, {"_id": 1}):
-        return   # it came with its history: the moved head's current version opens the kept horse's needs
+    head_moved = bool(await db[ITEMS].find_one({"merge_id": merge_id, "collection": "care_instruction_heads", "state": "moved"},
+                                               {"_id": 1}))
+    if head_moved and not await preview.history_before_arrival(db, run["barn_id"], target, target):
+        return   # it came with its history, and the moved head's current version opens the kept horse's needs
     kept = await db.horses.find_one({"id": target}, cir._HORSE_FIELDS)
     # Looked for in any barn: the kept horse may have moved barns since an earlier pass recorded it.
     if not kept or await db[cir.CHANGES].find_one({"horse_id": target, "source": "merge_care_plan", "source_id": merge_id},
@@ -433,7 +436,11 @@ async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
     if not paths:
         return   # only descriptive fields came across: nothing for anyone to carry out
     other = await db.horses.find_one({"id": source}, cir._HORSE_FIELDS)
-    current = await cir._current_change(db, other) if other else None
+    if head_moved:   # the other profile's changes are on the kept horse now; its current one, by its own stay
+        current = (await db[cir.CHANGES].find({"horse_id": target, "barn_id": run["barn_id"], **cir._this_stay(other or {})},
+                                              {"_id": 0, "urgent": 1}).sort("version", -1).limit(1).to_list(1) or [None])[0]
+    else:
+        current = await cir._current_change(db, other) if other else None
     by = (run.get("started_by") or {}).get("id")
     person = await db.users.find_one({"id": by}, {"_id": 0, "id": 1, "full_name": 1}) if by else None
     try:

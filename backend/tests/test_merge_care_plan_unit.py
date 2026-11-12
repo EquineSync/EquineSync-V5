@@ -261,6 +261,50 @@ def test_when_the_kept_horse_has_neither_the_plan_and_all_its_history_move_toget
     assert (need["worker_id"], need["status"]) == ("cpu_groom", "open")   # reviewable where the work now is
 
 
+def _arrived(db, *, days_ago, history_days_ago=None):
+    """The kept horse arrived in the barn ``days_ago`` (horse_moves stamps ``moved_at``); the duplicate's history, and the
+    review needs it opened, optionally made ``history_days_ago``."""
+    at = lambda days: (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    db.horses.update_one({"id": "h_main"}, {"$set": {"moved_at": at(days_ago)}})
+    if history_days_ago is not None:
+        db.care_instruction_changes.update_many({"horse_id": "h_dup"}, {"$set": {"created_at": at(history_days_ago)}})
+        db.care_instruction_reviews.update_many({"horse_id": "h_dup"}, {"$set": {"opened_at": at(history_days_ago)}})
+
+
+def test_a_history_from_before_the_kept_horse_arrived_comes_across_and_the_plan_is_recorded_for_review(
+        client, isolated_app_database):
+    """Care counts only changes from a horse's current stay in its barn, so a history older than the kept horse's arrival
+    would open no need there and its open needs would close as unassigned. The plan is recorded as well, once, and
+    the preview says staff will be asked."""
+    db = isolated_app_database
+    _seed(db)
+    _change(client, "h_dup", "3 qt")
+    db.care_instruction_changes.update_many({"horse_id": "h_dup"}, {"$set": {"urgent": True}})
+    _arrived(db, days_ago=1, history_days_ago=3)
+    preview = _preview(client)
+    assert (preview["care_plan_comes_across"], preview["other_history_stays"], preview["staff_asked_to_review"]) == (True, False, True)
+    run = _merge(client, preview["version"])
+    assert run["state"] == "completed", run
+    assert _where(db) == {c: ["h_main"] for c in PAIR}           # the history still moves with its head
+    brought = list(db.care_instruction_changes.find({"horse_id": "h_main", "source": "merge_care_plan"}))
+    assert len(brought) == 1 and brought[0]["urgent"] is True     # urgent as the other profile's current change was
+    newest = db.care_instruction_changes.find({"horse_id": "h_main", "barn_id": BARN}).sort("version", -1).limit(1)[0]
+    assert newest["id"] == brought[0]["id"]                      # the kept horse's current change, in its current stay
+
+
+def test_a_history_from_the_kept_horses_current_stay_comes_across_without_a_second_change(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _change(client, "h_dup", "3 qt")
+    _arrived(db, days_ago=1)                                     # the history was made after the kept horse arrived
+    preview = _preview(client)
+    assert preview["care_plan_comes_across"] is False and preview["staff_asked_to_review"] is False
+    run = _merge(client, preview["version"])
+    assert run["state"] == "completed", run
+    assert _where(db) == {c: ["h_main"] for c in PAIR}
+    assert db.care_instruction_changes.count_documents({"source": "merge_care_plan"}) == 0
+
+
 def test_with_the_switch_off_no_preview_is_offered_and_the_merge_moves_nothing(client, isolated_app_database,
                                                                                monkeypatch):
     db = isolated_app_database
