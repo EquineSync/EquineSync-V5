@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { AlertTriangle, CalendarDays, Download, FileSpreadsheet, FileText, HeartPulse, RefreshCw, Stethoscope, Users } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate, activeBarn } from "../../lib/api";
-import { DOCUMENT_UPLOAD, documentFileProblem, documentUploadHint } from "../../lib/uploadLimits";
+import { DOCUMENT_UPLOAD, documentFileProblem, documentUploadHint, storedFileFacts } from "../../lib/uploadLimits";
 import { Card, PageHeader, SectionEyebrow, Stat, StatusPill } from "../../components/Primitives";
 import LastSyncedBadge from "../../components/today/LastSyncedBadge";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
@@ -724,7 +724,8 @@ const ProviderDocumentsCard = ({ state, horses }) => {
                 <div key={doc.id} className="flex items-center justify-between gap-3 rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-3" data-testid={`provider-document-${doc.id}`}>
                   <div className="min-w-0">
                     <div className="text-equine-ink text-[14px] truncate">{doc.title || doc.filename}</div>
-                    <div className="text-[12px] text-equine-inkMuted">{doc.horse_name} · {DOCUMENT_KIND_LABEL[doc.kind] || labelFor(doc.kind)} · {fmtDate(doc.uploaded_at || doc.created_at)} · {labelFor(doc.status)}</div>
+                    <div className="text-[12px] text-equine-inkMuted">{doc.horse_name} · {DOCUMENT_KIND_LABEL[doc.kind] || labelFor(doc.kind)} · {doc.uploaded_at ? `received ${fmtDate(doc.uploaded_at)}` : `started ${fmtDate(doc.created_at)}`} · {labelFor(doc.status)}</div>
+                    {storedFileFacts(doc) && <div className="text-[12px] text-equine-inkMuted truncate" data-testid={`provider-document-stored-${doc.id}`}>{storedFileFacts(doc)}</div>}
                   </div>
                   <div className="flex items-center gap-2">
                     {doc.status === "uploaded" && <button type="button" onClick={() => open(doc)} aria-label={`Open ${doc.title || doc.filename}`} className="btn-secondary text-[12px]">Open</button>}

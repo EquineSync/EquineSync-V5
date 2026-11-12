@@ -1,5 +1,5 @@
 // FF-31-R012: the client refuses what the server would, in the server's words.
-import { documentFileProblem, documentFileType, documentUploadHint } from "./uploadLimits";
+import { documentFileProblem, documentFileType, documentUploadHint, fileTypeLabel, formatFileSize, storedFileFacts } from "./uploadLimits";
 
 const file = (type, size) => ({ type, size, name: "f" });
 
@@ -28,4 +28,20 @@ test("a file with no browser type takes the type its name says, when a caller as
   const untyped = { type: "", name: "lease.pdf", size: 10 };
   expect(documentFileProblem(untyped)).toBe("This file type is not accepted here. Use a PDF, JPEG or PNG file.");
   expect(documentFileProblem(untyped, documentFileType(untyped))).toBeNull();
+});
+
+test("FF-31-R004: stored facts read as a person would say them", () => {
+  expect(fileTypeLabel("application/pdf")).toBe("PDF");
+  expect(fileTypeLabel("image/jpeg; charset=binary")).toBe("JPEG");
+  expect(fileTypeLabel("image/heic")).toBe("HEIC");
+  expect(fileTypeLabel("text/csv")).toBe("text/csv");
+  expect(fileTypeLabel(null)).toBeNull();
+  expect(formatFileSize(512)).toBe("512 bytes");
+  expect(formatFileSize(2048)).toBe("2 KB");
+  expect(formatFileSize(1572864)).toBe("1.5 MB");
+  expect(formatFileSize(0)).toBeNull();
+  expect(formatFileSize(undefined)).toBeNull();
+  expect(storedFileFacts({ filename: "a.pdf", mime_type: "application/pdf", byte_size: 2048 })).toBe("a.pdf · PDF · 2 KB");
+  expect(storedFileFacts({ filename: "a.pdf" })).toBe("a.pdf");
+  expect(storedFileFacts({})).toBe("");
 });
