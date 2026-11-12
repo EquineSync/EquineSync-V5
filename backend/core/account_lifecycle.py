@@ -242,6 +242,10 @@ async def deletion_billing_state(db, user: Dict[str, Any]) -> Dict[str, Any]:
         "stripe": stripe_rows,
         "facility": facility_rows,
         "store": store_rows,
+        # For the route's read of Stripe itself (lead, 12 Nov 2026: decide from Stripe, not the local copy): every
+        # Stripe row the person bought, whatever its local status, and their personal workspace.
+        "stripe_rows": [r for r in rows if subscription_provider(r) == "stripe" and r.get("stripe_subscription_id")],
+        "personal_workspace": personal,
         "summary": {
             "plans_to_cancel": [{"plan_tier_code": r.get("plan_tier_code"), "status": r.get("status"),
                                  "current_period_end": r.get("current_period_end")} for r in stripe_rows],
@@ -327,8 +331,12 @@ _INVOICE_FIELDS = ("id", "invoice_number", "issue_date", "owner_id", "currency",
                    # What the person was charged (lead, 12 Nov 2026), including the service fee their own bill card
                    # shows them (components/OwnerBillingCard.jsx).
                    "amount_charged_cents", "platform_service_fee_cents", "returned_payment_fee_due_cents", "voided_at")
-_RIDER_WITHHELD = ("_id", "created_by", "editor_proofs")
-_OWNER_WITHHELD = ("_id", "editor_proofs")
+# The client and rider records as their writers set them (routes/care.py OwnerIn, OnboardingOwnerIn, RiderIn; the
+# onboarding import; core/owner_record_links.py): allowlists, so a field added later is not exported until reviewed.
+_OWNER_FIELDS = ("id", "barn_id", "full_name", "email", "phone", "horses", "photo_url", "emergency_contact",
+                 "billing_preferences", "waiver_signed", "user_id", "linked_user_id", "created_at", "updated_at")
+_RIDER_FIELDS = ("id", "barn_id", "full_name", "age", "birthdate", "minor_status", "student_profile_id", "skill_level",
+                 "goals", "trainer_id", "emergency_contact", "photo_url", "adult_since", "created_at", "updated_at")
 # The person's own activity: what they did and when, not the details other people's records hold (metadata).
 _AUDIT_FIELDS = ("id", "ts", "action", "resource_type", "resource_id", "outcome", "status_code", "ip", "user_agent")
 
@@ -337,8 +345,6 @@ def _only(row: Dict[str, Any], fields: tuple) -> Dict[str, Any]:
     return {field: row[field] for field in fields if field in row}
 
 
-def _without(row: Dict[str, Any], fields: tuple) -> Dict[str, Any]:
-    return {k: v for k, v in row.items() if k not in fields}
 
 
 # This is an export contract, not a copy of the authenticated user document.
@@ -452,7 +458,7 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     # owner read, routes/care.py). An email alone never links a record (core/owner_record_links.py).
     await section("owners", "owners", {**in_barn, "$or": [{"user_id": uid}, {"owner_user_id": uid}, {"account_user_id": uid},
                                                          {"linked_user_id": uid}, {"user_ids": uid}]},
-                  shape=lambda r: _without(r, _OWNER_WITHHELD))
+                  shape=lambda r: _only(r, _OWNER_FIELDS))
     # The person's own rider record: through their own profile, or linked to their login. Not a rider whose account
     # pays for them (account_user_id), who is another person (core/rider_access.py).
     own_profiles = [r["id"] for r in await db.student_profiles.find({**in_barn, "linked_user_id": uid},
@@ -461,7 +467,7 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         own_profiles.append(user["student_profile_id"])
     await section("riders", "riders", {**in_barn, "$or": [{"student_profile_id": {"$in": own_profiles}}, {"user_id": uid},
                                                          {"rider_user_id": uid}]},
-                  shape=lambda r: _without(r, _RIDER_WITHHELD))
+                  shape=lambda r: _only(r, _RIDER_FIELDS))
     # Bills the person pays, not the ones they raised for others, and only the ones the app shows them as payer: never a
     # draft (the barn's unsent work), nor a bill whose payer assignment no longer resolves to them
     # (core.billing_responsibility.can_read_personal). A trainer-program bill addressed to them and sent is exported as
@@ -480,8 +486,9 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         except HTTPException:   # a minor account pays no bills (billing_access.require_not_minor); any other error
             return False        # fails the export rather than silently dropping a bill
 
-    # owner_id is the payer on every bill a writer makes (nothing writes a bill_to_user_id).
-    bills = await db.invoices.find({**in_barn, "owner_id": uid}, {"_id": 0}).to_list(EXPORT_CAP + 1) if uid else []
+    # owner_id is the payer on every bill a writer makes (nothing writes a bill_to_user_id). The bills a person pays are
+    # theirs wherever they were issued, so this section is not limited to the current barn (lead, 12 Nov 2026).
+    bills = await db.invoices.find({"owner_id": uid}, {"_id": 0}).to_list(EXPORT_CAP + 1) if uid else []
     cut_off["invoices"] = len(bills) > EXPORT_CAP
     out["invoices"] = [_only(r, _INVOICE_FIELDS) for r in bills[:EXPORT_CAP] if await payer_reads(r)]
     # The person's own rider profile, not the ones they created as staff; staff notes about it stay with the barn.
@@ -535,10 +542,10 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         if orders:
             out["recurring_orders"] = orders[:EXPORT_CAP]
     out["note"] = (
-        "This export holds your account details; the records about you in your current barn: the bills you pay, your own "
-        "rider profile and records, your guardian links, the incidents you reported, and your own activity log (what you "
-        "did and when); and, wherever they are kept, your subscription history, rider health records, tack and recurring "
-        "orders. Records you created about other people are not included, and neither are messages. Horses are listed "
+        "This export holds your account details; the records about you in your current barn: your own rider profile and "
+        "records, your guardian links, the incidents you reported, and your own activity log (what you did and when); "
+        "and, wherever they are kept, the bills you pay, your subscription history, rider health records, tack and "
+        "recurring orders. Records you created about other people are not included, and neither are messages. Horses are listed "
         "by reference only, not exported in full - a horse's record is not your personal data. A section marked in "
         "cut_off reached the limit of 2000 records."
     )

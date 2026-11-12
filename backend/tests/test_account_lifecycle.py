@@ -137,6 +137,7 @@ class _FakeDB:
         self.audit_log = _Collection([])
         self.refresh_tokens = _Collection([])
         self.subscriptions = _Collection([])
+        self.barns = _Collection([])   # the personal workspace's Stripe customer (routes/account.py reads it)
         self.store_billing_events = _Collection([])
         self.account_memberships = _Collection([])
         self.owner_tack_items = _Collection([])
@@ -592,3 +593,32 @@ def test_a_guardian_cannot_delete_a_linked_minor_whose_card_plan_can_still_charg
     assert resp.json()["detail"]["message"] == ("This account has a plan that can still be charged, so it was not "
                                                 "deleted. The account holder must cancel it first, or email "
                                                 "support@equine-sync.com.")
+
+
+def test_a_guardian_cannot_delete_a_linked_minor_whose_store_subscription_keeps_renewing():
+    db = _FakeDB()
+    guardian = _adult(id="user-guardian-8", email="g8@example.com", role="parent")
+    minor = _adult(id="user-minor-8", email="m8@example.com", role="rider")
+    db.users.rows.extend([dict(guardian), dict(minor)])
+    db.student_profiles.rows.append({"id": "student-8", "linked_user_id": "user-minor-8", "barn_id": "barn-1",
+                                     "birthdate": "2012-01-01"})
+    db.guardian_links.rows.append({"id": "link-8", "student_profile_id": "student-8", "guardian_user_id": "user-guardian-8",
+                                   "barn_id": "barn-1", "status": "active"})
+    db.subscriptions.rows.append({"id": "sub_store8", "billing_provider": "google", "store": "play_store",
+                                  "owner_user_id": "user-minor-8", "status": "active", "cancel_at_period_end": False})
+    resp = _client(db, guardian).post("/api/account/user-minor-8/delete", json={"confirm": True})
+    assert resp.status_code == 409 and resp.json()["detail"]["code"] == "store_subscription_in_force"
+    assert next(r for r in db.users.rows if r["id"] == "user-minor-8")["account_status"] == "active"
+
+
+def test_a_barn_admin_cannot_delete_a_manager_who_pays_for_the_barns_plan():
+    """A facility checkout records the buyer as owner_user_id: deleting them would leave the barn's plan on their card."""
+    db = _FakeDB()
+    admin = _adult(id="user-admin-7", role="admin")
+    manager = _adult(id="user-manager-7", email="mgr7@example.com", role="barn_manager")
+    db.users.rows.extend([dict(admin), dict(manager)])
+    db.subscriptions.rows.append({"id": "sub_barn7", "stripe_subscription_id": "sub_barn7", "owner_user_id": "user-manager-7",
+                                  "barn_id": "barn-1", "status": "active", "cancel_at_period_end": False})
+    resp = _client(db, admin).post("/api/account/user-manager-7/delete", json={"confirm": True})
+    assert resp.status_code == 409 and resp.json()["detail"]["code"] == "subscription_in_force"
+    assert next(r for r in db.users.rows if r["id"] == "user-manager-7")["account_status"] == "active"

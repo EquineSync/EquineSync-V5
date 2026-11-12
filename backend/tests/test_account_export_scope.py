@@ -44,7 +44,8 @@ def barn(isolated_app_database):
     db.riders.insert_many([
         # The rider's own record, through their own profile.
         {"id": "rider_row", "barn_id": barn_id, "full_name": "Rae Rider", "student_profile_id": "sp_rider",
-         "goals": "Canter", "created_by": t, "editor_proofs": [{"actor_id": t}]},
+         "goals": "Canter", "created_by": t, "editor_proofs": [{"actor_id": t}],
+         "future_unreviewed_field": "not exported until reviewed"},
         # Another adult whose bills the owner pays: account_user_id is the paying account, not this rider's login.
         {"id": "rider_paid_for", "barn_id": barn_id, "full_name": "Pat Payee", "birthdate": "1990-01-01",
          "emergency_contact": "Someone 555-0199", "account_user_id": o},
@@ -110,7 +111,8 @@ def barn(isolated_app_database):
         "created_at": "2026-03-01T10:00:00Z"})
     db.owners.insert_many([
         {"id": "own_1", "barn_id": barn_id, "linked_user_id": o, "full_name": "Synthetic owner",
-         "emergency_contact": "Partner 555-0101", "editor_proofs": [{"actor_id": b}]},
+         "emergency_contact": "Partner 555-0101", "editor_proofs": [{"actor_id": b}],
+         "future_unreviewed_field": "not exported until reviewed"},
         # A record with the same email that management never linked (or unlinked): an email alone never links.
         {"id": "own_email_only", "barn_id": barn_id, "email": f"{o}@example.com", "full_name": "Unlinked record"},
     ])
@@ -174,7 +176,9 @@ def test_an_owner_gets_the_bills_they_pay_without_who_raised_or_delivered_them(c
     # Exactly the payer's view of each bill: none of the staff, delivery, Connect, ledger or earlier-copy fields, and
     # no draft.
     bills = {bill["id"]: bill for bill in body["invoices"]}
-    assert sorted(bills) == ["inv_facility", "inv_owner"]
+    # The bills a person pays are theirs wherever they were issued (lead, 12 Nov 2026), the other barn's included.
+    assert sorted(bills) == ["inv_elsewhere", "inv_facility", "inv_owner"]
+    assert bills["inv_elsewhere"] == {"id": "inv_elsewhere", "owner_id": barn["owner"]["id"], "total": 1}
     assert bills["inv_owner"] == {
         "id": "inv_owner", "owner_id": barn["owner"]["id"], "currency": "usd", "total": 500, "subtotal": 500,
         "items": [{"description": "Board", "amount": 500}], "status": "sent", "issue_date": "2026-03-01",

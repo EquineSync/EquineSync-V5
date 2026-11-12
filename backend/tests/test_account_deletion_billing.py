@@ -1,11 +1,14 @@
 """Deleting an account never leaves a plan that can still charge (lead, 12 Nov 2026), and cancels the person's card plan
 on the founder's terms (12 Nov 2026: "No refund to be issues for early cancelation, but they will not be billed for the
-next subscription cycle."): at once at Stripe, no refund, no proration, then the deletion. If Stripe does not confirm
-the cancellation, nothing is deleted. An App Store or Google Play subscription is not cancelled here; the person must
-acknowledge that it keeps charging. The real app over a real MongoDB; Stripe is a fake that records each call.
+next subscription cycle."): at once at Stripe, no refund, no proration, then the deletion. Whether a plan can still
+charge is read from Stripe itself, never only from the local copy, and if Stripe cannot be read or does not confirm the
+cancellation, nothing is deleted. A barn's own plan the person paid for stops the deletion. An App Store or Google Play
+subscription is not cancelled here; the person must acknowledge that it keeps charging.
+The real app over a real MongoDB; Stripe is a fake that keeps its own state and records each call.
 """
 from __future__ import annotations
 
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -15,35 +18,46 @@ from _signup_fixtures import signup_fields
 from core.billing_workspace import personal_workspace_id
 
 
-class _FakeSubscriptions:
-    def __init__(self, cancel_status="canceled", cancel_raises=False, retrieve_status=None):
-        self.cancel_status, self.cancel_raises, self.retrieve_status = cancel_status, cancel_raises, retrieve_status
-        self.cancels, self.retrieves = [], []
+class _Stripe:
+    """Stripe's subscriptions as Stripe holds them. ``outcomes`` answers each cancel in turn: "ok" (cancelled), "raise"
+    (the call fails and nothing changed), "lost" (Stripe cancelled it but the reply was lost) or "not_cancelled"."""
 
-    def cancel(self, sid, params=None, options=None):
-        self.cancels.append({"id": sid, "params": params, "options": options})
-        if self.cancel_raises:
-            raise RuntimeError("connection reset")
-        return {"id": sid, "status": self.cancel_status}
+    def __init__(self):
+        self.subs, self.outcomes = {}, []
+        self.cancels, self.retrieves, self.lists = [], [], []
+        self.read_fails = self.retrieve_fails = False
+        self.v1 = type("V1", (), {"subscriptions": self})()
+
+    def list(self, params=None, options=None):
+        self.lists.append(params)
+        if self.read_fails:
+            raise RuntimeError("Stripe unreachable")
+        return {"data": [dict(s) for s in self.subs.values() if s["customer"] == params["customer"]], "has_more": False}
 
     def retrieve(self, sid, params=None, options=None):
         self.retrieves.append(sid)
-        if self.retrieve_status is None:
-            raise RuntimeError("still unreachable")
-        return {"id": sid, "status": self.retrieve_status}
+        if self.read_fails or self.retrieve_fails or sid not in self.subs:
+            raise RuntimeError("Stripe unreachable")
+        return dict(self.subs[sid])
 
-
-class _FakeStripe:
-    def __init__(self, subs):
-        self.v1 = type("V1", (), {"subscriptions": subs})()
+    def cancel(self, sid, params=None, options=None):
+        self.cancels.append({"id": sid, "params": params, "options": options})
+        outcome = self.outcomes.pop(0) if self.outcomes else "ok"
+        if outcome in ("ok", "lost"):
+            self.subs[sid].update(status="canceled", canceled_at=int(time.time()) - 5, ended_at=int(time.time()) - 5)
+        if outcome in ("raise", "lost"):
+            raise RuntimeError("connection reset")
+        if outcome == "not_cancelled":
+            return {"id": sid, "status": "active"}
+        return dict(self.subs[sid])
 
 
 @pytest.fixture
-def stripe_fake(monkeypatch):
+def stripe(monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_account_deletion")
-    holder = {"subs": _FakeSubscriptions()}
-    monkeypatch.setattr("routes.account.stripe_client", lambda *a, **k: _FakeStripe(holder["subs"]))
-    return holder
+    fake = _Stripe()
+    monkeypatch.setattr("routes.account.stripe_client", lambda *a, **k: fake)
+    return fake
 
 
 def _owner(client):
@@ -56,27 +70,38 @@ def _owner(client):
     return body["user"], {"Authorization": f"Bearer {body['token']}"}
 
 
-def _iso(days=0):
-    return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
+def _ts(days=0):
+    return int((datetime.now(timezone.utc) + timedelta(days=days)).timestamp())
 
 
-def _plan(db, user, *, status="active", provider=None, cancel_at_period_end=False, cancel_at=None, owner=None,
-          barn_id=None):
+def _iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat() if ts else None
+
+
+def _plan(db, stripe, user, *, status="active", cancel_at_period_end=False, cancel_at=None, provider=None,
+          owner=None, barn_id=None, customer="cus_personal", local=None):
+    """A plan as Stripe holds it, and its local row (which ``local`` can make disagree with Stripe)."""
     sid = f"sub_{uuid.uuid4().hex[:10]}"
     row = {"id": sid, "barn_id": barn_id or personal_workspace_id(user), "owner_user_id": owner or user["id"],
-           "status": status,
-           "plan_tier_code": "individual_owner", "current_period_start": _iso(-10), "current_period_end": _iso(20),
-           "cancel_at_period_end": cancel_at_period_end, "cancel_at": cancel_at}
+           "status": status, "plan_tier_code": "individual_owner", "current_period_end": _iso(_ts(20)),
+           "cancel_at_period_end": cancel_at_period_end or bool(cancel_at), "cancel_at": _iso(cancel_at)}
     if provider in ("apple", "google"):
         row.update({"billing_provider": provider, "store": "app_store" if provider == "apple" else "play_store"})
     else:
-        row.update({"stripe_subscription_id": sid, "stripe_customer_id": "cus_x"})
-    db.subscriptions.insert_one(row)
+        row.update({"stripe_subscription_id": sid, "stripe_customer_id": customer})
+        stripe.subs[sid] = {"id": sid, "customer": customer, "status": status, "cancel_at": cancel_at,
+                            "cancel_at_period_end": cancel_at_period_end, "current_period_end": _ts(20),
+                            "canceled_at": None, "ended_at": None}
+    db.subscriptions.insert_one({**row, **(local or {})})
     return sid
 
 
 def _delete(client, headers, **extra):
     return client.post("/api/account/delete", headers=headers, json={"confirm": True, **extra})
+
+
+def _check(client, headers):
+    return client.get("/api/account/deletion-check", headers=headers).json()
 
 
 def _deleted(db, user):
@@ -85,14 +110,14 @@ def _deleted(db, user):
 
 @pytest.mark.parametrize("status", ["active", "trialing", "past_due"])
 def test_a_plan_that_can_still_charge_is_cancelled_at_stripe_then_the_account_is_deleted(
-        client, isolated_app_database, stripe_fake, status):
+        client, isolated_app_database, stripe, status):
     db = isolated_app_database
     user, headers = _owner(client)
-    sid = _plan(db, user, status=status)
+    sid = _plan(db, stripe, user, status=status)
     r = _delete(client, headers)
     assert r.status_code == 200, r.text
     assert r.json()["plans_cancelled"] == 1
-    [call] = stripe_fake["subs"].cancels
+    [call] = stripe.cancels
     assert call["id"] == sid
     assert call["params"]["invoice_now"] is False and call["params"]["prorate"] is False      # no refund, no proration
     # The key is built from the user and the subscription (lead, 12 Nov 2026), so a retry never cancels twice.
@@ -102,56 +127,115 @@ def test_a_plan_that_can_still_charge_is_cancelled_at_stripe_then_the_account_is
     assert row["status"] == "canceled" and row["canceled_reason"] == "account_deleted"
     fact = db.subscription_payment_ledger.find_one({"_id": f"stripe:cancel:{sid}:deleted"})
     assert fact["kind"] == "canceled" and fact["refs"]["reason"] == "account_deleted"
-    audit_row = db.audit_log.find_one({"action": "account.subscription_cancelled_for_deletion", "resource_id": sid})
-    assert audit_row is not None
+    assert db.audit_log.find_one({"action": "account.subscription_cancelled_for_deletion", "resource_id": sid})
 
 
 def test_a_past_due_plan_set_to_end_is_still_cancelled_because_its_unpaid_invoice_is_retried(
-        client, isolated_app_database, stripe_fake):
+        client, isolated_app_database, stripe):
     db = isolated_app_database
     user, headers = _owner(client)
-    sid = _plan(db, user, status="past_due", cancel_at_period_end=True)
+    sid = _plan(db, stripe, user, status="past_due", cancel_at_period_end=True)
     assert _delete(client, headers).status_code == 200
-    assert [c["id"] for c in stripe_fake["subs"].cancels] == [sid]
+    assert [c["id"] for c in stripe.cancels] == [sid]
 
 
-def test_a_plan_already_set_to_end_at_the_period_close_needs_no_cancel(client, isolated_app_database, stripe_fake):
+def test_a_plan_already_set_to_end_at_the_period_close_needs_no_cancel(client, isolated_app_database, stripe):
     db = isolated_app_database
     user, headers = _owner(client)
-    _plan(db, user, cancel_at_period_end=True, cancel_at=_iso(20))
+    _plan(db, stripe, user, cancel_at_period_end=True, cancel_at=_ts(20))
     r = _delete(client, headers)
     assert r.status_code == 200, r.text
-    assert stripe_fake["subs"].cancels == [] and r.json()["plans_cancelled"] == 0
+    assert stripe.cancels == [] and r.json()["plans_cancelled"] == 0
     assert _deleted(db, user)
 
 
-def test_a_cancel_date_after_the_period_end_still_bills_so_it_is_cancelled(client, isolated_app_database, stripe_fake):
+def test_a_cancel_date_after_the_period_end_still_bills_so_it_is_cancelled(client, isolated_app_database, stripe):
     db = isolated_app_database
     user, headers = _owner(client)
-    sid = _plan(db, user, cancel_at_period_end=True, cancel_at=_iso(90))
+    sid = _plan(db, stripe, user, cancel_at=_ts(90))
     assert _delete(client, headers).status_code == 200
-    assert [c["id"] for c in stripe_fake["subs"].cancels] == [sid]
+    assert [c["id"] for c in stripe.cancels] == [sid]
 
 
-def test_an_ended_plan_or_someone_elses_plan_is_left_alone(client, isolated_app_database, stripe_fake):
+def test_an_ended_plan_or_someone_elses_plan_is_left_alone(client, isolated_app_database, stripe):
     db = isolated_app_database
     user, headers = _owner(client)
-    _plan(db, user, status="canceled")
-    _plan(db, user, owner="someone-else")
+    _plan(db, stripe, user, status="canceled")
+    _plan(db, stripe, user, owner="someone-else", barn_id="acct_someone_else", customer="cus_someone_else")
     assert _delete(client, headers).status_code == 200
-    assert stripe_fake["subs"].cancels == []
+    assert stripe.cancels == []
 
 
-@pytest.mark.parametrize("subs", [
-    _FakeSubscriptions(cancel_raises=True, retrieve_status="active"),     # failed: Stripe still has it active
-    _FakeSubscriptions(cancel_raises=True, retrieve_status=None),         # unknown: Stripe cannot be read either
-    _FakeSubscriptions(cancel_status="active"),                           # answered, but not cancelled
+# --- Stripe decides, not the local copy (lead, 12 Nov 2026) ---------------------------------------------------------
+
+def test_a_local_row_that_says_it_will_end_while_stripe_will_renew_is_cancelled(client, isolated_app_database, stripe):
+    """The person set the plan to end, then turned renewal back on in the portal, and the webhook was lost."""
+    db = isolated_app_database
+    user, headers = _owner(client)
+    sid = _plan(db, stripe, user, local={"cancel_at_period_end": True, "cancel_at": _iso(_ts(20))})
+    assert [p["status"] for p in _check(client, headers)["plans_to_cancel"]] == ["active"]
+    assert _delete(client, headers).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [sid]
+
+
+def test_a_local_row_that_says_active_while_stripe_has_cancelled_it_needs_no_cancel(
+        client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    sid = _plan(db, stripe, user)
+    stripe.subs[sid].update(status="canceled", canceled_at=_ts(-3), ended_at=_ts(-3))
+    assert _check(client, headers)["plans_to_cancel"] == []
+    assert _delete(client, headers).status_code == 200
+    assert stripe.cancels == [] and _deleted(db, user)
+    assert db.audit_log.find_one({"action": "account.subscription_cancelled_for_deletion"}) is None
+
+
+def test_a_plan_only_stripe_knows_about_is_found_through_the_workspace_customer(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    db.barns.update_one({"id": personal_workspace_id(user)}, {"$set": {"stripe_customer_id": "cus_personal"}},
+                        upsert=True)
+    stripe.subs["sub_unknown"] = {"id": "sub_unknown", "customer": "cus_personal", "status": "active",
+                                  "cancel_at": None, "cancel_at_period_end": False, "current_period_end": _ts(20),
+                                  "canceled_at": None, "ended_at": None}
+    assert _delete(client, headers).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == ["sub_unknown"]
+
+
+def test_nothing_is_deleted_when_stripe_cannot_be_read(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    _plan(db, stripe, user)
+    stripe.read_fails = True
+    check = _check(client, headers)
+    assert check["decision"] == "block" and check["reason_code"] == "subscription_state_unconfirmed"
+    r = _delete(client, headers)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unconfirmed"
+    assert stripe.cancels == [] and not _deleted(db, user)
+
+
+def test_an_account_with_no_stripe_customer_or_plan_makes_no_stripe_call(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    assert _check(client, headers)["decision"] == "allow"
+    assert _delete(client, headers).status_code == 200
+    assert stripe.lists == [] and stripe.retrieves == [] and stripe.cancels == []
+    assert _deleted(db, user)
+
+
+# --- the cancel and what is recorded -----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("outcomes,retrieve_fails", [
+    (["raise"], False),            # failed: Stripe, read back, still has it active
+    (["raise"], True),             # unknown: Stripe cannot be read back either
+    (["not_cancelled"], False),    # answered, but not cancelled
 ], ids=["failed", "unknown", "not_cancelled"])
-def test_nothing_is_deleted_unless_stripe_confirms_the_cancellation(client, isolated_app_database, stripe_fake, subs):
+def test_nothing_is_deleted_unless_stripe_confirms_the_cancellation(
+        client, isolated_app_database, stripe, outcomes, retrieve_fails):
     db = isolated_app_database
-    stripe_fake["subs"] = subs
     user, headers = _owner(client)
-    sid = _plan(db, user)
+    sid = _plan(db, stripe, user)
+    stripe.outcomes, stripe.retrieve_fails = list(outcomes), retrieve_fails
     r = _delete(client, headers)
     assert r.status_code == 409, r.text
     assert r.json()["detail"]["code"] == "subscription_cancel_failed"
@@ -163,23 +247,111 @@ def test_nothing_is_deleted_unless_stripe_confirms_the_cancellation(client, isol
     assert client.get("/api/auth/me", headers=headers).status_code == 200
 
 
-def test_an_unknown_outcome_that_stripe_reads_back_as_cancelled_completes(client, isolated_app_database, stripe_fake):
+def test_a_cancellation_stripe_reports_but_we_cannot_claim_is_synced_not_recorded_as_ours(
+        client, isolated_app_database, stripe):
+    """The call errored and Stripe, read back, says cancelled: keep Stripe's own dates, and write no deletion reason,
+    ledger fact or "cancelled for deletion" audit row (lead, 12 Nov 2026)."""
     db = isolated_app_database
-    stripe_fake["subs"] = _FakeSubscriptions(cancel_raises=True, retrieve_status="canceled")
     user, headers = _owner(client)
-    _plan(db, user)
+    sid = _plan(db, stripe, user)
+    stripe.outcomes = ["lost"]
+    r = _delete(client, headers)
+    assert r.status_code == 200 and r.json()["plans_cancelled"] == 0
+    row = db.subscriptions.find_one({"id": sid}, {"_id": 0})
+    assert row["status"] == "canceled" and row["canceled_at"] == _iso(stripe.subs[sid]["canceled_at"])
+    assert "canceled_reason" not in row
+    assert db.subscription_payment_ledger.find_one({"_id": f"stripe:cancel:{sid}:deleted"}) is None
+    assert db.audit_log.find_one({"action": "account.subscription_cancelled_for_deletion", "resource_id": sid}) is None
+
+
+def test_a_cancel_that_succeeds_then_a_later_step_fails_says_so_and_a_retry_finishes(
+        client, isolated_app_database, stripe, monkeypatch):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    sid = _plan(db, stripe, user)
+    import routes.account as account_routes
+    real = account_routes.anonymize_and_deactivate_user
+    calls = []
+
+    async def fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("database hiccup")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(account_routes, "anonymize_and_deactivate_user", fails_once)
+    r = _delete(client, headers)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "account_deletion_incomplete"
+    assert r.json()["detail"]["message"] == ("Your plan was cancelled, with no refund, but your account was not "
+                                             "deleted. Try again, or email support@equine-sync.com.")
+    assert stripe.subs[sid]["status"] == "canceled" and not _deleted(db, user)
+    r = _delete(client, headers)
+    assert r.status_code == 200, r.text
+    assert _deleted(db, user) and len(stripe.cancels) == 1      # Stripe no longer lists it as able to charge
+
+
+def test_the_webhook_after_our_cancel_records_no_second_fact(client, isolated_app_database, stripe, monkeypatch):
+    db = isolated_app_database
+    monkeypatch.delenv("STRIPE_WEBHOOK_SECRET", raising=False)   # an unsigned event, as in development
+    user, headers = _owner(client)
+    sid = _plan(db, stripe, user)
     assert _delete(client, headers).status_code == 200
+    event = {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": "customer.subscription.deleted", "created": int(time.time()),
+             "data": {"object": {"id": sid, "status": "canceled", "ended_at": int(time.time())}}}
+    assert client.post("/api/webhook/stripe-subscriptions", json=event).status_code == 200
+    assert db.subscription_payment_ledger.count_documents({"refs.stripe_subscription_id": sid}) == 1
+
+
+def test_every_plan_that_can_still_charge_is_cancelled(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    first, second = _plan(db, stripe, user), _plan(db, stripe, user, status="trialing")
+    r = _delete(client, headers)
+    assert r.status_code == 200 and r.json()["plans_cancelled"] == 2
+    assert sorted(c["id"] for c in stripe.cancels) == sorted([first, second])
+    assert {db.subscriptions.find_one({"id": sid})["status"] for sid in (first, second)} == {"canceled"}
+
+
+def test_a_second_plan_that_fails_leaves_the_account_and_says_the_first_was_cancelled(
+        client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    plans = [_plan(db, stripe, user), _plan(db, stripe, user)]
+    stripe.outcomes, stripe.retrieve_fails = ["ok", "raise"], True
+    r = _delete(client, headers)
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert detail["code"] == "subscription_cancel_failed" and detail["plans_cancelled"] == 1
+    assert detail["message"].endswith("1 of your other plans was already cancelled, with no refund.")
+    assert not _deleted(db, user)
+    first = stripe.cancels[0]["id"]
+    assert stripe.subs[first]["status"] == "canceled"
+    assert stripe.subs[next(p for p in plans if p != first)]["status"] == "active"
+
+
+def test_a_retry_after_an_unknown_outcome_sends_the_same_key(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    sid = _plan(db, stripe, user)
+    stripe.outcomes, stripe.retrieve_fails = ["raise", "ok"], True
+    assert _delete(client, headers).status_code == 409
+    stripe.retrieve_fails = False
+    assert _delete(client, headers).status_code == 200
+    keys = [c["options"]["idempotency_key"] for c in stripe.cancels]
+    assert keys == [f"account-delete-cancel:{user['id']}:{sid}"] * 2
     assert _deleted(db, user)
 
 
+# --- the live switch, barn plans and store subscriptions ---------------------------------------------------------------
+
 def test_a_live_key_without_the_self_service_switch_cancels_nothing_and_deletes_nothing(
-        client, isolated_app_database, stripe_fake, monkeypatch):
+        client, isolated_app_database, stripe, monkeypatch):
     db = isolated_app_database
     user, headers = _owner(client)
-    _plan(db, user)
+    _plan(db, stripe, user)
     monkeypatch.setenv("STRIPE_API_KEY", "sk_live_not_ready")
     monkeypatch.delenv("STRIPE_LIVE_PORTAL_ENABLED", raising=False)
-    check = client.get("/api/account/deletion-check", headers=headers).json()
+    check = _check(client, headers)
     assert check["decision"] == "block" and check["reason_code"] == "subscription_cancel_unavailable"
     assert check["message"].startswith("Your plan can't be cancelled in the app right now, so your account can't be deleted")
     r = _delete(client, headers)
@@ -188,122 +360,68 @@ def test_a_live_key_without_the_self_service_switch_cancels_nothing_and_deletes_
     assert r.json()["detail"]["message"] == ("Your plan can't be cancelled in the app right now, so your account was "
                                              "not deleted. Email support@equine-sync.com to cancel your plan and delete "
                                              "your account.")
-    assert stripe_fake["subs"].cancels == []
-    assert not _deleted(db, user)
-
-
-@pytest.mark.parametrize("provider", ["apple", "google"])
-def test_a_store_subscription_needs_the_acknowledgement_and_is_not_cancelled_here(
-        client, isolated_app_database, stripe_fake, provider):
-    db = isolated_app_database
-    user, headers = _owner(client)
-    _plan(db, user, provider=provider)
-    r = _delete(client, headers)
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "store_subscription_acknowledgement_required"
-    assert not _deleted(db, user)
-    r = _delete(client, headers, acknowledge_store_subscription=True)
-    assert r.status_code == 200, r.text
-    assert _deleted(db, user) and stripe_fake["subs"].cancels == []
-
-
-def test_a_store_subscription_that_will_not_renew_needs_no_acknowledgement(client, isolated_app_database, stripe_fake):
-    db = isolated_app_database
-    user, headers = _owner(client)
-    _plan(db, user, provider="apple", cancel_at_period_end=True)
-    assert _delete(client, headers).status_code == 200
-
-
-def test_the_check_tells_the_page_what_deleting_would_do(client, isolated_app_database, stripe_fake):
-    db = isolated_app_database
-    user, headers = _owner(client)
-    assert client.get("/api/account/deletion-check", headers=headers).json() == {
-        "decision": "allow", "reason_code": "ok", "message": None, "plans_to_cancel": [], "facility_plans": [],
-        "store_subscriptions": []}
-    _plan(db, user)
-    _plan(db, user, provider="google")
-    body = client.get("/api/account/deletion-check", headers=headers).json()
-    assert [p["plan_tier_code"] for p in body["plans_to_cancel"]] == ["individual_owner"]
-    assert body["store_subscriptions"] == [{"plan_tier_code": "individual_owner", "manage_through": "Google Play"}]
-    assert stripe_fake["subs"].cancels == []                    # reading the check changes nothing
-
-
-class _Sequence(_FakeSubscriptions):
-    """Answers each cancel from a list: "canceled", or "raise" (the call fails and Stripe cannot be read back)."""
-    def __init__(self, outcomes):
-        super().__init__()
-        self.outcomes = list(outcomes)
-
-    def cancel(self, sid, params=None, options=None):
-        self.cancels.append({"id": sid, "params": params, "options": options})
-        if self.outcomes.pop(0) == "raise":
-            raise RuntimeError("connection reset")
-        return {"id": sid, "status": "canceled"}
-
-
-def test_every_plan_that_can_still_charge_is_cancelled(client, isolated_app_database, stripe_fake):
-    db = isolated_app_database
-    user, headers = _owner(client)
-    first, second = _plan(db, user), _plan(db, user, status="trialing")
-    r = _delete(client, headers)
-    assert r.status_code == 200 and r.json()["plans_cancelled"] == 2
-    assert sorted(c["id"] for c in stripe_fake["subs"].cancels) == sorted([first, second])
-    assert {db.subscriptions.find_one({"id": sid})["status"] for sid in (first, second)} == {"canceled"}
-
-
-def test_a_second_plan_that_fails_leaves_the_account_and_says_the_first_was_cancelled(
-        client, isolated_app_database, stripe_fake):
-    db = isolated_app_database
-    stripe_fake["subs"] = _Sequence(["canceled", "raise"])
-    user, headers = _owner(client)
-    plans = [_plan(db, user), _plan(db, user)]
-    r = _delete(client, headers)
-    assert r.status_code == 409
-    detail = r.json()["detail"]
-    assert detail["code"] == "subscription_cancel_failed" and detail["plans_cancelled"] == 1
-    assert detail["message"].endswith("1 of your other plans was already cancelled, with no refund.")
-    assert not _deleted(db, user)
-    first = stripe_fake["subs"].cancels[0]["id"]
-    assert db.subscriptions.find_one({"id": first})["status"] == "canceled"
-    assert db.subscriptions.find_one({"id": next(p for p in plans if p != first)})["status"] == "active"
-
-
-def test_a_retry_after_an_unknown_outcome_sends_the_same_key(client, isolated_app_database, stripe_fake):
-    db = isolated_app_database
-    stripe_fake["subs"] = _Sequence(["raise", "canceled"])
-    user, headers = _owner(client)
-    sid = _plan(db, user)
-    assert _delete(client, headers).status_code == 409
-    assert _delete(client, headers).status_code == 200
-    keys = [c["options"]["idempotency_key"] for c in stripe_fake["subs"].cancels]
-    assert keys == [f"account-delete-cancel:{user['id']}:{sid}"] * 2
-    assert _deleted(db, user)
+    assert stripe.cancels == [] and not _deleted(db, user)
 
 
 def test_a_live_key_with_the_self_service_switch_on_cancels_and_deletes(
-        client, isolated_app_database, stripe_fake, monkeypatch):
+        client, isolated_app_database, stripe, monkeypatch):
     db = isolated_app_database
     user, headers = _owner(client)
-    sid = _plan(db, user)
+    sid = _plan(db, stripe, user)
     monkeypatch.setenv("STRIPE_API_KEY", "sk_live_ready")
     monkeypatch.setenv("STRIPE_LIVE_PORTAL_ENABLED", "true")
-    assert client.get("/api/account/deletion-check", headers=headers).json()["decision"] == "allow"
+    assert _check(client, headers)["decision"] == "allow"
     assert _delete(client, headers).status_code == 200
-    assert [c["id"] for c in stripe_fake["subs"].cancels] == [sid] and _deleted(db, user)
+    assert [c["id"] for c in stripe.cancels] == [sid] and _deleted(db, user)
 
 
-def test_a_barn_plan_the_person_paid_for_is_never_cancelled_and_stops_the_deletion(
-        client, isolated_app_database, stripe_fake):
+def test_a_barn_plan_the_person_paid_for_is_never_cancelled_and_stops_the_deletion(client, isolated_app_database, stripe):
     """A facility checkout records the buyer as owner_user_id; cancelling would take the plan from the whole barn and
     deleting would leave it on their card, so support moves or ends it first (money review, 12 Nov 2026)."""
     db = isolated_app_database
     user, headers = _owner(client)
-    sid = _plan(db, user, barn_id="barn_facility_paid_by_this_person")
-    check = client.get("/api/account/deletion-check", headers=headers).json()
+    sid = _plan(db, stripe, user, barn_id="barn_facility_paid_by_this_person", customer="cus_barn")
+    check = _check(client, headers)
     assert check["decision"] == "block" and check["reason_code"] == "facility_plan_payer"
     assert check["facility_plans"] == [{"plan_tier_code": "individual_owner", "status": "active"}]
     assert check["plans_to_cancel"] == []                    # never offered for cancellation as the person's own
     assert check["message"].startswith("You pay for your barn's EquineSync plan, so your account can't be deleted yet.")
     r = _delete(client, headers)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "facility_plan_payer"
-    assert stripe_fake["subs"].cancels == [] and not _deleted(db, user)
-    assert db.subscriptions.find_one({"id": sid})["status"] == "active"
+    assert stripe.cancels == [] and not _deleted(db, user)
+    assert stripe.subs[sid]["status"] == "active"
+
+
+@pytest.mark.parametrize("provider", ["apple", "google"])
+def test_a_store_subscription_needs_the_acknowledgement_and_is_not_cancelled_here(
+        client, isolated_app_database, stripe, provider):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    _plan(db, stripe, user, provider=provider)
+    r = _delete(client, headers)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "store_subscription_acknowledgement_required"
+    assert not _deleted(db, user)
+    r = _delete(client, headers, acknowledge_store_subscription=True)
+    assert r.status_code == 200, r.text
+    assert _deleted(db, user) and stripe.cancels == []
+
+
+def test_a_store_subscription_that_will_not_renew_needs_no_acknowledgement(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    _plan(db, stripe, user, provider="apple", cancel_at_period_end=True)
+    assert _delete(client, headers).status_code == 200
+
+
+def test_the_check_tells_the_page_what_deleting_would_do(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    assert _check(client, headers) == {
+        "decision": "allow", "reason_code": "ok", "message": None, "plans_to_cancel": [], "facility_plans": [],
+        "store_subscriptions": []}
+    _plan(db, stripe, user)
+    _plan(db, stripe, user, provider="google")
+    body = _check(client, headers)
+    assert [p["plan_tier_code"] for p in body["plans_to_cancel"]] == ["individual_owner"]
+    assert body["store_subscriptions"] == [{"plan_tier_code": "individual_owner", "manage_through": "Google Play"}]
+    assert stripe.cancels == []                    # reading the check changes nothing
