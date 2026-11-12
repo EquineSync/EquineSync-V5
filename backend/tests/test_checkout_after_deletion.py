@@ -325,6 +325,7 @@ def test_a_missing_customer_for_checkouts_follows_the_mode_rule(client, isolated
     stripe.missing_customers.add("cus_gone")
     r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unresolved"   # test key
+    assert stripe.calls == ["sessions.list"]     # refused at the checkout read itself, nothing else asked of Stripe
     monkeypatch.setenv("STRIPE_API_KEY", "sk_live_ready")
     assert client.post("/api/account/delete", headers=headers, json={"confirm": True}).status_code == 200
     assert _deleted(db, user)
