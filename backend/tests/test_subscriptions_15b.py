@@ -397,6 +397,7 @@ def test_checkout_completed_unknown_plan_does_not_lock_empty_entitlements(monkey
         subscriptions = _NoPlanCollection()
         plans = _NoPlanCollection()
         barns = _NoPlanCollection()
+        users = _NoPlanCollection()   # the handler first checks whether the owner's account was deleted
 
     with pytest.raises(h._MetadataMissing) as ex:
         asyncio.run(h._h_checkout_session_completed(_StubDB(), e))

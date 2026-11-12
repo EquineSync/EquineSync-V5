@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import List
 
 import pytest
@@ -301,3 +302,33 @@ def test_a_copy_and_grant_with_no_barn_are_read_as_the_horses_barn(agreement_on,
     assert fd08t._client(db, MANAGER).get(_copy_url(gid)).status_code == 200
     _move_bella(db, "barn-2")
     assert fd08t._client(db, NEW_MANAGER).get(_copy_url(gid)).status_code == 200
+
+
+@pytest.mark.parametrize("sweep", ["claimed", "removed"])
+def test_a_confirm_that_loses_the_copy_to_the_upload_sweep_is_refused(agreement_on, storage, monkeypatch, sweep):
+    """FF-31-R011: the abandoned-upload sweep claims (or removes) the copy between the confirm's read and its write."""
+    from fastapi import HTTPException
+    from core import lease_agreements
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    intent = fd08t._client(db, MANAGER).post(f"/api/horses/h-bella/leasee-grants/{gid}/signed-copy",
+                                             json={"filename": "lease.pdf", "mime_type": "application/pdf",
+                                                   "byte_size": 2048}).json()
+    copy_id = intent["copy"]["id"]
+    coll = db[lease_agreements.COLLECTION]
+    real = coll.update_one
+
+    async def sweep_first(query, update, **kw):
+        if update.get("$set", {}).get("status") == lease_agreements.STATUS_UPLOADED:
+            # The sweep acts first; then the confirm's conditional write matches nothing, as Mongo reports it.
+            if sweep == "claimed":
+                next(r for r in coll.rows if r.get("id") == copy_id)["status"] = "upload_abandoned"
+            else:
+                coll.rows[:] = [r for r in coll.rows if r.get("id") != copy_id]
+            return SimpleNamespace(matched_count=0, modified_count=0)
+        return await real(query, update, **kw)
+    monkeypatch.setattr(coll, "update_one", sweep_first)
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(lease_agreements.confirm(db, dict(MANAGER), fd08t._horse(db), fd08t._grant_row(db, gid), copy_id))
+    assert refused.value.status_code == 409
+    assert fd08t._grant_row(db, gid).get("agreement") in (None, {})

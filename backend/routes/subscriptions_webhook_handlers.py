@@ -156,6 +156,16 @@ def _invoice_subscription_metadata(invoice_obj: dict) -> dict:
     return details.get("metadata") or (invoice_obj.get("subscription_details") or {}).get("metadata") or {}
 
 
+def _iso_to_dt(value: Any) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
 def _ts_to_iso(ts: Optional[int]) -> Optional[str]:
     if not ts:
         return None
@@ -716,6 +726,138 @@ def _retrieve_stripe_payment_intent(stripe_payment_intent_id: str):
 # Per-event handlers — each returns (barn_id, summary_parts_tuple)
 # ----------------------------------------------------------------------
 
+_DELETED_OWNER_CHARGING = frozenset({"active", "trialing", "past_due", "incomplete"})
+
+
+async def _deleted_owner(db, owner_id: Optional[str]) -> Optional[dict]:
+    if not owner_id:
+        return None
+    owner = await db.users.find_one({"id": owner_id}, {"_id": 0, "id": 1, "account_status": 1, "deleted_at": 1})
+    return owner if owner and (owner.get("account_status") or "").strip().lower() == "deleted" else None
+
+
+def _began_after_deletion(owner: dict, ts: Optional[int]) -> bool:
+    """True when a plan that began charging at ``ts`` (epoch seconds) began after the owner's account was deleted."""
+    deleted_at = _iso_to_dt(owner.get("deleted_at"))
+    return bool(deleted_at and ts) and datetime.fromtimestamp(ts, timezone.utc) > deleted_at
+
+
+def _as_dict(obj: Any) -> dict:
+    if obj is None or isinstance(obj, dict):
+        return obj or {}
+    return obj.to_dict() if hasattr(obj, "to_dict") else dict(obj)
+
+
+# The words this handler's cancel leaves on the plan at Stripe. A cancel is a DELETE, where Stripe ignores
+# idempotency keys, so a read-back after a lost reply recognises our own cancel by them (lead, 12 Nov 2026).
+DELETED_OWNER_CANCEL_COMMENT = "The owner's account was deleted"
+
+
+async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_subscription_id: str,
+                                    plan_tier_code: Optional[str], customer: Optional[str],
+                                    amount_cents: Optional[int], charged_ts: Optional[int], paid: bool = True):
+    """End a plan whose owner's account is deleted (lead, 12 Nov 2026): a deleted account is never billed. Called by
+    checkout.session.completed, customer.subscription.created and .updated, before any of them writes an active row or
+    moves a barn's plan pointer.
+
+    - Cancelled at Stripe at once (invoice_now and prorate false; no idempotency key, since Stripe ignores one on a
+      DELETE: a replayed event's repeat cancel errors on the cancelled plan). If the call errors or answers anything
+      but "canceled", Stripe is read back: a plan cancelled with this handler's comment is ours (a lost reply); one
+      cancelled otherwise (the account deletion's own cancel, support) is confirmed, but not recorded as ours.
+    - "Paid after deletion" is decided by when the plan began charging (``charged_ts``): for a checkout, the completion
+      event (the payment; a session opened before the deletion and paid after it counts), for a subscription event,
+      the subscription's creation. Only a payment after the account's deleted_at stamps the row for a support alert
+      (the payment taken is for support; refunding is the founder's call). A payment from before the deletion,
+      delivered late, is ended without that alert.
+    - If Stripe does not confirm the cancellation, the row is marked for support (a critical alert) and the event
+      answers 502 so Stripe retries. A row first inserted here is never written as active for a plan Stripe reports
+      cancelled.
+    """
+    now = _now_iso()
+    deleted_at = _iso_to_dt(owner.get("deleted_at"))
+    # A payment after the deletion needs evidence of a payment: a paid checkout, or an active subscription. A trialing,
+    # incomplete or past-due plan is ended all the same, but support is not told a payment was taken.
+    paid_late = paid and (deleted_at is None or not charged_ts or _began_after_deletion(owner, charged_ts))
+    # A barn's plan (the session's barn is not the buyer's own workspace) is alerted whenever a payment was taken,
+    # whatever the timing: the payer is gone, and support makes the barn whole (lead, 12 Nov 2026; the founder may
+    # overturn it). The reason still says when the payment came.
+    facility = barn_id != billing_workspace.personal_workspace_id(owner)
+    paid_after = paid_late or (paid and facility)
+    # Already ended by us (an earlier event for the same plan; Stripe does not order them): no second cancel, rewrite
+    # or audit row (money review, 12 Nov 2026). Only what the earlier event could not know is added: the amount, which
+    # only the checkout event carries, when a subscription event arrived first.
+    local = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id},
+                                            {"_id": 0, "status": 1, "canceled_reason": 1, "owner_deleted_amount_cents": 1})
+    if (local or {}).get("status") == "canceled" and \
+            (local or {}).get("canceled_reason") in ("owner_deleted_before_payment", "account_deleted"):
+        if paid_after and amount_cents is not None and local.get("owner_deleted_amount_cents") is None:
+            await db.subscriptions.update_one(
+                {"stripe_subscription_id": stripe_subscription_id},
+                {"$set": {"owner_deleted_amount_cents": amount_cents, "updated_at": now,
+                          **({"canceled_reason": "owner_deleted_before_payment"} if paid_late else {})},
+                 "$min": {"owner_deleted_payment_at": now}})
+        return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
+    base = {"id": stripe_subscription_id, "stripe_subscription_id": stripe_subscription_id, "barn_id": barn_id,
+            "owner_user_id": owner["id"], "plan_tier_code": plan_tier_code, "stripe_customer_id": customer,
+            "updated_at": now}
+    if paid_after and amount_cents is not None:
+        base["owner_deleted_amount_cents"] = amount_cents
+    status, ours, seen, client = None, False, {}, None
+    try:
+        client = stripe_client()
+        result = _as_dict(client.v1.subscriptions.cancel(
+            stripe_subscription_id,
+            params={"invoice_now": False, "prorate": False,
+                    "cancellation_details": {"comment": DELETED_OWNER_CANCEL_COMMENT}}))
+        status = result.get("status")
+        ours = status == "canceled"
+        seen = result
+    except Exception:
+        logger.exception("deleted-owner plan: cancel of %s failed or its outcome is unknown", stripe_subscription_id)
+    if not ours and client is not None:
+        try:
+            seen = _as_dict(client.v1.subscriptions.retrieve(stripe_subscription_id))
+            status = seen.get("status")
+            ours = status == "canceled" and \
+                ((seen.get("cancellation_details") or {}).get("comment") or "") == DELETED_OWNER_CANCEL_COMMENT
+        except Exception:
+            logger.exception("deleted-owner plan: could not read back %s", stripe_subscription_id)
+    # The payment marker is set with $min on an existing row too: an unpaid event's failed cancel can insert the row
+    # first, and the paid event that later completes the cancel must still mark it; an earlier marker is kept
+    # (review, 12 Nov 2026).
+    marker = {"$min": {"owner_deleted_payment_at": now}} if paid_after else {}
+    if status != "canceled":
+        await db.subscriptions.update_one(
+            {"stripe_subscription_id": stripe_subscription_id},
+            {"$set": {**base, "owner_deleted_cancel_failed_at": now},
+             "$setOnInsert": {"status": status or "active", "created_at": now}, **marker},
+            upsert=True)
+        raise _TransientStripeError(f"could not cancel {stripe_subscription_id} for a deleted owner")
+    canceled_at = now if ours else (_ts_to_iso(seen.get("canceled_at")) or now)
+    fields = {**base, "status": "canceled", "canceled_at": canceled_at,
+              "ended_at": now if ours else (_ts_to_iso(seen.get("ended_at")) or canceled_at),
+              "cancel_at_period_end": False}
+    if ours:
+        fields["canceled_reason"] = "owner_deleted_before_payment" if paid_late else "account_deleted"
+    await db.subscriptions.update_one(
+        {"stripe_subscription_id": stripe_subscription_id},
+        {"$set": fields,
+         "$setOnInsert": {"created_at": now}, **marker,
+         "$unset": {"owner_deleted_cancel_failed_at": ""}},
+        upsert=True)
+    if ours:
+        await ledger.record(db, key=f"stripe:cancel:{stripe_subscription_id}:deleted", account_id=barn_id,
+                            source=ledger.SOURCE_STRIPE, kind=ledger.KIND_CANCELED, at=now,
+                            refs={"stripe_subscription_id": stripe_subscription_id, "terminal": True,
+                                  "reason": fields["canceled_reason"]})
+        from core import audit
+        await audit.record(action="billing.subscription_cancelled_owner_deleted", user=None, request=None,
+                           barn_id=barn_id, resource_type="subscription", resource_id=stripe_subscription_id,
+                           outcome="success", metadata={"owner_user_id": owner["id"], "amount_cents": amount_cents,
+                                                        "paid_after_deletion": paid_after, "refund": False}, _db=db)
+    return barn_id, ("deleted_owner_plan_ended", stripe_subscription_id)
+
+
 async def _h_checkout_session_completed(db, event):
     session = (event.get("data") or {}).get("object") or {}
     metadata = session.get("metadata") or {}
@@ -728,6 +870,19 @@ async def _h_checkout_session_completed(db, event):
     if not (barn_id and stripe_subscription_id and plan_tier_code):
         # 15.A contract: this metadata is always present on OUR sessions.
         raise _MetadataMissing(retryable=False, reason="missing required metadata")
+
+    # Lead, 12 Nov 2026: a Checkout session opened before the account was deleted and paid after it must never start a
+    # plan that bills a deleted owner. Cancel it at once, record why, and leave the payment for support (whether it is
+    # refunded is the founder's call).
+    owner = await _deleted_owner(db, metadata.get("owner_user_id"))
+    if owner:
+        return await _cancel_for_deleted_owner(
+            db, owner=owner, barn_id=barn_id, stripe_subscription_id=stripe_subscription_id,
+            plan_tier_code=plan_tier_code, customer=_ref_id(session.get("customer")),
+            amount_cents=session.get("amount_total"), charged_ts=event.get("created"),
+            # A $0 first invoice (a free trial) can report "paid": money taken needs a positive amount too.
+            paid=(session.get("payment_status") or "paid") == "paid" and (session.get("amount_total") is None
+                                                                        or session.get("amount_total") > 0))
 
     # Idempotent path — if a subscription row already exists, ensure barn
     # pointer is repaired (same contract as the 15.A handler).
@@ -820,6 +975,29 @@ async def _h_subscription_created(db, event):
         (existing or {}).get("owner_user_id") or metadata.get("owner_user_id"))
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
+    owner = await _deleted_owner(db, (existing or {}).get("owner_user_id") or metadata.get("owner_user_id"))
+    # A deleted owner's plan already cancelled here (by the deletion itself or this handler) stays cancelled: a
+    # cancelled Stripe subscription cannot become active again, so a later "active" event is a stale snapshot (Stripe
+    # does not order events) and must never rewrite the row or repoint a barn (review, 12 Nov 2026).
+    if owner and ((existing or {}).get("status") or "").strip().lower() == "canceled":
+        return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
+    # Only a plan that began after the deletion (a checkout paid after it): an older plan of a deleted owner, such as
+    # a facility's plan bought before 12 Nov by a manager since deleted, is never ended by a renewal event (money
+    # review, 12 Nov 2026: another person never changes someone's billing).
+    # Or a barn's plan this handler has never recorded (its checkout webhook was delayed past the buyer's deletion,
+    # which therefore never saw it): ended and alerted like a late checkout (lead, 12 Nov 2026). A barn plan already
+    # recorded here is an older plan and keeps main's path.
+    session_barn = (existing or {}).get("barn_id") or metadata.get("barn_id")
+    unseen_barn_plan = owner and not existing and session_barn and \
+        session_barn != billing_workspace.personal_workspace_id(owner)
+    if owner and (obj.get("status") or "").strip().lower() in _DELETED_OWNER_CHARGING and \
+            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan):
+        return await _cancel_for_deleted_owner(
+            db, owner=owner, barn_id=session_barn if unseen_barn_plan else barn_id,
+            stripe_subscription_id=stripe_subscription_id,
+            plan_tier_code=normalize_plan_code(metadata.get("plan_tier_code")) or (existing or {}).get("plan_tier_code"),
+            customer=_ref_id(obj.get("customer")), amount_cents=None, charged_ts=obj.get("created"),
+            paid=(obj.get("status") or "").strip().lower() == "active")
     # Same upsert contract as checkout — idempotent.
     plan_tier_code = normalize_plan_code(
         metadata.get("plan_tier_code")
@@ -897,6 +1075,29 @@ async def _h_subscription_updated(db, event):
         db, metadata.get("barn_id"), metadata.get("owner_user_id"))
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
+    owner = await _deleted_owner(db, (local or {}).get("owner_user_id") or metadata.get("owner_user_id"))
+    # A deleted owner's plan already cancelled here (by the deletion itself or this handler) stays cancelled: a
+    # cancelled Stripe subscription cannot become active again, so a later "active" event is a stale snapshot (Stripe
+    # does not order events) and must never rewrite the row or repoint a barn (review, 12 Nov 2026).
+    if owner and ((local or {}).get("status") or "").strip().lower() == "canceled":
+        return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
+    # Only a plan that began after the deletion (a checkout paid after it): an older plan of a deleted owner, such as
+    # a facility's plan bought before 12 Nov by a manager since deleted, is never ended by a renewal event (money
+    # review, 12 Nov 2026: another person never changes someone's billing).
+    # Or a barn's plan this handler has never recorded (its checkout webhook was delayed past the buyer's deletion,
+    # which therefore never saw it): ended and alerted like a late checkout (lead, 12 Nov 2026). A barn plan already
+    # recorded here is an older plan and keeps main's path.
+    session_barn = (local or {}).get("barn_id") or metadata.get("barn_id")
+    unseen_barn_plan = owner and not local and session_barn and \
+        session_barn != billing_workspace.personal_workspace_id(owner)
+    if owner and (obj.get("status") or "").strip().lower() in _DELETED_OWNER_CHARGING and \
+            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan):
+        return await _cancel_for_deleted_owner(
+            db, owner=owner, barn_id=session_barn if unseen_barn_plan else barn_id,
+            stripe_subscription_id=stripe_subscription_id,
+            plan_tier_code=normalize_plan_code(metadata.get("plan_tier_code")) or (local or {}).get("plan_tier_code"),
+            customer=_ref_id(obj.get("customer")), amount_cents=None, charged_ts=obj.get("created"),
+            paid=(obj.get("status") or "").strip().lower() == "active")
     items = (obj.get("items") or {}).get("data") or [{}]
     new_price_id = (items[0].get("price") or {}).get("id")
 

@@ -1175,12 +1175,15 @@ def build_router(db) -> APIRouter:
         # receive a fresh session via refresh. Revoke the consumed
         # refresh token (already done by consume) and the in-flight
         # rotation here, then 401 with the same generic message.
-        if (user.get("account_status") or "").strip().lower() == "suspended":
+        # A deleted or disabled account is refused the same way (get_current_user already refuses all three), so a
+        # refresh token its deletion could not revoke never mints a session (money review, 12 Nov 2026).
+        ended_status = (user.get("account_status") or "").strip().lower()
+        if ended_status in ("suspended", "deleted", "disabled"):
             await revoke_refresh_token(db, body.refresh_token)
             await audit.record(
                 action="auth.token.refresh_denied", user=user, request=request,
                 resource_type="session", outcome="denied", status_code=401,
-                metadata={"reason": "account_suspended"},
+                metadata={"reason": f"account_{ended_status}"},
             )
             raise HTTPException(401, "Session unavailable")
         if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
