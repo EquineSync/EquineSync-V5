@@ -88,7 +88,7 @@ rows are in a working file that is not in the repository (see Sources).
 | Testimonials | Each needs written consent naming the person, the media, the channels, the audience and an end date. Revocable at any time. No payment or credit in exchange. A child's testimonial needs a guardian's authorisation and the child's own assent. | Founder rows A11, B10 (27 Oct 2026) |
 | Referrals | A two-sided referral credit, in months of the member's own plan, earned once the new member has paid for 60 days. Veterinarians are excluded until a separate review. | FD-2026-09-20-24; founder row B19 (27 Oct 2026) |
 | The Google Ads tag | Stays off the website for now. To be added before public launch. That is the whole of the decision. What this plan recommends is finished first is in section 14.8, and awaits the founder's acceptance. | Founder, 12 Nov 2026 (UTC) |
-| Sign-up review | Barns, facilities, trainers and providers do not go through an additional verification process. Looking around EquineSync before joining belongs to a demonstration. The product as built still holds these sign-ups for review: section 14.9 sets out the difference and asks two questions. | Founder, 12 Nov 2026 (UTC) |
+| Sign-up review | Barns, facilities, trainers and providers do not go through an additional verification process. Looking around EquineSync before joining belongs to a demonstration. The hold is to be removed from the product. Until that change is live the product still holds these sign-ups for review (section 14.9). | Founder, 12 Nov 2026 (UTC) |
 
 The build plan also carries its own rules for marketing (requirement family
 FF-45). They are restated as the ground rules in section 3.
@@ -1537,14 +1537,23 @@ any of the four audiences at sign-up, and ground rule 1 has two routes, not
 three.
 
 **What this plan does not do.** It changes nothing in the product. Removing
-the hold is product work with a safety question attached, and it is for the
-founder and the engineering lead.
+the hold is product work with a safety question attached.
+
+**Decided on 12 November.** The founder answered Q23: the hold is to be
+removed from the product. That is now product work, done and reviewed
+separately from this plan. One thing found in the code bears on the safety
+question. Since a decision of 2 October, a new sign-up starts in a private
+workspace of its own and not in a barn shared with other sign-ups. Whether
+that fully answers the question is checked as part of the product change.
+The wording in sections 4.2 to 4.4 stays as it is until that change is live:
+say "sign up directly", and publish nothing about what happens next. Q24 is
+still open.
 
 **Two questions this adds.**
 
 | # | The plan assumes | The question | Recommended answer |
 |---|---|---|---|
-| Q23 | The direction means the product should stop holding these sign-ups for review, and not only that marketing should stop mentioning the hold. | Should the hold be removed from the product? | Yes, if that is what is meant, and only once the engineering lead confirms in writing that a new account in these roles cannot act in a barn that is not its own. That is the problem the hold was added to solve. |
+| Q23 | The direction means the product should stop holding these sign-ups for review, and not only that marketing should stop mentioning the hold. | Should the hold be removed from the product? | Yes, if that is what is meant, and only once the engineering lead confirms in writing that a new account in these roles cannot act in a barn that is not its own. That is the problem the hold was added to solve. **Answered by the founder on 12 November (UTC):** yes, remove the hold from the product. |
 | Q24 | The direction is about the sign-up step. It leaves two later checks for providers in place: a professional credential is shown as verified only once it has been checked, and a public profile is published after review (section 4.4). | Does the direction also remove those two checks? | Keep both. They decide what EquineSync itself shows the public as verified. That is a statement EquineSync makes, not a hurdle for the provider. |
 
 ---
