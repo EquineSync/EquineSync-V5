@@ -50,3 +50,34 @@ test("on the plan a monthly template posts with one line and the schedule", asyn
     items: [{ description: "Monthly wellness check", quantity: 1, unit_amount: 120, amount: 120 }],
   })}}), expect.objectContaining({_expectedUser:"author",_expectedBarn:"barn"})));
 });
+
+// A pause, resume or end the server accepted reloads the list and reports no failure. recurringAction read current()
+// without declaring it, so every accepted action threw after the command and showed "Could not update the recurring
+// invoice." over a list that never refreshed.
+const TEMPLATE = { id: "prec_1", horse_name: "Bella", total_preview: 120, cadence: "monthly", day_of_month: 5,
+  description: "Monthly wellness check" };
+test.each([
+  ["pause", { active: true }, { active: false }, "provider-recurring-resume-prec_1"],
+  ["resume", { active: false }, { active: true }, "provider-recurring-pause-prec_1"],
+  ["end", { active: true }, { active: false, ended_at: "2026-11-12" }, null],
+])("an accepted %s reloads the list and reports no failure", async (action, before, after, shown) => {
+  const { toast } = require("sonner");
+  mockApi("granted");
+  let rows = [{ ...TEMPLATE, ...before }];
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url, cfg) => url === "/service-provider/recurring-invoices"
+    ? Promise.resolve({ data: rows }) : base(url, cfg));
+  api.post.mockImplementation((url, body) => {
+    rows = [{ ...TEMPLATE, ...after }];
+    return Promise.resolve({ data: { request_id: body.request_id, adapter: "provider_finance",
+      action: url.split("/").pop(), state: "completed", result: { id: "prec_1" } } });
+  });
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  const button = await screen.findByTestId(`provider-recurring-${action === "resume" ? "resume" : action === "pause" ? "pause" : "end"}-prec_1`);
+  await userEvent.click(button);
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+    `/editor-commands/provider_finance/${action === "end" ? "delete_recurring" : action}`, expect.anything(), expect.anything()));
+  if (shown) expect(await screen.findByTestId(shown)).toBeInTheDocument();
+  else await waitFor(() => expect(screen.queryByTestId("provider-recurring-end-prec_1")).toBeNull());
+  expect(toast.error).not.toHaveBeenCalled();
+});

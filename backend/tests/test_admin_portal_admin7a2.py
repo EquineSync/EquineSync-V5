@@ -272,7 +272,7 @@ def test_alerts_constants_at_module_scope():
     }, "alerts tab roles drift"
     assert _a._BILLING_ADMIN_ALERT_KEYS == {
         "billing_webhook_retry", "payment_failure",
-        "pending_subscription_email_stale",
+        "pending_subscription_email_stale", "deleted_owner_payment",
     }, "billing_admin alert key scope drift"
 
 

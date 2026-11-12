@@ -78,6 +78,9 @@ FACILITY_PLAN_MESSAGE = ("You pay for your barn's EquineSync plan, so your accou
 CANCEL_UNAVAILABLE_MESSAGE = ("Your plan can't be cancelled in the app right now, so your account was not deleted. Email "
                               "support@equine-sync.com to cancel your plan and delete your account.")
 REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE = "subscription_cancel_unavailable"
+# The same refusal when there is no plan to cancel but an open checkout or a pending invoice item to close.
+STRIPE_CHANGES_UNAVAILABLE_MESSAGE = ("Your account has billing items we can't close in the app right now, so it was not "
+                                      "deleted. Email support@equine-sync.com to delete your account.")
 # The same two refusals as read on the page before the person has tried anything (money review, 12 Nov 2026).
 FACILITY_PLAN_CHECK_MESSAGE = ("You pay for your barn's EquineSync plan, so your account can't be deleted yet. Email "
                                "support@equine-sync.com to move the barn's billing or end its plan, then delete your "
@@ -97,9 +100,19 @@ STRIPE_UNREAD_OTHER_MESSAGE = ("We could not check this account's plan with our 
                                "Please try again in a few minutes.")
 STRIPE_UNRESOLVED_OTHER_MESSAGE = ("We could not match this account's plan with our payment provider, so it was not "
                                    "deleted. Email support@equine-sync.com to delete it.")
+STRIPE_UNREAD_AFTER_EXPIRY_MESSAGE = ("We could not check your plan with our payment provider, so your account was not "
+                                      "deleted. A plan checkout you had open may have been closed: start a new one if "
+                                      "you still want a plan. Please try again in a few minutes.")
 REASON_DELETION_INCOMPLETE = "account_deletion_incomplete"
+# Another person never changes someone's billing (lead, 12 Nov 2026): an open checkout is the holder's to finish or drop.
+REASON_CHECKOUT_OPEN = "checkout_in_progress"
+CHECKOUT_OPEN_OTHER_MESSAGE = ("This account has a plan checkout in progress, so it was not deleted. The account holder "
+                               "must finish or abandon it first, or email support@equine-sync.com.")
 DELETION_INCOMPLETE_MESSAGE = ("Your plan was cancelled, with no refund, but your account was not deleted. Try again, or "
                                "email support@equine-sync.com.")
+# The same "not finished" refusal when no plan was cancelled first (a pending invoice item Stripe would not delete).
+DELETION_NOT_FINISHED_MESSAGE = ("We could not finish deleting your account, so it was not deleted. Try again in a few "
+                                 "minutes, or email support@equine-sync.com.")
 
 
 class StripeReadFailed(Exception):
@@ -138,8 +151,15 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def cancel_idempotency_key(user_id: str, stripe_subscription_id: str) -> str:
-    return f"account-delete-cancel:{user_id}:{stripe_subscription_id}"
+# The words this deletion's cancel leaves on the plan at Stripe (cancellation_details.comment). A cancel is an HTTP
+# DELETE, and Stripe ignores idempotency keys on DELETE (Finance and lead, 12 Nov 2026), so when the reply to our own
+# cancel is lost, the read-back recognises the plan as ours by these words.
+DELETION_CANCEL_COMMENT = "Account deleted by its owner"
+
+
+def _cancelled_by_us(obj: Any, comment: str) -> bool:
+    details = stripe_value(obj, "cancellation_details") or {}
+    return (stripe_value(details, "comment") or "") == comment
 
 
 def _require_confirm(body: AccountDeleteBody) -> None:
@@ -182,20 +202,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "cancel_at": _ts_iso(o.get("cancel_at")), "current_period_end": _ts_iso(period_end),
                 "canceled_at": _ts_iso(o.get("canceled_at")), "ended_at": _ts_iso(o.get("ended_at"))}
 
-    async def _billing_from_stripe(user: Dict[str, Any]) -> Dict[str, Any]:
+    async def _billing_from_stripe(user: Dict[str, Any], checkouts: str = "report") -> Dict[str, Any]:
         """The person's plans as Stripe has them (lead, 12 Nov 2026): a lost or late webhook must never let an account
         be deleted while Stripe can still bill its card. Reads every subscription of the personal workspace's Stripe
         customer and every Stripe subscription the local rows name, and judges each by Stripe's own status and cancel
         fields. Raises StripeReadFailed when Stripe cannot be read; an account with no Stripe customer and no Stripe
-        rows makes no call."""
+        rows makes no call.
+
+        Open Checkout sessions on the personal customer are read first, before any subscription (a session paid after
+        the account is gone would start a plan for a deleted owner): with ``checkouts="expire"`` (the person's own
+        deletion) each is expired, and one that will not expire raises; otherwise they are only reported in
+        ``open_checkouts`` (the page's check, and another person's deletion, which refuses on any)."""
         local = await deletion_billing_state(db, user)
         personal = local["personal_workspace"]
         key_mode = stripe_key_mode(os.environ.get("STRIPE_API_KEY"))
         key_live = key_mode in _LIVE_KEY_MODES
-        if local["stripe_rows"] and key_mode not in _LIVE_KEY_MODES + _TEST_KEY_MODES:
+        barn = await db.barns.find_one({"id": personal}, {"_id": 0, "stripe_customer_id": 1}) if personal else None
+        if (local["stripe_rows"] or (barn or {}).get("stripe_customer_id")) and \
+                key_mode not in _LIVE_KEY_MODES + _TEST_KEY_MODES:
             # Without a live or test secret key the mode rule below cannot be applied: never treat a row as another
-            # mode's because the key is missing or unrecognised (money review, 12 Nov 2026).
-            raise StripeReadFailed(f"no usable Stripe key ({key_mode})")
+            # mode's because the key is missing or unrecognised (money review, 12 Nov 2026). Retrying cannot fix a
+            # missing key, so the words send the person to support.
+            raise StripeUnresolved(f"no usable Stripe key ({key_mode})")
         # A row recorded in the other mode (provider_livemode, written by the webhook since P01-F) cannot be read with
         # this key. Leaving it out is safe only under a LIVE key: a test plan never charges real money. Under a test
         # key a live row may be a plan that still bills a real card, so it is not guessed (lead, 12 Nov 2026).
@@ -204,18 +232,30 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if other_mode and not key_live:
             raise StripeUnresolved(other_mode[0]["stripe_subscription_id"])
         rows = {r["stripe_subscription_id"]: r for r in local["stripe_rows"] if r not in other_mode}
-        barn = await db.barns.find_one({"id": personal}, {"_id": 0, "stripe_customer_id": 1}) if personal else None
-        customers = {c for c in [(barn or {}).get("stripe_customer_id")]
-                     + [r.get("stripe_customer_id") for r in rows.values() if r.get("barn_id") == personal] if c}
+        # The person's customers: the personal barn's own, and a personal row's customer that no other barn carries.
+        # A row re-pointed to the personal workspace (billing_barn_for) can carry a facility's customer, stamped on
+        # that barn; its subscriptions, checkouts and pending items are the barn's, never the person's (lead, 12 Nov
+        # 2026). Such a row's own plan is still read below by its subscription id and cancelled as the person's.
+        own = (barn or {}).get("stripe_customer_id")
+        customers = {own} if own else set()
+        for c in {r.get("stripe_customer_id") for r in rows.values() if r.get("barn_id") == personal} - {own, None}:
+            if await db.barns.find_one({"stripe_customer_id": c, "id": {"$ne": personal}}, {"_id": 1}) or \
+                    await db.subscriptions.find_one({"stripe_customer_id": c, "barn_id": {"$ne": personal}}, {"_id": 1}):
+                logger.info("account deletion: customer %s belongs to another barn; not read as %s's", c, user.get("id"))
+                continue
+            customers.add(c)
         if not rows and not customers:
-            return {**local, "stripe": [], "facility": [], "stripe_read": False}
+            return {**local, "stripe": [], "facility": [], "stripe_read": False, "open_checkouts": [], "customers": [],
+                    "key_live": key_live}
         seen: Dict[str, Dict[str, Any]] = {}
         on_personal_customer = set()
         try:
             client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         except Exception as exc:
             logger.exception("account deletion: no Stripe client for %s", user.get("id"))
-            raise StripeReadFailed(str(exc)) from exc
+            raise StripeUnresolved(str(exc)) from exc
+        open_checkouts = await _open_checkouts(client, sorted(customers), key_live, user,
+                                               expire=checkouts == "expire")
         for customer in sorted(customers):
             after = None
             try:
@@ -272,15 +312,125 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                         "current_period_end": p["current_period_end"]} for p in personal_rows],
                    "facility_plans": [{"plan_tier_code": p["plan_tier_code"], "status": p["status"]}
                                       for p in facility_rows]}
-        return {**local, "stripe": personal_rows, "facility": facility_rows, "summary": summary, "stripe_read": True}
+        return {**local, "stripe": personal_rows, "facility": facility_rows, "summary": summary, "stripe_read": True,
+                "open_checkouts": open_checkouts, "customers": sorted(customers), "key_live": key_live}
+
+    async def _open_checkouts(client, customers, key_live: bool, user: Dict[str, Any], *, expire: bool):
+        """The open Checkout sessions of these customers, paged. With ``expire`` each is expired (idempotency key from
+        the user and the session) and an expiry Stripe does not confirm raises StripeReadFailed; what remains open is
+        returned. A customer Stripe reports missing follows the same mode rule as its subscriptions."""
+        still_open = []
+        for customer in customers:
+            after = None
+            try:
+                for _page in range(20):
+                    params = {"customer": customer, "status": "open", "limit": 100,
+                              **({"starting_after": after} if after else {})}
+                    page = client.v1.checkout.sessions.list(params=params)
+                    data = stripe_value(page, "data", []) or []
+                    for session in data:
+                        sid = stripe_value(session, "id")
+                        if expire:
+                            done = client.v1.checkout.sessions.expire(
+                                sid, options={"idempotency_key": f"account-delete-expire:{user['id']}:{sid}"})
+                            if (stripe_value(done, "status") or "") != "expired":
+                                raise StripeReadFailed(f"checkout session {sid} did not expire")
+                        else:
+                            still_open.append(sid)
+                    if not stripe_value(page, "has_more", False) or not data:
+                        break
+                    # Expired sessions leave the "open" list, so expiry starts again from the top until none is
+                    # left open; a report pages on with the cursor.
+                    after = None if expire else stripe_value(data[-1], "id")
+                else:
+                    raise StripeReadFailed("too many checkout sessions to read")
+            except StripeReadFailed:
+                raise
+            except Exception as exc:
+                if _stripe_says_missing(exc) and key_live:
+                    continue
+                if _stripe_says_missing(exc):
+                    raise StripeUnresolved(customer) from exc
+                logger.exception("account deletion: checkout sessions could not be read for %s", user.get("id"))
+                raise StripeReadFailed(str(exc)) from exc
+        return still_open
+
+    async def _delete_pending_items(customers, key_live: bool, user: Dict[str, Any], removed: list) -> list:
+        """Delete the pending invoice items of these customers (the dunning reinstatement fee is one) and return what
+        was removed (id, amount, currency, description), appended to ``removed`` as each is deleted so a later
+        failure can still name them. Stripe adds a customer's pending items to the next invoice it
+        creates for that customer, so a Checkout paid late, after the deletion, would collect them. Run by the
+        person's own deletion after every cancel is confirmed and before the account is deleted, so a refused deletion
+        never waives a fee (lead and Finance, 12 Nov 2026). Deleted ones leave the pending list, so it is read again
+        from the top until none is left. A delete Stripe does not confirm, or a list it cannot answer, raises
+        StripeReadFailed; a customer Stripe reports missing follows the same mode rule as its subscriptions."""
+        if not customers:
+            return removed
+        try:
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        except Exception as exc:
+            raise StripeUnresolved(str(exc)) from exc
+        for customer in customers:
+            try:
+                for _page in range(20):
+                    page = client.v1.invoice_items.list(params={"customer": customer, "pending": True, "limit": 100})
+                    data = stripe_value(page, "data", []) or []
+                    for item in data:
+                        iid = stripe_value(item, "id")
+                        try:
+                            done = client.v1.invoice_items.delete(iid)
+                        except Exception as exc:
+                            if _stripe_says_missing(exc):
+                                continue   # this item is already gone; the list is read again until it is empty
+                            logger.exception("account deletion: pending invoice item %s could not be deleted", iid)
+                            raise StripeReadFailed(str(exc)) from exc
+                        if not stripe_value(done, "deleted", False):
+                            raise StripeReadFailed(f"pending invoice item {iid} was not deleted")
+                        removed.append({"id": iid, "amount": stripe_value(item, "amount"),
+                                        "currency": stripe_value(item, "currency"),
+                                        "description": stripe_value(item, "description")})
+                    if not data:
+                        break
+                else:
+                    raise StripeReadFailed("too many pending invoice items to delete")
+            except StripeReadFailed:
+                raise
+            except Exception as exc:
+                if _stripe_says_missing(exc) and key_live:
+                    continue
+                if _stripe_says_missing(exc):
+                    raise StripeUnresolved(customer) from exc
+                logger.exception("account deletion: pending invoice items could not be removed for %s",
+                                 user.get("id"))
+                raise StripeReadFailed(str(exc)) from exc
+        return removed
+
+    async def _has_pending_items(customers) -> bool:
+        """Whether any of these customers has a pending invoice item (read only, one item per customer)."""
+        if not customers:
+            return False
+        try:
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        except Exception as exc:
+            raise StripeUnresolved(str(exc)) from exc
+        for customer in customers:
+            try:
+                page = client.v1.invoice_items.list(params={"customer": customer, "pending": True, "limit": 1})
+            except Exception as exc:
+                if _stripe_says_missing(exc):
+                    continue
+                raise StripeReadFailed(str(exc)) from exc
+            if stripe_value(page, "data", []):
+                return True
+        return False
 
     async def _cancel_at_stripe(sub: Dict[str, Any], user: Dict[str, Any], request: Request,
                                 already_cancelled: int = 0) -> Dict[str, Any]:
-        """Cancel one plan at Stripe now (no refund, no proration). Returns {"ours": True} when this call cancelled it,
-        or {"ours": False, "stripe": ...} when the call failed and Stripe, read back, says it is already cancelled.
-        Raises 409 unless Stripe says the plan is cancelled. Writes nothing locally."""
+        """Cancel one plan at Stripe now (no refund, no proration). Returns {"ours": True} when this call cancelled it
+        (its reply says so, or a read-back after a lost reply finds our own cancellation comment), or {"ours": False,
+        "stripe": ...} when Stripe, read back, says someone else cancelled it. Raises 409 unless Stripe says the plan
+        is cancelled. Writes nothing locally."""
         sid = sub["stripe_subscription_id"]
-        key = cancel_idempotency_key(user["id"], sid)
         if not stripe_live_session_enabled("portal"):
             await audit.record(
                 action="account.deletion_blocked", user=user, request=request, resource_type="user",
@@ -294,12 +444,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             client = stripe_client(os.environ.get("STRIPE_API_KEY"))
             # invoice_now and prorate false: nothing is billed or credited for the time left (founder, 12 Nov 2026).
             # Stripe also stops collecting the plan's open invoices once it is cancelled.
+            # No idempotency key: a cancel is a DELETE, where Stripe ignores one. A repeat on a cancelled plan errors,
+            # and the read-back below decides.
             result = client.v1.subscriptions.cancel(
                 sid, params={"invoice_now": False, "prorate": False,
-                             "cancellation_details": {"comment": "Account deleted by its owner"}},
-                options={"idempotency_key": key})
+                             "cancellation_details": {"comment": DELETION_CANCEL_COMMENT}})
             if (stripe_value(result, "status") or "").strip().lower() == "canceled":
-                return {"ours": True, "key": key}
+                return {"ours": True, "confirmed_by": "reply"}
             read_back = None
         except Exception:
             logger.exception("account deletion: Stripe cancel of %s for %s failed or its outcome is unknown",
@@ -307,7 +458,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             read_back = None
             if client is not None:
                 try:
-                    read_back = _judged(client.v1.subscriptions.retrieve(sid))
+                    raw = client.v1.subscriptions.retrieve(sid)
+                    read_back = _judged(raw)
+                    if (read_back.get("status") or "").strip().lower() == "canceled" and \
+                            _cancelled_by_us(raw, DELETION_CANCEL_COMMENT):
+                        return {"ours": True, "confirmed_by": "read_back"}   # our cancel, its reply lost
                 except Exception:
                     logger.exception("account deletion: could not read back Stripe subscription %s", sid)
             if read_back and (read_back.get("status") or "").strip().lower() == "canceled":
@@ -354,7 +509,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             resource_type="subscription", resource_id=sid, outcome="success",
             metadata={"stripe_subscription_id": sid, "plan_tier_code": sub.get("plan_tier_code"),
                       "previous_status": sub.get("status"), "refund": False, "prorate": False,
-                      "idempotency_key": outcome["key"]},
+                      "confirmed_by": outcome["confirmed_by"]},
         )
 
     @router.get("/account/deletion-check")
@@ -415,17 +570,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
             )
             raise HTTPException(409, {"code": gate["reason_code"], "message": gate["message"]})
 
-        try:
-            billing = await _billing_from_stripe(user)
-        except (StripeReadFailed, StripeUnresolved) as exc:
-            unresolved = isinstance(exc, StripeUnresolved)
-            code = REASON_STRIPE_UNRESOLVED if unresolved else REASON_STRIPE_UNREAD
-            await audit.record(
-                action="account.deletion_blocked", user=user, request=request, resource_type="user",
-                resource_id=user["id"], outcome="denied", metadata={"reason_code": code},
-            )
-            raise HTTPException(409, {"code": code,
-                                      "message": STRIPE_UNRESOLVED_MESSAGE if unresolved else STRIPE_UNREAD_MESSAGE})
+        async def read(checkouts: str) -> Dict[str, Any]:
+            try:
+                return await _billing_from_stripe(user, checkouts=checkouts)
+            except (StripeReadFailed, StripeUnresolved) as exc:
+                unresolved = isinstance(exc, StripeUnresolved)
+                code = REASON_STRIPE_UNRESOLVED if unresolved else REASON_STRIPE_UNREAD
+                await audit.record(
+                    action="account.deletion_blocked", user=user, request=request, resource_type="user",
+                    resource_id=user["id"], outcome="denied", metadata={"reason_code": code},
+                )
+                message = STRIPE_UNRESOLVED_MESSAGE if unresolved else STRIPE_UNREAD_MESSAGE
+                if checkouts == "expire" and not unresolved:
+                    message = STRIPE_UNREAD_AFTER_EXPIRY_MESSAGE   # open checkouts may already have been closed
+                raise HTTPException(409, {"code": code, "message": message})
+
+        # Refusals that need no change at Stripe come first, from a read that changes nothing; only then are open
+        # checkouts expired and the plans read again, so a refused deletion leaves an open checkout alone.
+        billing = await read("report")
         if billing["facility"]:
             await audit.record(
                 action="account.deletion_blocked", user=user, request=request, resource_type="user",
@@ -435,7 +597,33 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if billing["store"] and not body.acknowledge_store_subscription:
             raise HTTPException(409, {"code": REASON_STORE_SUBSCRIPTION_ACK, "message": STORE_ACK_MESSAGE,
                                       "store_subscriptions": billing["summary"]["store_subscriptions"]})
-        ours = []
+        # Under a live key the self-service switch is checked once, before the first write at Stripe, whenever there
+        # is anything to change there (an open checkout, a plan, a pending item): a refusal then changes nothing
+        # (lead, 12 Nov 2026).
+        if billing["stripe_read"] and not stripe_live_session_enabled("portal"):
+            try:
+                anything = bool(billing["open_checkouts"] or billing["stripe"]) or \
+                    await _has_pending_items(billing["customers"])
+            except (StripeReadFailed, StripeUnresolved):
+                anything = True
+            if anything:
+                await audit.record(
+                    action="account.deletion_blocked", user=user, request=request, resource_type="user",
+                    resource_id=user["id"], outcome="denied",
+                    metadata={"reason_code": REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE, "step": "before_stripe_writes"},
+                )
+                raise HTTPException(409, {"code": REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE,
+                                          "message": CANCEL_UNAVAILABLE_MESSAGE if billing["stripe"]
+                                          else STRIPE_CHANGES_UNAVAILABLE_MESSAGE, "plans_cancelled": 0})
+        if billing["stripe_read"]:
+            billing = await read("expire")
+            if billing["facility"]:
+                raise HTTPException(409, {"code": REASON_FACILITY_PLAN_PAYER, "message": FACILITY_PLAN_MESSAGE})
+        ours, waived, deleted = [], [], False
+
+        def _waived_record():
+            return [{k: w[k] for k in ("amount", "currency", "description")} for w in waived]
+
         try:
             # Each confirmed cancel is recorded before the next plan is tried, so a later plan's failure (whose 409
             # names the plans already cancelled) never leaves a cancellation of ours unrecorded.
@@ -444,8 +632,32 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 if outcome["ours"]:
                     ours.append(sub["stripe_subscription_id"])
                 await _record_cancel(sub, outcome, user, request)
+            # Then the pending invoice items, so no later invoice on the customer collects them; what is removed is
+            # waived, not refunded, and named in the deletion's audit row (lead, 12 Nov 2026).
+            if billing["stripe_read"]:
+                try:
+                    await _delete_pending_items(billing["customers"], billing["key_live"], user, waived)
+                except (StripeReadFailed, StripeUnresolved):
+                    await audit.record(
+                        action="account.deletion_blocked", user=user, request=request, resource_type="user",
+                        resource_id=user["id"], outcome="denied",
+                        metadata={"reason_code": REASON_DELETION_INCOMPLETE, "step": "pending_invoice_items",
+                                  "plans_cancelled": len(ours), "pending_invoice_items_waived": _waived_record()},
+                    )
+                    raise HTTPException(409, {"code": REASON_DELETION_INCOMPLETE,
+                                              "message": DELETION_INCOMPLETE_MESSAGE if ours
+                                              else DELETION_NOT_FINISHED_MESSAGE,
+                                              "plans_cancelled": len(ours)})
             result = await anonymize_and_deactivate_user(db, user, performed_by=user, reason=body.reason)
-            await revoke_all_user_refresh_tokens(db, user["id"])
+            deleted = True
+            # From here the account is deleted: a failure must not say otherwise. Its tokens are already refused
+            # (get_current_user ends a deleted account's session), so revoking them is best-effort (review, 12 Nov).
+            tokens_revoked = True
+            try:
+                await revoke_all_user_refresh_tokens(db, user["id"])
+            except Exception:
+                tokens_revoked = False
+                logger.exception("account deletion: refresh tokens of deleted account %s not revoked", user.get("id"))
             await audit.record(
                 action="account.deletion_completed",
                 user=user,
@@ -453,17 +665,27 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 resource_type="user",
                 resource_id=user["id"],
                 metadata={"initiated_by": "self", "reason": body.reason, "cancelled_stripe_subscriptions": ours,
-                          "store_subscription_acknowledged": bool(billing["store"])},
+                          "store_subscription_acknowledged": bool(billing["store"]),
+                          "pending_invoice_items_waived": _waived_record(), "sessions_ended": tokens_revoked},
             )
         except HTTPException:
             raise   # a cancel's own refusal, which already says which plans were cancelled
         except Exception:
-            if not ours:
-                raise
-            # The plan is cancelled at Stripe and cannot be un-cancelled; say so, and let a retry finish (Stripe, read
-            # again, no longer lists it as able to charge).
-            logger.exception("account deletion: %s's plan was cancelled but the deletion did not finish", user.get("id"))
-            raise HTTPException(409, {"code": REASON_DELETION_INCOMPLETE, "message": DELETION_INCOMPLETE_MESSAGE,
+            if deleted or (not ours and not waived):
+                raise   # nothing changed at Stripe, or the account is already deleted (never reported as not deleted)
+            # A plan cancelled or a fee waived at Stripe cannot be undone; say so, record what was waived, and let a
+            # retry finish (Stripe, read again, no longer lists either).
+            logger.exception("account deletion: %s's Stripe changes were made but the deletion did not finish",
+                             user.get("id"))
+            if waived:
+                await audit.record(
+                    action="account.deletion_blocked", user=user, request=request, resource_type="user",
+                    resource_id=user["id"], outcome="denied",
+                    metadata={"reason_code": REASON_DELETION_INCOMPLETE, "step": "account",
+                              "plans_cancelled": len(ours), "pending_invoice_items_waived": _waived_record()},
+                )
+            raise HTTPException(409, {"code": REASON_DELETION_INCOMPLETE,
+                                      "message": DELETION_INCOMPLETE_MESSAGE if ours else DELETION_NOT_FINISHED_MESSAGE,
                                       "plans_cancelled": len(ours)})
         return {"ok": True, **result, "plans_cancelled": len(ours)}
 
@@ -501,7 +723,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             )
             raise HTTPException(409, {"code": code, "message": STRIPE_UNREAD_OTHER_MESSAGE if code == REASON_STRIPE_UNREAD
                                       else STRIPE_UNRESOLVED_OTHER_MESSAGE})
-        for rows, code, message in ((target_billing["stripe"] + target_billing["facility"], REASON_SUBSCRIPTION_IN_FORCE,
+        for rows, code, message in ((target_billing["open_checkouts"], REASON_CHECKOUT_OPEN, CHECKOUT_OPEN_OTHER_MESSAGE),
+                                    (target_billing["stripe"] + target_billing["facility"], REASON_SUBSCRIPTION_IN_FORCE,
                                      IN_FORCE_MESSAGE),
                                     (target_billing["store"], REASON_STORE_SUBSCRIPTION_IN_FORCE, STORE_IN_FORCE_MESSAGE)):
             if rows:

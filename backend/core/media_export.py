@@ -29,8 +29,9 @@ MANIFEST_VERSION = 1
 CLASS_HORSE_DOCUMENT = "horse_document"
 RULE = ("Includes every document on this horse that you can download today, as the original file, newest first. "
         "Revoked documents, earlier versions kept privately and your own unfinished uploads are listed with the reason "
-        "they are left out. Links expire after %d minutes; export again for fresh ones. A file kept in private recovery "
-        "has a download path instead of a link: open it while signed in to EquineSync, which checks it as it is served."
+        "they are left out. Links expire after %d minutes; export again for fresh ones. A file EquineSync serves itself "
+        "(one kept in private recovery, or one whose filename is not shown to you) has a download path instead of a "
+        "link: open it while signed in to EquineSync, which checks it as it is served."
         % hdocs.READ_TTL_MINUTES)
 # Classes a later release adds; named so the manifest never claims completeness.
 NOT_YET_COVERED = [
@@ -124,8 +125,9 @@ def _entry(row: Dict[str, Any], horse_id: str, provider, safe: Dict[str, Any]) -
              "supersedes_document_id": row.get("supersedes_document_id"),
              "superseded_by_document_id": row.get("superseded_by_document_id"),
              "checksum": _checksum(row)}
-    if row.get("storage_provider") == "protected_recovery":
-        # The API serves these bytes itself; there is no storage link.
+    if row.get("storage_provider") == "protected_recovery" or (row.get("filename") and not safe.get("filename")):
+        # The API serves these bytes itself: there is no storage link, or (FD11) the link's key would carry a
+        # filename this reader is not given.
         entry["download_path"] = f"/horses/{horse_id}/documents/{row['id']}/download"
     else:
         entry["url"] = provider.prepare_read(key=row["storage_key"], ttl_minutes=hdocs.READ_TTL_MINUTES)

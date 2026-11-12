@@ -70,6 +70,17 @@ def amount_cents(raw: Any) -> Optional[int]:
     return int(cents)
 
 
+def removal_reason(reason: Optional[str]) -> Optional[str]:
+    """The reason given for removing (archiving) an expense, trimmed; ``None`` when none was given.
+
+    Founder, 12 Nov 2026 (FF-36-R005 item 3f): "Explanation for removing an expense is optional, but it is recommended
+    to support transparency principal". So a removal never needs one; a reason that is given is kept with the expense
+    (``archive_reason``) and, through the archived record, in the audit entry. The request model caps it at
+    ``MAX_REASON`` characters."""
+    why = (reason or "").strip()
+    return why or None
+
+
 def carries_state(record: Dict[str, Any]) -> bool:
     """True once an expense has an original, corrections or a review status."""
     return any(key in record for key in ("original", "corrections", "review_status"))

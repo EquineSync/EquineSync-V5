@@ -5,6 +5,7 @@ import { activeBarn, api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import ExpenseCorrectionSheet from "../components/ExpenseCorrectionSheet";
+import ExpenseArchiveSheet from "../components/ExpenseArchiveSheet";
 import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
 import { ROLE_GROUPS } from "../lib/permissions";
@@ -46,13 +47,17 @@ function ScopedExpenses() {
   const [exportingQuickBooks, setExportingQuickBooks] = useState(false);
   const [quickBooksManifest, setQuickBooksManifest] = useState(null);
   const [correctionsEnabled, setCorrectionsEnabled] = useState(false);
+  const [archiving, setArchiving] = useState(null);
+  // Where focus goes when the Archive sheet closes: the row's own button, or Refresh once a reload has replaced the row.
+  const archiveOpener = useRef(null);
+  const refreshButton = useRef(null);
   const [correcting, setCorrecting] = useState(null);
 
   const request = useRef(0);
   const exporting = useRef(false);
   const { user, barnId, requestConfig, capture, locked } = useOperationalContext(() => {
     setRecords([]); setExpenseReport(null); setQuickBooksManifest(null); setAddOpen(false); setLoading(false);
-    setCorrectionsEnabled(false); setCorrecting(null);
+    setCorrectionsEnabled(false); setCorrecting(null); setArchiving(null);
   });
   const permitted = Boolean(user?.id && barnId && !isMinorAccount(user) && ROLE_GROUPS.financial.includes(user?.role));
   const load = useCallback(async () => {
@@ -173,6 +178,16 @@ function ScopedExpenses() {
     }
   };
 
+  // FF-36-R005 slice D (switch on): the Archive sheet sends the optional reason; its errors stay on the sheet.
+  const archiveWithReason = async (record, reason) => {
+    const current = capture();
+    await api.delete(`/feature-modules/expenses/records/${record.id}`, { ...requestConfig, ...(reason ? { data: { reason } } : {}) });
+    if (!current()) return;
+    setArchiving(null);
+    toast.success("Archived");
+    load();
+  };
+
   if (!permitted || locked) return <div data-testid="expenses-page"><PageHeader title="Expenses" /><Card hover={false}>Expenses are unavailable in this account or facility context.</Card></div>;
 
   return (
@@ -183,7 +198,7 @@ function ScopedExpenses() {
         subtitle="Track feed, bedding, labor, vet, farrier, maintenance, and show expenses. Expense totals stay separate from invoices; no profit or loss is calculated."
         action={
           <div className="flex items-center gap-3">
-            <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="expenses-refresh">
+            <button ref={refreshButton} onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="expenses-refresh">
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="expenses-add">
@@ -339,7 +354,8 @@ function ScopedExpenses() {
                         Correct
                       </button>
                     )}
-                    <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink">
+                    <button type="button" onClick={(e) => { if (!correctionsEnabled) { archiveRecord(record); return; } archiveOpener.current = e.currentTarget; setArchiving(record); }}
+                      className="text-[12px] text-equine-clay hover:text-equine-ink" data-testid={`expense-archive-${record.id}`}>
                       Archive
                     </button>
                   </div>
@@ -358,6 +374,17 @@ function ScopedExpenses() {
           onSubmit={(payload) => correctRecord(correcting, payload)}
           onClose={() => setCorrecting(null)}
           onReload={() => { setCorrecting(null); load(); }}
+        />
+      )}
+
+      {archiving && (
+        <ExpenseArchiveSheet
+          key={archiving.id}
+          record={archiving}
+          opener={archiveOpener.current}
+          fallbackFocus={refreshButton}
+          onSubmit={(reason) => archiveWithReason(archiving, reason)}
+          onClose={() => setArchiving(null)}
         />
       )}
 
