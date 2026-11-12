@@ -597,8 +597,8 @@ def test_the_expense_list_says_corrections_are_on_only_when_they_are(client, bar
     assert client.get("/api/feature-modules/expenses", headers=people["manager"]).json()["corrections_enabled"] is True
 
 
-# "sNaN" passes the shared finite check (float() cannot read it) but is not a finite decimal; "25.999" and "1e20"
-# are finite numbers the expense report still holds (a fraction of a cent; past the exact-integer limit).
+# "sNaN" passes the shared finite check (float() cannot read it), so only the cents reader refuses it; "25.999" and
+# "1e20" are finite numbers the expense report still holds (a fraction of a cent; past the exact-integer limit).
 @pytest.mark.parametrize("amount", ["$30", "30,00", "abc", True, "NaN", "sNaN", "25.999", 25.999, "1e20"])
 def test_a_corrected_amount_the_reports_cannot_read_is_refused_and_writes_nothing(client, barn, on, amount):
     db, people = barn
@@ -607,6 +607,19 @@ def test_a_corrected_amount_the_reports_cannot_read_is_refused_and_writes_nothin
     refused = _patch(client, people["manager"], made["id"], {"amount": amount}, "receipt")
     assert refused.status_code == 422 and "must be a number" in refused.text
     assert _stored(db, made["id"]) == before
+
+
+@pytest.mark.parametrize("raw", [float("nan"), "NaN", "-NaN", "sNaN", float("inf"), "-Infinity", "25.999", "1e20", True, None, "", "$30"])
+def test_the_cents_reader_holds_what_the_report_holds_and_never_raises(raw):
+    # A quiet NaN (a stored original, say) must read as unavailable: comparing it to the limit would raise.
+    from core.expense_corrections import amount_cents
+    assert amount_cents(raw) is None
+
+
+@pytest.mark.parametrize("raw,cents", [(25, 2500), ("25.99", 2599), (-4.5, -450), ("90071992547409.91", 9007199254740991)])
+def test_the_cents_reader_reads_whole_cents_up_to_the_limit(raw, cents):
+    from core.expense_corrections import amount_cents
+    assert amount_cents(raw) == cents
 
 
 @pytest.mark.parametrize("amount,cents", [(30.5, 3050), ("31", 3100), ("25.99", 2599)])
