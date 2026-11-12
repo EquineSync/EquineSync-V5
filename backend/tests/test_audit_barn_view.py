@@ -206,3 +206,32 @@ def test_the_adult_owners_reason_is_masked_alongside_so_removed_marks_no_minor()
     assert row["metadata"]["reason"] == OWNER_REVOKE_REASON   # a copy
     support = {"id": "y", "role": "admin", "platform_role": "support_admin"}
     assert view.shown(row, support) is row                    # a platform reader: the full record
+
+
+# P2 (lead, 12 Nov 2026): client-request rows written before P2 in a provider's workspace.
+
+def test_older_client_request_rows_tell_a_barn_reader_nothing_about_the_address(client, isolated_app_database):
+    db = isolated_app_database
+    barn = "au-practice"
+    _readers(db, barn)
+    created = {"id": "a-old-created", "ts": "2026-11-01T00:00:00+00:00", "barn_id": barn, "actor_user_id": "vet-x",
+               "action": "provider_client_request.created", "resource_type": "provider_client_request",
+               "resource_id": "pcr-old", "outcome": "success",
+               "metadata": {"owner_user_id": "minor-x", "awaiting_signup": False, "provider_category": "vet",
+                            "mail_status": "not_sent"}}
+    resolved = {"id": "a-old-resolved", "ts": "2026-11-01T00:00:01+00:00", "barn_id": barn, "actor_user_id": "vet-x",
+                "action": "minor_communication.delivery_resolved", "resource_type": "provider_client_request",
+                "resource_id": "pcr-old", "outcome": "success", "metadata": {"minors": 1, "held": 1}}
+    db.audit_log.insert_many([dict(created), dict(resolved)])
+    for uid in BARN_READERS:
+        served = _served(client, uid, barn)
+        assert set(served) == {"provider_client_request.created"}, (uid, set(served))
+        assert served["provider_client_request.created"]["metadata"] == {"provider_category": "vet"}, uid
+        headers = {"Authorization": "Bearer " + create_token(uid, READERS[uid][0], barn), "X-Active-Barn": barn}
+        page = client.get("/api/audit-logs", headers=headers,
+                          params={"resource_type": "provider_client_request", "limit": 200}).json()
+        assert page["total"] == len(page["items"]) == 1, (uid, page["total"])   # the total counts what is served
+    for uid in PLATFORM_READERS:
+        served = _served(client, uid, barn)
+        assert served["provider_client_request.created"]["metadata"] == created["metadata"], uid
+        assert served["minor_communication.delivery_resolved"]["metadata"] == resolved["metadata"], uid

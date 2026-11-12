@@ -13,8 +13,10 @@ For a barn reader:
 - ``MINOR_ID_KEYS`` are dropped: ``on_behalf_of`` on ``provider_dormancy.owner_revoked`` maps each horse to the minor
   a guardian acted for.
 - ``HIDDEN_BY_ACTION`` keys are dropped from that action's metadata. ``provider_client_request.created`` is recorded
-  in the sending provider's workspace with ``owner_user_id`` and ``awaiting_signup``; a provider's own practice staff
-  must not learn from them whether a client's address has an account, or its id (P2, the lead, 12 Nov 2026).
+  in the sending provider's workspace with ``owner_user_id`` and ``awaiting_signup`` (and, before P2, the
+  ``mail_status`` that read "not_sent" for a held minor); a provider's own practice staff must not learn from them
+  whether a client's address has an account, or its id (P2, the lead, 12 Nov 2026). ``ROWS_HIDDEN_FROM_BARN`` are
+  left out of a barn reader's query altogether.
 
 For the guardian flows, that is the whole claim: the guardian's stated reason and the minor's id. A barn's own
 managers may still learn from other fields that a horse's owner is a minor and that a guardian acted (the actor fields
@@ -25,7 +27,7 @@ the guardian flows and pins exactly what a barn reader is served, those known li
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from core.permissions import is_platform_admin
 
@@ -35,7 +37,20 @@ MASKED_REASONS = frozenset({"guardian_revoked_dormant_provider", "owner_revoked_
 
 MINOR_ID_KEYS = frozenset({"on_behalf_of"})
 
-HIDDEN_BY_ACTION = {"provider_client_request.created": frozenset({"owner_user_id", "awaiting_signup"})}
+HIDDEN_BY_ACTION = {"provider_client_request.created": frozenset({"owner_user_id", "awaiting_signup", "mail_status"})}
+
+# Rows a barn reader is not served at all. Before P2 a minor's delivery_resolved row for a client request was filed
+# in the provider's workspace; its existence said the address was a minor's account. New ones are filed with the
+# platform; these are the ones already written (audit rows are never rewritten).
+ROWS_HIDDEN_FROM_BARN = (
+    {"action": "minor_communication.delivery_resolved", "resource_type": "provider_client_request"},
+)
+
+
+def hidden_rows_clause(user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The ``$nor`` entries that leave out ROWS_HIDDEN_FROM_BARN for a barn reader; none for a platform reader. In
+    the query, so the total counts only what the reader is served."""
+    return [] if is_platform_admin(user) else [dict(row) for row in ROWS_HIDDEN_FROM_BARN]
 
 
 def _shown(value: Any) -> Any:

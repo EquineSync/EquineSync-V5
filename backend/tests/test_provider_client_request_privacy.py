@@ -124,8 +124,9 @@ def test_an_owner_reached_at_a_new_address_is_not_linked_to_the_old_one():
 
 
 def test_the_providers_workspace_audit_rows_read_the_same_for_every_address(monkeypatch):
-    """What a reader of the provider's own workspace audit log is shown per request, rows and metadata, is the same
-    for an adult's account, no account and a minor's; the minor's delivery_resolved row is filed with the platform."""
+    """What a reader of the provider's own workspace audit log is shown per request, rows and metadata, and what the
+    provider's own data export lists, are the same for an adult's account, no account and a minor's; the minor's
+    delivery_resolved row is a platform system row."""
     from core import audit as core_audit
     allowed = set(inspect.signature(core_audit.build_entry).parameters)
     rows = []
@@ -145,6 +146,15 @@ def test_the_providers_workspace_audit_rows_read_the_same_for_every_address(monk
     minor_rows = [r for r in rows if r["resource_id"] == ids["held"]
                   and r["action"] == "minor_communication.delivery_resolved"]
     assert minor_rows and {r["barn_id"] for r in minor_rows} == {core_audit.PLATFORM_AUDIT_BARN_ID}
+    assert {r["actor_user_id"] for r in minor_rows} == {None}                   # a system row, not the provider's
+    assert {r["metadata"]["sender_user_id"] for r in minor_rows} == {PROVIDER["id"]}   # platform staff still see who
+
+    # The provider's own data export lists their actor rows in their barn and the platform's
+    # (core/account_lifecycle.py, audit_log_about_me): the same per request whatever the address.
+    def exported(request_id):
+        return sorted(r["action"] for r in rows if r["actor_user_id"] == PROVIDER["id"] and r["resource_id"] == request_id
+                      and r["barn_id"] in (PROVIDER["barn_id"], core_audit.PLATFORM_AUDIT_BARN_ID))
+    assert exported(ids["known"]) == exported(ids["unknown"]) == exported(ids["held"]) != []
 
 
 def test_cancel_answers_with_the_provider_view():
