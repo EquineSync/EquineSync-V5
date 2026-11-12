@@ -159,7 +159,12 @@ def test_landing_capability_matrix_keeps_horse_passport_and_gated_claims_visible
         "horse ledger and horse passport",
         "Horse Ledger & Passport",
         "Getting started",
-        "Nothing here is a promise about later.",
+        # The table is written against the build plan (founder, 11 Nov 2026),
+        # so the section no longer says that nothing in it is a promise about
+        # later: that would only be true if every row were true in production
+        # on the day the page went live. The sentence that remains carries the
+        # point of the section.
+        "Some of it simply needs your horses, your people or your payment provider before it can do its job.",
         # The matrix must keep naming a precondition the reader has to meet
         # before a capability works, which is now the whole point of it;
         # "Needs setup" is the customer-facing wording, provider_required

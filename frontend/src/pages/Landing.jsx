@@ -439,7 +439,7 @@ export default function Landing() {
               What's there the moment you sign in, and what needs your setup first.
             </h2>
             <p className="mt-5 text-[15px] md:text-base leading-relaxed text-white/65 max-w-2xl">
-              Nothing here is a promise about later. Some of it simply needs your horses, your people or your payment provider before it can do its job.
+              Some of it simply needs your horses, your people or your payment provider before it can do its job.
             </p>
           </div>
 
