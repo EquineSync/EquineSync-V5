@@ -233,8 +233,8 @@ def test_a_session_moved_off_the_grant_gives_its_period_back(client, db, lead, c
 
 @pytest.mark.parametrize("period, path", [
     ("p20990110", "period_used.p20990110"), ("state", None), ("p2099011", None), ("p20990110.x", None),
-    ("$where", None), (None, None), (7, None)],
-    ids=["a-period", "a-field", "short", "dotted", "operator", "none", "number"])
+    ("$where", None), (None, None), (7, None), ("p20990110\n", None)],
+    ids=["a-period", "a-field", "short", "dotted", "operator", "none", "number", "trailing-newline"])
 def test_only_a_period_shaped_mark_becomes_a_field_path(period, path):
     # The period comes from the stored session and is used to build a field path: only "p" and 8 digits is used.
     import asyncio
@@ -248,9 +248,12 @@ def test_only_a_period_shaped_mark_becomes_a_field_path(period, path):
 
         async def find_one(self, *args, **kwargs):
             return None
-    store = Store()
-    asyncio.run(secondary._release({"training": store, secondary.GRANTS: store}, "tsg_x", "trn_x", "h1", TODAY, None,
-                                   period))
+    class Db:   # db.training and db[GRANTS], as the store is read
+        training = Store()
+
+        def __getitem__(self, name):
+            return self.training
+    asyncio.run(secondary._release(Db(), "tsg_x", "trn_x", "h1", TODAY, None, period))
     paths = [k for filt, update in sent for k in update.get("$inc", {}) if k.startswith("period_used")]
     assert paths == ([path] if path else [])
     assert sent[0][1] == {"$unset": {"secondary_grant_id": "", "secondary_grant_period": ""}}

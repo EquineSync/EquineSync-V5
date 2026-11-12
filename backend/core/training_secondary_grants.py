@@ -46,7 +46,7 @@ AS_OWNER, AS_LEAD = "owner", "lead_trainer"
 SESSIONS_USED, WINDOW_PASSED = "sessions_used", "window_passed"
 LABEL_LIMIT, SESSION_LIMIT_MAX, REASON_LIMIT = 40, 200, 500
 PERIOD_MONTHS = {"month": 1, "quarter": 3, "year": 12}
-_PERIOD_KEY = re.compile(r"^p\d{8}$")
+_PERIOD_KEY = re.compile(r"p[0-9]{8}")   # fullmatch: no trailing newline, no non-ASCII digits
 
 GRANT_REFUSED = "Only the horse's owner or its current lead trainer can give a trainer this permission."
 END_REFUSED = "Only the trainer it was given to, whoever gave it, the horse's owner or its lead trainer can end this."
@@ -525,7 +525,7 @@ async def _release(db, grant_id: str, session_id: str, horse_id: Optional[str], 
         return
     await db[GRANTS].update_one({"id": grant_id, "sessions_used": {"$gt": 0}}, {"$inc": {"sessions_used": -1}},
                                 session=session)
-    if isinstance(period, str) and _PERIOD_KEY.match(period):  # a repeating grant: that period gets its session back
+    if isinstance(period, str) and _PERIOD_KEY.fullmatch(period):  # a repeating grant: that period gets its session back
         await db[GRANTS].update_one({"id": grant_id, f"period_used.{period}": {"$gt": 0}},
                                     {"$inc": {f"period_used.{period}": -1}}, session=session)
     row = await db[GRANTS].find_one({"id": grant_id, "state": ENDED, "ended_reason": SESSIONS_USED}, {"_id": 0},
