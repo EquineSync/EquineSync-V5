@@ -688,7 +688,7 @@ def test_an_item_already_gone_does_not_skip_the_customers_other_items(client, is
 def test_a_partial_failure_still_names_what_was_waived(client, isolated_app_database, stripe):
     db = isolated_app_database
     user, headers = _owner(client, db)
-    first, second = sorted([_item(stripe), _item(stripe)])
+    first, second = _item(stripe), _item(stripe)    # the fake lists items in insertion order
     stripe.items_refuse.add(second)
     r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "account_deletion_incomplete"
@@ -740,3 +740,47 @@ def test_a_stale_active_event_for_a_plan_the_deletion_cancelled_changes_nothing(
     assert db.subscriptions.find_one({"stripe_subscription_id": sid})["status"] == "canceled"
     barn = db.barns.find_one({"id": workspace}, {"_id": 0, "subscription_id": 1}) or {}
     assert barn.get("subscription_id") != sid and stripe.cancels == []
+
+
+def test_a_paid_event_that_completes_a_failed_cancel_still_marks_the_payment(client, isolated_app_database, stripe):
+    """An unpaid (incomplete) event's cancel fails and inserts the row with no payment marker; the active event that
+    later completes the cancel must mark the payment (review, 12 Nov 2026)."""
+    db = isolated_app_database
+    user = _deleted_owner(client, db)
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "incomplete"}
+
+    def event(status):
+        return {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": "customer.subscription.updated", "created": int(time.time()),
+                "data": {"object": {"id": sid, "status": status, "customer": "cus_personal",
+                                    "created": int(time.time()),
+                                    "metadata": {"barn_id": personal_workspace_id(user), "owner_user_id": user["id"],
+                                                 "plan_tier_code": "individual_owner"},
+                                    "items": {"data": [{"price": {"id": "price_x", "unit_amount": 4900}}]}}}}
+    stripe.cancel_outcomes = ["raise"]
+    assert client.post("/api/webhook/stripe-subscriptions", json=event("incomplete")).status_code == 502
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["owner_deleted_cancel_failed_at"] and "owner_deleted_payment_at" not in row
+    stripe.subs[sid]["status"] = "active"
+    assert client.post("/api/webhook/stripe-subscriptions", json=event("active")).status_code == 200
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["status"] == "canceled" and row["canceled_reason"] == "owner_deleted_before_payment"
+    assert row["owner_deleted_payment_at"] and "owner_deleted_cancel_failed_at" not in row
+
+
+def test_a_token_revoke_failing_after_the_account_is_deleted_still_reports_it_deleted(
+        client, isolated_app_database, stripe, monkeypatch):
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    _item(stripe)
+    import routes.account as account_routes
+
+    async def fails(*args, **kwargs):
+        raise RuntimeError("database hiccup")
+    monkeypatch.setattr(account_routes, "revoke_all_user_refresh_tokens", fails)
+    r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
+    assert r.status_code == 200, r.text
+    assert _deleted(db, user)
+    done = db.audit_log.find_one({"action": "account.deletion_completed", "resource_id": user["id"]})
+    assert done["metadata"]["sessions_ended"] is False and len(done["metadata"]["pending_invoice_items_waived"]) == 1
+    assert not db.audit_log.find_one({"action": "account.deletion_blocked", "resource_id": user["id"]})

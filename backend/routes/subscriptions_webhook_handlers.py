@@ -817,12 +817,15 @@ async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_sub
                 ((seen.get("cancellation_details") or {}).get("comment") or "") == DELETED_OWNER_CANCEL_COMMENT
         except Exception:
             logger.exception("deleted-owner plan: could not read back %s", stripe_subscription_id)
+    # The payment marker is set with $min on an existing row too: an unpaid event's failed cancel can insert the row
+    # first, and the paid event that later completes the cancel must still mark it; an earlier marker is kept
+    # (review, 12 Nov 2026).
+    marker = {"$min": {"owner_deleted_payment_at": now}} if paid_after else {}
     if status != "canceled":
         await db.subscriptions.update_one(
             {"stripe_subscription_id": stripe_subscription_id},
             {"$set": {**base, "owner_deleted_cancel_failed_at": now},
-             "$setOnInsert": {"status": status or "active", "created_at": now,
-                              **({"owner_deleted_payment_at": now} if paid_after else {})}},
+             "$setOnInsert": {"status": status or "active", "created_at": now}, **marker},
             upsert=True)
         raise _TransientStripeError(f"could not cancel {stripe_subscription_id} for a deleted owner")
     canceled_at = now if ours else (_ts_to_iso(seen.get("canceled_at")) or now)
@@ -834,7 +837,7 @@ async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_sub
     await db.subscriptions.update_one(
         {"stripe_subscription_id": stripe_subscription_id},
         {"$set": fields,
-         "$setOnInsert": {"created_at": now, **({"owner_deleted_payment_at": now} if paid_after else {})},
+         "$setOnInsert": {"created_at": now}, **marker,
          "$unset": {"owner_deleted_cancel_failed_at": ""}},
         upsert=True)
     if ours:

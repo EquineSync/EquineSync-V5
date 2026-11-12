@@ -563,7 +563,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             billing = await read("expire")
             if billing["facility"]:
                 raise HTTPException(409, {"code": REASON_FACILITY_PLAN_PAYER, "message": FACILITY_PLAN_MESSAGE})
-        ours, waived = [], []
+        ours, waived, deleted = [], [], False
 
         def _waived_record():
             return [{k: w[k] for k in ("amount", "currency", "description")} for w in waived]
@@ -593,7 +593,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                               else DELETION_NOT_FINISHED_MESSAGE,
                                               "plans_cancelled": len(ours)})
             result = await anonymize_and_deactivate_user(db, user, performed_by=user, reason=body.reason)
-            await revoke_all_user_refresh_tokens(db, user["id"])
+            deleted = True
+            # From here the account is deleted: a failure must not say otherwise. Its tokens are already refused
+            # (get_current_user ends a deleted account's session), so revoking them is best-effort (review, 12 Nov).
+            tokens_revoked = True
+            try:
+                await revoke_all_user_refresh_tokens(db, user["id"])
+            except Exception:
+                tokens_revoked = False
+                logger.exception("account deletion: refresh tokens of deleted account %s not revoked", user.get("id"))
             await audit.record(
                 action="account.deletion_completed",
                 user=user,
@@ -602,13 +610,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 resource_id=user["id"],
                 metadata={"initiated_by": "self", "reason": body.reason, "cancelled_stripe_subscriptions": ours,
                           "store_subscription_acknowledged": bool(billing["store"]),
-                          "pending_invoice_items_waived": _waived_record()},
+                          "pending_invoice_items_waived": _waived_record(), "sessions_ended": tokens_revoked},
             )
         except HTTPException:
             raise   # a cancel's own refusal, which already says which plans were cancelled
         except Exception:
-            if not ours and not waived:
-                raise
+            if deleted or (not ours and not waived):
+                raise   # nothing changed at Stripe, or the account is already deleted (never reported as not deleted)
             # A plan cancelled or a fee waived at Stripe cannot be undone; say so, record what was waived, and let a
             # retry finish (Stripe, read again, no longer lists either).
             logger.exception("account deletion: %s's Stripe changes were made but the deletion did not finish",
