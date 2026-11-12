@@ -81,8 +81,11 @@ def test_an_open_request_left_on_a_merged_profile_is_resolved_there(client, isol
     ("done", {"status": "resolved", "staff_note": "Later note."}),      # resolved again: a note on its own
     ("new", {"status": "in_progress"}),                                 # starting work
     ("new", {"status": "resolved", "request_type": "other"}),           # resolving plus another field
+    ("new", {"status": "resolved", "request_id": "x"}),                 # the editor's key, never the route's
+    ("new", {"status": ["resolved"]}),                                  # not the word itself
     ("missing", {"status": "resolved"}),                                # a request it doesn't hold
-], ids=["reopen", "back_to_new", "note_only", "resolved_again", "start_work", "extra_field", "not_held"])
+], ids=["reopen", "back_to_new", "note_only", "resolved_again", "start_work", "extra_field", "request_id_field",
+        "status_not_a_string", "not_held"])
 def test_every_other_decision_on_a_merged_profile_is_refused_and_changes_nothing(client, isolated_app_database, name, body):
     db = isolated_app_database
     ids = {**_world(client, db), "missing": "sr-not-here"}
@@ -125,3 +128,21 @@ def test_the_editor_command_resolves_an_open_request_and_refuses_the_rest_before
     resolved = _editor(client, ids["working"], "resolved", "orres-editor-0003")
     assert resolved.status_code == 200, resolved.text
     assert (_row(db, ids["working"])["status"], _row(db, ids["working"])["resolved_by_user_id"]) == ("resolved", ADMIN[0])
+
+
+def test_two_decisions_at_once_resolve_once(client, isolated_app_database, monkeypatch):
+    """The status read and the write race: the write requires the status it read, so the slower of two resolves can't
+    rewrite a request the other already resolved (it would be a note on a resolved request)."""
+    from core import care_editor_commands
+    db = isolated_app_database
+    ids = _world(client, db)
+    real = care_editor_commands.update_one
+
+    async def the_other_manager_first(mdb, collection, query, update, *a, **kw):
+        if collection == "service_requests" and query.get("id") == ids["new"]:
+            await mdb.service_requests.update_one({"id": ids["new"]}, {"$set": {"status": "resolved", "staff_note": "First."}})
+        return await real(mdb, collection, query, update, *a, **kw)
+    monkeypatch.setattr(care_editor_commands, "update_one", the_other_manager_first)
+    got = _decide(client, ids["new"], {"status": "resolved", "staff_note": "Second."})
+    assert got.status_code == 409, got.text
+    assert _row(db, ids["new"])["staff_note"] == "First."

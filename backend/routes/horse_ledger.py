@@ -3260,7 +3260,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not updates:
             raise HTTPException(422, "No editable changes.")
         updates["updated_at"] = datetime.now(timezone.utc).isoformat()
-        await care_editor_commands.update_one(db, "service_requests", {"id": rid}, {"$set": updates})
+        if horse.get("lifecycle_state") == "merged":
+            # Only an open request resolves here: two decisions at once can't make the second a note on a resolved one.
+            r = await care_editor_commands.update_one(db, "service_requests", {"id": rid, "status": existing.get("status")},
+                                                      {"$set": updates})
+            if not r.matched_count:
+                raise HTTPException(409, "This request changed while you were deciding it. Reload it and try again.")
+        else:
+            await care_editor_commands.update_one(db, "service_requests", {"id": rid}, {"$set": updates})
         return {"ok": True}
 
     # Registered raw editors invoke the same domain validation and writes.

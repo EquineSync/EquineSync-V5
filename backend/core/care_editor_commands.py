@@ -295,8 +295,7 @@ def merged_ending(name, action, data, current=None):
     if name == 'alert_close':
         return data.get('status') == 'closed' and set(data) <= {'status', 'resolution_note'}
     if name == 'owner_status' and action == 'update':
-        return (data.get('status') == 'resolved' and current in OWNER_REQUEST_OPEN
-                and set(data) - {'request_id'} <= {'status', 'staff_note'})
+        return data.get('status') == 'resolved' and current in OWNER_REQUEST_OPEN and set(data) <= {'status', 'staff_note'}
     return False
 
 
@@ -321,7 +320,8 @@ async def validate_registered(db, name, action, parsed, user, context):
                                                           'barn_id': horse.get('barn_id'), 'source': 'owner_care_ledger'},
                                                          {'_id': 0, 'status': 1})
                 current = (row or {}).get('status')
-            if not merged_ending(name, action, data, current):
+            # The editor names its request in the data; the route's body never carries it.
+            if not merged_ending(name, action, {k: v for k, v in data.items() if not (name == 'owner_status' and k == 'request_id')}, current):
                 await refuse_merged(db, user, horse, then='add the provider there' if name in {'provider', 'assignment'} else 'make the change there')
     if name == 'visibility_template' and action == 'apply' and isinstance(data.get('horse_ids'), list) and data['horse_ids']:
         from core.horse_scope import horse_read_filter
