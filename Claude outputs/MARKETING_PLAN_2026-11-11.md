@@ -2,18 +2,21 @@
 
 Written 11 November 2026. Draft 1, for the founder to review and change.
 Section 13, a recommended answer to each of the eighteen questions, was added
-on 12 November 2026.
+on 12 November 2026. Section 14 was added the same day, after the founder
+reported creating a Google Ads account and a Render.AI account.
 
-**This is a plan on paper.** Nothing in it has been done. No account has been
-created, nothing has been posted, no email has been sent, no advertisement has
-been bought and nobody has been contacted.
+**This is a plan on paper.** Nothing in it has been done by the plan's author.
+Nothing has been posted, no email has been sent and nobody has been contacted.
+The founder has created two accounts (section 14). As far as this plan knows,
+no advertisement has been bought.
 
 **How to read it.** Sections 1 to 3 are the short version. Sections 4 to 10 are
 the working detail. Section 11 lists what only the founder can decide or supply.
 Section 12 gathers every assumption in the plan as a question. Wherever the plan
 assumes something about budget, people or timing, it is marked **Assumption**
 with a number (Q1, Q2 and so on) that matches a question in section 12.
-Section 13 gives a recommended answer to each question.
+Section 13 gives a recommended answer to each question. Section 14 covers the
+two new accounts and adds questions Q19 to Q21.
 
 **The standing direction this plan follows** (founder, 11 November 2026):
 marketing is written on the basis that everything in the build plan is working
@@ -352,7 +355,7 @@ sample barn.
 
 | Left out | Why | When to look again |
 |---|---|---|
-| Paid advertising | There is no proof to show, no visitor counting on the site to tell whether an advertisement worked, and the founder ruled out an agency before launch evidence. | When all four are true: site visits are counted; one consented customer story exists; one group of trials has been seen through to paying; a budget is set. |
+| Paid advertising | There is no proof to show, no visitor counting on the site to tell whether an advertisement worked, and the founder ruled out an agency before launch evidence. | When all four are true: site visits are counted; one consented customer story exists; one group of trials has been seen through to paying; a budget is set. A Google Ads account now exists: section 14 sets separate conditions for search advertising. |
 | Paid riders, ambassadors or influencers | These are testimonials. Each needs a consent record, and any incentive must be disclosed. There is nothing yet for them to speak honestly about. | After pilot close. |
 | Press and equestrian media | A founder's story is stronger alongside a working product in real barns. | After the founder's pilot-close decision. |
 | A blog or articles section on the site | The site has no such section today. Building one is product work. The monthly letter and longer Facebook and LinkedIn posts carry long-form writing until then. | At the twelve-week review. |
@@ -732,7 +735,8 @@ should be invented.
 | Photography, bought or commissioned | The website and social accounts |
 | Printing the one-page barn summary | Item 1.3 and in-person visits |
 | Attending shows or clinics | Channel 6, from Phase 3 |
-| Paid advertising | Not in this plan. Only after the conditions in section 6.3 |
+| Paid advertising | Search advertising only, and only after the conditions in section 14.2. Everything else only after the conditions in section 6.3 |
+| The Render.AI account | Content creation, within the rules in section 14.6 |
 
 ---
 
@@ -778,7 +782,7 @@ because no quotation has been sought.
 | Q2 | Do not wait for the hire. Claude drafts the posts and prepares the sample-barn screens until a contractor is engaged. |
 | Q3 | Commit to two Instagram and Facebook pieces a week. Treat three as the ceiling. |
 | Q4 | One batch a week on a fixed day. No explicit approval, no publication. |
-| Q5 | Confirm: no paid advertising in the twelve weeks. |
+| Q5 | Revised in section 14: search advertising only, no earlier than pilot close, and the Google Ads tag stays off the site. |
 | Q6 | Set one monthly ceiling. Spend in this order: the contractor, photography, printing, events. |
 | Q7 | Accept the phase lengths as minimums. Hold one firm: at least three weeks of presence before the pilot. |
 | Q8 | Week 1 is the Monday after Q2, Q4, Q6 and the appearance decision are answered. Reset the 21 and 28 November dates in writing. |
@@ -853,6 +857,10 @@ policy says EquineSync "uses no advertising or cross-site tracking cookies" and
 builds no advertising profiles. Most paid social advertising is measured with
 exactly those tools. Paid advertising therefore needs a decision about the
 policy before it needs a budget.
+
+**Revised on 12 November.** The founder has since created a Google Ads
+account. Section 14 replaces this recommendation for search advertising. The
+point about the privacy policy stands and is set out there in full.
 
 ### Q6. What may be spent
 
@@ -1052,10 +1060,243 @@ that consent would go beyond what the person agreed to.
 
 ---
 
+## 14. Update, 12 November: a Google Ads account and a Render.AI account
+
+On 12 November the founder reported two things:
+
+- A Google Ads account has been created. Its tag is kept in a secure note in
+  the password manager.
+- A Render.AI account has been created for content creation.
+
+For this section the secure note was not opened, neither account was signed
+in to, and nothing was added to the website. This section says what the two
+accounts change in the plan, and what should be true before either is used.
+
+### 14.1 The short version
+
+| Subject | Recommendation |
+|---|---|
+| The Google Ads account | Keep it, set up and paused. Having it costs nothing and commits to nothing. |
+| The first campaign | Search advertising only, aimed at barns and trainers in the founder's own region, no earlier than Phase 3 (pilot close). |
+| The Google Ads tag | Do not put it on the website now. Advertising can run and be measured without it. |
+| Telling which enquiries came from an advertisement | Record it on the contact form itself, with no cookie and nothing sent to Google. This needs a small change to the site. |
+| The Render.AI account | Use it for drafts and illustration. Never for product screens, people, testimonials or the founder's own story. |
+
+### 14.2 When the first campaign may start
+
+Section 6.3 left paid advertising out until four things were true. Those
+conditions were written with social advertising in mind, and they still apply
+to it. Search advertising is different in one useful way. A person who types
+"barn management software" into Google is already looking. The advertisement
+does not have to persuade them that they have a problem. It only has to bring
+them to a clear page with a way to get in touch.
+
+So search advertising gets its own, shorter list. All six must be true before
+the first campaign is switched on:
+
+1. **The rebuilt landing page is live**, because that is where the
+   advertisement sends people.
+2. **The contact form is confirmed working**, with enquiries arriving in Attio
+   (Q15).
+3. **An enquiry can be traced to an advertisement** in a way that keeps the
+   privacy policy true (section 14.4).
+4. **The founder has set a monthly ceiling** (Q6), and the same ceiling is set
+   inside the Google Ads account so that it cannot be exceeded.
+5. **Every advertisement's words are approved by the founder**, and each claim
+   in them has a row in the claims register (ground rule 3). The decision of
+   20 September that the founder approves every post applies to
+   advertisements too.
+6. **The pilot has closed**, or the founder decides in writing to start
+   earlier.
+
+**Why wait for pilot close.** Two reasons. First, until the pilot has run,
+there is no evidence that a barn the founder has never met can set itself up
+without the founder's help. An advertisement brings exactly those barns.
+Second, every enquiry needs the founder's time, and through launch only the
+founder speaks to barns (Q12). Those hours are already promised to the three
+pilot facilities and the ten barns in conversation.
+
+**What the first campaign is.** Small, and built to learn from:
+
+- Search results only. Not banner advertising on other websites, not video,
+  and not advertisements that follow people who have visited the site.
+- Shown only in the founder's own region (Q18), so that an enquiry can be
+  followed with a visit.
+- Aimed at barns first, then trainers. This is the order in section 6.1: a
+  barn brings its owners.
+- Run for a fixed number of weeks that the founder sets, then stopped and
+  read before any decision to continue.
+
+No figure is suggested for the ceiling or for what a campaign might return.
+None exists for EquineSync yet, and none should be invented.
+
+### 14.3 The tag, and what the privacy policy says
+
+**What the tag is.** It is a short piece of code from Google. Placed on a
+website, it tells Google what visitors do there: for example, that somebody
+who clicked an advertisement later sent the contact form. It can also be used
+to show advertisements later to people who have visited. It works by storing
+cookies in the visitor's browser and by sending details of the visit to
+Google. This is Google's own description of it as understood when this was
+written. The engineering lead should check it against Google's current
+documentation before anything is switched on.
+
+**What EquineSync's privacy policy says today.** These are the policy's own
+words, read on 12 November:
+
+- "EquineSync uses no advertising or cross-site tracking cookies".
+- "We do not use your data for advertising, we do not build advertising
+  profiles, and we do not track you across other companies' apps or websites."
+- It says EquineSync does not collect "any advertising identifier".
+- It says that under Apple's definition EquineSync does not track. In its
+  list of companies that handle data for EquineSync, Google appears only for
+  push notifications and for subscriptions bought in the Android app.
+
+With the tag on the site, the first of those statements would stop being
+true, and the others would be in doubt.
+
+**One fact about how the site is built.** The public website, the signed-in
+product and the iPhone and Android apps are all built from the same code. A
+tag added in the usual way, pasted into the top of the page, would not stay on
+the public pages. It would also run on the signed-in screens, where there are
+horses' health records and children's profiles, and inside the two phone
+apps. That would put the answers given to the Apple and Google app stores
+about tracking in question as well.
+
+**Recommendation: leave the tag in the password manager and off the site.**
+It is not needed to advertise. Without it, the Google Ads account still shows
+how often each advertisement appeared, how often it was clicked and what it
+cost. What is lost is Google's own count of which clicks became enquiries.
+Section 14.4 gives another way to get that count.
+
+The tag is not a secret in the way a password is. Once a tag is on a website,
+anybody can read it there. Keeping it in the password manager is tidy, and
+nothing depends on hiding it.
+
+**If the founder later wants the tag on the site**, four things come first:
+
+1. The privacy policy is reworded, and the new wording is read by whoever
+   advises EquineSync on it.
+2. The tag loads only on the public pages. Never on a signed-in screen and
+   never inside the phone apps. The site already fences its visitor counting
+   in this way, so the pattern exists.
+3. The tag loads only after the visitor has agreed to it.
+4. It is used only to count enquiries. Not to follow visitors with
+   advertisements afterwards. EquineSync has children's accounts, and the
+   policy's promise not to build advertising profiles is worth keeping.
+
+Whatever is decided about the tag, one rule holds: **no list of members,
+enquirers or their email addresses is ever uploaded to an advertising
+account.** The policy says personal data is not shared with third parties for
+their marketing.
+
+### 14.4 Telling which enquiries came from an advertisement
+
+Each advertisement links to the landing page with a short label on the end of
+the link that names the campaign. When a visitor sends the contact form, the
+form records that label with the enquiry and passes it to Attio with the rest.
+
+- No cookie is stored.
+- Nothing is sent to Google.
+- The label names the advertisement, not the person.
+
+The founder can then see in Attio which enquiries came from which
+advertisement, next to the cost shown in the Google Ads account. At the scale
+of a first campaign, that is enough to decide whether to continue.
+
+This closes a gap already noted in section 9: the form does not record how a
+person came to EquineSync. It has not been built. It is product
+work, it needs the founder's go-ahead, and it is condition 3 in section 14.2.
+
+One setting to check before the first campaign: Google Ads can add its own
+identifier for each click to the end of the link. The engineering lead should
+confirm how that setting stands in the account and that the site does nothing
+with the identifier.
+
+### 14.5 Rules for every advertisement
+
+The ground rules in section 3 apply to advertisements exactly as they apply
+to posts. Four of them need care in this setting:
+
+- **Prices.** An advertisement that shows a price is wrong on the day the
+  catalogue changes. Leave prices out of advertisements and let the pricing
+  page, which reads the catalogue, state them. The trial may be mentioned
+  only as the catalogue gives it: 14 days, on a first paid subscription.
+- **Words.** No "best", no "number one", no "leading". No compliance or
+  accreditation claim of any kind. No health claim. No exclamation marks and
+  no urgency. Advertising platforms encourage all of these. The brand guide
+  rules them out.
+- **Proof.** No testimonial, customer name, rating or number of customers.
+  There are none to give.
+- **Audience.** No advertisement is aimed at children.
+
+### 14.6 The Render.AI account
+
+The founder named this account "Render.AI" and described it as being for
+content creation. It is a different company from Render, which hosts part of
+the product and is named in the privacy policy. The two should not be
+confused in any record. This plan does not know what the Render.AI account
+produces: pictures, video or words (Q21). The rules below hold whichever it
+is.
+
+**What it may be used for:**
+
+- First drafts of post wording, which the founder or the contractor then
+  rewrites in the brand's voice.
+- Illustration and backgrounds that nobody could take for a photograph of a
+  real place.
+- Resizing and reshaping an approved picture for each social account.
+- Short moving pieces made from real screen captures of the sample barn.
+
+**What it is never used for:**
+
+- **Product screens.** Every screen shown is a real capture of EquineSync
+  showing the sample barn, with the approved line beside it (ground rule 4).
+  A generated or redrawn screen would make that line untrue.
+- **People.** No generated person shown as a customer, a member of barn
+  staff, a vet, a farrier, a trainer or a rider. No generated child in any
+  setting.
+- **Testimonials.** No generated quotation, review or endorsement.
+- **The founder's story.** The story is worth telling because it is true. The
+  founder, the founder's horses and the founder's barn appear only in real
+  photographs.
+
+**Three checks on everything it produces:**
+
+1. **Approval.** It goes through the same weekly approval as any other piece
+   (Q4), and any claim in it goes in the claims register.
+2. **A horse person looks at it.** The audience knows horses. A generated
+   horse with the wrong tack, an unsafe fitting or an impossible leg will be
+   noticed at once, and it will cost more trust than the picture earned.
+3. **It is labelled** as an illustration wherever a reader could take it for
+   a photograph.
+
+**What goes into it.** Nothing from real records: no customer's name, no
+horse's record, no photograph of a child, and nothing about the pilot
+facilities. Before the first use, the imagery rights and safeguarding
+checklist (the decision of 20 September) should record two things from the
+tool's own terms: who owns what it produces, and what the tool may do with
+anything uploaded to it.
+
+**What it changes elsewhere in the plan.** It may reduce the contractor's
+hours (Q2). It does not remove the need for the founder's approval, and it is
+one more thing that costs money (section 11).
+
+### 14.7 Three questions added
+
+| # | The plan assumes | The question | Recommended answer |
+|---|---|---|---|
+| Q19 | The Google Ads account has been created to be ready, and no campaign is running. | Is a campaign intended inside the twelve weeks? If so, what is the monthly ceiling? | Keep the account paused until pilot close. Then run one small search campaign in the founder's region, under a ceiling the founder sets. |
+| Q20 | The tag is not on the website. This was checked on 12 November and it is not. | May the tag stay off the site for now? | Yes. Trace enquiries through the contact form instead (section 14.4). |
+| Q21 | The Render.AI account makes pictures, video or words, and the founder operates it. | What does it produce, and who uses it: the founder, the contractor or both? | Whoever uses it, the rules in section 14.6 apply, and its login is kept in the password manager with the others. |
+
+---
+
 ## Sources
 
-Read on 11 November 2026. The privacy policy wording quoted in section 13 was
-read on 12 November 2026.
+Read on 11 November 2026. The privacy policy wording quoted in sections 13 and
+14 was read on 12 November 2026. For section 14, the website's code was also
+searched on 12 November for any advertising tag, and none was found.
 
 - The approved positioning: the landing page and founder's story copy
   (`frontend/src/lib/landingContent.js`, on the branch for PR #1392).
