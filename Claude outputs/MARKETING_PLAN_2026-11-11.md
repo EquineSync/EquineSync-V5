@@ -1509,6 +1509,16 @@ direction. This was read in the product's code on 12 November:
   signing up and cannot use the workspace. The product tells the person:
   "Your account is awaiting review. You will be able to use this once it is
   approved."
+- The product says two other things to the same person, and they do not
+  agree with that refusal. The welcome email sent at sign-up says: "Our team
+  is reviewing your application to make sure your credentials check out.
+  You'll have full read access in the meantime — we'll email you the moment
+  you're verified." The banner inside the app tells a barn or a provider:
+  "You can complete your profile and explore in the meantime." In fact the
+  account cannot read the workspace, its horses included, until it is
+  approved. These messages need correcting whatever is decided on Q23, and
+  both describe a verification step the founder's direction says is not
+  needed.
 - The hold was added on 2 October. An internal check had found that an
   unreviewed sign-up in one of these roles held that role's full authority in
   the barn that public sign-ups land in.
@@ -1547,7 +1557,8 @@ searched on 12 November for any advertising tag, and none was found. For
 section 14.8 it was searched the same day for a prompt asking visitors to
 agree to cookies, and none was found. For section 14.9 the product's sign-up
 and review code was read on 12 November (`backend/routes/auth.py`,
-`backend/core/auth.py` and `backend/routes/admin_review.py`).
+`backend/core/auth.py` and `backend/routes/admin_review.py`), with the banner
+in `frontend/src/components/AppShell.jsx`.
 
 - The proposed positioning: the landing page and founder's story copy
   (`frontend/src/lib/landingContent.js`, on the branch for PR #1392). That
