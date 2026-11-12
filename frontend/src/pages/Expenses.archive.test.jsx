@@ -127,10 +127,10 @@ test("Tab and Shift+Tab stay inside the archive sheet", async () => {
   expect(submit).toHaveFocus();
 });
 
+// fireEvent.click does not focus the button, as a mouse click in Safari does not: the sheet must be told its opener.
 test("closing the sheet gives focus back to the Archive control that opened it", async () => {
   renderPage();
   const opener = await screen.findByTestId("expense-archive-e1");
-  opener.focus();
   fireEvent.click(opener);
   await screen.findByTestId("expense-archive-sheet");
   fireEvent.click(screen.getByTestId("expense-archive-cancel"));
@@ -144,4 +144,33 @@ test("Escape closes the sheet and archives nothing", async () => {
   fireEvent.keyDown(screen.getByTestId("expense-archive-reason"), { key: "Escape" });
   await waitFor(() => expect(screen.queryByTestId("expense-archive-sheet")).not.toBeInTheDocument());
   expect(api.delete).not.toHaveBeenCalled();
+});
+
+test("after a successful archive the list reloads and focus goes to Refresh, not the top of the page", async () => {
+  api.delete.mockResolvedValue({ data: { ok: true } });
+  renderPage();
+  const opener = await screen.findByTestId("expense-archive-e1");
+  fireEvent.click(opener);
+  await screen.findByTestId("expense-archive-sheet");
+  let reloaded;   // the reload is still on the network, as it is in a browser, so the loader has replaced the row
+  api.get.mockImplementationOnce(() => new Promise((resolve) => { reloaded = resolve; }));
+  await archive();
+  await waitFor(() => expect(screen.queryByTestId("expense-archive-sheet")).not.toBeInTheDocument());
+  expect(screen.getByText("Loading expenses…")).toBeInTheDocument();
+  expect(opener.isConnected).toBe(false);
+  await waitFor(() => expect(screen.getByTestId("expenses-refresh")).toHaveFocus());
+  await act(async () => reloaded(listing({ corrections_enabled: true })));
+});
+
+test("Escape while an archive is being sent keeps the sheet open", async () => {
+  let finish;
+  api.delete.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  renderPage();
+  await openSheet();
+  await act(async () => { fireEvent.click(screen.getByTestId("expense-archive-submit")); });
+  fireEvent.keyDown(screen.getByTestId("expense-archive-reason"), { key: "Escape" });
+  expect(screen.getByTestId("expense-archive-sheet")).toBeInTheDocument();
+  expect(screen.getByTestId("expense-archive-submit")).toHaveTextContent("Archiving…");
+  await act(async () => finish({ data: { ok: true } }));
+  await waitFor(() => expect(screen.queryByTestId("expense-archive-sheet")).not.toBeInTheDocument());
 });

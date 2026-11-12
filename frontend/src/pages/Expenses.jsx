@@ -48,6 +48,9 @@ function ScopedExpenses() {
   const [quickBooksManifest, setQuickBooksManifest] = useState(null);
   const [correctionsEnabled, setCorrectionsEnabled] = useState(false);
   const [archiving, setArchiving] = useState(null);
+  // Where focus goes when the Archive sheet closes: the row's own button, or Refresh once a reload has replaced the row.
+  const archiveOpener = useRef(null);
+  const refreshButton = useRef(null);
   const [correcting, setCorrecting] = useState(null);
 
   const request = useRef(0);
@@ -195,7 +198,7 @@ function ScopedExpenses() {
         subtitle="Track feed, bedding, labor, vet, farrier, maintenance, and show expenses. Expense totals stay separate from invoices; no profit or loss is calculated."
         action={
           <div className="flex items-center gap-3">
-            <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="expenses-refresh">
+            <button ref={refreshButton} onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="expenses-refresh">
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="expenses-add">
@@ -351,7 +354,7 @@ function ScopedExpenses() {
                         Correct
                       </button>
                     )}
-                    <button type="button" onClick={() => (correctionsEnabled ? setArchiving(record) : archiveRecord(record))}
+                    <button type="button" onClick={(e) => { if (!correctionsEnabled) { archiveRecord(record); return; } archiveOpener.current = e.currentTarget; setArchiving(record); }}
                       className="text-[12px] text-equine-clay hover:text-equine-ink" data-testid={`expense-archive-${record.id}`}>
                       Archive
                     </button>
@@ -378,6 +381,8 @@ function ScopedExpenses() {
         <ExpenseArchiveSheet
           key={archiving.id}
           record={archiving}
+          opener={archiveOpener.current}
+          fallbackFocus={refreshButton}
           onSubmit={(reason) => archiveWithReason(archiving, reason)}
           onClose={() => setArchiving(null)}
         />
