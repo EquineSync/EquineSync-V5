@@ -27,11 +27,13 @@ export const BUSINESS_PROOF_SIGNALS = [
     id: "capability_matrix",
     label: "What's available",
     status: "visible_now",
-    // Describes the landing page table below, which lists what the reader sets
-    // up and no longer tracks which switches are on. So this card must not say
-    // the table follows what is switched on; it points at the setup card instead.
-    proof: "The main parts of the platform are listed on our website with what you set up before using each one.",
-    nextStep: "How far your own setup has got is under Getting set up.",
+    // This card must not say the list follows what is switched on: the landing
+    // table below is written against the build plan and no longer tracks
+    // switches. It must not name the website either. The panel renders inside
+    // the native app, where wording that points out to the web is barred
+    // (backend/tests/test_native_shell_store_posture.py, LINK_OUT_TERMS).
+    proof: "Every part of the platform is marked with whether you can use it yet.",
+    nextStep: "Some parts need setting up by your barn before you can use them.",
   },
   {
     // Deliberately narrower than "portability is done". It names only the
@@ -76,17 +78,18 @@ export const BUSINESS_STATUS = {
 // file, so every row is written for a prospective customer rather than for the
 // team. It answers "what do I have to do before this works", not "what has the
 // team finished": the older build-state wording had gone stale in the
-// misleading direction, denying capabilities that ship (provider grants,
-// own-data export, barn switching). Marketing copy is written against the full
-// build plan (founder, 11 Nov 2026), so keep every note about the reader's own
-// setup and a row never needs revisiting when a switch moves. This replaces the
+// misleading direction, denying capabilities that exist (barn switching is on
+// a screen; provider grants and own-data export are built routes). Marketing
+// copy is written against the full build plan (founder, 11 Nov 2026), so keep
+// every note about the reader's own setup and a row never needs revisiting
+// when a switch moves. This replaces the
 // earlier instruction here to mark what is not switched on yet; the TW9 gate
 // document still records that older posture.
-// backend/tests/test_landing_horse_passport_copy.py and test_trust_workflow_tw9.py
-// hold the claims this copy may not make.
+// backend/tests/test_trust_workflow_tw9.py holds the phrases this file may not
+// contain (test_landing_horse_passport_copy.py reads the page, not this file).
 // BUSINESS_PROOF_SIGNALS above is in-product and must stay true of today's
-// code; its "What's available" card describes this table, so change the two
-// together.
+// code; its "What's available" card sits beside this table's subject, so read
+// the two together when either changes.
 export const PUBLIC_CAPABILITY_MATRIX = [
   ["Horse Ledger & Passport", "Ready to use", "Your horse's care history, ledger and passport are there from the first horse you add."],
   ["Barn Operations", "Needs setup", "Add your horses, stalls and paddocks and invite your people; daily care and facility records follow from that."],

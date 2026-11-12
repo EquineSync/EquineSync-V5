@@ -85,10 +85,10 @@ def test_business_source_declares_capability_and_portability_posture():
         "What each plan includes, so you can see which one fits your barn.",
         "Your billing details, payment method and subscription are kept separate from one another.",
         "How far your setup has got, and who has accepted their invitation.",
-        # The in-product card that describes the landing table. It must not
-        # say the table follows what is switched on, because it no longer does.
-        "The main parts of the platform are listed on our website with what you set up before using each one.",
-        "How far your own setup has got is under Getting set up.",
+        # The in-product "What's available" card. Its second line used to say
+        # the list was kept in step with what is switched on, which the landing
+        # table no longer is.
+        "Some parts need setting up by your barn before you can use them.",
         # The portability signal names the download that exists and, in the same
         # sentence, its scope. The former pin here was "...is planned", which had
         # gone stale: a person's own records now download from their Account page
@@ -110,6 +110,14 @@ def test_business_source_declares_capability_and_portability_posture():
         "Needs setup",
     ]:
         assert phrase in text
+
+    # The panel built from this file renders inside the native app as well, so
+    # it may not point out to the web, and it may not claim to follow switches.
+    for phrase in [
+        "Kept in step with what is actually switched on",
+        "on our website",
+    ]:
+        assert phrase not in text
 
 
 def test_business_readiness_panel_renders_contract_markers():
