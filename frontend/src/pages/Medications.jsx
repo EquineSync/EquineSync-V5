@@ -110,7 +110,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
 
   return (
     <div data-testid={`med-dose-row-${task.id}`} className={`flex ${recording ? "items-start" : "items-center"} gap-3 py-3 hairline`}>
-      <div className="font-display text-xl text-equine-lilac w-20 flex-shrink-0">
+      <div className="font-display text-xl text-equine-navy w-20 flex-shrink-0">
         <span className="inline-flex items-center gap-1.5">
           <Clock className="w-3 h-3 text-equine-inkMuted" /> {fmtTime(task.scheduled_at)}
         </span>
@@ -286,7 +286,7 @@ export default function Medications() {
                     </div>
                   </div>
                   {m.description && (
-                    <div className="text-[12px] text-equine-amber mt-1 flex items-center gap-1.5">
+                    <div className="text-[12px] text-equine-clay mt-1 flex items-center gap-1.5">
                       <AlertTriangle className="w-3 h-3" /> {m.description}
                     </div>
                   )}
