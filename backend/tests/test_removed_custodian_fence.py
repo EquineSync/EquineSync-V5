@@ -193,8 +193,9 @@ def test_the_fence_reaches_the_onboarding_and_operations_reads_and_the_care_scop
     assert "db.horses.find(barn_filter(" not in import_kinds
     assert import_kinds.count('db.horses.find(horse_read_filter(user)') == 1
     assert "db.horses.find_one(barn_filter(" not in operations.replace("\n", "").replace(" ", "")
-    # FF-15-R006 impact read and R005 actual horse are fenced too, and so is FF-41-R002's care exception reader.
-    assert operations.count('horse_read_filter(user, {"id": ') == 9
+    # FF-15-R006 impact read and R005 actual horse are fenced too, and so is FF-41-R002's care exception reader,
+    # and 19d's list of horses a trainer may log on.
+    assert operations.count('horse_read_filter(user, {"id": ') == 10
     assert 'db.horses.find_one(barn_filter(user, {"id": ' not in horses
     assert "account_horse_read_filter(db, user" in horses
     assert "await care_read_filter(db, user" in care and 'barn_filter(user, extra)' not in care

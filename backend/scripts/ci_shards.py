@@ -45,6 +45,11 @@ FRONTEND_BUILD_FILES = (
     "backend/tests/test_rf16_pwa_native_app_store_readiness.py",
 )
 
+# The shard holding FRONTEND_BUILD_FILES also builds the bundle: 1.5 to 3 minutes more job time than
+# the other shards in green main runs 43154842941 and 43150840106 (12 Nov 2026). The split counts
+# it, so that shard is given less test time.
+FRONTEND_BUILD_SECONDS = 180.0
+
 # Per-shard artifact file names (the workflow uploads these; merge reads them).
 SHARD_FILES = "shard-files.txt"
 SHARD_JUNIT = "junit-shard.xml"
@@ -82,7 +87,7 @@ def plan(files: Sequence[str], durations: Dict[str, float], shards: int) -> List
     pinned = [f for f in FRONTEND_BUILD_FILES if f in weight]
     items: List[Tuple[float, str, List[str]]] = []
     if pinned:
-        items.append((sum(weight[f] for f in pinned), pinned[0], pinned))
+        items.append((sum(weight[f] for f in pinned) + FRONTEND_BUILD_SECONDS, pinned[0], pinned))
     items += [(weight[f], f, [f]) for f in files if f not in pinned]
     items.sort(key=lambda item: (-item[0], item[1]))   # heaviest first; name breaks ties
     bins: List[List[str]] = [[] for _ in range(shards)]
@@ -95,9 +100,12 @@ def plan(files: Sequence[str], durations: Dict[str, float], shards: int) -> List
 
 
 def shard_weight(files: Iterable[str], durations: Dict[str, float]) -> float:
+    """A shard's planned seconds: its files' measured time, plus the frontend build if it holds those files."""
+    files = list(files)
     known = list(durations.values())
     default = statistics.median(known) if known else 1.0
-    return sum(durations.get(f, default) for f in files)
+    build = FRONTEND_BUILD_SECONDS if any(f in FRONTEND_BUILD_FILES for f in files) else 0.0
+    return sum(durations.get(f, default) for f in files) + build
 
 
 # ── the merge ────────────────────────────────────────────────────────────

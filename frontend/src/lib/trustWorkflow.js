@@ -90,7 +90,7 @@ export const ROLE_NORTH_STAR = {
     title: "Daily Operations Desk",
     changed: "Tasks, horses, owner requests, health alerts, schedule pressure and setup status, in priority order.",
     decision: "Clear overdue work, owner requests, missing documents, incidents and schedule clashes before anything else.",
-    safe: "Card payments and documents need setting up before they work for your barn. Provider access and data export are not available yet.",
+    safe: "Card payments and documents need setting up before they work for your barn. Provider access is not available yet.",
     proof: "Timestamps, review queues, audit logs and setup status show what happened and what is still waiting.",
   },
   serviceProvider: {

@@ -30,6 +30,8 @@ export default function FormsSignatures() {
   const shownTemplates = useRef(new Set());
   const [allRequests, setAllRequests] = useState(false);
   const [requests, setRequests] = useState([]);
+  // FF-30-R004 (COMMS_FEATURES=owner_document_contexts): a request can say why it's asked for and when it's due.
+  const [contextsOn, setContextsOn] = useState(false);
   const [listsFailed, setListsFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -59,6 +61,7 @@ export default function FormsSignatures() {
       setDocumentTypes(typesRes.data.document_types || {});
       setTemplates(templatesRes.data.templates || []);
       setRequests(requestsRes.data.requests || []);
+      setContextsOn(requestsRes.data.owner_contexts_enabled === true);
       setListVersion((version) => version + 1);
       setListsFailed(false);
     } catch {
@@ -244,6 +247,8 @@ export default function FormsSignatures() {
                       <div className="text-[12px] text-equine-inkMuted truncate">
                         {request.minor_status || "unknown"} · {request.required_signer_count || 0} required signer(s)
                       </div>
+                      {request.purpose && <div className="text-[12px] text-equine-ink break-words">Purpose: {request.purpose}</div>}
+                      {request.due_at && <div className="text-[12px] text-equine-inkMuted">Due {fmtDate(request.due_at)}</div>}
                     </div>
                     <StatusPill tone="warning">{request.status}</StatusPill>
                   </div>
@@ -371,12 +376,18 @@ export default function FormsSignatures() {
           { key: "guardian_user_ids", label: "Guardian user IDs", placeholder: "Comma-separated, if required", full: true },
           { key: "facility_countersigner_user_id", label: "Facility countersigner", placeholder: "Optional user ID", full: true },
           { key: "expires_at", label: "Expires at", type: "date" },
+          ...(contextsOn ? [
+            { key: "purpose", label: "Purpose (shown to the signer)", placeholder: "Why the barn needs this, 200 characters at most", full: true },
+            { key: "due_at", label: "Due by (not the expiry)", type: "date" },
+          ] : []),
           { key: "note", label: "Private note present", rows: 2, full: true },
         ]}
         endpoint="/document-signatures/requests"
         initialValues={{ minor_status: "unknown" }}
-        transform={(form) => ({
+        transform={({ purpose, due_at, ...form }) => ({
           ...form,
+          // A purpose or due date restored from a draft is sent only while the form shows those fields.
+          ...(contextsOn ? { purpose, due_at } : {}),
           guardian_user_ids: String(form.guardian_user_ids || "")
             .split(",")
             .map((item) => item.trim())

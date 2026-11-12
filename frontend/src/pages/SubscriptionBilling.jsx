@@ -68,6 +68,7 @@ export default function SubscriptionBilling() {
 }
 
 function SubscriptionBillingWorkspace() {
+  const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [me, setMe] = useState(null);          // { barn_id, subscription }
@@ -292,7 +293,9 @@ function SubscriptionBillingWorkspace() {
 
   // One resume button per cycle the plan prices (monthly first).
   const resumeCycles = currentPlan ? planCycles(currentPlan) : ["monthly", "annual"];
-  const resumePending = isResumable && SUBSCRIBABLE_TIERS.has(planTier) && !resumeMonthlyOk && !resumeAnnualOk;
+  // Pending when none of the plan's priced cycles can be checked out (the same test each Resume button uses).
+  const resumePending = isResumable && SUBSCRIBABLE_TIERS.has(planTier)
+    && !resumeCycles.some((c) => isPlanCheckoutable(currentPlan, c));
 
   return (
     <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
@@ -312,6 +315,13 @@ function SubscriptionBillingWorkspace() {
           </button>
         }
       />
+
+      {user?.payment_required === true && (
+        <p className="mb-6 text-[13.5px] text-equine-inkMuted" data-testid="subscription-leave-note">
+          Not ready to choose a plan? You can{" "}
+          <Link to="/settings/your-data" className="underline">download your data or delete your account</Link>.
+        </p>
+      )}
 
       {err && (
         <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">

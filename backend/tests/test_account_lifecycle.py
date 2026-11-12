@@ -137,6 +137,7 @@ class _FakeDB:
         self.audit_log = _Collection([])
         self.refresh_tokens = _Collection([])
         self.subscriptions = _Collection([])
+        self.barns = _Collection([])   # the personal workspace's Stripe customer (routes/account.py reads it)
         self.store_billing_events = _Collection([])
         self.account_memberships = _Collection([])
         self.owner_tack_items = _Collection([])
@@ -491,9 +492,14 @@ def test_export_preserves_envelope_records_and_repeated_request_audit(fake_db):
         assert set(body) == {
             "generated_at", "account", "owners", "riders", "invoices",
             "student_profiles", "guardian_links", "guardian_workflow_consents",
-            "messages", "incidents", "horses_owned_reference", "audit_log_about_me",
-            "subscription_history", "note",
+            "incidents", "horses_owned_reference", "audit_log_about_me",
+            "subscription_history", "note", "cut_off",
         }
+        # Messages are not part of the export yet (lead, 12 Nov 2026); every section says whether it was cut off.
+        assert body["cut_off"] == dict.fromkeys(["owners", "riders", "invoices", "student_profiles", "guardian_links",
+                                                 "guardian_workflow_consents", "incidents", "horses_owned_reference",
+                                                 "audit_log_about_me", "subscription_history", "owner_tack",
+                                                 "recurring_orders"], False)
         assert body["account"] == user
         assert body["owners"] == [owner]
         assert body["horses_owned_reference"] == [{"id": "horse-1", "name": "Synthetic Horse"}]
@@ -535,3 +541,113 @@ def test_a_persons_recurring_orders_are_exported_and_go_with_a_deleted_account(f
     assert [o["id"] for o in body["recurring_orders"]] == ["ro_1"]
     assert client.post("/api/account/delete", json={"confirm": True, "reason": "leaving"}).status_code == 200
     assert [o["id"] for o in db.recurring_orders.rows] == ["ro_2"]
+
+
+class _StripeFromRows:
+    """Stripe as the fake DB's rows describe it: the assisted path now reads Stripe itself (lead, 12 Nov 2026)."""
+    def __init__(self, db):
+        self.db = db
+        no_sessions = type("S", (), {"list": lambda _s, params=None, options=None: {"data": [], "has_more": False}})()
+        no_items = type("I", (), {"list": lambda _s, params=None, options=None: {"data": [], "has_more": False}})()
+        self.v1 = type("V1", (), {"subscriptions": self, "checkout": type("C", (), {"sessions": no_sessions})(),
+                                  "invoice_items": no_items})()
+
+    def list(self, params=None, options=None):
+        return {"data": [], "has_more": False}
+
+    def retrieve(self, sid, params=None, options=None):
+        row = next(r for r in self.db.subscriptions.rows if r.get("stripe_subscription_id") == sid)
+        return {"id": sid, "status": row.get("status"), "cancel_at_period_end": row.get("cancel_at_period_end"),
+                "cancel_at": None, "current_period_end": None}
+
+
+@pytest.fixture
+def stripe_rows(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_lifecycle")
+    def install(db):
+        monkeypatch.setattr("routes.account.stripe_client", lambda *a, **k: _StripeFromRows(db))
+    return install
+
+
+def test_a_barn_admin_cannot_delete_a_member_whose_card_plan_can_still_charge(stripe_rows):
+    """Lead, 12 Nov 2026: an account is never deleted while it can still be charged, and only its owner's own deletion
+    cancels the plan. Another person's deletion is refused until the plan is cancelled."""
+    db = _FakeDB()
+    stripe_rows(db)
+    admin = _adult(id="user-admin-1", role="admin")
+    member = _adult(id="user-member-1", email="member@example.com", role="horse_owner")
+    db.users.rows.extend([dict(admin), dict(member)])
+    db.subscriptions.rows.append({"id": "sub_m", "stripe_subscription_id": "sub_m", "owner_user_id": "user-member-1",
+                                  "barn_id": "barn-1", "status": "active", "cancel_at_period_end": False})
+    client = _client(db, admin)
+
+    resp = client.post("/api/account/user-member-1/delete", json={"confirm": True})
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["code"] == "subscription_in_force"
+    assert next(r for r in db.users.rows if r["id"] == "user-member-1")["account_status"] == "active"
+    db.subscriptions.rows[0]["cancel_at_period_end"] = True     # set to end at the period's close: no more charges
+    assert client.post("/api/account/user-member-1/delete", json={"confirm": True}).status_code == 200
+
+
+def test_a_barn_admin_cannot_delete_a_member_whose_store_subscription_keeps_renewing():
+    """Only the holder can cancel at the App Store or Google Play, so another person's deletion waits for that."""
+    db = _FakeDB()
+    admin = _adult(id="user-admin-1", role="admin")
+    member = _adult(id="user-member-2", email="member2@example.com", role="horse_owner")
+    db.users.rows.extend([dict(admin), dict(member)])
+    db.subscriptions.rows.append({"id": "sub_store", "billing_provider": "apple", "store": "app_store",
+                                  "owner_user_id": "user-member-2", "status": "active", "cancel_at_period_end": False})
+    resp = _client(db, admin).post("/api/account/user-member-2/delete", json={"confirm": True})
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["code"] == "store_subscription_in_force"
+    assert "only the account holder can cancel" in resp.json()["detail"]["message"]
+    assert next(r for r in db.users.rows if r["id"] == "user-member-2")["account_status"] == "active"
+
+
+def test_a_guardian_cannot_delete_a_linked_minor_whose_card_plan_can_still_charge(stripe_rows):
+    db = _FakeDB()
+    stripe_rows(db)
+    guardian = _adult(id="user-guardian-9", email="g9@example.com", role="parent")
+    minor = _adult(id="user-minor-9", email="m9@example.com", role="rider")
+    db.users.rows.extend([dict(guardian), dict(minor)])
+    db.student_profiles.rows.append({"id": "student-9", "linked_user_id": "user-minor-9", "barn_id": "barn-1",
+                                     "birthdate": "2012-01-01"})
+    db.guardian_links.rows.append({"id": "link-9", "student_profile_id": "student-9", "guardian_user_id": "user-guardian-9",
+                                   "barn_id": "barn-1", "status": "active"})
+    db.subscriptions.rows.append({"id": "sub_m9", "stripe_subscription_id": "sub_m9", "owner_user_id": "user-minor-9",
+                                  "status": "trialing", "cancel_at_period_end": False})
+    resp = _client(db, guardian).post("/api/account/user-minor-9/delete", json={"confirm": True})
+    assert resp.status_code == 409 and resp.json()["detail"]["code"] == "subscription_in_force"
+    assert resp.json()["detail"]["message"] == ("This account has a plan that can still be charged, so it was not "
+                                                "deleted. The account holder must cancel it first, or email "
+                                                "support@equine-sync.com.")
+
+
+def test_a_guardian_cannot_delete_a_linked_minor_whose_store_subscription_keeps_renewing():
+    db = _FakeDB()
+    guardian = _adult(id="user-guardian-8", email="g8@example.com", role="parent")
+    minor = _adult(id="user-minor-8", email="m8@example.com", role="rider")
+    db.users.rows.extend([dict(guardian), dict(minor)])
+    db.student_profiles.rows.append({"id": "student-8", "linked_user_id": "user-minor-8", "barn_id": "barn-1",
+                                     "birthdate": "2012-01-01"})
+    db.guardian_links.rows.append({"id": "link-8", "student_profile_id": "student-8", "guardian_user_id": "user-guardian-8",
+                                   "barn_id": "barn-1", "status": "active"})
+    db.subscriptions.rows.append({"id": "sub_store8", "billing_provider": "google", "store": "play_store",
+                                  "owner_user_id": "user-minor-8", "status": "active", "cancel_at_period_end": False})
+    resp = _client(db, guardian).post("/api/account/user-minor-8/delete", json={"confirm": True})
+    assert resp.status_code == 409 and resp.json()["detail"]["code"] == "store_subscription_in_force"
+    assert next(r for r in db.users.rows if r["id"] == "user-minor-8")["account_status"] == "active"
+
+
+def test_a_barn_admin_cannot_delete_a_manager_who_pays_for_the_barns_plan(stripe_rows):
+    """A facility checkout records the buyer as owner_user_id: deleting them would leave the barn's plan on their card."""
+    db = _FakeDB()
+    stripe_rows(db)
+    admin = _adult(id="user-admin-7", role="admin")
+    manager = _adult(id="user-manager-7", email="mgr7@example.com", role="barn_manager")
+    db.users.rows.extend([dict(admin), dict(manager)])
+    db.subscriptions.rows.append({"id": "sub_barn7", "stripe_subscription_id": "sub_barn7", "owner_user_id": "user-manager-7",
+                                  "barn_id": "barn-1", "status": "active", "cancel_at_period_end": False})
+    resp = _client(db, admin).post("/api/account/user-manager-7/delete", json={"confirm": True})
+    assert resp.status_code == 409 and resp.json()["detail"]["code"] == "subscription_in_force"
+    assert next(r for r in db.users.rows if r["id"] == "user-manager-7")["account_status"] == "active"

@@ -25,7 +25,7 @@ const LABEL_TO_TONE = {
   // Admin-6 support ticket states.
   new: "pending", in_progress: "active", waiting: "pending", resolved: "active",
   // Admin-6 alert severities.
-  warning: "pending", info: "muted",
+  warning: "pending", info: "muted", critical: "suspended",
   rejected: "rejected",
   suspended: "suspended",
   // G1 (second slice) — dunning stages (core/dunning.py). "warning"

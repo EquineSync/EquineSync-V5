@@ -103,7 +103,7 @@ const PRIVACY_SECTIONS = [
     "Records about a horse that belong to a facility or to another owner are not deleted when your account is; they stay with the facility or owner who holds them, with your identifying details removed.",
   ]],
   ["10. Deleting your account", [
-    "You can delete your account yourself, in the app and on the web, from Settings, Account, Delete account. Deletion is also available by emailing support@equine-sync.com from the address on the account; we acknowledge deletion requests within 5 business days. In-app subscriptions bought through the App Store or Google Play must be cancelled in that store as well, because the store manages them.",
+    "You can delete your account yourself, in the app and on the web, from Settings, Your data, Delete account. Deletion is also available by emailing support@equine-sync.com from the address on the account; we acknowledge deletion requests within 5 business days. In-app subscriptions bought through the App Store or Google Play must be cancelled in that store as well, because the store manages them.",
     "Deleting your account starts the retention windows in section 9: an immediate scrub of identifying details, a 30-day export window, and irreversible deletion within 90 days unless a legal hold applies. Legal and audit records are kept as described above.",
   ]],
   ["11. Your choices and rights", [

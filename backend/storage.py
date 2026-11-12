@@ -115,6 +115,11 @@ class StorageProvider:
         so a document URL is never a durable public link."""
         raise NotImplementedError
 
+    async def fetch(self, key: str) -> Optional[bytes]:
+        """The object's bytes, for the API to serve itself where a link must not carry the key (FD11: a withheld
+        filename is part of it). None means this store cannot read."""
+        return None
+
     async def stat(self, key: str) -> Optional[Dict[str, Any]]:
         """What the store holds at ``key``: ``{"exists": False}``, or
         ``{"exists": True, "size": int, "content_type": str}``. None means this
@@ -216,6 +221,11 @@ class S3CompatibleStorage(StorageProvider):
             Params={"Bucket": self.bucket, "Key": key},
             ExpiresIn=ttl_minutes * 60,
         )
+
+    async def fetch(self, key: str) -> Optional[bytes]:
+        import asyncio
+        obj = await asyncio.to_thread(self._client.get_object, Bucket=self.bucket, Key=key)
+        return await asyncio.to_thread(obj["Body"].read)
 
     async def stat(self, key: str) -> Optional[Dict[str, Any]]:
         import asyncio
