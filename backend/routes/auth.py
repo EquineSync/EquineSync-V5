@@ -15,7 +15,7 @@ import bcrypt
 import jwt as pyjwt
 import uuid
 
-from fastapi import Response, APIRouter, Depends, HTTPException, Request
+from fastapi import Response, APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr
 
@@ -44,6 +44,7 @@ from core.config import (
 )
 from core.client_ip import client_ip
 from core.rate_limit import auth_rate_limiter
+from core import auth_abuse
 from mailer import send as send_email
 from core.auth_tokens import (
     issue_token,
@@ -802,6 +803,18 @@ def build_router(db) -> APIRouter:
             resp["dev_verification_token"] = raw_verify
         return resp
 
+    def _attempt_identity(email, user):
+        """FF-03-R007: who an auth event names. A real account is named by its address; with uniform_auth_limits on, an
+        address with no account is never stored as typed (it may be a password in the wrong box), only as a short keyed
+        tag that groups repeated attempts."""
+        if user or not auth_abuse.enabled():
+            return {"actor_email": email, "metadata": {}}
+        return {"actor_email": None, "metadata": {"identifier": auth_abuse.identifier_tag(email)}}
+
+    async def _attempted_identity(email):
+        known = await db.users.find_one({"email": email}, {"_id": 0, "id": 1}) if auth_abuse.enabled() else True
+        return _attempt_identity(email, known)
+
     @router.post("/auth/login", dependencies=[Depends(auth_rate_limiter)])
     async def login(request: Request, body: LoginBody):
         email = body.email.lower()
@@ -811,10 +824,11 @@ def build_router(db) -> APIRouter:
             remaining = await check_lockout(db, email)
             if remaining:
                 mins = (remaining + 59) // 60
+                who = await _attempted_identity(email)
                 await audit.record(
-                    action="auth.login.locked", actor_email=email, request=request,
+                    action="auth.login.locked", actor_email=who["actor_email"], request=request,
                     resource_type="session", outcome="denied", status_code=423,
-                    metadata={"reason": "account_locked", "retry_after_minutes": mins},
+                    metadata={"reason": "account_locked", "retry_after_minutes": mins, **who["metadata"]},
                 )
                 raise HTTPException(
                     423,
@@ -822,6 +836,8 @@ def build_router(db) -> APIRouter:
                     f"Try again in {mins} minute(s).",
                 )
         user = await db.users.find_one({"email": email})
+        if auth_abuse.enabled() and (not user or not user.get("password_hash")):
+            auth_abuse.spend_a_password_check(body.password)   # FF-03-R007: the same work as a real check
         if not user or not verify_pwd(body.password, user.get("password_hash", "")):
             if login_lockout_enabled():
                 await record_failure(
@@ -831,11 +847,12 @@ def build_router(db) -> APIRouter:
                     lockout_minutes=login_lockout_minutes(),
                     ip=ip,
                 )
+            who = _attempt_identity(email, user)
             await audit.record(
-                action="auth.login.failure", actor_email=email, request=request,
+                action="auth.login.failure", actor_email=who["actor_email"], request=request,
                 barn_id=(resolve_barn_id(user) if user else None),
                 resource_type="session", outcome="failure", status_code=401,
-                metadata={"reason": "invalid_credentials"},
+                metadata={"reason": "invalid_credentials", **who["metadata"]},
             )
             raise HTTPException(401, "Invalid credentials")
         # Successful auth — clear any failed-attempt history.
@@ -1270,7 +1287,10 @@ def build_router(db) -> APIRouter:
     # ---------------- password reset ----------------
 
     @router.post("/auth/forgot-password", dependencies=[Depends(auth_rate_limiter)])
-    async def forgot_password(request: Request, body: ForgotPasswordBody):
+    async def forgot_password(request: Request, body: ForgotPasswordBody, background: BackgroundTasks):
+        uniform = auth_abuse.enabled()
+        if uniform:
+            auth_abuse.check_recovery(body.email)   # FF-03-R007: per address, known or not, shared with resend
         user = await db.users.find_one({"email": body.email.lower()})
         # Always return the same response to avoid leaking which emails exist.
         resp = {
@@ -1288,15 +1308,19 @@ def build_router(db) -> APIRouter:
                 source_epoch = None
             if source_epoch is not None:
                 raw = await issue_token(db, user["id"], PURPOSE_PASSWORD_RESET, ttl, session_version=source_epoch)
-                await _send_reset_email(user, raw, ttl)
+                if uniform:
+                    background.add_task(_send_reset_email, user, raw, ttl)   # after the answer: no timing tell
+                else:
+                    await _send_reset_email(user, raw, ttl)
                 email_dispatched = True
                 if not is_production():
                     resp["dev_token"] = raw
+        who = _attempt_identity(body.email.lower(), user)
         await audit.record(
             action="auth.password_reset.requested", request=request,
-            user=(user or None), actor_email=body.email.lower(),
+            user=(user or None), actor_email=who["actor_email"],
             resource_type="user", resource_id=(user["id"] if user else None),
-            metadata={"email_dispatched": email_dispatched},
+            metadata={"email_dispatched": email_dispatched, **who["metadata"]},
         )
         return resp
 
@@ -1344,7 +1368,10 @@ def build_router(db) -> APIRouter:
         return {"ok": True, "message": "Email verified."}
 
     @router.post("/auth/resend-verification", dependencies=[Depends(auth_rate_limiter)])
-    async def resend_verification(request: Request, body: ResendVerificationBody):
+    async def resend_verification(request: Request, body: ResendVerificationBody, background: BackgroundTasks):
+        uniform = auth_abuse.enabled()
+        if uniform:
+            auth_abuse.check_recovery(body.email)   # FF-03-R007: the same limit as a password reset
         user = await db.users.find_one({"email": body.email.lower()})
         resp = {
             "ok": True,
@@ -1353,7 +1380,10 @@ def build_router(db) -> APIRouter:
         if user and not user.get("email_verified", True):
             ttl = email_verify_ttl_hours()
             raw = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, ttl)
-            await _send_verification_email(user, raw, ttl)
+            if uniform:
+                background.add_task(_send_verification_email, user, raw, ttl)
+            else:
+                await _send_verification_email(user, raw, ttl)
             if not is_production():
                 resp["dev_token"] = raw
         return resp

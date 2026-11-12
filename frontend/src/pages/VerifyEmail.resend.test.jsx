@@ -128,3 +128,17 @@ test("resend failure leaves the rejected token status and back-to-login action i
   fireEvent.click(screen.getByTestId("verify-back-login"));
   expect(mockNavigate).toHaveBeenCalledWith("/login");
 });
+
+// FF-03-R007: a limit that names its wait says so, known or unknown address alike; the address stays in the box.
+test.each([
+  ["the server's words", { response: { status: 429, data: { detail: "Too many recovery requests for this address. Try again in 12 minutes." } } },
+   "Too many recovery requests for this address. Try again in 12 minutes."],
+  ["Retry-After alone", { response: { status: 429, headers: { "retry-after": "45" }, data: {} } }, "Too many requests. Try again in 45 seconds."],
+])("a limited request names the wait from %s", async (_how, error, words) => {
+  api.post.mockRejectedValue(error);
+  const form = openResend("someone@example.test");
+  await act(async () => { fireEvent.submit(form); });
+  expect(screen.getByRole("alert")).toHaveTextContent(words);
+  expect(screen.getByTestId("verify-resend-email")).toHaveValue("someone@example.test");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});

@@ -6,6 +6,7 @@ import { Logo } from "../components/Logo";
 import { api } from "../lib/api";
 import { resolveLoginReturnPath } from "../lib/roleLanding";
 import { GUARDIAN_MANAGED_MESSAGE } from "../lib/guardianManaged";
+import { tooManyMessage } from "../lib/tooManyRequests";
 
 export default function Login() {
   const { login, verifyMfa, user } = useAuth();
@@ -38,8 +39,8 @@ export default function Login() {
     try {
       await api.post("/auth/forgot-password", { email: forgotEmail || email });
       setForgotSent(true);
-    } catch {
-      setForgotError("We couldn't confirm your reset request. Please try again.");
+    } catch (err) {
+      setForgotError(tooManyMessage(err, null) || "We couldn't confirm your reset request. Please try again.");
     } finally {
       sendingForgot.current = false;
       setForgotLoading(false);

@@ -3,6 +3,7 @@ import { useSearchParams, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { Logo } from "../components/Logo";
 import { CheckCircle2, AlertTriangle, MailCheck, Loader2 } from "lucide-react";
+import { tooManyMessage } from "../lib/tooManyRequests";
 
 // Brand Guide 22 palette — scoped to this auth page.
 const C = {
@@ -55,8 +56,8 @@ export default function VerifyEmail() {
     try {
       await api.post("/auth/resend-verification", { email: resendEmail });
       setResent(true);
-    } catch {
-      setResendError("We couldn't confirm your verification request. Please try again.");
+    } catch (err) {
+      setResendError(tooManyMessage(err, null) || "We couldn't confirm your verification request. Please try again.");
     } finally {
       resending.current = false;
       setResendLoading(false);
