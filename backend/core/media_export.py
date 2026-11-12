@@ -43,6 +43,7 @@ RECOVERY_SERVED_STATUSES = (hdocs.STATUS_UPLOADED, hdocs.STATUS_DECLINED)
 OMIT_REASONS = {
     hdocs.STATUS_REVOKED: "revoked: no longer served",
     hdocs.STATUS_PENDING: "upload not confirmed",
+    "upload_abandoned": "upload not confirmed",
     hdocs.STATUS_SUPERSEDED: "earlier version kept privately: not served",
 }
 MAX_FILES = 1000
@@ -104,7 +105,8 @@ def _listable_omission(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
     to this reader: history (revoked, superseded) and their own pending upload.
     Archived rows and other people's unfinished uploads are not shown today,
     so the export does not name them either."""
-    if row.get("status") == hdocs.STATUS_PENDING:
+    # "upload_abandoned" is a pending upload the retention sweep has claimed for removal (FF-31-R011).
+    if row.get("status") in (hdocs.STATUS_PENDING, "upload_abandoned"):
         return row.get("uploaded_by_user_id") == user.get("id")
     return True
 

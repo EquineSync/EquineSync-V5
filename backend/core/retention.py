@@ -590,7 +590,9 @@ ABANDONED_UPLOAD_COLLECTIONS: Dict[str, Dict[str, Any]] = {
 
 
 def _abandoned_query(cutoff: str, extra: Dict[str, Any]) -> Dict[str, Any]:
-    return {"status": STATUS_UPLOAD_PENDING, "created_at": {"$lte": cutoff},
+    # An ``upload_abandoned`` row is one an earlier run claimed and then stopped on (a restart, a store or database
+    # error): no confirm route accepts it, so this run finishes it.
+    return {"status": {"$in": [STATUS_UPLOAD_PENDING, STATUS_UPLOAD_ABANDONED]}, "created_at": {"$lte": cutoff},
             "storage_key": {"$exists": True, "$nin": [None, ""]},
             "storage_provider": {"$ne": "protected_recovery"}, **extra}
 
@@ -702,9 +704,11 @@ async def run_retention_job(
     upload_cutoff = iso(current - timedelta(days=ABANDONED_UPLOAD_DAYS))
     sweep_deletes = apply and apply_mode_enabled()
     uploads: Dict[str, Any] = {"enabled": upload_sweep_enabled(), "deletes": False, "cutoff": upload_cutoff,
-                               "collections": {}}
+                               "counted_only": False, "collections": {}}
     if uploads["enabled"]:
         uploads["deletes"] = sweep_deletes
+        # An apply run with RETENTION_JOB_APPLY off only counts these: its totals and audit must not say they went.
+        uploads["counted_only"] = apply and not sweep_deletes
         for name, extra in ABANDONED_UPLOAD_COLLECTIONS.items():
             uploads["collections"][name] = await _sweep_abandoned(
                 db, name, _abandoned_query(upload_cutoff, extra), holds=holds, delete=sweep_deletes,
@@ -712,7 +716,7 @@ async def run_retention_job(
             )
 
     totals = {"candidates": 0, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 0}
-    for block in (soft, legal, clinical, uploads):
+    for block in (soft, legal, clinical) + (() if uploads["counted_only"] else (uploads,)):
         for stats in block["collections"].values():
             for key in totals:
                 totals[key] += stats.get(key, 0)

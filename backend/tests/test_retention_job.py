@@ -827,7 +827,7 @@ def test_with_the_sweep_off_nothing_is_looked_at_even_on_apply(monkeypatch, stor
     _capture_audit(monkeypatch)
     db = _abandoned_world()
     run = _run(db, apply=True, actor=SUPER)
-    assert run["phases"]["abandoned_uploads"] == {"enabled": False, "deletes": False,
+    assert run["phases"]["abandoned_uploads"] == {"enabled": False, "deletes": False, "counted_only": False,
                                                   "cutoff": _ago(retention.ABANDONED_UPLOAD_DAYS), "collections": {}}
     assert "hd-old" in _ids(db, "horse_documents") and storage.deleted == []
 
@@ -839,8 +839,11 @@ def test_with_the_sweep_on_and_apply_mode_off_an_admin_apply_only_counts(monkeyp
     db = _abandoned_world()
     run = _run(db, apply=True, actor=SUPER)
     assert run["phases"]["abandoned_uploads"]["deletes"] is False
+    assert run["phases"]["abandoned_uploads"]["counted_only"] is True
     assert (_swept(run, "horse_documents")["purged"], _swept(run, "horse_documents")["objects_deleted"]) == (1, 1)
     assert "hd-old" in _ids(db, "horse_documents") and storage.deleted == []
+    # The run is an apply run, so its totals (and its audit) say only what was removed: nothing here.
+    assert (run["totals"]["purged"], run["totals"]["objects_deleted"]) == (0, 0)
 
 
 def test_with_both_on_only_week_old_unconfirmed_stored_uploads_go(monkeypatch, storage):
@@ -915,3 +918,23 @@ def test_the_stub_standing_in_deletes_no_abandoned_upload_and_a_count_says_so(mo
     assert (stats["purged"], stats["objects_deleted"], stats["object_failures"]) == (0, 0, 1)
     row = next(r for r in db["horse_documents"].rows if r["id"] == "hd-old")
     assert row["status"] == "upload_pending" and "abandoned_at" not in row
+
+
+def test_a_row_an_earlier_run_claimed_and_stopped_on_is_finished(monkeypatch, storage):
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    _capture_audit(monkeypatch)
+    db = _DB()
+    db.seed("provider_documents", [{**_pending("pd-stopped"), "status": "upload_abandoned", "abandoned_at": _ago(1),
+                                    "retention_run_id": "run-before"}])
+    run = _run(db, apply=True, actor=SUPER)
+    assert _swept(run, "provider_documents")["purged"] == 1 and _ids(db, "provider_documents") == []
+    assert storage.deleted == ["barn-1/up/pd-stopped.pdf"]
+    assert run["phases"]["abandoned_uploads"]["counted_only"] is False and run["totals"]["purged"] >= 1
+
+
+def test_the_export_names_an_abandoned_upload_only_to_its_uploader():
+    from core.media_export import _listable_omission
+    row = {"status": "upload_abandoned", "uploaded_by_user_id": "u-owner"}
+    assert _listable_omission({"id": "u-owner"}, row) is True
+    assert _listable_omission({"id": "u-buyer"}, row) is False
