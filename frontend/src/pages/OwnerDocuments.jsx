@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, FileText, RefreshCw, ShieldCheck } from "lucide-react";
 import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
+import SentAgreementText from "../components/SentAgreementText";
 
 const STATUS_TONE = {
   draft: "neutral",
@@ -128,6 +129,7 @@ export default function OwnerDocuments() {
                   <Detail label="Email" value="An automatic reply came back; the email may not have been delivered." />
                 )}
               </div>
+              {doc.sent_text_available && <SentAgreementText doc={doc} />}
             </Card>
           ))}
         </div>
