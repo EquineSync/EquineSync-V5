@@ -794,3 +794,147 @@ def test_a_user_hold_covers_a_providers_documents_an_uploaders_files_and_what_th
     stats = run["phases"]["soft_delete_recovery_expired"]["collections"][collection]
     assert stats["held"] == 1 and stats["purged"] == 1
     assert _ids(db, collection) == ["doc-held"] and storage.deleted == ["barn-1/doc/free.pdf"]
+
+
+# FF-31-R011 (item 5): an upload intent never confirmed is swept after a week, behind RETENTION_UPLOAD_SWEEP (off),
+# and deleted only when the run applies with RETENTION_JOB_APPLY on.
+
+def _pending(id_, *, days=8, **extra):
+    return {"id": id_, "barn_id": "barn-1", "status": "upload_pending", "created_at": _ago(days),
+            "storage_key": f"barn-1/up/{id_}.pdf", "storage_provider": "s3_compatible",
+            "uploaded_by_user_id": "u-owner", **extra}
+
+
+def _abandoned_world() -> _DB:
+    db = _DB()
+    db.seed("horse_documents", [_pending("hd-old"), _pending("hd-fresh", days=2),
+                                {**_pending("hd-done"), "status": "uploaded"},
+                                {**_pending("hd-private"), "storage_provider": "protected_recovery"},
+                                {**_pending("hd-nokey"), "storage_key": None}])
+    db.seed("provider_documents", [_pending("pd-old")])
+    db.seed("lease_agreement_copies", [_pending("lc-old")])
+    db.seed("message_attachments", [_pending("ma-old", message_id=None), _pending("ma-bound", message_id="msg-1")])
+    return db
+
+
+def _swept(run, name):
+    return run["phases"]["abandoned_uploads"]["collections"][name]
+
+
+def test_with_the_sweep_off_nothing_is_looked_at_even_on_apply(monkeypatch, storage):
+    monkeypatch.delenv("RETENTION_UPLOAD_SWEEP", raising=False)
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    _capture_audit(monkeypatch)
+    db = _abandoned_world()
+    run = _run(db, apply=True, actor=SUPER)
+    assert run["phases"]["abandoned_uploads"] == {"enabled": False, "deletes": False, "counted_only": False,
+                                                  "cutoff": _ago(retention.ABANDONED_UPLOAD_DAYS), "collections": {}}
+    assert "hd-old" in _ids(db, "horse_documents") and storage.deleted == []
+
+
+def test_with_the_sweep_on_and_apply_mode_off_an_admin_apply_only_counts(monkeypatch, storage):
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.delenv("RETENTION_JOB_APPLY", raising=False)
+    _capture_audit(monkeypatch)
+    db = _abandoned_world()
+    run = _run(db, apply=True, actor=SUPER)
+    assert run["phases"]["abandoned_uploads"]["deletes"] is False
+    assert run["phases"]["abandoned_uploads"]["counted_only"] is True
+    assert (_swept(run, "horse_documents")["purged"], _swept(run, "horse_documents")["objects_deleted"]) == (1, 1)
+    assert "hd-old" in _ids(db, "horse_documents") and storage.deleted == []
+    # The run is an apply run, so its totals (and its audit) say only what was removed: nothing here.
+    assert (run["totals"]["purged"], run["totals"]["objects_deleted"]) == (0, 0)
+
+
+def test_with_both_on_only_week_old_unconfirmed_stored_uploads_go(monkeypatch, storage):
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    audit = _capture_audit(monkeypatch)
+    db = _abandoned_world()
+    run = _run(db, apply=True, actor=SUPER)
+    assert run["phases"]["abandoned_uploads"]["deletes"] is True
+    assert _ids(db, "horse_documents") == ["hd-done", "hd-fresh", "hd-nokey", "hd-private"]
+    assert _ids(db, "provider_documents") == [] and _ids(db, "lease_agreement_copies") == []
+    assert _ids(db, "message_attachments") == ["ma-bound"]
+    assert sorted(storage.deleted) == sorted(f"barn-1/up/{i}.pdf" for i in ("hd-old", "pd-old", "lc-old", "ma-old"))
+    assert run["totals"]["purged"] >= 4
+    assert any(e.get("action") == "retention.abandoned_uploads_purged" for e in audit)
+
+
+def test_a_held_uploaders_abandoned_upload_is_kept(monkeypatch, storage):
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    _capture_audit(monkeypatch)
+    db = _abandoned_world()
+    asyncio.run(retention.place_legal_hold(db, reference="Notice 2026-61", reason="Dispute",
+                                           scope={"user_id": "u-owner"}, placed_by=PLATFORM))
+    run = _run(db, apply=True, actor=SUPER)
+    assert _swept(run, "horse_documents")["held"] == 1 and "hd-old" in _ids(db, "horse_documents")
+    assert storage.deleted == []
+
+
+def test_a_failed_object_delete_puts_the_row_back_for_the_next_run(monkeypatch, storage):
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    _capture_audit(monkeypatch)
+    storage.fail = True
+    db = _abandoned_world()
+    run = _run(db, apply=True, actor=SUPER)
+    assert _swept(run, "horse_documents")["object_failures"] == 1
+    row = next(r for r in db["horse_documents"].rows if r["id"] == "hd-old")
+    assert row["status"] == "upload_pending" and "abandoned_at" not in row
+
+
+def test_an_upload_confirmed_while_the_run_reads_keeps_its_file(monkeypatch, storage):
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    _capture_audit(monkeypatch)
+    db = _abandoned_world()
+    coll = db["horse_documents"]
+    real = coll.update_one
+
+    async def confirm_first(query, update, **kw):
+        if update.get("$set", {}).get("status") == "upload_abandoned":
+            await real({"id": "hd-old"}, {"$set": {"status": "uploaded"}})   # the uploader's confirm lands first
+        return await real(query, update, **kw)
+    monkeypatch.setattr(coll, "update_one", confirm_first)
+    run = _run(db, apply=True, actor=SUPER)
+    assert _swept(run, "horse_documents")["confirmed_meanwhile"] == 1
+    assert next(r for r in db["horse_documents"].rows if r["id"] == "hd-old")["status"] == "uploaded"
+    assert "barn-1/up/hd-old.pdf" not in storage.deleted
+
+
+@pytest.mark.parametrize("apply_mode", ["true", ""], ids=["deleting", "counting"])
+def test_the_stub_standing_in_deletes_no_abandoned_upload_and_a_count_says_so(monkeypatch, apply_mode):
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", apply_mode)
+    monkeypatch.setenv("STORAGE_PROVIDER", "r2")
+    _stub_store(monkeypatch)
+    _capture_audit(monkeypatch)
+    db = _abandoned_world()
+    run = _run(db, apply=True, actor=SUPER)
+    stats = _swept(run, "horse_documents")
+    # A count predicts the delete: with no real store to ask, nothing would go.
+    assert (stats["purged"], stats["objects_deleted"], stats["object_failures"]) == (0, 0, 1)
+    row = next(r for r in db["horse_documents"].rows if r["id"] == "hd-old")
+    assert row["status"] == "upload_pending" and "abandoned_at" not in row
+
+
+def test_a_row_an_earlier_run_claimed_and_stopped_on_is_finished(monkeypatch, storage):
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    _capture_audit(monkeypatch)
+    db = _DB()
+    db.seed("provider_documents", [{**_pending("pd-stopped"), "status": "upload_abandoned", "abandoned_at": _ago(1),
+                                    "retention_run_id": "run-before"}])
+    run = _run(db, apply=True, actor=SUPER)
+    assert _swept(run, "provider_documents")["purged"] == 1 and _ids(db, "provider_documents") == []
+    assert storage.deleted == ["barn-1/up/pd-stopped.pdf"]
+    assert run["phases"]["abandoned_uploads"]["counted_only"] is False and run["totals"]["purged"] >= 1
+
+
+def test_the_export_names_an_abandoned_upload_only_to_its_uploader():
+    from core.media_export import _listable_omission
+    row = {"status": "upload_abandoned", "uploaded_by_user_id": "u-owner"}
+    assert _listable_omission({"id": "u-owner"}, row) is True
+    assert _listable_omission({"id": "u-buyer"}, row) is False

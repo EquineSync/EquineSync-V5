@@ -8,7 +8,8 @@ On:
 * a new expense records who entered it (``entered_by``), how it arrived
   (``entry_source``: ``entered``) and that nobody has reviewed it yet
   (``review_status``: ``unreviewed``);
-* any change to an expense needs a reason. The change is appended to
+* any change to an expense needs a reason and names the version it was made
+  from (``seen_updated_at``); a newer stored version refuses it. The change is appended to
   ``corrections`` (when, who, why, and each changed field before and after)
   and the expense's first-recorded values are kept once in ``original``.
   Neither is ever rewritten or shortened, so a correction cannot erase what
@@ -50,6 +51,25 @@ def _changed(before: Dict[str, Any], after: Dict[str, Any]) -> list:
     return sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
 
 
+def amount_cents(raw: Any) -> Optional[int]:
+    """An amount in whole cents, read by the expense report's rule; ``None`` when the report would hold it.
+
+    Not a number ("$30", "30,00", a boolean, a blank), not finite ("NaN", "sNaN"), a fraction of a cent ("25.999")
+    or past the exact-integer limit ("1e20"): routes/backlog.py _expense_report_rows holds every one of these.
+    """
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        cents = Decimal(str(raw)) * 100
+    except (ArithmeticError, ValueError):   # every decimal error (InvalidOperation, Overflow, ...) reads as unavailable
+        return None
+    # The size check comes before anything that builds the integer: a huge but in-range value would otherwise make
+    # an integer too long to serialise, or take minutes to build.
+    if not cents.is_finite() or abs(cents) > MAX_CENTS or cents != cents.to_integral_value():
+        return None
+    return int(cents)
+
+
 def carries_state(record: Dict[str, Any]) -> bool:
     """True once an expense has an original, corrections or a review status."""
     return any(key in record for key in ("original", "corrections", "review_status"))
@@ -67,6 +87,9 @@ def correction_fields(existing: Dict[str, Any], data: Dict[str, Any], user: Dict
     changed = _changed(previous, data)
     if not changed:
         return {}
+    if "amount" in changed and amount_cents(data.get("amount")) is None:
+        # A corrected amount the reports cannot read would hold every total and the accounting export.
+        raise HTTPException(422, "Amount must be a number in whole cents (no more than 2 decimal places), within the supported range.")
     why = (reason or "").strip()
     if not why:
         raise HTTPException(422, "Say why this expense is being corrected.")
@@ -88,12 +111,25 @@ def correction_fields(existing: Dict[str, Any], data: Dict[str, Any], user: Dict
     return fields
 
 
-def require_seen_version(existing: Dict[str, Any], seen_updated_at: Any) -> None:
-    """A review names the version the reviewer looked at; a newer version is not reviewed by it."""
+_SEEN_REFUSALS = {
+    "review": ("Say which version you reviewed (seen_updated_at).",
+               "This expense changed since you looked at it. Review the current version."),
+    "correction": ("Say which version you are correcting (seen_updated_at).",
+                   "This expense changed since you opened it. Reload and correct the current version."),
+}
+
+
+def require_seen_version(existing: Dict[str, Any], seen_updated_at: Any, action: str = "review") -> None:
+    """A review or correction names the version the person looked at; a newer version is refused.
+
+    A correction made from an older version would stack on a change the person never saw, so two
+    people correcting the same expense cannot silently overwrite each other's reasons.
+    """
+    missing, stale = _SEEN_REFUSALS[action]
     if not isinstance(seen_updated_at, str) or not seen_updated_at:
-        raise HTTPException(422, "Say which version you reviewed (seen_updated_at).")
+        raise HTTPException(422, missing)
     if seen_updated_at != existing.get("updated_at"):
-        raise HTTPException(409, "This expense changed since you looked at it. Review the current version.")
+        raise HTTPException(409, stale)
 
 
 def review_fields(existing: Dict[str, Any], user: Dict[str, Any], *, now: str) -> Dict[str, Any]:
@@ -106,18 +142,7 @@ def original_amount_cents(record: Dict[str, Any]) -> Optional[int]:
     original = record.get("original")
     if not isinstance(original, dict):
         return None
-    raw = original.get("amount")
-    if raw is None or isinstance(raw, bool):
-        return None
-    try:
-        cents = Decimal(str(raw)) * 100
-    except (ArithmeticError, ValueError):   # every decimal error (InvalidOperation, Overflow, ...) reads as unavailable
-        return None
-    # The size check comes before anything that builds the integer: a huge but in-range value would otherwise make
-    # an integer too long to serialise, or take minutes to build.
-    if not cents.is_finite() or abs(cents) > MAX_CENTS or cents != cents.to_integral_value():
-        return None
-    return int(cents)
+    return amount_cents(original.get("amount"))
 
 
 def report_fields(record: Dict[str, Any]) -> Dict[str, Any]:

@@ -27,6 +27,11 @@ const ROLE_TO_PLAN = {
   barn_owner: "starter_barn",
 };
 const LOCAL_FREE_TIERS = new Set(["free", "service_provider_free"]);
+
+// Lead's ruling, 10 Nov 2026: "free" is for owners a barn invites, never a self-serve horse owner's choice at sign-up.
+export const plansShownFor = (role, plans) => (role === "horse_owner"
+  ? (plans || []).filter((p) => p.contact_sales || !(LOCAL_FREE_TIERS.has(p.tier_code) || p.monthly_price_cents === 0))
+  : (plans || []));
 const PLAN_TIER_TO_ROLE = {
   free: "horse_owner",
   individual_owner: "horse_owner",
@@ -300,9 +305,12 @@ export default function Signup() {
   const initialEnrollmentIsRole = ROLE_OPTIONS.some((r) => r.id === initialEnrollmentRole);
   const resolvedInitialRole = initialIsRole ? initialRole : initialEnrollmentIsRole ? initialEnrollmentRole : "";
   const requestedTierRole = PLAN_TIER_TO_ROLE[requestedTier];
+  // A link naming the free plan for a horse owner falls back to the owner plan (lead's ruling, 10 Nov 2026; the
+  // server refuses it too).
   const initialTierFromQuery = requestedTier &&
     PLAN_ORDER.includes(requestedTier) &&
-    (!requestedTierRole || requestedTierRole === resolvedInitialRole)
+    (!requestedTierRole || requestedTierRole === resolvedInitialRole) &&
+    !(resolvedInitialRole === "horse_owner" && LOCAL_FREE_TIERS.has(requestedTier))
     ? requestedTier
     : "";
   const initialTier = selectedEnrollment?.limitedAccess
@@ -337,6 +345,7 @@ export default function Signup() {
   // created (the endpoint requires auth). Falls back to an empty array, which
   // hides the catalog UI and lets the user proceed on Free.
   const [plans, setPlans] = useState([]);
+  const shownPlans = plansShownFor(form.role, plans);
   const [err, setErr] = useState("");
   // Where someone else can act on a refusal, kept with the words it belongs to, so it never shows under another error.
   const [errNext, setErrNext] = useState(null);
@@ -1069,7 +1078,7 @@ export default function Signup() {
                     Loading plans…
                   </div>
                 )}
-                {plans.map((p) => {
+                {shownPlans.map((p) => {
                   const selected = tier === p.tier_code;
                   const isFree = LOCAL_FREE_TIERS.has(p.tier_code) || p.monthly_price_cents === 0;
                   const isContactSales = !!p.contact_sales;

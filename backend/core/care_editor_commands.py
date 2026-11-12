@@ -278,13 +278,24 @@ MERGED_REFUSES = frozenset({'plan_change', 'profile', 'equipment', 'provider', '
                             'alert_close'})
 
 
-def merged_ending(name, action, data):
+# An owner's request that is still open: resolving it is the one decision a merged profile takes (see merged_ending).
+OWNER_REQUEST_OPEN = frozenset({'new', 'in_progress'})
+
+
+def merged_ending(name, action, data, current=None):
     """An ending is never refused on a merged profile (lead, 11 Nov 2026): ending a provider's grant and closing an
-    alert. The same bodies the routes in routes/horse_ledger.py let through."""
+    alert. The same bodies the routes in routes/horse_ledger.py let through.
+
+    Resolving an owner's open request is one too (lead, 12 Nov 2026): with ``merge_moves_records`` off a merge moves
+    nothing, so a request left on the old profile must still be decided. Only new or in progress to resolved, with a
+    staff note allowed in the same call; ``current`` is the request's status now, read by the caller. Reopening, back to
+    new, and a note on its own stay refused."""
     if name == 'assignment' and action == 'update':
         return data == {'status': 'archived'}
     if name == 'alert_close':
         return data.get('status') == 'closed' and set(data) <= {'status', 'resolution_note'}
+    if name == 'owner_status' and action == 'update':
+        return data.get('status') == 'resolved' and current in OWNER_REQUEST_OPEN and set(data) <= {'status', 'staff_note'}
     return False
 
 
@@ -296,12 +307,22 @@ async def validate_registered(db, name, action, parsed, user, context):
             raise HTTPException(422, key.replace('_', ' ') + ' is required.')
     # FF-06-R005: the horse ledger's own rule (core.horse_scope.refuse_merged), here before the command is claimed so a
     # refusal is one the editor shows and releases (lead, 11 Nov 2026: two gates, one rule). authorize ran first, so a
-    # person with no access never learns the profile was merged. Endings (a grant ended, an alert closed) are let through.
-    if name in MERGED_REFUSES and not merged_ending(name, action, data):
+    # person with no access never learns the profile was merged. Endings (a grant ended, an alert closed, an owner's open
+    # request resolved) are let through.
+    if name in MERGED_REFUSES:
         from core.horse_scope import horse_read_filter, refuse_merged
         horse = await db.horses.find_one(horse_read_filter(user, {'id': context.get('subject_id')}),
-                                         {'_id': 0, 'lifecycle_state': 1, 'merged_into_horse_id': 1})
-        await refuse_merged(db, user, horse, then='add the provider there' if name in {'provider', 'assignment'} else 'make the change there')
+                                         {'_id': 0, 'lifecycle_state': 1, 'merged_into_horse_id': 1, 'barn_id': 1})
+        if horse and horse.get('lifecycle_state') == 'merged':
+            current = None
+            if name == 'owner_status' and isinstance(data.get('request_id'), str):   # the route's own lookup
+                row = await db.service_requests.find_one({'id': data['request_id'], 'horse_id': context.get('subject_id'),
+                                                          'barn_id': horse.get('barn_id'), 'source': 'owner_care_ledger'},
+                                                         {'_id': 0, 'status': 1})
+                current = (row or {}).get('status')
+            # The editor names its request in the data; the route's body never carries it.
+            if not merged_ending(name, action, {k: v for k, v in data.items() if not (name == 'owner_status' and k == 'request_id')}, current):
+                await refuse_merged(db, user, horse, then='add the provider there' if name in {'provider', 'assignment'} else 'make the change there')
     if name == 'visibility_template' and action == 'apply' and isinstance(data.get('horse_ids'), list) and data['horse_ids']:
         from core.horse_scope import horse_read_filter
         ids = [i for i in data['horse_ids'] if isinstance(i, str)]

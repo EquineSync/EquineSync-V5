@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, FileText, RefreshCw, ShieldCheck } from "lucide-react";
 import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
+import SentAgreementText from "../components/SentAgreementText";
 
 const STATUS_TONE = {
   draft: "neutral",
@@ -120,14 +121,14 @@ export default function OwnerDocuments() {
               <div className="space-y-2 text-[13px] text-equine-inkMuted">
                 {doc.expires_at && <Detail label="Expires" value={fmtDate(doc.expires_at)} />}
                 {doc.signed_at && <Detail label="Acknowledged" value={fmtDate(doc.signed_at)} />}
-                {doc.required_signer_count > 0 && (
-                  <Detail label="Signers" value={`${doc.signed_count || 0} of ${doc.required_signer_count} complete`} />
-                )}
+                {/* No signer count: per-signer state isn't tracked (signed_count stays 0 after creation), so "0 of N
+                    complete" was false on completed agreements; the status above says where the agreement stands. */}
                 <Detail label="Delivery" value={liveSigningEnabled ? "Provider enabled" : "Status only"} />
                 {doc.delivery_state === "autoresponded" && (
                   <Detail label="Email" value="An automatic reply came back; the email may not have been delivered." />
                 )}
               </div>
+              {doc.sent_text_available && <SentAgreementText doc={doc} />}
             </Card>
           ))}
         </div>

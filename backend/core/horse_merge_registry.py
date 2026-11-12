@@ -136,7 +136,10 @@ STAYS: Tuple[str, ...] = (
     # a signed rider assessment names the horse the skills were shown on; a provider's visit note stays beside its visit;
     # a planned ride stays beside its lease (a live lease already holds the merge, and ridden or cancelled ones are charge
     # facts).
-    "training_event_results", "rider_assessments", "provider_visit_notes", "planned_rides", *HOLDS)
+    "training_event_results", "rider_assessments", "provider_visit_notes", "planned_rides",
+    # Providers 5b: a request asks about one grant; an open one exists only while its grant is active, which holds the
+    # merge (HOLDS), so the rest are evidence and stay.
+    "provider_access_requests", *HOLDS)
 # Shown on the preview as staying: collection, and the field that names the horse.
 SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "horse_id", "incidents": "horse_id",
                                  # Evidence that stays (lead, 11 Nov 2026), named so the person merging knows it won't follow:

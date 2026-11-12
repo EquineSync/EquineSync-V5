@@ -12,6 +12,7 @@ import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import { STATUS_LABEL, STATUS_TONE } from "../lib/subscriptionBilling";
+import { useRefreshWhenPaid } from "../components/PaymentGate";
 
 export default function SubscriptionSuccess() {
   const [params] = useSearchParams();
@@ -58,6 +59,7 @@ export default function SubscriptionSuccess() {
       clearInterval(id);
     };
   }, [fetchOnce]);
+  useRefreshWhenPaid(sub?.status);
 
   if (loading) {
     return (

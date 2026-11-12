@@ -35,6 +35,7 @@ import {
 
 import { api, fmtDate as fmtDateShared } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
+import { useRefreshWhenPaid } from "../components/PaymentGate";
 import { isMinorAccount } from "../lib/billingAccess";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import AddOnCatalogCard from "../components/AddOnCatalogCard";
@@ -67,6 +68,7 @@ export default function SubscriptionBilling() {
 }
 
 function SubscriptionBillingWorkspace() {
+  const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [me, setMe] = useState(null);          // { barn_id, subscription }
@@ -76,6 +78,7 @@ function SubscriptionBillingWorkspace() {
   const [busyAction, setBusyAction] = useState(""); // "portal" | "checkout:<tier>:<cycle>" | "store:<tier>" | "restore" | "store-manage"
   const [params, setParams] = useSearchParams();
   const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setUsage(null); setPlans([]); });
+  useRefreshWhenPaid(me?.subscription?.status);
 
   const load = useCallback(async () => {
     const current = capture();
@@ -310,6 +313,13 @@ function SubscriptionBillingWorkspace() {
           </button>
         }
       />
+
+      {user?.payment_required === true && (
+        <p className="mb-6 text-[13.5px] text-equine-inkMuted" data-testid="subscription-leave-note">
+          Not ready to choose a plan? You can{" "}
+          <Link to="/settings/your-data" className="underline">download your data or delete your account</Link>.
+        </p>
+      )}
 
       {err && (
         <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">

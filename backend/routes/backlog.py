@@ -12,7 +12,7 @@ import re
 import json
 from html import escape
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any, Dict, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -66,7 +66,7 @@ def _expense_report_rows(records):
             if not amount.is_finite() or amount != amount.to_integral_value() or abs(amount) > _REPORT_MAX_CENTS: raise ValueError()
             if not re.fullmatch(r"[A-Z]{3}", row["currency"]): raise ValueError()
             row["amount_cents"] = int(amount)
-        except (InvalidOperation, ValueError, TypeError):
+        except (ArithmeticError, ValueError, TypeError):  # InvalidOperation and Overflow (a stored "1e999999") alike
             row["collection_hold"] = "Expense amount or currency needs review."
         rows.append(row)
     return rows
@@ -126,6 +126,7 @@ def _now_iso() -> str:
 class FeatureRecordIn(BaseModel):
     data: Dict[str, Any] = Field(default_factory=dict)
     reason: Optional[str] = Field(None, max_length=500)   # a dose record's correction says why (C59); others ignore it
+    seen_updated_at: Optional[str] = Field(None, max_length=64)   # FF-36-R005: the expense version a correction was made from; others ignore it
 
 
 class ExpenseReviewIn(BaseModel):
@@ -2115,6 +2116,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == "expenses":
             result["expense_report"] = _financial_report_summary([], _expense_report_rows(records[:500]),
                 as_of=datetime.now(timezone.utc).date(), truncated=len(records) > 500)
+            if _expense_corrections_on():
+                result["corrections_enabled"] = True  # FF-36-R005: the screen offers Correct; off, the response is unchanged
         return result
 
     @router.post("/feature-modules/{module_key}/records")
@@ -2229,6 +2232,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == "expenses" and (_expense_corrections_on() or expense_corrections.carries_state(existing)):
             # FF-36-R005: a change needs a reason; the first-recorded values and every correction are kept.
             # An expense that already carries that state keeps the rule with the switch off.
+            # A correction names the version it was made from, so it never stacks on one the person did not see.
+            expense_corrections.require_seen_version(existing, body.seen_updated_at, "correction")
             expense_fields = expense_corrections.correction_fields(existing, data, user, body.reason, now=now)
             if not expense_fields:
                 return existing  # nothing changed: nothing written, nothing to explain

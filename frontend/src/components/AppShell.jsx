@@ -352,13 +352,14 @@ export default function AppShell() {
               </div>
             )}
           </div>
-          <NotificationsBell />
+          {/* An owner who must pay first (PaymentGate) has no product reads: no bell, no ages prompt. */}
+          {!user?.payment_required && <NotificationsBell />}
           {!desktop && <ProfileMenu compact />}
         </header>
 
         <MembershipBanners user={user} />
         {!user?.birthdate_required && <RiderBirthdatePrompt />}
-        <MissingAgesPrompt />
+        {!user?.payment_required && <MissingAgesPrompt />}
         <ConnectionBanner />
 
         <main className="flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
