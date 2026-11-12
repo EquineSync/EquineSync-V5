@@ -2,6 +2,6 @@ signal,label,status,meaning,surface,next_gate
 plan_fit,Your plan,visible_now,What each plan includes so you can see which one fits your barn,frontend/src/pages/SubscriptionBilling.jsx,TW-9
 billing_clarity,Billing,provider_required,Your billing details payment method and subscription are kept separate from one another,frontend/src/pages/SubscriptionBilling.jsx,TW-9
 activation_metrics,Getting set up,visible_now,How far your setup has got and who has accepted their invitation,frontend/src/pages/AdvancedReports.jsx,TW-9
-capability_matrix,What's available,visible_now,The main parts of the platform are listed on our website with what you set up before using each one,frontend/src/pages/Landing.jsx,TW-9
+capability_matrix,What's available,visible_now,Every part of the platform is marked with whether you can use it yet,frontend/src/pages/Landing.jsx,TW-9
 portability,Your data,gated,Downloading your horse records account data and reports is planned,frontend/src/pages/AdvancedReports.jsx,TW-9
 public_proof,What we show publicly,planned,Anything we show publicly reflects what the platform actually does,frontend/src/pages/Landing.jsx,TW-9
