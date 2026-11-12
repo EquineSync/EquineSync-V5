@@ -435,6 +435,7 @@ def test_webhook_returns_502_when_stripe_retrieve_fails(monkeypatch):
         billing_events = _Coll()
         subscription_invoices = _Coll()
         payments = _Coll()
+        users = _Coll()   # the deleted-owner check reads the owner first (checkout after deletion)
 
     async def _fake_get_current_user():
         return {"id": "tester"}
