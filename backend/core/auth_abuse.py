@@ -169,16 +169,18 @@ def _attempt_returned(name: str, attempt: "asyncio.Future") -> None:
     """The driver call has really returned (Motor runs it on a thread a timeout can't stop): only now may another
     start. Runs before any waiting request resumes, so the window or the made mark is set before the claim is released
     and no caller ever sees neither. A success after its request stopped waiting still counts as made."""
-    error = None if attempt.cancelled() else attempt.exception()
-    if attempt.cancelled() or error is not None:
-        _index_retry_at[name] = max(_index_retry_at.get(name, 0.0), _seconds() + INDEX_RETRY_SECONDS)
-        if error is not None:
-            logger.warning("auth_abuse: recovery-limit TTL index not made; tried again in %ss", INDEX_RETRY_SECONDS,
-                           exc_info=error)
-    else:
-        _indexed.add(name)
-        _index_retry_at.pop(name, None)
-    _index_trying.discard(name)
+    try:
+        error = None if attempt.cancelled() else attempt.exception()
+        if attempt.cancelled() or error is not None:
+            _index_retry_at[name] = max(_index_retry_at.get(name, 0.0), _seconds() + INDEX_RETRY_SECONDS)
+            if error is not None:
+                logger.warning("auth_abuse: recovery-limit TTL index not made; tried again in %ss", INDEX_RETRY_SECONDS,
+                               exc_info=error)
+        else:
+            _indexed.add(name)
+            _index_retry_at.pop(name, None)
+    finally:   # last, but always: a claim held for good would stop every later attempt in this process
+        _index_trying.discard(name)
 
 
 async def ensure_indexes(db) -> None:
@@ -195,7 +197,14 @@ async def ensure_indexes(db) -> None:
     if name in _indexed or name in _index_trying or _seconds() < _index_retry_at.get(name, 0.0):
         return
     _index_trying.add(name)
-    attempt = asyncio.ensure_future(db[COLLECTION].create_index([("expires_at", 1)], expireAfterSeconds=0))
+    try:
+        attempt = asyncio.ensure_future(db[COLLECTION].create_index([("expires_at", 1)], expireAfterSeconds=0))
+    except Exception:  # noqa: BLE001 - the call failed before it started (an executor shut down, say)
+        _index_retry_at[name] = max(_index_retry_at.get(name, 0.0), _seconds() + INDEX_RETRY_SECONDS)
+        _index_trying.discard(name)
+        logger.warning("auth_abuse: recovery-limit TTL index not made; tried again in %ss", INDEX_RETRY_SECONDS,
+                       exc_info=True)
+        return
     attempt.add_done_callback(lambda done: _attempt_returned(name, done))
     try:
         await asyncio.wait_for(asyncio.shield(attempt), INDEX_ATTEMPT_SECONDS)

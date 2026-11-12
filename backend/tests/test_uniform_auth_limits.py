@@ -926,6 +926,29 @@ def test_concurrent_requests_against_a_fast_failure_make_one_attempt_and_a_late_
     assert released_bare == []                                              # never a moment with neither
 
 
+def test_a_call_that_fails_before_it_starts_frees_the_claim_and_the_request_goes_on(monkeypatch):
+    """Motor raises at once, without returning anything to wait on, when its executor has shut down: the request goes
+    on (housekeeping never fails a sign-in), the claim is freed and the window starts."""
+    now = [1000.0]
+    monkeypatch.setattr(auth_abuse, "_seconds", lambda: now[0])
+    monkeypatch.setattr(auth_abuse, "_indexed", set())
+    monkeypatch.setattr(auth_abuse, "_index_retry_at", {})
+    monkeypatch.setattr(auth_abuse, "_index_trying", set())
+
+    class Rows:
+        def create_index(self, *args, **kwargs):
+            raise RuntimeError("cannot schedule new futures after shutdown")
+
+    class Store:
+        name = "limits_db"
+
+        def __getitem__(self, _):
+            return Rows()
+    asyncio.run(auth_abuse.ensure_indexes(Store()))
+    assert "limits_db" not in auth_abuse._index_trying
+    assert auth_abuse._index_retry_at["limits_db"] == 1000.0 + auth_abuse.INDEX_RETRY_SECONDS
+
+
 def test_a_slow_attempt_is_the_only_one_and_its_window_starts_when_it_fails(monkeypatch):
     """However long a store takes to answer, requests meanwhile don't start a second attempt; and a failure that took
     most of a window still waits a whole window before the next."""
