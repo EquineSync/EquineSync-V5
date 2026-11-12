@@ -5,9 +5,10 @@ on_behalf_of (the minor's id); a platform reader (support included) sees the ful
 unchanged (audit is never rewritten).
 
 The guardian flows that write audit rows (dormancy, word sharing, visit requests) are driven through their real routes,
-and every row a barn reader is then served is pinned exactly: its action, its metadata keys and its reason. So a new
-metadata key, a new action or a new reason code in these flows fails here until it is masked or named. Over every
-served row, too: no on_behalf_of, no value naming the minor, and every reason is "Removed" or a named known limit.
+and every row a barn reader is then served is pinned exactly: its action, its metadata keys at any depth and its
+reason. So a new metadata key, a new action or a new reason code in these flows fails here until it is masked or named.
+Over every field of every served row, too: no on_behalf_of, no value naming the minor, and every value under a key
+naming a reason is "Removed" or a named known limit.
 
 Known limits, pinned as they stand (the barn already holds who is a minor through its rider records, and its
 shared-words views show acting_for_minor by design): the actor fields on a guardian's rows (actor_role "parent"),
@@ -70,20 +71,28 @@ def _leaves(value, key=None):
         yield key, value
 
 
+def _keys(value):
+    if isinstance(value, dict):
+        return set(value) | {k for v in value.values() for k in _keys(v)}
+    if isinstance(value, list):
+        return {k for v in value for k in _keys(v)}
+    return set()
+
+
 def _barn_reader_is_told_no_reason_and_no_minor(rows, minor_ids):
-    for action, row in rows.items():
-        for key, value in _leaves(row["metadata"]):
+    for action, row in rows.items():   # the whole row: metadata, resource_id and the rest
+        for key, value in _leaves(row):
             assert key not in view.MINOR_ID_KEYS, (action, key)
             assert value not in minor_ids, (action, key, value)
-            if isinstance(key, str) and key.endswith("reason") and key != value:
+            if isinstance(key, str) and "reason" in key and key != value:
                 assert value == view.REMOVED or value in KNOWN_LIMIT_REASONS, (action, key, value)
 
 
 def _pinned(rows, expected):
-    """Exactly these actions, each with exactly these metadata keys and this reason (None: no reason key)."""
+    """Exactly these actions, each with exactly these metadata keys (at any depth) and this reason (None: none)."""
     assert set(rows) == set(expected), sorted(rows)
     for action, (keys, reason) in expected.items():
-        assert set(rows[action]["metadata"]) == keys, (action, sorted(rows[action]["metadata"]))
+        assert _keys(rows[action]["metadata"]) == keys, (action, sorted(_keys(rows[action]["metadata"])))
         assert rows[action]["metadata"].get("reason") == reason, action
 
 
@@ -167,8 +176,9 @@ def test_visit_requests_serve_barn_readers_no_reason_but_the_known_limit_and_no_
     monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,guardian_visit_requests")
     db = vq.seed(isolated_app_database)
     _readers(db, vq.BARN)
-    kid, guard = vq._minor_and_guardian(db)
+    kid, guard = "vq-kid2", "vq-guard2"   # the helper's own ids, so the finally pops them even if it stops halfway
     try:
+        assert vq._minor_and_guardian(db) == (kid, guard)
         db.guardian_links.update_one({"id": "gl_vq2"}, {"$set": {"authority_scopes": ["RELATIONSHIP_ADMINISTRATION"]}})
         db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": kid}})
         asked = vq.ask(client, guard)
