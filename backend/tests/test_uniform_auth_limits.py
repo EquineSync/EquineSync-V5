@@ -772,3 +772,42 @@ def test_the_address_step_makes_the_ttl_index_on_its_own(isolated_app_database, 
     _motor_run(isolated_app_database.name, steps)
     ttl = isolated_app_database[auth_abuse.COLLECTION].index_information()
     assert any(i["key"] == [("expires_at", 1)] for i in ttl.values()), ttl
+
+
+def test_a_request_with_a_malformed_body_counts_against_the_client(client, isolated_app_database, switched_on, mail):
+    """The client's limit is a dependency, decided before the body is read, so malformed requests are counted as the
+    IP limit counted them, and still before any address is read."""
+    _seed(isolated_app_database)
+    for _ in range(2):                                                     # the limit is 2/hour
+        bad = client.post("/api/auth/forgot-password", json={"email": "not an address"}, headers={"X-Forwarded-For": A})
+        assert bad.status_code == 422, bad.text
+    _assert_limited(_forgot(client, KNOWN))                                # spent by the two malformed ones
+
+
+def test_a_failed_ttl_index_is_tried_again_after_its_window_not_on_every_request(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(auth_abuse, "_seconds", lambda: now[0])
+    monkeypatch.setattr(auth_abuse, "_indexed", set())
+    monkeypatch.setattr(auth_abuse, "_index_retry_at", {})
+    attempts, failing = [], [True]
+
+    class Rows:
+        async def create_index(self, *args, **kwargs):
+            attempts.append(now[0])
+            if failing[0]:
+                raise RuntimeError("store unavailable")
+
+    class Store:
+        name = "limits_db"
+
+        def __getitem__(self, _):
+            return Rows()
+    store = Store()
+    asyncio.run(auth_abuse.ensure_indexes(store))                          # fails: not recorded as made
+    asyncio.run(auth_abuse.ensure_indexes(store))                          # within the window: not tried again
+    assert attempts == [1000.0] and "limits_db" not in auth_abuse._indexed
+    now[0] += auth_abuse.INDEX_RETRY_SECONDS
+    failing[0] = False
+    asyncio.run(auth_abuse.ensure_indexes(store))                          # the window passed: tried, and made
+    asyncio.run(auth_abuse.ensure_indexes(store))                          # made: never tried again
+    assert attempts == [1000.0, 1000.0 + auth_abuse.INDEX_RETRY_SECONDS] and "limits_db" in auth_abuse._indexed

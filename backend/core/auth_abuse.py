@@ -154,20 +154,31 @@ def _aware(value: datetime) -> datetime:
 
 
 _indexed: set = set()
+_index_retry_at: dict = {}
+INDEX_RETRY_SECONDS = 300   # after a failed attempt, the next one waits this long: one try per window, not per request
+
+
+def _seconds() -> float:
+    return time.monotonic()
 
 
 async def ensure_indexes(db) -> None:
     """Rows expire on their own once nothing in them can matter any more. Made on first use (once per database per
     process) rather than at start-up, so nothing changes while the switch is off. Housekeeping only: every decision
-    filters by time, so a failure is logged and the request goes on."""
+    filters by time, so a failure is logged and the request goes on. Recorded as made only when it was; after a failure
+    it is tried again once ``INDEX_RETRY_SECONDS`` have passed, so a failing store costs one attempt per window."""
     name = getattr(db, "name", "")
-    if name in _indexed:
+    if name in _indexed or _seconds() < _index_retry_at.get(name, 0.0):
         return
-    _indexed.add(name)   # tried once per process, made or not: a failure must not cost every request a timeout
     try:
         await db[COLLECTION].create_index([("expires_at", 1)], expireAfterSeconds=0)
     except Exception:  # noqa: BLE001
-        logger.warning("auth_abuse: recovery-limit TTL index not made", exc_info=True)
+        _index_retry_at[name] = _seconds() + INDEX_RETRY_SECONDS
+        logger.warning("auth_abuse: recovery-limit TTL index not made; tried again in %ss", INDEX_RETRY_SECONDS,
+                       exc_info=True)
+        return
+    _indexed.add(name)
+    _index_retry_at.pop(name, None)
 
 
 def _parsed(setting: str, default: str):
