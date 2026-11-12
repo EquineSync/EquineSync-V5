@@ -437,7 +437,7 @@ def test_an_approved_join_request_takes_the_owner_out_of_the_gate(client, isolat
     row = db.users.find_one({"id": user["id"]})
     assert row["barn_id"] == barn_id and row["workspace"] == "barn"
     assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is False
-    assert client.get(PRODUCT, headers=headers).status_code != 402
+    assert client.get(PRODUCT, headers=headers).status_code == 200
 
 
 def test_the_gate_refuses_rather_than_admits_when_the_paid_read_fails(client, isolated_app_database, monkeypatch):
@@ -451,9 +451,10 @@ def test_the_gate_refuses_rather_than_admits_when_the_paid_read_fails(client, is
     monkeypatch.setattr(gate, "has_paid", broken)
     with pytest.raises(RuntimeError, match="subscription read failed"):
         client.get(PRODUCT, headers=headers)
-    # An account the gate does not apply to never reads it, so it is unaffected.
-    _, trainer = _signup(client, role="trainer", tier="trainer_no_lesson")
-    assert client.get(PRODUCT, headers=trainer).status_code != 402
+    # An account the gate does not apply to never reads it, so it is served: platform staff (a 200 on this route).
+    staff, staff_headers = _signup(client)
+    isolated_app_database.users.update_one({"id": staff["id"]}, {"$set": {"platform_role": "billing_admin"}})
+    assert client.get(PRODUCT, headers=staff_headers).status_code == 200
 
 
 def test_auth_me_keeps_sign_in_working_and_logs_when_the_paid_read_fails(client, isolated_app_database, monkeypatch,
@@ -473,6 +474,8 @@ def test_auth_me_keeps_sign_in_working_and_logs_when_the_paid_read_fails(client,
     logged = [r for r in caplog.records if r.name == "routes.auth" and r.levelname == "ERROR"]
     assert len(logged) == 1 and logged[0].exc_info and "subscription read failed" in str(logged[0].exc_info[1])
     assert user["id"] in logged[0].getMessage()
+    # The server gate reads has_paid, not payment_required, so it still refuses.
+    assert client.get(PRODUCT, headers=headers).status_code == 402
 
 
 def test_platform_staff_may_finalize_the_free_plan(client, isolated_app_database, monkeypatch):
@@ -496,7 +499,7 @@ def test_every_signed_in_page_sits_behind_the_payment_gate():
     from pathlib import Path
     app = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.js").read_text()
     blocks = [re.sub(r"\{/\*[\s\S]*?\*/\}", "", b).strip()          # JSX comments do not count
-              for b in re.findall(r"<Protected>([\s\S]*?)</Protected>", app)]
+              for b in re.findall(r"<Protected(?:\s[^>]*)?>([\s\S]*?)</Protected>", app)]
     assert len(blocks) >= 4
     ungated = [b[:60] for b in blocks if not (b.startswith("<PaymentGate>") and b.endswith("</PaymentGate>"))]
     assert not ungated, ungated

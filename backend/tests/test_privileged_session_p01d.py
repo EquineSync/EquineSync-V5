@@ -698,16 +698,18 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
     assert not offenders, offenders
     # A check that an account is NOT platform staff is an exemption for staff, never a grant, and the spellings above
     # (which look for "in") do not see it. Each one is named here with its reason, so a new one is reviewed.
+    # Counted per file, so a second exemption in a named file is reviewed too.
     staff_exemptions = {
-        "paywall_gate.py": "platform staff are never sent to billing (lead, 11 Nov 2026): a 402 would hide the route's "
-                           "own no_session / step_up_required refusal; it opens nothing a route would refuse",
+        "paywall_gate.py": (1, "platform staff are never sent to billing (lead, 11 Nov 2026): a 402 would hide the "
+                               "route's own no_session / step_up_required refusal; it opens nothing a route would refuse"),
     }
-    exempting = {
-        f"{p.name}:{text[:m.start()].count(chr(10)) + 1}"
+    from collections import Counter
+    exempting = Counter(
+        p.name
         for p, text in src.items() if p.name not in ("permissions.py", "privileged_session.py", "audit_route.py")
-        for m in re.finditer(r"platform_role\(user\) not in PLATFORM_ROLES", text)
-    }
-    assert {e.split(":")[0] for e in exempting} == set(staff_exemptions), sorted(exempting)
+        for m in re.finditer(r"platform_role\(\s*\w+\s*\) not in PLATFORM_ROLES", text)
+    )
+    assert exempting == Counter({name: n for name, (n, _why) in staff_exemptions.items()}), exempting
     # The central check: enforce refuses a stale step-up on an inventory route.
     enforce_src = (BACKEND / "core" / "privileged_session.py").read_text()
     body = enforce_src[enforce_src.index("def enforce("):enforce_src.index("def ok(")]
