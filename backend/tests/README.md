@@ -8,7 +8,7 @@ different governance meanings.
 | Backend suite is collectable | Required check on `main` (branch protection, strict) | Every intended backend test module imports and collection completes. |
 | Frontend build | Required check on `main` (branch protection, strict) | The frontend dependency install and bundle build complete. |
 | Backend tests (shard K of 6) | Not required; the gate waits for all six | Each runs about a sixth of the non-live suite by measured time, as whole files, against its own MongoDB replica set and uploads its JUnit and pytest summary. |
-| Backend known-failure non-regression gate | Required check on `main` (branch protection, strict; with the baseline at zero since FD-2026-09-14-02 it fails on any failing test) | Merges the four shards' results into one run of the full non-live backend set, compares current failures/errors to the reviewed baseline, and fails on new regressions or inventory-control failures. |
+| Backend known-failure non-regression gate | Required check on `main` (branch protection, strict; with the baseline at zero since FD-2026-09-14-02 it fails on any failing test) | Merges the six shards' results into one run of the full non-live backend set, compares current failures/errors to the reviewed baseline, and fails on new regressions or inventory-control failures. |
 
 No job uses blanket skips, blanket `xfail`, weakened assertions, or
 fake-success wrappers to hide failures. The backend gate captures the raw pytest
