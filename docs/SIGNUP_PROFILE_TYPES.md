@@ -7,14 +7,14 @@ Status: `BUILT` — founder decision, 10 Sep 2026. The public sign-up selector o
 | # | Profile type | Creates | Posture | Fixes | Requires beyond the common and role fields |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Horse Owner | `horse_owner` | standard | | horse name, relationship (FD-06) |
-| 2 | Horse Trainer | `trainer` | standard, review-gated | `lesson_program: false` | FD-06 trainer fields |
-| 3 | Horse Trainer with Rider Lesson Program | `trainer` | standard, review-gated | `lesson_program: true` | disciplines taught in the lesson program |
-| 4 | Equine Facility Owner | `barn_owner` | standard, review-gated | `facility_role: owner` | facility services (select all that apply) |
-| 5 | Equine Facility Manager | `barn_owner` | standard, review-gated | `facility_role: manager` | facility services (select all that apply) |
-| 6 | Veterinarian / Equine Health Professional | `service_provider` | standard, review-gated | `provider_type: veterinarian` | credential or license (FD-06) |
-| 7 | Farrier | `service_provider` | standard, review-gated | `provider_type: farrier` | credential or license (FD-06) |
-| 8 | Bodyworker | `service_provider` | standard, review-gated | `provider_type: bodyworker` | |
-| 9 | Other Equine Service Provider | `service_provider` | standard, review-gated | `provider_type: other` | the type of service (specify) |
+| 2 | Horse Trainer | `trainer` | standard | `lesson_program: false` | FD-06 trainer fields |
+| 3 | Horse Trainer with Rider Lesson Program | `trainer` | standard | `lesson_program: true` | disciplines taught in the lesson program |
+| 4 | Equine Facility Owner | `barn_owner` | standard | `facility_role: owner` | facility services (select all that apply) |
+| 5 | Equine Facility Manager | `barn_owner` | standard | `facility_role: manager` | facility services (select all that apply) |
+| 6 | Veterinarian / Equine Health Professional | `service_provider` | standard | `provider_type: veterinarian` | credential or license (FD-06) |
+| 7 | Farrier | `service_provider` | standard | `provider_type: farrier` | credential or license (FD-06) |
+| 8 | Bodyworker | `service_provider` | standard | `provider_type: bodyworker` | |
+| 9 | Other Equine Service Provider | `service_provider` | standard | `provider_type: other` | the type of service (specify) |
 | 10 | Rider / Lesson Program Participant (Over 18) | `rider` | limited trial | | date of birth (the 6 Sep age gate: over 18 only), facility contact |
 | 11 | Parent / Guardian of Rider | `parent` | limited trial | | facility contact |
 | 12 | Prospective Horse Owner | `horse_owner` | limited trial | | what they are looking for (no horse required) |
