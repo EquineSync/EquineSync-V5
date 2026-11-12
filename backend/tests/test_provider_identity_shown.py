@@ -119,3 +119,37 @@ def test_what_a_provider_grant_may_hide(monkeypatch):
     monkeypatch.setenv("PROVIDER_FEATURES", "")
     assert hlg.hideable(hlg.CATEGORY_PROVIDER) == hlg.REDACTION_KEYS
     assert hlg.provider_hides(["owner_identity"]) == ["owner_identity"]
+
+
+def _next_grant(db, gid, by, redactions):
+    db.horse_access_grants.insert_one({
+        "id": gid, "barn_id": su.BARN, "horse_id": "su-h1", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": su.NEXT, "granted_by_user_id": by, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": redactions, "ends_at": None,
+        "starts_at": "2026-01-01T00:00:00+00:00", "created_at": "2026-01-01T00:00:00+00:00"})
+
+
+def test_a_hide_already_on_the_successor_stays_on_their_new_grant(client, isolated_app_database, monkeypatch):
+    # Existing hides stay (20g): the departing provider's owner-identity hide isn't carried, but one another grant
+    # holds on the successor now is, so accepting still opens up nothing hidden from them.
+    monkeypatch.setenv("PROVIDER_FEATURES", "succession," + ON)
+    db = su.seed(isolated_app_database)
+    _next_grant(db, "su-g-other", su.OWNER2, ["owner_identity"])   # another grantor's: never counted as already given
+    assert su.handover(client).status_code == 201
+    bella = su._bella(client)
+    assert bella["grant_terms"]["redactions"] == ["owner_identity"]
+    assert su.decide(client, su.OWNER, bella["id"]).status_code == 200
+    made = db.horse_access_grants.find_one({"grantee_user_id": su.NEXT, "horse_id": "su-h1",
+                                            "granted_by_user_id": su.OWNER})
+    assert made["redactions"] == ["owner_identity"]
+
+
+def test_an_owners_own_grant_without_the_owner_hide_counts_as_already_given(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "succession," + ON)
+    db = su.seed(isolated_app_database)
+    db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"redactions": ["emergency_contacts", "owner_identity"]}})
+    _next_grant(db, "su-g-mine", su.OWNER, ["emergency_contacts"])
+    assert su.handover(client).status_code == 201
+    assert su.decide(client, su.OWNER, su._bella(client)["id"]).status_code == 200
+    assert [g["id"] for g in db.horse_access_grants.find({"grantee_user_id": su.NEXT, "horse_id": "su-h1"})] == [
+        "su-g-mine"]                                                             # held on the terms: nothing new issued

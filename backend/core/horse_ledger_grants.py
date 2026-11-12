@@ -337,7 +337,10 @@ def hideable(category: Optional[str], env=None) -> tuple:
 
 
 def provider_hides(redactions: Iterable[str], env=None) -> List[str]:
-    """Earlier hides carried onto a new provider grant (a handover's successor): those a provider grant may still carry."""
+    """A departing provider's hides carried onto their successor's new grant: those a provider grant may still choose
+    (all of them, unchanged, while the switch is off)."""
+    if not identity_shown_enabled(env):
+        return list(redactions)
     keep = hideable(CATEGORY_PROVIDER, env)
     return [k for k in redactions if k in keep]
 
@@ -479,12 +482,15 @@ async def _remove_viewer(db, horse_id: str, user_id: Optional[str]) -> None:
 async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str, category: str,
                 grantee: Optional[Dict[str, Any]], grantee_email: Optional[str], redactions: Iterable[str],
                 ends_at: Optional[str], note: Optional[str], request=None,
-                now: Optional[datetime] = None, review: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                now: Optional[datetime] = None, review: Optional[Dict[str, Any]] = None,
+                carried: bool = False) -> Dict[str, Any]:
+    """``carried``: the hides keep what is hidden from the grantee now (a handover's successor), so they are checked
+    against the allowlist only, not against what a new provider grant may choose (5c): a hide that exists stays."""
     current = now or now_utc()
     doc = new_grant(horse=horse, grantor=grantor, grantor_kind=grantor_kind, category=category,
                     grantee_user_id=(grantee or {}).get("id"),
                     grantee_email=grantee_email or (grantee or {}).get("email"),
-                    redactions=validate_redactions(redactions, category), ends_at=ends_at, note=note, now=current,
+                    redactions=validate_redactions(redactions, None if carried else category), ends_at=ends_at, note=note, now=current,
                     review=review)
     staged = await insert_grant_pending(db, COLLECTION, doc)
     if doc["status"] == STATUS_ACTIVE:

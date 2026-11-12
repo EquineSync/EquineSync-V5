@@ -242,10 +242,11 @@ async def _issued_redactions(db, row: Dict[str, Any], horse: Dict[str, Any], suc
     provider sees through the least redacted of their grants, so this keeps accepting from opening anything up, on the
     reads that count a row from a barn the horse left (the ledger view) and on those that don't."""
     grants = await provider_grants(db, successor)
-    # A new provider grant: under provider_identity_shown (5c) it never hides the owner, whatever was hidden before.
-    return sorted(hlg.provider_hides({*(row.get("redactions") or []),
-                                      *grant_redactions(grants, horse["id"], horse.get("barn_id")),
-                                      *grant_redactions(grants, horse["id"])}))
+    # Under provider_identity_shown (5c) the departing provider's owner-identity hide isn't carried (a new provider grant
+    # shows the owner), but what is hidden from the successor now stays hidden: existing hides stay (founder 20g).
+    return sorted({*hlg.provider_hides(row.get("redactions") or []),
+                   *grant_redactions(grants, horse["id"], horse.get("barn_id")),
+                   *grant_redactions(grants, horse["id"])})
 
 
 def request_expiry(now: datetime, handover_on: date) -> datetime:
@@ -686,7 +687,7 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
                                       category=hlg.CATEGORY_PROVIDER, grantee=successor, grantee_email=None,
                                       redactions=redactions, ends_at=None,
                                       note=f"Handover from {row.get('predecessor_name') or 'the previous provider'}",
-                                      request=request)
+                                      request=request, carried=True)
             except Exception:   # release the claim, so the owner can try again
                 await db[REQUESTS].update_one({"id": request_id, "status": ACCEPTING, "version": claimed},
                                               {"$set": {"status": PENDING}, "$inc": {"version": 1}})
@@ -803,7 +804,7 @@ async def name(db, user: Dict[str, Any], request_id: str, provider_id: Any, *, r
                                   category=hlg.CATEGORY_PROVIDER, grantee=named, grantee_email=None,
                                   redactions=await _issued_redactions(db, row, horse, named), ends_at=None,
                                   note=f"Named to take over from {row.get('predecessor_name') or 'the previous provider'}",
-                                  request=request)
+                                  request=request, carried=True)
             grant_id = doc["id"]
     except Exception:
         # Not handed over: nobody is named, so this owner, or another, can name again. Only this call's claim.
