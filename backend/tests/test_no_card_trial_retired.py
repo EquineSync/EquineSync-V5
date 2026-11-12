@@ -22,6 +22,7 @@ from core import signup_profile_types as pt
 from core.entitlements import is_entitlement_active_status
 from routes.auth import FREE_SIGNUP_TIERS, MODERN_STRIPE_PLAN_TIERS, RETIRED_SIGNUP_TIERS
 from test_signup_profile_types import DECIDED, _age_birthdate, _client as _harness, _post
+from test_signup_profile_types import _quiet_audit  # noqa: F401  (autouse here too: no real audit writes)
 
 LEGACY_TIERS = ("owner_rider", "trainer_provider", "barn_facility")
 
