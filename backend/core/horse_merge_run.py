@@ -30,7 +30,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from pymongo import ReturnDocument
-from pymongo.errors import BulkWriteError, DuplicateKeyError, OperationFailure
+from pymongo.errors import BulkWriteError, ConnectionFailure, DuplicateKeyError, OperationFailure
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
@@ -394,8 +394,8 @@ async def _settle_brought_across(db, run: Dict[str, Any]) -> None:
     try:
         await _record_care_plan_brought_across(db, run)
     except Exception as error:
-        if isinstance(error, OperationFailure) and _passing(error):
-            raise   # the database having a bad moment: tried again, and it doesn't count as a failure
+        if isinstance(error, ConnectionFailure) or (isinstance(error, OperationFailure) and _passing(error)):
+            raise   # the database having a bad moment (a failover, a timeout): tried again, not counted as a failure
         tries = await db[COLLECTION].find_one_and_update({"id": run["id"]}, {"$inc": {"record_tries": 1}},
                                                          return_document=ReturnDocument.AFTER, projection={"record_tries": 1})
         if (tries or {}).get("record_tries", 0) < RECORD_TRIES:

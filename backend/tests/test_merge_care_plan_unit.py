@@ -409,12 +409,25 @@ def test_a_superseded_urgent_change_does_not_make_the_brought_across_change_urge
     assert db.care_instruction_changes.find_one({"horse_id": "h_main", "source": "merge_care_plan"})["urgent"] is False
 
 
-def test_two_workers_recording_at_once_record_one_change(client, isolated_app_database):
+def test_two_workers_recording_at_once_record_one_change(client, isolated_app_database, monkeypatch):
+    """Both workers find no change (the second's look is made before the first's insert lands, simulated here by hiding
+    it), both insert, and the database refuses the second: one change, two versions taken."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
     db = isolated_app_database
     _seed(db)
     _stall_rest(client, "h_main")
     run = _merge(client, _preview(client)["version"])
     db.care_instruction_changes.delete_many({"source": "merge_care_plan"})  # as if neither worker had recorded it yet
+    before = db.care_instruction_heads.find_one({"horse_id": "h_main"})["version"]
+    real = AsyncIOMotorCollection.find_one
+
+    def blind(self, *args, **kwargs):                                     # each worker's lookup sees nothing
+        if self.name == "care_instruction_changes" and (args[0] if args else {}).get("source") == "merge_care_plan":
+            async def nothing():
+                return None
+            return nothing()
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", blind)
 
     async def both(db_name):
         from motor.motor_asyncio import AsyncIOMotorClient
@@ -422,15 +435,13 @@ def test_two_workers_recording_at_once_record_one_change(client, isolated_app_da
         try:
             mdb = motor[db_name]
             row = await mdb.horse_merge_runs.find_one({"id": run["id"]}, {"_id": 0})
-            await asyncio.gather(run_module._record_care_plan_brought_across(mdb, row),
-                                 run_module._record_care_plan_brought_across(mdb, row))
+            await run_module._record_care_plan_brought_across(mdb, row)
+            await run_module._record_care_plan_brought_across(mdb, row)   # its insert is refused, and caught
         finally:
             motor.close()
-    before = db.care_instruction_heads.find_one({"horse_id": "h_main"})["version"]
     asyncio.run(both(db.name))
     assert db.care_instruction_changes.count_documents({"source": "merge_care_plan"}) == 1   # the index refused one
-    # Both took a version, so both really inserted and one was refused (not just found the other's and stopped).
-    assert db.care_instruction_heads.find_one({"horse_id": "h_main"})["version"] == before + 2
+    assert db.care_instruction_heads.find_one({"horse_id": "h_main"})["version"] == before + 2   # both really inserted
 
 
 def test_a_history_too_long_for_one_step_is_left_whole_for_a_person(client, isolated_app_database, monkeypatch):
@@ -445,8 +456,9 @@ def test_a_history_too_long_for_one_step_is_left_whole_for_a_person(client, isol
     assert len(left) == 4 and all("too long to move in one step" in r["reason"] for r in left)
 
 
-def test_a_database_blip_while_recording_does_not_count_towards_giving_up(client, isolated_app_database, monkeypatch):
-    from pymongo.errors import OperationFailure
+@pytest.mark.parametrize("blip", ["timeout", "failover"])
+def test_a_database_blip_while_recording_does_not_count_towards_giving_up(client, isolated_app_database, monkeypatch, blip):
+    from pymongo.errors import AutoReconnect, OperationFailure
     db = isolated_app_database
     _seed(db)
     _stall_rest(client, "h_main")
@@ -455,7 +467,7 @@ def test_a_database_blip_while_recording_does_not_count_towards_giving_up(client
     async def blips_twice(db_, run):
         calls.append(1)
         if len(calls) <= RECORD_BLIPS:
-            raise OperationFailure("a moment's failover", code=50)
+            raise OperationFailure("a moment's timeout", code=50) if blip == "timeout" else AutoReconnect("a failover")
         return await real(db_, run)
     monkeypatch.setattr(run_module, "_record_care_plan_brought_across", blips_twice)
     preview = _preview(client)
@@ -467,7 +479,7 @@ def test_a_database_blip_while_recording_does_not_count_towards_giving_up(client
             break
         try:
             client.post(f"/api/horses/h_main/merge-runs/{run_id}/continue", headers=_headers())
-        except OperationFailure:
+        except (OperationFailure, AutoReconnect):
             pass
     run = db.horse_merge_runs.find_one({"id": run_id}, {"_id": 0})
     assert run["state"] == "completed" and not run.get("record_tries"), run      # blips never counted as failures
