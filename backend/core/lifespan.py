@@ -792,6 +792,26 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_RIDER_HEALTH_PURGE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_rider_health_purge_retry_loop())
 
+        # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders or Gmail connection that a
+        # deletion could not remove is finished on the next hourly pass.
+        async def _deletion_removal_retry_loop():
+            await asyncio.sleep(11 * 60)
+            while True:
+                try:
+                    from core.account_lifecycle import finish_removals_of_deleted_accounts
+                    removal_counts = await finish_removals_of_deleted_accounts(db)
+                    if removal_counts.get("removed") or removal_counts.get("gmail_revoked"):
+                        logger.info("Deletion removal retry sweep: %s", removal_counts)
+                    if removal_counts.get("failed"):
+                        runtime_state.mark_job_failure("deletion_removal_retry")
+                except Exception:
+                    logger.exception("Deletion removal retry sweep failed")
+                    runtime_state.mark_job_failure("deletion_removal_retry")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_DELETION_REMOVAL_RETRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_deletion_removal_retry_loop())
+
         # ---------- Notification dispatcher ----------
         async def _notification_dispatcher_supervisor(mailer_handle):
             # Belt-and-suspenders alongside start_dispatcher's own

@@ -17,9 +17,9 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 const ALLOW = { decision: "allow", reason_code: "ok", message: null, plans_to_cancel: [], store_subscriptions: [] };
 
 const PREVIEW = [
-  { kind: "removed", title: "Removed now", items: ["Your name, email address, phone number and photo, from your account."] },
+  { kind: "removed", title: "Removed when you delete", items: ["Your name, email address, phone number and photo on your account."] },
   { kind: "kept", title: "Kept", items: ["Bills, payments and your plan's history: they are financial records."] },
-  { kind: "held", title: "Held", items: ["Anything under a legal hold is kept until the hold is lifted."] },
+  { kind: "held", title: "Held", items: ["A legal hold stops the later clean-up of the records it covers until it is lifted."] },
 ];
 const show = ({ check = ALLOW, preview = PREVIEW, logout = jest.fn().mockResolvedValue(true) } = {}) => {
   api.get.mockImplementation((url) => url === "/account/deletion-check"
@@ -199,13 +199,15 @@ test("inside the app the page says a file cannot be saved there and asks for not
 test("what is removed, kept and held is shown before the person can confirm", async () => {
   show();
   await confirmBox();
-  expect(screen.getByTestId("your-data-preview-removed")).toHaveTextContent("Removed now");
+  expect(screen.getByTestId("your-data-preview-removed")).toHaveTextContent("Removed when you delete");
   expect(screen.getByTestId("your-data-preview-kept")).toHaveTextContent("Bills, payments and your plan's history");
-  expect(screen.getByTestId("your-data-preview-held")).toHaveTextContent("Anything under a legal hold is kept");
+  expect(screen.getByTestId("your-data-preview-held")).toHaveTextContent("A legal hold stops the later clean-up");
 });
 
-test("without the preview there is no delete button", async () => {
-  show({ preview: new Error("offline") });
-  expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: /Delete my account/ })).not.toBeInTheDocument();
-});
+test.each([["unreachable", new Error("offline")], ["empty", []], ["missing", null]])(
+  "without the preview (%s) there is no delete button", async (_label, preview) => {
+    show({ preview });
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Delete my account/ })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("your-data-delete-preview")).not.toBeInTheDocument();
+  });

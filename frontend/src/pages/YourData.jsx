@@ -93,8 +93,10 @@ function DeleteCard() {
       // button. The words come from the server, beside the code they describe (core/account_lifecycle.py).
       const [{ data }, { data: shown }] = await Promise.all([
         api.get("/account/deletion-check"), api.get("/account/deletion-preview")]);
+      // A preview with nothing in it is no preview: the person would delete without being told what happens.
+      if (!Array.isArray(shown?.sections) || !shown.sections.length) throw new Error("empty deletion preview");
       setCheck(data);
-      setPreview(shown?.sections || []);
+      setPreview(shown.sections);
     } catch {
       setCheckFailed(true);
     }
