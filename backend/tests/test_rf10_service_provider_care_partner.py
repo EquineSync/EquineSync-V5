@@ -126,6 +126,7 @@ class _FakeDB:
             {"id": "farrier-other", "barn_id": "barn-1", "horse_id": "horse-2", "date": "2026-07-06", "farrier_name": "Fran Farrier"},
         ])
         self.provider_visit_notes = _Collection([])
+        self.horse_merge_runs = _Collection([])   # the operating center reads merged-away profiles' notes
         self.medications = _Collection([
             {"id": "med-collide", "barn_id": "barn-1", "horse_id": "horse-1", "name": "Phenylbutazone"},
             {"id": "med-collide", "barn_id": "barn-2", "horse_id": "horse-external", "name": "Phenylbutazone"},
@@ -221,6 +222,22 @@ def test_provider_direct_horse_and_care_reads_are_grant_scoped():
     assert [row["id"] for row in vet.json()] == ["vet-own"]
 
 
+def test_a_provider_never_reads_who_at_the_barn_entered_a_record():
+    """FF-06-R008: authorship is the barn's own record."""
+    client, db = _client({"id": "farrier-1", "barn_id": "barn-1", "role": "farrier", "full_name": "Fran Farrier"})
+    for row in db.vet_records.rows:
+        row.update({"created_by_user_id": "staff-1", "created_by_name": "Sam Staff"})
+    for row in db.medications.rows:
+        row.update({"created_by_user_id": "staff-1", "created_by_name": "Sam Staff"})
+    db.injuries.rows.append({"id": "inj-own", "barn_id": "barn-1", "horse_id": "horse-1", "title": "Heel cut",
+                             "created_by_user_id": "staff-1", "created_by_name": "Sam Staff"})
+    for url in ("/api/vet-records", "/api/medications", "/api/injuries"):
+        response = client.get(url)
+        assert response.status_code == 200, (url, response.text)
+        assert response.json(), url   # a row was read, so the check means something
+        assert "Sam Staff" not in response.text and "staff-1" not in response.text, url
+
+
 def test_provider_medication_logs_are_scoped_by_medication_and_barn():
     client, _db = _client({"id": "farrier-1", "barn_id": "barn-1", "role": "farrier", "full_name": "Fran Farrier"})
 
@@ -231,6 +248,16 @@ def test_provider_medication_logs_are_scoped_by_medication_and_barn():
     by_medication = client.get("/api/medication-logs", params={"medication_id": "med-collide"})
     assert by_medication.status_code == 200
     assert [row["id"] for row in by_medication.json()] == ["log-own"]
+
+
+def test_a_provider_reads_a_medication_log_as_it_stands():
+    client, db = _client({"id": "farrier-1", "barn_id": "barn-1", "role": "farrier", "full_name": "Fran Farrier"})
+    row = next(r for r in db.medication_logs.rows if r["id"] == "log-own")
+    row.update(corrections=[{"reason": "wrong words"}], void_reason="wrong horse")
+
+    for params in ({}, {"medication_id": "med-collide"}):
+        [seen] = client.get("/api/medication-logs", params=params).json()
+        assert seen["id"] == "log-own" and "corrections" not in seen and "void_reason" not in seen
 
 
 def test_provider_visit_note_requires_granted_horse_and_stamps_provider():

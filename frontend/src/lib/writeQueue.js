@@ -30,7 +30,7 @@ import { api } from "./api";
 export const QUEUE_KEY = "equine_write_queue_v1";
 
 export const RETRY_DELAYS = [1000, 5000, 15000, 60000, 5 * 60000, 30 * 60000];
-const SYNCED_TTL_MS = 60_000;
+export const SYNCED_TTL_MS = 60_000;
 export const WRITE_KINDS = Object.freeze([
   "task_complete", "task_skip", "task_bulk_complete", "daily_check", "daily_check_amend", "incident", "medication_log",
 ]);

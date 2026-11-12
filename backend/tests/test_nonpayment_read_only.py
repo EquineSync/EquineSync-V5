@@ -1,0 +1,413 @@
+"""FF-35-R006 (founder, C37, 2 Nov 2026 12:30Z): from day 14 past due a barn is read-only (no new records
+or edits; reads and exports stay), replacing the day-60 block entirely. Emails and the reinstatement fee
+are unchanged. Behind FINANCE_FEATURES=nonpayment_read_only; with it off, dunning is exactly as before.
+"""
+import asyncio
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict
+
+import pytest
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+
+from core import dunning
+from core.tenancy import make_require_active_facility
+from tests.test_dunning_engine import _FakeDB, _FakeStripeClient, _sub_row  # noqa: F401
+
+START = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def _db(**sub):
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row(dunning_stage=dunning.STAGE_WARNING, dunning_started_at=START.isoformat(), **sub))
+    db.barns.rows.append({"id": "barn-dunning-1", "status": "active"})
+    return db
+
+
+def _sync(db, days):
+    return asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="past_due",
+                                                  now=START + timedelta(days=days)))
+
+
+def _fake_stripe(monkeypatch, calls=None):
+    monkeypatch.setattr("core.dunning.stripe_client", lambda api_key=None: _FakeStripeClient(calls if calls is not None else []))
+
+
+def test_read_only_from_day_14_replaces_the_day_60_block(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    _fake_stripe(monkeypatch)
+    db = _db()
+    _sync(db, 13)
+    assert not db.barns.rows[0].get("dunning_read_only")
+    emails = list(db.subscriptions.rows[0].get("pending_emails") or [])
+    _sync(db, 14)  # still the warning stage: read-only is tracked on its own, and no email goes
+    barn, sub = db.barns.rows[0], db.subscriptions.rows[0]
+    assert (barn["dunning_read_only"], barn["dunning_stage"], sub["dunning_read_only"]) == (True, dunning.STAGE_WARNING, True)
+    assert list(sub.get("pending_emails") or []) == emails
+    _sync(db, 46)  # the $50 fee is assessed as before
+    assert db.subscriptions.rows[0]["dunning_fee_cents"] == dunning.REINSTATEMENT_FEE_CENTS
+    _sync(db, 61)
+    barn = db.barns.rows[0]
+    # The restricted flag is written as before; with the switch on the gate reads it as read-only.
+    assert (barn["dunning_stage"], barn["dunning_restricted"], barn["dunning_read_only"]) == (dunning.STAGE_RESTRICTED, True, True)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="active", now=START + timedelta(days=62)))
+    barn = db.barns.rows[0]  # paid: everything lifts
+    assert (barn["dunning_read_only"], barn["dunning_restricted"], barn["dunning_stage"]) == (False, False, dunning.STAGE_NONE)
+
+
+def test_switched_off_dunning_is_unchanged_and_switching_off_restores_the_block_at_once(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _db()
+    _sync(db, 20)
+    _sync(db, 61)
+    assert db.barns.rows[0]["dunning_restricted"] is True
+    assert "dunning_read_only" not in db.barns.rows[0]  # not even written while dormant
+    # Switched on for a barn already restricted: read-only on the next tick, no new email.
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    emails = list(db.subscriptions.rows[0].get("pending_emails") or [])
+    _sync(db, 62)
+    barn = db.barns.rows[0]
+    assert (barn["dunning_read_only"], barn["dunning_restricted"]) == (True, True)
+    assert list(db.subscriptions.rows[0].get("pending_emails") or []) == emails
+    # Switched off again: the gate blocks it at once, with no tick in between.
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    blocked = _client(STAFF, {**barn, "id": "barn-1"})
+    assert blocked.get("/api/records").status_code == 403
+
+
+def _client(user: Dict[str, Any], barn: Dict[str, Any]):
+    db = _FakeDB()
+    db.barns.rows.append(barn)
+
+    async def get_current_user():
+        return dict(user)
+    gate = make_require_active_facility(db, get_current_user)
+    app = FastAPI()
+
+    @app.api_route("/api/records", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])
+    async def records(_user=Depends(gate)):
+        return {"ok": True}
+
+    @app.post("/api/reports/families/{family}/export")
+    async def export(family: str, _user=Depends(gate)):
+        return {"ok": True}
+
+    @app.post("/api/payroll-rules/summary")
+    async def payroll_summary(_user=Depends(gate)):
+        return {"ok": True}
+
+    @app.api_route("/api/invoices/{invoice_id}/checkout", methods=["POST", "DELETE"])
+    async def checkout(invoice_id: str, _user=Depends(gate)):
+        return {"ok": True}
+
+    for path in ("/api/billing/trainer-invoices/{invoice_id}/checkout", "/api/safeguarding/reports",
+                 "/api/student-profiles/{student_id}/guardian-links/{link_id}/revoke",
+                 "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict",
+                 "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict/lift",
+                 "/api/staff-portal/time-clock/clock-in", "/api/staff-portal/time-clock/{record_id}/clock-out"):
+        app.add_api_route(path, _ok, methods=["POST"], dependencies=[Depends(gate)])
+
+    @app.post("/api/horses/{horse_id}/notes")
+    async def note(horse_id: str, _user=Depends(gate)):
+        return {"ok": True}
+
+    @app.post("/api/export-settings")
+    async def export_settings(_user=Depends(gate)):
+        return {"ok": True}
+    return TestClient(app)
+
+
+async def _ok():
+    return {"ok": True}
+
+
+STAFF = {"id": "u1", "role": "barn_manager", "barn_id": "barn-1"}
+
+
+def test_a_read_only_barn_reads_and_exports_but_writes_nothing(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    client = _client(STAFF, {"id": "barn-1", "status": "active", "dunning_read_only": True})
+    assert client.get("/api/records").status_code == 200
+    assert client.head("/api/records").status_code == 200
+    for method in ("post", "put", "patch", "delete"):
+        refused = getattr(client, method)("/api/records")
+        assert refused.status_code == 403 and "read-only" in refused.json()["detail"], method
+    assert client.post("/api/reports/families/billing/export").status_code == 200
+    assert client.post("/api/payroll-rules/summary").status_code == 200  # a read that is a POST
+    assert client.post("/api/export-settings").status_code == 403  # only listed routes are reads
+    assert client.post("/api/horses/export/notes").status_code == 403  # the route, not the URL, decides
+    owner = _client({**STAFF, "role": "horse_owner"}, {"id": "barn-1", "status": "active", "dunning_read_only": True})
+    assert owner.post("/api/records").status_code == 200  # the founder's data-continuity carve-out stays
+
+
+def test_a_barn_not_past_due_keeps_writing_with_the_switch_on(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    for barn in ({"id": "barn-1", "status": "active"},
+                 {"id": "barn-1", "status": "active", "dunning_read_only": False, "dunning_restricted": False}):
+        client = _client(STAFF, barn)
+        assert client.post("/api/records").status_code == 200
+        assert client.delete("/api/records").status_code == 200
+
+
+def test_payments_and_safety_actions_stay_open_while_read_only(monkeypatch):
+    """Founder C45: customers keep paying. Lead ruling (founder may overrule): safety is never blocked."""
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    client = _client({**STAFF, "role": "rider"}, {"id": "barn-1", "status": "active", "dunning_read_only": True})
+    for path in ("/api/invoices/i1/checkout", "/api/billing/trainer-invoices/i1/checkout", "/api/safeguarding/reports",
+                 "/api/student-profiles/s1/guardian-links/l1/revoke", "/api/student-profiles/s1/guardian-links/l1/restrict",
+                 "/api/staff-portal/time-clock/clock-in", "/api/staff-portal/time-clock/r1/clock-out"):
+        assert client.post(path).status_code == 200, path
+    # Lifting a guardian restriction is not a safety action; another method on an allowed path is not allowed.
+    assert client.post("/api/student-profiles/s1/guardian-links/l1/restrict/lift").status_code == 403
+    assert client.delete("/api/invoices/i1/checkout").status_code == 403
+
+
+CONTINUITY = ("/api/horse-transfers", "/api/horse-stays", "/api/horse-transfers/editor-commands/care_editor_transfer/create",
+              "/api/horse-transfers/{transfer_id}/barn-approve", "/api/horse-transfers/{transfer_id}/accept",
+              "/api/horse-transfers/{transfer_id}/cancel", "/api/horse-transfers/editor-commands/care_editor_transfer/cancel",
+              "/api/horse-stays/{stay_id}/departure", "/api/horse-stays/{stay_id}/finish")
+STILL_READ_ONLY = ("/api/horse-stays/{stay_id}/arrival", "/api/horse-stays/{stay_id}/plan",
+                   "/api/horse-stays/{stay_id}/corrections", "/api/horse-stays/{stay_id}/items/{key}",
+                   "/api/horse-transfers/{transfer_id}/start-move", "/api/horse-transfers/{transfer_id}/successor-access",
+                   "/api/horse-transfers/{transfer_id}/reconcile")
+
+
+def _horse_routes(user):
+    db = _FakeDB()
+    db.barns.rows.append({"id": "barn-1", "status": "active", "dunning_read_only": True})
+
+    async def get_current_user():
+        return dict(user)
+    gate = make_require_active_facility(db, get_current_user)
+    app = FastAPI()
+    for path in CONTINUITY + STILL_READ_ONLY:
+        app.add_api_route(path, _ok, methods=["POST"], dependencies=[Depends(gate)])
+    return TestClient(app)
+
+
+def _url(template):
+    return template.replace("{transfer_id}", "t1").replace("{stay_id}", "s1").replace("{key}", "k1")
+
+
+@pytest.mark.parametrize("role", ["barn_manager", "trainer", "parent", "rider"])
+def test_a_horse_is_still_sold_and_its_departure_recorded_while_read_only(monkeypatch, role):
+    """FF-07-R007 (lead 7 Nov; confirmed by the founder 8 Nov 22:29Z): only the barn's nonpayment stops refusing."""
+    from core.tenancy import HORSE_CONTINUITY_WHILE_READ_ONLY
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    assert HORSE_CONTINUITY_WHILE_READ_ONLY == {("POST", path) for path in CONTINUITY} | {
+        ("POST", "/api/recovery-drafts/open"), ("PUT", "/api/recovery-drafts/{draft_id}"), ("DELETE", "/api/recovery-drafts/{draft_id}")}
+    client = _horse_routes({**STAFF, "role": role})
+    for path in CONTINUITY:
+        assert client.post(_url(path)).status_code == 200, path
+    for path in STILL_READ_ONLY:
+        refused = client.post(_url(path))
+        assert refused.status_code == 403 and "read-only" in refused.json()["detail"], path
+
+
+def test_with_read_only_on_a_restricted_barn_still_reads(monkeypatch):
+    """A barn restricted before the switch went on is read-only, never fully blocked."""
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    client = _client(STAFF, {"id": "barn-1", "status": "active", "dunning_restricted": True})
+    assert client.get("/api/records").status_code == 200
+    assert client.post("/api/records").status_code == 403
+
+
+def test_switched_off_the_gate_is_unchanged(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    stale = _client(STAFF, {"id": "barn-1", "status": "active", "dunning_read_only": True})
+    assert stale.post("/api/records").status_code == 200  # read-only means nothing while dormant
+    blocked = _client(STAFF, {"id": "barn-1", "status": "active", "dunning_restricted": True})
+    assert blocked.get("/api/records").status_code == 403  # the day-60 block as before
+
+
+def test_the_status_names_read_only_only_while_switched_on(monkeypatch):
+    db = _FakeDB()
+    db.barns.rows.append({"id": "barn-1", "dunning_stage": dunning.STAGE_WARNING, "dunning_read_only": True})
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    assert asyncio.run(dunning.dunning_status_for(db, STAFF)) == {"stage": dunning.STAGE_WARNING, "restricted": False}
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    assert asyncio.run(dunning.dunning_status_for(db, STAFF))["read_only"] is True
+    # Restricted before the switch went on, not yet re-synced: read-only, as the gate treats it.
+    db.barns.rows[0] = {"id": "barn-1", "dunning_stage": dunning.STAGE_RESTRICTED, "dunning_restricted": True}
+    assert asyncio.run(dunning.dunning_status_for(db, STAFF))["read_only"] is True
+
+
+def _gated(dependant) -> bool:
+    return any(getattr(d.call, "__name__", "") == "_require_active_facility" or _gated(d) for d in dependant.dependencies)
+
+
+def test_the_allowed_list_matches_the_apps_gated_routes():
+    """Every listed (method, template) is a gated route of the real app, and every gated non-GET export
+    route is listed, so a new export (or a write that looks like one) gets a decision, not a silent pass."""
+    from fastapi.routing import APIRoute
+    from core.tenancy import ALLOWED_WHILE_READ_ONLY
+    from server import app
+    gated_writes = {(m, r.path_format) for r in app.routes if isinstance(r, APIRoute) and _gated(r.dependant)
+                    for m in set(r.methods) - {"GET", "HEAD", "OPTIONS"}}
+    assert ALLOWED_WHILE_READ_ONLY <= gated_writes, ALLOWED_WHILE_READ_ONLY - gated_writes
+    assert {w for w in gated_writes if "export" in w[1]} <= ALLOWED_WHILE_READ_ONLY
+
+
+def test_an_ended_or_replaced_subscription_leaves_no_read_only_behind(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    _fake_stripe(monkeypatch)
+    db = _db()
+    _sync(db, 61)  # read-only and restricted
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled", now=START + timedelta(days=62)))
+    barn, sub = db.barns.rows[0], db.subscriptions.rows[0]
+    assert (barn["dunning_read_only"], barn["dunning_restricted"], sub["dunning_read_only"]) == (False, False, False)
+    # "unpaid" is still unpaid: nothing lifts.
+    db = _db()
+    _sync(db, 20)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="unpaid", now=START + timedelta(days=21)))
+    assert db.barns.rows[0]["dunning_read_only"] is True
+    # A new subscription for the barn (a re-subscribe) clears what the old one left.
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
+    db.barns.rows[0]["subscription_id"] = "sub_new"
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_new", status="active", now=START + timedelta(days=22)))
+    assert db.barns.rows[0]["dunning_read_only"] is False
+
+
+def test_switched_off_an_ended_subscription_keeps_the_day_60_restriction(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _db()
+    _sync(db, 61)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled", now=START + timedelta(days=62)))
+    assert db.barns.rows[0]["dunning_restricted"] is True and "dunning_read_only" not in db.barns.rows[0]
+
+
+def test_the_day_60_email_says_read_only_while_switched_on(monkeypatch):
+    """Founder C46: the same day-60 email, worded for read-only; timing and fee unchanged."""
+    from tests.test_dunning_engine import dispatcher
+    sent = []
+
+    async def fake_send(**kwargs):
+        sent.append(kwargs)
+        return {"status": "dev_logged", "dev": True}
+
+    def run_pass():
+        db = _FakeDB()
+        db.subscriptions.rows.append(_sub_row(pending_emails=["dunning_restricted"],
+                                              dunning_started_at=(START - timedelta(days=61)).isoformat()))
+        db.users.rows.append({"id": "owner-1", "email": "owner@example.com", "full_name": "Jamie Rider"})
+        asyncio.run(dispatcher.run_subscription_email_pass(db, {"send": fake_send}))
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    run_pass()
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    run_pass()
+    assert [(m["template"], m["subject"]) for m in sent] == [
+        ("dunning_restricted", "EquineSync — your account access is now restricted"),
+        ("dunning_read_only", "EquineSync — your account is read-only until payment")]
+    from pathlib import Path
+    body = (Path(__file__).resolve().parents[1] / "email_templates" / "dunning_read_only.html").read_text()
+    assert "readable and exportable" in body and "{reinstatement_fee}" in body
+
+
+def test_direct_late_rechecks_still_work_and_still_refuse_a_disabled_barn(monkeypatch):
+    """report_selection calls the gate as gate(user=...) and ai_workflows as gate(user): no request, so no
+    method to judge (their own request already passed the gate); a disabled barn is still refused."""
+    import pytest
+    from fastapi import HTTPException
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    db = _FakeDB()
+    db.barns.rows.append({"id": "barn-1", "status": "active", "dunning_read_only": True})
+    gate = make_require_active_facility(db, lambda: None)
+    assert asyncio.run(gate(user=dict(STAFF)))["id"] == "u1"
+    assert asyncio.run(gate(dict(STAFF)))["id"] == "u1"
+    db.barns.rows[0]["status"] = "disabled"
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(gate(dict(STAFF)))
+    assert refused.value.status_code == 403
+
+
+def _held(subscription_id="sub_dunning_1"):
+    """A barn that points at its subscription, which starts with no dunning: the real stamping path."""
+    db = _FakeDB()
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id=subscription_id))
+    db.barns.rows.append({"id": "barn-dunning-1", "status": "active", "subscription_id": subscription_id})
+    return db
+
+
+def _at(db, days, status="past_due", sub="sub_dunning_1"):
+    return asyncio.run(dunning.sync_dunning_state(db, subscription_id=sub, status=status, now=START + timedelta(days=days)))
+
+
+def test_an_ended_or_replaced_subscription_leaves_no_past_due_banner(monkeypatch):
+    """Lead follow-up to #940: the barn's stage goes back to none on the same lifts, so the banner goes too."""
+    _fake_stripe(monkeypatch)
+    for switch in ("nonpayment_read_only", ""):
+        monkeypatch.setenv("FINANCE_FEATURES", switch)
+        db = _held()
+        _at(db, 0)
+        _at(db, 20)
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch  # stamped by the sync itself
+        _at(db, 21, "canceled")
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_NONE, switch
+        # "unpaid" is still unpaid: the stage stays.
+        db = _held()
+        _at(db, 0)
+        _at(db, 21, "unpaid")
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch
+        # A new subscription replaces it: the banner goes; a new past-due period stamps it again.
+        db = _held()
+        _at(db, 0)
+        db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status="active"))
+        db.barns.rows[0]["subscription_id"] = "sub_new"
+        _at(db, 22, "active", sub="sub_new")
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_NONE, switch
+        _at(db, 40, sub="sub_new")
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch
+        # The old subscription's cancel arriving late, while the new one holds the barn, changes nothing.
+        _at(db, 41, "canceled")
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch
+
+
+def test_a_subscription_that_never_paid_does_not_clear_another_still_past_due(monkeypatch):
+    """#955 review: a re-subscribe left incomplete_expired (it held the barn's pointer, never paid, was
+    never past due) must not reset the stage of the subscription that still is."""
+    _fake_stripe(monkeypatch)
+    for switch in ("nonpayment_read_only", ""):
+        monkeypatch.setenv("FINANCE_FEATURES", switch)
+        db = _held()
+        _at(db, 0)
+        _at(db, 20)
+        db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_try", status="incomplete"))
+        db.barns.rows[0].update({"subscription_id": None, "last_inactive_subscription_id": "sub_try"})
+        _at(db, 21, "incomplete_expired", sub="sub_try")
+        assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_WARNING, switch
+
+
+def test_a_barn_pointing_at_another_subscription_is_not_lifted(monkeypatch):
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    _at(db, 61)
+    db.barns.rows[0]["subscription_id"] = "someone-elses-plan"
+    _at(db, 62, "canceled")
+    barn = db.barns.rows[0]
+    assert (barn["dunning_stage"], barn["dunning_restricted"], barn["dunning_read_only"]) == (dunning.STAGE_RESTRICTED, True, True)
+
+
+def test_a_restricted_barn_keeps_its_stage_while_switched_off(monkeypatch):
+    _fake_stripe(monkeypatch)
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    db = _held()
+    _at(db, 0)
+    _at(db, 61)  # restricted and read-only while switched on
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _at(db, 62, "canceled")
+    barn = db.barns.rows[0]
+    # The day-60 restriction stays (switched off), with the stage that explains it; the leftover
+    # read-only flag is cleared.
+    assert (barn["dunning_stage"], barn["dunning_restricted"], barn["dunning_read_only"]) == (dunning.STAGE_RESTRICTED, True, False)
+    # Switched on, the restricted barn is lifted completely.
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    db = _held()
+    _at(db, 0)
+    _at(db, 61)
+    _at(db, 62, "canceled")
+    barn = db.barns.rows[0]
+    assert (barn["dunning_stage"], barn["dunning_restricted"], barn["dunning_read_only"]) == (dunning.STAGE_NONE, False, False)

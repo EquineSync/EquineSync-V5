@@ -1,0 +1,518 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
+import { api, fmtDate, fmtDateTime } from "../lib/api";
+import { withMergedHorses } from "../lib/ownerNeeded";
+import FeatureHomeTitle from "../components/FeatureHomeTitle";
+import { useAuth } from "../context/AuthContext";
+
+// FF-10 grouped provider visits, organised by the barn (core/care_group_visits.py). Management gathers a roster,
+// opens sign-up, sends the checked horses to the provider as one visit request and reads the visit's preparation;
+// the horse's owner side signs its own horse up. The server decides every permission and every state shown here
+// (who may act, which horses the provider can see, what was sent); this page only shows what it says.
+
+export const MANAGEMENT_ROLES = ["admin", "barn_owner", "barn_manager"];
+const HOME = "/care/group-visits";
+const OWNER_HOME = "/owner/group-visits";
+const CATEGORIES = { vet: "Vet", farrier: "Farrier", body_worker: "Body work", rehab: "Rehab", other: "Other" };
+const STATUS = { draft: "Taking sign-ups", sent: "Sent to the provider", cancelled: "Cancelled" };
+const REQUEST_STATUS = { open: "Waiting for the provider", accepted: "Planned by the provider",
+  declined: "Declined by the provider", withdrawn: "Withdrawn", expired: "Past its reply date" };
+
+const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
+const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-[13px] text-equine-inkMuted";
+const card = "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
+
+const errorText = (e, fallback) => {
+  const detail = e?.response?.data?.detail;
+  if (typeof detail === "string") return detail;
+  return detail?.message || fallback;
+};
+
+// One id per intended create, so a create sent again after a lost response is the same group visit.
+const requestId = () => `cgv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+// A datetime-local value is the reader's own clock; the server takes a time with an offset.
+const toInstant = (local) => (local ? new Date(local).toISOString() : null);
+const localIn = (days) => {
+  const d = new Date(Date.now() + days * 86400000);
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 16);
+};
+
+export function timingText(timing) {
+  if (!timing) return "—";
+  if (timing.mode === "day") return `${fmtDate(timing.day)} (any time that day)`;
+  if (timing.mode === "window") return `${fmtDateTime(timing.window_start)} to ${fmtDateTime(timing.window_end)}`;
+  return fmtDateTime(timing.at);
+}
+
+function Unavailable() {
+  return (
+    <div className="max-w-2xl mx-auto px-4 py-10" data-testid="group-visits-unavailable">
+      <p className="text-equine-inkMuted">Group provider visits are not available here.</p>
+    </div>
+  );
+}
+
+function Header({ eyebrow, title }) {
+  return (
+    <header className="space-y-2">
+      <div className="label-eyebrow">{eyebrow}</div>
+      <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><FeatureHomeTitle>{title}</FeatureHomeTitle></h1>
+    </header>
+  );
+}
+
+function useLoad(url) {
+  const [state, setState] = useState({ loading: true, data: null, error: null, off: false });
+  const load = useCallback(() => {
+    let live = true;
+    api.get(url)
+      .then((r) => live && setState({ loading: false, data: r.data, error: null, off: false }))
+      .catch((e) => live && setState({ loading: false, data: null, off: e?.response?.status === 404 && url.endsWith("group-visits"),
+        error: errorText(e, "Could not load this group visit.") }));
+    return () => { live = false; };
+  }, [url]);
+  useEffect(() => load(), [load]);
+  return [state, load];
+}
+
+// ---------------------------------------------------------------- the list (management and owner side)
+
+function CreateForm({ onMade }) {
+  const [providers, setProviders] = useState([]);
+  const [providersFailed, setProvidersFailed] = useState(false);
+  const [form, setForm] = useState({ provider_user_id: "", category: "vet", service: "", mode: "day", day: "",
+    window_start: "", window_end: "", at: "", location: "", signup_deadline: "", note: "" });
+  const [rid] = useState(requestId);
+  const [error, setError] = useState(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    api.get(`${HOME}/providers`).then((r) => setProviders(r.data?.items || [])).catch(() => setProvidersFailed(true));
+  }, []);
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const submit = async (e) => {
+    e.preventDefault();
+    setSaving(true); setError(null);
+    try {
+      const timing = form.mode === "day" ? { mode: "day", day: form.day }
+        : form.mode === "window" ? { mode: "window", window_start: toInstant(form.window_start), window_end: toInstant(form.window_end) }
+          : { mode: "exact", at: toInstant(form.at) };
+      const r = await api.post(HOME, { request_id: rid, provider_user_id: form.provider_user_id, category: form.category,
+        service: form.service, timing, location: form.location || null,
+        signup_deadline: toInstant(form.signup_deadline), note: form.note || null });
+      onMade(r.data.group_visit);
+    } catch (err) {
+      setError(errorText(err, "Could not create the group visit."));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <form onSubmit={submit} className={`${card} grid gap-3`} data-testid="group-visit-create">
+      <h2 className="font-serif text-xl text-equine-silver">New group visit</h2>
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Provider
+        <select className={input} value={form.provider_user_id} onChange={set("provider_user_id")} required
+          data-testid="group-visit-provider">
+          <option value="">Choose a provider</option>
+          {providers.map((p) => <option key={p.provider_user_id} value={p.provider_user_id}>{p.name}</option>)}
+        </select>
+      </label>
+      {providersFailed ? (
+        <p role="alert" className="text-[12px] text-equine-inkMuted">Could not load the barn's providers. Reload to try again.</p>
+      ) : !providers.length ? (
+        <p className="text-[12px] text-equine-inkMuted">Only providers in the barn's directory who have an account can be chosen.</p>
+      ) : null}
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Kind of visit
+        <select className={input} value={form.category} onChange={set("category")} data-testid="group-visit-category">
+          {Object.entries(CATEGORIES).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+        </select>
+      </label>
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Service
+        <input className={input} value={form.service} onChange={set("service")} required maxLength={200}
+          data-testid="group-visit-service" />
+      </label>
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">When
+        <select className={input} value={form.mode} onChange={set("mode")} data-testid="group-visit-mode">
+          <option value="day">A day</option><option value="window">A window</option><option value="exact">An exact time</option>
+        </select>
+      </label>
+      {form.mode === "day" ? <input type="date" className={input} value={form.day} onChange={set("day")} required
+        aria-label="Day" data-testid="group-visit-day" /> : null}
+      {form.mode === "window" ? (
+        <div className="grid sm:grid-cols-2 gap-2">
+          <input type="datetime-local" className={input} value={form.window_start} onChange={set("window_start")} required aria-label="From" />
+          <input type="datetime-local" className={input} value={form.window_end} onChange={set("window_end")} required aria-label="To" />
+        </div>
+      ) : null}
+      {form.mode === "exact" ? <input type="datetime-local" className={input} value={form.at} onChange={set("at")} required aria-label="At" /> : null}
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Where at the barn (optional)
+        <input className={input} value={form.location} onChange={set("location")} maxLength={200} />
+      </label>
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Sign-up closes (optional)
+        <input type="datetime-local" className={input} value={form.signup_deadline} onChange={set("signup_deadline")}
+          data-testid="group-visit-deadline" />
+      </label>
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Note for the provider (optional)
+        <textarea className={input} value={form.note} onChange={set("note")} maxLength={2000} rows={2} />
+      </label>
+      {error ? <p role="alert" className="text-equine-inkMuted">{error}</p> : null}
+      <div><button type="submit" className={button} disabled={saving} data-testid="group-visit-create-submit">Create</button></div>
+    </form>
+  );
+}
+
+export function GroupVisitsList() {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const management = MANAGEMENT_ROLES.includes(user?.role);
+  const [state] = useLoad(HOME);
+  const [creating, setCreating] = useState(false);
+  if (state.off) return <Unavailable />;
+  const items = state.data?.items || [];
+  const open = (gid) => navigate(management ? `${HOME}/${gid}` : `${OWNER_HOME}/${gid}`);
+  return (
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visits-page">
+      <Header eyebrow={management ? "Care" : "My horses"} title="Group provider visits" />
+      <p className="text-equine-inkMuted text-[13px]">
+        {management
+          ? "Gather horses for one provider visit, open sign-up for their owners, and send the checked horses to the provider as one request."
+          : "Visits the barn is gathering horses for. Sign your horse up while sign-up is open; the barn sends the visit to the provider."}
+      </p>
+      {management ? (
+        creating ? <CreateForm onMade={(g) => navigate(`${HOME}/${g.id}`)} />
+          : <button type="button" className={button} onClick={() => setCreating(true)} data-testid="group-visit-new">New group visit</button>
+      ) : null}
+      {state.loading ? <p className="text-equine-inkMuted">Loading…</p> : null}
+      {state.error && !state.loading ? <p role="alert" className="text-equine-inkMuted">{state.error}</p> : null}
+      {!state.loading && !state.error && !items.length ? (
+        <p className="text-equine-inkMuted" data-testid="group-visits-empty">No group visits yet.</p>
+      ) : null}
+      <ul className="grid gap-3">
+        {items.map((g) => (
+          <li key={g.id}>
+            <button type="button" onClick={() => open(g.id)} className={`${card} w-full text-left hover:bg-equine-silver/5`}
+              data-testid={`group-visit-row-${g.id}`}>
+              <div className="text-equine-silver font-serif text-lg">{g.service}</div>
+              <div className="text-[12px] text-equine-inkMuted mt-1">
+                {CATEGORIES[g.category] || g.category} · {timingText(g.timing)} · {STATUS[g.status] || g.status}
+                {management ? ` · ${(g.roster || []).filter((r) => r.checked).length} horses checked` : ""}
+              </div>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- management: one group visit
+
+function PrepPanel({ gid }) {
+  const [state, setState] = useState(null);
+  const [error, setError] = useState(null);
+  const load = () => api.get(`${HOME}/${gid}/prep`).then((r) => setState(r.data))
+    .catch((e) => setError(errorText(e, "Could not load the preparation.")));
+  if (error) return <p role="alert" className="text-equine-inkMuted">{error}</p>;
+  if (!state) return <button type="button" className={button} onClick={load} data-testid="group-visit-prep-load">Show preparation</button>;
+  if (!state.prep_available) return <p className="text-equine-inkMuted" data-testid="group-visit-prep-off">Visit preparation lists are not switched on here.</p>;
+  return (
+    <div className="grid gap-3" data-testid="group-visit-prep">
+      <p className="text-[12px] text-equine-inkMuted">The provider's preparation lists for {fmtDate(state.day)}. Read only: the provider and the people they assigned record on them.</p>
+      {state.horses.map((h) => (
+        <div key={h.horse_id} className={card} data-testid={`group-visit-prep-${h.horse_id}`}>
+          <div className="font-serif text-equine-silver">{h.horse_name || h.horse_id}</div>
+          {h.missing.map((m, i) => (
+            <p key={i} className="text-[12px] text-equine-inkMuted" data-testid="group-visit-prep-missing">
+              {m.kind === "no_list" ? "No preparation list from the provider for this day."
+                : m.kind === "task_unassigned" ? `Nobody is assigned: ${m.label}` : `Not recorded yet: ${m.label}`}
+            </p>
+          ))}
+          {h.lists.map((l) => (
+            <ul key={l.id} className="mt-2 text-[12px] text-equine-inkMuted grid gap-1">
+              {l.tasks.map((t) => <li key={t.key}>{t.label}: {t.outcome ? t.outcome.replace("_", " ") : "open"}</li>)}
+              {l.readiness.map((r) => <li key={r.key}>{r.label}: {r.answer || "not answered"}</li>)}
+              {l.reminders.map((r) => <li key={r.key}>{r.label}</li>)}
+            </ul>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function RosterRow({ row, horseName, closed, busy, onSet, onRemove }) {
+  const [need, setNeed] = useState(row.need || "");
+  const [editing, setEditing] = useState(false);
+  useEffect(() => { if (!editing) setNeed(row.need || ""); }, [row.need, editing]);
+  const saveNeed = async () => {
+    if (await onSet({ need: need || null })) setEditing(false);   // a failed save keeps what was typed
+  };
+  const unreviewed = row.late && !row.review;
+  return (
+    <li className={`${card} grid gap-2`} data-testid={`group-visit-horse-${row.horse_id}`}>
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="flex items-center gap-2 text-equine-silver">
+          <input type="checkbox" checked={Boolean(row.checked)} disabled={closed || busy}
+            onChange={(e) => onSet({ checked: e.target.checked })} data-testid={`group-visit-check-${row.horse_id}`} />
+          {horseName}
+        </label>
+        {row.late ? (
+          <span className="text-[11px] text-equine-inkMuted" data-testid={`group-visit-late-${row.horse_id}`}>
+            {row.review ? `Late sign-up, ${row.review}` : "Late sign-up: include or decline it before sending"}
+          </span>
+        ) : null}
+        {unreviewed && !closed ? (
+          <button type="button" className={button} disabled={busy} onClick={() => onSet({ checked: false })}
+            data-testid={`group-visit-decline-${row.horse_id}`}>Decline</button>
+        ) : null}
+        {row.provider_access === false ? (
+          <span className="text-[11px] text-equine-inkMuted" data-testid={`group-visit-noaccess-${row.horse_id}`}>
+            The provider has no access to this horse, so it is not sent.
+          </span>
+        ) : null}
+        {row.on_request ? <span className="text-[11px] text-equine-inkMuted">On the request as sent</span> : null}
+      </div>
+      <div className="flex flex-wrap gap-2 items-center">
+        <input className={`${input} sm:max-w-sm`} value={need} disabled={closed}
+          onChange={(e) => { setNeed(e.target.value); setEditing(e.target.value !== (row.need || "")); }}
+          placeholder="What this horse needs" aria-label={`What ${horseName} needs`} maxLength={500} />
+        {!closed && need !== (row.need || "") ? (
+          <button type="button" className={button} disabled={busy} onClick={saveNeed}>Save need</button>
+        ) : null}
+        {!closed ? <button type="button" className={button} disabled={busy} onClick={onRemove}>Remove</button> : null}
+      </div>
+    </li>
+  );
+}
+
+// One page per group visit: moving to another group (a notice link) starts it afresh, never with this one's state.
+export function GroupVisitDetail() {
+  const { gid } = useParams();
+  return <GroupVisitPage key={gid} gid={gid} />;
+}
+
+function GroupVisitPage({ gid }) {
+  const [state, reload] = useLoad(`${HOME}/${gid}`);
+  const [busy, setBusy] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [horses, setHorses] = useState([]);
+  const [message, setMessage] = useState(null);
+  const [error, setError] = useState(null);
+  const [respondBy, setRespondBy] = useState(() => localIn(3));
+  const [reason, setReason] = useState("");
+  const [adding, setAdding] = useState("");
+  useEffect(() => {
+    api.get("/horses", withMergedHorses()).then((r) => setHorses(Array.isArray(r.data) ? r.data : r.data?.items || [])).catch(() => setHorses([]));
+  }, []);
+  const names = useMemo(() => Object.fromEntries(horses.map((h) => [h.id, h.name])), [horses]);
+  const act = async (fn, done) => {
+    if (busy) return false;   // one action at a time: a second click never sends twice
+    setBusy(true); setError(null); setMessage(null);
+    let ok = false;
+    try {
+      const r = await fn();
+      if (done) setMessage(done(r.data));
+      ok = true;
+    } catch (e) {
+      setError(errorText(e, "That did not go through. Reload and try again."));
+    } finally {
+      setBusy(false);
+      reload();
+    }
+    return ok;
+  };
+  const g = state.data;
+  if (state.loading) return <p className="max-w-4xl mx-auto px-4 py-8 text-equine-inkMuted">Loading…</p>;
+  if (!g) return <p role="alert" className="max-w-4xl mx-auto px-4 py-8 text-equine-inkMuted">{state.error}</p>;
+  const planned = Boolean(g.request?.visit_id);
+  const closed = g.status === "cancelled" || planned;
+  const onRoster = new Set((g.roster || []).map((r) => r.horse_id));
+  const setRow = (hid, body) => act(() => api.put(`${HOME}/${gid}/roster/${hid}`, body));
+  return (
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visit-page">
+      <Link to={HOME} className="text-equine-lilac text-[13px]">All group visits</Link>
+      <Header eyebrow={`${CATEGORIES[g.category] || g.category} visit`} title={g.service} />
+      <div className={`${card} grid gap-1 text-[13px] text-equine-inkMuted`}>
+        <div>When: {timingText(g.visit?.timing || g.timing)}</div>
+        {g.location ? <div>Where: {g.location}</div> : null}
+        <div>Sign-up: {g.signup_deadline ? `closes ${fmtDateTime(g.signup_deadline)}` : "no deadline"}{g.signup_opened_at ? " (owners told)" : ""}</div>
+        <div data-testid="group-visit-status">{STATUS[g.status] || g.status}{g.request ? ` · ${REQUEST_STATUS[g.request.status] || g.request.status}` : ""}</div>
+      </div>
+      {g.resend_needed ? <p className="text-equine-inkMuted" data-testid="group-visit-resend">Changes since it was sent wait for you to send it again.</p> : null}
+      {g.held_changes_not_sent ? <p className="text-equine-inkMuted" data-testid="group-visit-held">The provider planned the visit before your later changes were sent; those changes did not reach them.</p> : null}
+      {(g.unsettled_sends || []).length ? (
+        <p className="text-equine-inkMuted" data-testid="group-visit-unsettled">
+          A send could not be confirmed. Check with the provider whether they received a request for this visit.
+        </p>
+      ) : null}
+      {message ? <p role="status" className="text-equine-inkMuted">{message}</p> : null}
+      {error ? <p role="alert" className="text-equine-inkMuted">{error}</p> : null}
+
+      <section className="space-y-3">
+        <h2 className="font-serif text-xl text-equine-silver">Horses</h2>
+        {!(g.roster || []).length ? <p className="text-equine-inkMuted">No horses yet.</p> : null}
+        <ul className="grid gap-2">
+          {(g.roster || []).map((row) => (
+            <RosterRow key={row.horse_id} row={row} horseName={names[row.horse_id] || row.horse_id}
+              closed={closed} busy={busy} onSet={(body) => setRow(row.horse_id, body)}
+              onRemove={() => act(() => api.delete(`${HOME}/${gid}/roster/${row.horse_id}`))} />
+          ))}
+        </ul>
+        {!closed ? (
+          <div className="flex flex-wrap gap-2">
+            <select className={`${input} sm:max-w-xs`} value={adding} onChange={(e) => setAdding(e.target.value)}
+              aria-label="Add a horse" data-testid="group-visit-add">
+              <option value="">Add a horse</option>
+              {horses.filter((h) => !onRoster.has(h.id) && h.lifecycle_state !== "merged").map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+            </select>
+            <button type="button" className={button} disabled={!adding || busy}
+              onClick={() => { const hid = adding; setAdding(""); setRow(hid, {}); }}>Add</button>
+          </div>
+        ) : null}
+      </section>
+
+      {!closed ? (
+        <section className="space-y-3">
+          <h2 className="font-serif text-xl text-equine-silver">Send to the provider</h2>
+          {g.status === "draft" ? (
+            <button type="button" className={button} disabled={busy} data-testid="group-visit-open-signup"
+              onClick={() => act(() => api.post(`${HOME}/${gid}/open-sign-up`),
+                (d) => (d.told ? `Told ${d.told} ${d.told === 1 ? "person" : "people"} on the owner side.` : "Everyone on the roster was already told."))}>
+              Open sign-up
+            </button>
+          ) : null}
+          <label className="grid gap-1 text-[12px] text-equine-inkMuted sm:max-w-xs">Provider replies by
+            <input type="datetime-local" className={input} value={respondBy} onChange={(e) => setRespondBy(e.target.value)}
+              data-testid="group-visit-respond-by" />
+          </label>
+          <button type="button" className={button} disabled={busy} data-testid="group-visit-send"
+            onClick={() => act(() => api.post(`${HOME}/${gid}/send`, { respond_by: toInstant(respondBy) }),
+              (d) => (d.not_sent?.length
+                ? `Sent. Not sent, because the provider has no access: ${d.not_sent.map((h) => names[h] || h).join(", ")}.`
+                : "Sent to the provider. A delivered request is not an acceptance."))}>
+            {g.status === "sent" ? "Send again" : "Send"}
+          </button>
+          <div className="flex flex-wrap gap-2 items-center">
+            <input className={`${input} sm:max-w-sm`} value={reason} onChange={(e) => setReason(e.target.value)}
+              placeholder="Reason (optional)" aria-label="Reason for cancelling" maxLength={500} />
+            {confirmCancel ? (
+              <>
+                <button type="button" className={button} disabled={busy} data-testid="group-visit-cancel-confirm"
+                  onClick={() => { setConfirmCancel(false); act(() => api.post(`${HOME}/${gid}/cancel`, { reason: reason || null }), () => "Cancelled."); }}>
+                  Yes, cancel it{g.status === "sent" ? " and withdraw the request" : ""}
+                </button>
+                <button type="button" className={button} onClick={() => setConfirmCancel(false)}>Keep it</button>
+              </>
+            ) : (
+              <button type="button" className={button} disabled={busy} data-testid="group-visit-cancel"
+                onClick={() => setConfirmCancel(true)}>Cancel group visit</button>
+            )}
+          </div>
+        </section>
+      ) : null}
+
+      <section className="space-y-3">
+        <h2 className="font-serif text-xl text-equine-silver">Preparation</h2>
+        <PrepPanel gid={gid} />
+      </section>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- the owner side: one group visit
+
+export function OwnerGroupVisit() {
+  const { gid } = useParams();
+  const { user } = useAuth();
+  // Management reads the whole group on its own page (the server gives it the management view).
+  if (MANAGEMENT_ROLES.includes(user?.role)) return <Navigate replace to={`${HOME}/${gid}`} />;
+  return <OwnerGroupVisitPage key={gid} gid={gid} />;
+}
+
+function ownerLine(group, row) {
+  if (row.on_request) {
+    if (group.request_closed === "declined") return "The provider declined the request";
+    if (group.request_closed === "withdrawn") return "The request to the provider was withdrawn";
+    return "On the visit request sent to the provider";
+  }
+  if (row.late && !row.review) return "Signed up late: the barn reviews it";
+  if (row.checked) return group.status === "sent" ? "Included by the barn, not sent to the provider yet" : "Included by the barn";
+  return "Not included";
+}
+
+function OwnerGroupVisitPage({ gid }) {
+  const [state, reload] = useLoad(`${HOME}/${gid}`);
+  const [choice, setChoice] = useState("");
+  const [need, setNeed] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState(null);
+  const [error, setError] = useState(null);
+  const g = state.data;
+  if (state.loading) return <p className="max-w-3xl mx-auto px-4 py-8 text-equine-inkMuted">Loading…</p>;
+  if (!g) return <p role="alert" className="max-w-3xl mx-auto px-4 py-8 text-equine-inkMuted">{state.error}</p>;
+  const signUp = async () => {
+    if (busy) return;
+    setBusy(true); setError(null); setMessage(null);
+    try {
+      const r = await api.post(`${HOME}/${gid}/sign-up/${choice}`, { need: need || null });
+      setMessage(r.data.late
+        ? "Signed up after the deadline: the barn reviews it before it goes on the visit."
+        : "Signed up. The barn sends the visit to the provider.");
+      setChoice(""); setNeed("");
+    } catch (e) {
+      setError(errorText(e, "Could not sign up this horse."));
+    } finally {
+      setBusy(false);
+      reload();
+    }
+  };
+  const signable = g.sign_up_horses || [];
+  return (
+    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="owner-group-visit-page">
+      <Link to={OWNER_HOME} className="text-equine-lilac text-[13px]">All group visits</Link>
+      <Header eyebrow={`${CATEGORIES[g.category] || g.category} visit`} title={g.service} />
+      <div className={`${card} grid gap-1 text-[13px] text-equine-inkMuted`}>
+        <div>When: {timingText(g.visit?.timing || g.timing)}</div>
+        {g.location ? <div>Where: {g.location}</div> : null}
+        <div>{STATUS[g.status] || g.status}{g.visit ? " · Planned by the provider" : ""}</div>
+        {g.status === "draft" ? <div>Sign-up {g.signup_deadline ? `closes ${fmtDateTime(g.signup_deadline)}` : "has no deadline"}</div> : null}
+      </div>
+      {message ? <p role="status" className="text-equine-inkMuted">{message}</p> : null}
+      {error ? <p role="alert" className="text-equine-inkMuted">{error}</p> : null}
+      <section className="space-y-2">
+        <h2 className="font-serif text-xl text-equine-silver">Your horses on this visit</h2>
+        {!(g.roster || []).length ? <p className="text-equine-inkMuted">None of your horses are on it yet.</p> : null}
+        <ul className="grid gap-2">
+          {(g.roster || []).map((r) => (
+            <li key={r.horse_id} className={`${card} text-[13px] text-equine-inkMuted`} data-testid={`owner-group-visit-horse-${r.horse_id}`}>
+              <div className="font-serif text-equine-silver">{r.horse_name || r.horse_id}</div>
+              <div data-testid={`owner-group-visit-line-${r.horse_id}`}>{ownerLine(g, r)}</div>
+              {r.need ? <div>Needs: {r.need}</div> : null}
+              {r.provider_access === false ? (
+                <div data-testid={`owner-group-visit-noaccess-${r.horse_id}`}>
+                  The provider has no access to this horse yet, so the barn cannot send it.
+                </div>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      </section>
+      {g.status === "draft" && signable.length ? (
+        <section className="space-y-2">
+          <h2 className="font-serif text-xl text-equine-silver">Sign a horse up</h2>
+          <select className={input} value={choice} onChange={(e) => setChoice(e.target.value)} aria-label="Your horse"
+            data-testid="owner-group-visit-choose">
+            <option value="">Choose your horse</option>
+            {signable.map((h) => <option key={h.horse_id} value={h.horse_id}>{h.name || h.horse_id}</option>)}
+          </select>
+          <input className={input} value={need} onChange={(e) => setNeed(e.target.value)} maxLength={500}
+            placeholder="What it needs (optional)" aria-label="What it needs" />
+          <button type="button" className={button} disabled={!choice || busy} onClick={signUp} data-testid="owner-group-visit-sign-up">
+            Sign up
+          </button>
+        </section>
+      ) : null}
+    </div>
+  );
+}

@@ -29,13 +29,15 @@ Premium capability is the same one visit notes use (``client_notes``). The
 horse's owner and the barn's staff with ``health:read`` read the visits on
 that horse (``/horses/{id}/provider-visits``), including unresolved work,
 whether or not the provider still holds a grant: a provider leaving does not
-hide what remains to be done.
+hide what remains to be done: the outcome and the follow-up date. Barn staff
+do not see what the provider typed (notes, service performed, remaining work).
 
 A client ``operation_id`` makes a create or a result write safe to retry: the
 same id returns the record already written.
 """
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -51,11 +53,16 @@ from core.provider_access import require_provider_horse_access
 FEATURE = "provider_visits"
 COLLECTION = "provider_visits"
 CAPABILITY = "client_notes"
+# What the provider types on a result: the owner side reads it, barn management does not (for_horse).
+PROVIDER_WORDS = ("notes", "service_performed", "remaining_work")
 MODES = ("exact", "window", "day")
 OUTCOMES = ("completed", "partial", "deferred", "not_seen")
 UNRESOLVED = ("partial", "deferred", "not_seen")
 CATEGORIES = ("vet", "farrier", "body_worker", "rehab", "other")
 MAX_HORSES = 30
+# A visit planned by accepting a visit request carries the operation id ``visit-request-<request id>``
+# (core/provider_visit_requests._operation); its request lives in this collection.
+REQUEST_OPERATION_PREFIX, REQUESTS = "visit-request-", "provider_visit_requests"
 # Timing outside these years is refused: far-future values cannot be compared.
 EARLIEST, LATEST = datetime(2000, 1, 1, tzinfo=timezone.utc), datetime(2100, 1, 1, tzinfo=timezone.utc)
 _OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
@@ -63,6 +70,78 @@ _OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 
 def enabled(env=None) -> bool:
     return provider_features.enabled(FEATURE, env)
+
+
+# Founder 14a (9 Nov 2026): every visit row an authorized reader sees names the provider and their practice, as they
+# were when the visit was made. Written always (as core/authorship); shown only with this switch on.
+ATTRIBUTION_FEATURE = "visit_attribution"
+log = logging.getLogger(__name__)
+
+
+# Lead ruling (9 Nov 2026, for founder 20f): a visit is in person or virtual. Named visit_mode because ``timing`` already
+# has a ``mode`` (exact, window or day). Every visit stores one (in person unless the provider says virtual); the screens
+# read and set it only with PROVIDER_FEATURES=visit_modes on.
+VISIT_MODES = ("in_person", "virtual")
+MODES_FEATURE = "visit_modes"
+
+
+def modes_enabled(env=None) -> bool:
+    return provider_features.enabled(MODES_FEATURE, env)
+
+
+def _visit_mode(value: Optional[str]) -> str:
+    if value is None or value == "in_person":
+        return "in_person"
+    if not modes_enabled():
+        raise HTTPException(422, "A visit can't be marked virtual right now.")
+    if value not in VISIT_MODES:
+        raise HTTPException(422, f"visit_mode must be one of: {', '.join(VISIT_MODES)}")
+    return value
+
+
+def shown_mode(row: Dict[str, Any]) -> Dict[str, str]:
+    """The visit's mode for a reader, switch on only; a visit from before it is in person."""
+    return {"visit_mode": row.get("visit_mode") or "in_person"} if modes_enabled() else {}
+
+
+def attribution_enabled(env=None) -> bool:
+    return provider_features.enabled(ATTRIBUTION_FEATURE, env)
+
+
+async def practice_name(db, user: Dict[str, Any]) -> Optional[str]:
+    """The practice a provider records a visit for, as they say it: their one active practice membership's name, else
+    their branding's business name. Several memberships name no practice, since a visit doesn't say which one. Never an
+    email address or phone number. A label: a failed read records none and never stops the visit."""
+    from core import provider_branding, provider_practices as practices
+    from core.participant_inbox import safe_name
+    uid = user.get("id")
+    if not uid:
+        return None
+    try:
+        if practices.practice_accounts_enabled():
+            members = await db.provider_practice_memberships.find(
+                {"user_id": uid, "status": practices.STATUS_ACTIVE}, {"_id": 0, "practice_id": 1}).to_list(2)
+            if len(members) == 1:
+                practice = await db.provider_practices.find_one({"id": members[0].get("practice_id")}, {"_id": 0, "name": 1})
+                named = safe_name((practice or {}).get("name"), fallback=None)
+                if named:
+                    return named
+        branding = await provider_branding.get_branding(db, uid) or {}
+        return safe_name(branding.get("business_name"), fallback=None)
+    except Exception:  # noqa: BLE001 - a label, as authorship's barn name
+        log.warning("practice_name: unread for %s; the visit records no practice", uid, exc_info=True)
+        return None
+
+
+def attribution(row: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """Who made a visit row and for which practice, as recorded then: None where it wasn't recorded (the screen says
+    so). A row from before 14a has no snapshot: its stored name stands if it isn't an email or phone number, and it
+    never gains today's practice."""
+    from core.participant_inbox import safe_name
+    if "created_by_name" in row or "created_by_org" in row:
+        return {"name": safe_name(row.get("created_by_name"), fallback=None),
+                "practice": safe_name(row.get("created_by_org"), fallback=None)}
+    return {"name": safe_name(row.get("provider_name"), fallback=None), "practice": None}
 
 
 def _now() -> datetime:
@@ -162,9 +241,9 @@ async def view(db, row: Dict[str, Any], *, now: Optional[datetime] = None, zones
         state = "planned"
     return {
         **{k: row.get(k) for k in ("id", "provider_user_id", "provider_name", "barn_id", "horse_ids", "category",
-                                   "service", "timing", "timing_history", "status", "created_at", "updated_at",
-                                   "revision")},
-        "state": state,
+                                   "service", "timing", "timing_history", "status", "cancel_reason", "created_at",
+                                   "updated_at", "revision")},
+        "state": state, **shown_mode(row),
         "summary": {"horses": len(horses), "completed": completed, "unresolved": unresolved,
                     "not_recorded": [h for h in horses if h not in latest]},
         "results": [latest[h] for h in horses if h in latest],
@@ -194,7 +273,7 @@ async def ensure_indexes(db) -> None:
 
 
 async def plan(db, user: Dict[str, Any], *, horse_ids: List[str], category: str, service: str,
-               timing: Dict[str, Any], operation_id: Optional[str]):
+               timing: Dict[str, Any], operation_id: Optional[str], visit_mode: Optional[str] = None):
     """Returns (row, created); a replayed operation returns the first row."""
     op = _operation(operation_id)
     await ensure_indexes(db)
@@ -215,10 +294,14 @@ async def plan(db, user: Dict[str, Any], *, horse_ids: List[str], category: str,
     if len(barns) != 1:
         raise HTTPException(422, "One visit covers horses in one barn.")
     ts = _iso(_now())
+    from core.authorship import author_snapshot   # at call time: harnesses stub core modules
+    author = await author_snapshot(db, user, org_name=await practice_name(db, user))
     row = {
+        **author,   # who made it and their practice, as they were now (14a)
         "id": f"pvisit_{uuid.uuid4().hex[:24]}", "operation_id": op,
         "provider_user_id": user.get("id"), "provider_name": user.get("full_name") or user.get("email"),
         "barn_id": barns.pop(), "horse_ids": ids, "category": category, "service": label[:200],
+        "visit_mode": _visit_mode(visit_mode),
         "timing": normalize_timing(timing), "timing_history": [], "status": "planned", "results": [],
         "created_at": ts, "updated_at": ts, "revision": 0,
     }
@@ -316,13 +399,45 @@ async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [await view(db, r, now=now, zones=zones) for r in rows]
 
 
-async def for_horse(db, horse: Dict[str, Any], *, owner: bool) -> List[Dict[str, Any]]:
+async def _name_requests(db, rows: List[Dict[str, Any]], out: List[Dict[str, Any]]) -> None:
+    """``request_id`` on each visit a visit request planned, so a reader who keeps the request (Care's group
+    visits) finds its visit. Only where the request names this visit back and asked about this horse: the
+    provider chooses the operation id of a visit they plan directly, so the id alone proves nothing (as
+    provider_visit_requests.visit_changed), and a visit planned first under a request's id is then the one its
+    accept returns."""
+    asked = {r["id"]: r["operation_id"][len(REQUEST_OPERATION_PREFIX):] for r in rows
+             if isinstance(r.get("operation_id"), str) and r["operation_id"].startswith(REQUEST_OPERATION_PREFIX)}
+    if not asked:
+        return
+    found = await db[REQUESTS].find({"id": {"$in": sorted(set(asked.values()))}},
+                                    {"_id": 0, "id": 1, "visit_id": 1, "horse_ids": 1}).to_list(len(asked))
+    named = {(r.get("id"), r.get("visit_id")): r.get("horse_ids") or [] for r in found}
+    for item in out:
+        rid = asked.get(item["id"])
+        if rid and item["horse_id"] in named.get((rid, item["id"]), ()):
+            item["request_id"] = rid
+
+
+async def for_horse(db, horse: Dict[str, Any], *, owner: bool, provider_words: bool) -> List[Dict[str, Any]]:
     """This horse's part of each visit, and nothing about any other horse on
     a group visit: no group counts, no revision, no reasons, and a state from
     this horse's own result and the timing only.
 
     The owner sees every visit the horse has been on, in any barn, so a move
     does not hide open work. Barn staff see the visits made in their barn.
+
+    ``provider_words`` is whether the reader sees what the provider typed on a
+    result (``PROVIDER_WORDS``: notes, service performed, remaining work): the
+    owner side and an active leasee do; barn management reads the structured
+    rest (outcome, date worked, follow-up date, the planned service label) and
+    not the typed words, which stay guarded until the owner shares them
+    (founder 31 Oct 2026 13:10Z; lead decision 31 Oct, as Care's ledger).
+    A result the owner side shared (FF-46-R008-F1, ``provider_word_sharing``)
+    shows its words to that reader too, marked ``shared_words``.
+
+    ``request_id`` names the visit request that planned the visit, or None: an opaque id. The request itself is
+    read only by the provider it was sent to and by whoever may act on it (its requester, or for a barn's own
+    request the barn's current management).
     """
     hid = horse.get("id")
     query: Dict[str, Any] = {"horse_ids": hid}
@@ -333,6 +448,8 @@ async def for_horse(db, horse: Dict[str, Any], *, owner: bool) -> List[Dict[str,
     out = []
     for row in rows:
         mine = sorted((r for r in row.get("results") or [] if r["horse_id"] == hid), key=lambda r: r["version"])
+        if not provider_words:
+            mine = [{k: v for k, v in r.items() if k not in PROVIDER_WORDS} for r in mine]
         own = mine[-1] if mine else None
         if row.get("status") == "cancelled":
             state = "cancelled"
@@ -345,8 +462,16 @@ async def for_horse(db, horse: Dict[str, Any], *, owner: bool) -> List[Dict[str,
         out.append({
             "id": row.get("id"), "horse_id": hid, "barn_id": row.get("barn_id"),
             "provider_user_id": row.get("provider_user_id"), "provider_name": row.get("provider_name"),
-            "category": row.get("category"), "service": row.get("service"), "timing": row.get("timing"),
+            "category": row.get("category"), "service": row.get("service"), "timing": row.get("timing"), **shown_mode(row),
             "rescheduled": bool(row.get("timing_history")), "created_at": row.get("created_at"),
-            "state": state, "result": own, "result_history": mine,
+            "state": state, "result": own, "result_history": mine, "request_id": None,
+            **({"attribution": attribution(row)} if attribution_enabled() else {}),
         })
+    await _name_requests(db, rows, out)
+    if not provider_words:
+        from core import provider_word_sharing as ws   # imports this module
+        shares = await ws.standing(db, rows, hid)
+        if shares:
+            ws.apply_standing(out, {r.get("id"): [x for x in r.get("results") or [] if x.get("horse_id") == hid]
+                                    for r in rows}, shares)
     return out

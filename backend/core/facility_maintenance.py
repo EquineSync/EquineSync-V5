@@ -73,7 +73,7 @@ from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_c
 from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES, can, require_permission
 from core.tenancy import barn_filter, resolve_barn_id
 
-# Distinct from the dormant core/facility_report_sources.py collections.
+# Distinct from the facility_maintenance_* collections of the removed dormant facility_report_sources.py.
 ISSUES = "maintenance_issues"
 TEAMS = "maintenance_teams"
 RESPONSIBILITIES = "maintenance_routes"
@@ -286,21 +286,54 @@ async def barn_principal(db, barn_id: str, user_id: Any) -> Optional[Dict[str, A
     someone who is not a member of the barn."""
     if not isinstance(user_id, str) or not user_id or len(user_id) > 100:
         return None
+    # Oldest first (_id order): if a person has duplicate rows, barn_principal and barn_principals pick the same one.
     row = await db.users.find_one({"id": user_id}, {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1,
-                                                  "barn_id": 1, "delegated_capabilities": 1})
+                                                  "barn_id": 1, "delegated_capabilities": 1}, sort=[("_id", 1)])
     if not row or not principal_is_current(row):
         return None
     name = row.get("full_name") or "Member"
     if resolve_barn_id(row) == barn_id:
         return {"id": row["id"], "name": name, "role": row.get("role"),
                 "delegated_capabilities": row.get("delegated_capabilities") or ()}
-    membership = await db[MEMBERSHIPS].find_one(
-        {"user_id": user_id, "membership_status": "active", "account_type": "facility",
-         "source": {"$ne": "users_mirror"}, "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
-        {"_id": 0, "role": 1})
+    from core.barn_members import first_rows  # call time: harnesses stub core modules
+    membership = (await first_rows(db, barn_id, [user_id])).get(user_id)
+    # Deliberate (lead, 2 Nov): an active membership with no role is not membership; it never inherits the home role.
     if not membership:
         return None
     return {"id": row["id"], "name": name, "role": membership.get("role") or row.get("role")}
+
+
+async def barn_principals(db, barn_id: str, user_ids: List[Any]) -> Dict[str, Dict[str, Any]]:
+    """barn_principal for many people at once: the same rules, in one users query and one memberships
+    query instead of one or two per person. Returns {user_id: person} for those who are current members."""
+    ids = list(dict.fromkeys(u for u in user_ids if isinstance(u, str) and u and len(u) <= 100))
+    if not ids:
+        return {}
+    rows = await db.users.find({"id": {"$in": ids}}, {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1,
+                                                     "barn_id": 1, "delegated_capabilities": 1}).sort("_id", 1).to_list(None)
+    out: Dict[str, Dict[str, Any]] = {}
+    elsewhere: Dict[str, Dict[str, Any]] = {}
+    first: set = set()
+    for row in rows:
+        if row["id"] in first:  # a duplicate row: barn_principal reads only the oldest
+            continue
+        first.add(row["id"])
+        if not principal_is_current(row):
+            continue
+        name = row.get("full_name") or "Member"
+        if resolve_barn_id(row) == barn_id:
+            out[row["id"]] = {"id": row["id"], "name": name, "role": row.get("role"),
+                              "delegated_capabilities": row.get("delegated_capabilities") or ()}
+        else:
+            elsewhere[row["id"]] = row
+    if elsewhere:
+        from core.barn_members import first_rows  # call time: harnesses stub core modules
+        for uid, m in (await first_rows(db, barn_id, elsewhere)).items():
+            row = elsewhere[uid]
+            # Deliberate, as in barn_principal: a membership with no role field is not membership here.
+            if "role" in m:
+                out[uid] = {"id": uid, "name": row.get("full_name") or "Member", "role": m.get("role") or row.get("role")}
+    return out
 
 
 async def _staff_member(db, barn_id: str, user_id: Any, field: str) -> Dict[str, Any]:
@@ -570,24 +603,16 @@ async def _affected(db, barn_id: str, horse_ids: Any, services: Any) -> Dict[str
 
 async def _barn_leads(db, barn_id: str) -> List[str]:
     """Current leads of this barn: home-barn leads and leads by an active
-    facility membership here (core/active_barn.py)."""
-    ids = {row["id"] for row in await db.users.find({"barn_id": barn_id, "role": {"$in": list(LEAD_ROLES)}},
-                                                   {"_id": 0, "id": 1}).to_list(500)}
-    rows = await db.account_memberships.find(
-        {"membership_status": "active", "account_type": "facility", "role": {"$in": list(LEAD_ROLES)},
-         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(500)
-    ids |= {row["user_id"] for row in rows if row.get("user_id")}
-    people = await db.users.find({"id": {"$in": sorted(ids)}}, {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(1000)
-    return sorted(p["id"] for p in people if principal_is_current(p))
+    facility membership here (core/barn_members.py)."""
+    from core.barn_members import member_ids  # call time: harnesses stub core modules
+    return await member_ids(db, barn_id, LEAD_ROLES)
 
 
 async def _current_with_role(db, barn_id: str, role: str) -> List[Dict[str, Any]]:
     """Current people holding ``role`` in this barn (home or by membership), by name."""
-    ids = {row["id"] for row in await db.users.find({"barn_id": barn_id, "role": role}, {"_id": 0, "id": 1}).to_list(200)}
-    ids |= {row["user_id"] for row in await db[MEMBERSHIPS].find(
-        {"membership_status": "active", "account_type": "facility", "role": role,
-         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(200) if row.get("user_id")}
-    people = [p for p in [await barn_principal(db, barn_id, uid) for uid in sorted(ids)] if p and p["role"] == role]
+    from core.barn_members import member_ids  # call time: harnesses stub core modules
+    people = await barn_principals(db, barn_id, await member_ids(db, barn_id, [role]))
+    people = [p for p in people.values() if p["role"] == role]
     people.sort(key=lambda p: (p["name"].lower(), p["id"]))
     return [{"user_id": p["id"], "name": p["name"]} for p in people]
 
@@ -681,8 +706,9 @@ async def escalate_utility_failure(db, issue: Dict[str, Any], reporter) -> Dict[
             continue
         nid = "fmu_" + _digest([issue["id"], uid])[:32]
         try:
-            await db.notifications.insert_one({
-                "_id": nid, "id": nid, "user_id": uid, "event_id": issue["id"],
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
+                "_id": nid, "id": nid, "user_id": uid, "event_id": issue["id"], "barn_id": issue["barn_id"],
                 "event_type": "facility_maintenance.utility_failure", "category": "facility_maintenance",
                 "title": f"Utility failure: {issue['utility_kind'].replace('_', ' ')}",
                 "summary": summary,
@@ -974,8 +1000,9 @@ async def _deliver(db, issue: Dict[str, Any], notice: Dict[str, Any]) -> Dict[st
         return out
     ts = _now()
     try:
-        await db.notifications.insert_one({
-            "_id": notice["id"], "id": notice["id"], "user_id": issue["reporter"]["user_id"],
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.insert_one(db, {
+            "_id": notice["id"], "id": notice["id"], "user_id": issue["reporter"]["user_id"], "barn_id": issue["barn_id"],
             "event_id": notice["event_id"], "event_type": "facility_maintenance." + notice["kind"],
             "category": "facility_maintenance", "title": _NOTICE_TITLES[notice["kind"]],
             # Safe content: what the report was about, never internal notes.

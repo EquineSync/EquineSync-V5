@@ -311,3 +311,39 @@ def test_a_vet_reaching_only_the_provider_path_is_still_excluded(client, isolate
     finally:
         ROLES.pop("rf-new-vet")
     assert db.referrals.count_documents({"referred_user_id": "rf-new-vet"}) == 0
+
+
+def test_the_account_page_learns_what_to_offer_and_reading_it_makes_no_code(client, isolated_app_database, enabled):
+    """frontend/src/components/ReferralCard.jsx reads these on page load."""
+    db = seed(isolated_app_database)
+    offers = lambda uid: {k: v for k, v in client.get("/api/me/referrals", headers=h(uid)).json().items()  # noqa: E731
+                          if k != "items"}
+    assert offers(NEW_OWNER) == {"can_refer": True, "can_claim": True}       # opened a barn three days ago
+    assert offers(TRAINER) == {"can_refer": True, "can_claim": True}         # a new trainer's own workspace
+    assert offers(FARRIER) == {"can_refer": True, "can_claim": True}         # a new non-vet provider
+    assert offers(REFERRER) == {"can_refer": True, "can_claim": False}       # an old barn: past the claim window
+    assert offers(ELDER) == {"can_refer": True, "can_claim": False}
+    assert offers(VET) == {"can_refer": False, "can_claim": False}           # vets are excluded until the state check
+    assert offers(KID) == {"can_refer": False, "can_claim": False}           # no codes for minors
+    assert db.referral_codes.count_documents({}) == 0                        # the page made none
+    code = client.get("/api/me/referral-code", headers=h(REFERRER)).json()["code"]
+    assert client.post("/api/me/referral", headers=h(NEW_OWNER), json={"code": code.lower() + " "}).status_code == 201
+    assert offers(NEW_OWNER) == {"can_refer": True, "can_claim": False}      # one referral per account
+    [row] = client.get("/api/me/referrals", headers=h(REFERRER)).json()["items"]
+    assert {"id", "referred_kind", "status", "your_credit", "you_are"} <= set(row)   # what the card reads
+    assert "referred_user_id" not in row and "referred_account_id" not in row
+
+
+def test_an_active_barn_role_never_lifts_a_persons_own_exclusion(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.barns.insert_one({"id": "rf-second", "name": "Second", "status": "active", "created_at": ago(400),
+                         "created_by": "someone-else"})
+    db.account_memberships.insert_one({"id": "m-vet-2", "user_id": VET, "account_id": "rf-second", "barn_id": "rf-second",
+                                       "account_type": "facility", "role": "horse_owner", "role_status": "active",
+                                       "membership_status": "active"})
+    as_owner = {"Authorization": "Bearer " + create_token(VET, "horse_owner", "rf-second"), "X-Active-Barn": "rf-second"}
+    assert client.get("/api/me/referral-code", headers=as_owner).status_code == 403
+    body = client.get("/api/me/referrals", headers=as_owner).json()
+    assert body["can_refer"] is False and body["can_claim"] is False
+    assert db.referral_codes.count_documents({}) == 0
+

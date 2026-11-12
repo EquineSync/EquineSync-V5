@@ -30,13 +30,15 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse
 
+from core import health_module_fence as health_fence
 from core import automation_visibility as automation_access
 from core import audit
+from core import comms_features
 from core import report_exports as rx
 from core import report_selection as selection
 from core.permissions import can, require_capability, require_permission
 from core.financial_report_projection import (
-    financial_read_allowed, require_financial_read,
+    INVOICE_FIELDS, PROVIDER_FIELDS, financial_read_allowed, require_financial_read,
     invoice_report_rows, provider_invoice_report_rows,
 )
 from routes.backlog import DEFAULT_BARN_ID, MODULES, _matches_report_filters, _module_for
@@ -72,6 +74,7 @@ def _normalise_format(value: Optional[str], *, allow_manifest: bool) -> str:
 def _file_response(content: bytes, fmt: str, filename: str, *, skipped: Optional[List[str]] = None,
                    row_count: int = 0, context=None) -> Response:
     headers = {
+        **rx.NO_STORE,
         "Content-Disposition": f'attachment; filename="{filename}"',
         "X-EquineSync-Row-Count": str(row_count),
     }
@@ -89,10 +92,33 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await db.barns.find_one({"id": barn_id}, {"_id": 0, "name": 1})
         return (row or {}).get("name") or ""
 
+    async def _with_provider_names(barn_id, rows):
+        # An assignment names its provider by the barn's provider record; the screen shows the provider's name and
+        # role (category), and so does the report, never the provider's account id (lead ruling 4b).
+        ids = sorted({r.get("provider_id") for r in rows if isinstance(r.get("provider_id"), str)})
+        names = {}
+        if ids:
+            async for p in db.service_providers.find({"barn_id": barn_id, "id": {"$in": ids}},
+                                                     {"_id": 0, "id": 1, "name": 1}):
+                names[p.get("id")] = p.get("name")
+        return [{**r, "provider_name": names.get(r.get("provider_id"))} for r in rows]
+
+    # Invoices are released through their own projection after selection, so a filter sees only the stored fields
+    # that projection releases; any other collection, its report view (rx.report_view).
+    _PROJECTED = {"invoices": frozenset(INVOICE_FIELDS + ("period_key",)), "provider_invoices": frozenset(PROVIDER_FIELDS)}
+
+    def _filter_view(collection, raw):
+        view = rx.report_view(collection, raw)
+        shown = _PROJECTED.get(collection)
+        return view if shown is None else {k: v for k, v in view.items() if k in shown}
+
     async def _records(collection, barn_id, filters, sort_field, user, until):
         query = {"barn_id": barn_id, "archived_at": {"$exists": False}}
+        if collection == "document_requests":
+            query["guardian_envelope_of"] = {"$exists": False}  # FF-30-R006: a guardian's copy is reported through its request
         if collection == automation_access.COLLECTION:
             query = automation_access.query(user, query)
+        query = await health_fence.scoped(db, user, collection, query, barn_id)
         async def project(rows):
             if collection == automation_access.COLLECTION:
                 rows = automation_access.project(user, rows)
@@ -100,9 +126,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return await invoice_report_rows(db, user, rows)
             if collection == "provider_invoices":
                 return provider_invoice_report_rows(user, rows)
+            if collection == "horse_provider_assignments":
+                return await _with_provider_names(barn_id, rows)
             return rows
         return await selection.select_records(db[collection], query, sort_field,
-            lambda raw: _matches_report_filters(raw, filters or {}), project, until=until)
+            lambda raw: _matches_report_filters(_filter_view(collection, raw), filters or {}), project, until=until)
 
     async def _release(body, request, user, specs, *, kind, fmt, name, description, family=None, skipped=None):
         until = selection.deadline(); started = selection.utc()
@@ -111,12 +139,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         for spec in specs:
             records, covered = await _records(spec["collection"], barn_id, body.filters,
                 spec["sort_field"], user, until)
+            records = rx.fenced_records(spec["collection"], records)
             sheets.append(rx.sheet_from_records(spec["label"], records, spec["columns"],
                 source_key=spec["key"], collection=spec["collection"]))
             sources.append(selection.source_context(spec["key"], spec["label"], covered))
         completed = selection.utc(); now = _now()
         context = selection.context(body.filters, sources, skipped, started_at=started,
             completed_at=completed, generated_at=now.isoformat())
+        # Read once, so the file and its audit entry agree on whether they carry a fingerprint.
+        integrity = comms_features.enabled(comms_features.REPORT_RELEASE_INTEGRITY)
+        if integrity:
+            context["rows_digest"] = rx.rows_digest(sheets)
         filename = rx.filename_for(name, fmt, now)
         row_count = sum(len(s.rows) for s in sheets)
         async def check():
@@ -131,12 +164,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if fmt == rx.FORMAT_MANIFEST:
             content = rx.manifest(name, sheets, family=family, generated_at=now, context=context)
             content.update(filename=filename, skipped_sources=skipped)
-            content = JSONResponse(content=content)  # Validate actual JSON bytes before success audit.
+            content = JSONResponse(content=content, headers=dict(rx.NO_STORE))  # Validate actual JSON bytes before success audit.
         elif fmt == rx.FORMAT_XLSX:
             content = rx.write_xlsx(sheets, title=name, generated_at=now, context=context)
         else:
             content = rx.write_pdf(name, sheets, subtitle=description, generated_at=now,
                 barn_name=barn_name, context=context)
+        released = content.body if fmt == rx.FORMAT_MANIFEST else content
+        fingerprint = ({"released_sha256": rx.bytes_digest(released), "rows_digest": context["rows_digest"]}
+                       if integrity else {})
         fresh = await check()
         # Successful generation is recorded only once content actually exists.
         # It is not a claim that a browser received/downloaded it.
@@ -146,7 +182,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             metadata={"kind": kind, "format": fmt, "filename": filename, "row_count": row_count,
                 "sections": [{"title": s.title, "rows": len(s.rows)} for s in sheets],
                 "skipped_sources": skipped, "filters": context["criteria"]["visible"],
-                "coverage": context["coverage_state"], "delivery": "not_asserted",
+                "coverage": context["coverage_state"], "delivery": "not_asserted", **fingerprint,
                 **({"family": family} if family else {"module_keys": [s["key"] for s in specs]})}), until)
         await check()  # After the last awaited audit/name/read, before release.
         if fmt == rx.FORMAT_MANIFEST:return content

@@ -12,10 +12,16 @@ Behind ``TRAINING_FEATURES=programs``. Built on completed program work (core/tra
   new revision that supersedes the old one, which stays in the history.
 * **Truthful delivery (R007).** Publishing makes the update readable to the
   owners it was published to, while they remain current owners: a new owner
-  does not inherit updates written for the previous one. No notice is sent, and the record
-  says so: ``published`` is never shown as ``delivered``. The program's
-  written-update cadence is shown beside it as the trainer's commitment, not
-  as a delivery promise.
+  does not inherit updates written for the previous one. ``published`` is
+  never shown as ``delivered``. No notice is sent, and the record says so,
+  unless routine owner-update email is on (COMMS_FEATURES owner_update_email;
+  QR-029, 2 Oct, lead ruling 31 Oct): then each owner is told by email as they
+  chose (each update, a daily digest, or none), naming the horse, never the
+  text, and the record says ``per_reader_choice``. Whether an update is emailed
+  is fixed when it is published and kept on its record, and the preview shows
+  it, so a switch change between preview and publish asks for a new preview.
+  The program's written-update cadence is shown beside it as the trainer's
+  commitment, not as a delivery promise.
 * **Linked goals (R009).** A completion may link to training-plan goals for
   the same horse that the session's trainer may use (their own plans, or any
   plan for management). Links keep who linked them and when, and every change
@@ -31,9 +37,23 @@ from fastapi import HTTPException
 UPDATES = "training_owner_updates"
 
 
+NOTICE_NONE, NOTICE_PER_CHOICE = "not_sent", "per_reader_choice"
+
+
 def _te():
     from core import training_events as te
     return te
+
+
+def _notice_mode() -> str:
+    """How owners are told of a published update: by email as each chose while Communications'
+    routine owner-update email is on (QR-029, 2 Oct; lead ruling 31 Oct), otherwise not at all.
+
+    Both must hold: the switch, and Communications' own TRAINING_UPDATES_AVAILABLE, which it sets when
+    it sends training updates. Until then the record never says owners are told (review, 31 Oct)."""
+    from core import owner_update_email
+    sends = bool(getattr(owner_update_email, "TRAINING_UPDATES_AVAILABLE", False))
+    return NOTICE_PER_CHOICE if sends and owner_update_email.enabled() else NOTICE_NONE
 
 
 def _work():
@@ -80,13 +100,19 @@ async def preview(db, user, work_id: str) -> Dict[str, Any]:
     if not audience:
         raise te._changed("no_audience", "This horse has no current owner to share the update with.")
     enrollment = await _tp()._enrollment(db, user, row["enrollment_id"])
+    notice = _notice_mode()
     content = {"text": brief["text"], "date": row["date"], "audience": [a["user_id"] for a in audience],
                "decided_at": brief.get("decided_at"), "replaces": (current or {}).get("id")}
+    if notice != NOTICE_NONE:  # part of what was shown: a switch change between preview and publish asks for a new preview
+        content["notice"] = notice
     return {"work_id": row["id"], "text": brief["text"], "date": row["date"], "audience": audience,
             "preview_version": te._digest(content), "replaces_update_id": (current or {}).get("id"),
             "cadence": enrollment["terms"]["update_cadence"],
-            "will_send_notice": False,
-            "note": "Publishing makes this text readable to these owners in EquineSync. No notice is sent. Internal notes are never included."}
+            "will_send_notice": notice == NOTICE_PER_CHOICE, **({"notice": notice} if notice != NOTICE_NONE else {}),
+            "note": ("Publishing makes this text readable to these owners in EquineSync. Each owner is also told by email as they "
+                     "chose (each update, a daily digest, or none); the email names the horse, never the text. "
+                     "Internal notes are never included." if notice == NOTICE_PER_CHOICE else
+                     "Publishing makes this text readable to these owners in EquineSync. No notice is sent. Internal notes are never included.")}
 
 
 async def publish(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -115,7 +141,10 @@ async def publish(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, Any
            "replaces_update_id": replaced, "superseded_by": None, "brief_decided_at": brief.get("decided_at"),
            "audience_user_ids": [a["user_id"] for a in shown["audience"]], "preview_version": shown["preview_version"],
            "cadence": shown["cadence"], "published_at": te._now(), "published_by_user_id": user.get("id"),
-           "delivery": {"state": "published", "visible_in_app": True, "notice": "not_sent"}, "request_id": request_id}
+           "delivery": {"state": "published", "visible_in_app": True, "notice": shown.get("notice", NOTICE_NONE)},
+           "request_id": request_id}
+    from core import owner_update_readers as readers  # C47 row 13: may the author reach a minor reader
+    doc.update(await readers.stamp(db, row["barn_id"], user.get("id")))
     try:
         await db[UPDATES].insert_one(dict(doc))
     except DuplicateKeyError:
@@ -137,9 +166,12 @@ async def _mark_published(db, barn_id: str, work_id: str, doc: Dict[str, Any]) -
 def update_view(doc: Dict[str, Any], *, staff: bool, changed_since: bool = False) -> Dict[str, Any]:
     view = {k: doc.get(k) for k in ("id", "work_id", "horse_id", "date", "text", "cadence", "published_at", "revision")}
     delivery = doc.get("delivery") or {}
+    notice = delivery.get("notice", NOTICE_NONE)
     view["delivery"] = {"state": delivery.get("state", "published"), "visible_in_app": delivery.get("visible_in_app") is True,
-                        "notice": delivery.get("notice", "not_sent"),
-                        "note": "Readable in EquineSync. No notice was sent." if delivery.get("notice", "not_sent") == "not_sent" else None}
+                        "notice": notice,
+                        "note": ("Readable in EquineSync. No notice was sent." if notice == NOTICE_NONE else
+                                 "Readable in EquineSync. Owners are told by email as each chose; this does not record that anyone "
+                                 "read it." if notice == NOTICE_PER_CHOICE else None)}
     view["cadence_note"] = "The trainer's written-update commitment; not a promise of delivery."
     view["changed_since_shared"] = changed_since
     view["corrected"] = (doc.get("revision") or 1) > 1
@@ -150,23 +182,38 @@ def update_view(doc: Dict[str, Any], *, staff: bool, changed_since: bool = False
 
 
 async def owner_updates(db, user, horse_id: str) -> Dict[str, Any]:
-    """Published updates on a horse, for its current owners (read now) or staff."""
+    """Published updates on a horse, for its current owners (read now) or staff. With C47 on (row 13), also for a
+    guardian of a minor owner (the updates published to that minor, the child named), and never, for a minor owner,
+    one whose author may not message minors."""
     te, tp = _te(), _tp()
+    from core import owner_update_readers as readers  # call time: harnesses stub core modules
     horse = await tp._horse(db, user, horse_id)
     staff = te.is_staff(user)
-    if not staff and not tp._is_owner(user, horse):
-        raise HTTPException(404, "Horse not found")
+    owner = tp._is_owner(user, horse)
+    wards = []
+    if not staff and not owner:
+        owners = tp.owner_ids_of(horse)
+        wards = [w for w in (await readers.guardian_horses(db, user, care=False)).get(horse["id"], []) if w[0] in owners]
+        if not wards:   # always, with C47 off
+            raise HTTPException(404, "Horse not found")
     query = {"barn_id": horse["barn_id"], "horse_id": horse["id"]}
-    if not staff:  # current revisions only, and only those published to this owner
-        query.update({"superseded_by": None, "audience_user_ids": user.get("id")})
+    if not staff:  # current revisions only, and only those published to this owner (or the guardian's children)
+        query.update({"superseded_by": None,
+                      "audience_user_ids": {"$in": [uid for uid, _name in wards]} if wards else user.get("id")})
     rows = await db[UPDATES].find(query, {"_id": 0}).sort([("date", -1), ("revision", -1), ("id", 1)]).to_list(200)
+    if not staff and not wards and readers.in_effect() and await readers.is_minor_reader(db, user):
+        rows = await readers.visible_to_minor(db, rows, author_field="published_by_user_id", kind="training",
+                                              barn_id=horse["barn_id"])
     sessions = {w["id"]: w for w in await db[_work().WORK].find(
         {"barn_id": horse["barn_id"], "id": {"$in": sorted({r["work_id"] for r in rows})}}, {"_id": 0, "id": 1, "completion": 1}).to_list(len(rows) or 1)}
 
     def changed(r):  # the session was corrected after this was shared and not yet re-published
         brief = ((sessions.get(r["work_id"]) or {}).get("completion") or {}).get("brief_update") or {}
         return r.get("superseded_by") is None and (brief.get("stale") is True or brief.get("decided_at") != r.get("brief_decided_at"))
-    return {"horse_id": horse["id"], "items": [update_view(r, staff=staff, changed_since=changed(r)) for r in rows]}
+    items = [update_view(r, staff=staff, changed_since=changed(r)) for r in rows]
+    if wards:
+        items = [readers.for_child(i, wards, "text") for i in items]
+    return {"horse_id": horse["id"], "items": items}
 
 
 # ---------------------------------------------------------------- goal links (R009)

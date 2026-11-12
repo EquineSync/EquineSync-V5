@@ -24,6 +24,10 @@ test("offline, it says what works and counts the work waiting on this device", (
   expect(banner).toHaveTextContent("You are offline");
   expect(banner).toHaveTextContent("(2 waiting to sync)");
   expect(banner).toHaveTextContent("reloading or opening another page needs a connection");
+  // Colour rule: warning text is clay. On the amber/10 tint over the AppShell's bg-equine-black (#F7F5FA)
+  // clay reads 4.52:1 and amber 2.66:1 (measured 9 Nov). The margin is thin: recheck before raising the tint.
+  expect(banner).toHaveClass("text-equine-clay");
+  expect(banner).not.toHaveClass("text-equine-amber");
   act(() => { setOnline(true); window.dispatchEvent(new Event("online")); });
   expect(screen.queryByTestId("connection-banner")).not.toBeInTheDocument();
 });

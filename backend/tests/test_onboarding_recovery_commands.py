@@ -148,6 +148,71 @@ def test_barn_and_share_cas_preserve_unrelated_fields_and_reject_stale_source(_r
 
 
 @pytest.mark.requires_mongo
+def test_the_source_says_whether_a_zone_was_ever_saved(_require_mongo, monkeypatch):
+    async def check(db):
+        user = actor(); app = setup_app(db, user)
+        await db.barns.insert_one({"id": user["barn_id"], "profile_in_barns": True, "name": "Original"})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            bare = (await client.get("/onboarding/sources/barn")).json()["data"]
+            assert (bare["timezone"], bare["timezone_stored"]) == ("America/New_York", False)     # the default, which is not a choice
+            await db.barns.update_one({"id": user["barn_id"]}, {"$set": {"timezone": "America/New_York"}})
+            saved = (await client.get("/onboarding/sources/barn")).json()["data"]
+            assert (saved["timezone"], saved["timezone_stored"]) == ("America/New_York", True)
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("sent", [{"timezone": ""}, {}])
+def test_only_a_zone_someone_submitted_is_written(_require_mongo, monkeypatch, sent):
+    async def check(db):
+        user = actor(); app = setup_app(db, user)
+        await db.barns.insert_one({"id": user["barn_id"], "profile_in_barns": True, "name": "Original"})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            source = (await client.get("/onboarding/sources/barn")).json()
+            result = await client.post("/onboarding/commands/barn", json=body({"name": "Named", **sent}, base_version=source["source_version"]))
+            assert result.status_code == 200, result.text
+            saved = await db.barns.find_one({"id": user["barn_id"]})
+            assert saved["name"] == "Named" and "timezone" not in saved                       # neither a blank nor the default
+            await db.barns.update_one({"id": user["barn_id"]}, {"$set": {"timezone": "America/Chicago"}})
+            source = (await client.get("/onboarding/sources/barn")).json()
+            result = await client.post("/onboarding/commands/barn", json=body({"name": "Again", **sent}, "request-0002", source["source_version"]))
+            assert result.status_code == 200, result.text
+            assert (await db.barns.find_one({"id": user["barn_id"]}))["timezone"] == "America/Chicago"   # and a stored zone stays
+            source = (await client.get("/onboarding/sources/barn")).json()
+            chosen = await client.post("/onboarding/commands/barn", json=body({"name": "Chosen", "timezone": "America/Denver"}, "request-0003", source["source_version"]))
+            assert chosen.status_code == 200, chosen.text
+            assert (await db.barns.find_one({"id": user["barn_id"]}))["timezone"] == "America/Denver"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("sent", [{"timezone": ""}, {}])
+def test_a_save_that_moves_a_legacy_barn_keeps_its_zone(_require_mongo, monkeypatch, sent):
+    async def check(db):
+        user = actor(); app = setup_app(db, user)
+        await db.barns.insert_one({"id": user["barn_id"], "name": "Original"})
+        await db.barn.insert_one({"id": user["barn_id"], "timezone": "America/Chicago"})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            source = (await client.get("/onboarding/sources/barn")).json()
+            assert source["data"]["timezone_stored"] is True
+            result = await client.post("/onboarding/commands/barn", json=body({"name": "Moved", **sent}, base_version=source["source_version"]))
+            assert result.status_code == 200, result.text
+        saved = await db.barns.find_one({"id": user["barn_id"]})
+        assert saved["profile_in_barns"] is True and saved["timezone"] == "America/Chicago"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_blank_stored_zone_reads_as_the_default_for_availability(_require_mongo, monkeypatch):
+    from core import schedule_participant_availability as availability
+
+    async def check(db):
+        await db.barns.insert_one({"id": "blank", "profile_in_barns": True, "name": "Blank", "timezone": ""})
+        assert (await availability._zone(db, "blank")).key == "America/New_York"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
 def test_source_changed_after_preflight_is_held_without_overwrite(_require_mongo, monkeypatch):
     async def check(db):
         user = actor(); app = setup_app(db, user)

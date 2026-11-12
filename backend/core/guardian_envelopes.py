@@ -1,0 +1,451 @@
+"""A minor's agreement goes to every verified guardian (FF-30-R006, founder
+answer of 28 Oct to question 2).
+
+"Send separate envelopes to every verified guardian. The first completed
+signature completes the request, and the remaining envelopes are voided
+straight away through DocuSign. Make it race-safe: if two complete at once,
+keep the first by completion time and record the other as superseded, never
+as a second consent. Other guardians are told at send and at completion."
+
+Each guardian's envelope is its own row in ``document_requests``, linked by
+``guardian_envelope_of`` to the request, so DocuSign status reaches it
+through the existing webhook (one row per envelope) unchanged. The request
+itself never carries an envelope; ``settle`` derives its outcome from the
+rows after every status change:
+
+* the winner is the completed row with the earliest completion time
+  (``provider_event_at``: when the applied completion happened, the status
+  time or, with no envelope summary, DocuSign's event time; never an earlier
+  status time the row kept), ties broken by envelope id. The request
+  records that guardian's consent with a compare-and-set that only ever
+  moves to a strictly earlier completion, so concurrent settles converge;
+* every other completed row is marked ``superseded``, never counted;
+* every row not yet terminal is voided through DocuSign, one voider at a
+  time per row (a claim), and retried on the next settle if DocuSign could
+  not be reached.
+
+A completed copy counts only while its guardian still passes the same
+guardian guard as at send ("not_counted" otherwise: that guardian is told,
+and staff decide if nothing else counts). If every copy ends without a
+signature, the request takes the outcome (declined, else expired or voided)
+and is not sent again.
+
+Voids run after the webhook has answered. One DocuSign could not perform is
+retried a few times, then by ``sweep_pending_voids`` (on every webhook
+delivery, oldest first, with a back-off) up to VOID_MAX_ATTEMPTS, after which
+staff are asked to void it in DocuSign; a void left "voiding" by a stopped
+process is reclaimed after five minutes. Only an "invalid state" or "no such
+envelope" answer from DocuSign is final, and a copy that ends on its own
+needs no void.
+
+Where the document type needs the barn's countersignature, the barn signs
+first and the guardian last, so an envelope completes exactly when its
+guardian signs.
+
+A minor never signs. Each guardian is checked by the same guardian guard as
+every other document action before their envelope is sent.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Mapping, Optional
+
+from core import docusign_envelopes as envelopes
+
+log = logging.getLogger(__name__)
+
+PARENT_FIELD = "guardian_envelope_of"
+FANOUT_FIELD = "guardian_fanout"
+CONSENT_FIELD = "guardian_consent"
+ROLE_FIELD = "guardian_copy"          # counted | superseded | voided | open
+VOID_FIELD = "guardian_void"
+COUNTED, SUPERSEDED, VOIDED, OPEN, NOT_COUNTED = "counted", "superseded", "voided", "open", "not_counted"
+VOID_STALE_AFTER_SECONDS = 300
+VOID_RETRY_DELAYS = (0.5, 1.5)
+VOID_BACKOFF_SECONDS = 60          # the sweep retries a failed void no sooner than this
+VOID_MAX_ATTEMPTS = 10             # then staff are asked to void it in DocuSign
+FINAL_VOID_STATES = ("voided", "not_voidable", "not_needed", "abandoned")
+TERMINAL = frozenset({"completed", "declined", "voided", "expired"})
+NOTICE_CATEGORY = "account"
+NOTICE_LINK = "/owner-portal"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def child_id(parent_id: str, guardian_user_id: str) -> str:
+    return f"{parent_id}-g-{hashlib.sha256(guardian_user_id.encode()).hexdigest()[:12]}"
+
+
+def child_row(parent: Dict[str, Any], guardian_user_id: str, signer_ids: List[str]) -> Dict[str, Any]:
+    keep = ("barn_id", "template_id", "document_type", "display_name", "workflow_kind", "provider",
+            "subject_user_id", "subject_student_profile_id", "minor_status", "launch_behavior", "expires_at",
+            "guardian_guard_workflow", "guardian_guard_scope_reference", "guardian_guard_policy_version")
+    now = _now()
+    return {**{k: parent.get(k) for k in keep}, "id": child_id(parent["id"], guardian_user_id),
+            PARENT_FIELD: parent["id"], "guardian_user_id": guardian_user_id,
+            "signer_roles": ["facility_countersigner", "guardian"] if len(signer_ids) > 1 else ["guardian"],
+            "required_signer_user_ids": signer_ids, "required_signer_count": len(signer_ids),
+            "signed_user_ids": [], "signed_count": 0, "provider_envelope_id": None,
+            "status": "draft", "local_status": "draft", "requested_by_user_id": parent.get("requested_by_user_id"),
+            "created_at": now, "updated_at": now, ROLE_FIELD: OPEN}
+
+
+def copy_summary(parent: Dict[str, Any]) -> Optional[Dict[str, int]]:
+    """How many of the guardians the last send was for got a copy, and how
+    many did not: counts only, never who, for barn management's request list.
+    None for a request that was never sent to guardians. Sending the request
+    again (fan_out) sends only the copies still missing."""
+    fanout = parent.get(FANOUT_FIELD) or {}
+    guardians = [str(g) for g in fanout.get("guardian_user_ids") or []]
+    if not guardians:
+        return None
+    sent = {str(g) for g in fanout.get("sent_user_ids") or []}
+    return {"sent": sum(1 for g in guardians if g in sent), "not_sent": sum(1 for g in guardians if g not in sent)}
+
+
+async def _notify(db, *, user_ids: List[str], parent: Dict[str, Any], event: str, title: str, summary: str) -> None:
+    """In-app notices, once per person and event (deterministic ids)."""
+    now = _now()
+    for uid in dict.fromkeys(u for u in user_ids if u):
+        notice_id = "ntf_" + hashlib.sha256(f"{parent['id']}|{event}|{uid}".encode()).hexdigest()[:32]
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
+            "id": notice_id, "user_id": uid, "event_id": parent["id"], "event_type": f"document_request.{event}",
+            "category": NOTICE_CATEGORY, "title": title[:200], "summary": summary[:300], "link": NOTICE_LINK,
+            "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)
+
+
+async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: List[str], countersigner: Optional[Dict[str, str]],
+                  title: str, text_row: Dict[str, Any], send_mode: str, extra_update: Dict[str, Any],
+                  env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+    """Send one envelope per guardian (each idempotent through
+    docusign_envelopes.send). Returns {"sent": [...], "refused": {gid: code}}."""
+    if parent.get(CONSENT_FIELD):
+        raise envelopes.SendRefused(409, "already_signed", "A guardian has already signed this agreement.")
+    live = await db[collection].count_documents({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
+                                                 "local_status": {"$nin": sorted(TERMINAL)}})
+    if parent.get(FANOUT_FIELD) and (parent.get("guardian_attention") or parent.get("local_status") in TERMINAL
+                                     or (not live and await db[collection].count_documents(
+                                         {PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"]}))):
+        raise envelopes.SendRefused(409, "copies_ended",
+                                    "Every guardian's copy has ended without a signature that counts. "
+                                    "Create a new request to send it again.")
+    rows, sent, new, raced, refused, errors, missing = [], [], [], [], {}, {}, []
+    for gid in guardians:
+        # A guardian whose copy already went counts as sent, however their account has changed since: their copy
+        # is never sent again, so checking them again could only miscount it as not sent.
+        earlier = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
+                                                {"_id": 0, "provider_envelope_id": 1})
+        if (earlier or {}).get("provider_envelope_id"):
+            sent.append(gid)
+        else:
+            missing.append(gid)
+    # Copies that already went say what this agreement is: their mode and text (each copy records both when sent),
+    # even when the request's own record never got written (a send that stopped before recording itself), and
+    # whoever they went to, including a guardian who no longer passes the guardian check.
+    from core import agreement_text_receipts as receipts
+    went = await db[collection].find({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
+                                      "provider_envelope_id": {"$ne": None}},
+                                     {"_id": 0, receipts.ENVELOPE_FIELD: 1, envelopes.SEND_FIELD: 1}).to_list(None)
+    went_modes = {((row.get(envelopes.SEND_FIELD) or {}).get("sent") or {}).get("mode") for row in went} - {None}
+    agreement_mode = (parent.get(FANOUT_FIELD) or {}).get("mode") or (sorted(went_modes)[0] if went_modes else None)
+    if missing and went:
+        # Sending the rest of one agreement's copies keeps to what the first ones were: never test and live copies
+        # of one agreement, and never a different text from the one the other guardians were sent.
+        if (went_modes | ({agreement_mode} if agreement_mode else set())) - {send_mode}:
+            raise envelopes.SendRefused(409, "send_mode_changed",
+                                        "This agreement's copies were sent in another mode (test or live), so the "
+                                        "rest can't be sent from it now. A new request sends it to every verified "
+                                        "guardian in the current mode.")
+        versions = {str((row.get(receipts.ENVELOPE_FIELD) or {}).get("version_id")) for row in went
+                    if (row.get(receipts.ENVELOPE_FIELD) or {}).get("version_id")}
+        if versions and versions != {str(text_row["id"])}:
+            raise envelopes.SendRefused(409, "agreement_text_changed",
+                                        "This agreement's text has changed since its copies were sent, so the rest "
+                                        "can't be sent from this request. A new request sends the current text to "
+                                        "every verified guardian, so those who already received a copy get it again.")
+    for gid in missing:
+        plan = ([countersigner] if countersigner else []) + [{"role": "guardian", "user_id": gid}]
+        try:
+            rows.append((gid, await envelopes.load_signers(db, plan, barn_id=parent["barn_id"])))
+        except envelopes.SendRefused as refusal:   # one guardian's account never holds back the others
+            refused[gid] = refusal.code
+            errors[gid] = refusal
+    for gid, signers in rows:
+        row = child_row(parent, gid, [s["user_id"] for s in signers])
+        await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]}, {"$setOnInsert": row}, upsert=True)
+        child = await db[collection].find_one({"id": row["id"], "barn_id": row["barn_id"]}, {"_id": 0})
+        if child.get("provider_envelope_id"):   # another send of this request sent it meanwhile
+            sent.append(gid)
+            raced.append(gid)
+            continue
+        try:
+            await envelopes.send(db, collection=collection, doc=child, title=title, text_row=text_row, signers=signers,
+                                 send_mode=send_mode, extra_update={}, env=env)
+            sent.append(gid)
+            new.append(gid)
+        except envelopes.SendRefused as refusal:
+            refused[gid] = refusal.code
+            errors[gid] = refusal
+    now = _now()
+    # A retry that sent none of the missing copies (and found none sent meanwhile) changes nothing on the request:
+    # the route refuses it, so it must not refresh the guard's state token or anything else as a send would. Unless
+    # the request's record is behind (an earlier send went but stopped before recording it): then it is caught up.
+    recorded = {str(g) for g in (parent.get(FANOUT_FIELD) or {}).get("sent_user_ids") or []}
+    behind = [g for g in sent if str(g) not in recorded]
+    sent_nothing_new = bool(parent.get(FANOUT_FIELD) and refused and not new and not raced and not behind)
+    # The first send's mode is the agreement's: a later send never changes it (copies of one agreement stay test or
+    # live), even one that found nothing missing.
+    mode = agreement_mode or send_mode
+    if sent and not sent_nothing_new:
+        await db[collection].update_one(
+            {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False}},
+            {"$set": {f"{FANOUT_FIELD}.guardian_user_ids": guardians,
+                      f"{FANOUT_FIELD}.mode": mode, f"{FANOUT_FIELD}.updated_at": now,
+                      "status": "sent", "local_status": "sent", "provider_status": "sent", "updated_at": now,
+                      **extra_update},
+             # Added to, never replaced: a concurrent send that saw a copy still being sent must not undo it.
+             "$addToSet": {f"{FANOUT_FIELD}.sent_user_ids": {"$each": sent}}})
+        await _notify(db, user_ids=sent, parent=parent, event="guardian_copies_sent",
+                      title=f"{title}: sent to each guardian",
+                      summary="Each of the child's guardians has been sent this agreement to sign. "
+                              "The first signature completes it and the other copies are cancelled.")
+        # A guardian may have signed while later copies were still being sent:
+        # settle again so a copy sent after the first signature is voided.
+        current = await db[collection].find_one({"id": parent["id"], "barn_id": parent["barn_id"]}, {"_id": 0, CONSENT_FIELD: 1})
+        if (current or {}).get(CONSENT_FIELD):
+            any_copy = await db[collection].find_one({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"]}, {"_id": 0})
+            await settle(db, collection=collection, child=any_copy, env=env)
+    return {"sent": sent, "new": new, "raced": raced, "sent_nothing_new": sent_nothing_new, "mode": mode,
+            "refused": refused, "errors": errors}
+
+
+def _completion_key(row: Dict[str, Any]) -> str:
+    """Completion time as one UTC format (so strings compare as instants),
+    then the envelope id to break a tie. An unreadable time sorts last."""
+    raw = str(row.get("provider_event_at") or row.get("provider_status_changed_at")
+              or row.get("updated_at") or "").strip()
+    try:
+        when = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+        stamp = when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    except ValueError:
+        stamp = "9999-12-31T23:59:59.999999Z"
+    return f"{stamp}|{row.get('provider_envelope_id') or ''}"
+
+
+_tasks: set = set()
+
+
+def _spawn(coro) -> None:
+    """Run DocuSign calls after the webhook has answered (a held reference
+    keeps the task alive)."""
+    import asyncio
+    task = asyncio.get_running_loop().create_task(coro)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+async def drain() -> None:
+    """Wait for background voids (tests, shutdown)."""
+    import asyncio
+    while _tasks:
+        await asyncio.gather(*list(_tasks), return_exceptions=True)
+
+
+async def _still_verified(db, parent: Dict[str, Any], guardian_user_id: Optional[str]) -> bool:
+    """The same guardian guard as at send, for the guardian whose copy
+    completed: a current, qualifying guardian of the student now."""
+    from core.minor_safety import DECISION_ALLOW, guardian_minor_workflow_gate, load_guardian_minor_authority_rows
+    student_id = parent.get("subject_student_profile_id")
+    if not student_id or not guardian_user_id:
+        return False
+    student = await db.student_profiles.find_one({"id": student_id, "barn_id": parent.get("barn_id")}, {"_id": 0})
+    if not student:
+        return False
+    workflow = parent.get("guardian_guard_workflow") or "document_signature"
+    links, consents = await load_guardian_minor_authority_rows(db, barn_id=parent["barn_id"], student_profile_ids=[student_id],
+                                                               workflow=workflow)
+    gate = guardian_minor_workflow_gate(
+        workflow=workflow, students=[student], guardian_links=links, workflow_consents=consents, barn_id=parent["barn_id"],
+        participant_user_ids=[guardian_user_id],
+        scope_reference=parent.get("guardian_guard_scope_reference") or f"document_request:{parent['id']}",
+        policy_version=parent.get("guardian_guard_policy_version") or f"{parent.get('document_type')}-v1",
+        require_guardian_participant=True, action="document_request.guardian_copy_completed")
+    return gate["decision"] == DECISION_ALLOW and guardian_user_id in [str(q) for q in gate.get("qualifying_guardian_user_ids") or []]
+
+
+async def _void(db, collection: str, row: Dict[str, Any], env: Mapping[str, str]) -> None:
+    """Void one open copy: one voider at a time (a claim, reclaimed after five
+    minutes), retried briefly, then by the sweep with a back-off, and handed
+    to staff after VOID_MAX_ATTEMPTS."""
+    import asyncio
+    from datetime import timedelta
+    now = datetime.now(timezone.utc)
+    stale = (now - timedelta(seconds=VOID_STALE_AFTER_SECONDS)).isoformat()
+    claimed = await db[collection].update_one(
+        {"id": row["id"], "barn_id": row["barn_id"],
+         "$or": [{f"{VOID_FIELD}.state": {"$in": [None, "pending"]}},
+                 # a failed void is retried no sooner than the back-off, however many events arrive
+                 {f"{VOID_FIELD}.state": "void_failed",
+                  f"{VOID_FIELD}.at": {"$lt": (now - timedelta(seconds=VOID_BACKOFF_SECONDS)).isoformat()}},
+                 {f"{VOID_FIELD}.state": "voiding", f"{VOID_FIELD}.at": {"$lt": stale}}]},
+        {"$set": {f"{VOID_FIELD}.state": "voiding", f"{VOID_FIELD}.at": now.isoformat()},
+         "$inc": {f"{VOID_FIELD}.attempts": 1}})
+    if claimed.modified_count != 1:
+        return  # another settle is voiding it, or it is done
+    outcome = "void_failed"
+    for delay in (0.0, *VOID_RETRY_DELAYS):
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            outcome = await asyncio.to_thread(envelopes.void_envelope, env, row["provider_envelope_id"],
+                                              reason="Another guardian signed this agreement.")
+            break
+        except Exception:  # noqa: BLE001 - retried below, then by the sweep
+            log.warning("voiding guardian envelope for %s failed", row["id"])
+    current = await db[collection].find_one({"id": row["id"], "barn_id": row["barn_id"]}, {"_id": 0, VOID_FIELD: 1})
+    if outcome == "void_failed" and int(((current or {}).get(VOID_FIELD) or {}).get("attempts") or 0) >= VOID_MAX_ATTEMPTS:
+        outcome = "abandoned"
+        await db[collection].update_one({"id": row.get(PARENT_FIELD), "barn_id": row["barn_id"]},
+                                        {"$set": {"provider_attention": True, "guardian_attention": "void_abandoned"}})
+    await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]},
+                                    {"$set": {f"{VOID_FIELD}.state": outcome, f"{VOID_FIELD}.at": _now()}})
+
+
+async def _void_open(db, collection: str, rows: List[Dict[str, Any]], winner: str, env: Mapping[str, str]) -> None:
+    for row in rows:
+        if row["id"] != winner and row.get("local_status") not in TERMINAL and row.get("provider_envelope_id"):
+            await _void(db, collection, row, env)
+
+
+async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Mapping[str, str]] = None,
+                 background: bool = False) -> Optional[Dict[str, Any]]:
+    """After a status change on a guardian's envelope: choose the consent,
+    mark the rest, void what is still open (after the caller returns when
+    ``background``). Safe to run concurrently and repeatedly. Returns the
+    request's consent, if any."""
+    from core import agreement_text_receipts as receipts
+    parent_id = (child or {}).get(PARENT_FIELD)
+    if not parent_id:
+        return None
+    barn_id = child.get("barn_id")
+    parent = await db[collection].find_one({"id": parent_id, "barn_id": barn_id}, {"_id": 0}) or {}
+    rows = await db[collection].find({PARENT_FIELD: parent_id, "barn_id": barn_id}, {"_id": 0}).to_list(50)
+    not_counted = {r["id"] for r in rows if r.get("local_status") == "completed"
+                   and not await _still_verified(db, parent, r.get("guardian_user_id"))}
+    completed = sorted((r for r in rows if r.get("local_status") == "completed" and r["id"] not in not_counted),
+                       key=_completion_key)
+    if completed:
+        first = completed[0]
+        key = _completion_key(first)
+        consent = {"guardian_user_id": first.get("guardian_user_id"), "row_id": first["id"],
+                   "completed_at": first.get("provider_event_at") or first.get("provider_status_changed_at"), "order_key": key, "recorded_at": _now()}
+        update = {CONSENT_FIELD: consent, "status": "completed", "local_status": "completed", "provider_status": "completed",
+                  "provider_completion_evidence": "callback_only", "updated_at": consent["recorded_at"]}
+        if first.get(receipts.ENVELOPE_FIELD):
+            update[receipts.ENVELOPE_FIELD] = first[receipts.ENVELOPE_FIELD]
+        # Only ever towards an earlier completion: concurrent settles agree.
+        await db[collection].update_one(
+            {"id": parent_id, "barn_id": barn_id,
+             "$or": [{CONSENT_FIELD: {"$exists": False}}, {f"{CONSENT_FIELD}.order_key": {"$gt": key}}]},
+            {"$set": update})
+        parent = await db[collection].find_one({"id": parent_id, "barn_id": barn_id}, {"_id": 0}) or {}
+    winner = (parent.get(CONSENT_FIELD) or {}).get("row_id")
+    for row in rows:
+        role = COUNTED if row["id"] == winner else NOT_COUNTED if row["id"] in not_counted else \
+            SUPERSEDED if row.get("local_status") == "completed" else \
+            VOIDED if row.get("local_status") in TERMINAL else OPEN
+        fields = {ROLE_FIELD: role} if row.get(ROLE_FIELD) != role else {}
+        if row.get("local_status") in TERMINAL and (row.get(VOID_FIELD) or {}).get("state") not in (None, *FINAL_VOID_STATES):
+            fields[f"{VOID_FIELD}.state"] = "not_needed"   # it ended on its own: nothing left to void
+        if fields:
+            await db[collection].update_one({"id": row["id"], "barn_id": barn_id}, {"$set": fields})
+    if not_counted:
+        await _notify(db, user_ids=[r.get("guardian_user_id") for r in rows if r["id"] in not_counted
+                                    and r["id"] != (parent.get(CONSENT_FIELD) or {}).get("row_id")], parent=parent,
+                      event="guardian_signature_not_counted",
+                      title=f"{parent.get('display_name') or 'An agreement'}: signature not counted",
+                      summary="You signed this agreement, but you are not currently a verified guardian for the child, "
+                              "so the barn cannot count your signature. The barn has been told.")
+    if not winner:
+        if rows and all(r.get("local_status") in TERMINAL for r in rows):
+            if not_counted:
+                # A guardian signed, but not as a current verified guardian: staff decide.
+                update = {"provider_attention": True, "guardian_attention": "signed_without_current_guardian_link",
+                          "updated_at": _now()}
+            else:
+                statuses = {r.get("local_status") for r in rows}
+                outcome = "declined" if "declined" in statuses else "expired" if "expired" in statuses else "voided"
+                update = {"status": outcome, "local_status": outcome, "updated_at": _now()}
+            await db[collection].update_one({"id": parent_id, "barn_id": barn_id, CONSENT_FIELD: {"$exists": False}},
+                                            {"$set": update})
+        return None
+    e = env if env is not None else os.environ
+    # Durable before any DocuSign call: every open copy owes a void, so a
+    # restart after this point leaves the sweep something to finish.
+    for row in rows:
+        if row["id"] != winner and row.get("local_status") not in TERMINAL and row.get("provider_envelope_id"):
+            await db[collection].update_one(
+                {"id": row["id"], "barn_id": barn_id, f"{VOID_FIELD}.state": {"$exists": False}},
+                {"$set": {f"{VOID_FIELD}.state": "pending", f"{VOID_FIELD}.at": _now()}})
+    if background:
+        _spawn(_void_open(db, collection, rows, winner, e))
+    else:
+        await _void_open(db, collection, rows, winner, e)
+    title = str(parent.get("display_name") or "An agreement")
+    await _notify(db, user_ids=[r.get("guardian_user_id") for r in rows if r["id"] != winner], parent=parent,
+                  event="guardian_signed", title=f"{title}: signed by another guardian",
+                  summary="Another of the child's guardians has signed this agreement, so it is complete. "
+                          "You do not need to sign your copy; any copy still open is being cancelled.")
+    if parent.get(receipts.ENVELOPE_FIELD):
+        await receipts.record_receipt(db, collection, parent, local_status="completed", now=_now())
+    return parent.get(CONSENT_FIELD)
+
+
+async def sweep_pending_voids(db, *, collection: str, limit: int = 10) -> int:
+    """Settle requests with a copy whose void did not finish (DocuSign was
+    unreachable, or the process stopped mid-void), oldest first, each no
+    sooner than VOID_BACKOFF_SECONDS after its last try. Returns how many ran."""
+    from datetime import timedelta
+    now = datetime.now(timezone.utc)
+    due = (now - timedelta(seconds=VOID_BACKOFF_SECONDS)).isoformat()
+    stale = (now - timedelta(seconds=VOID_STALE_AFTER_SECONDS)).isoformat()
+    rows = await db[collection].find(
+        {PARENT_FIELD: {"$exists": True},
+         "$or": [{f"{VOID_FIELD}.state": "pending"},
+                 {f"{VOID_FIELD}.state": "void_failed", f"{VOID_FIELD}.at": {"$lt": due}},
+                 {f"{VOID_FIELD}.state": "voiding", f"{VOID_FIELD}.at": {"$lt": stale}}]},
+        {"_id": 0}).sort(f"{VOID_FIELD}.at", 1).limit(limit).to_list(limit)
+    for row in rows:
+        await settle(db, collection=collection, child=row)
+    return len(rows)
+
+
+async def settle_after_status(db, doc: Dict[str, Any]) -> None:
+    """Called by the DocuSign webhook after it records a status (or finds no
+    request for the envelope). The consent is recorded before this returns;
+    DocuSign voids and the sweep run after the webhook has answered. Never
+    raises: the status itself is already recorded."""
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+    try:
+        if (doc or {}).get(PARENT_FIELD):
+            child = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": doc["id"], "barn_id": doc.get("barn_id")}, {"_id": 0})
+            if child:
+                await settle(db, collection=DOCUMENT_REQUESTS_COLLECTION, child=child, background=True)
+        _spawn(_sweep_quietly(db))
+    except Exception:  # noqa: BLE001
+        log.exception("settling guardian envelopes after a status for %s failed", (doc or {}).get("id"))
+
+
+async def _sweep_quietly(db) -> None:
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+    try:
+        await sweep_pending_voids(db, collection=DOCUMENT_REQUESTS_COLLECTION)
+    except Exception:  # noqa: BLE001
+        log.exception("sweeping guardian envelope voids failed")

@@ -44,6 +44,11 @@ def _table():
 # ---------------------------------------------------------------------------
 # AE-1: the policy module is the approved table, route by route.
 
+POST_D08A_UNRESOLVED = frozenset({
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),
+    ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),
+})
+
 def test_ae1_the_77_approved_classes_are_implemented_exactly_and_nothing_stays_unresolved():
     table = _table()
     assert len(table) == 77
@@ -67,10 +72,12 @@ def test_ae1_the_77_approved_classes_are_implemented_exactly_and_nothing_stays_u
     assert ap._P01E_FAIL_CLOSED_ACTIONS <= ap.FAIL_CLOSED_ACTIONS and len(ap._P01E_FAIL_CLOSED_ACTIONS) == 18 + 2
     assert ap._P01E_ROUTINE_READS <= ap.ROUTINE_READS and len(ap._P01E_ROUTINE_READS) == 13
     assert not (ap.FAIL_CLOSED_READS & ap.FAIL_CLOSED_ACTIONS) and not (ap.FAIL_CLOSED_READS & ap.ROUTINE_READS)
-    assert ap.UNRESOLVED == frozenset() and len(ap.ALL_CLASSIFIED) == 4 + (18 + 2) + 13 + 77
+    # the two routes main added after D-08a await a Founder class (FF-33-R004, FU-FIN-05)
+    assert ap.UNRESOLVED == POST_D08A_UNRESOLVED and len(ap.ALL_CLASSIFIED) == 4 + (18 + 2) + 13 + 77 + 2
     # the five D-08b packets plus the routes named on main as outside these routers
-    # (#551's three provider-credential routes, then 26 more from later main features)
-    assert len(ap.OUTSIDE_P01E_ROUTERS) == 5 + 3 + 26 and not (ap.OUTSIDE_P01E_ROUTERS & ap.ALL_CLASSIFIED)
+    # (#551's three provider-credential routes, then 26 more from later main features, then the
+    # digest and weekly-recap run-now routes and the birthdate corrections route)
+    assert len(ap.OUTSIDE_P01E_ROUTERS) == 5 + 3 + 26 + 3 and not (ap.OUTSIDE_P01E_ROUTERS & ap.ALL_CLASSIFIED)
     # F-PM-4: the uncovered platform routes are exactly the matrix's list, and not classified.
     with MATRIX.open(encoding="utf-8", newline="") as fh:
         uncovered = {(r["method"], r["path"]) for r in csv.DictReader(fh) if "F-PM-4" in r["d08_audit_class"]}

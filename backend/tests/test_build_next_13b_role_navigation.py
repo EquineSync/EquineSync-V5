@@ -95,11 +95,20 @@ def test_barn_owner_navigation_avoids_currently_forbidden_admin_routes():
     permissions = _read(FRONTEND / "lib" / "permissions.js")
     assert 'export const ADMIN_ROLES = ["admin", "barn_owner", "barn_manager"]' in permissions
 
+    # FF-19-R009 (31 Oct): the arena schedule is the barn owner's own, like the facility board, so it is
+    # linked here and its route admits barn owners (no dead link).
+    assert 'item("/arena-schedule", "Schedule", "calendar")' in barn_owner
+    assert '<Route path="/arena-schedule" element={permit(<ArenaSchedule />, ROLE_GROUPS.arenaSchedule)} />' in app
+    assert 'arenaSchedule: [...STAFF_ROLES, ...OWNER_ROLES, "barn_owner"]' in permissions
+
+    # FF-25-R009 (1 Nov): so is the barn's equipment, which the operations route group left out.
+    assert 'item("/equipment", "Equipment", "facility")' in barn_owner
+    assert '<Route path="/equipment" element={permit(<Equipment />, ROLE_GROUPS.equipment)} />' in app
+    assert 'equipment: [...STAFF_ROLES, "barn_owner"]' in permissions
+
     forbidden = [
         '"/staff"',
         '"/billing"',
-        '"/forms-signatures"',
-        '"/arena-schedule"',
         '"/admin',
         '"Staff"',
         '"Billing"',
@@ -107,6 +116,22 @@ def test_barn_owner_navigation_avoids_currently_forbidden_admin_routes():
     ]
     for text in forbidden:
         assert text not in barn_owner
+
+
+def test_a_barn_manager_can_reach_the_documents_the_backend_lets_them_manage():
+    # FF-30-R012: the route and DOCUMENT_MANAGER_ROLES admit a manager, and only the menu was missing.
+    src = _read(ROLE_NAV)
+    assert 'item("/forms-signatures", "Documents", "documents")' in _section(src, "MANAGER_NAVIGATION")
+    backend = (ROOT / "backend" / "routes" / "document_signatures.py").read_text(encoding="utf-8")
+    assert "DOCUMENT_MANAGER_ROLES = barn_scope.BARN_MANAGEMENT_ROLES" in backend
+    assert '<Route path="/forms-signatures" element={permit(<FormsSignatures />, ROLE_GROUPS.documents)} />' in _read(FRONTEND / "App.js")
+    assert 'documents: [...STAFF_ROLES, "barn_owner"]' in _read(FRONTEND / "lib" / "permissions.js")
+
+
+def test_a_barn_owner_runs_documents_too():
+    # The V4 navigation kept this link from a barn owner beside /staff and /billing, with no decision behind it. A facility
+    # owner is management (FD-2026-10-02-43), so they get the menu entry, the route and the backend's role list.
+    assert 'item("/forms-signatures", "Documents", "documents")' in _section(_read(ROLE_NAV), "BARN_OWNER_NAVIGATION")
 
 
 def test_trainer_navigation_avoids_admin_only_routes():
@@ -131,6 +156,24 @@ def test_trainer_navigation_avoids_admin_only_routes():
     ]
     for text in forbidden:
         assert text not in trainer
+
+
+def test_incidents_is_in_every_menu_whose_role_the_route_admits():
+    # Reliability's staging smoke (1 Nov): /incidents had no menu entry. The route admits CARE_WORKFLOW_ROLES and
+    # the API reads the barn's incidents for barn staff (an owner reads only their own, from their horse's page),
+    # so the item goes on exactly those roles' menus, with no route or API widened.
+    src = _read(ROLE_NAV)
+    for name in ("FACILITY_ADMIN_NAVIGATION", "MANAGER_NAVIGATION", "TRAINER_NAVIGATION", "BARN_OWNER_NAVIGATION",
+                 "STAFF_NAVIGATION"):
+        assert 'item("/incidents", "Incidents", "shield")' in _section(src, name)
+    for name in ("OWNER_NAVIGATION", "INDIVIDUAL_OWNER_NAVIGATION", "GUARDIAN_NAVIGATION", "RIDER_NAVIGATION",
+                 "SERVICE_PROVIDER_NAVIGATION", "PLATFORM_NAVIGATION"):
+        assert '"/incidents"' not in _section(src, name)
+    app = _read(FRONTEND / "App.js")
+    assert '<Route path="/incidents" element={permit(<Incidents />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />' in app
+    permissions = _read(FRONTEND / "lib" / "permissions.js")
+    assert ('export const CARE_WORKFLOW_ROLES = ["admin", "barn_owner", "barn_manager", "trainer", "groom", '
+            '"working_student"]') in permissions
 
 
 def test_staff_navigation_excludes_admin_and_financial_surfaces():

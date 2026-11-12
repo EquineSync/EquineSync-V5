@@ -32,6 +32,15 @@ test("explicit preparation is source-attributed, nonfinancial and read only", as
   expect(screen.queryByText("Riley")).not.toBeInTheDocument();
 });
 
+test("the lesson and the check read on the barn's clock, with the zone named", async () => {
+  api.get.mockResolvedValue({ data: { preparation: { ...result, facts: { ...result.facts, start_time: "2026-11-09T17:00:00+00:00" },
+    source: { ...result.source, checked_at: "2026-11-09T18:00:00+00:00" } } } });
+  render(<LessonPreparation lessonId="lesson" zone="America/New_York" />);
+  await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
+  expect(await screen.findByText(/12:00\sPM ET/)).toBeInTheDocument();
+  expect(screen.getByText(/Checked .*1:00\sPM ET/)).toBeInTheDocument();
+});
+
 test("source strings render as text without HTML interpretation", async () => {
   api.get.mockResolvedValue({ data: { preparation: { ...result, facts: { ...result.facts, horse_name: '<img src=x onerror="alert(1)">' } } } });
   const { container } = render(<LessonPreparation lessonId="lesson" />);

@@ -1,4 +1,5 @@
 import React from "react";
+import { MemoryRouter } from "react-router-dom";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import TransferContinuity from "./TransferContinuity";
 import HorseTransfers from "../pages/HorseTransfers";
@@ -75,7 +76,7 @@ test("staged acceptance reviews first and retries with the same attempt id", asy
     return Promise.reject(new Error(url));
   });
   api.post.mockRejectedValueOnce(new Error("network")).mockResolvedValueOnce({ data: {} });
-  render(<HorseTransfers />);
+  render(<MemoryRouter initialEntries={["/horse-transfers"]}><HorseTransfers /></MemoryRouter>);
   await screen.findByTestId("horse-transfer-card-htr_2");
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/horse-transfers/capabilities"));
   fireEvent.click(screen.getByTestId("horse-transfer-accept-htr_2"));

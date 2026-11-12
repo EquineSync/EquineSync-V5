@@ -1,4 +1,4 @@
-"""Per-environment switches for Training group features.
+"""Per-environment switches for Training group features, and the billing notice Training built (``zone_notice``).
 
 Staging runs with ``APP_ENV=production`` (docs/PILOT_SUPPORT_RUNBOOK.md), so
 the environment name cannot tell staging from production. Each Training
@@ -17,6 +17,18 @@ PRACTICE = "practice"  # FF-16 rider practice checklists, self-reports, response
 LESSONS = "lessons"  # FF-15 lesson scheduling additions
 RESULTS = "results"  # FF-17-R011 actual results; needs ``events`` too
 PROGRAMS = "programs"  # FF-13 training programs and enrollment
+PACKAGES = "packages"  # FF-14 lesson package terms (credit expiry)
+ASSESSMENTS = "assessments"  # FF-16-R008 rider assessment rubric
+LESSON_NOTICES = "lesson_notices"  # FF-15-R010 slice 5: in-app lesson notices (C52)
+LESSON_HORSE_CHOICE = "lesson_horse_choice"  # FF-15-R004: Select a lesson horse (QR-115/117); needs ``lessons`` too
+ZONE_NOTICE = "zone_notice"  # the monthly pass tells a barn's managers it has no time zone; reaches real managers
+CLIENT_CANCEL = "client_cancel"  # FF-15-R008: a rider or guardian cancels a lesson; needs ``lessons`` and ``lesson_notices``
+# Founder item 11a (8 Nov 2026): only the horse's owner or its current trainer ends or hands over an enrollment;
+# needs ``programs`` too.
+ENROLLMENT_HANDOVER = "enrollment_handover"
+# Training plan PR B (8 Nov 2026): a temporary specialty or clinic trainer on a horse, marking the sessions they log
+# (core/training_secondary_grants); needs ``programs`` too.
+SECONDARY_TRAINERS = "secondary_trainers"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

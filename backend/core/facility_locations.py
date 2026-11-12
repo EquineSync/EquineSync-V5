@@ -188,7 +188,8 @@ async def _subtree_height(db, barn_id: str, location_id: Optional[str], session=
 
 async def _check_parent(db, barn_id: str, location_id: Optional[str], parent_id: Optional[str], session=None) -> None:
     seen = {location_id} if location_id else set()
-    current, depth = parent_id, await _subtree_height(db, barn_id, location_id, session)
+    # Levels this place would span: itself, the levels below it, then one per parent (FF-18-R001: at most MAX_DEPTH).
+    current, depth = parent_id, 1 + await _subtree_height(db, barn_id, location_id, session)
     while current:
         if current in seen:
             raise HTTPException(422, "A location cannot be inside itself.")
@@ -309,22 +310,22 @@ async def update_location(db, user, location_id: str, body: Dict[str, Any]) -> D
 
 async def notify_status(db, location: Dict[str, Any], actor: Dict[str, Any]) -> int:
     """R008: one in-app notice per current staff member and status change."""
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts
     try:
-        staff = await db.users.find({"barn_id": location["barn_id"], "role": {"$in": sorted(NOTICE_ROLES)}},
-                                    {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(500)
+        staff = await member_ids(db, location["barn_id"], NOTICE_ROLES)
     except Exception:
         logger.exception("location notice recipients unavailable for %s", location.get("id"))
         return 0
     sent = 0
     ts = _now()
-    for person in staff:
-        if person.get("id") == actor.get("id") or not principal_is_current(person):
+    for person_id in staff:
+        if person_id == actor.get("id"):
             continue
-        nid = "loc_" + _digest([location["id"], location["version"], person["id"]])[:32]
+        nid = "loc_" + _digest([location["id"], location["version"], person_id])[:32]
         try:
-            await db.notifications.insert_one({
-                "_id": nid, "id": nid, "user_id": person["id"], "event_id": location["id"],
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
+                "_id": nid, "id": nid, "user_id": person_id, "event_id": location["id"], "barn_id": location["barn_id"],
                 "event_type": "facility_location.status_changed", "category": "facility",
                 "title": f"{location['name']} is now {location['status'].replace('_', ' ')}",
                 "summary": (location.get("status_reason") or "")[:200],
@@ -365,6 +366,20 @@ def _same_horse(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     return bool(name_key(a.get("horse_name"))) and name_key(a.get("horse_name")) == name_key(b.get("horse_name"))
 
 
+def _compared(row: Dict[str, Any], data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The data a horse check compares for a saved row, or for ``data`` about to replace it. With
+    FACILITY_FEATURES=location_ids (FF-18-R003), a row's data without an id carries the horse id the
+    server stored on the row, and so does replacing data that names the same horse by the same name;
+    off, it is the data as before."""
+    from core import location_ids
+    before = row.get("data") or {}
+    data = before if data is None else data
+    if (not location_ids.enabled() or not row.get("horse_id") or data.get("horse_id")
+            or name_key(data.get("horse_name")) != name_key(before.get("horse_name"))):
+        return data
+    return {**data, "horse_id": row["horse_id"]}
+
+
 async def _live_assignments(db, barn_id: str, session=None) -> List[Dict[str, Any]]:
     rows = await db[ASSIGNMENTS].find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0},
                                       session=session).to_list(5001)
@@ -382,7 +397,7 @@ async def check_assignment(db, barn_id: str, data: Dict[str, Any], *, existing: 
     occupying = str(data.get("status") or "occupied").lower() in OCCUPYING
     if existing is not None and _occupying(existing):
         if (name_key(previous.get("stall_id")) != name_key(data.get("stall_id"))
-                or _horse_key(previous) != _horse_key(data)):
+                or _horse_key(_compared(existing)) != _horse_key(_compared(existing, data))):
             raise HTTPException(409, {"code": "assignment_is_history",
                                       "message": "This assignment is a record of where the horse was. End it and start a new one."})
         if not occupying:
@@ -422,7 +437,7 @@ async def check_assignment(db, barn_id: str, data: Dict[str, Any], *, existing: 
         if len(here) + 1 > location["capacity"]:
             raise HTTPException(409, {"code": "location_full", "message": f"{location['name']} holds {location['capacity']}."})
     if _horse_key(data):
-        elsewhere = next((r for r in rows if _occupying(r) and _same_horse(r.get("data") or {}, data)), None)
+        elsewhere = next((r for r in rows if _occupying(r) and _same_horse(_compared(r), data)), None)
         if elsewhere:
             raise HTTPException(409, {"code": "horse_already_housed",
                                       "message": f"This horse is already in {(elsewhere.get('data') or {}).get('stall_id') or 'another place'}. "
@@ -474,7 +489,6 @@ async def capabilities(db, user) -> Dict[str, Any]:
     out["unavailable"] = {
         "place_ontology": "Location kinds are a short provisional list until the Master Facility Domain Model is supplied.",
         "group_restrictions": "Turnout group and compatibility restrictions are not checked: there is no rule.",
-        "planned_residence": "Who may change a horse's planned residence is not decided (FF-18-R004).",
         "resource_failure": "Utility and resource failure fallback is not built (FF-18-R007).",
     }
     out["lifecycle"] = LIFECYCLE_BOUNDARY  # FF-18-R011

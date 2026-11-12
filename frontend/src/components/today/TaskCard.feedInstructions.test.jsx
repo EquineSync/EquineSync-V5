@@ -20,3 +20,24 @@ test('Today shows feed instructions without dispatching care; explicit completio
  fireEvent.click(screen.getByRole('button',{name:'Complete task'}));
  await waitFor(()=>expect(complete).toHaveBeenCalledTimes(1));expect(complete).toHaveBeenCalledWith(task,{evidence_attachments:[]});
 });
+
+test('FF-08-R009: a task links to each named horse\'s current care plan',()=>{
+  api.get.mockResolvedValue({data:{horse_id:'horse',meals:[]}});
+  render(<TaskCard task={task} horses={{horse:{name:'Juniper'}}} onComplete={jest.fn()} onSkip={jest.fn()} syncStateForTask={()=>null}/>);
+  expect(screen.getByTestId('task-instructions-link-horse')).toHaveAttribute('href','/horses/horse?tab=care#care-plan');
+  expect(screen.getByTestId('task-instructions-link-horse')).toHaveTextContent('View current instructions');
+});
+
+test('FF-08-R005: a horse with changed instructions is flagged on its task; an urgent change says to review before done',()=>{
+  api.get.mockResolvedValue({data:{horse_id:'horse',meals:[]}});
+  const custom={...task,id:'muck',category:'custom',title:'Muck out'};
+  const {rerender}=render(<TaskCard task={custom} horses={{horse:{name:'Juniper'}}} onComplete={jest.fn()} onSkip={jest.fn()} syncStateForTask={()=>null}
+    instructionReviews={{horse:{version:3,urgent:false,horseName:'Juniper'}}}/>);
+  expect(screen.getByTestId('task-instruction-review-horse')).toHaveTextContent('Instructions changed. Review version 3');
+  expect(screen.getByTestId('task-instruction-review-horse')).toHaveAttribute('href','/care/instruction-reviews');
+  rerender(<TaskCard task={custom} horses={{horse:{name:'Juniper'}}} onComplete={jest.fn()} onSkip={jest.fn()} syncStateForTask={()=>null}
+    instructionReviews={{horse:{version:3,urgent:true,horseName:'Juniper'}}}/>);
+  expect(screen.getByTestId('task-instruction-review-horse')).toHaveTextContent('Urgent: instructions changed. Review before marking done');
+  rerender(<TaskCard task={custom} horses={{horse:{name:'Juniper'}}} onComplete={jest.fn()} onSkip={jest.fn()} syncStateForTask={()=>null}/>);
+  expect(screen.queryByTestId('task-instruction-review-horse')).not.toBeInTheDocument();
+});

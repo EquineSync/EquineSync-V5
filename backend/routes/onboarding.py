@@ -7,10 +7,12 @@ and invites modules that also need to reference step ids.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pymongo.errors import DuplicateKeyError, OperationFailure, PyMongoError
 from pydantic import BaseModel, EmailStr, FiniteFloat, StrictInt, field_validator
 
 from core.onboarding_import_kinds import (
@@ -24,13 +26,14 @@ from core.onboarding_import_kinds import (
     normalize_import_kind,
     normalize_row,
     review_rows,
+    dry_run_statement,
 )
 from core.tenancy import barn_filter, resolve_barn_id
 from core.tenancy import BARN_PROFILE_FIELDS, find_barn_doc, write_barn_profile
 from core import audit
 from core import onboarding_commands as commands
 from core import csv_import_receipts as csv_receipts
-from core.inventory_stock import confirmed_quantity, inventory_read_projection
+from core.inventory_stock import confirmed_quantity, inventory_view_for
 
 
 ONBOARDING_STEPS: List[Dict[str, Any]] = [
@@ -65,6 +68,11 @@ BN16B_DEFERRED_STEP_IDS = ("schedules",)
 BN16B_COMPLETION_ROLES = {"admin", "barn_owner"}
 BN16B_SETUP_ACCESS_ROLES = {"admin", "barn_owner", "barn_manager"}
 _STEP_BY_ID = {step["id"]: step for step in ONBOARDING_STEPS}
+# FF-05-R001: what a client may say about a step. "complete" is accepted only where saved records show it
+# (PROGRESS_DERIVED_STEPS), or for review once every other required step is complete.
+PROGRESS_STATUSES = ("pending", "in_progress", "skipped", "complete")
+PROGRESS_DERIVED_STEPS = ("barn", "locations", "owners", "horses", "feed_templates", "riders", "inventory", "staff")
+
 # RF3 declared the active and deferred import kinds here; G1 WS-D5 moved the
 # declarations to core/onboarding_import_kinds.py and activated the G0 list.
 # The names stay: the RF3 proof and its tests pin them.
@@ -77,7 +85,7 @@ class BarnSettings(BaseModel):
     facility_type: Optional[str] = None
     disciplines: Optional[List[str]] = []
     address: Optional[str] = None
-    timezone: Optional[str] = "America/New_York"
+    timezone: Optional[str] = None
     contact_email: Optional[str] = None
     contact_phone: Optional[str] = None
     logo_url: Optional[str] = None
@@ -90,6 +98,10 @@ class BarnSettings(BaseModel):
     quiet_hours_end: Optional[str] = "06:30"
 
 
+class StepAssignmentIn(BaseModel):
+    assignee_user_id: str
+
+
 class LocationIn(BaseModel):
     type: str
     name: str
@@ -100,9 +112,9 @@ class LocationIn(BaseModel):
 class FeedTemplateIn(BaseModel):
     meal: str
     hay_type: Optional[str] = None
-    hay_lbs: Optional[float] = 0
+    hay_lbs: Optional[FiniteFloat] = 0
     grain_type: Optional[str] = None
-    grain_lbs: Optional[float] = 0
+    grain_lbs: Optional[FiniteFloat] = 0
     supplements: Optional[str] = None
     med_timing: Optional[str] = None
     instructions: Optional[str] = None
@@ -124,9 +136,9 @@ class InventoryIn(BaseModel):
             raise ValueError("Quantity must be a finite decimal number or left unknown")
         return quantity
 
-    reorder_at: Optional[float] = 0
+    reorder_at: Optional[FiniteFloat] = 0
     vendor: Optional[str] = None
-    cost_per_unit: Optional[float] = None  # unknown cost is not a zero cost
+    cost_per_unit: Optional[FiniteFloat] = None  # unknown cost is not a zero cost
     notes: Optional[str] = None
 
 
@@ -213,8 +225,44 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     async def get_steps():
         return {"steps": ONBOARDING_STEPS}
 
+    index_state = {"done": False}
+
+    async def _ensure_progress_index() -> None:
+        """FF-05-R001: one progress record per person and barn; made once per process, never a failed read."""
+        if index_state["done"]:
+            return
+        try:
+            await db.onboarding_progress.create_index([("user_id", 1), ("barn_id", 1)], unique=True,
+                                                      name="onboarding_progress_user_barn")
+            index_state["done"] = True
+        except OperationFailure:  # existing duplicate rows or another index's options: reads go on, loudly
+            index_state["done"] = True
+            logging.getLogger(__name__).error("onboarding progress (user_id, barn_id) unique index not created; "
+                                              "duplicate progress rows need merging", exc_info=True)
+        except (PyMongoError, AttributeError, TypeError):  # a passing failure, or a store with no indexes
+            return
+
+    def _progress_key(user) -> Dict[str, Any]:
+        """FF-05-R001: one setup progress per person and barn, so setting up a second
+        barn never shows or overwrites the first barn's steps."""
+        return {"user_id": user["id"], "barn_id": resolve_barn_id(user)}
+
     async def _ensure_progress(user) -> dict:
-        doc = await db.onboarding_progress.find_one({"user_id": user["id"]}, {"_id": 0})
+        key = _progress_key(user)
+        doc = await db.onboarding_progress.find_one(key, {"_id": 0})
+        if not doc:
+            # Kept from before progress was per barn: a record without a barn is this barn's.
+            legacy = await db.onboarding_progress.find_one(
+                {"user_id": user["id"], "$or": [{"barn_id": None}, {"barn_id": ""}, {"barn_id": {"$exists": False}}]},
+                {"_id": 0, "user_id": 1})
+            if legacy:
+                try:
+                    await db.onboarding_progress.update_one(
+                        {"user_id": user["id"], "$or": [{"barn_id": None}, {"barn_id": ""}, {"barn_id": {"$exists": False}}]},
+                        {"$set": {"barn_id": key["barn_id"]}})
+                except DuplicateKeyError:  # a read alongside this one made the barn's record first
+                    pass
+                doc = await db.onboarding_progress.find_one(key, {"_id": 0})
         if doc:
             step_ids = [s["id"] for s in ONBOARDING_STEPS]
             existing_steps = doc.get("steps") or {}
@@ -224,7 +272,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 if current_step not in step_ids:
                     current_step = ONBOARDING_STEPS[0]["id"]
                 await db.onboarding_progress.update_one(
-                    {"user_id": user["id"]},
+                    key,
                     {"$set": {
                         "steps": normalized_steps,
                         "current_step": current_step,
@@ -236,9 +284,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 doc["current_step"] = current_step
                 doc["barn_id"] = doc.get("barn_id") or resolve_barn_id(user)
             return doc
-        doc = {
-            "user_id": user["id"],
-            "barn_id": resolve_barn_id(user),
+        await _ensure_progress_index()
+        fresh = {
             "steps": {s["id"]: "pending" for s in ONBOARDING_STEPS},
             "current_step": ONBOARDING_STEPS[0]["id"],
             "data": {},
@@ -246,9 +293,12 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             "created_at": _iso(_now_utc()),
             "updated_at": _iso(_now_utc()),
         }
-        await db.onboarding_progress.insert_one(doc)
-        doc.pop("_id", None)
-        return doc
+        # One record per person and barn even when the page's first reads arrive together.
+        try:
+            await db.onboarding_progress.update_one(key, {"$setOnInsert": fresh}, upsert=True)
+        except DuplicateKeyError:
+            pass
+        return await db.onboarding_progress.find_one(key, {"_id": 0}) or {**key, **fresh}
 
     async def _count_barn_docs(collection_name: str, barn_id: str) -> int:
         collection = getattr(db, collection_name)
@@ -301,6 +351,9 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         steps = progress.get("steps") or {}
 
         barn = await find_barn_doc(db, barn_id, {"_id": 0, "id": 1, "name": 1})
+        # Invitations that set up the team: the barn's staff roles (never an owner, parent, rider or provider).
+        from core.barn_scope import BARN_STAFF_ROLES
+        staff_roles = sorted(BARN_STAFF_ROLES)
         counts = {
             "locations": await _count_barn_docs("locations", barn_id),
             "owners": await _count_barn_docs("owners", barn_id),
@@ -308,8 +361,21 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             "feed_templates": await _count_barn_docs("feed_templates", barn_id),
             "riders": await _count_barn_docs("riders", barn_id),
             "inventory": await _count_barn_docs("inventory", barn_id),
-            "staff": await _count_barn_docs("staff_invites", barn_id),
+            # FF-05-R001: staff counts people who accepted their invitation; an invitation
+            # still waiting is a pending approval, never completion.
+            "staff": await db.invites.count_documents({"barn_id": barn_id, "status": "accepted",
+                                                       "role": {"$in": staff_roles}}),
         }
+        now_iso = _iso(_now_utc())
+        pending_invites = [i for i in await db.invites.find(
+            {"barn_id": barn_id, "status": "pending", "role": {"$in": staff_roles}},
+            {"_id": 0, "id": 1, "email": 1, "role": 1, "created_at": 1, "expires_at": 1}).to_list(100)
+            if not i.get("expires_at") or str(i["expires_at"]) > now_iso]   # an expired one waits on nobody
+        pending_approvals = [{"kind": "staff_invite", "step_id": "staff", "id": i.get("id"), "email": i.get("email"),
+                              "role": i.get("role"), "since": i.get("created_at"),
+                              "reason": "Invited; counts once they accept."} for i in pending_invites]
+        from core.horse_owner_needed import owner_needed as _owner_needed   # founder C66 (b), fenced read
+        owner_needed = await _owner_needed(db, user)
 
         required_statuses = {
             "barn": "complete" if (barn and (barn.get("name") or "").strip()) else "blocked",
@@ -346,7 +412,10 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         optional_steps = []
         optional_reason = "Optional setup item; does not block setup completion."
         for step_id in BN16B_OPTIONAL_STEP_IDS:
-            status = "complete" if (steps.get(step_id) == "complete" or counts.get(step_id, 0) > 0) else "pending"
+            if step_id == "staff":  # FF-05-R001: staff is done when people accepted, whatever was saved before
+                status = "complete" if counts["staff"] > 0 else "pending"
+            else:
+                status = "complete" if (steps.get(step_id) == "complete" or counts.get(step_id, 0) > 0) else "pending"
             optional_steps.append(_step_payload(step_id, status=status, reason=optional_reason))
 
         deferred_steps = [
@@ -359,12 +428,20 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             for step_id in BN16B_DEFERRED_STEP_IDS
         ]
 
+        from core import setup_step_assignments as assignments
+        if assignments.enabled():   # FF-05-R010: readiness says who has each step
+            holders = {row["step_id"]: row["assignee_name"] for row in (await assignments.current(db, barn_id))["assignments"]}
+            for step in [*required_steps, *optional_steps]:
+                if step["id"] in holders:
+                    step["assigned_to"] = holders[step["id"]]
         required_completed = sum(1 for step in required_steps if step["status"] == "complete")
         can_finalize = actor_role in BN16B_COMPLETION_ROLES
         can_view = actor_role in BN16B_SETUP_ACCESS_ROLES
         return {
             "ok": True,
             "phase": "BN16B",
+            # FF-05-R004: the checklist says when its counts were read.
+            "generated_at": _iso(_now_utc()),
             "barn_id": barn_id,
             "user_id": user["id"],
             "actor_role": actor_role,
@@ -377,6 +454,11 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             "deferred_steps": deferred_steps,
             "blockers": blockers,
             "warnings": [],
+            # FF-05-R001: waiting on someone else; shown apart, never counted as a completed step.
+            "pending_approvals": pending_approvals,
+            # Founder C66 (b): a horse with no owner (as a CSV import may leave it) is a to-do for management until
+            # an owner is set. Read from the records, so any way of setting an owner clears it.
+            "owner_needed": owner_needed,
             "progress": {
                 "required_completed": required_completed,
                 "required_total": len(BN16B_REQUIRED_STEP_IDS),
@@ -389,27 +471,94 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         doc = await _ensure_progress(user)
         completed = sum(1 for v in doc.get("steps", {}).values() if v == "complete")
         doc["percent"] = round(100 * completed / len(ONBOARDING_STEPS))
+        if _actor_role(user) in BN16B_SETUP_ACCESS_ROLES:
+            # Founder C66 (b): the dashboard's setup card shows management the horses still without an owner.
+            from core.horse_owner_needed import owner_needed as _owner_needed
+            doc["owner_needed"] = await _owner_needed(db, user)
         return doc
+
+    async def _derived_complete(user, step_id: str) -> bool:
+        """Whether this step is complete from the barn's saved records (never from a client's say-so).
+        Review is complete once every other required step is."""
+        readiness = await _build_readiness(user)
+        if step_id == "review":
+            return all(s["status"] == "complete" for s in readiness["required_steps"] if s["id"] != "review")
+        if step_id in ("riders", "inventory"):  # from records, not a status saved earlier
+            return await _count_barn_docs(step_id, resolve_barn_id(user)) > 0
+        steps = {s["id"]: s["status"] for s in readiness["required_steps"] + readiness["optional_steps"]}
+        return step_id in PROGRESS_DERIVED_STEPS and steps.get(step_id) == "complete"
 
     @router.patch("/onboarding/progress")
     async def patch_progress(body: ProgressPatch, user=Depends(get_current_user)):
-        doc = await db.onboarding_progress.find_one({"user_id": user["id"]})
-        if not doc:
-            await _ensure_progress(user)
-            doc = await db.onboarding_progress.find_one({"user_id": user["id"]})
+        # FF-05-R001: setup progress belongs to the barn's setup roles; each field is checked, and
+        # "complete" is derived from saved records, not taken from the request.
+        _require_readiness_view(user)
+        doc = await _ensure_progress(user)
+        key = _progress_key(user)
         update: Dict[str, Any] = {"updated_at": _iso(_now_utc())}
-        if body.step_id and body.status:
+        if body.step_id is not None or body.status is not None:
+            if body.step_id not in _STEP_BY_ID:
+                raise HTTPException(422, "step_id must be one of the setup steps")
+            if body.status not in PROGRESS_STATUSES:
+                raise HTTPException(422, f"status must be one of {', '.join(PROGRESS_STATUSES)}")
+            already = (doc.get("steps") or {}).get(body.step_id) == "complete"  # saving it again changes nothing
+            if body.status == "complete" and not already and not await _derived_complete(user, body.step_id):
+                raise HTTPException(409, {"code": "step_not_complete", "step_id": body.step_id,
+                                          "message": "This step is complete only once its saved records are."})
             update[f"steps.{body.step_id}"] = body.status
-        if body.current_step:
+        if body.current_step is not None:
+            if body.current_step not in _STEP_BY_ID:
+                raise HTTPException(422, "current_step must be one of the setup steps")
             update["current_step"] = body.current_step
         if body.data:
+            step_now = body.current_step or body.step_id or doc.get("current_step")
+            if set(body.data) - {step_now}:
+                raise HTTPException(422, "data may carry only the current step's own fields")
             existing = doc.get("data", {}) or {}
             update["data"] = _deep_merge(existing, body.data)
-        await db.onboarding_progress.update_one({"user_id": user["id"]}, {"$set": update})
-        fresh = await db.onboarding_progress.find_one({"user_id": user["id"]}, {"_id": 0})
+        await db.onboarding_progress.update_one(key, {"$set": update})
+        fresh = await db.onboarding_progress.find_one(key, {"_id": 0})
         completed_steps = sum(1 for v in fresh.get("steps", {}).values() if v == "complete")
         fresh["percent"] = round(100 * completed_steps / len(ONBOARDING_STEPS))
         return fresh
+
+    def _assignments_open(user) -> str:
+        """FF-05-R010 (founder C86): the barn's setup roles, behind the switch. An assignment adds no authority."""
+        from core import setup_step_assignments as assignments
+        if not assignments.enabled():
+            raise HTTPException(404, "Not found")
+        _require_readiness_view(user)
+        return resolve_barn_id(user)
+
+    @router.get("/onboarding/assignments")
+    async def read_assignments(user=Depends(get_current_user)):
+        from core import setup_step_assignments as assignments
+        return await assignments.current(db, _assignments_open(user))
+
+    @router.put("/onboarding/assignments/{step_id}")
+    async def assign_step(step_id: str, body: StepAssignmentIn, request: Request, user=Depends(get_current_user)):
+        from core import setup_step_assignments as assignments
+        barn_id = _assignments_open(user)
+        now = _iso(_now_utc())
+        row = await assignments.assign(db, barn_id=barn_id, step_id=step_id, assignee_id=body.assignee_user_id, user=user, now=now)
+        await audit.record(action="setup_step.assigned", user=user, request=request, barn_id=barn_id, resource_type="setup_step",
+                           resource_id=step_id, outcome="success", status_code=200, _db=db,
+                           metadata={"assignee_user_id": row["assignee_user_id"]})
+        if row["assignee_user_id"] != user.get("id"):
+            try:
+                await assignments.tell_assignee(db, row, label=_step_label(step_id), now=now)
+            except Exception:  # noqa: BLE001 - the assignment stands; the page shows it
+                logging.getLogger(__name__).exception("setup step notice failed")
+        return await assignments.current(db, barn_id)
+
+    @router.delete("/onboarding/assignments/{step_id}")
+    async def unassign_step(step_id: str, request: Request, user=Depends(get_current_user)):
+        from core import setup_step_assignments as assignments
+        barn_id = _assignments_open(user)
+        if await assignments.unassign(db, barn_id=barn_id, step_id=step_id):   # nothing to clear is no event
+            await audit.record(action="setup_step.unassigned", user=user, request=request, barn_id=barn_id, resource_type="setup_step",
+                               resource_id=step_id, outcome="success", status_code=200, _db=db, metadata={})
+        return await assignments.current(db, barn_id)
 
     @router.get("/onboarding/readiness")
     async def get_readiness(user=Depends(get_current_user)):
@@ -431,17 +580,17 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 },
             )
         await db.onboarding_progress.update_one(
-            {"user_id": user["id"]},
+            _progress_key(user),
             {"$set": {"completed": True, "completed_at": _iso(_now_utc())}},
         )
         return {"ok": True, "readiness": readiness}
 
     @router.post("/onboarding/reset")
     async def reset_onboarding(user=Depends(get_current_user)):
+        _require_readiness_view(user)
         await db.onboarding_progress.update_one(
-            {"user_id": user["id"]},
+            _progress_key(user),
             {"$set": {
-                "barn_id": resolve_barn_id(user),
                 "completed": False,
                 "completed_at": None,
                 "steps": {s["id"]: "pending" for s in ONBOARDING_STEPS},
@@ -464,6 +613,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         for field in (*BARN_PROFILE_FIELDS, "updated_at"):
             if field in doc:
                 out[field] = doc[field]
+        out["timezone_stored"] = bool(doc.get("timezone"))  # the zone above may only be the default, which nobody chose
         return out
 
     @router.get("/barn")
@@ -479,6 +629,12 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         require_setup_role(user)
         barn_id = resolve_barn_id(user)
         doc = body.model_dump()
+        if not doc.get("timezone"):
+            # Only a zone someone submitted is written. A stored one stays, carried across only if this save moves a legacy barn.
+            current = await find_barn_doc(db, barn_id) or {}
+            doc.pop("timezone", None)
+            if current.get("timezone") and not current.get("profile_in_barns"):
+                doc["timezone"] = current["timezone"]
         from core.barn_clock import valid_hhmm, valid_timezone
         if doc.get("timezone") and not valid_timezone(doc["timezone"]):
             raise HTTPException(422, "timezone must be an IANA zone such as America/Chicago")
@@ -549,7 +705,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     async def list_inventory(user=Depends(get_current_user)):
         # Archived items keep their record and history but leave the list.
         items = await list_collection("inventory", barn_filter(user, {"archived_at": {"$exists": False}}))
-        return [inventory_read_projection(item) for item in items]
+        return [inventory_view_for(user, item) for item in items]
 
     @router.get("/inventory/capabilities")
     async def inventory_capabilities(user=Depends(get_current_user)):
@@ -680,6 +836,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         spec = _import_spec(kind)
         if spec.setup_role_required:
             require_setup_role(user)
+        # FF-05-R003: the preview reads this barn's records for the review, so it asks the same authority as the commit.
+        await commands.require_action(db, user, "csv-" + kind)
         try:
             rows = _parse_csv(body.csv_text)
         except Exception as e:
@@ -696,11 +854,13 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 "review_summary": {"ready": 0, "warnings": 0, "holds": 0, "errors": 0},
                 "row_reviews": [],
             }
+        columns = list(rows[0].keys())  # the file's header, before a retry keeps only some rows
         retry_indexes = None
         source_indexes = list(range(len(rows)))
         if body.retry_batch_id:
-            await commands.require_action(db, user, "csv-" + kind)
             previous = await csv_receipts.completed_view(db, user, kind, body.retry_batch_id, spec.collection)
+            if previous.get("cancelled_at"):
+                raise HTTPException(409, "That import was cancelled. Start a new import for the rows you still need.")
             if len(rows) != previous["source_count"]:
                 raise HTTPException(409, "Keep the original row order and count when correcting an import; only failed or untouched rows will be retried.")
             retry_indexes = [row["index"] for row in previous["rows"] if row["state"] in {"error", "not_started"}]
@@ -709,6 +869,8 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         # Read-only: the context is lookups and duplicate keys; nothing is written here.
         ctx = await load_import_context(db, user, spec, rows, _import_settings())
         review = review_rows(spec, rows, ctx)
+        barn_id = resolve_barn_id(user)
+        barn = await find_barn_doc(db, barn_id, {"_id": 0, "id": 1, "name": 1}) or {}
         return {
             "rows": rows,
             "count": len(rows),
@@ -721,6 +883,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             "source_version": commands.version({"kind": kind, "rows": rows}),
             "retry_batch_id": body.retry_batch_id, "retry_indexes": retry_indexes,
             "source_indexes": source_indexes,
+            "dry_run": dry_run_statement(spec, columns, {"id": barn_id, "name": barn.get("name")}),
             **review,
         }
 
@@ -760,6 +923,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         return {
             "batch_id": result["batch_id"],
             "pending": result["pending"], "not_started": result["not_started"],
+            "cancelled": result.get("cancelled", 0), **({"cancelled_at": result["cancelled_at"]} if result.get("cancelled_at") else {}),
             "created": created,
             "skipped": skipped,
             "held": held,
@@ -775,6 +939,23 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         await commands.require_action(db, user, "csv-" + kind)
         response.headers["Cache-Control"] = "no-store"
         return await csv_receipts.view(db, user, kind, batch_id, _import_spec(kind).collection)
+
+    @router.post("/onboarding/csv-results/{kind}/{batch_id}/cancel")
+    async def csv_cancel(kind: str, batch_id: str, request: Request, response: Response, user=Depends(get_current_user)):
+        """FF-05-R012: cancel the rest of this import. Untouched rows are never started; saved rows keep receipts."""
+        kind = normalize_import_kind(kind)
+        spec = _import_spec(kind)
+        if spec.setup_role_required:
+            require_setup_role(user)
+        await commands.require_action(db, user, "csv-" + kind)
+        response.headers["Cache-Control"] = "no-store"
+        result = await csv_receipts.cancel(db, user, kind, batch_id, spec.collection)
+        await audit.record(
+            action="onboarding.csv_import_cancelled", user=user, request=request,
+            resource_type="csv_import", resource_id=kind,
+            metadata={"kind": kind, "cancelled": result.get("cancelled", 0), "created": result.get("created", 0)},
+        )
+        return result
 
     @router.get("/onboarding/csv-command-results/{kind}/{request_id}")
     async def csv_command_results(kind: str, request_id: str, response: Response, user=Depends(get_current_user)):
@@ -815,6 +996,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
                 if legacy.get(field) not in (None, "", [], {}): combined[field] = legacy[field]
         data = {"id": barn_id, **_BARN_PROFILE_DEFAULTS}
         data.update({field: combined[field] for field in BARN_PROFILE_FIELDS if field in combined})
+        data["timezone_stored"] = bool(combined.get("timezone"))  # the form may suggest a zone only when none was ever saved
         return current, data
 
     async def barn_source(user):
@@ -844,6 +1026,13 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         # fields actually submitted by this editor change.
         fields = {field: source[field] for field in BARN_PROFILE_FIELDS if field in source}
         fields.update(body.model_dump(exclude_unset=True))
+        if "timezone" not in body.model_fields_set or not body.timezone:
+            # Only a zone someone submitted is written: not a blank, and not the default the source read back. A stored zone
+            # stays, and is carried across: this save moves a legacy barn's profile, and its zone with it.
+            if source["timezone_stored"]:
+                fields["timezone"] = source["timezone"]
+            else:
+                fields.pop("timezone", None)
         fields.update({"id": barn_id, "profile_in_barns": True, "updated_at": _iso(_now_utc())})
         await commands.cas_fields(db.barns, {"id": barn_id}, current, fields)
         await audit.record(action="barn.settings.updated", user=user, request=request, resource_type="barn", resource_id=barn_id,
@@ -867,6 +1056,9 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             if spec.setup_role_required: require_setup_role(user)
             if body.retry_batch_id and not await csv_receipts.acknowledgement_ready(db, user, expected_kind, body.retry_batch_id):
                 raise HTTPException(409, "The original import is still being recorded. Check its receipt before retrying any rows.")
+            # Refused before the command claims a receipt, so a cancelled import never leaves a request held.
+            if body.retry_batch_id and await csv_receipts.is_cancelled(db, user, expected_kind, body.retry_batch_id):
+                raise HTTPException(409, "That import was cancelled. Start a new import for the rows you still need.")
             indexes = csv_receipts.selected_rows(body.rows, body.selected_indexes)
             if indexes is not None:
                 batch_id = csv_receipts.batch_identity(user, expected_kind, body.rows, body.retry_batch_id, body.retry_indexes, indexes)

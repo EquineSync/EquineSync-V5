@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -74,9 +74,13 @@ def _upload(client, headers, hid, **body):
 
 def test_owner_uploads_a_certificate_and_every_permitted_reader_sees_it(client, world):
     db, hid = world["db"], world["hid"]
-    doc = _upload(client, world["owner"], hid, title="Coggins 2026", issued_at="2026-08-01", expires_at="2027-08-01", issuer="State Lab")
+    # Dates relative to today, so the certificate never drifts into the expiring-soon window.
+    today = datetime.now(timezone.utc).date()
+    issued, expires = (today - timedelta(days=90)).isoformat(), (today + timedelta(days=275)).isoformat()
+    doc = _upload(client, world["owner"], hid, title="Coggins", issued_at=issued, expires_at=expires, issuer="State Lab")
     assert doc["status"] == "uploaded" and doc["uploaded_by_role"] == "owner" and doc["owner_user_id"] == world["owner_id"]
-    assert doc["kind_label"] == "Coggins / EIA result" and doc["expires_at"] == "2027-08-01"
+    assert doc["kind_label"] == "Coggins / EIA result" and doc["expires_at"] == expires
+    assert doc["issuer"] == "State Lab" and doc["issuer_entry"] == "typed"
     assert "storage_key" not in doc and "upload_url" not in doc
     # owner, facility manager and the granted provider list it; another owner in the barn does not
     for who, viewer, can_upload, can_archive in (("owner", "owner", True, True), ("mgr", "facility", False, False), ("prov", "provider", True, False)):
@@ -137,3 +141,16 @@ def test_gate_b_material_and_bad_files_are_refused_and_confirm_is_the_uploaders(
     ok = client.post(f"/api/horses/{hid}/documents/{intent['id']}/confirm", json={"byte_size": PDF["byte_size"], "sha256": "a" * 64}, headers=world["owner"])
     assert ok.status_code == 200 and ok.json()["sha256"] == "a" * 64
     # no Premium gate anywhere: the provider is on no plan and still uploaded above
+
+
+def test_sharing_a_stored_document_is_audited(client, world):
+    """FF-31-R006: the signed link a share hands out is a bearer link until it expires, so making one is on the record."""
+    db, hid = world["db"], world["hid"]
+    doc = _upload(client, world["owner"], hid)
+    shared = client.post(f"/api/horses/{hid}/documents/{doc['id']}/share", headers=world["owner"])
+    assert shared.status_code == 200 and shared.json()["url"]
+    rows = list(db.audit_log.find({"action": "horse.document.share", "resource_id": doc["id"]}))
+    assert len(rows) == 1
+    assert rows[0]["actor_user_id"] == world["owner_id"] and rows[0]["barn_id"] == world["bid"]
+    assert rows[0]["metadata"]["link"] == "signed_storage_url" and rows[0]["metadata"]["viewer"] == "owner"
+    assert shared.json()["url"] not in str(rows[0])

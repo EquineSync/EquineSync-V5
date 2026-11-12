@@ -1,3 +1,13 @@
+// Registered surface for "Data export and portability" in
+// docs/trust_workflow/PRODUCT_STATUS_REGISTRY.csv, where its status is
+// `gated`. Not being reachable from App.js is the intended state, not an
+// oversight: docs/REPORT_EXPORTS.md records that "This work does not mount
+// AdvancedReports". Do not delete it as dead code. Two backend modules read
+// this file as evidence and would raise FileNotFoundError without it -
+// core/rf4_feature_completion_certification.py and
+// core/rf17_feature_shell_ux_truth.py, whose advanced_reports_manifest_truth
+// check asserts this page calls its exports manifests rather than native
+// Excel or PDF binaries.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, BarChart3, Download, FileSpreadsheet, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
@@ -234,7 +244,7 @@ export default function AdvancedReports() {
         }
       />
 
-      <BusinessReadinessPanel title="Reporting & Portability Proof" testid="reports-business-readiness" />
+      <BusinessReadinessPanel title="Reports and your data" testid="reports-business-readiness" />
 
       {families.length > 0 && (
         <Card hover={false} className="mb-6" data-testid="report-families">
@@ -245,12 +255,12 @@ export default function AdvancedReports() {
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
             {families.map((family) => (
-              <div key={family.key} className="rounded-lg border border-equine-cloud bg-white/70 px-4 py-3" data-testid={`report-family-${family.key}`}>
+              <div key={family.key} className="rounded-lg border border-equine-hairline bg-white/70 px-4 py-3" data-testid={`report-family-${family.key}`}>
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <div className="text-equine-ink font-medium">{family.label}</div>
                   {!family.readable && <StatusPill tone="warning">no readable sources</StatusPill>}
                 </div>
-                <div className="text-[12px] text-equine-inkSoft mb-3">{family.description}</div>
+                <div className="text-[12px] text-equine-inkMuted mb-3">{family.description}</div>
                 <div className="flex flex-wrap gap-2">
                   {FAMILY_FORMATS.map((format) => (
                     <button
@@ -272,7 +282,7 @@ export default function AdvancedReports() {
       )}
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading reports...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading reports...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -285,7 +295,7 @@ export default function AdvancedReports() {
         <Empty>
           <BarChart3 strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No report data yet</div>
-          <div className="text-[13px] text-equine-platinum/60">Seed or create records to populate reporting dashboards.</div>
+          <div className="text-[13px] text-equine-inkMuted">Seed or create records to populate reporting dashboards.</div>
         </Empty>
       ) : (
         <>
@@ -324,18 +334,18 @@ export default function AdvancedReports() {
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-5">
                   <label className="block">
                     <div className="label-eyebrow-muted mb-1.5">Name</div>
-                    <input value={reportName} onChange={(e) => setReportName(e.target.value)} className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac" data-testid="custom-report-name" />
+                    <input value={reportName} onChange={(e) => setReportName(e.target.value)} className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac" data-testid="custom-report-name" />
                   </label>
                   <label className="block">
                     <div className="label-eyebrow-muted mb-1.5">Filters JSON</div>
-                    <input value={filters} onChange={(e) => setFilters(e.target.value)} className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac" data-testid="custom-report-filters" />
+                    <input value={filters} onChange={(e) => setFilters(e.target.value)} className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac" data-testid="custom-report-filters" />
                   </label>
                 </div>
 
                 <div className="label-eyebrow-muted mb-2">Data sources</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
                   {modules.map((module) => (
-                    <label key={module.key} className="flex items-center gap-3 rounded-lg border border-equine-cloud bg-white/70 px-3 py-2.5 text-[13px] text-equine-ink">
+                    <label key={module.key} className="flex items-center gap-3 rounded-lg border border-equine-hairline bg-white/70 px-3 py-2.5 text-[13px] text-equine-ink">
                       <input
                         type="checkbox"
                         checked={selected.includes(module.key)}
@@ -344,7 +354,7 @@ export default function AdvancedReports() {
                         data-testid={`custom-report-source-${module.key}`}
                       />
                       <span className="flex-1">{module.label}</span>
-                      <span className="text-[11px] text-equine-inkSoft">{module.group}</span>
+                      <span className="text-[11px] text-equine-inkMuted">{module.group}</span>
                     </label>
                   ))}
                 </div>
@@ -357,7 +367,7 @@ export default function AdvancedReports() {
                     <StatusPill tone="success">{definition.status.replace(/_/g, " ")}</StatusPill>
                   </div>
                   <div className="text-[12.5px] text-equine-inkMuted mb-2">{definition.collections.join(" - ")}</div>
-                  <div className="text-[12px] text-equine-inkSoft">Export manifests: {definition.export_formats.join(", ")}</div>
+                  <div className="text-[12px] text-equine-inkMuted">Export manifests: {definition.export_formats.join(", ")}</div>
                 </div>
               )}
 
@@ -386,7 +396,7 @@ export default function AdvancedReports() {
 }
 
 const Metric = ({ label, value, caption }) => (
-  <div className="rounded-lg border border-equine-cloud bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
     <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
     {caption && <div className="text-[12px] text-equine-inkMuted mt-2">{caption}</div>}
@@ -399,7 +409,7 @@ const Bar = ({ label, value, invert }) => (
       <div className="text-[12.5px] text-equine-inkMuted">{label}</div>
       <div className="text-[12.5px] text-equine-ink">{value}%</div>
     </div>
-    <div className="h-3 rounded-full bg-equine-cloud overflow-hidden">
+    <div className="h-3 rounded-full bg-equine-hairline overflow-hidden">
       <div
         className={`h-full rounded-full ${invert ? "bg-equine-amber" : "bg-equine-lilac"}`}
         style={{ width: `${Math.max(0, Math.min(100, value))}%` }}

@@ -197,7 +197,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "A reviewer cannot decide their own credential.")
         froms, target = pc.TRANSITIONS[body.action]
         if row.get("status") not in froms:
-            raise HTTPException(409, f"This credential is {row.get('status')}; it cannot be {body.action}ed.")
+            raise HTTPException(409, f"This credential is {row.get('status')}; that decision can't be made on it.")
         reason, source = _clean(body.reason), _clean(body.source)
         seen = _clean(body.authority_status_seen)
         given = None if body.restrictions is None else [r.strip() for r in body.restrictions if r and r.strip()]
@@ -250,6 +250,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            resource_type="provider_credential", resource_id=credential_id,
                            metadata={"from": row["status"], "to": target,
                                      "provider_user_id": row.get("provider_user_id")})
+        await pc.tell_provider(db, row, body.action)
         return pc.reviewer_view(await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0}), now)
 
     return router

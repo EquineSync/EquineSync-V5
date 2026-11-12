@@ -7,6 +7,9 @@ import LastSyncedBadge from "../../components/today/LastSyncedBadge";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import TrainerWorkflowPanel from "../../components/TrainerWorkflowPanel";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
+import StaffReviewsCard from "../../components/StaffReviewsCard";
+import TrainerConnectionsCard from "../../components/TrainerConnectionsCard";
+import TurnoutDesigneesCard from "../../components/TurnoutDesigneesCard";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
@@ -24,7 +27,7 @@ export default function TrainerDashboard() {
       setData(response.data);
       setLastSyncedAt(new Date());
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load trainer operating center.");
+      setError(err?.response?.data?.detail || "We couldn't load your dashboard. Refresh the page, or try again in a moment.");
     } finally {
       setRefreshing(false);
     }
@@ -70,7 +73,7 @@ export default function TrainerDashboard() {
       />
 
       {!data ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading trainer work...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading trainer work...</div></Card>
       ) : (
         <>
           <TrustWorkflowPanel roleKey="trainer" testid="trainer-north-star" />
@@ -78,6 +81,11 @@ export default function TrainerDashboard() {
           <TrainerWorkflowPanel />
 
           <ConnectStatusPanel surface="trainer" testid="trainer-connect-status" />
+
+          <StaffReviewsCard />
+
+          <TrainerConnectionsCard quiet />
+          <TurnoutDesigneesCard />
 
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-5 mb-10">
             <Stat label="Assigned Horses" value={counts.assigned_horses || 0} caption="Ready for lesson and plan context" icon={CircleDot} testid="trainer-stat-horses" />

@@ -33,6 +33,7 @@ test("a manager acknowledges a miss with reason and action; stall-rest restricti
   expect(await screen.findByTestId("care-stall-rest-h1")).toHaveTextContent("hand walk 10 min/day · cold hose");
   await userEvent.click(screen.getByTestId("care-miss-ack-m1"));
   expect(screen.getByTestId("care-miss-confirm-m1")).toBeDisabled();
+  expect(screen.getByTestId("owner-reads-hint")).toHaveTextContent("The horse's owner can read this.");
   await userEvent.type(screen.getByTestId("care-miss-reason-m1"), "Short-staffed");
   await userEvent.type(screen.getByTestId("care-miss-action-m1"), "Given at 21:00");
   await userEvent.click(screen.getByTestId("care-miss-confirm-m1"));
@@ -46,4 +47,15 @@ test("a groom sees the miss but has no acknowledge control", async () => {
   expect(await screen.findByTestId("care-miss-m1")).toHaveTextContent("Bute for Comet · Comet");
   expect(screen.queryByTestId("care-miss-ack-m1")).not.toBeInTheDocument();
   expect(restrictionText({ turnout: "none" })).toBe("no turnout");
+});
+
+test("a barn owner acknowledges missed care (C75); a groom given the capability by delegation does too", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_owner" } });
+  mockLoads();
+  const { unmount } = render(<CareWatch />);
+  expect(await screen.findByTestId("care-miss-ack-m1")).toBeInTheDocument();
+  unmount();
+  useAuth.mockReturnValue({ user: { role: "groom", delegated_capabilities: ["care:acknowledge_miss"] } });
+  render(<CareWatch />);
+  expect(await screen.findByTestId("care-miss-ack-m1")).toBeInTheDocument();
 });

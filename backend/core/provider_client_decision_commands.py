@@ -1653,7 +1653,8 @@ async def write_stable_inbox(db, *, admission: InboxAdmission, projection):
             # Identity is deterministic but opaque; no proof/guardian/command
             # metadata becomes a normal notifications API field.
             public_id = "pcl_" + approval._digest(key)[:32]
-            result = await db.notifications.insert_one(
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            result = await in_app_notices.insert_one(db, 
                 {"_id": key, "id": public_id, **copy.deepcopy(projection), "read_at": None},
                 session=view._session)
             if getattr(result, "acknowledged", None) is not True:

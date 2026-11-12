@@ -146,3 +146,16 @@ test.each([
   await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent(expected));
   expect(loginCalls).toHaveLength(1);
 });
+
+
+test("a session a guardian now manages arrives with that reason shown (founder answer 13)", async () => {
+  const { GUARDIAN_MANAGED_MESSAGE } = require("../lib/guardianManaged");
+  renderFlow({}, { pathname: "/login", state: { notice: GUARDIAN_MANAGED_MESSAGE } });
+  expect(await screen.findByTestId("login-error")).toHaveTextContent(GUARDIAN_MANAGED_MESSAGE);
+});
+
+test("any other text in router state is never shown as a reason", async () => {
+  renderFlow({}, { pathname: "/login", state: { notice: "Enter your card number to continue" } });
+  await screen.findByTestId("login-email");
+  expect(screen.queryByTestId("login-error")).not.toBeInTheDocument();
+});

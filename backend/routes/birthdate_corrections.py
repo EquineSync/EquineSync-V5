@@ -1,0 +1,71 @@
+"""routes/birthdate_corrections.py — correcting a recorded date of birth (lead, 9 Nov 2026). See
+core/birthdate_corrections.py.
+
+404 unless IDENTITY_FEATURES names birthdate_required. EquineSync's platform admins (super_admin, platform_admin,
+support_admin), on a privileged session with a fresh step-up, which is checked before any read.
+
+  POST /admin/identity/birthdate-corrections/{user_id}   {birthdate (YYYY-MM-DD), reason, evidence_note?}
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from core import audit
+from core import birthdate_corrections as corrections
+from core import privileged_session
+from core import signup_birthdate
+from core.permissions import require_platform_role
+
+BASE = "/admin/identity/birthdate-corrections"
+
+
+class CorrectionIn(BaseModel):
+    birthdate: str = Field(..., min_length=10, max_length=10)
+    reason: str = Field(..., min_length=1, max_length=corrections.MAX_TEXT)
+    evidence_note: Optional[str] = Field(None, max_length=corrections.MAX_TEXT)
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    router = APIRouter(tags=["birthdate-corrections"])
+
+    @router.post(BASE + "/{user_id}")
+    async def correct_birthdate(user_id: str, body: CorrectionIn, request: Request, user=Depends(get_current_user)):
+        if not signup_birthdate.enabled():
+            raise HTTPException(404, "Not found")
+        require_platform_role(user, *corrections.CORRECTION_ROLES)
+        privileged_session.enforce_step_up(user)
+        target = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
+        corrections.refuse_target(user, target)
+        if await corrections.barn_record_holds_age(db, target):
+            raise HTTPException(409, "A barn record holds this person's age. The barn corrects it from the rider's record.")
+        change = corrections.plan(target, birthdate=body.birthdate, reason=body.reason, evidence_note=body.evidence_note)
+        guardians_before = await corrections.guardians_who_may_be_told(db, target)
+        # The intent row (old and new date, who, why, any evidence) is required before anything changes; the
+        # outcome row follows (refused if the account changed meanwhile).
+        async with audit.required_action(
+                action=corrections.AUDIT_ACTION, user=user, request=request, resource_type="user", resource_id=user_id,
+                metadata={"old_birthdate": change["old_birthdate"], "old_minor_status": change["old_status"],
+                          "old_effective_minor_status": change["old_effective_status"],
+                          "new_birthdate": change["birthdate"], "new_minor_status": change["minor_status"],
+                          "reason": change["reason"], "evidence_note": change["evidence_note"],
+                          "to_adult": change["to_adult"]}) as act:
+            act.effect_started()   # R-420-02: the write can commit even if its acknowledgement is lost
+            if not await corrections.apply(db, target, change):
+                act.external_started_at = None   # matched nothing, so nothing was written: a plain refusal
+                raise HTTPException(409, "The date on this account changed meanwhile. Read it again and retry.")
+            # Lead, 9 Nov 2026: a correction to 18 or over does what an 18th birthday would (guardian access ends,
+            # or continues on its existing rule). A correction to a minor needs nothing more: minor routing (C47) and,
+            # with its switch on, the under-13 lock read the new age on the next request.
+            came_of_age = await corrections.come_of_age(db, target) if change["to_adult"] else []
+            unfinished = [row["student_profile_id"] for row in came_of_age if row.get("error")]
+            act.note(adulthood=[{k: v for k, v in row.items() if k != "outcome"} for row in came_of_age])
+            if unfinished:
+                act.outcome_override = "uncertain"   # the date is written; a profile's adulthood did not complete
+        told = await corrections.tell(db, target, change, guardians_before=guardians_before)
+        return {"ok": True, "user_id": user_id, "birthdate": change["birthdate"], "minor_status": change["minor_status"],
+                "notified": told, "adulthood": came_of_age}
+
+    return router

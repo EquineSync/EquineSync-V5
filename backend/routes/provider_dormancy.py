@@ -3,7 +3,7 @@
 
 All routes 404 unless ``PROVIDER_FEATURES`` names ``dormancy``.
 
-The horse's current adult owner:
+The horse's current adult owner, or a minor owner's verified guardian:
   GET  /me/dormant-providers                                  dormant providers with access to their horses
   POST /me/dormant-providers/{provider_user_id}/revoke        end that provider's own grants on them
 
@@ -11,6 +11,8 @@ Platform staff (super_admin, platform_admin):
   POST /admin/provider-dormancy/run                           one pass (the daily job, on demand)
 """
 from __future__ import annotations
+
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -29,8 +31,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     gated = [Depends(_enabled)]
 
     @router.get("/me/dormant-providers", dependencies=gated)
-    async def owner_view(user=Depends(get_current_user)):
-        return {"items": await pd.owner_view(db, user)}
+    async def owner_view(horse_id: Optional[str] = None, user=Depends(get_current_user)):
+        return {"items": await pd.owner_view(db, user, horse_id)}
 
     @router.post("/me/dormant-providers/{provider_user_id}/revoke", dependencies=gated)
     async def revoke(provider_user_id: str, request: Request, user=Depends(get_current_user)):
@@ -39,7 +41,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            resource_type="provider_dormancy", resource_id=provider_user_id,
                            metadata={"horse_ids": out["horse_ids"], "ledger_grants_ended": out["ledger_grants_ended"],
                                      "assignments_ended": out["assignments_ended"],
-                                     "assignment_ids": out["assignment_ids"]})
+                                     "assignment_ids": out["assignment_ids"],
+                                     "on_behalf_of": out["on_behalf_of"]})
         return out
 
     @router.post("/admin/provider-dormancy/run", dependencies=gated)

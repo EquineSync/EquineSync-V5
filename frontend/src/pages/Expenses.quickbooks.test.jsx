@@ -25,6 +25,31 @@ test("manual QuickBooks manifest separates issued invoice and recorded expense t
  expect(manifest).toHaveTextContent("Invoice · USD: $695.00");expect(manifest).toHaveTextContent("Expense · USD: $25.00");expect(manifest).toHaveTextContent("Expense · EUR: €30.00");
  expect(manifest).toHaveTextContent("no combined profit or payment total");expect(manifest).not.toHaveTextContent("$0.00 total");
 });
+test("export provenance: unmapped rows are counted and the mapping version shown (FF-36-R004)", async()=>{
+ api.post.mockResolvedValue({data:{status:"quickbooks_export_ready",filename:"synthetic.csv",row_count:2,columns:[],rows:[],totals:[],mapping_version:"manual-csv-v1",unmapped_items:[{source:"expense",transaction_id:"e1",reason:"x"},{source:"expense",transaction_id:"e2",reason:"x"}]}});
+ render(<MemoryRouter><Expenses /></MemoryRouter>);fireEvent.click(await screen.findByTestId("export-quickbooks"));
+ const manifest=await screen.findByTestId("quickbooks-export-manifest");
+ expect(screen.getByTestId("quickbooks-unmapped")).toHaveTextContent("2 row(s) have no category, so no account: review them before importing.");
+ expect(manifest).toHaveTextContent("Mapping version manual-csv-v1");
+});
+test("export without provenance shows no unmapped or mapping line", async()=>{
+ api.post.mockResolvedValue({data:{status:"quickbooks_export_ready",filename:"synthetic.csv",row_count:0,columns:[],rows:[],totals:[]}});
+ render(<MemoryRouter><Expenses /></MemoryRouter>);fireEvent.click(await screen.findByTestId("export-quickbooks"));
+ const manifest=await screen.findByTestId("quickbooks-export-manifest");
+ expect(screen.queryByTestId("quickbooks-unmapped")).not.toBeInTheDocument();expect(manifest).not.toHaveTextContent("Mapping version");
+});
+test.each([["2",3],[{},""],[null,"  "],[[],null]])("malformed provenance fields show nothing (%p, %p)", async(unmapped,version)=>{
+ api.post.mockResolvedValue({data:{status:"quickbooks_export_ready",filename:"synthetic.csv",row_count:0,columns:[],rows:[],totals:[],unmapped_items:unmapped,mapping_version:version}});
+ render(<MemoryRouter><Expenses /></MemoryRouter>);fireEvent.click(await screen.findByTestId("export-quickbooks"));
+ const manifest=await screen.findByTestId("quickbooks-export-manifest");
+ expect(screen.queryByTestId("quickbooks-unmapped")).not.toBeInTheDocument();expect(manifest).not.toHaveTextContent("Mapping version");
+});
+test("the subtitle makes no profit or loss claim (FF-36-R005)", async()=>{
+ render(<MemoryRouter><Expenses /></MemoryRouter>);
+ const page=await screen.findByTestId("expenses-page");
+ expect(page).toHaveTextContent("Expense totals stay separate from invoices; no profit or loss is calculated.");
+ expect(page).not.toHaveTextContent(/profit\/loss reporting/i);
+});
 test("missing total is unavailable and cannot become zero", async()=>{
  api.post.mockResolvedValue({data:{status:"quickbooks_export_ready",filename:"synthetic.csv",row_count:1,columns:[],rows:[],totals:[{transaction_type:"Invoice",currency:"USD",amount_cents:null}]}});
  render(<MemoryRouter><Expenses /></MemoryRouter>);fireEvent.click(await screen.findByTestId("export-quickbooks"));
@@ -157,4 +182,41 @@ test("missing current facility cannot read or prepare an export",()=>{
  render(<MemoryRouter><Expenses /></MemoryRouter>);
  expect(api.get).not.toHaveBeenCalled();expect(api.post).not.toHaveBeenCalled();
  expect(screen.queryByTestId("export-quickbooks")).not.toBeInTheDocument();
+});
+test("a corrected expense keeps showing what was first recorded (FF-36-R005)", async()=>{
+ const records=[{id:"fixed",review_status:"unreviewed",data:{vendor:"Feed barn",category:"feed",amount:30}},{id:"plain",data:{vendor:"Plain",category:"feed",amount:10}}];
+ const expense_report={status:"ready",groups:[{currency:"USD",expense_amount_cents:4000}],expense_rows:[{id:"fixed",category:"feed",currency:"USD",amount_cents:3000,original_amount_cents:2500,original_currency:"USD",correction_count:1},{id:"plain",category:"feed",currency:"USD",amount_cents:1000}]};
+ api.get.mockImplementation(async path=>({data:path==="/feature-modules/expenses"?{records,expense_report}:[]}));
+ render(<MemoryRouter><Expenses /></MemoryRouter>);
+ expect(await screen.findByTestId("expense-original-fixed")).toHaveTextContent("Corrected 1 time. First recorded as $25.00.");
+ expect(screen.queryByTestId("expense-original-plain")).not.toBeInTheDocument();
+ expect(screen.getByTestId("expense-row-fixed")).toHaveTextContent("$30.00");
+});
+test("an unreadable original amount shows unavailable, never zero", async()=>{
+ const records=[{id:"odd",data:{vendor:"Odd",category:"feed",amount:30}}];
+ const expense_report={status:"ready",groups:[{currency:"USD",expense_amount_cents:3000}],expense_rows:[{id:"odd",category:"feed",currency:"USD",amount_cents:3000,original_amount_cents:null,original_currency:"USD",correction_count:2}]};
+ api.get.mockImplementation(async path=>({data:path==="/feature-modules/expenses"?{records,expense_report}:[]}));
+ render(<MemoryRouter><Expenses /></MemoryRouter>);
+ expect(await screen.findByTestId("expense-original-odd")).toHaveTextContent("Corrected 2 times. First recorded as Unavailable.");
+ expect(screen.getByTestId("expense-original-odd")).not.toHaveTextContent("$0.00");
+});
+test("an unreviewed expense can be marked reviewed; a reviewed one says so; one without the switch shows neither", async()=>{
+ const records=[{id:"u",review_status:"unreviewed",updated_at:"2026-11-11T10:00:00+00:00",data:{vendor:"U",amount:1}},{id:"r",review_status:"reviewed",data:{vendor:"R",amount:1}},{id:"n",data:{vendor:"N",amount:1}}];
+ api.get.mockImplementation(async path=>({data:path==="/feature-modules/expenses"?{records,expense_report:{status:"ready",groups:[],expense_rows:[]}}:[]}));
+ api.post.mockResolvedValue({data:{}});
+ render(<MemoryRouter><Expenses /></MemoryRouter>);
+ fireEvent.click(await screen.findByTestId("expense-review-u"));
+ await waitFor(()=>expect(api.post).toHaveBeenCalledWith("/feature-modules/expenses/records/u/review",{seen_updated_at:"2026-11-11T10:00:00+00:00"},{_expectedUser:"manager-a",_expectedBarn:"barn-a"}));
+ expect(screen.getByTestId("expense-row-r")).toHaveTextContent("Reviewed");
+ expect(screen.queryByTestId("expense-review-r")).not.toBeInTheDocument();
+ expect(screen.queryByTestId("expense-review-n")).not.toBeInTheDocument();
+ expect(screen.getByTestId("expense-row-n")).not.toHaveTextContent("Reviewed");
+});
+test("an original kept from an edit before the log began is labelled as that, not as first recorded", async()=>{
+ const records=[{id:"pre",data:{vendor:"Pre",category:"feed",amount:30}}];
+ const expense_report={status:"ready",groups:[{currency:"USD",expense_amount_cents:3000}],expense_rows:[{id:"pre",category:"feed",currency:"USD",amount_cents:3000,original_amount_cents:2700,original_currency:"USD",original_basis:"before_first_logged_correction",correction_count:1}]};
+ api.get.mockImplementation(async path=>({data:path==="/feature-modules/expenses"?{records,expense_report}:[]}));
+ render(<MemoryRouter><Expenses /></MemoryRouter>);
+ const line=await screen.findByTestId("expense-original-pre");
+ expect(line).toHaveTextContent("Corrected 1 time. Before the first logged correction $27.00.");expect(line).not.toHaveTextContent("First recorded");
 });

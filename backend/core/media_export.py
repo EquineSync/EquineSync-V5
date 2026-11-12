@@ -109,12 +109,16 @@ def _listable_omission(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
     return True
 
 
-def _entry(row: Dict[str, Any], horse_id: str, provider) -> Dict[str, Any]:
-    safe = hdocs.safe_document(row)
+def _entry(row: Dict[str, Any], horse_id: str, provider, safe: Dict[str, Any]) -> Dict[str, Any]:
     entry = {"class": CLASS_HORSE_DOCUMENT, "id": row["id"], "filename": safe.get("filename"),
              "title": safe.get("title"), "kind": safe.get("kind"), "kind_label": safe.get("kind_label"),
              "status": row.get("status"), "mime_type": row.get("mime_type"), "byte_size": row.get("byte_size"),
              "uploaded_at": row.get("uploaded_at") or row.get("created_at"),
+             # Founder, 7 Nov 2026 (D-V11): who issued it and who filed it are never hidden from the owner.
+             "issuer": safe.get("issuer"), "issuer_entry": safe.get("issuer_entry"),
+             "uploaded_by_name": safe.get("uploaded_by_name"), "uploaded_by_role": safe.get("uploaded_by_role"),
+             "filed_by_previous_owner": safe.get("filed_by_previous_owner"),
+             "uploaded_by_barn_name": safe.get("uploaded_by_barn_name"),
              "supersedes_document_id": row.get("supersedes_document_id"),
              "superseded_by_document_id": row.get("superseded_by_document_id"),
              "checksum": _checksum(row)}
@@ -129,6 +133,7 @@ def _entry(row: Dict[str, Any], horse_id: str, provider) -> Dict[str, Any]:
 
 async def horse_manifest(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
     horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id)  # the download's own check
+    hdocs.refuse_minor_owner(viewer)
     # Archived rows are never served or shown, so they are not in the export.
     query = {"horse_id": horse["id"], "archived_at": {"$exists": False}}
     total = await db[hdocs.COLLECTION].count_documents(query)
@@ -137,10 +142,11 @@ async def horse_manifest(db, user: Dict[str, Any], horse_id: str) -> Dict[str, A
     provider = get_provider()
     included: List[Dict[str, Any]] = []
     omitted: List[Dict[str, Any]] = []
+    view_ctx = await hdocs.view_context(db, horse)   # FD11: one owner list and minor cache for the whole manifest
     for row in rows:
         reason = await _omission(db, row)
         if not reason:
-            included.append(_entry(row, horse["id"], provider))
+            included.append(_entry(row, horse["id"], provider, await hdocs.view(db, horse, row, view_ctx)))
         elif _listable_omission(user, row):
             omitted.append({"class": CLASS_HORSE_DOCUMENT, "id": row["id"], "filename": row.get("filename"), "reason": reason})
     return {

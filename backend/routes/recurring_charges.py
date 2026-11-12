@@ -16,14 +16,16 @@ from __future__ import annotations
 
 from core import invoice_aging, invoice_documents
 
+import asyncio
 import calendar
+import logging
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from core.finance_editor_commands import stamp_creation, proven_update, assert_source_record
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, FiniteFloat
 from pymongo.errors import DuplicateKeyError
 
 from core.tenancy import barn_filter, stamp_barn
@@ -81,8 +83,8 @@ class RecurringChargeIn(BaseModel):
     billing_policy_version: Optional[str] = None
     description: str
     items: List[LineItem]
-    discount: float = 0.0
-    tax_rate: float = 0.0
+    discount: FiniteFloat = 0.0
+    tax_rate: FiniteFloat = 0.0
     cadence: str = "monthly"
     day_of_month: int = 1
     start_date: str
@@ -93,8 +95,8 @@ class RecurringChargeIn(BaseModel):
 class RecurringChargeUpdate(BaseModel):
     description: Optional[str] = None
     items: Optional[List[LineItem]] = None
-    discount: Optional[float] = None
-    tax_rate: Optional[float] = None
+    discount: Optional[FiniteFloat] = None
+    tax_rate: Optional[FiniteFloat] = None
     cadence: Optional[str] = None
     day_of_month: Optional[int] = None
     start_date: Optional[str] = None
@@ -152,9 +154,47 @@ class BillingSettingsIn(BaseModel):
     auto_generate_monthly: bool
 
 
+logger = logging.getLogger(__name__)
+_ZONE_NOTICE_SECONDS = 30
+
 # Set by build_router so the daily loop in core/lifespan.py can run the same
 # code as the button without a second copy of the run.
 _AUTOMATION: Dict[str, Any] = {}
+
+
+async def _tell_managers_no_zone(db, barn: Dict[str, Any]) -> None:
+    """A barn on the automatic pass with no time zone hears it once. Its invoices can't show overdue status, even if a
+    zone is set later, and this pass has no review step where the screen's warning would be read.
+
+    The ids are stable, so a pass that stopped between the two writes can't tell anyone twice. A private workspace has
+    no clock to set, so it isn't told to set one. Off unless ``TRAINING_FEATURES`` names ``zone_notice``: it messages real
+    managers, which waits on the founder's OK. Off, nothing is written, so turning it on tells the barns that need it.
+    """
+    from core import training_features
+    if not training_features.enabled(training_features.ZONE_NOTICE):
+        return
+    barn_id = barn.get("id")
+    if (barn.get("billing_settings") or {}).get("zone_notice_at") or str(barn_id).startswith("acct_owner_"):
+        return
+    if (await invoice_aging.current_basis(db, barn_id)).get("status") != "unavailable":
+        return
+    from core import barn_members, in_app_notices  # call time: harnesses stub core modules
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
+    managers = await barn_members.member_ids(db, barn_id, BARN_MANAGEMENT_ROLES)
+    at = _iso(_now_utc())
+    told = 0
+    for user_id in managers:
+        notice_id = f"barn-zone-missing-{barn_id}-{user_id}"
+        written = await in_app_notices.update_one(db, {"_id": notice_id}, {"$setOnInsert": {
+            "id": notice_id, "user_id": user_id, "barn_id": barn_id, "event_id": barn_id,
+            "event_type": "barn.zone_missing_for_invoices", "category": "billing",
+            "title": "Set your barn's time zone",
+            "summary": "This barn has no time zone set, so invoices issued now won't show overdue status, even if one is set later.",
+            "link": "/settings", "link_label": "Set the time zone", "task_id": None, "subject_horse_ids": [],
+            "occurred_at": at, "read_at": None, "created_at": at}}, upsert=True)
+        told += in_app_notices.outcome(written) != in_app_notices.HELD
+    if told:  # a barn nobody could be told is tried again on the next pass
+        await db.barns.update_one({"id": barn_id}, {"$set": {"billing_settings.zone_notice_at": at}})
 
 
 async def run_daily_recurring_automation(db, *, today: Optional[date] = None) -> Dict[str, Any]:
@@ -1007,11 +1047,15 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                 "last_auto_run": settings.get("last_auto_run"),
                 "updated_at": settings.get("updated_at")}
 
+    async def _zone_missing(user) -> bool:
+        """Generated invoices fix their aging basis with no review step, so the screen that runs them says so first."""
+        return (await invoice_aging.current_basis(db, user.get("barn_id") or "primary")).get("status") == "unavailable"
+
     @router.get("/billing/settings")
     async def get_billing_settings(user=Depends(get_current_user)):
         require(user, "recurring_charge:manage")
         barn = await db.barns.find_one({"id": user.get("barn_id") or "primary"}, {"_id": 0, "id": 1, "billing_settings": 1}) or {}
-        return _settings_view(barn)
+        return {**_settings_view(barn), "zone_missing": await _zone_missing(user)}
 
     @router.put("/billing/settings")
     async def put_billing_settings(body: BillingSettingsIn, request: Request, user=Depends(get_current_user)):
@@ -1038,6 +1082,13 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         )
         return _settings_view({"billing_settings": settings})
 
+    async def _zone_notice(barn: Dict[str, Any]) -> None:
+        """After the barn's invoices, so it can't hold them, and time-limited, so a stuck lookup costs the next barn seconds."""
+        try:
+            await asyncio.wait_for(_tell_managers_no_zone(db, barn), _ZONE_NOTICE_SECONDS)
+        except Exception:
+            logger.warning("monthly pass: the no-zone notice for barn %s was not sent", barn.get("id"), exc_info=True)
+
     async def _automatic_pass(today: date) -> Dict[str, Any]:
         """One pass over the barns that turned the option on. Each barn's run
         is the same code as its button, limited to charges due by today."""
@@ -1051,6 +1102,7 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
                 result = await _materialize(actor, None, period_key, due_by_day=today.day)
             except Exception:
                 out["errors"] += 1
+                await _zone_notice(barn)
                 continue
             settings = {**(barn.get("billing_settings") or {}),
                         "last_auto_run": {"at": _iso(_now_utc()), "period": period_key,
@@ -1058,6 +1110,7 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             await db.barns.update_one({"id": barn.get("id")}, {"$set": {"billing_settings": settings}})
             out["barns"] += 1
             out["generated"] += result["generated_count"]
+            await _zone_notice(barn)
         return out
 
     _AUTOMATION["pass"] = _automatic_pass

@@ -92,9 +92,18 @@ def _client(db: _DB, user: Dict[str, Any]) -> TestClient:
     return TestClient(app)
 
 
-def _grant(db, by, horse="h-bella", **body):
+def _grant(db, by, horse="h-bella", review=True, **body):
+    """Grant as the panel does (FF-07-R003): review the share, then issue it
+    with the reviewed version. A refused review still sends the create, so
+    the create's own refusal is what the caller sees."""
     body.setdefault("category", "provider")
-    return _client(db, by).post(f"/api/horses/{horse}/ledger-access", json=body)
+    body.setdefault("purpose", "Synthetic share purpose")
+    client = _client(db, by)
+    if review:
+        r = client.post(f"/api/horses/{horse}/ledger-access/review", json=body)
+        if r.status_code == 200:
+            body = {**body, "projection_version": r.json()["projection_version"]}
+    return client.post(f"/api/horses/{horse}/ledger-access", json=body)
 
 
 def _horse(db, horse_id="h-bella"):
@@ -122,8 +131,10 @@ def test_owner_trainer_barn_owner_and_manager_may_grant_providers_and_nobody_els
     assert sorted(_horse(db)["ledger_viewer_user_ids"]) == ["farrier-1", "sp-1", "sp-2", "vet-1"]
     # The same provider twice on one horse is a duplicate, not a second grant.
     assert _grant(db, MANAGER, user_id="vet-1").status_code == 409
-    assert _quiet_audit[0]["action"] == "ledger_grant.created" and _quiet_audit[0]["metadata"]["category"] == "provider"
-    assert "vet@x.test" not in str(_quiet_audit[0]["metadata"])
+    # Each share is reviewed first (FF-07-R003), so the first created row follows its review row.
+    created = next(a for a in _quiet_audit if a["action"] == "ledger_grant.created")
+    assert created["metadata"]["category"] == "provider" and _quiet_audit[0]["action"] == "ledger_grant.reviewed"
+    assert "vet@x.test" not in str(created["metadata"]) and "vet@x.test" not in str(_quiet_audit[0]["metadata"])
     assert _grant(db, GROOM, user_id="vet-1").status_code == 403
     # An unassigned trainer in another barn cannot even see the horse.
     assert _grant(db, PRO_TRAINER, user_id="vet-1").status_code == 404
@@ -216,6 +227,7 @@ def test_redaction_is_identity_only_and_material_records_cannot_be_hidden():
     # The grantor previews exactly what the grantee sees; a stranger cannot.
     prev = _client(db, OWNER).get(f"/api/horses/h-bella/ledger-view?grant_id={g['id']}")
     assert prev.status_code == 200 and prev.json()["preview"] is True and "insurance" not in prev.json()["identity"]
+    assert "share_state" not in prev.json() and "share_state" not in body
     assert _client(db, BUYER).get(f"/api/horses/h-bella/ledger-view?grant_id={g['id']}").status_code == 404
     assert _client(db, FARRIER).get("/api/horses/h-bella/ledger-view").status_code == 404
 
@@ -284,11 +296,17 @@ def test_owner_ends_any_access_and_revocation_is_not_retroactive(_quiet_audit):
     r = _client(db, OWNER).post(f"/api/horses/h-bella/ledger-access/{gid}/revoke", json={"reason": "Changed vets"})
     assert r.status_code == 200, r.text
     g = r.json()["grant"]
-    assert g["status"] == "revoked" and g["revoked_by_user_id"] == "owner-1" and g["revoke_reason"] == "Changed vets"
+    assert g["status"] == "revoked" and g["revoke_reason"] == "Changed vets"
+    # who revoked stays on the record; the answer carries no account ids (the lead, 11 Nov 2026)
+    assert "revoked_by_user_id" not in g
+    assert next(x for x in db.horse_access_grants.rows if x["id"] == gid)["revoked_by_user_id"] == "owner-1"
     assert g["history"][-1]["event"] == "revoked" and g["history"][-1]["retained"]["authored_records"] is True
     assert _horse(db)["ledger_viewer_user_ids"] == []
     # Forward access ends; what the vet holds stays exactly as it was.
     assert _client(db, VET).get("/api/horses/h-bella/ledger-view").status_code == 404
+    # FF-07-R009: the owner can still preview what it showed, and the preview says it has ended.
+    ended = _client(db, OWNER).get(f"/api/horses/h-bella/ledger-view?grant_id={gid}")
+    assert ended.status_code == 200 and ended.json()["preview"] is True and ended.json()["share_state"] == "revoked"
     assert db.provider_visit_notes.rows[0]["note"] == "hoof abscess drained"
     assert db.provider_invoices.rows[0]["status"] == "due" and db.provider_invoices.rows[0]["amount_cents"] == 18000
     assert "provider_visit_notes" not in db.written and "provider_invoices" not in db.written
@@ -350,6 +368,30 @@ def test_owner_removes_a_trainer_with_a_reason_and_approves_the_transfer_of_care
     assert "stay with you" in kinds["trainer-1"] and "transfer of care to you" in kinds["trainer-2"]
     assert _client(db, OWNER).post(f"/api/horses/h-bella/custodian-removals/{row['id']}/cancel",
                                    json={}).status_code == 409
+
+
+def test_a_co_owner_who_is_also_a_custodian_cannot_be_removed(_quiet_audit):
+    db = _db()
+    row = _horse(db)
+    row["secondary_owner_ids"] = ["trainer-1"]
+    candidates = asyncio.run(hlg.custodian_candidates(db, row))
+    assert "trainer-1" not in [p["id"] for p in candidates["targets"]]
+    r = _removal(db, OWNER, target_user_id="trainer-1", reason="Moving to a dressage program")
+    assert r.status_code == 409 and "owns this horse" in r.json()["detail"]
+    assert not (row.get("removed_custodian_user_ids") or [])
+
+
+def test_someone_who_came_to_own_the_horse_since_the_request_stays_off_the_list(_quiet_audit):
+    db = _db()
+    made = _removal(db, OWNER, target_user_id="trainer-1", reason="Moving to a dressage program").json()["removal"]
+    _horse(db)["secondary_owner_ids"] = ["trainer-1"]
+    impact = _client(db, OWNER).get(f"/api/horses/h-bella/custodian-removals/{made['id']}/impact")
+    assert impact.json()["stale"] is True
+    r = _client(db, OWNER).post(f"/api/horses/h-bella/custodian-removals/{made['id']}/approve",
+                                json={"successor_user_id": "trainer-2"})
+    assert r.status_code == 409, r.text
+    assert "trainer-1" not in (_horse(db).get("removed_custodian_user_ids") or [])
+    assert _horse(db)["trainer_id"] == "trainer-1"   # nothing of the removal was applied
 
 
 def test_another_custodian_may_initiate_but_only_the_owner_finalises(_quiet_audit):

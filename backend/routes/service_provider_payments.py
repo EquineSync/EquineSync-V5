@@ -47,7 +47,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from core.finance_editor_commands import stamp_creation, proven_update, assert_source_record
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 from core import audit
 from core.billing_access import require_not_minor
@@ -60,7 +60,6 @@ from core import dispute_cases
 from core import provider_payer_designation as ppd
 from core import service_plan_invoices
 from pymongo.errors import DuplicateKeyError
-from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core import provider_branding as branding
 from core.minor_communication import resolve_delivery_recipients
 from core.provider_entitlements import require_provider_capability, capability_granted, resolve_provider_entitlements
@@ -145,9 +144,9 @@ class ConnectOnboardingIn(BaseModel):
 class LineItemIn(BaseModel):
     model_config = ConfigDict(extra="allow")
     description: Optional[str] = None
-    quantity: Optional[float] = None
-    unit_amount: Optional[float] = None
-    amount: Optional[float] = None
+    quantity: Optional[FiniteFloat] = None
+    unit_amount: Optional[FiniteFloat] = None
+    amount: Optional[FiniteFloat] = None
 
 
 class ProviderInvoiceCheckoutIn(BaseModel):
@@ -170,10 +169,12 @@ class PayeeIn(BaseModel):
 class ProviderInvoiceIn(BaseModel):
     horse_id: str
     items: List[LineItemIn]
+    # FF-46-R008 (PROVIDER_FEATURES=service_closure): the provider's own visit this invoice bills.
+    visit_id: Optional[str] = Field(None, min_length=1, max_length=64)
     due_date: Optional[str] = None
     notes: Optional[str] = None
-    discount: float = 0.0
-    tax_rate: float = 0.0
+    discount: FiniteFloat = 0.0
+    tax_rate: FiniteFloat = 0.0
     payee: Optional[PayeeIn] = None
 
 
@@ -245,8 +246,8 @@ class RecurringIn(BaseModel):
     horse_id: str
     description: Optional[str] = Field(None, max_length=120)
     items: List[LineItemIn]
-    discount: float = 0
-    tax_rate: float = 0
+    discount: FiniteFloat = 0
+    tax_rate: FiniteFloat = 0
     cadence: Literal["monthly", "weekly"] = "monthly"
     day_of_month: int = Field(1, ge=1, le=28)
     weekday: Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] = "monday"
@@ -362,6 +363,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                       user=Depends(get_current_user)):
         _require_provider(user)
         horse = await require_provider_horse_access(db, user, body.horse_id)
+        visit_link = None
+        if body.visit_id:
+            from core import provider_service_closure as service_closure
+            if not service_closure.enabled():
+                raise HTTPException(422, "Invoices cannot name a visit yet.")
+            visit_link = await service_closure.link_for_invoice(db, user, visit_id=body.visit_id,
+                                                                horse_id=body.horse_id)
         owner_id = horse.get("owner_id")
         if not owner_id:
             raise HTTPException(409, "This horse has no owner on file to invoice.")
@@ -398,6 +406,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "total": total,
             "due_date": body.due_date,
             "notes": body.notes,
+            **({"provider_visit_id": visit_link} if visit_link else {}),
             "status": "open",
             "created_at": _iso(_now()),
             **payee,
@@ -567,7 +576,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return
         now = _now()
         for uid in recipients:
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()), "user_id": uid, "event_id": invoice["id"],
                 "event_type": f"provider_invoice.{stage}", "category": "billing",
                 "title": text["title"], "summary": text["summary"],
@@ -600,18 +610,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         basis = await ppd.current_basis(db, invoice)
         if basis["payer_kind"] != "facility":
             return [basis["payer_id"]] if basis.get("payer_id") else []
-        # A barn payer: its current billing staff, home-barn or by an active facility membership
-        # (the roles acts_for_payer accepts), as core/facility_maintenance._barn_leads finds leads.
-        barn_id, roles = basis["payer_id"], list(ppd.FACILITY_PAYER_ROLES)
-        ids = {row["id"] for row in await db.users.find({"barn_id": barn_id, "role": {"$in": roles}},
-                                                         {"_id": 0, "id": 1}).to_list(500)}
-        rows = await db.account_memberships.find(
-            {"membership_status": "active", "account_type": "facility", "role": {"$in": roles},
-             "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(500)
-        ids |= {row["user_id"] for row in rows if row.get("user_id")}
-        people = await db.users.find({"id": {"$in": sorted(ids)}},
-                                     {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(1000)
-        return sorted(p["id"] for p in people if principal_is_current(p))
+        # A barn payer: its current billing staff (the roles acts_for_payer accepts) by the read path's rule
+        # (core/barn_members): a billing person who moved to another barn isn't told about this one's invoices.
+        from core.barn_members import member_ids
+        return await member_ids(db, basis["payer_id"], ppd.FACILITY_PAYER_ROLES)
 
     async def _invoice_access(user, invoice: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """FF-27-R010: the issuing provider, or whoever provider_invoice_access lets in (the payer
@@ -1135,8 +1137,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if changed.matched_count != 1: return ledger.STATUS_FAILED, f"invoice_changed_during_return {invoice_id}", invoice_id
         paid_by = (existing.get("checkout_payer") or {}).get("by")
         for payer_user_id in sorted({*(await _payer_recipients(existing)), *([paid_by] if paid_by else [])}):
-            await db.notifications.insert_one({
-                "id": str(uuid.uuid4()), "user_id": payer_user_id, "event_id": invoice_id,
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
+                "id": str(uuid.uuid4()), "user_id": payer_user_id, "event_id": invoice_id, "barn_id": existing.get("barn_id"),
                 "event_type": "provider_invoice.payment_returned", "category": "billing",
                 "title": f"Bank transfer returned for {existing.get('provider_name') or 'a provider'} invoice",
                 "summary": (f"Your bank transfer for the {existing.get('provider_name') or 'provider'} invoice was returned unpaid. "

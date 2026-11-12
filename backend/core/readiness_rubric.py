@@ -287,6 +287,11 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
          T("backend/tests/test_removed_custodian_fence.py::test_the_fence_reaches_the_onboarding_and_operations_reads_and_the_care_scope_helper"),
          T("backend/tests/test_owner_sees_everything.py::test_a_removed_custodian_gets_404_on_every_ledger_read",
            "the ledger fence"),
+         T("backend/tests/test_care_fd27_fence_care_lists.py::test_a_removed_custodian_acknowledges_nothing_for_that_horse",
+           "acknowledge, on the barn-wide missed-care list"),
+         T("backend/tests/test_care_fd27_fence_care_lists.py::test_the_missed_care_notice_never_tells_a_removed_custodian_about_that_horse",
+           "the missed-care notice"),
+         T("backend/tests/test_ai_day_plan.py::test_a_removed_custodian_gets_nothing_about_that_horse", "the AI day plan"),
          M("backend/core/horse_scope.py"), FD("FD-2026-09-09-27")),
         (),
     ),
@@ -687,7 +692,7 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "retention_and_deletion_job", A_DOCS,
-        "The three retention windows run as a bounded, audited job with legal holds; dry run by default, the "
+        "The four retention windows run as a bounded, audited job with legal holds; dry run by default, the "
         "loop on in dry run at cutover.",
         STATUS_GATED,
         (T("backend/tests/test_retention_job.py::test_dry_run_reports_every_window_and_removes_nothing"),

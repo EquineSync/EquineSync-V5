@@ -46,12 +46,15 @@ class FakeDb:
     def __init__(self):
         self.student_profiles = FakeCollection()
         self.guardian_links = FakeCollection()
+        self.riders = FakeCollection()
 
     def __getitem__(self, name):
         if name == STUDENT_PROFILE_COLLECTION:
             return self.student_profiles
         if name == GUARDIAN_LINK_COLLECTION:
             return self.guardian_links
+        if name == "riders":
+            return self.riders
         raise AssertionError(name)
 
 
@@ -211,11 +214,17 @@ def test_minor_safety_indexes_are_additive_and_named():
     student_index_names = {kwargs["name"] for _args, kwargs in db.student_profiles.indexes}
     guardian_index_names = {kwargs["name"] for _args, kwargs in db.guardian_links.indexes}
 
+    login_fields = ("user_id", "rider_user_id", "minor_user_id", "student_user_id")
     assert student_index_names == {
         "sp_id_unique",
         "sp_barn_status",
         "sp_barn_minor_status",
+        # the under-13 login lock's per-request read (core.guardian_managed_login)
+        *(f"sp_login_{field}" for field in ("linked_user_id", *login_fields)),
     }
+    assert {kwargs["name"] for _args, kwargs in db.riders.indexes} == {
+        f"riders_login_{field}" for field in ("id", *login_fields)}
+    assert all(kwargs.get("sparse") is True for _args, kwargs in db.riders.indexes)
     assert guardian_index_names == {
         "gl_id_unique",
         "gl_student_status",

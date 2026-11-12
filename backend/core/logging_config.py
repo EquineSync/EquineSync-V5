@@ -31,8 +31,28 @@ user_id_var: contextvars.ContextVar = contextvars.ContextVar("user_id", default=
 barn_id_var: contextvars.ContextVar = contextvars.ContextVar("barn_id", default=None)
 # F-28-2: the caller's role, so a log read can answer "which role called this route".
 user_role_var: contextvars.ContextVar = contextvars.ContextVar("user_role", default=None)
+# The route a log line belongs to, for one written below the request log. The path only, never the query string.
+request_method_var: contextvars.ContextVar = contextvars.ContextVar("request_method", default=None)
+request_path_var: contextvars.ContextVar = contextvars.ContextVar("request_path", default=None)
 
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+# Routes whose path carries a working bearer token (FF-31-R006): a share link is usable by anyone holding it until it
+# expires, so its token is never written to a log line or sent to Sentry. Every place that records a request path or
+# URL masks it through mask_token_paths; a new token-in-path route is added here and is covered everywhere.
+TOKEN_PATH_PREFIXES = ("/api/shared-horse-document/",)
+TOKEN_MASK = "[token]"
+# Any case and repeated slashes too: the route matches neither, but the request log and Sentry still record the path.
+_TOKEN_PATH_RE = re.compile(
+    "(" + "|".join("/+".join(re.escape(part) for part in p.split("/")) for p in TOKEN_PATH_PREFIXES) + r")[^\s\"'?#&]+",
+    re.IGNORECASE)
+
+
+def mask_token_paths(text):
+    """Replace the token in any token-carrying path inside ``text`` (a path, a URL or a formatted line)."""
+    if not isinstance(text, str) or not text:
+        return text
+    return _TOKEN_PATH_RE.sub(lambda m: m.group(1) + TOKEN_MASK, text)
 
 
 def sanitize_request_id(raw) -> str:
@@ -167,6 +187,31 @@ def resolve_log_format(env=None) -> str:
     return "json" if is_production(e) else "plain"
 
 
+# ---------------------------------------------------------------- access log
+# uvicorn logs each request as '%s - "%s %s HTTP/%s" %d' on "uvicorn.access", the third
+# argument being the path *with its query string*. A query can carry what must not sit in a
+# log (an assist search for an email or name, a reason from an older client), so the line
+# keeps method, path and status and drops everything after "?".
+ACCESS_LOGGER = "uvicorn.access"
+
+
+class AccessLogQueryFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            # the query string is dropped, and a share-link token in the path is masked (FF-31-R006)
+            record.args = args[:2] + (mask_token_paths(args[2].split("?", 1)[0]),) + args[3:]
+        return True
+
+
+def install_access_log_filter() -> None:
+    """Put the filter on the uvicorn.access logger itself (once). uvicorn configures that
+    logger before it imports the app, and this runs at import, so the filter stays."""
+    logger = logging.getLogger(ACCESS_LOGGER)
+    if not any(isinstance(f, AccessLogQueryFilter) for f in logger.filters):
+        logger.addFilter(AccessLogQueryFilter())
+
+
 def configure_logging() -> None:
     """Wire the root logger with context + redaction filters and a formatter."""
     level = (os.environ.get("LOG_LEVEL", "INFO") or "INFO").upper()
@@ -181,3 +226,4 @@ def configure_logging() -> None:
     root.handlers.clear()
     root.addHandler(handler)
     root.setLevel(level)
+    install_access_log_filter()

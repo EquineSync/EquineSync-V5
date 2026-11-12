@@ -52,7 +52,7 @@ def project_invoice(row, *, linked_credit=False, duplicate=False):
         "state": "review_required", "collectable": False, "collection_hold": None,
         "payment_basis": "invoice_record", "settlement_status": row.get("settlement_status"),
         "recorded_refund_cents": None, "confirmed_refund_cents": None,
-        "recorded_payment_cents": None, "recorded_credit_cents": None,
+        "recorded_payment_cents": None, "recorded_credit_cents": None, "recorded_discount_cents": None,
         "recorded_return_cents": None,
         "returned_payment_fee_due_cents": None,
     }
@@ -94,6 +94,7 @@ def project_invoice(row, *, linked_credit=False, duplicate=False):
             result.update(remaining_service_amount_cents=balance['remaining_service_cents'],
                           recorded_payment_cents=balance['paid_cents'],
                           recorded_credit_cents=balance['credited_cents'],
+                          recorded_discount_cents=balance['discounted_cents'],  # FF-34-R001 slice B
                           recorded_return_cents=balance['returned_cents'],
                           recorded_refund_cents=balance['refunded_cents'],
                           returned_payment_fee_due_cents=balance['returned_fee_due_cents'],
@@ -222,10 +223,19 @@ async def enrich_invoices(db, rows, *, now=None, report_day=None):
         from core.financial_journal import credit_note_identity
         for credit in credits:
             target = next((row for row in rows if row.get('id') == credit['credit_for_invoice_id'] and row.get('barn_id', 'primary') == barn_id), {})
+            # A note-backed credit is never reversed (financial_journal._reversed), so every one counts.
             exact = [entry for entry in (target.get('financial_ledger') or {}).get('entries', []) if entry.get('kind') == 'credit' and entry.get('credit_note_id') == credit.get('id') and entry.get('credit_note_identity') == credit_note_identity(credit)]
             if len(exact) != 1: linked.add((barn_id, credit['credit_for_invoice_id']))
     from core.invoice_aging import enrich
-    return await enrich(db, project_rows(rows, linked_credit_ids=linked), now=now, report_day=report_day)
+    enriched = await enrich(db, project_rows(rows, linked_credit_ids=linked), now=now, report_day=report_day)
+    # FF-34-R005 C2: an open dispute's amount is set aside from overdue (BPF-REQ-053); both sides see it.
+    from core.invoice_disputes import disputed_amounts
+    disputed = await disputed_amounts(db, [row["id"] for row in enriched if row.get("id")])
+    for row in enriched:
+        if disputed.get(row.get("id")):
+            row["financial_projection"] = {**row["financial_projection"], "in_dispute": True,
+                                           "disputed_amount_cents": disputed[row["id"]]}
+    return enriched
 
 
 def project_provider_invoice(row):
@@ -261,7 +271,8 @@ def project_package_purchase(row):
          'amount_cents':row.get('amount_cents'),'recorded_refund_cents':row.get('refunded_amount_cents') or 0,'available_credits':None,'hold':None}
     try:
         total=_integer_cents(row.get('lesson_credits_total'));remaining=_integer_cents(row.get('lesson_credits_remaining'));refunded=_integer_cents(row.get('refunded_credits') or 0)
-        if remaining+refunded>total:raise ValueError('Lesson credit balances need reconciliation.')
+        expired_out=_integer_cents(row.get('forfeited_credits') or 0)+_integer_cents(row.get('refund_due_credits') or 0)  # FF-14-R006
+        if remaining+refunded+expired_out>total:raise ValueError('Lesson credit balances need reconciliation.')
         if row.get('financial_effect'):raise ValueError('A financial action needs confirmation before credits can change.')
         if row.get('settlement_status') in {'processing','awaiting_authorization','returned'}:raise ValueError('Package settlement is not confirmed.')
         if row.get('status') not in {'active','depleted','refunded'}:raise ValueError('The package is not active.')

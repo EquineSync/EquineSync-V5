@@ -42,7 +42,7 @@ def test_document_matrix_classifies_every_launch_document():
 
     assert set(LEGAL_DOCUMENT_TYPES).issubset(matrix)
     assert set(ACKNOWLEDGEMENT_DOCUMENT_TYPES).issubset(matrix)
-    assert len(matrix) == 10
+    assert len(matrix) == 11  # FF-07-R002 added lease_agreement
     for doc_type, contract in matrix.items():
         assert contract["workflow_kind"] in {
             WORKFLOW_PROVIDER_SIGNATURE,

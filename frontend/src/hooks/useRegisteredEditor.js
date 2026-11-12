@@ -112,6 +112,9 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     onSubmit: async () => { setError("Review this form and use its action button before leaving."); return false; },
   });
   const prefix = action => `${routePrefix}/editor-commands/${encodeURIComponent(adapter)}/${encodeURIComponent(action)}`;
+  // A released attempt's page reload is waited for, so the action stays busy (and its controls off) until the page
+  // shows what the base now describes. A failed reload cannot undo the receipt: the release stands either way.
+  const rejected = async () => { try { await onRejected?.(); } catch { /* the page reports its own failed read */ } };
   const finish = async (receipt, attempt, current, generation) => {
     const receiptCurrent = () => current() && (!domainProtocol
       || (pendingRef.current === attempt && attemptGeneration.current === generation));
@@ -161,7 +164,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       rejectionSave.current = hold;
       const clearedCurrent = () => current() && pendingRef.current === null
         && attemptGeneration.current === hold.clearedGeneration;
-      try { await onRejected?.(); } catch { /* A callback cannot undo the confirmed no-effect receipt. */ }
+      await rejected();  // a callback cannot undo the confirmed no-effect receipt
       if (clearedCurrent()) setError(notAppliedMessage);
       return null;
     }
@@ -170,16 +173,31 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       await recovery.preserve(value(null, REVIEW_REQUIRED));
       if (!current()) return null;
       setBaseVersion?.(REVIEW_REQUIRED); assignPending(null);
-      onRejected?.();
-      setError("This payment was not recorded by this action. Review the current saved information before trying again.");
+      await rejected();
+      if (current()) setError("This payment was not recorded by this action. Review the current saved information before trying again.");
       return null;
     }
     if (receipt.state === "rejected" && adapter === "lesson_completion"
         && receipt.rejection_code === "lesson_completion_not_applied" && receipt.requires_source_review === true) {
       await recovery.preserve(value(null, REVIEW_REQUIRED));
       if (!current()) return null;
-      setBaseVersion?.(REVIEW_REQUIRED); assignPending(null); onRejected?.();
-      setError(receipt.message || "Completion not recorded. Review the current lesson before another action.");
+      setBaseVersion?.(REVIEW_REQUIRED); assignPending(null);
+      await rejected();
+      if (current()) setError(receipt.message || "Completion not recorded. Review the current lesson before another action.");
+      return null;
+    }
+    if (receipt.state === "rejected" && (adapter === "workspace_module" || adapter === "workspace_invite_action")
+        && receipt.rejection_code === "module_action_not_applied" && receipt.requires_source_review === true) {
+      // The base stays the version the person last read: a stale one is refused before any claim, never written over.
+      // The page's onRejected reads the version and then its rows again, so the two stay together. A review-required
+      // base would leave a page restored after a reload with every action off and nothing offering the review.
+      const exactAttempt = () => current() && pendingRef.current === attempt && attemptGeneration.current === generation;
+      if (!exactAttempt()) return null;
+      await recovery.preserve(value(null));
+      if (!exactAttempt()) return null;
+      assignPending(null);
+      await rejected();
+      if (current()) setError(receipt.message || "Nothing was saved by this action. Review the current records before another.");
       return null;
     }
     if (receipt?.state !== "completed" || !receipt?.result || typeof receipt.result !== "object" || Array.isArray(receipt.result) || !Object.keys(receipt.result).length) {

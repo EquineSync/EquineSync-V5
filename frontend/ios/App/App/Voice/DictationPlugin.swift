@@ -248,6 +248,13 @@ final class DictationCapture {
             try? await Task.sleep(nanoseconds: Self.maxSeconds * 1_000_000_000)
             if !Task.isCancelled { await MainActor.run { self?.interrupt(reason: "time_limit") } }
         }
+        // FF-48-R003: a lock or app switch while it was still starting came before the observer above; stop now
+        // and say why, rather than keep the microphone on while the app is not on screen. (The card may show
+        // "listening" until the interrupted event arrives; the microphone is already off.)
+        if UIApplication.shared.applicationState != .active {
+            interrupt(reason: "left_screen")
+            return
+        }
         emit(["type": "listening", "captureId": captureId])
     }
 

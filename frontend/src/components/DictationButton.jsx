@@ -6,6 +6,17 @@ import { cancelDictation, dictationOffer, newCaptureId, startDictation, stopDict
 // throws them away, and leaving the screen stops it and keeps what was heard
 // as a private draft. Nothing is sent until the person creates the draft.
 // Renders nothing unless the server switch and the device both allow it.
+
+// Why the phone stopped listening (Voice/DictationPlugin.swift reasons), so the card shows the actual state.
+const STOPPED = {
+  left_screen: "Dictation stopped because the phone locked or EquineSync left the screen. It never listens in the background.",
+  audio_interrupted: "Dictation stopped because a call or another app took the audio.",
+  audio_route_changed: "Dictation stopped because the microphone or headphones changed.",
+  time_limit: "Dictation stopped after 5 minutes.",
+  analyzer_error: "Dictation stopped because speech recognition stopped working.",
+  other: "Dictation stopped.",
+};
+
 export default function DictationButton({ disabled, onText, onActiveChange }) {
   const [offer, setOffer] = useState(null);
   const [state, setState] = useState("idle"); // idle | starting | preparing | listening | stopping | cancelling
@@ -59,9 +70,9 @@ export default function DictationButton({ disabled, onText, onActiveChange }) {
       if (event.type === "partial") setHeard([...current.segments, event.text].join(" "));
       if (event.type === "interrupted") {
         if (event.text) onText(event.text);
-        setMessage(event.reason === "time_limit"
-          ? "Dictation stopped after 5 minutes. What it heard is in the box; nothing has been sent."
-          : "Dictation stopped (the app left the screen or the audio changed). What it heard is in the box; nothing has been sent.");
+        // FF-48-R003: say what actually stopped it; dictation never carries on in the background.
+        const why = Object.prototype.hasOwnProperty.call(STOPPED, event.reason) ? STOPPED[event.reason] : STOPPED.other;
+        setMessage(`${why} What it heard is in the box; nothing has been sent.`);
         done(current);
       }
     };

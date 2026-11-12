@@ -45,7 +45,7 @@ from core import provider_documents as pdocs
 from core import provider_features
 from core import provider_messaging as pm
 from core.account_memberships import principal_is_current
-from core.horse_ledger_grants import is_removed_custodian
+from core.horse_ledger_grants import FENCE_FIELDS, is_owner_of, is_removed_custodian
 from core.minor_communication import resolve_minor_recipients
 
 FEATURE = "document_handoff"
@@ -157,15 +157,14 @@ async def _connected(db, recipient: Dict[str, Any], handoff: Dict[str, Any]) -> 
     if not principal_is_current(me):
         return False
     horse = await db.horses.find_one({"id": handoff.get("horse_id"), "barn_id": handoff.get("barn_id")},
-                                     {"_id": 0, "owner_id": 1, "trainer_id": 1, "barn_id": 1,
-                                      "removed_custodian_user_ids": 1})
+                                     {"_id": 0, "trainer_id": 1, "barn_id": 1, **FENCE_FIELDS})
     if not horse:
         return False
     if await resolve_minor_recipients(db, barn_id=horse.get("barn_id"), user_ids=[uid]):
         return False
     if is_removed_custodian({"id": uid}, horse):   # FD-27: removed from the horse by its owner
         return False
-    if uid in (horse.get("owner_id"), horse.get("trainer_id")):
+    if is_owner_of({"id": uid}, horse) or uid == horse.get("trainer_id"):
         return True
     return me.get("barn_id") == horse.get("barn_id") and me.get("role") in pm.RECIPIENT_ROLES
 

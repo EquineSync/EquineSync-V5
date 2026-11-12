@@ -193,6 +193,32 @@ def describe(contract: MetricContract) -> Dict[str, Any]:
     }
 
 
+def _keyed(cells: Dict[str, Any]) -> list:
+    """The ids a series is keyed by. An empty scope is one cell, not a map."""
+    return [] if "value" in cells else sorted(cells)
+
+
+async def _names(db, collection: str, field: str, ids: list, scope: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """Names for the screen, beside the series and never in them. An id with no row is left out, so the reader is told
+    it can't be named rather than shown an id."""
+    if not ids:
+        return {}
+    rows = await db[collection].find({"id": {"$in": ids}, **(scope or {})}, {"_id": 0, "id": 1, field: 1}).to_list(len(ids))
+    return {row["id"]: row.get(field) or "" for row in rows}
+
+
+async def _trainer_names(db, barn_id: str, ids: list) -> Dict[str, str]:
+    """Only people at this barn, at home or by a membership placed here. Someone who has moved on keeps their hours, not
+    a name read from wherever they are now."""
+    from core.barn_members import first_rows  # call time: harnesses stub other core modules
+    from core.tenancy import resolve_barn_id
+    if not ids:
+        return {}
+    rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "barn_id": 1, "full_name": 1}).to_list(len(ids))
+    here = await first_rows(db, barn_id, ids)
+    return {row["id"]: row.get("full_name") or "" for row in rows if row["id"] in here or resolve_barn_id(row) == barn_id}
+
+
 # ---------------------------------------------------------------- metrics
 
 STEP_STATUSES = ("complete", "in_progress", "skipped", "pending")
@@ -229,7 +255,7 @@ async def barn_setup_progress(db, barn_id: str, step_ids, *, as_of: Optional[dat
     records = {}
     for row in await db.onboarding_progress.find(
             {"user_id": {"$in": attributable}, "barn_id": barn_id},
-            {"_id": 0, "user_id": 1, "steps": 1, "completed": 1}).to_list(None):
+            {"_id": 0, "user_id": 1, "steps": 1, "completed": 1, "completed_at": 1}).to_list(None):
         records.setdefault(row["user_id"], row)
     accounts = len(records)
     result = {
@@ -249,20 +275,27 @@ async def barn_setup_progress(db, barn_id: str, step_ids, *, as_of: Optional[dat
             status = (row.get("steps") or {}).get(step, "pending")
             counts[status if status in counts else "other"] += 1
         steps[step] = {"value": counts, "of": accounts, "fact_kind": "self_reported"}
-    confirmed = sum(1 for row in records.values() if row.get("completed") is True)
+    # Only /onboarding/complete stamps completed_at. Accepting an invite sets completed for anyone joining, who confirmed nothing.
+    confirmed = sum(1 for row in records.values() if row.get("completed") is True and row.get("completed_at"))
     return {**result, "self_reported_steps": steps,
             "confirmed_completion": {"value": confirmed, "of": accounts, "fact_kind": "confirmed"}}
+
+
+def _report_metrics_on() -> bool:
+    from core import comms_features
+    return comms_features.enabled(comms_features.REPORT_METRICS)
 
 
 async def _serve_barn_setup_progress(db, user):
     from core.tenancy import resolve_barn_id
     from routes.onboarding import ONBOARDING_STEPS
-    return await barn_setup_progress(db, resolve_barn_id(user), [s["id"] for s in ONBOARDING_STEPS])
+    result = await barn_setup_progress(db, resolve_barn_id(user), [s["id"] for s in ONBOARDING_STEPS])
+    return {**result, "step_labels": {s["id"]: s["label"] for s in ONBOARDING_STEPS}}
 
 
 SETUP_PROGRESS = register(MetricContract(
     id="adoption.barn_setup_progress",
-    version=1,
+    version=2,   # 2: confirmed needs completed_at, so the same records can read lower
     domain="adoption",
     owner_group="Communications",
     title="Barn setup progress",
@@ -271,8 +304,8 @@ SETUP_PROGRESS = register(MetricContract(
                    "membership-mirror-v1", "recorded"),
         SourceFact("routes/onboarding.py", "onboarding_progress", "steps.<step_id>",
                    "onboarding-steps-v1", "self_reported"),
-        SourceFact("routes/onboarding.py", "onboarding_progress", "completed",
-                   "onboarding-complete-readiness-v1", "confirmed"),
+        SourceFact("routes/onboarding.py", "onboarding_progress", "completed, completed_at",
+                   "onboarding-complete-readiness-v2", "confirmed"),
     ),
     series=(("self_reported_steps", "self_reported"), ("confirmed_completion", "confirmed")),
     unit="setup-role members of this barn with a progress record",
@@ -286,7 +319,7 @@ SETUP_PROGRESS = register(MetricContract(
     contains_personal_data=False,
     denominator="current single-barn setup-role members of this barn with a progress record in this barn",
     release_evidence=("backend/tests/test_metric_contracts.py",),
-), _serve_barn_setup_progress)
+), _serve_barn_setup_progress, enabled=_report_metrics_on)
 
 
 # ------------------------------------------------- FF-37-R005 trainer coaching time
@@ -419,12 +452,9 @@ async def trainer_coaching_time(db, barn_id: str, *, as_of: Optional[datetime] =
 
 async def _serve_trainer_coaching_time(db, user):
     from core.tenancy import resolve_barn_id
-    return await trainer_coaching_time(db, resolve_barn_id(user))
-
-
-def _report_metrics_on() -> bool:
-    from core import comms_features
-    return comms_features.enabled("report_metrics")
+    barn_id = resolve_barn_id(user)
+    result = await trainer_coaching_time(db, barn_id)
+    return {**result, "names": await _trainer_names(db, barn_id, _keyed(result["booked_lesson_minutes"]))}
 
 
 COACHING_TIME = register(MetricContract(
@@ -439,6 +469,9 @@ COACHING_TIME = register(MetricContract(
         SourceFact("routes/operations.py", "training", "date, trainer_id", "training-session-day-v1", "recorded"),
         SourceFact("routes/operations.py", "lessons", "actual start and end (not recorded by any producer yet)",
                    "none-v0", "recorded"),
+        SourceFact("routes/auth.py", "users", "full_name, barn_id", "trainer-name-v1", "recorded"),
+        SourceFact("core/account_memberships.py", "account_memberships", "barn_id, account_id, role_status, membership_status",
+                   "membership-placement-v1", "recorded"),
     ),
     series=(("booked_lesson_minutes", "booked"), ("sessions_with_unknown_hours", "recorded"),
             ("explicit_actual_minutes", "recorded")),
@@ -484,68 +517,100 @@ def _turnout_stretches(record: Dict[str, Any]) -> list:
     history = [m for m in record.get("move_history") or [] if isinstance(m, dict)]
     out: list = []
 
-    def emit(kind, start, end, ids, open_=False):
-        out.append({"kind": kind, "start": start, "end": end, "horse_ids": ids, "open": open_, "block": record.get("id")})
+    def emit(kind, start, end, ids, open_=False, unplaced=False, seen=None):
+        out.append({"kind": kind, "start": start, "end": end, "horse_ids": ids, "open": open_, "block": record.get("id"),
+                    "unplaced": unplaced or open_, "seen": seen})   # seen: the last time this stretch recorded them
 
-    def emit_unknown(start, end, *id_sets, open_=False):
+    def emit_unknown(start, end, *id_sets, open_=False, unplaced=False, seen=None):
         known = [ids for ids in id_sets if ids is not None]
-        if known:
-            emit("unknown", start, end, sorted(set().union(*known)), open_)
+        horses = sorted(set().union(*known)) if known else []
+        if horses:
+            emit("unknown", start, end, horses, open_, unplaced, seen)
         if len(known) < len(id_sets):
-            emit("unknown", start, end, None, open_)   # some of the horses are not known
+            emit("unknown", start, end, None, open_, unplaced, seen)   # some of the horses are not known
 
-    opened = None   # {"start", "latest", "ids", "later_ids", "broken"}
+    def left_out(every, brought_in):
+        """Horses that went out and aren't in the bring-in: nothing records them coming back."""
+        if brought_in is None or any(ids is None for ids in every):
+            return []
+        return sorted(set().union(*every) - set(brought_in))
+
+    opened = None   # {"start", "latest", "ids", "later_ids", "broken", "seen"}
     if history and history[0].get("from") in (_ACTIVE, "weather_hold"):
         # The oldest moves were trimmed (the history keeps the last 200): the
         # horses may have been out since an unknown time.
         opened = {"start": None, "latest": None, "ids": _turnout_ids(history[0].get("horse_ids")), "later_ids": [],
-                  "broken": True}
+                  "broken": True, "seen": None}
     for move in history:
         at, to = _parse_instant(move.get("at"), timezone.utc), move.get("to")
         ids = _turnout_ids(move.get("horse_ids"))
         if to == _ACTIVE:
             if opened is None:
-                opened = {"start": at, "latest": at, "ids": ids, "later_ids": [], "broken": at is None}
+                opened = {"start": at, "latest": at, "ids": ids, "later_ids": [], "broken": at is None, "seen": at}
             else:
                 # Back out after a hold: still one stretch, its interval unknown.
                 opened["latest"] = at
                 opened["later_ids"].append(ids)
+                opened["seen"] = at   # unreadable means the last word can't be dated, not that an older one stands
         elif to == _COMPLETE:
             if opened is None:
                 emit_unknown(None, at, ids)   # brought in, with no recorded turnout before it
                 continue
             start = opened["start"]
+            every = (opened["ids"], *opened["later_ids"])
+            gone = left_out(every, ids)
+            if gone:
+                emit("unknown", start, at, gone, unplaced=True, seen=opened["seen"])
             if opened["broken"] or at is None or opened["ids"] is None or ids is None or at < start:
-                emit_unknown(start, at, opened["ids"], *opened["later_ids"], ids)
+                rest = [None if group is None else sorted(set(group) - set(gone)) for group in every]
+                if any(group is None or group for group in (*rest, ids)):
+                    emit_unknown(start, at, *rest, ids)
             else:
                 both = sorted(set(opened["ids"]) & set(ids))
                 if both:
                     emit("closed", start, at, both)
-                changed = sorted(set(opened["ids"]) ^ set(ids))
-                if changed:
-                    emit("unknown", start, at, changed)   # joined or left while out
+                joined = sorted(set(ids) - set(opened["ids"]))
+                if joined:
+                    emit("unknown", start, at, joined)
             opened = None
         elif opened is not None:
             opened["broken"] = True   # a weather hold or replanning: whether they came in is not recorded
+            opened["seen"] = at
+            if ids is not None:
+                opened["later_ids"].append(ids)   # a hold can name a horse that joined while out
     if opened is not None:
         current = record.get("data") or {}
         every = (opened["ids"], *opened["later_ids"])
+
+        def with_block(groups):
+            """The block's own list can name horses its moves don't, and a gap in the moves stays on record."""
+            on_block = _turnout_ids(record.get("horse_ids"))
+            return groups if on_block is None else (*groups, on_block)
         if record.get("archived_at"):
-            emit_unknown(opened["start"] or opened["latest"], _parse_instant(record.get("archived_at"), timezone.utc), *every)
+            # Archiving writes no move: the block ended with nothing saying they came in.
+            ended = _parse_instant(record.get("archived_at"), timezone.utc)
+            emit_unknown(opened["start"] or opened["latest"], ended, *with_block(every), unplaced=True, seen=ended or opened["seen"])
         elif current.get("status") != _ACTIVE or opened["latest"] is None:
-            emit_unknown(opened["start"] or opened["latest"], None, *every, open_=True)
+            emit_unknown(opened["start"] or opened["latest"], None, *with_block(every), open_=True, seen=opened["seen"])
         else:
             out_ids = None if any(ids is None for ids in every) else sorted(set().union(*every))
             now_ids = _turnout_ids(record.get("horse_ids"))
             if out_ids is None or now_ids is None:
-                emit_unknown(opened["latest"], None, *every, now_ids, open_=True)
+                # A running block names its horses as of now, and adding one writes no move: no older record settles that.
+                if now_ids:
+                    emit("unknown", opened["latest"], None, now_ids, True)
+                others = [None if ids is None else sorted(set(ids) - set(now_ids or [])) for ids in every]
+                emit_unknown(opened["latest"], None, *others, *([] if now_ids is not None else [None]), open_=True, seen=opened["seen"])
             else:
                 both = sorted(set(out_ids) & set(now_ids))
                 if both:
                     emit("ongoing", opened["latest"], None, both)
-                changed = sorted(set(out_ids) ^ set(now_ids))
-                if changed:
-                    emit("unknown", opened["latest"], None, changed, True)
+                joined = sorted(set(now_ids) - set(out_ids))
+                if joined:
+                    emit("unknown", opened["latest"], None, joined, True)   # named as of now, as above
+                gone = sorted(set(out_ids) - set(now_ids))
+                if gone:
+                    emit("unknown", opened["latest"], None, gone, True, seen=opened["seen"])
     return out
 
 
@@ -617,12 +682,15 @@ async def turnout_intervals(db, barn_id: str, *, as_of: Optional[datetime] = Non
     ongoing: Dict[str, int] = {}
     conflicts: Dict[str, int] = {}
     unknown: Dict[str, int] = {}
+    unsettled: Dict[str, list] = {}
     horses: set = set()
     for i, s in enumerate(stretches):
         for hid in s["horse_ids"]:
             horses.add(hid)
             if i in conflicting.get(hid, ()):
                 conflicts[hid] = conflicts.get(hid, 0) + 1
+                if s["end"] is None:
+                    unsettled.setdefault(hid, []).append(s["start"])   # out with no end: its start is its last word
             elif s["kind"] == "closed":
                 start, end = max(s["start"], since), min(s["end"], as_of)
                 minutes[hid] = minutes.get(hid, 0) + int((end - start).total_seconds() // 60)
@@ -630,12 +698,24 @@ async def turnout_intervals(db, barn_id: str, *, as_of: Optional[datetime] = Non
                 ongoing[hid] = ongoing.get(hid, 0) + 1
             else:
                 unknown[hid] = unknown.get(hid, 0) + 1
+                if s["unplaced"]:
+                    unsettled.setdefault(hid, []).append(s["seen"])
+    # A clean record settles it only if it starts after the last time the unknown stretch recorded the horse.
+    latest_clean: Dict[str, datetime] = {}
+    for i, s in enumerate(stretches):
+        if s["kind"] in ("closed", "ongoing"):
+            for hid in s["horse_ids"]:
+                if i not in conflicting.get(hid, ()) and (hid not in latest_clean or s["start"] > latest_clean[hid]):
+                    latest_clean[hid] = s["start"]
+    unresolved = {hid: n for hid, last_seen in unsettled.items()
+                  if (n := sum(1 for seen in last_seen if seen is None or hid not in latest_clean or latest_clean[hid] <= seen))}
     empty = {"value": None, "missing": NO_TELEMETRY}
     result = {
         "metric": TURNOUT_INTERVALS.id, "version": TURNOUT_INTERVALS.version, "barn_id": barn_id,
         "as_of": as_of.isoformat(), "since": since.isoformat(),
         "complete": not capped and not unidentified and not undated, "capped": capped,
         "unidentified_intervals": unidentified, "undated_intervals": undated,
+        "unresolved_now": unresolved,   # horses the records can't place: a count of zero out is not "in"
     }
     series = ("turnout_minutes", "ongoing_turnouts", "conflicting_intervals", "unknown_intervals")
     if not horses:
@@ -653,7 +733,9 @@ async def turnout_intervals(db, barn_id: str, *, as_of: Optional[datetime] = Non
 
 async def _serve_turnout_intervals(db, user):
     from core.tenancy import resolve_barn_id
-    return await turnout_intervals(db, resolve_barn_id(user))
+    barn_id = resolve_barn_id(user)
+    result = await turnout_intervals(db, barn_id)
+    return {**result, "names": await _names(db, "horses", "name", _keyed(result["turnout_minutes"]), {"barn_id": barn_id})}
 
 
 def _turnout_metric_on() -> bool:
@@ -674,6 +756,7 @@ TURNOUT_INTERVALS = register(MetricContract(
                    "turnout-move-history-v1", "recorded"),
         SourceFact("routes/backlog.py", "pasture_schedules", "horse_ids, data.status, archived_at",
                    "turnout-current-block-v1", "recorded"),
+        SourceFact("routes/horses.py", "horses", "name, barn_id", "horse-name-at-barn-v1", "recorded"),
     ),
     series=(("turnout_minutes", "recorded"), ("ongoing_turnouts", "recorded"),
             ("conflicting_intervals", "recorded"), ("unknown_intervals", "recorded")),

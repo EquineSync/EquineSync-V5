@@ -10,6 +10,7 @@ const refusalText = (err, fallback) => {
   return typeof detail === "string" ? detail : detail?.message || fallback;
 };
 const newId = (kind) => `${kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+const contextRequest = (subject, selected) => (selected ? { params: { subject, selected }, paramsSerializer: { indexes: null } } : { params: { subject } });
 
 export function useSummaryOffered(kind, enabled = true) {
   const [offered, setOffered] = useState(false);
@@ -22,7 +23,9 @@ export function useSummaryOffered(kind, enabled = true) {
   return offered;
 }
 
-export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", describe, onUnavailable }) {
+// `selected`: the records the reader picked, for a kind that lets them choose (FF-16-R003). Keep the array stable
+// between renders, and give the card a `key` that changes with the pick so a new pick starts clean.
+export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", describe, onUnavailable, onUse, useLabel = "Use this text", selected }) {
   const root = `/ai/summaries/${kind}`;
   const [context, setContext] = useState(null);
   const [view, setView] = useState(null);
@@ -31,17 +34,17 @@ export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", 
   // The same records asked again after a lost answer keep their request id.
   const attempt = useRef({ key: "", id: "" });
 
-  const load = () => api.get(`${root}/context`, { params: { subject } }).then(({ data }) => setContext(data));
+  const load = () => api.get(`${root}/context`, contextRequest(subject, selected)).then(({ data }) => setContext(data));
   useEffect(() => {
     let live = true;
-    api.get(`${root}/context`, { params: { subject } }).then(({ data }) => { if (live) setContext(data); })
+    api.get(`${root}/context`, contextRequest(subject, selected)).then(({ data }) => { if (live) setContext(data); })
       .catch((err) => {
         if (!live) return;
         if (onUnavailable) onUnavailable(err);
         else setMessage(refusalText(err, "This summary is not available."));
       });
     return () => { live = false; };
-  }, [root, subject, onUnavailable]);
+  }, [root, subject, onUnavailable, selected]);
 
   const readReceipt = async (requestId) => {
     const { data } = await api.get(`${root}/create-receipts/${encodeURIComponent(requestId)}`);
@@ -55,8 +58,28 @@ export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", 
       return;
     }
     attempt.current = { key: "", id: "" };
-    setView(data);
+    setView({ ...data, requestId });
     setMessage("");
+  };
+
+  // Handing points to someone else's message: only while every cited record is still as it was (a session
+  // unshared or cancelled since must not travel on), checked again at the moment of use.
+  const use = async () => {
+    if (!view?.source_current) return;
+    setBusy(true);
+    try {
+      const { data } = await api.get(`${root}/create-receipts/${encodeURIComponent(view.requestId)}`);
+      if (!data?.source_current || !ready(data.job)) {
+        setView({ ...data, requestId: view.requestId });
+        setMessage("The records changed after this was prepared. Prepare it again before using it.");
+        return;
+      }
+      onUse(data.summary.points.map((p) => p.text).join("\n\n"), data);
+    } catch (err) {
+      setMessage(refusalText(err, "This summary is unavailable. Prepare it again."));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const prepare = async () => {
@@ -66,7 +89,7 @@ export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", 
     setBusy(true);
     setMessage("");
     try {
-      await api.post(`${root}/prepare`, { request_id: attempt.current.id, source_version: context.source_version, subject });
+      await api.post(`${root}/prepare`, { request_id: attempt.current.id, source_version: context.source_version, subject, ...(selected ? { selected } : {}) });
       await readReceipt(attempt.current.id);
     } catch (err) {
       setMessage(refusalText(err, "This summary is unavailable. The records are unchanged."));
@@ -110,8 +133,16 @@ export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", 
             </div>
           ))}
           {view.summary.points.length === 0 && <div className="text-[12.5px] text-equine-inkMuted">No point could be tied to a record.</div>}
+          {/* Optional: hand the cited points to a composer the person saves themselves (T3). */}
+          {onUse && view.source_current && view.summary.points.length > 0 && (
+            <button type="button" className="btn-secondary text-[12px] !py-2 !px-3" data-testid={`summary-${kind}-use`}
+              disabled={busy} onClick={use}>{useLabel}</button>
+          )}
           {view.summary.dropped_uncited_points > 0 && (
             <div className="text-[12px] text-equine-inkMuted">{view.summary.dropped_uncited_points} point(s) left out because they named no record.</div>
+          )}
+          {view.summary.left_out_points > 0 && (
+            <div className="text-[12px] text-equine-inkMuted" data-testid={`summary-${kind}-left-out`}>{view.summary.left_out_points} point(s) left out: over the limit, or judging safety, suitability, readiness or workload.</div>
           )}
         </div>
       )}

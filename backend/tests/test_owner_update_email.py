@@ -38,6 +38,9 @@ def _scenario(callback):
             {"id": "h1", "barn_id": barn, "name": "Halo", "owner_id": "own1", "lessee_user_ids": ["lease1"]},
             {"id": "h2", "barn_id": barn, "name": "Mercury", "owner_id": "own2"},
         ])
+        # FF-07-R004: a listed lessee holds an active lease; the audience reads the lease.
+        await db.horse_access_grants.insert_one({"id": "lease-h1", "horse_id": "h1", "barn_id": barn, "grant_type": "lessee",
+                                                 "grantee_user_id": "lease1", "status": "active", "ends_at": None})
         sent = []
 
         async def fake_email(_db, uid, event, _mailer, to_email=None):
@@ -168,7 +171,7 @@ def test_the_choice_records_when_it_changed_and_rejects_anything_else(monkeypatc
     async def check(db, as_, sent):
         first = (await as_("own1").get("/api/notifications/owner-update-email")).json()
         assert first == {"cadence": "daily", "changed_at": None, "options": ["daily", "each", "off"],
-                         "daily_digest_available": False}
+                         "daily_digest_available": True}
         chosen = await _choose(as_, "own1", "each")
         assert chosen["cadence"] == "each" and chosen["changed_at"]
         again = await _choose(as_, "own1", "each")

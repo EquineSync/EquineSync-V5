@@ -1,13 +1,15 @@
 // G1 WS-E (HLF-116): the owner sets the authorization; staff read the summary.
 import React from "react";
 const mockCareExecute = jest.fn();
-jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => ({
-  read: require("../lib/api").api.get, disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {}, capture: () => () => true,
+const mockRecovery = { current: { status: "inactive" } };
+const mockOptions = { current: null };
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => (mockOptions.current = options, {
+  read: require("../lib/api").api.get, disabled: false, locked: false, pending: null, busy: false, recovery: mockRecovery.current, requestConfig: {}, capture: () => () => true,
   guardLeave: action => action(), execute: async (action, data) => { const result = await mockCareExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
 }) }));
-beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
+beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); mockRecovery.current = { status: "inactive" }; });
 
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), put: jest.fn() }, fmtDate: (s) => s }));
 import { api } from "../lib/api";
@@ -35,4 +37,108 @@ test("staff see the summary and no edit control; the summary reads the three sta
   expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("has not authorized treatment");
   expect(screen.queryByTestId("emergency-authorization-edit")).not.toBeInTheDocument();
   expect(authorizationSummary({ set: true, authorized: true, max_amount: 800, currency: "USD", call_owner_first: false })).toBe("Authorized up to USD 800, no need to reach the owner first");
+});
+
+const onFile = { horse_id: "h1", can_edit: true, set: true, authorized: true, max_amount: 100 };
+const saveOnce = async () => {
+  api.get.mockResolvedValue({ data: onFile });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("emergency-authorization-edit"));
+  fireEvent.click(screen.getByLabelText("I reviewed this authorization and want to save it."));
+  fireEvent.click(screen.getByTestId("emergency-authorization-save"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalled());
+  await waitFor(() => expect(screen.queryByTestId("emergency-authorization-save")).toBeNull());
+};
+
+test("straight after a save the card doesn't say a draft is waiting", async () => {
+  mockRecovery.current = { status: "account" };
+  await saveOnce();
+  expect(screen.queryByTestId("care-editor-recovery")).toBeNull();
+});
+
+test("a problem with the draft still shows straight after a save", async () => {
+  mockRecovery.current = { status: "device", error: "Account synchronization needs attention." };
+  await saveOnce();
+  expect(screen.getByTestId("care-editor-recovery")).toHaveTextContent("Account synchronization needs attention.");
+});
+
+test.each(["account", "device", "conflict", "locked"])("a closed card nobody just saved shows a %s draft: it may be one they kept", async (status) => {
+  mockRecovery.current = { status };
+  api.get.mockResolvedValue({ data: onFile });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  await screen.findByTestId("emergency-authorization-summary");
+  expect(screen.getByTestId("care-editor-recovery")).toBeInTheDocument();
+});
+
+test("a closed card with nothing held says nothing about a draft", async () => {
+  mockRecovery.current = { status: "ready" };
+  api.get.mockResolvedValue({ data: onFile });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  await screen.findByTestId("emergency-authorization-summary");
+  expect(screen.queryByTestId("care-editor-recovery")).toBeNull();
+});
+
+test("a draft kept after reopening a saved card stays visible once it's closed", async () => {
+  mockRecovery.current = { status: "account" };
+  await saveOnce();
+  fireEvent.click(screen.getByTestId("emergency-authorization-edit"));
+  expect(screen.getByTestId("care-editor-recovery")).toHaveTextContent("Private draft saved to your account");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByTestId("care-editor-recovery")).toBeInTheDocument();
+});
+
+test("a draft restored after a save stays visible once it's closed", async () => {
+  mockRecovery.current = { status: "account" };
+  await saveOnce();
+  act(() => mockOptions.current.onRestore());
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByTestId("care-editor-recovery")).toBeInTheDocument();
+});
+
+// FF-10-R008 slice 1: the read carries `state` only where CARE_EMERGENCY_AUTHORITY_ENABLED is on.
+const set = { horse_id: "h1", can_edit: true, set: true, authorized: true, max_amount: 300, currency: "USD", updated_at: "2026-11-01", updated_by_name: "Gail" };
+
+test("with the switch off the card says who set it as before, and nothing more", async () => {
+  api.get.mockResolvedValue({ data: { ...set, set_as: "guardian" } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-set-by")).toHaveTextContent(/^Set 2026-11-01 by Gail$/);
+  expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
+  expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Update");
+});
+
+test.each([["guardian", "Set 2026-11-01 by Gail as the owner's guardian"], ["owner", "Set 2026-11-01 by Gail as the owner"],
+  [null, "Set 2026-11-01 by Gail"]])("the card says in what capacity it was set (%s)", async (setAs, line) => {
+  api.get.mockResolvedValue({ data: { ...set, state: "set", set_as: setAs } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-set-by")).toHaveTextContent(new RegExp(`^${line}$`));
+  expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
+});
+
+test("one set before a change of owner says so, still shows what it says, and asks the owner to confirm", async () => {
+  api.get.mockResolvedValue({ data: { ...set, state: "set_before_owner_change", set_as: "owner", owner_changed_at: "2026-11-05" } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-stale"))
+    .toHaveTextContent("Set before this horse changed owners on 2026-11-05. The current owner hasn't confirmed it.");
+  expect(screen.getByTestId("emergency-authorization-summary")).toHaveTextContent("Authorized up to USD 300");
+  expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Review and confirm");
+});
+
+test("a reader who may not edit sees the warning and no confirm control", async () => {
+  api.get.mockResolvedValue({ data: { ...set, can_edit: false, state: "set_before_owner_change", owner_changed_at: "2026-11-05" } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-stale")).toBeInTheDocument();
+  expect(screen.queryByTestId("emergency-authorization-edit")).toBeNull();
+});
+
+test("with the switch on, a setter no longer named reads as such, and nothing set says so", async () => {
+  api.get.mockResolvedValue({ data: { ...set, updated_by_name: null, state: "set", set_as: "owner" } });
+  const { unmount } = render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-set-by")).toHaveTextContent(/^Set 2026-11-01 by someone no longer named as the owner$/);
+  unmount();
+  api.get.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: false, state: "not_set", set_as: null } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No emergency authorization on file");
+  expect(screen.queryByTestId("emergency-authorization-set-by")).toBeNull();
+  expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
+  expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Set authorization");
 });

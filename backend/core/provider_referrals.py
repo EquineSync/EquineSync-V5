@@ -80,7 +80,8 @@ def _excluded(user: Dict[str, Any]) -> Optional[str]:
 
 async def my_code(db, user: Dict[str, Any]) -> Dict[str, Any]:
     """The person's referral code, created on first ask."""
-    why = _excluded(user)
+    stored = await db.users.find_one({"id": user.get("id")}, {"_id": 0}) or {}
+    why = _excluded(user) or _excluded(stored)   # an active-barn role never lifts the person's own exclusion
     if why:
         raise HTTPException(403, why)
     await ensure_indexes(db)
@@ -156,6 +157,19 @@ async def claim(db, user: Dict[str, Any], code: Any) -> Dict[str, Any]:
     except DuplicateKeyError:
         raise HTTPException(409, "This account already has a referral on record.") from None
     return _view(referral, "referee")
+
+
+async def offers(db, user: Dict[str, Any]) -> Dict[str, bool]:
+    """What the account page may offer this person. It reads only, so opening the page makes no code; ``claim`` and
+    ``my_code`` still decide for themselves."""
+    me = await db.users.find_one({"id": user.get("id")}, {"_id": 0}) or {}
+    can_refer = not (_excluded(user) or _excluded(me))   # as my_code decides
+    kind, account_id, opened = await _own_account(db, me)
+    can_claim = bool(not _excluded(me) and kind and account_id and opened
+                     and _now() - opened <= timedelta(days=CLAIM_DAYS))   # as claim decides
+    if can_claim:
+        can_claim = not await db[REFERRALS].find_one({"referred_account_id": account_id}, {"_id": 0, "id": 1})
+    return {"can_refer": can_refer, "can_claim": can_claim}
 
 
 def _view(row: Dict[str, Any], side: Optional[str] = None) -> Dict[str, Any]:

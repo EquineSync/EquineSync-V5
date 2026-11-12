@@ -74,6 +74,12 @@ _USER_SAFE_FIELDS = {
     "membership_tier": 1, "subscription_status": 1,
 }
 
+# A deleted account's rider-health purge that failed and stopped retrying (FF-48-R005). That a person used rider
+# health is itself health data, so only the roles that see the rider_health_purge_failed alert read it, and only on
+# the user detail, never in the shared projection above.
+_RIDER_HEALTH_PURGE_FIELDS = {"_id": 0, "rider_health_purge_failed_at": 1, "rider_health_purge_attempts": 1}
+_RIDER_HEALTH_PURGE_ROLES = {"super_admin", "platform_admin", "support_admin"}
+
 # Note cap to keep audit metadata bounded + prevent free-text abuse.
 _REVIEW_NOTE_MAX_LEN = 500
 
@@ -380,6 +386,8 @@ def register(router, ctx) -> None:
     async def get_user_detail(user_id: str, request: Request, user=Depends(get_current_user)):
         require_platform_role(user)
         target = await _fetch_target_user(user_id)
+        if platform_role(user) in _RIDER_HEALTH_PURGE_ROLES:
+            target.update(await db.users.find_one({"id": user_id}, _RIDER_HEALTH_PURGE_FIELDS) or {})
 
         # Barn summary (safe fields only). Codex 7A.2b round-2 fix:
         # `subscription_id` must NEVER cross the API boundary on the
@@ -396,9 +404,10 @@ def register(router, ctx) -> None:
 
         # Horses count + small recent sample (last 5 — for context only).
         try:
-            horses_count = await db.horses.count_documents({"owner_user_id": user_id})
+            from core.leasee_grants import owner_clause  # every owner field (founder C91)
+            horses_count = await db.horses.count_documents(owner_clause(user_id))
             horses_recent = await db.horses.find(
-                {"owner_user_id": user_id},
+                owner_clause(user_id),
                 {"_id": 0, "id": 1, "name": 1, "created_at": 1},
             ).sort("created_at", -1).limit(5).to_list(length=5)
         except Exception:
@@ -563,10 +572,20 @@ def register(router, ctx) -> None:
             "reactivated_at": datetime.now(timezone.utc).isoformat(),
             "reactivated_by": user["id"],
         }
-        return await _apply_user_mutation(
+        result = await _apply_user_mutation(
             user_id=user_id, action="reactivate", actor=user, request=request,
             set_doc=set_doc,
             noop_when={"account_status": "active"},
             required=True,  # P01-E2 (D-08a): access change, fail-closed
         )
+        # Reinstatement (lead, 2 Nov): a guardian's held and parked rider-assessment
+        # notices are looked at again once their account is active. Best-effort; it
+        # never fails the reactivation, and a no-op reactivation releases nothing.
+        if not result.get("_noop"):
+            try:
+                from core import rider_assessments
+                await rider_assessments.release_held_notices_for_guardian(db, user, user_id, request=request)
+            except Exception:
+                logger.exception("admin.user.reactivate: held assessment notices not looked at again")
+        return result
 

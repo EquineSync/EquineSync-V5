@@ -40,7 +40,9 @@ def on_mongo(mongo_url, _require_mongo, monkeypatch):
                 from routes.backlog import build_router
                 app = FastAPI()
                 ids = iter(range(10**6))
-                app.include_router(build_router(db=db, get_current_user=lambda: user, new_id=lambda: f"n{next(ids)}"), prefix="/api")
+                async def current_user():  # async like core.auth.get_current_user: the release re-reads it (FF-37-R001)
+                    return user
+                app.include_router(build_router(db=db, get_current_user=current_user, new_id=lambda: f"n{next(ids)}"), prefix="/api")
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", timeout=120) as api:
                     await scenario(db, api)
             finally:
@@ -117,4 +119,14 @@ def test_an_unfiltered_small_export_is_unchanged_and_ready(on_mongo):
         assert body["message"].startswith("Use this manifest for spreadsheet/PDF generation")
         assert set(body["rows"][0]) == {"module_key", "module_label", "collection", "id", "created_at",
                                        "updated_at", "created_by", "updated_by", "data"}
+    on_mongo(scenario)
+
+
+def test_the_legacy_manifest_is_never_cached(on_mongo):
+    """FF-31-R006: the manifest carries the rows, so it is never kept by a browser, proxy or shared cache."""
+    async def scenario(db, api):
+        await db.stall_assignments.insert_one(stall(1, status="hold"))
+        r = await export(api, {})
+        assert r.status_code == 200, r.text
+        assert r.headers["cache-control"] == "no-store, private"
     on_mongo(scenario)

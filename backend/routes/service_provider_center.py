@@ -13,12 +13,15 @@ from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse
 
 from core import audit
+from core import provider_features
 from core import provider_reports as pr
 from core import report_exports as rx
 from core import report_selection as selection
+from core.horse_scope import NOT_MERGED
 from core.provider_entitlements import require_provider_capability, resolve_provider_entitlements
 from core.provider_access import (
     grant_care_filter,
+    grant_note_filter,
     grant_horse_filter,
     is_provider_user,
     provider_grants,
@@ -126,10 +129,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         _require_provider(user)
         grants = await provider_grants(db, user)
         horses = [redact_for_grants(h, grants) for h in  # FD-27 identity redactions
-                  await db.horses.find(grant_horse_filter(grants), {"_id": 0}).sort("name", 1).to_list(500)]
+                  await db.horses.find({**grant_horse_filter(grants), **NOT_MERGED}, {"_id": 0}).sort("name", 1).to_list(500)]
         vet_records = await db.vet_records.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
         farrier = await db.farrier_history.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
-        notes = await db.provider_visit_notes.find(grant_care_filter(grants), {"_id": 0}).sort("created_at", -1).to_list(50)
+        notes = await db.provider_visit_notes.find(await grant_note_filter(db, grants), {"_id": 0}).sort("created_at", -1).to_list(50)
         # Plan and per-capability state for the UI gate (core/provider_entitlements.py).
         # Never widens access: grants above still decide what is visible.
         entitlements = await resolve_provider_entitlements(db, user)
@@ -140,6 +143,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "role": user.get("role"),
             },
             "entitlements": entitlements,
+            "handovers_enabled": provider_features.enabled("succession"),   # so the screens offer what's really there
+            **({"recommendations_enabled": True} if provider_features.enabled("provider_recommendations") else {}),
             "counts": {
                 "active_grants": len(grants),
                 "shared_horses": len(horses),
@@ -190,6 +195,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             raise HTTPException(422, "category must be a known provider note type")
         horse = await require_provider_horse_access(db, user, body.horse_id)
         doc = body.model_dump()
+        from core import provider_visits as pv   # 14a: who made the note and their practice, as they were now
+        from core.authorship import author_snapshot
+        doc.update(await author_snapshot(db, user, org_name=await pv.practice_name(db, user)))
         doc.update({
             "id": new_id(),
             "provider_user_id": user.get("id"),
@@ -263,7 +271,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                             filters=body.filters, context=context)
         if fmt == rx.FORMAT_MANIFEST:
             content["filename"] = filename
-            content = JSONResponse(content=content)
+            content = JSONResponse(content=content, headers=dict(rx.NO_STORE))
         fresh = await check()
         await selection.bounded(audit.record(
             action="report_export.generated", user=fresh, request=request,
@@ -275,7 +283,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         await check()
         if fmt == rx.FORMAT_MANIFEST:return content
         return Response(content=content, media_type=rx.CONTENT_TYPES[fmt],
-            headers={"Content-Disposition": f'attachment; filename="{filename}"',
+            headers={**rx.NO_STORE, "Content-Disposition": f'attachment; filename="{filename}"',
                      "X-EquineSync-Row-Count": str(row_count),
                      "X-EquineSync-Coverage": context["coverage_state"]})
 

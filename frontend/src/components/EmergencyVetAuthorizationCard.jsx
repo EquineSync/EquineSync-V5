@@ -15,20 +15,32 @@ export const authorizationSummary = (a) => {
   return `Authorized up to ${a.currency || "USD"} ${Number(a.max_amount || 0).toLocaleString()}${a.call_owner_first ? ", try the owner first" : ", no need to reach the owner first"}${a.conditions ? ` · ${a.conditions}` : ""}`;
 };
 
+// FF-10-R008, where CARE_EMERGENCY_AUTHORITY_ENABLED is on (the read then carries `state`): who set it and in what
+// capacity, and that it predates the horse's latest change of owner. Whether it still holds then is founder C5.
+const SET_AS = { owner: " as the owner", guardian: " as the owner's guardian" };
+export const setByLine = (a) => `Set ${fmtDate(a.updated_at)} by ${a.updated_by_name || "someone no longer named"}${SET_AS[a.set_as] || ""}`;
+
 export default function EmergencyVetAuthorizationCard({ horseId, className = "" }) {
   const [data, setData] = useState(null);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({});
   const [busy, setBusy] = useState(false);
   const [reviewed, setReviewed] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
   const editor = useCareEditor({ name: "emergency", subjectId: horseId, form, setForm,
     enabled: Boolean(data?.can_edit), label: "Emergency veterinary authorization",
-    onSuccess: async () => { await load(); setEditing(false); setReviewed(false); }, onRestore: () => { setEditing(true); setReviewed(false); }, onLock: () => { setData(null); setEditing(false); } });
+    onSuccess: async () => { await load(); setEditing(false); setReviewed(false); setJustSaved(true); }, onRestore: () => { setEditing(true); setReviewed(false); setJustSaved(false); }, onLock: () => { setData(null); setEditing(false); } });
   const read = editor.read;
   const load = useCallback(() => read(`/horses/${horseId}/emergency-authorization`).then((r) => setData(r.data)).catch(() => setData(null)), [horseId, read]);
   useEffect(() => { load(); }, [load]);
   if (!data) return null;
-  const begin = () => { setReviewed(false); setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "" }); setEditing(true); };
+  const stale = data.state === "set_before_owner_change";
+  // "ready" means nothing is held. A saved authorization keeps its private copy, and saying so straight after the save would
+  // read as if it hadn't happened; any other time a closed card can hold a draft someone kept on purpose, which is theirs to see.
+  const status = editor.recovery?.status;
+  const settled = !editing && (status === "ready" || (justSaved && ["account", "device"].includes(status))) && !editor.recovery?.error
+    && !editor.recovery?.retainedCopies && !editor.pending && !editor.error && !editor.sourceError && !editor.noticeRepair && !editor.sourceReview;
+  const begin = () => { setJustSaved(false); setReviewed(false); setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "" }); setEditing(true); };
   const save = async (e) => {
     e.preventDefault(); if (editor.disabled || !reviewed) return; setBusy(true);
     try { const r = await editor.execute("save", form); if (!r) return; await load(); setEditing(false); toast.success("Emergency authorization saved"); }
@@ -41,20 +53,25 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
         <div><div className="label-eyebrow mb-1">Emergency vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Emergency authorization</h3></div>
         {data.set && <StatusPill tone={data.authorized ? "success" : "warning"}>{data.authorized ? "authorized" : "reach owner first"}</StatusPill>}
       </div>
-      <CareEditorStatus editor={editor} />
+      {!settled && <CareEditorStatus editor={editor} />}
       {!editing ? (
         <div className="mt-3 text-[13.5px]">
           <div className="text-equine-ivory" data-testid="emergency-authorization-summary">{authorizationSummary(data)}</div>
-          {data.preferred_vet && <div className="text-equine-platinum/70 mt-1">Preferred vet: {data.preferred_vet}{data.preferred_vet_phone ? ` · ${data.preferred_vet_phone}` : ""}</div>}
-          {data.notes && <div className="text-equine-platinum/60 mt-1">{data.notes}</div>}
-          {data.updated_at && <div className="text-[12px] text-equine-platinum/50 mt-1">Set {fmtDate(data.updated_at)} by {data.updated_by_name}</div>}
-          {data.can_edit && <button type="button" onClick={begin} data-testid="emergency-authorization-edit" className="btn-secondary text-[12px] !py-2 !px-3 mt-3">{data.set ? "Update" : "Set authorization"}</button>}
+          {data.preferred_vet && <div className="text-equine-inkMuted mt-1">Preferred vet: {data.preferred_vet}{data.preferred_vet_phone ? ` · ${data.preferred_vet_phone}` : ""}</div>}
+          {data.notes && <div className="text-equine-inkMuted mt-1">{data.notes}</div>}
+          {data.updated_at && <div className="text-[12px] text-equine-inkMuted mt-1" data-testid="emergency-authorization-set-by">{data.state ? setByLine(data) : `Set ${fmtDate(data.updated_at)} by ${data.updated_by_name}`}</div>}
+          {stale && (
+            <p className="text-[12.5px] text-equine-clay mt-2" data-testid="emergency-authorization-stale">
+              Set before this horse changed owners on {fmtDate(data.owner_changed_at)}. The current owner hasn't confirmed it.
+            </p>
+          )}
+          {data.can_edit && <button type="button" onClick={begin} data-testid="emergency-authorization-edit" className="btn-secondary text-[12px] !py-2 !px-3 mt-3">{stale ? "Review and confirm" : data.set ? "Update" : "Set authorization"}</button>}
         </div>
       ) : (
         <form onSubmit={save} className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="emergency-authorization-form">
           <label className="flex items-center gap-2 text-[13.5px] text-equine-ivory md:col-span-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={!!form.authorized} onChange={(e) => setForm({ ...form, authorized: e.target.checked })} data-testid="emergency-authorization-authorized" /> The barn may authorize emergency treatment before reaching me</label>
           <label className="block"><div className="label-eyebrow mb-1.5">Up to (USD)</div><input disabled={editor.busy || editor.pending || editor.locked} type="text" inputMode="decimal" value={form.max_amount} onChange={(e) => setForm({ ...form, max_amount: e.target.value })} data-testid="emergency-authorization-amount" className={input} /></label>
-          <label className="flex items-end gap-2 text-[12.5px] text-equine-platinum/70 pb-3"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={!!form.call_owner_first} onChange={(e) => setForm({ ...form, call_owner_first: e.target.checked })} data-testid="emergency-authorization-call-first" /> Try to reach me first</label>
+          <label className="flex items-end gap-2 text-[12.5px] text-equine-inkMuted pb-3"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={!!form.call_owner_first} onChange={(e) => setForm({ ...form, call_owner_first: e.target.checked })} data-testid="emergency-authorization-call-first" /> Try to reach me first</label>
           <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Conditions</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.conditions} onChange={(e) => setForm({ ...form, conditions: e.target.value })} placeholder="e.g. colic or laceration; no surgery without me" data-testid="emergency-authorization-conditions" className={input} /></label>
           <label className="block"><div className="label-eyebrow mb-1.5">Preferred vet</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.preferred_vet} onChange={(e) => setForm({ ...form, preferred_vet: e.target.value })} className={input} /></label>
           <label className="block"><div className="label-eyebrow mb-1.5">Vet phone</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.preferred_vet_phone} onChange={(e) => setForm({ ...form, preferred_vet_phone: e.target.value })} className={input} /></label>

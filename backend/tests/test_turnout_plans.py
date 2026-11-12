@@ -175,3 +175,64 @@ def test_without_the_switch_no_ids_are_kept(client, db, monkeypatch):
     assert db.pasture_schedules.find_one({"id": kept["id"]})["horse_ids"] == ["h_comet"]  # same horses: still right
     client.patch(f"{PASTURE}/records/{kept['id']}", headers=h("mgr_tp"), json={"data": {"horse_names": "Duke"}})
     assert db.pasture_schedules.find_one({"id": kept["id"]})["horse_ids"] is None
+
+
+
+def _day(offset):
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc).date() + timedelta(days=offset)).isoformat()
+
+
+def _lesson(db, lid, offset, **extra):
+    db.lessons.insert_one({"id": lid, "barn_id": BARN, "trainer_id": "trainer_tp", "horse_id": "h_duke",
+                           "start_time": f"{_day(offset)}T15:00:00+00:00", "status": "scheduled", **extra})
+
+
+def _enrollment(db, eid, state, start, end, **extra):
+    # Each with its own create_request_id, as every real enrollment has: training_programs' unique
+    # (barn_id, create_request_id) index outlives earlier tests on the shared database.
+    db.training_enrollments.insert_one({"id": eid, "create_request_id": f"req_{eid}", "barn_id": BARN, "horse_id": "h_duke", "trainer_user_id": "trainer_tp",
+                                        "state": state, "effective_from": start, "effective_to": end,
+                                        "create_request_id": f"tp-{eid}", **extra})
+
+
+def test_a_past_cancelled_or_logged_relationship_grants_no_plan_authority(client, db, on):
+    # QR-094: plan authority is "current" program authority. Before this, one old lesson kept it for good.
+    from core import turnout_plans as tp
+    db.horses.insert_one({"id": "h_echo", "barn_id": BARN, "name": "Echo"})
+    _lesson(db, "l_old", -(tp.CURRENT_LESSON_WINDOW_DAYS + 1))
+    _lesson(db, "l_far", tp.CURRENT_LESSON_WINDOW_DAYS + 1)
+    _lesson(db, "l_cancelled", 1, status="cancelled", cancelled=True)
+    _lesson(db, "l_cancel_flag", 2, cancelled=True)
+    _lesson(db, "l_deleted", 1, deleted_at="2026-11-01T00:00:00+00:00")
+    _lesson(db, "l_handed_over", 1, substitute_trainer_id="mgr_tp")
+    _lesson(db, "l_horse_swapped", 1, substitute_horse_id="h_echo")
+    _enrollment(db, "e_ended", "ended", _day(-60), _day(-1), ended_from_state="accepted")
+    _enrollment(db, "e_lapsed", "accepted", _day(-60), _day(-1))
+    _enrollment(db, "e_not_started", "accepted", _day(1), None)
+    _enrollment(db, "e_withdrawn", "ended", _day(-10), _day(3), ended_from_state="proposed")
+    _enrollment(db, "e_proposed", "proposed", _day(-1), None)
+    db.training.insert_one({"id": "t_log", "barn_id": BARN, "trainer_id": "trainer_tp", "horse_id": "h_duke", "date": _day(0)})
+    assert block(client, "trainer_tp", horse_names="Duke").json()["detail"]["code"] == "plan_authority_scope"
+    assert block(client, "trainer_tp", horse_names="Echo").status_code == 200  # the horse actually used
+
+
+@pytest.mark.parametrize("current", ["lesson_soon", "lesson_recent", "substitute_teaches", "substitute_horse",
+                                     "enrollment", "enrollment_ends_today", "ended_early_still_running"])
+def test_a_current_lesson_or_enrollment_grants_plan_authority(client, db, on, current):
+    from core import turnout_plans as tp
+    if current == "lesson_soon":
+        _lesson(db, "l_soon", tp.CURRENT_LESSON_WINDOW_DAYS)
+    elif current == "lesson_recent":
+        _lesson(db, "l_recent", -tp.CURRENT_LESSON_WINDOW_DAYS)
+    elif current == "substitute_teaches":
+        _lesson(db, "l_sub", 1, trainer_id="mgr_tp", substitute_trainer_id="trainer_tp")
+    elif current == "substitute_horse":
+        _lesson(db, "l_sub_horse", 1, horse_id="h_comet", substitute_horse_id="h_duke")
+    elif current == "enrollment":
+        _enrollment(db, "e_now", "accepted", _day(-10), None)
+    elif current == "enrollment_ends_today":
+        _enrollment(db, "e_today", "accepted", _day(-10), _day(0))
+    else:
+        _enrollment(db, "e_ending", "ended", _day(-10), _day(3), ended_from_state="accepted")
+    assert block(client, "trainer_tp", horse_names="Duke").status_code == 200

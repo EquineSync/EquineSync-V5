@@ -162,6 +162,9 @@ def test_a_retired_place_is_refused_and_parents_keep_their_children(client, db, 
 
 
 def test_one_place_per_horse_matches_ids_and_names(client, db, on):
+    # The ids name real horses of the barn: an id that names none is not kept on the row (FF-18-R003).
+    for hid in ("horse_comet", "horse_other_comet"):
+        db.horses.insert_one({"id": hid, "barn_id": BARN, "name": "Comet"})
     assert assign(client, "J1", "Comet", horse_id="horse_comet").status_code == 200
     assert assign(client, "J2", "comet").json()["detail"]["code"] == "horse_already_housed"
     assert assign(client, "J3", "Comet", horse_id="horse_other_comet").status_code == 200
@@ -177,3 +180,22 @@ def test_stall_rows_are_not_edited_through_the_workspace_editor(client, db, on):
             "data": {"target_id": record["id"], "data": {"end_reason": "Sold"}}}
     assert client.post("/api/editor-commands/workspace_module/archive", headers=h(), json=body).status_code == 422
     assert db.stall_assignments.find_one({"id": record["id"]}).get("archived_at") is None
+
+
+def test_places_nest_at_most_four_levels(client, db, on):
+    # Found by the Facilities stage-1 write smoke on staging (31 Oct): a fifth level was accepted.
+    barn = place(client, "Main barn", kind="barn")
+    wing = place(client, "North wing", kind="wing", parent_id=barn["id"])
+    area = place(client, "Feed area", kind="area", parent_id=wing["id"])
+    stall = place(client, "N1", parent_id=area["id"])  # the fourth level is allowed
+    assert stall["parent_id"] == area["id"]
+    fifth = client.post("/api/facility-locations", headers=h(), json={"request_id": "req-fifth", "name": "Too deep",
+                                                                       "kind": "stall", "parent_id": stall["id"], "capacity": None})
+    assert fifth.status_code == 422 and "4 levels" in fifth.text
+    # A move counts the levels below the place too: a two-level branch under the third level would make five.
+    branch = place(client, "Annex", kind="wing")
+    place(client, "Annex stall", parent_id=branch["id"])
+    too_deep = client.patch(f"/api/facility-locations/{branch['id']}", headers=h(), json={"version": 1, "parent_id": area["id"]})
+    assert too_deep.status_code == 422 and "4 levels" in too_deep.text
+    fits = client.patch(f"/api/facility-locations/{branch['id']}", headers=h(), json={"version": 1, "parent_id": wing["id"]})
+    assert fits.status_code == 200, fits.text  # wing > annex > annex stall under the barn: four levels

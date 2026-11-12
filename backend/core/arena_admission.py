@@ -3,6 +3,7 @@
 The fence and current reservations are read/written in one Mongo transaction.
 Callbacks contain database effects only; retries cannot send notices/providers.
 """
+import logging
 from copy import deepcopy
 
 from fastapi import HTTPException
@@ -33,6 +34,15 @@ async def transaction(db, barn_id, callback):
         except DuplicateKeyError:
             # A concurrent first admission created the same permanent identity.
             pass
+        # FF-19-R005: the bookings-by-lesson index is built here, before the transaction, never inside it:
+        # an index build waits for a transaction holding the collection, and that transaction would be waiting on it.
+        from core import arena_requests
+        if arena_requests.enabled():
+            try:
+                await arena_requests.ensure_indexes(db)
+            except PyMongoError:
+                # The index only speeds up lesson views; a failed build never blocks a booking (retried next time).
+                logging.getLogger(__name__).warning("arena lesson index not built yet; retried on the next admission")
 
         async def apply(session):
             touched = await db[FENCES].update_one({'_id': barn_id}, {'$inc': {'revision': 1}}, session=session)
@@ -64,6 +74,29 @@ def admission_query(barn_id, day, *, exclude_record_id=None, source_request_id=N
     return query
 
 
+def refusal_text(conflict):
+    """What the person reads. It says what is true and tells nobody to change times, because a row on the board can't.
+    It never names the other block: this text reaches people who see that block only as Unavailable."""
+    reason, capacity = conflict.get('reason'), conflict.get('capacity') or {}
+    overlaps = conflict.get('overlaps') or []
+    if reason == 'times_unknown':
+        if any(row.get('times_unknown') for row in overlaps):
+            return "Another block in this arena that day has no usable times, so this one can't be checked."
+        return "This block's start or end time is missing or out of order."
+    if reason == 'capacity_not_configured':
+        return 'This overlaps another block, and this arena has no usable limit for sharing.'
+    if capacity.get('peak_count', 0) > capacity.get('limit', float('inf')):
+        return f"This goes over this arena's limit of {capacity['limit']}."
+    unchecked = "this arena's limit can't be checked because a count or a time is missing."
+    if capacity.get('unknown_count'):
+        return f'This overlaps another block, and {unchecked}' if overlaps else unchecked[0].upper() + unchecked[1:]
+    return 'This overlaps another block in this arena.' if overlaps else "This goes over this arena's limit."
+
+
+def refused(conflict):
+    return HTTPException(409, {'code': 'calendar_conflict_review_required', 'message': refusal_text(conflict), **conflict})
+
+
 async def classify(db, barn_id, data, session, *, exclude_record_id=None, source_request_id=None, previous=None):
     from routes.backlog import _classify_arena_conflicts
     query = admission_query(barn_id, data.get('date'), exclude_record_id=exclude_record_id,
@@ -74,6 +107,8 @@ async def classify(db, barn_id, data, session, *, exclude_record_id=None, source
     from core import arena_requests, arena_resources
     if arena_requests.enabled():
         data = await arena_requests.link_lesson(db, barn_id, data, session, previous=previous)  # FF-19-R005
+    else:
+        data = arena_requests.strip_derived(data)  # the lesson start is never the client's, even with the switch off
     if arena_resources.enabled():
         # FF-19-R001/R007: the arena's record sets mode and limit for this
         # booking and the rows it is compared with; local times must exist.
@@ -82,7 +117,7 @@ async def classify(db, barn_id, data, session, *, exclude_record_id=None, source
         rows = arena_resources.with_resource_limit(rows, data)
     conflict = _classify_arena_conflicts(data, rows, exclude_record_id=exclude_record_id)
     if conflict['requires_review']:
-        raise HTTPException(409, {'code': 'calendar_conflict_review_required', **conflict})
+        raise refused(conflict)
     return {**data, 'conflict_state': conflict['state'], 'conflict_details': conflict}
 
 

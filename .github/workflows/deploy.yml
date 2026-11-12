@@ -53,7 +53,8 @@ jobs:
 
           # Recorded before the POST so the health gate below can insist on a
           # readiness response from a process that started after this deploy.
-          echo "deploy_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
+          deploy_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "deploy_started_at=${deploy_started_at}" >> "${GITHUB_OUTPUT}"
 
           response="$(
             curl --fail-with-body --silent --show-error \
@@ -66,7 +67,30 @@ jobs:
           )"
           deploy_id="$(jq -r '.id // .deploy.id // empty' <<<"${response}")"
           if [ -z "${deploy_id}" ]; then
-            echo "Render deploy response did not include a deploy id." >&2
+            # A deploy queued behind another one comes back without an id
+            # (31 Oct 2026, run 41157992955). Look it up by commit and time;
+            # never POST again.
+            echo "Render's reply carried no deploy id; looking the deploy up by commit." >&2
+            for attempt in $(seq 1 6); do
+              # A failed lookup (429, 5xx) is retried, never fatal on its own.
+              listed="$(
+                curl --fail-with-body --silent --show-error \
+                  --request GET \
+                  --url "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys?limit=20" \
+                  --header "accept: application/json" \
+                  --header "authorization: Bearer ${RENDER_API_KEY}"
+              )" || { echo "Deploy lookup ${attempt} failed; retrying." >&2; listed=""; }
+              if deploy_id="$(DEPLOY_STARTED_AT="${deploy_started_at}" python3 backend/scripts/render_deploy.py select-deploy <<<"${listed}")"; then
+                break
+              fi
+              deploy_id=""
+              if [ "${attempt}" != "6" ]; then
+                sleep 10
+              fi
+            done
+          fi
+          if [ -z "${deploy_id}" ]; then
+            echo "Render deploy response did not include a deploy id, and no deploy of ${GITHUB_SHA} was found." >&2
             echo "${response}" | jq .
             exit 1
           fi
@@ -116,6 +140,7 @@ jobs:
           deploy_started_epoch="$(date -u -d "${deploy_started_at}" +%s)"
           last_body=""
           last_code=""
+          wrong_commit=""
           for attempt in $(seq 1 18); do
             raw="$(curl --silent --show-error --output - --write-out '\n%{http_code}' "${HEALTH_URL}" || true)"
             last_code="${raw##*$'\n'}"
@@ -127,9 +152,19 @@ jobs:
             fi
             if [ "${started_epoch}" -gt "${deploy_started_epoch}" ]; then
               if [ "${last_code}" = "200" ]; then
-                echo "Readiness 200 from the new instance (started_at=${started_at})."
-                echo "${last_body}" | jq .
-                exit 0
+                # FF-44-R001: and it must run the commit this workflow shipped.
+                # Another commit's instance (a deploy queued ahead of ours) can
+                # still answer during the swap: that is "not ours yet", so keep
+                # polling; only a matching commit passes.
+                if python3 backend/scripts/render_deploy.py check-commit <<<"${last_body}"; then
+                  echo "Readiness 200 from the new instance (started_at=${started_at})."
+                  echo "${last_body}" | jq .
+                  exit 0
+                fi
+                echo "Attempt ${attempt}: a new instance (started_at=${started_at}) answered 200 on another commit; waiting for ours."
+                wrong_commit="yes"
+                sleep 10
+                continue
               fi
               echo "The new instance (started_at=${started_at}) answered HTTP ${last_code}; failing the deploy." >&2
               echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
@@ -138,7 +173,11 @@ jobs:
             echo "Attempt ${attempt}: HTTP ${last_code} from an instance started at '${started_at:-unknown}' (not after ${deploy_started_at}); waiting for the swap."
             sleep 10
           done
-          echo "Timed out waiting for a readiness response from the new instance." >&2
+          if [ -n "${wrong_commit}" ]; then
+            echo "Timed out: new instances answered, but never on ${GITHUB_SHA} (see the attempts above)." >&2
+          else
+            echo "Timed out waiting for a readiness response from the new instance." >&2
+          fi
           echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
           exit 1
 
@@ -146,13 +185,16 @@ jobs:
     name: Deploy production
     if: github.event_name == 'workflow_dispatch' && inputs.target == 'production'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Lookups (1 min) + backend wait (10 min) + health (3 min) + www (40 x (10 s + 15 s)
+    # = 17 min), with room for the failure message.
+    timeout-minutes: 35
     environment:
       name: production
     env:
       RENDER_SERVICE_ID: ${{ secrets.PRODUCTION_RENDER_SERVICE_ID }}
       RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
       HEALTH_URL: ${{ vars.PRODUCTION_HEALTH_URL }}
+      FRONTEND_URL: ${{ vars.PRODUCTION_FRONTEND_URL || 'https://www.equine-sync.com' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -186,7 +228,8 @@ jobs:
 
           # Recorded before the POST so the health gate below can insist on a
           # readiness response from a process that started after this deploy.
-          echo "deploy_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
+          deploy_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "deploy_started_at=${deploy_started_at}" >> "${GITHUB_OUTPUT}"
 
           response="$(
             curl --fail-with-body --silent --show-error \
@@ -199,7 +242,30 @@ jobs:
           )"
           deploy_id="$(jq -r '.id // .deploy.id // empty' <<<"${response}")"
           if [ -z "${deploy_id}" ]; then
-            echo "Render deploy response did not include a deploy id." >&2
+            # A deploy queued behind another one comes back without an id
+            # (31 Oct 2026, run 41157992955). Look it up by commit and time;
+            # never POST again.
+            echo "Render's reply carried no deploy id; looking the deploy up by commit." >&2
+            for attempt in $(seq 1 6); do
+              # A failed lookup (429, 5xx) is retried, never fatal on its own.
+              listed="$(
+                curl --fail-with-body --silent --show-error \
+                  --request GET \
+                  --url "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/deploys?limit=20" \
+                  --header "accept: application/json" \
+                  --header "authorization: Bearer ${RENDER_API_KEY}"
+              )" || { echo "Deploy lookup ${attempt} failed; retrying." >&2; listed=""; }
+              if deploy_id="$(DEPLOY_STARTED_AT="${deploy_started_at}" python3 backend/scripts/render_deploy.py select-deploy <<<"${listed}")"; then
+                break
+              fi
+              deploy_id=""
+              if [ "${attempt}" != "6" ]; then
+                sleep 10
+              fi
+            done
+          fi
+          if [ -z "${deploy_id}" ]; then
+            echo "Render deploy response did not include a deploy id, and no deploy of ${GITHUB_SHA} was found." >&2
             echo "${response}" | jq .
             exit 1
           fi
@@ -244,6 +310,7 @@ jobs:
           deploy_started_epoch="$(date -u -d "${deploy_started_at}" +%s)"
           last_body=""
           last_code=""
+          wrong_commit=""
           for attempt in $(seq 1 18); do
             raw="$(curl --silent --show-error --output - --write-out '\n%{http_code}' "${HEALTH_URL}" || true)"
             last_code="${raw##*$'\n'}"
@@ -255,9 +322,19 @@ jobs:
             fi
             if [ "${started_epoch}" -gt "${deploy_started_epoch}" ]; then
               if [ "${last_code}" = "200" ]; then
-                echo "Readiness 200 from the new instance (started_at=${started_at})."
-                echo "${last_body}" | jq .
-                exit 0
+                # FF-44-R001: and it must run the commit this workflow shipped.
+                # Another commit's instance (a deploy queued ahead of ours) can
+                # still answer during the swap: that is "not ours yet", so keep
+                # polling; only a matching commit passes.
+                if python3 backend/scripts/render_deploy.py check-commit <<<"${last_body}"; then
+                  echo "Readiness 200 from the new instance (started_at=${started_at})."
+                  echo "${last_body}" | jq .
+                  exit 0
+                fi
+                echo "Attempt ${attempt}: a new instance (started_at=${started_at}) answered 200 on another commit; waiting for ours."
+                wrong_commit="yes"
+                sleep 10
+                continue
               fi
               echo "The new instance (started_at=${started_at}) answered HTTP ${last_code}; failing the deploy." >&2
               echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
@@ -266,6 +343,48 @@ jobs:
             echo "Attempt ${attempt}: HTTP ${last_code} from an instance started at '${started_at:-unknown}' (not after ${deploy_started_at}); waiting for the swap."
             sleep 10
           done
-          echo "Timed out waiting for a readiness response from the new instance." >&2
+          if [ -n "${wrong_commit}" ]; then
+            echo "Timed out: new instances answered, but never on ${GITHUB_SHA} (see the attempts above)." >&2
+          else
+            echo "Timed out waiting for a readiness response from the new instance." >&2
+          fi
           echo "${last_body}" | jq . >&2 || echo "${last_body}" >&2
+          exit 1
+
+      - name: Verify www serves this release
+        shell: bash
+        run: |
+          set -euo pipefail
+          # FF-44-R001 (31 Oct 2026): the step above proves the backend's commit;
+          # this proves www's. Vercel builds release/production on its own, so
+          # wait for www's /version.json to report GITHUB_SHA. A build from another
+          # branch (30-31 Oct: Vercel's production branch was main) fails after
+          # eight answers in a row, about 2 minutes, so a promoted preview that is
+          # about to be replaced does not fail a good release.
+          frontend="${FRONTEND_URL%/}"
+          if [[ ! "${frontend}" =~ ^https://[A-Za-z0-9.-]+$ ]]; then
+            echo "PRODUCTION_FRONTEND_URL must be an https:// origin; the backend is live on ${GITHUB_SHA}." >&2
+            exit 1
+          fi
+          wrong_branch=0
+          for attempt in $(seq 1 40); do
+            body="$(curl --silent --show-error --location --max-redirs 3 --max-time 10 \
+              "${frontend}/version.json" || true)"
+            code=0
+            python3 backend/scripts/render_deploy.py check-frontend <<<"${body}" || code=$?
+            case "${code}" in
+              0) exit 0 ;;
+              3) wrong_branch=$((wrong_branch + 1)) ;;
+              *) wrong_branch=0 ;;
+            esac
+            if [ "${wrong_branch}" -ge 8 ]; then
+              echo "The backend is live on ${GITHUB_SHA}, but www serves a build from another branch; check Vercel's production branch (release/production)." >&2
+              exit 1
+            fi
+            echo "Attempt ${attempt}: waiting for www to serve ${GITHUB_SHA}."
+            if [ "${attempt}" != "40" ]; then
+              sleep 15
+            fi
+          done
+          echo "Timed out: the backend is live on ${GITHUB_SHA}, but www never served it; check Vercel's build of release/production." >&2
           exit 1

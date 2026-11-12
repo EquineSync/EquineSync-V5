@@ -63,7 +63,7 @@ export default function OfficialRecordsSection({ refreshKey }) {
             <Card key={lane} hover={false} data-testid={`ai-official-records-${lane}`}>
               <h3 className="font-display text-2xl text-equine-ink mb-3 flex items-center gap-2"><Icon className="w-5 h-5 text-equine-lavenderDeep" /> {title}</h3>
               {rows.length === 0 ? (
-                <div className="text-[13px] text-equine-inkSoft py-4" data-testid={`ai-official-records-empty-${lane}`}>{empty}</div>
+                <div className="text-[13px] text-equine-inkMuted py-4" data-testid={`ai-official-records-empty-${lane}`}>{empty}</div>
               ) : rows.map((r) => (
                 <div key={r.id} id={`ai-official-record-${r.id}`} ref={(node) => { if (node) recordNodes.current.set(r.id, node); else recordNodes.current.delete(r.id); }} className="py-3 hairline" data-testid={`ai-official-record-${r.id}`}>
                   <div className="flex items-start justify-between gap-3">
@@ -74,7 +74,7 @@ export default function OfficialRecordsSection({ refreshKey }) {
                           ? [r.category ? humanize(r.category) : null, r.quantity != null ? `${r.quantity} ${r.unit || ""}`.trim() : "Current quantity unknown", r.storage_location].filter(Boolean).join(" · ")
                           : [r.type ? humanize(r.type) : null, r.priority ? `${humanize(r.priority)} priority` : null, r.due_date ? `due ${fmtDate(r.due_date)}` : null, r.assigned_role ? humanize(r.assigned_role) : null].filter(Boolean).join(" · ")}
                       </div>
-                      <div className="text-[12px] text-equine-inkSoft mt-0.5" data-testid={`ai-official-record-provenance-${r.id}`}>{provenanceText(r.provenance)}</div>
+                      <div className="text-[12px] text-equine-inkMuted mt-0.5" data-testid={`ai-official-record-provenance-${r.id}`}>{provenanceText(r.provenance)}</div>
                     </div>
                     <StatusPill tone={r.status === "open" || r.review_status === "official_saved" ? "success" : "neutral"}>{humanize(r.status || r.review_status)}</StatusPill>
                   </div>

@@ -5,6 +5,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Logo } from "../components/Logo";
 import { api } from "../lib/api";
 import { resolveLoginReturnPath } from "../lib/roleLanding";
+import { GUARDIAN_MANAGED_MESSAGE } from "../lib/guardianManaged";
 
 export default function Login() {
   const { login, verifyMfa, user } = useAuth();
@@ -13,7 +14,8 @@ export default function Login() {
   const requestedPath = location.state?.returnTo;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [err, setErr] = useState("");
+  // A session that ended because a guardian now manages this child's login says so here (lib/guardianManaged.js).
+  const [err, setErr] = useState(location.state?.notice === GUARDIAN_MANAGED_MESSAGE ? GUARDIAN_MANAGED_MESSAGE : "");
   const [loading, setLoading] = useState(false);
   const signingIn = useRef(false);
   // G1 WS-E (ES-FEAT-IDENTITY-004): second-factor step

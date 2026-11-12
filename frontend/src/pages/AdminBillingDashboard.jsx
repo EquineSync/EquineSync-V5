@@ -1,9 +1,8 @@
 // Phase 15.E — Platform-admin Billing Dashboard
 // ---------------------------------------------------------------------------
-// Read-only operational view over the Phase 15 subscription estate. Gated at
-// the route level by ROLE_GROUPS.admin and at every API call by the backend
-// `admin:access` capability. No mutating actions live here (role-elevation
-// has its own surface inside AdminReviewQueue.jsx).
+// Read-only operational view over the Phase 15 subscription estate. Not routed:
+// /admin/billing redirects to /admin/portal/billing. Every API call it makes is
+// gated by the backend `admin:access` capability. No mutating actions live here.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { RefreshCw, AlertTriangle, Search, ChevronRight, X } from "lucide-react";
@@ -148,7 +147,7 @@ export default function AdminBillingDashboard() {
         />
       </div>
       {overview?.recurring_revenue && (
-        <div data-testid="admin-billing-recurring-detail" className="-mt-6 mb-10 text-[11px] text-equine-inkSoft space-y-0.5">
+        <div data-testid="admin-billing-recurring-detail" className="-mt-6 mb-10 text-[11px] text-equine-inkMuted space-y-0.5">
           <div data-testid="admin-billing-recurring-label" className="font-medium text-equine-inkMuted">{overview.recurring_revenue.label}</div>
           <div>{overview.mrr?.definition}</div>
           <div>{recurringCoverage(overview.recurring_revenue)}</div>
@@ -188,7 +187,7 @@ export default function AdminBillingDashboard() {
       <Card hover={false} className="mb-8">
         <div className="flex flex-wrap items-center gap-3 mb-4">
           <div className="relative flex-1 min-w-[220px]">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-equine-inkSoft" />
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-equine-inkMuted" />
             <input
               type="text"
               value={q}
@@ -227,7 +226,7 @@ export default function AdminBillingDashboard() {
         <div className="overflow-x-auto -mx-1" data-testid="admin-billing-subs-table">
           <table className="w-full text-[13px]">
             <thead>
-              <tr className="text-equine-inkSoft text-[10.5px] tracking-[0.2em] uppercase border-b border-equine-hairline">
+              <tr className="text-equine-inkMuted text-[10.5px] tracking-[0.2em] uppercase border-b border-equine-hairline">
                 <th className="text-left px-2 py-2 font-medium">Barn / Owner</th>
                 <th className="text-left px-2 py-2 font-medium">Tier</th>
                 <th className="text-left px-2 py-2 font-medium">Status</th>
@@ -239,13 +238,13 @@ export default function AdminBillingDashboard() {
             </thead>
             <tbody>
               {subs.length === 0 && (
-                <tr><td colSpan={7} className="text-center py-10 text-equine-inkSoft text-[13px]" data-testid="admin-billing-subs-empty">No subscriptions match.</td></tr>
+                <tr><td colSpan={7} className="text-center py-10 text-equine-inkMuted text-[13px]" data-testid="admin-billing-subs-empty">No subscriptions match.</td></tr>
               )}
               {subs.map((s) => (
                 <tr key={s.subscription_id} className="border-b border-equine-hairline/60 hover:bg-equine-soft/40 cursor-pointer" onClick={() => setDetailId(s.subscription_id)} data-testid={`admin-billing-row-${s.subscription_id}`}>
                   <td className="px-2 py-3">
                     <div className="text-equine-ink">{s.barn_name || s.barn_id || "—"}</div>
-                    <div className="text-equine-inkSoft text-[11.5px]">{s.owner_email || "—"}</div>
+                    <div className="text-equine-inkMuted text-[11.5px]">{s.owner_email || "—"}</div>
                   </td>
                   <td className="px-2 py-3 capitalize">{s.plan_tier_code || "—"}</td>
                   <td className="px-2 py-3">
@@ -258,7 +257,7 @@ export default function AdminBillingDashboard() {
                   <td className="px-2 py-3 text-equine-inkMuted">
                     {fmtDate(s.current_period_end)}
                   </td>
-                  <td className="px-2 py-3 text-right text-equine-inkSoft"><ChevronRight className="w-3.5 h-3.5 inline" /></td>
+                  <td className="px-2 py-3 text-right text-equine-inkMuted"><ChevronRight className="w-3.5 h-3.5 inline" /></td>
                 </tr>
               ))}
             </tbody>
@@ -365,7 +364,7 @@ function MetricCard({ label, value, subtext, testid }) {
       <div className="font-display text-3xl text-equine-ink leading-none" data-testid={`${testid}-value`}>
         {value}
       </div>
-      <div className="mt-2 text-[11px] text-equine-inkSoft">{subtext}</div>
+      <div className="mt-2 text-[11px] text-equine-inkMuted">{subtext}</div>
     </Card>
   );
 }
@@ -408,8 +407,8 @@ function StuckPanel({ title, subtitle, loadPath, count, renderRow, testid }) {
       {open && (
         <div className="mt-3 border-t border-equine-hairline pt-3 text-[12.5px] space-y-2" data-testid={`${testid}-list`}>
           {loadErr && <div className="text-equine-clay">{loadErr}</div>}
-          {rows === null && !loadErr && <div className="text-equine-inkSoft">Loading…</div>}
-          {rows && rows.length === 0 && <div className="text-equine-inkSoft" data-testid={`${testid}-empty`}>Nothing stuck.</div>}
+          {rows === null && !loadErr && <div className="text-equine-inkMuted">Loading…</div>}
+          {rows && rows.length === 0 && <div className="text-equine-inkMuted" data-testid={`${testid}-empty`}>Nothing stuck.</div>}
           {rows && rows.map((r, i) => (
             <div key={i} className="border-b border-equine-hairline/40 pb-2 last:border-0" data-testid={`${testid}-row-${i}`}>
               {renderRow(r)}
@@ -426,9 +425,9 @@ function RowKey({ label, subLabel, time }) {
     <div className="flex items-start justify-between gap-3">
       <div className="min-w-0">
         <div className="text-equine-ink truncate">{label}</div>
-        <div className="text-equine-inkSoft text-[11px] truncate">{subLabel}</div>
+        <div className="text-equine-inkMuted text-[11px] truncate">{subLabel}</div>
       </div>
-      <div className="text-equine-inkSoft text-[11px] flex-shrink-0">{fmtDateTime(time, "")}</div>
+      <div className="text-equine-inkMuted text-[11px] flex-shrink-0">{fmtDateTime(time, "")}</div>
     </div>
   );
 }
@@ -545,7 +544,7 @@ function DetailList({ title, items, testid, emptyText, render }) {
     <div className="mb-6" data-testid={testid}>
       <div className="label-eyebrow mb-3">{title}</div>
       <div className="space-y-2 text-[12.5px]">
-        {(!items || items.length === 0) && <div className="text-equine-inkSoft text-[12px]" data-testid={`${testid}-empty`}>{emptyText}</div>}
+        {(!items || items.length === 0) && <div className="text-equine-inkMuted text-[12px]" data-testid={`${testid}-empty`}>{emptyText}</div>}
         {items && items.map((it, i) => (
           <div key={i} className="border-b border-equine-hairline/40 pb-2 last:border-0" data-testid={`${testid}-row-${i}`}>{render(it)}</div>
         ))}

@@ -1,15 +1,18 @@
 export const PROOF_SIGNALS = {
+  // `facility` and `handoff` are read by barn owners, managers and staff on
+  // the dashboard and the handover page, so they are written for them.
+  // `support` and `admin` below render only inside the platform-admin portal.
   facility: [
-    ["Last Verified", "Dashboard data shows a refresh timestamp when loaded."],
-    ["Decision Queue", "Owner requests, incidents, and billing exceptions stay visible before secondary analytics."],
-    ["Audit Path", "Critical admin and billing changes remain tied to existing audit and support records."],
-    ["Readiness Boundary", "Provider, payment, document, and messaging activation stay gated until their dependencies are verified."],
+    ["Last updated", "The dashboard shows when this information was last refreshed."],
+    ["Needs a decision", "Owner requests, incidents and billing exceptions stay in front of the detailed figures."],
+    ["Record trail", "Changes to admin and billing settings stay linked to their record and support history."],
+    ["Depends on your setup", "Provider access and data export are not available yet. Card payments start once your barn connects its payment provider; signing documents in EquineSync is not switched on yet."],
   ],
   handoff: [
-    ["Shift Status", "Draft, submitted, and reviewed handoff reports keep shift context explicit."],
-    ["Open Items", "Open tasks and shift notes are shown beside each handoff before review."],
-    ["Review Proof", "Submitted and reviewed timestamps are recorded by the existing handoff update flow."],
-    ["Exception Context", "Priority and blocked/open task status highlight what still needs manager attention."],
+    ["Shift status", "Draft, submitted and reviewed handovers each show where the shift stands."],
+    ["Open items", "Open tasks and shift notes sit beside each handover before it is reviewed."],
+    ["Review record", "The time a handover was submitted and reviewed is recorded as it happens."],
+    ["Needs attention", "Priority, and whether a task is blocked or still open, show what the manager still has to pick up."],
   ],
   support: [
     ["Opaque Refs", "Support rows use opaque ticket references instead of exposing internal identifiers."],
@@ -34,37 +37,37 @@ export const FACILITY_READINESS_AREAS = [
   {
     id: "staff",
     label: "Staff",
-    proof: "Staff setup establishes who can act on daily work.",
+    proof: "Staff setup decides who can act on the day's work.",
   },
   {
     id: "owners",
     label: "Owners",
-    proof: "Owner setup controls approved visibility and request paths.",
+    proof: "Owner setup decides what owners see and how they get in touch.",
   },
   {
     id: "schedules",
     label: "Schedules",
-    proof: "Scheduling context reduces handoff and lesson conflicts.",
+    proof: "A filled-in schedule means fewer clashes between lessons and handovers.",
   },
   {
     id: "billing",
     label: "Billing",
-    proof: "Billing remains provider-required until payment processing is verified.",
+    proof: "Card payments start once your barn connects its payment provider.",
   },
   {
     id: "documents",
     label: "Documents",
-    proof: "Documents and signatures remain provider-required until workflows are verified.",
+    proof: "Storing and sharing documents works now. Signing them in EquineSync isn't switched on yet.",
   },
   {
     id: "emergency_contacts",
     label: "Emergency Contacts",
-    proof: "Emergency contact readiness supports urgent-care confidence.",
+    proof: "Up-to-date contacts for when something is urgent.",
   },
   {
     id: "permissions",
     label: "Permissions",
-    proof: "Role and capability boundaries explain who can see or change each surface.",
+    proof: "Who can see, and who can change, each part of the barn.",
   },
 ];
 

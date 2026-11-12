@@ -7,12 +7,47 @@ different governance meanings.
 | --- | --- | --- |
 | Backend suite is collectable | Required check on `main` (branch protection, strict) | Every intended backend test module imports and collection completes. |
 | Frontend build | Required check on `main` (branch protection, strict) | The frontend dependency install and bundle build complete. |
-| Backend known-failure non-regression gate | Required check on `main` (branch protection, strict; with the baseline at zero since FD-2026-09-14-02 it fails on any failing test) | Runs the full non-live backend set, compares current failures/errors to the reviewed baseline, and fails on new regressions or inventory-control failures. |
+| Backend tests (shard K of 4) | Not required; the gate waits for all four | Each runs about a quarter of the non-live suite by measured time, as whole files, against its own MongoDB replica set and uploads its JUnit and pytest summary. |
+| Backend known-failure non-regression gate | Required check on `main` (branch protection, strict; with the baseline at zero since FD-2026-09-14-02 it fails on any failing test) | Merges the four shards' results into one run of the full non-live backend set, compares current failures/errors to the reviewed baseline, and fails on new regressions or inventory-control failures. |
 
 No job uses blanket skips, blanket `xfail`, weakened assertions, or
 fake-success wrappers to hide failures. The backend gate captures the raw pytest
 exit code and JUnit output, then lets the reviewed known-failure ratchet decide
 the job result.
+
+## Sharding in CI
+
+Since 31 Oct 2026 the non-live suite runs as four jobs, "Backend tests (shard K of
+4)", each on its own runner with its own MongoDB replica set. The single job took
+about 42 minutes of tests. `backend/scripts/ci_shards.py split` assigns whole test
+files to shards, longest first by the measured times in `ci_shard_durations.json`;
+a file it has no time for weighs the median. Every test file lands in exactly one
+shard. The files that grade the frontend build (`FRONTEND_BUILD_FILES`) stay
+together, so only one shard builds the bundle.
+
+The required job "Backend known-failure non-regression gate" waits for all four.
+It merges their reports with `ci_shards.py merge`, which refuses a missing shard
+or a file in two shards or in none, and runs `ci_known_failure_gate.py` unchanged
+on the merged JUnit and pytest summary. "Backend suite is collectable" now also
+writes the live and non-live inventories that the gate reads. Whole-file shards
+keep the counts additive, so the gate sees exactly what a single run would report.
+
+Measured before the switch (#795, 31 Oct 2026): run 41233886852 took 13m13s
+end to end, against 45–50 minutes for the single job. The four shards took
+11.4, 9.9, 12.0 and 11.5 minutes and the gate 11 seconds. It selected the same
+11,379 nodes as the unsharded collection of the same tree, with no failures.
+Against the nearest full main run, it dropped no node.
+
+To refresh the timings from a green gate's `backend-test-report` artifact:
+
+```bash
+python backend/scripts/ci_shards.py durations --junit junit-backend.xml > backend/tests/ci_shard_durations.json
+python backend/scripts/ci_shards.py plan --shards 4
+```
+
+A test that only fails under sharding depends on another file's leftover
+state. Fix it with fixtures that seed what it needs, and never add it to the
+baseline.
 
 ## Known-Failure Ratchet
 
@@ -132,6 +167,24 @@ python -m pytest backend/tests -m live --collect-only -q
 python -m pytest backend/tests
 ```
 
+### Background loops that write audit rows are off in tests
+
+The session `TestClient` keeps the real app's lifespan loops running for the
+whole session, and they write through the module-global `core.audit.db`. A test
+that patches the audit store with a fake therefore also receives any row a loop
+writes while it runs. In `test_admin_audit_durability_p01e.py` that broke, at
+random, exact `store.rows` assertions (AD26, AD33) and AD9's
+`fail_on_call` write count (all on 31 Oct 2026). `conftest.py` turns off every
+always-on loop that writes an audit row (`DISABLE_DUNNING_TICK`,
+`DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER`, `DISABLE_RETENTION_JOB`,
+`DISABLE_COMMUNITY_HELP_ESCALATION`). The adulthood and provider-dormancy loops
+also write audit rows but stay idle, because tests leave their feature switches
+unset. `test_ci_environment_defaults.py` fails if a loop that calls
+`audit.job_pass`, or one listed there as writing through a callee, is left on,
+or if a feature-gated one has its feature switched on. Tests of each pass
+call it directly, so they still run. When you add a loop that writes audit
+rows, add its switch to `TEST_ENV_DEFAULTS`.
+
 ### Sandbox startup cost when MongoDB is unreachable
 
 In a sandbox with no MongoDB at all (no service, no binary — not just a
@@ -177,6 +230,16 @@ configuration and must not be used as deployment evidence.
 Do not claim `mongo_db` isolates application behavior by itself. Application
 behavior is isolated only when the application is shown to use the cleaned
 `app_database` or an equivalent dependency override.
+
+### Inserting training programs or enrollments directly
+
+`training_programs` and `training_enrollments` each have a unique, non-partial
+index on `(barn_id, create_request_id)`. Every row the app writes sets
+`create_request_id`, so a raw test row without one collides with any other such
+row in the same barn once the index exists on the shared test database. Insert
+through `training_fixtures.insert_enrollment` / `insert_program` (or
+`with_request_id`), or set `create_request_id` yourself. The production index is
+left as it is: changing a same-named index would fail on existing databases.
 
 ## Retained Failure Families
 

@@ -35,6 +35,60 @@ function useAttempt(prefix) {
   };
 }
 
+// FF-24-R003: the owner or a manager names who else approves orders. The server says whom they can choose.
+function Purchasers() {
+  const [list, setList] = useState(undefined);  // undefined: loading; null: couldn't be read
+  const [chosen, setChosen] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const live = useRef(true);
+  const load = useCallback(async () => {
+    try {
+      const { data } = await api.get("/inventory-operations/purchasers");
+      if (!live.current) return;
+      setList(data);
+      const offered = new Set((data.people || []).map((p) => p.id));
+      setChosen((data.user_ids || []).filter((id) => offered.has(id)));  // a designation ends with the person's role here
+    } catch { if (live.current) setList(null); }
+  }, []);
+  useEffect(() => { live.current = true; load(); return () => { live.current = false; }; }, [load]);
+  if (list === undefined) return null;
+  if (list === null) return <p role="alert" className="text-sm mb-4" data-testid="inventory-purchasers-failed">Purchasers couldn't be loaded. Reload the page to try again.</p>;
+  const toggle = (id) => setChosen((was) => (was.includes(id) ? was.filter((x) => x !== id) : [...was, id]));
+  const offered = new Set((list.people || []).map((p) => p.id));
+  const kept = (list.user_ids || []).filter((id) => offered.has(id));
+  const unchanged = [...chosen].sort().join() === [...kept].sort().join();
+  const away = (list.user_ids || []).length - kept.length;  // not current staff here: the server won't take them back
+  const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api.put("/inventory-operations/purchasers", { user_ids: chosen, version: list.version });
+      toast.success("Purchasers saved.");
+    } catch (err) {
+      toast.error(refusal(err, "Purchasers could not be saved."));
+    } finally {
+      await load();  // after a refusal too: the list may have changed underneath
+      if (live.current) setBusy(false);
+    }
+  };
+  return (
+    <div className="mb-4" data-testid="inventory-purchasers">
+      <div className="label-eyebrow-muted mb-1">Purchasers</div>
+      <p className="text-[12.5px] text-equine-inkMuted mb-2">The owner and managers can always approve orders. Anyone you tick here can too, on their Purchase orders page.</p>
+      {!(list.people || []).length ? <p className="text-sm text-equine-inkMuted" data-testid="inventory-purchasers-none">There are no trainers or grooms to choose yet.</p>
+        : <>
+          <ul className="space-y-1 mb-2">{list.people.map((p) => (
+            <li key={p.id}><label className="inline-flex items-center gap-2 text-sm min-h-[44px]">
+              <input type="checkbox" checked={chosen.includes(p.id)} disabled={busy} onChange={() => toggle(p.id)} data-testid={`inventory-purchaser-${p.id}`} />
+              {p.name} ({String(p.role || "").replace(/_/g, " ")})
+            </label></li>))}</ul>
+          {away > 0 && <p className="text-[12.5px] text-equine-inkMuted mb-2" data-testid="inventory-purchasers-away">{away === 1 ? "One person on this list isn't" : `${away} people on this list aren't`} current staff here. Saving a change takes them off.</p>}
+          <button type="button" className="btn-secondary text-[12px]" disabled={busy || unchanged} onClick={save} data-testid="inventory-purchasers-save">Save purchasers</button>
+        </>}
+    </div>
+  );
+}
+
 function Items({ items, caps, reload }) {
   const [form, setForm] = useState({ item_id: "", quantity: "", note: "" });
   const attempt = useAttempt("use");
@@ -113,7 +167,7 @@ function Items({ items, caps, reload }) {
   );
 }
 
-function PurchaseOrders({ items, caps, reload, orders, vendors }) {
+export function PurchaseOrders({ items, caps, reload, orders, vendors, approvalsOnly = false }) {
   const [form, setForm] = useState({ vendor_id: "", item_id: "", label: "", quantity: "", unit_price: "" });
   const [vendorName, setVendorName] = useState("");
   const [receiving, setReceiving] = useState(null);
@@ -191,7 +245,7 @@ function PurchaseOrders({ items, caps, reload, orders, vendors }) {
   return (
     <div className="mb-4" data-testid="inventory-purchase-orders">
       <div className="text-equine-ink font-medium mb-2">Purchase orders</div>
-      {caps.can_purchase && (
+      {caps.can_purchase && !approvalsOnly && (
         <form onSubmit={addVendor} className="flex flex-wrap gap-2 items-end mb-2">
           <label className="text-[12px] text-equine-inkMuted">New vendor
             <input className="input block" required maxLength={120} value={vendorName} onChange={(e) => setVendorName(e.target.value)} />
@@ -321,6 +375,7 @@ export default function InventoryOperationsCard({ items: pageItems = [], onStock
     <Card hover={false} className="mb-6" data-testid="inventory-operations">
       <div className="label-eyebrow-muted mb-3">Stock records</div>
       {(caps.usage || caps.expiry) && <Items items={stock} caps={caps} reload={reload} />}
+      {caps.purchasing && caps.can_designate && <Purchasers />}
       {caps.purchasing && <PurchaseOrders items={items} caps={caps} orders={orders} vendors={vendors} reload={reload} />}
       <div className="text-[12px] text-equine-inkMuted">{Object.values(caps.unavailable || {}).join(" ")}</div>
     </Card>

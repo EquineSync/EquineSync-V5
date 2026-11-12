@@ -1,7 +1,11 @@
 // WS-D4: the unsent, sending, not-saved and held-for-review items of one kind
-// (or one horse), so a field write is never invisible while it waits.
+// (or one horse), so a field write is never invisible while it waits. A sent
+// item reads "Saved to EquineSync" for as long as the queue keeps it
+// (SYNCED_TTL_MS), then leaves the list (FF-39-R008).
 import React, { useEffect, useState } from "react";
-import { subscribe, retryItem, isRetryEligible, dismiss, stateLabel, reconcileTurnout } from "../lib/writeQueue";
+import { subscribe, retryItem, isRetryEligible, dismiss, stateLabel, reconcileTurnout, SYNCED_TTL_MS } from "../lib/writeQueue";
+
+const savedUntil = (x) => new Date(x.syncedAt || "").getTime() + SYNCED_TTL_MS;
 
 const recordedAt = (x) => {
   const at = new Date(x.body?.queued_at || x.enqueuedAt || "");
@@ -20,10 +24,21 @@ const failedText = (x) => {
 
 export default function PendingWrites({ kinds = [], horseId = null, testid = "pending-writes" }) {
   const [q, setQ] = useState([]);
+  const [tick, rerender] = useState(0);
   useEffect(() => subscribe(setQ), []);
-  const items = q.filter((x) => x.state !== "synced"
+  const now = Date.now();
+  const items = q.filter((x) => (x.state !== "synced" || savedUntil(x) > now)
     && (kinds.length === 0 || kinds.includes(x.kind))
     && (!horseId || x.meta?.horse_id === horseId));
+  // The queue purges an expired saved item only on its next pass, so the list
+  // drops it on time by itself. A timer that fires before the clock reaches
+  // the expiry (early timer, clock moved back) schedules again via the tick.
+  const nextExpiry = Math.min(...items.filter((x) => x.state === "synced").map(savedUntil));
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return undefined;
+    const timer = setTimeout(() => rerender((n) => n + 1), Math.max(0, nextExpiry - Date.now()));
+    return () => clearTimeout(timer);
+  }, [nextExpiry, tick]);
   if (items.length === 0) return null;
   return (
     <div data-testid={testid} className="mb-3 space-y-1.5">
@@ -31,12 +46,13 @@ export default function PendingWrites({ kinds = [], horseId = null, testid = "pe
         <div key={x.id} data-testid={`${testid}-${x.state}`}
              className={`flex items-center justify-between gap-3 text-[12px] px-3 py-2 rounded border ${
                x.state === "failed" ? "border-equine-clay/40 bg-equine-clay/5 text-equine-clay"
-               : x.state === "held" ? "border-equine-amber/40 bg-equine-amber/5 text-equine-amber"
-               : "border-equine-lilac/30 bg-equine-lilac/5 text-equine-platinum/80"}`}>
+               : x.state === "held" ? "border-equine-amber/40 bg-equine-amber/5 text-equine-clay"
+               : x.state === "synced" ? "border-equine-sage/40 bg-equine-sage/5 text-equine-inkMuted"
+               : "border-equine-lilac/30 bg-equine-lilac/5 text-equine-inkMuted"}`}>
           <span>
             <span className="uppercase tracking-[0.14em] text-[10.5px] mr-2">{stateLabel(x.state)}</span>
             {x.meta?.label || x.kind.replace(/_/g, " ")}
-            {recordedAt(x) && <span className="opacity-70">{` · recorded ${recordedAt(x)}`}</span>}
+            {recordedAt(x) && <span>{` · recorded ${recordedAt(x)}`}</span>}
             {x.state === "failed" && failedText(x) ? ` — ${failedText(x)}` : ""}
             {x.state === "held" ? (x.body?.turnout_source_version || x.meta?.turnout) ? " — original outcome needs confirmation" : " — a matching record exists; staff will review" : ""}
           </span>

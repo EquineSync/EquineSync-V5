@@ -516,7 +516,9 @@ def test_landing_jsx_exposes_service_provider_pricing_and_cta_path():
     assert "service_provider_free" in landing
     assert "service_provider_premium" in landing
     assert "Granted horses, appointments and certificate uploads" in landing  # FD-2026-09-28-38 invited access
-    assert "$15/month premium provider subscription" in landing
+    # FF-45-R002: the Provider plan's price line comes from the catalogue (15 USD/month, 179.99 USD/year today).
+    assert "formatCents(priceCentsForCycle(plan, c))" in landing
+    assert "$15/month premium provider subscription" not in landing
     assert 'startsWith("service_provider")' in landing
 
 

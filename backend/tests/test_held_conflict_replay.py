@@ -169,3 +169,20 @@ def test_two_replays_racing_past_the_lookup_still_share_one_conflict(client, wor
         race({"id": "someone-else"})
     assert other.value.status_code == 409
     assert world["db"].sync_conflicts.count_documents({"incoming_client_write_id": second["client_write_id"]}) == 1
+
+
+def test_barn_management_resolves_a_held_conflict_and_other_staff_do_not(client, world):
+    """Lead, 31 Oct: a barn owner is barn management (barn_scope.is_barn_management), so it resolves held conflicts
+    like admin and barn_manager; a groom or a working student lists them but does not resolve them."""
+    from test_field_reliability_d4 import _staff
+    owner, _ = _staff(client, world["db"], world["bid"], "barn_owner")
+    student, _ = _staff(client, world["db"], world["bid"], "working_student")
+    _, body = _held_medication(client, world)
+    url = f"/api/sync-conflicts/{body['sync_conflict_id']}/resolve"
+    for other in (world["groom"], student):
+        refused = client.post(url, json={"decision": "keep_existing"}, headers=other)
+        assert refused.status_code == 403 and "barn management" in refused.text
+    other_barn_owner, _ = _staff(client, world["db"], "barn-elsewhere", "barn_owner")
+    assert client.post(url, json={"decision": "keep_existing"}, headers=other_barn_owner).status_code == 404
+    resolved = client.post(url, json={"decision": "keep_existing"}, headers=owner)
+    assert resolved.status_code == 200, resolved.text

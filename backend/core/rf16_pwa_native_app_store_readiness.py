@@ -32,6 +32,10 @@ class AbsenceCheck:
     forbidden_terms: tuple[str, ...]
     evidence: str
     bounded_paths: tuple[str, ...] = ()
+    # The terms a bounded path may contain; every other forbidden term still blocks there.
+    bounded_terms: tuple[str, ...] = ()
+    # Text a bounded path must keep for its exception to hold (otherwise every forbidden term blocks there).
+    bounded_requires: tuple[str, ...] = ()
 
 
 SOURCE_CHECKS: tuple[SourceCheck, ...] = (
@@ -166,7 +170,13 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
         "App-store submission artifacts",
         ("frontend/ios", "frontend/android", ".github", "fastlane"),
         ("App Store Connect API key", "play-store-upload", "supply.json", "fastlane deliver", "fastlane supply"),
-        "RF16 does not add App Store Connect or Google Play submission automation.",
+        "RF16 adds no Google Play or fastlane submission automation. The one App Store Connect upload path is the "
+        "manual, environment-protected iOS TestFlight workflow the founder approved on 2 Nov 2026 "
+        "(.github/workflows/ios-testflight.yml): main only, each run approved by the founder.",
+        bounded_paths=(".github/workflows/ios-testflight.yml",),
+        bounded_terms=("App Store Connect API key",),
+        # The exception holds only while the workflow keeps its protected environment and main-only guard.
+        bounded_requires=("environment: testflight", "if: github.ref == 'refs/heads/main'"),
     ),
     AbsenceCheck(
         "direct_store_billing_absent",
@@ -191,6 +201,7 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
         ("BGTaskScheduler", "BackgroundFetch", "serviceWorker.register", "indexedDB", "createObjectStore"),
         "RF16 does not add native background sync, service-worker offline shell, or universal IndexedDB storage. The bounded authorized encrypted private-draft journal does not establish native offline readiness.",
         bounded_paths=("frontend/src/lib/protectedDraftJournal.js", "frontend/src/lib/privateAttachments.js"),
+        bounded_terms=("indexedDB", "createObjectStore"),
     ),
 )
 
@@ -368,10 +379,10 @@ def _evaluate_absence_check(root: Path, check: AbsenceCheck) -> Dict[str, Any]:
                 continue
             text = _read_text(candidate)
             terms = check.forbidden_terms
-            if str(candidate.relative_to(root)) in check.bounded_paths:
-                # Only the journal storage primitives are excepted. Native
-                # background work or service-worker code here still blocks.
-                terms = tuple(term for term in terms if term not in {"indexedDB", "createObjectStore"})
+            if str(candidate.relative_to(root)) in check.bounded_paths and all(r in text for r in check.bounded_requires):
+                # Only the check's own excepted terms (the journal's storage primitives, the TestFlight
+                # workflow's App Store Connect key); every other forbidden term still blocks here.
+                terms = tuple(term for term in terms if term not in check.bounded_terms)
             if any(term in text for term in terms):
                 matches.append(str(candidate.relative_to(root)))
     return {

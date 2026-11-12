@@ -77,7 +77,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     get_current_user = remember_user(get_current_user)
     router = APIRouter(prefix="/admin/retention", tags=["admin-retention"], route_class=AuditedRoute)
 
-    @router.get("/policy")
+    @router.get("/policy", response_model=None)
     async def get_policy(user=Depends(get_current_user)) -> Dict[str, Any]:
         require_platform_role(user)
         return retention.policy()

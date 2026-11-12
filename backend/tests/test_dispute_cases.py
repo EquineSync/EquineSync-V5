@@ -368,8 +368,9 @@ def test_rows_from_another_writer_are_refused_not_a_500(client, isolated_app_dat
     db = seed(isolated_app_database)
     db.dispute_cases.insert_one({"id": "dsp_cb", "kind": "chargeback", "status": "submitted", "opened_by": OWNER,
                                  "respondent_user_id": VET, "invoice_id": "pinv_dc1"})
-    assert step(client, VET, "dsp_cb", "acknowledge").json()["status"] == "received"
-    assert step(client, OWNER, "dsp_cb", "evidence", {"note": "x"}).status_code == 200
+    # A chargeback is never this module's row (Finance writes them, FF-34-R005): refused, not a 500.
+    assert step(client, VET, "dsp_cb", "acknowledge").status_code == 404
+    assert step(client, OWNER, "dsp_cb", "evidence", {"note": "x"}).status_code == 404
     db.dispute_cases.insert_one({"id": "dsp_ai", "kind": "invoice_dispute", "status": "awaiting_information",
                                  "version": 1, "opened_by": OWNER, "respondent_user_id": VET})
     assert step(client, OWNER, "dsp_ai", "information", {"text": "x"}).status_code == 409
@@ -958,3 +959,100 @@ def test_cases_sharing_a_timestamp_at_a_batch_edge_are_not_skipped(
         None if row["id"].startswith("dsp_h") else "opener"))
     got = client.get("/api/disputes?limit=2", headers=h(OWNER)).json()["items"]
     assert [c["id"] for c in got] == ["dsp_t2", "dsp_t1"]
+
+
+# --- rows another writer keeps in the store (Finance's chargebacks, FF-34-R005; agreed 1 Nov 2026) ----------------
+
+def chargeback(db, cid="dsp_cb_1", status="received"):
+    """A row shaped as Finance's charge.dispute.* writer leaves it: source processor, no bare invoice_id, verified
+    links only, opened by the processor and answered by the invoice's provider."""
+    db.dispute_cases.insert_one({
+        "id": cid, "kind": "chargeback", "status": status, "version": 1, "opened_by": "processor",
+        "respondent_user_id": VET, "source": "processor", "barn_id": BARN,
+        "subject": {"type": "payment_intent", "id": "pi_cb_1", "label": "Card payment"},
+        "links": [{"type": "stripe_dispute", "id": "dp_cb_1", "verified": True, "asserted_by": None}],
+        "evidence": [], "responses": [], "information_requests": [], "events": [],
+        "protective_hold": False, "created_at": "2030-01-02T00:00:00+00:00"})
+    return cid
+
+
+def test_another_writers_row_is_never_read_or_moved_through_these_routes(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid = chargeback(db)
+    for uid in (VET, OWNER):
+        assert client.get(f"/api/disputes/{cid}", headers=h(uid)).status_code == 404
+    for path, body in (("acknowledge", None), ("review", None), ("request-information", {"text": "Which card?"}),
+                       ("response", {"text": "Delivered"}), ("evidence", {"note": "Receipt attached"}),
+                       ("outcome", {**PARTIAL}), ("close", None), ("withdraw", None)):
+        assert step(client, VET, cid, path, body).status_code == 404, path
+    row = db.dispute_cases.find_one({"id": cid})
+    assert row["status"] == "received" and row["version"] == 1 and row["events"] == [] and row["evidence"] == []
+
+
+def test_another_writers_row_is_never_listed_here_and_this_modules_rows_still_are(client, isolated_app_database,
+                                                                                  enabled):
+    db = seed(isolated_app_database)
+    chargeback(db)
+    mine = open_case(client).json()["id"]
+    # A chargeback with no source recorded is not this module's either (it never opens one).
+    db.dispute_cases.insert_one({"id": "dsp_cb_nosrc", "kind": "chargeback", "status": "received", "version": 1,
+                                 "opened_by": "processor", "respondent_user_id": VET, "links": [],
+                                 "created_at": "2030-01-05T00:00:00+00:00"})
+    listed = client.get("/api/disputes", headers=h(VET)).json()["items"]
+    assert [c["id"] for c in listed] == [mine]
+
+
+def test_the_module_says_its_routes_serve_only_its_own_rows():
+    from core import dispute_cases as dc
+    assert dc.ROUTES_ACT_ONLY_ON_PROVIDER_ROWS is True
+    assert set(dc.OWN_SOURCES) == {"provider_invoice", "provider_visit"}
+    assert dc.is_own_row({}) and dc.is_own_row({"source": "provider_visit"})       # a row from before source
+    assert not dc.is_own_row({"source": "processor"}) and not dc.is_own_row({"source": "barn_invoice"})
+
+
+def barn_invoice_case(db, cid="dsp_bi_1", operation_id="op-barn-0001"):
+    """A row shaped as Finance's barn-invoice writer leaves it (C2): source barn_invoice, its own barn_invoice_id,
+    opened by the payer, who is also a party here."""
+    db.dispute_cases.insert_one({
+        "id": cid, "kind": "invoice_dispute", "status": "submitted", "version": 1, "opened_by": OWNER,
+        "respondent_user_id": "dc-trainer", "source": "barn_invoice", "barn_invoice_id": "inv_barn_1",
+        "barn_id": BARN, "operation_id": operation_id, "summary": "Finance's own case",
+        "links": [], "evidence": [], "responses": [], "information_requests": [], "events": [],
+        "protective_hold": True, "created_at": "2030-01-03T00:00:00+00:00"})
+    return cid
+
+
+def test_the_opener_of_another_writers_row_neither_reads_lists_nor_replays_it_here(client, isolated_app_database,
+                                                                                  enabled):
+    db = seed(isolated_app_database)
+    cid = barn_invoice_case(db)
+    assert client.get(f"/api/disputes/{cid}", headers=h(OWNER)).status_code == 404
+    assert client.get("/api/disputes", headers=h(OWNER)).json()["items"] == []
+    for path in ("evidence", "withdraw"):
+        assert step(client, OWNER, cid, path, {"note": "x"} if path == "evidence" else None).status_code == 404
+    replay = open_case(client, operation_id="op-barn-0001")      # the same operation id as Finance's row
+    assert replay.status_code == 404 and "Finance's own case" not in replay.text
+    assert db.dispute_cases.count_documents({}) == 1
+
+
+def test_line_holds_and_held_invoices_count_only_this_modules_cases(client, isolated_app_database, enabled):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import dispute_cases as dc
+    db = seed(isolated_app_database)
+    # Another writer's row that happens to name a provider invoice and hold it: it holds nothing here.
+    db.dispute_cases.insert_one({"id": "dsp_other", "kind": "chargeback", "status": "received", "version": 1,
+                                 "opened_by": "processor", "respondent_user_id": VET, "source": "processor",
+                                 "invoice_id": "pinv_dc1", "protective_hold": True, "lines": [{"index": 1,
+                                 "disputed_amount": 50}], "links": [], "created_at": "2030-01-04T00:00:00+00:00"})
+
+    async def go():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            mdb = motor[db.name]
+            return await dc.held_invoice_ids(mdb, ["pinv_dc1"]), await dc.disputed_amounts(mdb, "pinv_dc1")
+        finally:
+            motor.close()
+    assert asyncio.run(go()) == (set(), {})
+    assert not dc.is_own_row({"kind": "chargeback", "source": "provider_invoice"})

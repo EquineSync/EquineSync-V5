@@ -7,15 +7,19 @@ around the user's editorial direction:
   - concise summaries · meaningful updates · soft hierarchy
 Exclusions are explicit (per OWNER_VISIBLE_CATEGORIES in task_engine):
   no stall cleaning, no turnout-only, no internal staffing chatter.
+Founder, 31 Oct 2026 15:21Z: every care item reaches the owner. Categories
+with no line of their own are counted as recorded (never described, no
+notes or titles) beside the existing lines.
 """
 from __future__ import annotations
 
+import html as _html
 import logging
 import inspect
 import os
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Set
 
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from routes.owner import _friendly_title  # DRY: shared owner-facing title humanizer (added in 7D-2)
@@ -23,6 +27,9 @@ from routes.owner import _friendly_title  # DRY: shared owner-facing title human
 logger = logging.getLogger(__name__)
 
 OWNER_DIGEST_CATEGORIES = {"medication", "farrier", "vet", "rehab", "feed"}
+# Categories with no phrase of their own, counted in the "Also recorded" line.
+RECORDED_CARE_LABELS = {"feed": "feeding", "turnout_out": "turnout", "turnout_in": "bringing in",
+                        "stall_clean": "stall cleaning", "custom": "other care"}
 
 
 def _now() -> datetime:
@@ -167,10 +174,33 @@ def _upcoming_phrase(tasks: List[dict], horse_name: str) -> Optional[str]:
     return " ".join(lines) if lines else None
 
 
+def _recorded_care_phrase(events: List[dict]) -> Optional[str]:
+    """Closing records in the categories without a line of their own: a count per category, with the
+    skipped or refused ones said. A partial is progress, not a record of its own; a voided record is not counted."""
+    voided = {(e.get("payload_snapshot") or {}).get("voided_completion_id")
+              for e in events if e.get("event_type") == "task.voided"} - {None}
+    counts: Dict[str, list] = {}
+    for e in events:
+        label = RECORDED_CARE_LABELS.get(e.get("category"))
+        if not label or e.get("event_type") not in ("task.completed", "task.skipped"):
+            continue
+        if (e.get("payload_snapshot") or {}).get("completion_id") in voided:
+            continue
+        tally = counts.setdefault(label, [0, 0])
+        tally[0] += 1
+        tally[1] += e["event_type"] == "task.skipped"
+    if not counts:
+        return None
+    parts = [f"{label} ({counts[label][0]}, {counts[label][1]} skipped or refused)" if counts[label][1]
+             else f"{label} ({counts[label][0]})" for label in RECORDED_CARE_LABELS.values() if label in counts]
+    return "Also recorded today: " + ", ".join(parts) + "."
+
+
 def compose_horse_section(horse: dict, events_24h: List[dict],
                           events_7d_meds: List[dict],
                           upcoming_7d: List[dict],
-                          events_7d_all: Optional[List[dict]] = None) -> Optional[dict]:
+                          events_7d_all: Optional[List[dict]] = None,
+                          recorded_24h: Optional[List[dict]] = None) -> Optional[dict]:
     """Returns {horse_name, lines: [string], muted: bool} or None if nothing meaningful.
 
     If `events_7d_all` is provided, an optional calm 7-day pulse line may
@@ -205,6 +235,11 @@ def compose_horse_section(horse: dict, events_24h: List[dict],
     if not lines:
         return None
 
+    # The rest of the day's recorded care, counted. It joins a section; it does not make one.
+    recorded = _recorded_care_phrase(events_24h if recorded_24h is None else recorded_24h)
+    if recorded:
+        lines.append(recorded)
+
     # Optional wellness-pulse line (observational, restrained — only added
     # when there's something meaningful to say AND the section already has
     # at least one care line to anchor it).
@@ -224,22 +259,50 @@ def compose_horse_section(horse: dict, events_24h: List[dict],
 # Composition with DB context
 # ---------------------------------------------------------------------------
 
+async def _owner_updates_for(db, owner_user_id: str, now: datetime) -> List[dict]:
+    """FF-29-R009 part (b), COMMS_FEATURES=owner_update_email: the published
+    care updates this reader takes by daily email, from where their last daily
+    digest's window ended (at most DIGEST_LOOKBACK_DAYS back) or the last 24
+    hours. Read at send time, so a choice made before the digest goes out
+    decides. Only daily rows count: the weekly recap carries no owner updates."""
+    from core import owner_update_email as oue
+    if not oue.enabled():
+        return []
+    floor = now - timedelta(days=oue.DIGEST_LOOKBACK_DAYS)
+    last = await db.notification_digest_log.find_one(
+        {"owner_user_id": owner_user_id, "for_date": {"$exists": True}, "kind": {"$ne": "weekly"}},
+        {"_id": 0, "sent_at": 1, "window_until": 1}, sort=[("sent_at", -1)])
+    since = now - timedelta(hours=24)
+    anchor = (last or {}).get("window_until") or (last or {}).get("sent_at")
+    if anchor:
+        since = min(max(_parse(anchor), floor), now)
+    prefs = await db.notification_preferences.find_one({"user_id": owner_user_id}, {"_id": 0}) or {}
+    return await oue.digest_updates(db, owner_user_id, prefs, _iso(since), _iso(now))
+
+
 async def build_digest_for_owner(db, owner_user_id: str,
-                                  now: Optional[datetime] = None) -> Optional[dict]:
+                                  now: Optional[datetime] = None, updates_only: bool = False) -> Optional[dict]:
     """Build the full digest payload. Returns None if owner has no horses or
-    no meaningful updates worth sending.
+    no meaningful updates worth sending. ``updates_only``: owner updates and
+    no care sections (an owner by barn membership whose role is not owner).
     """
     now = now or _now()
     since_24h = now - timedelta(hours=24)
     since_7d = now - timedelta(days=7)
     until_7d = now + timedelta(days=7)
 
-    # 1. Find horses owned by this user
-    horses = await db.horses.find(
-        {"owner_id": owner_user_id}, {"_id": 0, "id": 1, "name": 1, "barn_id": 1},
+    # 1. Find horses owned by this user, co-owners included (founder C91)
+    from core.leasee_grants import owner_clause  # call time: harnesses stub core modules
+    horses = [] if updates_only else await db.horses.find(
+        owner_clause(owner_user_id), {"_id": 0, "id": 1, "name": 1, "barn_id": 1},
     ).to_list(50)
     if not horses:
-        return None
+        # A lessee owns no horse here but may read published updates.
+        owner_updates = await _owner_updates_for(db, owner_user_id, now)
+        if not owner_updates:
+            return None
+        return {"owner_user_id": owner_user_id, "generated_at": _iso(now), "for_date": now.date().isoformat(),
+                "sections": [], "horse_count": 0, "owner_updates": owner_updates, "updates_count": len(owner_updates)}
     horse_ids = [h["id"] for h in horses]
     owner_barn = horses[0].get("barn_id", "primary")
 
@@ -255,6 +318,20 @@ async def build_digest_for_owner(db, owner_user_id: str,
         {"_id": 0},
     ).sort("occurred_at", -1)
     events_24h = await events_24h_cursor.to_list(500)
+
+    # 2b. The rest of the day's recorded care, counted in its own read so it never crowds out the lines above;
+    # voids too, so a withdrawn record is not counted. Small projection: no titles or notes are read.
+    recorded_24h = await db.task_events.find(
+        {
+            "barn_id": owner_barn,
+            "subject_horse_ids": {"$in": horse_ids},
+            "category": {"$in": sorted(RECORDED_CARE_LABELS)},
+            "event_type": {"$in": ["task.completed", "task.skipped", "task.voided"]},
+            "occurred_at": {"$gte": _iso(since_24h)},
+        },
+        {"_id": 0, "category": 1, "event_type": 1, "subject_horse_ids": 1,
+         "payload_snapshot.completion_id": 1, "payload_snapshot.voided_completion_id": 1},
+    ).to_list(5000)
 
     # 3. Medication events over the last 7d for the "completed all this week" line
     events_7d_meds = await db.task_events.find(
@@ -301,21 +378,32 @@ async def build_digest_for_owner(db, owner_user_id: str,
         e7 = [e for e in events_7d_meds if h["id"] in (e.get("subject_horse_ids") or [])]
         e7_all = [e for e in events_7d_all if h["id"] in (e.get("subject_horse_ids") or [])]
         up = [t for t in upcoming if h["id"] in (t.get("linked_horse_ids") or [])]
-        sec = compose_horse_section(h, e24, e7, up, events_7d_all=e7_all)
+        rec = [e for e in recorded_24h if h["id"] in (e.get("subject_horse_ids") or [])]
+        sec = compose_horse_section(h, e24, e7, up, events_7d_all=e7_all, recorded_24h=rec)
         if sec:
             sections.append(sec)
 
-    if not sections:
+    owner_updates = await _owner_updates_for(db, owner_user_id, now)
+    if not sections and not owner_updates:
         return None  # caller should skip sending an empty digest
 
-    return {
+    payload = {
         "owner_user_id": owner_user_id,
         "generated_at": _iso(now),
         "for_date": now.date().isoformat(),
         "sections": sections,
         "horse_count": len(horses),
-        "updates_count": sum(len(s["lines"]) for s in sections),
+        "updates_count": sum(len(s["lines"]) for s in sections) + len(owner_updates),
     }
+    if owner_updates:
+        payload["owner_updates"] = owner_updates
+    return payload
+
+
+def _owner_update_line(item: dict) -> str:
+    from core.owner_update_email import update_title
+    when = _fmt_short(_parse(item.get("published_at"))) if item.get("published_at") else ""
+    return update_title(item.get("horse_name"), bool(item.get("corrected"))) + (f" · {when}" if when else "")
 
 
 # ---------------------------------------------------------------------------
@@ -371,6 +459,14 @@ def render_digest_html(payload: dict, app_base_url: str = "") -> str:
         for line in sec["lines"]:
             parts.append(f'<p>{line}</p>')
         parts.append('</div>')
+    if payload.get("owner_updates"):
+        # FF-29-R009: titles only, as in the one-by-one email; the text is read in the app.
+        # One email reaches an owner of any role and their guardian, so the link opens every role's own landing page.
+        updates_url = (app_base_url.rstrip("/") + "/dashboard") if app_base_url else "/dashboard"
+        parts.append('<div class="horse"><div class="horse-name">Owner updates</div>')
+        for item in payload["owner_updates"]:
+            parts.append(f'<p>{_html.escape(_owner_update_line(item))}</p>')
+        parts.append(f'<p><a class="prefs" href="{updates_url}">Open EquineSync</a></p></div>')
     settings_url = (app_base_url.rstrip("/") + "/settings") if app_base_url else "/settings"
     parts.append(
         f'<div class="footer">'
@@ -390,6 +486,12 @@ def render_digest_text(payload: dict) -> str:
         for line in sec["lines"]:
             out.append(f"  {line}")
         out.append("")
+    if payload.get("owner_updates"):
+        out.append("OWNER UPDATES")
+        for item in payload["owner_updates"]:
+            out.append(f"  {_owner_update_line(item)}")
+        out.append("  Open EquineSync.")
+        out.append("")
     out.append("Manage preferences in Settings → Notifications.")
     return "\n".join(out)
 
@@ -398,17 +500,21 @@ def render_digest_text(payload: dict) -> str:
 # Sending
 # ---------------------------------------------------------------------------
 
-async def _resolve_owner_email(db, owner_user_id: str, kind: str) -> dict:
+async def _resolve_owner_email(db, owner_user_id: str, kind: str, *, recurring: bool = False) -> dict:
     """FD-2026-09-20-03: the digest is conversational content about the
     owner's horses, so it goes through the delivery chokepoint. A 13 to 17
     owner receives it with their guardians copied; an under-13 or
     unknown-age owner's guardians receive it in their place; a held owner
-    gets nothing on this channel and the reason is returned."""
+    gets nothing on this channel and the reason is returned. Each person's
+    Email and digest switches govern mail to them (lead, 4 Nov 2026), so an
+    owner's pause leaves their guardian's copy alone. "Send me" is the owner's
+    own request, so it isn't a ``recurring`` send and only their switches step
+    aside."""
     from core.minor_communication import resolve_delivery_recipients
-    result = await resolve_delivery_recipients(
+    return await resolve_delivery_recipients(
         db, channel="email", recipient_user_ids=[owner_user_id],
-        source={"kind": kind, "id": owner_user_id}, template=None)
-    return result
+        source={"kind": kind, "id": owner_user_id}, template=None,
+        off_switches=("email_enabled", "digest_enabled"), requested_by=None if recurring else owner_user_id)
 
 
 async def _send_to_all(mailer, deliveries, *, subject: str, html: str, text: str):
@@ -425,8 +531,9 @@ async def _send_to_all(mailer, deliveries, *, subject: str, html: str, text: str
 
 async def send_digest_to_owner(db, mailer, owner_user_id: str,
                                 now: Optional[datetime] = None,
-                                dry_run: bool = False) -> dict:
-    payload = await build_digest_for_owner(db, owner_user_id, now=now)
+                                dry_run: bool = False, updates_only: bool = False, recurring: bool = False) -> dict:
+    # Passed only when set, so the plain call is unchanged for everything else.
+    payload = await build_digest_for_owner(db, owner_user_id, now=now, **({"updates_only": True} if updates_only else {}))
     if not payload:
         return {"sent": False, "reason": "no_updates"}
     owner = await db.users.find_one({"id": owner_user_id}, {"_id": 0, "email": 1, "full_name": 1})
@@ -436,21 +543,27 @@ async def send_digest_to_owner(db, mailer, owner_user_id: str,
     text = render_digest_text(payload)
     if dry_run:
         return {"sent": False, "reason": "dry_run", "preview": {"html": html, "text": text, "payload": payload}}
-    subject = f"EquineSync · Today's update on {'your horses' if payload['horse_count'] > 1 else payload['sections'][0]['horse_name']}"
-    resolution = await _resolve_owner_email(db, owner_user_id, "owner_digest")
+    if not payload["sections"]:
+        subject = "EquineSync · New updates about your horses"
+    else:
+        subject = f"EquineSync · Today's update on {'your horses' if payload['horse_count'] > 1 else payload['sections'][0]['horse_name']}"
+    resolution = await _resolve_owner_email(db, owner_user_id, "owner_digest", recurring=recurring)
     if not resolution["deliveries"]:
         return {"sent": False, "reason": (resolution["held"] or [{"reason": "held_no_address"}])[0]["reason"],
                 "delivery_recipient_policy": resolution["policy"]}
     try:
         send_res = await _send_to_all(mailer, resolution["deliveries"], subject=subject, html=html, text=text)
-        await db.notification_digest_log.insert_one({
-            "id": __import__("uuid").uuid4().hex,
-            "owner_user_id": owner_user_id,
-            "sent_at": _iso(_now()),
-            "for_date": payload["for_date"],
-            "updates_count": payload["updates_count"],
-            "result": send_res,
-        })
+        # One row per owner and day (the unique index): a second send the same day
+        # (send-me after the daily pass) updates it rather than failing after the
+        # email went, and moves the window on so the next digest does not repeat it.
+        # Where the window ended: the next digest starts there, so an update
+        # published while this one was sending is not skipped.
+        await db.notification_digest_log.update_one(
+            {"owner_user_id": owner_user_id, "for_date": payload["for_date"]},
+            {"$set": {"sent_at": _iso(_now()), "updates_count": payload["updates_count"], "result": send_res},
+             "$max": {"window_until": payload.get("generated_at") or ""},
+             "$setOnInsert": {"id": __import__("uuid").uuid4().hex}},
+            upsert=True)
         return {"sent": True, "updates_count": payload["updates_count"], "result": send_res}
     except Exception:
         logger.exception("digest send failed for owner=%s", owner_user_id)
@@ -465,27 +578,81 @@ async def already_sent_today(db, owner_user_id: str, for_date: str) -> bool:
     return bool(rec)
 
 
+async def _record_owners(db, known: Set[str]) -> List[dict]:
+    """Adults a horse's record names as owner whose account holds another role (founder, 4 Nov 2026: they get the full
+    digest and recap). Selected by the person, not the horse: a known minor is never added, nor anyone the minor rules
+    list, which includes a rider's login with no age. A working student with no age is held too (lead, 4 Nov: they are
+    often minors, and this is email). Another account with no age counts as an adult's, as it does everywhere (founder
+    C26). A failure here leaves the rest out and costs nobody else their digest."""
+    from core.barn_members import PERSON_PROJECTION, person_is_current
+    from core.horse_documents import owner_user_ids
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, known_minor
+    from core.minor_communication import resolve_minor_recipients
+    fields = {field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}
+    adults = []
+    try:
+        horses = await db.horses.find({}, {"_id": 0, "barn_id": 1, **fields}).to_list(None)
+        barns = {uid: h.get("barn_id") or "" for h in horses for uid in owner_user_ids(h)}
+        wanted = sorted(set(barns) - known)
+        columns = {**PERSON_PROJECTION, "minor_status": 1, "birthdate": 1}
+        people = await db.users.find({"id": {"$in": wanted}}, columns).to_list(len(wanted)) if wanted else []
+        for person in people:
+            uid, barn = person["id"], barns[person["id"]]
+            no_age = not (person.get("minor_status") or person.get("birthdate"))
+            if person_is_current(person) and not (no_age and person.get("role") == "working_student") \
+                    and not await known_minor(db, uid, barn) \
+                    and not await resolve_minor_recipients(db, barn_id=barn, user_ids=[uid]):
+                adults.append(person)
+    except Exception:  # noqa: BLE001 - fails closed: whoever isn't confirmed adult stays out
+        logger.exception("digest: owners on a horse record could not all be read; %d kept", len(adults))
+    return adults
+
+
 async def run_daily_digest_pass(db, mailer) -> dict:
-    """Run a pass: send to any owner who has digest_enabled=true and hasn't
-    received today's digest yet. Idempotent — safe to call multiple times.
+    """Run a pass: send to any owner who hasn't received today's digest yet,
+    and to whoever is copied, each by their own switches. Idempotent — safe to call multiple times.
     """
     today_str = _now().date().isoformat()
     # FF-04-R009: a recurring send goes only to current principals.
     owners = [o for o in await db.users.find({"role": "horse_owner"}, PRINCIPAL_STATUS_PROJECTION).to_list(500)
               if principal_is_current(o)]
+    owners += await _record_owners(db, {o["id"] for o in owners})
+    # FF-29-R009 (COMMS_FEATURES=owner_update_email): an owner by barn membership
+    # whose account role is something else reads owner updates too; they get
+    # the owner-updates part of the digest only.
+    updates_only = set()
+    from core import owner_update_email as oue
+    if oue.enabled():
+        known = {o["id"] for o in owners}
+        rows = await db.account_memberships.find(
+            {"membership_status": "active", "account_type": "facility", "role": "horse_owner",
+             "source": {"$ne": "users_mirror"}}, {"_id": 0, "user_id": 1}).to_list(2000)
+        readers = {r["user_id"] for r in rows if r.get("user_id")}
+        if oue.TRAINING_UPDATES_AVAILABLE:
+            # Training updates reach current owners whatever their account role
+            # (a minor whose login came from a student profile is a rider).
+            recent = _iso(_now() - timedelta(days=oue.DIGEST_LOOKBACK_DAYS))
+            readers |= {u for u in await db[oue.TRAINING_UPDATES].distinct(
+                "audience_user_ids", {"delivery.notice": oue.TRAINING_NOTICE, "superseded_by": None,
+                                      "published_at": {"$gt": recent}}) if u}
+        from core import owner_update_readers
+        if owner_update_readers.in_effect():
+            # C47 row 13: a guardian is told of a ward's owner update hidden from the ward. Any active link: the
+            # digest (owner_update_email) checks the link's scope and standing in full for each update.
+            readers |= {g for g in await db.guardian_links.distinct("guardian_user_id", {"status": "active"}) if g}
+        extra = sorted(readers - known)
+        if extra:
+            more = [u for u in await db.users.find({"id": {"$in": extra}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(extra))
+                    if principal_is_current(u)]
+            owners += more
+            updates_only = {u["id"] for u in more}
     sent = 0
     skipped = 0
     for o in owners:
-        prefs = await db.notification_preferences.find_one(
-            {"user_id": o["id"]}, {"_id": 0},
-        )
-        if prefs and prefs.get("digest_enabled") is False:
-            skipped += 1
-            continue
         if await already_sent_today(db, o["id"], today_str):
             skipped += 1
             continue
-        res = await send_digest_to_owner(db, mailer, o["id"])
+        res = await send_digest_to_owner(db, mailer, o["id"], updates_only=o["id"] in updates_only, recurring=True)
         if res.get("sent"):
             sent += 1
         else:
@@ -500,6 +667,8 @@ async def ensure_digest_indexes(db):
         unique=True,
         partialFilterExpression={"for_week": {"$exists": True}},
     )
+    # FF-29-R009 part (b2): the digest reads a reader's training updates by audience and time.
+    await db.training_owner_updates.create_index([("audience_user_ids", 1), ("published_at", 1)])
 
 
 # ---------------------------------------------------------------------------
@@ -570,8 +739,9 @@ async def build_weekly_recap_for_owner(db, owner_user_id: str,
     since_7d = now - timedelta(days=7)
     until_7d = now + timedelta(days=7)
 
+    from core.leasee_grants import owner_clause  # every owner field, co-owners included (founder C91)
     horses = await db.horses.find(
-        {"owner_id": owner_user_id}, {"_id": 0, "id": 1, "name": 1, "barn_id": 1},
+        owner_clause(owner_user_id), {"_id": 0, "id": 1, "name": 1, "barn_id": 1},
     ).to_list(50)
     if not horses:
         return None
@@ -685,7 +855,7 @@ async def already_sent_this_week(db, owner_user_id: str, for_week: str) -> bool:
 
 async def send_weekly_recap_to_owner(db, mailer, owner_user_id: str,
                                        now: Optional[datetime] = None,
-                                       dry_run: bool = False) -> dict:
+                                       dry_run: bool = False, recurring: bool = False) -> dict:
     payload = await build_weekly_recap_for_owner(db, owner_user_id, now=now)
     if not payload:
         return {"sent": False, "reason": "no_updates"}
@@ -698,21 +868,22 @@ async def send_weekly_recap_to_owner(db, mailer, owner_user_id: str,
         return {"sent": False, "reason": "dry_run",
                 "preview": {"html": html, "text": text, "payload": payload}}
     subject = "EquineSync · This week at the barn"
-    resolution = await _resolve_owner_email(db, owner_user_id, "owner_weekly_recap")
+    resolution = await _resolve_owner_email(db, owner_user_id, "owner_weekly_recap", recurring=recurring)
     if not resolution["deliveries"]:
         return {"sent": False, "reason": (resolution["held"] or [{"reason": "held_no_address"}])[0]["reason"],
                 "delivery_recipient_policy": resolution["policy"]}
     try:
         send_res = await _send_to_all(mailer, resolution["deliveries"], subject=subject, html=html, text=text)
-        await db.notification_digest_log.insert_one({
-            "id": __import__("uuid").uuid4().hex,
-            "owner_user_id": owner_user_id,
-            "sent_at": _iso(_now()),
-            "for_week": payload["for_week"],
-            "kind": "weekly",
-            "updates_count": payload["updates_count"],
-            "result": send_res,
-        })
+        # The daily index is unique on (owner, for_date) and not partial: a weekly
+        # row without for_date counted as null, so every week after an owner's
+        # first failed to record after the email went. Its own for_date key keeps
+        # weekly rows apart from the daily ones; one row per owner and week.
+        await db.notification_digest_log.update_one(
+            {"owner_user_id": owner_user_id, "for_week": payload["for_week"], "kind": "weekly"},
+            {"$set": {"sent_at": _iso(_now()), "updates_count": payload["updates_count"], "result": send_res,
+                      "for_date": f"week:{payload['for_week']}"},
+             "$setOnInsert": {"id": __import__("uuid").uuid4().hex}},
+            upsert=True)
         return {"sent": True, "updates_count": payload["updates_count"], "result": send_res}
     except Exception:
         logger.exception("weekly recap send failed for owner=%s", owner_user_id)
@@ -728,19 +899,14 @@ async def run_weekly_recap_pass(db, mailer, now: Optional[datetime] = None) -> d
     # FF-04-R009: a recurring send goes only to current principals.
     owners = [o for o in await db.users.find({"role": "horse_owner"}, PRINCIPAL_STATUS_PROJECTION).to_list(500)
               if principal_is_current(o)]
+    owners += await _record_owners(db, {o["id"] for o in owners})
     sent = 0
     skipped = 0
     for o in owners:
-        prefs = await db.notification_preferences.find_one(
-            {"user_id": o["id"]}, {"_id": 0},
-        )
-        if prefs and prefs.get("digest_enabled") is False:
-            skipped += 1
-            continue
         if await already_sent_this_week(db, o["id"], week_key):
             skipped += 1
             continue
-        res = await send_weekly_recap_to_owner(db, mailer, o["id"], now=now)
+        res = await send_weekly_recap_to_owner(db, mailer, o["id"], now=now, recurring=True)
         if res.get("sent"):
             sent += 1
         else:

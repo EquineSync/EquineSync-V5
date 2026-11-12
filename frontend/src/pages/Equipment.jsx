@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Plus, RefreshCw, Search, Wrench } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
@@ -12,6 +12,9 @@ import TackLoansCard from "../components/TackLoansCard";
 import { ClientTackKeptHere } from "../components/OwnerTackCard";
 import { Link } from "react-router-dom";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
+// The server's reason when it is words; a structured detail is read for its message, never rendered whole.
+const loadErrorText = (err) => { const detail = err?.response?.data?.detail;
+  return typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : ""; };
 
 const CATEGORIES = ["all", "tack", "equipment", "blanket", "vehicle", "tool"];
 const CONDITIONS = ["excellent", "good", "repair", "retired"];
@@ -22,12 +25,33 @@ const CONDITION_TONE = {
   retired: "critical",
 };
 
+// FF-25-R011: each line is said only while its feature is off here. A capability that cannot be read keeps
+// its line, so the page never claims something is available that may not be.
 const EQUIPMENT_UNAVAILABLE = [
-  "Tack setups (the pieces a horse goes in for an activity) are not available yet.",
-  "Loans, check-out and returns with a custodian are not available yet. \"Assigned to\" is a note, not custody.",
-  "Sharing a setup with a rider or guardian is not available yet.",
-  "AI comparison of equipment photos is not available yet.",
+  { feature: "setups", text: "Tack setups (the pieces a horse goes in for an activity) are not available yet." },
+  { feature: "loans", text: "Loans, check-out and returns with a custodian are not available yet. \"Assigned to\" is a note, not custody." },
+  { feature: "setups", text: "Sharing a setup with a rider or guardian is not available yet." },
+  { feature: "comparison", text: "AI comparison of equipment photos is not available yet." },
 ];
+const FEATURE_CAPABILITIES = {
+  setups: ["/tack-setups/capabilities", (c) => c?.enabled === true],
+  loans: ["/tack-loans/capabilities", (c) => c?.enabled === true],
+  comparison: ["/ai/equipment-comparison/capabilities", (c) => c?.enabled === true && c?.configured === true],
+};
+
+function useAvailableFeatures() {
+  const [available, setAvailable] = useState({});
+  useEffect(() => {
+    let live = true;
+    Object.entries(FEATURE_CAPABILITIES).forEach(([feature, [url, isOn]]) => {
+      api.get(url)
+        .then((r) => { if (live && isOn(r?.data)) setAvailable((a) => ({ ...a, [feature]: true })); })
+        .catch(() => {});  // unknown: the line stays
+    });
+    return () => { live = false; };
+  }, []);
+  return available;
+}
 
 const ADD_FIELDS = [
   { key: "name", label: "Item", required: true, placeholder: "Saddle or equipment name", full: true },
@@ -45,6 +69,8 @@ export default function Equipment() {
   // FF-20: "Report a problem" on an item, only where maintenance is switched on.
   const maintenance = useMaintenanceCapabilities();
   const canReport = Boolean(maintenance?.enabled && maintenance?.can_report);
+  const available = useAvailableFeatures();
+  const unavailable = EQUIPMENT_UNAVAILABLE.filter((line) => !available[line.feature]);
   const [records, setRecords] = useState([]);
   // B7 (equipment_owner): who owns each item, as its own record says.
   const [ownerOnRecord, setOwnerOnRecord] = useState(false);
@@ -71,24 +97,38 @@ export default function Equipment() {
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
-  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"equipment",form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
+  // A released action, accepted reviewed values and a restored draft with nothing held each read the version, then
+  // the rows, again. Only the newest load sets the rows, and only the newest version read sets the base
+  // (useWorkspaceEditor), so an older answer arriving last can't undo a newer one. A completed action reads
+  // the version before this load too (useWorkspaceEditor), so the base is never newer than the rows shown.
+  const loadRef = useRef(null);
+  const loadSeq = useRef(0);
+  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"equipment",onRejected:()=>loadRef.current?.(),onReviewAccepted:()=>loadRef.current?.(),onRestore:(saved)=>saved?.pendingCreate?undefined:loadRef.current?.(),form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
   const {capture, requestConfig} = actionEditor;
+  const actionRef = useRef(actionEditor); actionRef.current = actionEditor;
   const savingId = actionEditor.busy ? "pending" : null;
 
   const load = useCallback(async () => {
-    const current = capture();
+    const seq = ++loadSeq.current;
+    const page = capture();
+    const current = () => page() && seq === loadSeq.current;
     setLoading(true);
     setError(null);
     try {
+      // Row actions are checked against the version of the list shown: an item added (or changed) elsewhere on
+      // this page must not leave them refused as "the module changed" (found on staging, 31 Oct). The version is
+      // read before the list, so a change between the two reads is refused, never overwritten.
+      await actionRef.current.refreshSource?.();
       const r = await api.get("/feature-modules/equipment", requestConfig);
       if(current()) setRecords(r.data.records || []);
     } catch (err) {
-      if(current()) setError(err?.response?.data?.detail || "Could not load equipment.");
+      if(current()) setError(loadErrorText(err) || "Could not load equipment.");
     } finally {
       if(current()) setLoading(false);
     }
   }, [capture, requestConfig]);
 
+  loadRef.current = load;
   useEffect(() => { load(); }, [load]);
 
   const filtered = useMemo(() => {
@@ -150,7 +190,10 @@ export default function Equipment() {
         }
       />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      {/* The counts come from the list, so they show only once a read has succeeded: while one runs, or after one
+          fails, they would read 0 or stay from an older read. */}
+      {!error && !loading && (<>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6" data-testid="equipment-condition-summary">
         {CONDITIONS.map((condition) => (
           <Card key={condition} hover={false} className="p-4">
             <div className="label-eyebrow-muted mb-2 capitalize">{condition}</div>
@@ -166,18 +209,20 @@ export default function Equipment() {
           {unrecorded} {unrecorded === 1 ? "item has" : "items have"} no condition recorded.
         </p>
       )}
+      </>)}
 
       <TackLoansCard />
       <ClientTackKeptHere />
       <Card hover={false} className="mb-6 p-4">
         <div className="flex flex-col lg:flex-row gap-3 lg:items-center">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-equine-inkSoft absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-equine-inkMuted absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search item, assignment, location, tag…"
-              className="w-full bg-equine-soft border border-equine-hairline rounded-xl pl-9 pr-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac"
+              aria-label="Search equipment"
+              className="w-full bg-equine-soft border border-equine-hairline rounded-xl pl-9 pr-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac"
               data-testid="equipment-search"
             />
           </div>
@@ -202,26 +247,30 @@ export default function Equipment() {
       </Card>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading equipment…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading equipment…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Equipment unavailable</div>
             <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            {/* The items and their actions are not shown, so none is offered against a list that was not read. Add item
+                and the lending card write on their own and are not affected. The note names actions, so it is said
+                only to people who have them. */}
+            {canManage && <div className="text-[13px] text-equine-inkMuted mt-1" data-testid="equipment-load-error">The items, and the actions on them, are hidden until the list loads. Use Refresh to try again.</div>}
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <Wrench strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No tack or equipment tracked</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add saddles, blankets, vehicles, tools, or repair items.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add saddles, blankets, vehicles, tools, or repair items.</div>
           <button disabled={!canManage || actionEditor.locked} onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="equipment-empty-add">
             <Plus className="w-4 h-4" /> Add first item
           </button>
         </Empty>
       ) : filtered.length === 0 ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">No items match this search.</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">No items match this search.</div></Card>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-5">
           {filtered.map((record) => {
@@ -255,13 +304,20 @@ export default function Equipment() {
                   </Link>
                 )}
                 <div className="hairline mt-4 pt-3 flex flex-wrap items-center gap-2">
-                  {CONDITIONS.map((next) => (
+                  {/* Condition buttons only for people who can change it; the current one reads as selected (as the
+                      category chips do) instead of a faded disabled button, which measured 1.57:1. */}
+                  {canManage && CONDITIONS.map((next) => (
                     <button
                       key={next}
                       type="button"
-                      disabled={!canManage || actionEditor.disabled || next === condition}
+                      aria-pressed={next === condition}
+                      disabled={actionEditor.disabled || next === condition}
                       onClick={() => setCondition(record, next)}
-                      className="text-[11.5px] px-2.5 py-1.5 rounded-full border border-equine-hairline bg-equine-soft text-equine-inkMuted hover:text-equine-ink disabled:opacity-35 disabled:pointer-events-none"
+                      className={`text-[11.5px] px-2.5 py-1.5 rounded-full border disabled:pointer-events-none ${
+                        next === condition
+                          ? "bg-equine-navy text-white border-equine-navy"
+                          : "border-equine-hairline bg-equine-soft text-equine-inkMuted hover:text-equine-ink disabled:opacity-35"
+                      }`}
                     >
                       {next}
                     </button>
@@ -289,13 +345,15 @@ export default function Equipment() {
         testidPrefix="equipment-add"
         onCreated={load}
       />
-      {/* FF-25-R011: what this page cannot do yet, said rather than hidden. */}
-      <section aria-label="Not available yet" className="mt-8 text-[12.5px] text-equine-inkMuted" data-testid="equipment-unavailable">
-        <div className="label-eyebrow-muted mb-1">Not available yet</div>
-        <ul className="list-disc ml-5">
-          {EQUIPMENT_UNAVAILABLE.map((text) => <li key={text}>{text}</li>)}
-        </ul>
-      </section>
+      {/* FF-25-R011: what this page cannot do yet, said rather than hidden, and only while it is true. */}
+      {unavailable.length > 0 && (
+        <section aria-label="Not available yet" className="mt-8 text-[12.5px] text-equine-inkMuted" data-testid="equipment-unavailable">
+          <div className="label-eyebrow-muted mb-1">Not available yet</div>
+          <ul className="list-disc ml-5">
+            {unavailable.map((line) => <li key={line.text}>{line.text}</li>)}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }

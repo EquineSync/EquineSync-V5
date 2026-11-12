@@ -14,6 +14,9 @@ async def prepared_ai(c, db, actor, *, file=False):
            'source_id': 'synthetic-source', 'source_sha256': 'a' * 64,
            'draft_result': {'draft_inventory_candidates': [{'item_name': 'Retained original feed', 'quantity': 2}]}}
     await db.ai_draft_jobs.insert_one(job)
+    # Every real job has its source row; a draft whose source is missing reads as removed (FF-38-R014).
+    await db.ai_draft_sources.insert_one({'id': 'synthetic-source', 'user_id': actor['id'], 'barn_id': actor['barn_id'],
+                                          'status': 'inline_ready'})
     version = _output_version(job)
     opened = await c.post('/api/recovery-drafts/open', json={'adapter': 'ai_review', 'record_id': job['id'], 'source_version': version})
     assert opened.status_code == 200, opened.text

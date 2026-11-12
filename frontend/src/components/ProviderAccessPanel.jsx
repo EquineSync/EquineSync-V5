@@ -30,9 +30,9 @@ export default function ProviderAccessPanel({ testid = "provider-access-panel" }
       <div className="flex items-start justify-between gap-4 flex-wrap mb-5">
         <div>
           <div className="label-eyebrow mb-2">Provider Access</div>
-          <h2 className="font-display text-3xl text-equine-ink leading-tight">Scoped Access Map</h2>
+          <h2 className="font-display text-3xl text-equine-ink leading-tight">What you can see</h2>
           <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted max-w-2xl">
-            Provider access must stay tied to explicit grants, visit context, review state, revocation, and visible audit boundaries.
+            Your access comes from a barn inviting you for a named horse and a set period. Here is what that covers, and what is not switched on yet.
           </p>
         </div>
       </div>
@@ -50,7 +50,7 @@ export default function ProviderAccessPanel({ testid = "provider-access-panel" }
                 <StatusPill tone={TONE[item.status] || "neutral"}>{PROVIDER_ACCESS_STATUS[item.status]}</StatusPill>
               </div>
               <p className="text-[12.5px] leading-relaxed text-equine-inkMuted">{item.proof}</p>
-              <p className="mt-3 text-[12px] leading-relaxed text-equine-inkSoft">{item.nextStep}</p>
+              <p className="mt-3 text-[12px] leading-relaxed text-equine-inkMuted">{item.nextStep}</p>
             </div>
           );
         })}
@@ -58,7 +58,7 @@ export default function ProviderAccessPanel({ testid = "provider-access-panel" }
 
       <div className="mt-4 rounded-lg border border-equine-hairline bg-white/55 p-4" data-testid="provider-access-stop-rules">
         <div className="text-[10.5px] uppercase tracking-[0.2em] text-equine-inkMuted font-semibold mb-3">
-          Stop Rules
+          What this does not include
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {PROVIDER_ACCESS_STOP_RULES.map((rule) => (

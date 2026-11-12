@@ -124,12 +124,12 @@ export default function SubscriptionSuccess() {
         </div>
 
         {!sub && polls < 5 && (
-          <div className="mt-5 flex items-center gap-2 text-[11.5px] text-equine-inkSoft" data-testid="success-polling">
+          <div className="mt-5 flex items-center gap-2 text-[11.5px] text-equine-inkMuted" data-testid="success-polling">
             <RefreshCw className="w-3 h-3 animate-spin" /> Waiting for Stripe webhook confirmation…
           </div>
         )}
         {sessionId && (
-          <div className="mt-3 text-[10.5px] text-equine-inkSoft font-mono" data-testid="success-session-ref">
+          <div className="mt-3 text-[10.5px] text-equine-inkMuted font-mono" data-testid="success-session-ref">
             Session ref: {sessionId.slice(0, 18)}…
           </div>
         )}

@@ -69,7 +69,12 @@ def summarize_invoices(rows, *, barn_id, as_of=None):
             group["aging_status"] = "unavailable"
             group["aging_review_count"] += 1
         elif aging["state"] == "past_due":
-            group["overdue_cents"] += quote["buyer_price_cents"]
+            # FF-34-R005 C2: an open dispute's share is not overdue; the undisputed share of the
+            # fee-inclusive price is (BPF-REQ-053).
+            disputed = p.get("disputed_amount_cents") if type(p.get("disputed_amount_cents")) is int else 0
+            undisputed = max(0, cents - disputed)
+            group["overdue_cents"] += quote["buyer_price_cents"] if undisputed == cents else (
+                quote["buyer_price_cents"] * undisputed // cents if cents else 0)
         if group["next_due_date"] is None or raw_day < group["next_due_date"]:
             group["next_due_date"] = raw_day
     for group in groups.values():

@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import os
 from typing import Any, Mapping
+from urllib.parse import urlsplit
+
+from core.logging_config import mask_token_paths
 
 _SENSITIVE_KEYS = (
     "authorization",
@@ -22,7 +25,12 @@ _SENSITIVE_KEYS = (
     "docusign",
     "storage_access_key",
     "storage_secret",
+    # Assist reads: the stated reason often names a person (X-Assist-Reason / X-Assist-Case-Ref).
+    "x-assist",
 )
+# Assist reads (FD-31): the query string can carry a person's email or name (search) or the
+# reason and reference from an older client, so it never leaves in an event.
+_ASSIST_PATH = "/admin/portal/assist"
 
 
 def sentry_configured(env: Mapping[str, str] | None = None) -> bool:
@@ -48,17 +56,43 @@ def _redact_mapping(value: Any) -> Any:
 # Frames whose local variables can hold OAuth tokens or client secrets (FF-05-R009
 # inbox import and the HTTP client it calls): their variables are dropped from
 # every event, whatever their names.
+# Rider health (FF-48-R005) is consumer health data: its frames lose their variables wherever they run (export,
+# account deletion), and so does every frame of a request to the routes below, because FastAPI's own frames hold the
+# parsed body too.
 _NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "core.attio_leads", "routes.public_leads",
-                      "httpx", "httpcore")
+                      "httpx", "httpcore", "core.rider_health", "routes.rider_health")
+# Requests whose body or working data can carry rider-health readings: no request body and no frame variables are
+# sent for them, from any module. The account export carries the person's readings in its working data.
+# A share link's token is a working bearer token (FF-31-R006): the route's frames hold it as a variable, so they
+# send none, like the paths above.
+_NO_DATA_PATHS = ("/api/rider-health", "/api/account/export", "/api/shared-horse-document")
+
+
+def _is_no_data_request(event: dict[str, Any]) -> bool:
+    url = str((event.get("request") or {}).get("url") or "")
+    path = urlsplit(url).path if url else ""
+    names = (path, str(event.get("transaction") or ""))
+    return any(name == p or name.startswith(p + "/") for name in names for p in _NO_DATA_PATHS)
 
 
 def _drop_sensitive_frame_vars(event: dict[str, Any]) -> None:
+    # An assist read's frames hold its reason (route locals, the ASGI scope's raw headers and
+    # query string), so an error during one keeps no frame variables at all; nor does a request
+    # that can carry rider-health readings.
+    assist = _ASSIST_PATH in str((event.get("request") or {}).get("url") or "")
+    every_frame = assist or _is_no_data_request(event)
     for section in ("exception", "threads"):
         for value in (event.get(section) or {}).get("values") or []:
             for frame in ((value or {}).get("stacktrace") or {}).get("frames") or []:
                 module = str(frame.get("module") or "")
-                if any(module == name or module.startswith(name + ".") for name in _NO_LOCALS_MODULES):
+                if every_frame or any(module == name or module.startswith(name + ".") for name in _NO_LOCALS_MODULES):
                     frame.pop("vars", None)
+
+
+def _drop_request_body(event: dict[str, Any]) -> None:
+    request = event.get("request")
+    if isinstance(request, dict) and "data" in request and _is_no_data_request(event):
+        request["data"] = "[Filtered]"
 
 
 _GOOGLE_HOSTS = ("googleapis.com", "accounts.google.com")
@@ -74,30 +108,74 @@ def _scrub_google_http(data: Any) -> None:
             data[key] = "[Filtered]"
 
 
+def _mask_crumb(crumb: dict[str, Any]) -> None:
+    """A share-link token never leaves in a breadcrumb: its message, or any text in its data (FF-31-R006)."""
+    if isinstance(crumb.get("message"), str):
+        crumb["message"] = mask_token_paths(crumb["message"])
+    data = crumb.get("data")
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if isinstance(value, str):
+                data[key] = mask_token_paths(value)
+
+
 def _before_breadcrumb(crumb: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
     _scrub_google_http(crumb.get("data"))
+    _mask_crumb(crumb)
     return crumb
 
 
-def _before_send_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
-    for span in event.get("spans") or []:
-        _scrub_google_http(span.get("data"))
-    return event
-
-
-def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
-    _drop_sensitive_frame_vars(event)
-    for crumb in (event.get("breadcrumbs") or {}).get("values") or []:
-        _scrub_google_http(crumb.get("data"))
+def _scrub_request(event: dict[str, Any]) -> None:
     request = event.get("request") or {}
+    # FF-31-R006: a share link's token never leaves in the request URL or the transaction name.
+    if isinstance(request.get("url"), str):
+        request["url"] = mask_token_paths(request["url"])
+    if isinstance(event.get("transaction"), str):
+        event["transaction"] = mask_token_paths(event["transaction"])
     headers = request.get("headers") or {}
     if isinstance(headers, dict):
         for key in list(headers):
             if any(marker in str(key).lower() for marker in _SENSITIVE_KEYS):
                 headers[key] = "[Filtered]"
+            elif isinstance(headers[key], str):
+                # a later request's Referer can carry a share link (FF-31-R006)
+                headers[key] = mask_token_paths(headers[key])
+    if _ASSIST_PATH in str(request.get("url") or "") and request.get("query_string"):
+        request["query_string"] = "[Filtered]"
+
+
+def _before_send_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    for span in event.get("spans") or []:
+        _scrub_google_http(span.get("data"))
+    _scrub_request(event)
+    _drop_request_body(event)
+    return event
+
+
+def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    _drop_sensitive_frame_vars(event)
+    _drop_request_body(event)
+    for crumb in (event.get("breadcrumbs") or {}).get("values") or []:
+        _scrub_google_http(crumb.get("data"))
+        _mask_crumb(crumb)
+    _scrub_request(event)
     event["extra"] = _redact_mapping(event.get("extra") or {})
     event["contexts"] = _redact_mapping(event.get("contexts") or {})
     return event
+
+
+def _before_send_log(log: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    """Sentry Logs (enable_logs): a share-link token never leaves in a log's body or attributes (FF-31-R006). Only
+    ``sentry_sdk.logger`` calls reach Sentry Logs today: stdlib logging does not (LoggingIntegration's
+    capture_sentry_logs is off), so this covers those calls and any future capture_sentry_logs=True."""
+    if isinstance(log.get("body"), str):
+        log["body"] = mask_token_paths(log["body"])
+    attributes = log.get("attributes")
+    if isinstance(attributes, dict):
+        for key, value in attributes.items():
+            if isinstance(value, str):
+                attributes[key] = mask_token_paths(value)
+    return log
 
 
 def _traces_sampler(sampling_context: dict[str, Any]) -> float:
@@ -126,6 +204,7 @@ def init_sentry() -> bool:
         before_send=_before_send,
         before_breadcrumb=_before_breadcrumb,
         before_send_transaction=_before_send_transaction,
+        before_send_log=_before_send_log,
         enable_logs=True,
     )
     sentry_sdk.set_tag("service", "equinesync-api")

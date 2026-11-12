@@ -7,6 +7,7 @@ without disturbing existing Emergent-built routes.
 """
 from __future__ import annotations
 
+import math
 import re
 import json
 from html import escape
@@ -19,10 +20,12 @@ from pydantic import BaseModel, Field
 
 from core import automation_visibility as automation_access
 from core import minor_communication as minor_comms
+from core import leasee_grants as fd08
 from core.permissions import ADMIN_ROLES, STAFF_ROLES, STAFF_ASSIGNMENT_TARGET_ROLES, can, require_capability, require_permission
 from core import launch_migrations
 from pymongo.errors import DuplicateKeyError
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+from core import health_module_fence as health_fence
 from core import barn_scope, billing_access, facility_locations, invoice_aging, payroll_rules, tack_loans, turnout_plans
 from core.training_projection import owner_plan_summary, owner_ride_summary, owner_show_summary, owner_training_summary
 from storage import build_key, get_provider, validate_upload
@@ -45,6 +48,7 @@ def _require_module_permission(user, mod, action="read"):
 
 def _expense_report_rows(records):
     """Legacy expense input is USD unless an explicit currency is recorded."""
+    from core.expense_corrections import report_fields
     rows = []
     identities = [record.get("id") for record in records]
     for record in records:
@@ -53,6 +57,7 @@ def _expense_report_rows(records):
                "spent_at": data.get("spent_at") or record.get("created_at"),
                "memo": data.get("notes") or "", "attachment_url": data.get("receipt_url") or "",
                "currency": str(data.get("currency") or "USD").upper(), "amount_cents": None, "collection_hold": None}
+        row.update(report_fields(record))  # FF-36-R005: a corrected expense keeps showing what was first recorded
         try:
             if not record.get("id") or identities.count(record["id"]) != 1: raise ValueError()
             raw = data.get("amount")
@@ -72,7 +77,7 @@ def _financial_report_summary(invoices, expenses, *, as_of=None, truncated=False
     # mutate persisted rows or label a historical report day as live now.
     invoices = [{**row, "aging_projection": invoice_aging.for_report(row.get("aging_projection"), as_of)} for row in invoices]
     keys = ("issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents",
-            "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents")
+            "recorded_credit_cents", "recorded_discount_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents")
     groups = {}; held = int(truncated)
     def group(currency):
         return groups.setdefault(currency, {"currency": currency, **{k: 0 for k in keys},
@@ -91,7 +96,9 @@ def _financial_report_summary(invoices, expenses, *, as_of=None, truncated=False
             if aging.get("state") not in {"current", "due", "past_due"}:
                 g["aging_status"] = "unavailable"; g["aging_review_count"] += 1
             elif aging["state"] == "past_due":
-                g["overdue_service_amount_cents"] += row["remaining_service_amount_cents"]
+                # FF-34-R005 C2: an open dispute's amount is not overdue; the undisputed rest is (BPF-REQ-053).
+                disputed = row.get("disputed_amount_cents") if type(row.get("disputed_amount_cents")) is int else 0
+                g["overdue_service_amount_cents"] += max(0, row["remaining_service_amount_cents"] - disputed)
     for row in expenses:
         if row.get("collection_hold"): held += 1; continue
         group(row["currency"])["expense_amount_cents"] += row["amount_cents"]
@@ -118,6 +125,15 @@ def _now_iso() -> str:
 
 class FeatureRecordIn(BaseModel):
     data: Dict[str, Any] = Field(default_factory=dict)
+    reason: Optional[str] = Field(None, max_length=500)   # a dose record's correction says why (C59); others ignore it
+
+
+class ExpenseReviewIn(BaseModel):
+    seen_updated_at: Optional[str] = Field(None, max_length=64)   # FF-36-R005: the version the reviewer looked at
+
+
+class FeatureArchiveIn(BaseModel):
+    reason: Optional[str] = Field(None, max_length=500)
 
 
 class CustomReportIn(BaseModel):
@@ -264,6 +280,7 @@ MODULES: Dict[str, Dict[str, Any]] = {
             {"key": "horse_name", "label": "Horse", "type": TEXT},
             {"key": "owner_name", "label": "Owner", "type": TEXT},
             {"key": "notes", "label": "Notes", "type": TEXTAREA},
+            {"key": "lesson_id", "label": "Lesson", "type": TEXT},  # FF-19-R005: core/arena_requests checks it
         ],
         ["Owner-visible arena availability", "Rental duration tracking", "Approved request booking"],
     ),
@@ -445,7 +462,7 @@ MODULES: Dict[str, Dict[str, Any]] = {
     ),
     "forms-signatures": _module(
         "forms-signatures", "Communication", "Forms & Signatures", "digital_forms",
-        "communication:read", "communication:write",
+        "document_forms:read", "document_forms:write",
         [
             {"key": "form_name", "label": "Form", "type": TEXT, "required": True},
             {"key": "recipient_name", "label": "Recipient", "type": TEXT},
@@ -585,7 +602,6 @@ MODULES: Dict[str, Dict[str, Any]] = {
             {"key": "suggestion_type", "label": "Type", "type": SELECT, "options": ["care_summary", "health_risk", "schedule_reminder", "owner_update", "billing_recommendation"]},
             {"key": "subject", "label": "Subject", "type": TEXT, "required": True},
             {"key": "summary", "label": "Summary", "type": TEXTAREA, "required": True},
-            {"key": "confidence", "label": "Confidence", "type": NUMBER},
             {"key": "status", "label": "Status", "type": SELECT, "options": ["draft", "reviewed", "approved", "dismissed"]},
         ],
         ["AI-generated care summaries", "Health-risk alerts", "Natural-language reporting"],
@@ -667,12 +683,28 @@ def _exact_name_query(name: Optional[str]) -> Dict[str, str]:
     return {"$regex": f"^{re.escape(name or '')}$", "$options": "i"}
 
 
+def _not_finite(value: Any) -> bool:
+    try:
+        return not math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+    except OverflowError:
+        return True
+
+
 def _validate_record(mod: Dict[str, Any], data: Dict[str, Any]):
     if not isinstance(data, dict) or not data:
         raise HTTPException(422, "Record data is required")
     missing = [key for key in _required_fields(mod) if data.get(key) in (None, "")]
     if missing:
         raise HTTPException(422, f"Missing required field(s): {', '.join(missing)}")
+
+
+def _require_finite_numbers(mod: Dict[str, Any], sent: Dict[str, Any]):
+    # Only what this request sent: a value already stored must not stop an edit of another field.
+    for field in mod["fields"]:
+        if field.get("type") == NUMBER and _not_finite(sent.get(field["key"])):
+            raise HTTPException(422, f"{field['label']} must be a number")
 
 
 def _split_id_list(value: Any) -> List[str]:
@@ -967,6 +999,74 @@ def _versions_required(module_key: str) -> bool:
             or (module_key in {"stall-map", "pasture-schedule"} and facility_features.enabled("locations")))
 
 
+# The workspace editor's pages whose save reads only, until it marks request.state.editor_write_started: every step of
+# update_record and archive_record before that mark returns early or reads for these modules. A refusal there releases
+# the person's held action (core/editor_commands.ModuleActionNotApplied). Check those steps before adding a module.
+SAVES_THAT_MARK_THEIR_WRITE = frozenset({"arena-schedule", "equipment"})
+
+
+MEDICATION_LOG_MODULE = "medication-logs"
+# FF-10-R003 / C59: a Health Care Logs entry is a dose record once it carries an outcome; before that it is a plan.
+MEDICATION_LOG_OUTCOMES = frozenset({"administered", "missed", "held"})
+
+
+MEDICATION_LOG_STATUSES = frozenset({"scheduled"}) | MEDICATION_LOG_OUTCOMES
+
+
+def _check_medication_log_status(module_key: str, sent: Dict[str, Any]) -> None:
+    """A status a request sends must be one of the four, exactly: another word would never count as a dose record."""
+    status = sent.get("status") if isinstance(sent, dict) else None
+    if module_key == MEDICATION_LOG_MODULE and "status" in sent and (
+            not isinstance(status, str) or status not in MEDICATION_LOG_STATUSES):
+        raise HTTPException(422, "Medication log status must be scheduled, administered, missed or held")
+
+
+def _expense_corrections_on() -> bool:
+    from core import finance_features
+    return finance_features.enabled(finance_features.EXPENSE_CORRECTIONS)
+
+
+def _is_dose_record(module_key: str, data: Any) -> bool:
+    return (module_key == MEDICATION_LOG_MODULE and isinstance(data, dict)
+            and str(data.get("status") or "").strip().lower() in MEDICATION_LOG_OUTCOMES)
+
+
+def _was_dose_record(module_key: str, existing: Dict[str, Any]) -> bool:
+    """A record stays a dose record once it was one: setting it back to a plan never frees it from C59."""
+    return module_key == MEDICATION_LOG_MODULE and (
+        _is_dose_record(module_key, existing.get("data"))
+        or any(existing.get(key) for key in ("recorded_by", "recorded_at", "corrections")))
+
+
+def _changed_keys(previous: Dict[str, Any], data: Dict[str, Any]) -> List[str]:
+    """Keys whose value or presence differs: a key added as null is a change."""
+    return sorted(key for key in set(previous) | set(data)
+                  if (key in previous) != (key in data) or previous.get(key) != data.get(key))
+
+
+def _dose_correction(module_key: str, existing: Dict[str, Any], data: Dict[str, Any], user: Dict[str, Any],
+                     reason: Optional[str], *, now: str) -> Optional[Dict[str, Any]]:
+    """The fields a Health Care Logs change adds (C59). A dose record changes only by its recorder within 24 hours, or
+    by barn management, with a reason, and keeps what it held before; a plan becoming a dose record says who recorded
+    it and when. ``None`` for any other module."""
+    if module_key != MEDICATION_LOG_MODULE:
+        return None
+    from core import dose_corrections
+    previous = existing.get("data") or {}
+    changed = _changed_keys(previous, data)
+    if not changed:
+        return {}   # the route writes nothing
+    if _was_dose_record(module_key, existing):
+        dose_corrections.require_corrector(user, recorded_by=existing.get("recorded_by"),
+                                           recorded_at=existing.get("recorded_at"))
+        why = dose_corrections.require_reason(reason)
+        entry = dose_corrections.entry(previous, data, user, action="corrected", reason=why, at=now, keys=changed)
+        return {"corrections": [*(existing.get("corrections") or []), entry]}
+    if _is_dose_record(module_key, data):   # first recorded now; a recorder once stamped is never replaced
+        return {"recorded_by": user["id"], "recorded_at": now}
+    return {}
+
+
 def _expected_record_version(module_key: str, request: Request, existing: Dict[str, Any]) -> Optional[str]:
     from core import onboarding_commands as commands
     expected = getattr(request.state, "editor_record_version", None)
@@ -1049,7 +1149,7 @@ def _entry_hours(data: Dict[str, Any]) -> Dict[str, Any]:
     except (TypeError, ValueError):
         return {"hours": None, "state": "invalid"}
     worked = ((end - start).total_seconds() / 3600) - (break_minutes / 60)
-    if break_minutes < 0 or worked < 0:
+    if not math.isfinite(break_minutes) or break_minutes < 0 or worked < 0:  # NaN passes both comparisons
         return {"hours": None, "state": "invalid"}
     return {"hours": round(worked, 2), "state": "complete"}
 
@@ -1127,6 +1227,14 @@ def _calendar_event(*, source: str, record: Dict[str, Any], title: str, start: O
         "description": description,
         **stamp,
     }
+
+
+# FF-40-R003: the calendar export is one-way. Nothing reads a calendar back and
+# there is no two-way sync, so the export says exactly that.
+CALENDAR_EXPORT_DIRECTION = (
+    "One-way export: import this .ics file into your calendar. Changes made in your "
+    "calendar do not come back to EquineSync, and later changes here need a new export."
+)
 
 
 def _events_to_ics(events: List[Dict[str, Any]]) -> str:
@@ -1210,18 +1318,44 @@ def _share_payload(share: Dict[str, Any], *, owner_view: bool) -> Dict[str, Any]
 
 
 def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any]], pastures: List[Dict[str, Any]], owner_view: bool = False,
-                            visible_horse_names: Optional[Set[str]] = None) -> Dict[str, Any]:
+                            visible_horse_names: Optional[Set[str]] = None, ids: Any = None,
+                            visible_horse_ids: Optional[Set[str]] = None, apart: bool = True) -> Dict[str, Any]:
     """visible_horse_names: for an owner view, the normalized names of the
     reader's own horses (FD-2026-09-09-24: owners see what they are granted,
-    not the whole barn). None leaves every horse visible (staff)."""
-    def visible(name: Any) -> bool:
+    not the whole barn). None leaves every horse visible (staff).
+
+    ids (FF-18-R003): a core.location_ids.Index. Each row's horse is then matched
+    by id (core.location_ids: a stored id, else a name exactly one current horse
+    goes by), an owner sees the rows whose horse is in visible_horse_ids, a row
+    tied to no one horse is shown to no owner, and staff see such a row marked
+    name_shared when more than one horse goes by its name. apart
+    (FACILITY_FEATURES=location_ids): staff also see two horses of the same name
+    apart, and rows carry their horse ids."""
+    from core import location_ids
+
+    def visible(name: Any, hid: Optional[str] = None) -> bool:
+        if ids is not None and visible_horse_ids is not None:
+            return hid is not None and hid in visible_horse_ids
         return visible_horse_names is None or str(name or "").strip().lower() in visible_horse_names
+
+    def place_key(name: Any, hid: Optional[str]) -> str:
+        return f"id:{hid}" if hid and ids is not None and apart else str(name).strip().lower()
+
+    def matched(row: Dict[str, Any], name: Any, hid: Optional[str]) -> Dict[str, Any]:
+        if ids is None:
+            return row
+        if apart:
+            row["horse_id"] = hid
+        if not owner_view and hid is None and ids.shared(name):
+            row["name_shared"] = True  # more than one horse of the barn goes by this name: not matched to either
+        return row
 
     stall_rows = []
     horse_locations: Dict[str, Dict[str, Any]] = {}
     for record in stalls:
         data = record.get("data") or {}
-        if not visible(data.get("horse_name")):
+        hid = location_ids.stall_horse(record, ids) if ids is not None else None
+        if not visible(data.get("horse_name"), hid):
             continue
         row = {
             "id": record.get("id"),
@@ -1235,15 +1369,18 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
         }
         if not owner_view:
             row["notes"] = data.get("notes") or ""
-        stall_rows.append(row)
+        stall_rows.append(matched(row, row["horse_name"], hid))
         if row["horse_name"]:
-            horse_locations[str(row["horse_name"]).strip().lower()] = row
+            horse_locations[place_key(row["horse_name"], hid)] = row
 
     pasture_rows = []
     for record in pastures:
         data = record.get("data") or {}
-        horses = [name for name in _split_horse_names(data.get("horse_names")) if visible(name)]
-        if visible_horse_names is not None and not horses:
+        names = _split_horse_names(data.get("horse_names"))
+        named = list(zip(names, location_ids.pasture_horses(record, names, ids) if ids is not None else [None] * len(names)))
+        named = [(name, hid) for name, hid in named if visible(name, hid)]
+        horses = [name for name, _ in named]
+        if (visible_horse_names is not None or visible_horse_ids is not None) and not horses:
             continue
         row = {
             "id": record.get("id"),
@@ -1257,8 +1394,10 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
         }
         if not owner_view:
             row["weather_rule"] = data.get("weather_rule") or ""
+        if ids is not None and apart:
+            row["horse_ids"] = [hid for _, hid in named]
         pasture_rows.append(row)
-        for horse_name in horses:
+        for horse_name, hid in named:
             if row["status"] not in ("active", "planned", "weather_hold"):
                 continue
             turnout = {
@@ -1270,10 +1409,11 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
                 "end_time": row["end_time"],
                 "status": row["status"],
             }
+            matched(turnout, horse_name, hid)
             # FF-18-R003: only a turnout marked active says where the horse is
             # now. A planned or weather-held one is a plan, shown beside the
             # stall assignment rather than replacing it.
-            key = str(horse_name).strip().lower()
+            key = place_key(horse_name, hid)
             current = horse_locations.get(key)
             if row["status"] == "active" or current is None:
                 kept = ({"planned_turnout": current["planned_turnout"]} if current and current.get("planned_turnout")
@@ -1283,6 +1423,13 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
             else:
                 horse_locations[key] = {**current, "planned_turnout": turnout}
 
+    if ids is not None and not owner_view:
+        # A name with an unlinked row is marked on its horse entry whichever row the entry shows; a copy, so the
+        # linked stall row it may be keeps its own (unmarked) state in the stall list.
+        unlinked = {place_key(r.get("horse_name"), None) for r in stall_rows if r.get("name_shared")}
+        for key, entry in list(horse_locations.items()):
+            if key in unlinked and not entry.get("name_shared"):
+                horse_locations[key] = {**entry, "name_shared": True}
     return {
         "share": _share_payload(share, owner_view=owner_view),
         "share_state": _share_state(share, owner_view=owner_view),
@@ -1468,7 +1615,11 @@ async def _apply_group_message_minor_rules(db, user: Dict[str, Any], module_key:
         # FD-2026-09-20-02: a restricted adult-minor pair is refused before the rule runs.
         from core import minor_contact_restrictions as mcr
         await mcr.enforce_for_sender(db, actor_user=user, resolved=resolved)
-        recipient_ids, policy = minor_comms.apply_recipient_list_rules(recipient_ids, resolved)
+        # Founder C47: the sender picked these people, so one who may not message a minor is refused.
+        from core import minor_sender_policy
+        await minor_sender_policy.require_may_message(db, barn_id=barn_id, user=user,
+                                                      minors=minor_sender_policy.minors_among(resolved, user.get("id")))
+        recipient_ids, policy = minor_comms.apply_recipient_list_rules(recipient_ids, resolved, drop_withheld_guardians=True)
         normalized["recipient_user_ids"] = recipient_ids
         if policy:
             normalized["minor_recipient_policy"] = policy
@@ -1537,12 +1688,17 @@ async def _owned_horse_ids_for_user(db, user: Dict[str, Any], barn_id: str) -> L
         clauses.extend([
             {"owner_user_id": user_id},
             {"owner_user_ids": user_id},
-            {"guardian_user_id": user_id},
-            {"guardian_user_ids": user_id},
             {"rider_user_id": user_id},
             {"rider_user_ids": user_id},
-            {"lessee_user_ids": user_id},  # FD-08 leasee grants
+            fd08.lessee_ids_clause(await fd08.leased_horse_ids(db, user)),  # FD-08, through the lease (FF-07-R004)
         ])
+        # A parent reaches a minor owner's horse as a verified guardian, through a link that stands; the horse
+        # record's guardian fields alone are not enough (founder B7-5; lead, 1 Nov 2026).
+        if str(user.get("role") or "").lower() == "parent":
+            from core import care_item_instructions as cii  # read when used: harnesses stub core modules
+            guarded = await cii.guardian_horse_ids(db, user, barn_id)
+            if guarded:
+                clauses.append({"id": {"$in": guarded}})
     horse_docs = await db.horses.find(
         {"barn_id": barn_id, "$or": clauses},
         {"_id": 0, "id": 1},
@@ -1593,16 +1749,41 @@ def _owner_announcement_clauses(user: Dict[str, Any]) -> List[Dict[str, Any]]:
         "data.parent_user_ids",
     )
     clauses = [{field: user_id} for field in targeted_fields]
-    if user.get("role") == "horse_owner":
+    if user.get("role") == "horse_owner" and not user.get("minor_reader"):
+        # Founder C47: an announcement to every owner is not addressed with a minor owner's guardian.
         clauses.append({"data.audience": "owners"})
     return clauses
 
 
+# FF-31-R006: the fields that name a horse on a record, as core.health_module_fence.ID_FIELDS. Only the singular two
+# open a record to the horse's owner, as before; any of them can close one.
+_OPENING_HORSE_FIELDS = ("horse_id", "data.horse_id")
+_NAMING_HORSE_FIELDS = ("horse_id", "horse_ids", "data.horse_id", "data.horse_ids")
+_NO_HORSE = [None, "", []]
+
+
+def _names_only(field: str, allowed: List[Any]) -> Dict[str, Any]:
+    """``field`` is absent, empty, or names only horses in ``allowed``, whether it holds one id or a list."""
+    return {"$and": [{field: {"$not": {"$elemMatch": {"$nin": allowed}}}},
+                     {"$or": [{field: {"$exists": False}}, {field: {"$type": "array"}}, {field: {"$in": allowed}}]}]}
+
+
 def _owner_horse_context_clauses(owner_ids: List[str], horse_ids: List[str], user_id: Optional[str]) -> List[Dict[str, Any]]:
-    clauses = _owner_account_clauses(owner_ids, user_id)
+    """The ``$or`` alternatives an owner (or parent) reads a horse-context record through.
+
+    FF-31-R006: a record that names a horse is read only while every horse it names is the reader's, so the seller
+    of a horse, or anyone named on it, stops reading it once the horse is no longer theirs. The person fields (who a
+    record was addressed to, or shared with) open a record that names no horse or only the reader's own horses. As
+    in core.health_module_fence, a horse field a client sent can close a row; as before, horse_id and data.horse_id
+    also open one to the horse's owners."""
+    clauses: List[Dict[str, Any]] = []
+    allowed = list(horse_ids) + _NO_HORSE
+    person = _owner_account_clauses(owner_ids, user_id)
+    if person:
+        clauses.append({"$and": [{"$or": person}, *(_names_only(f, allowed) for f in _NAMING_HORSE_FIELDS)]})
     if horse_ids:
-        for field in ("horse_id", "data.horse_id"):
-            clauses.append({field: {"$in": horse_ids}})
+        clauses.append({"$and": [{"$or": [{f: {"$in": horse_ids}} for f in _OPENING_HORSE_FIELDS]},
+                                 *(_names_only(f, allowed) for f in _NAMING_HORSE_FIELDS)]})
     return clauses
 
 
@@ -1654,17 +1835,19 @@ async def _staff_user_lookup(db, user: Dict[str, Any], staff_user_id: Optional[s
                              require_current: bool = True) -> Optional[Dict[str, Any]]:
     if not staff_user_id:
         return None
+    fence = {
+        "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
+        "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)},
+    } if require_current else {}
     row = await db.users.find_one(
-        {
-            "id": staff_user_id,
-            "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
-            "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)},
-        },
+        {"id": staff_user_id, **fence},
         {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "email": 1, "role": 1},
     )
     # FF-22-R008: a suspended, pending or ended account takes no new shifts,
     # handoffs or time entries. Its existing records keep their stable id and
-    # stay editable (require_current=False), so they can still be closed out.
+    # stay editable (require_current=False), so they can still be closed out,
+    # including a guest's clock-in and those of staff whose home barn has moved:
+    # the caller only passes False for an id already on a record of this barn.
     if not row or (require_current and not principal_is_current(row)):
         return None
     return {key: row.get(key) for key in ("id", "full_name", "email", "role")}
@@ -1673,14 +1856,10 @@ async def _staff_user_lookup(db, user: Dict[str, Any], staff_user_id: Optional[s
 async def _trainer_user_lookup(db, user: Dict[str, Any], trainer_user_id: Optional[str]) -> Optional[Dict[str, Any]]:
     if not trainer_user_id:
         return None
-    return await db.users.find_one(
-        {
-            "id": trainer_user_id,
-            "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
-            "role": "trainer",
-        },
-        {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1},
-    )
+    from core.barn_members import member_rows
+    rows = await member_rows(db, user.get("barn_id") or DEFAULT_BARN_ID, {"trainer"}, [trainer_user_id],
+                             {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1})
+    return rows[0] if rows else None
 
 
 async def _horse_lookup(db, user: Dict[str, Any], horse_id: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -1746,6 +1925,7 @@ async def _normalize_training_plan_identity_data(
     data: Dict[str, Any],
     *,
     creating: bool = False,
+    previous: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     normalized = dict(data or {})
     if module_key != "training-plans":
@@ -1765,17 +1945,51 @@ async def _normalize_training_plan_identity_data(
         normalized["horse_name"] = horse.get("name") or horse["id"]
 
     trainer_user_id = normalized.get("trainer_user_id")
-    if (user.get("role") or "").strip().lower() == "trainer":
+    from core.training_plan_notes import MANAGEMENT_ROLES, plan_holder
+    role = (user.get("role") or "").strip().lower()
+    manages = role in MANAGEMENT_ROLES  # anyone else with training:write holds it by delegation
+    holder = (previous or {}).get("trainer_user_id")
+    # A plan another trainer holds isn't taken by naming yourself or clearing them: may_set would then read the new name as
+    # its only trainer, and the holder's private notes could reach owners. Moving a plan is management's.
+    if role == "trainer":
         if trainer_user_id and trainer_user_id != user.get("id"):
             raise HTTPException(403, "Trainer can only assign their own trainer id")
+        if plan_holder(previous or {}) not in (None, "", user.get("id")):
+            raise HTTPException(403, "This plan belongs to another trainer. Barn management can move it.")
         trainer_user_id = user.get("id")
         normalized["trainer_user_id"] = trainer_user_id
+    elif not manages and previous is None:
+        from core.training_programs import _delegated_trainers  # call time: harnesses stub core modules
+        if not isinstance(trainer_user_id, str) or trainer_user_id not in await _delegated_trainers(db, user):
+            raise HTTPException(403, "A plan can only be created for a trainer who delegated to you.")
+    elif not manages and (trainer_user_id or None) != (holder or None):
+        raise HTTPException(403, "Barn management can move this plan.")
     if trainer_user_id:
         trainer = await _trainer_user_lookup(db, user, trainer_user_id)
-        if not trainer:
+        if trainer:
+            normalized["trainer_user_id"] = trainer["id"]
+            normalized["trainer_name"] = trainer.get("full_name") or trainer.get("email") or trainer["id"]
+        elif previous is not None and previous.get("trainer_user_id") == trainer_user_id and previous.get("horse_id") == horse_id:
+            # Only a newly named trainer must be here now: a plan stays editable after its trainer leaves,
+            # on its own horse, and keeps the name recorded for them.
+            normalized.pop("trainer_name", None)
+            if previous.get("trainer_name"):
+                normalized["trainer_name"] = previous["trainer_name"]
+        else:
             raise HTTPException(422, "Unknown trainer for training plan")
-        normalized["trainer_user_id"] = trainer["id"]
-        normalized["trainer_name"] = trainer.get("full_name") or trainer.get("email") or trainer["id"]
+    else:
+        # A name with no id behind it isn't typed in, and one whose trainer was cleared goes with them. Only a plan that
+        # never had an id keeps the name it was written with.
+        normalized.pop("trainer_name", None)
+        if previous is not None and not previous.get("trainer_user_id") and previous.get("trainer_name"):
+            normalized["trainer_name"] = previous["trainer_name"]
+
+    # With no verified trainer named, the legacy id says who holds a plan, so a request can't write one. It stays until
+    # management names a verified trainer, which replaces it.
+    normalized.pop("trainer_id", None)
+    replaced = manages and trainer_user_id and trainer_user_id != holder
+    if previous is not None and previous.get("trainer_id") and not replaced:
+        normalized["trainer_id"] = previous["trainer_id"]
 
     return normalized
 
@@ -1847,6 +2061,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.get("/feature-modules")
     async def list_modules(user=Depends(get_current_user)):
         rows = []
+        fence = await health_fence.load(db, user, user.get("barn_id") or DEFAULT_BARN_ID)
         for mod in MODULES.values():
             from core.financial_report_projection import financial_read_allowed
             if not can(user, mod["read_permission"]) or (mod["key"] in _FINANCIAL_MODULES and not financial_read_allowed(user)):
@@ -1854,6 +2069,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             query = {"barn_id": user.get("barn_id") or DEFAULT_BARN_ID, "archived_at": {"$exists": False}}
             if mod["key"] == automation_access.MODULE:
                 query = automation_access.query(user, query)
+            if fence:
+                query = await fence.scope(db, mod["collection"], query)
             count = await db[mod["collection"]].count_documents(query)
             rows.append({k: v for k, v in mod.items() if k != "collection"} | {"record_count": count})
         return rows
@@ -1886,6 +2103,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         q = {"barn_id": user.get("barn_id") or DEFAULT_BARN_ID, "archived_at": {"$exists": False}}
         if module_key == automation_access.MODULE:
             q = automation_access.query(user, q)
+        q = await health_fence.scoped(db, user, mod["collection"], q, user.get("barn_id") or DEFAULT_BARN_ID)
         records = await db[mod["collection"]].find(q, {"_id": 0}).sort("updated_at", -1).to_list(501 if module_key == "expenses" else 500)
         if module_key == automation_access.MODULE:
             records = automation_access.project(user, records)
@@ -1906,27 +2124,46 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         financial_automation = module_key == automation_access.MODULE and automation_access.require_write(user, body.data)
         data = await _normalize_staff_identity_data(db, user, module_key, body.data, creating=True)
-        data = await _normalize_training_plan_identity_data(db, user, module_key, data, creating=True)
+        from core.quick_add_commands import refusal_writes_nothing
+        async with refusal_writes_nothing():  # it only reads, so a Quick Add claim isn't left held
+            data = await _normalize_training_plan_identity_data(db, user, module_key, data, creating=True)
         data = _normalize_group_message_data(module_key, data)
         data = await _apply_group_message_minor_rules(db, user, module_key, data)
         data = _normalize_digital_form_data(module_key, data)
         if module_key == "handoff-reports":
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data))
         _validate_record(mod, data)
+        async with refusal_writes_nothing():  # a pure check, so a Quick Add claim isn't left held
+            _check_medication_log_status(module_key, body.data)
+            _require_finite_numbers(mod, data)
+            await health_fence.check_new(db, user, mod["collection"], barn_id, data)
         # FF-18-R004 (turnout_plans): deciding turnout and living locations needs plan authority.
         await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, data)
         conflict = None
         doc = _base_doc(user=user, new_id=new_id, data=data)
+        if _is_dose_record(module_key, data):  # C59: who recorded the dose, and when, for its 24 hours to correct it
+            doc.update({"recorded_by": user["id"], "recorded_at": doc["created_at"]})
+        if module_key == "expenses" and _expense_corrections_on():  # FF-36-R005: who entered it, how, and unreviewed
+            from core import expense_corrections
+            doc.update(expense_corrections.new_expense_fields(user))
         if module_key == "pasture-schedule" and turnout_plans.enabled():
             # The names stay the record; the resolved ids (None when any name is unknown or
             # shared) let others count by horse (FF-37-R007). Server-derived, never in data.
             horse_ids = await turnout_plans.resolve_horse_ids(db, doc["barn_id"], data.get("horse_names"))
             doc["horse_ids"] = horse_ids
             doc["move_history"] = [turnout_plans.move_entry(None, data, user, horse_ids)]
+        if module_key == "stall-map":
+            from core import location_ids
+            # FF-18-R003: the horse this row names, by id (None when no one current horse goes by the name).
+            # Server-derived, outside data, so it holds when the barn later gets another horse of that name.
+            doc["horse_id"] = await location_ids.stamp_stall(db, doc["barn_id"], data)
+            if doc["data"].get("horse_id") and doc["data"]["horse_id"] != doc["horse_id"]:
+                doc["data"].pop("horse_id")  # an id that isn't this row's horse is not kept to be read later
         if financial_automation:doc["financial_context"] = True
         if module_key == "arena-schedule":
             from core import arena_admission
-            doc = await arena_admission.create(db, doc)
+            async with refusal_writes_nothing():  # one transaction that a refusal aborts
+                doc = await arena_admission.create(db, doc)
             conflict = doc["data"]["conflict_details"]
         elif module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: place status, capacity and one place per horse, inside a fence.
@@ -1934,6 +2171,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         else:
             await db[mod["collection"]].insert_one(doc)
         clean = _clean_doc(doc)
+        from core import turnout_approvals  # C72: owner notices for a direct change written under standing authority
+        await turnout_approvals.send_owner_notices(db)
         if module_key == "handoff-reports":
             await _sync_handoff_links(db, new_id=new_id, user=user, record=clean)
         await write_audit(
@@ -1956,6 +2195,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         existing = await db[mod["collection"]].find_one(source_query, {"_id": 0})
         if module_key == automation_access.MODULE and existing and not automation_access.visible(user, existing):
             existing = None
+        fence = await health_fence.for_store(db, user, mod["collection"], user.get("barn_id") or DEFAULT_BARN_ID)
+        if fence and existing and fence.hides(existing):
+            existing = None
         if not existing or existing.get("archived_at"):
             raise HTTPException(404, "Current record not found")
         expected = _expected_record_version(module_key, request, existing)
@@ -1965,7 +2207,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             user, {**(existing.get("data") or {}), **body.data}, existing)
         data = await _normalize_staff_identity_data(db, user, module_key, {**(existing.get("data") or {}), **body.data},
                                                     previous=existing.get("data") or {})
-        data = await _normalize_training_plan_identity_data(db, user, module_key, data)
+        data = await _normalize_training_plan_identity_data(db, user, module_key, data, previous=existing.get("data") or {})
         data = _normalize_group_message_data(module_key, data)
         data = await _apply_group_message_minor_rules(db, user, module_key, data)
         data = _normalize_digital_form_data(module_key, data)
@@ -1973,12 +2215,28 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data),
                                                previous=_normalize_handoff_report_data(existing.get("data") or {}))
         _validate_record(mod, data)
+        _check_medication_log_status(module_key, body.data)
+        _require_finite_numbers(mod, body.data)
+        if fence:
+            fence.check_change(existing.get("data") or {}, data)
         await turnout_plans.check(db, user, existing["barn_id"], module_key, data, previous=existing.get("data") or {})
+        now = _now_iso()
+        dose_fields = _dose_correction(module_key, existing, data, user, body.reason, now=now)
+        if module_key == MEDICATION_LOG_MODULE and not _changed_keys(existing.get("data") or {}, data):
+            return existing  # nothing changed: nothing written, nothing to explain
+        expense_fields = None
+        from core import expense_corrections
+        if module_key == "expenses" and (_expense_corrections_on() or expense_corrections.carries_state(existing)):
+            # FF-36-R005: a change needs a reason; the first-recorded values and every correction are kept.
+            # An expense that already carries that state keeps the rule with the switch off.
+            expense_fields = expense_corrections.correction_fields(existing, data, user, body.reason, now=now)
+            if not expense_fields:
+                return existing  # nothing changed: nothing written, nothing to explain
         conflict = None
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
-        fields = {"data": data, "updated_at": _now_iso(), "updated_by": user["id"],
+        fields = {"data": data, "updated_at": now, "updated_by": user["id"], **(dose_fields or {}), **(expense_fields or {}),
                   **({"financial_context": True} if financial_automation else {})}
         if module_key == "pasture-schedule" and turnout_plans.enabled():
             horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
@@ -1989,18 +2247,43 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         elif module_key == "pasture-schedule" and "horse_ids" in existing and \
                 data.get("horse_names") != (existing.get("data") or {}).get("horse_names"):
             fields["horse_ids"] = None  # the switch is off: ids kept earlier can no longer be kept current
+        if module_key == "stall-map":
+            from core import location_ids
+            before = existing.get("data") or {}
+            renamed = location_ids.key(data.get("horse_name")) != location_ids.key(before.get("horse_name"))
+            relinked = bool(data.get("horse_id")) and data.get("horse_id") != before.get("horse_id")
+            if renamed or relinked or not existing.get("horse_id"):
+                # FF-18-R003: matched again only when the row names another horse, the edit names the horse by id,
+                # or it had none yet, so a notes edit never drops a horse whose name the barn has since given to a
+                # second horse.
+                stamped = await location_ids.stamp_stall(db, existing["barn_id"], data)
+                if data.get("horse_id") and data["horse_id"] != stamped:
+                    # An id that isn't this row's horse is not kept to be read later, and an edit that sends one
+                    # neither unlinks the row nor drops the id the row already had.
+                    if relinked and not renamed and before.get("horse_id"):
+                        data["horse_id"] = before["horse_id"]
+                    else:
+                        data.pop("horse_id")
+                    if relinked and not renamed:
+                        stamped = existing.get("horse_id") or await location_ids.stamp_stall(db, existing["barn_id"], data)
+                fields["horse_id"] = stamped
         if module_key == "training-plans":
             from core.training_plan_notes import reassignment_reset
             fields.update(reassignment_reset(existing, data, user))
         if module_key == "arena-schedule":
             from core import arena_admission
-            updated = await arena_admission.update(db, existing, fields)
+            updated = await arena_admission.update(db, existing, fields)  # its refusals abort the transaction: nothing saved
+            request.state.editor_write_started = True
             conflict = updated["data"]["conflict_details"]
         elif module_key == "stall-map" and facility_locations.enabled():
+            request.state.editor_write_started = True
             updated = await facility_locations.update_assignment(db, existing["barn_id"], db[mod["collection"]], existing, fields)
         else:
+            request.state.editor_write_started = True
             await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
             updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+        from core import turnout_approvals  # C72: owner notices for a direct change written under standing authority
+        await turnout_approvals.send_owner_notices(db)
         if module_key == automation_access.MODULE and (not updated or not automation_access.visible(user, updated)):
             raise HTTPException(409, "The record changed while this action was being submitted.")
         if module_key == "handoff-reports":
@@ -2016,18 +2299,51 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             metadata={
                 "updated_fields": sorted(body.data.keys()),
                 **({"conflict_state": conflict["state"]} if conflict else {}),
+                **({"correction_reason": dose_fields["corrections"][-1]["reason"]}
+                   if dose_fields and dose_fields.get("corrections") else {}),
+                **({"correction_reason": expense_fields["corrections"][-1]["reason"]}
+                   if expense_fields and expense_fields.get("corrections") else {}),
             },
         )
         return updated
 
+    @router.post("/feature-modules/expenses/records/{record_id}/review")
+    async def review_expense(record_id: str, body: ExpenseReviewIn, request: Request, user=Depends(get_current_user)):
+        """FF-36-R005: mark the version of an expense the reviewer looked at reviewed. Behind expense_corrections,
+        or for an expense that already carries a review status."""
+        from core import expense_corrections
+        mod = _module_for("expenses")
+        _require_module_permission(user, mod, "write")
+        barn_scope.require_barn_staff(user, "Permission denied")
+        source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
+        existing = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+        if not existing or existing.get("archived_at") or not (
+                _expense_corrections_on() or expense_corrections.carries_state(existing)):
+            raise HTTPException(404, "Current record not found")
+        expense_corrections.require_seen_version(existing, body.seen_updated_at)
+        expected = _expected_record_version("expenses", request, existing)
+        if expected and commands.version(existing) != expected:
+            raise HTTPException(409, "The record changed while this action was being submitted.")
+        fields = expense_corrections.review_fields(existing, user, now=_now_iso())
+        await commands.cas_fields(db[mod["collection"]], {"id": record_id, "barn_id": existing["barn_id"]}, existing, fields)
+        updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+        await write_audit(action="expense_reviewed", user=user, collection=mod["collection"], module_key="expenses",
+                          record_id=record_id, before=existing, after=updated,
+                          metadata={"correction_count": fields["reviewed_correction_count"]})
+        return updated
+
     @router.delete("/feature-modules/{module_key}/records/{record_id}")
-    async def archive_record(module_key: str, record_id: str, request: Request, user=Depends(get_current_user)):
+    async def archive_record(module_key: str, record_id: str, request: Request, user=Depends(get_current_user),
+                             body: Optional[FeatureArchiveIn] = None):
         mod = _module_for(module_key)
         _require_module_permission(user, mod, "write")
         source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
         if module_key == automation_access.MODULE:source_query = automation_access.query(user, source_query)
         existing = await db[mod["collection"]].find_one(source_query, {"_id": 0})
         if module_key == automation_access.MODULE and existing and not automation_access.visible(user, existing):
+            existing = None
+        fence = await health_fence.for_store(db, user, mod["collection"], user.get("barn_id") or DEFAULT_BARN_ID)
+        if fence and existing and fence.hides(existing):
             existing = None
         if not existing or existing.get("archived_at"):
             raise HTTPException(404, "Current record not found")
@@ -2041,18 +2357,34 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                                   previous=existing.get("data") or {}, archive=True)
         # FF-25-R004 (tack_loans): an item out on loan stays until its return is recorded.
         await tack_loans.check_archive(db, existing["barn_id"], module_key, record_id)
+        if module_key == "training-plans":  # the workspace editor's archive doesn't serve this module
+            from core.training_plan_notes import check_archive
+            await check_archive(db, user, existing)
         fields = {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]}
+        if _was_dose_record(module_key, existing):
+            # C59: archiving a dose record takes it off the log, so it is a correction: same people, a reason, kept.
+            from core import dose_corrections
+            dose_corrections.require_corrector(user, recorded_by=existing.get("recorded_by"),
+                                               recorded_at=existing.get("recorded_at"))
+            why = dose_corrections.require_reason(body.reason if body else None)
+            fields["archive_reason"] = why
+            fields["corrections"] = [*(existing.get("corrections") or []), dose_corrections.entry(
+                existing, fields, user, action="archived", reason=why, at=fields["archived_at"], keys=["archived_at"])]
         if module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: an assignment ends with a reason; it stays as history.
             fields["ended_reason"] = (getattr(request.state, "editor_end_reason", None)
                                       or facility_locations.end_reason(request))
         if module_key == "arena-schedule":
             from core import arena_admission
-            archived = await arena_admission.update(db, existing, fields)
+            archived = await arena_admission.update(db, existing, fields)  # its refusals abort the transaction: nothing saved
+            request.state.editor_write_started = True
         else:
+            request.state.editor_write_started = True
             await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
             await tack_loans.undo_archive_if_on_loan(db, existing, fields, module_key)
             archived = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
+        from core import turnout_approvals  # C72: owner notices for a direct change written under standing authority
+        await turnout_approvals.send_owner_notices(db)
         await write_audit(
             action="record_archived",
             user=user,
@@ -2128,22 +2460,17 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         stalls = await db.stall_assignments.find(q, {"_id": 0}).sort("data.stall_id", 1).to_list(500)
         pastures = await db.pasture_schedules.find(q, {"_id": 0}).sort("data.start_time", 1).to_list(500)
         owner_view = role in ("horse_owner", "parent")
-        visible_names = None
-        if owner_view:
-            # FD-2026-09-09-24: an owner or guardian sees their own horses on
-            # the board, not every horse in the barn. The board records name
-            # horses by name, so the reader's horses are matched by name.
-            own_ids = await _owned_horse_ids_for_user(db, user, barn_id)
-            # Same rule as the owner portal: horses linked to the reader as owner,
-            # guardian, rider or lessee. A guardian known only through a
-            # guardian-student link is not resolved here (nor in the portal).
-            own = await db.horses.find({"barn_id": barn_id, "id": {"$in": own_ids}, "archived_at": {"$exists": False}},
-                                       {"_id": 0, "name": 1, "barn_name": 1}).to_list(500) if own_ids else []
-            # Staff often type the barn nickname on stall and turnout records.
-            # Two horses sharing a name share board rows until records carry ids.
-            visible_names = {str(value).strip().lower() for h in own for value in (h.get("name"), h.get("barn_name")) if value}
+        # FD-2026-09-09-24 and FF-18-R003: an owner or guardian sees their own horses on the board, not every
+        # horse in the barn. Rows are matched to horses by id (core.location_ids: a stored id, else a typed name or
+        # barn nickname exactly one current horse goes by), so a row that can't be tied to one horse goes to no
+        # owner rather than to two. Same rule as the owner portal for "their own": horses linked to the reader as
+        # owner, guardian, rider or lessee. A guardian known only through a guardian-student link is not resolved
+        # here (nor in the portal). Staff see every row; location_ids also shows them same-named horses apart.
+        from core import location_ids
+        ids = await location_ids.index(db, barn_id)
+        visible_ids = (set(await _owned_horse_ids_for_user(db, user, barn_id)) & ids.ids) if owner_view else None
         return _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
-                                       visible_horse_names=visible_names)
+                                       ids=ids, apart=location_ids.enabled(), visible_horse_ids=visible_ids)
 
     @router.post("/arena-schedule-share")
     async def update_arena_schedule_share(body: ArenaScheduleShareIn, user=Depends(get_current_user)):
@@ -2228,7 +2555,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return [
             {"provider": "stripe", "status": "credentials_required", "ready_for": ["checkout", "autopay", "webhooks"]},
             {"provider": "quickbooks", "status": "credentials_required", "ready_for": ["expense_export", "invoice_sync"]},
-            {"provider": "google_calendar", "status": "credentials_required", "ready_for": ["lesson_sync", "show_calendar"]},
+            {"provider": "google_calendar", "status": "credentials_required", "ready_for": ["one_way_ics_export"]},
             {"provider": "push_notifications", "status": "app_token_required", "ready_for": ["owner_updates", "task_alerts"]},
             {"provider": "wearables", "status": "partner_required", "ready_for": ["vitals", "activity"]},
             {"provider": "qr_horse_id", "status": "internal_ready", "ready_for": ["horse_profile_link", "stall_card"]},
@@ -2252,7 +2579,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return {
             "provider": provider,
             "status": "configuration_ready",
-            "message": "Credentials and webhook configuration are required before live sync is enabled.",
+            # Google Calendar has no live sync to configure: its only direction is the export.
+            "message": CALENDAR_EXPORT_DIRECTION if provider == "google_calendar"
+            else "Credentials and webhook configuration are required before live sync is enabled.",
         }
 
     # RF static source marker: @router.post("/integrations/google-calendar/export")
@@ -2313,7 +2642,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
         if "health-reminders" in sources:
             rows = await db.health_reminders.find(
-                {"barn_id": barn_id, "archived_at": {"$exists": False}},
+                await health_fence.scoped(db, user, "health_reminders",
+                                          {"barn_id": barn_id, "archived_at": {"$exists": False}}, barn_id),
                 {"_id": 0},
             ).sort("data.due_date", 1).to_list(500)
             for record in rows:
@@ -2342,7 +2672,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "event_count": len(events),
             "events": events,
             "ics": _events_to_ics(events),
-            "message": "Import this ICS file manually, or use the event manifest when OAuth calendar sync is configured.",
+            "message": CALENDAR_EXPORT_DIRECTION,
         }
         await write_audit(
             action="calendar_export_requested",
@@ -2362,6 +2692,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         require_financial_read(user)
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         rows = []; totals = {}
+        from core import finance_features
+        provenance_on = finance_features.enabled(finance_features.EXPORT_PROVENANCE)  # FF-36-R004
         def append(row):
             key = (row["transaction_type"], row["currency"])
             totals[key] = totals.get(key, 0) + row.pop("_amount_cents")
@@ -2370,13 +2702,21 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if body.include_expenses:
             records = await db.expenses.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).sort("data.spent_at", -1).to_list(_REPORT_LIMIT + 1)
             if len(records) > _REPORT_LIMIT: raise HTTPException(409, "Expense export exceeds the complete report limit; narrow the source before exporting.")
-            for record in _expense_report_rows(records):
+            # _expense_report_rows keeps one row per record, in order, so each row's own record is beside it.
+            for raw_record, record in zip(records, _expense_report_rows(records)):
                 if record["collection_hold"]: raise HTTPException(409, "Expense amounts need review before export.")
                 append({"source": "expense", "transaction_type": "Expense", "transaction_id": record["id"],
                     "transaction_date": record["spent_at"] or "", "name": record["vendor"] or "Vendor TBD",
                     "account": _accounting_label(record["category"]), "item": "", "currency": record["currency"],
                     "amount": _report_decimal(record["amount_cents"]), "_amount_cents": record["amount_cents"],
-                    "status": "recorded", "memo": record["memo"], "attachment_url": record["attachment_url"]})
+                    "status": "recorded", "memo": record["memo"], "attachment_url": record["attachment_url"],
+                    # FF-36-R005: a corrected expense also shows its original amount (reads are not switched).
+                    **({"original_amount": "" if record["original_amount_cents"] is None else _report_decimal(record["original_amount_cents"]),
+                        "original_currency": record["original_currency"], "original_basis": record["original_basis"],
+                        "correction_count": record["correction_count"]}
+                       if "correction_count" in record else {}),
+                    # FF-36-R004: the row carries its own facts to stamp(), which removes these keys; off, never added.
+                    **({"_created_at": raw_record.get("created_at"), "_category": record["category"]} if provenance_on else {})})
         if body.include_invoices:
             raw = await db.invoices.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).sort("due_date", -1).to_list(_REPORT_LIMIT + 1)
             if len(raw) > _REPORT_LIMIT: raise HTTPException(409, "Invoice export exceeds the complete report limit; narrow the source before exporting.")
@@ -2391,17 +2731,25 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     "service_periods": json.dumps(invoice.get("service_periods"), sort_keys=True), "name": invoice.get("owner_name") or "Assigned payer",
                     "account": "accounts receivable", "item": invoice.get("horse_name") or invoice.get("rider_name") or "Services",
                     "currency": invoice["currency"], "amount": _report_decimal(issued), "_amount_cents": issued,
-                    **{key: invoice.get(key) for key in ("issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis")},
-                    "status": invoice.get("status"), "memo": "Original issued service amount; recorded adjustments and remaining balance are separate columns.", "attachment_url": ""})
+                    **{key: invoice.get(key) for key in ("issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_discount_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis")},
+                    "status": invoice.get("status"), "memo": "Original issued service amount; recorded adjustments and remaining balance are separate columns.", "attachment_url": "",
+                    **({"_created_at": invoice.get("created_at")} if provenance_on else {})})
         rows.sort(key=lambda item: str(item.get("transaction_date") or ""), reverse=True)
+        corrected = any("correction_count" in row for row in rows)  # FF-36-R005: shown only when an expense was corrected
         filename = f"equinesync-quickbooks-export-{_now_iso()[:10]}.csv"
         manifest = {"status": "quickbooks_export_ready", "provider": "quickbooks", "filename": filename,
             "content_type": "text/csv", "generated_at": _now_iso(),
             "filters": {"include_expenses": body.include_expenses, "include_invoices": body.include_invoices},
-            "columns": ["source", "transaction_type", "transaction_id", "transaction_date", "service_from", "service_through", "billing_period", "service_periods", "name", "account", "item", "currency", "amount", "status", "issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis", "memo", "attachment_url"],
+            "columns": ["source", "transaction_type", "transaction_id", "transaction_date", "service_from", "service_through", "billing_period", "service_periods", "name", "account", "item", "currency", "amount", "status", "issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_discount_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis", "memo", "attachment_url",
+                        *(("original_amount", "original_currency", "original_basis", "correction_count") if corrected else ())],
             "row_count": len(rows), "rows": rows,
             "totals": [{"transaction_type": kind, "currency": currency, "amount_cents": cents} for (kind,currency),cents in sorted(totals.items())],
             "message": "Manual review export; Invoice amount is original issued service value. Payments, credits and remaining balances are separate evidence; no QuickBooks sync, profit or processor settlement is implied."}
+        if provenance_on:
+            from core import accounting_export_provenance as provenance
+            barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "name": 1}) or {}
+            manifest.update(provenance.stamp(rows, barn_id=barn_id, barn_name=barn.get("name")))
+            manifest["columns"] = provenance.columns(manifest["columns"])
 
         await write_audit(
             action="quickbooks_export_requested",
@@ -2562,14 +2910,6 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         subject = body.horse_name or body.document_type or "document"
         key = build_key("default", "document", _safe_filename(subject), body.filename, barn_id=barn_id)
         intent = get_provider().prepare_upload(key=key, mime=body.mime_type, byte_size=body.byte_size)
-        draft_record = {
-            "document_type": body.document_type,
-            "horse_name": body.horse_name or "",
-            "file_url": intent.public_url,
-            "linked_module": body.linked_module or "document-scans",
-            "scan_status": "captured",
-            "notes": body.notes or f"Prepared upload for {body.filename}.",
-        }
         manifest = {
             "status": "upload_intent_ready",
             "provider": get_provider().name(),
@@ -2581,12 +2921,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "media_id": intent.media_id,
                 "upload_url": intent.upload_url,
                 "upload_method": intent.upload_method,
-                "public_url": intent.public_url,
                 "storage_key": intent.storage_key,
                 "expires_at": intent.expires_at,
             },
-            "draft_record": draft_record,
-            "message": "Upload intent only. Store through upload_url only when a real storage provider is configured, then save draft_record as the document scan.",
+            # FF-31-R006: no saveable scan record is handed back. It carried a durable, unsigned public address that
+            # could not be revoked, and nothing links a saved scan to this upload; scans are filed through the
+            # document editor, which reads them through an access-checked route.
+            "message": "Upload intent only. Store through upload_url only when a real storage provider is configured. "
+                       "This does not file a document scan.",
         }
         await write_audit(
             action="document_scan_upload_prepared",
@@ -2612,16 +2954,17 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         today_key = datetime.now(timezone.utc).date().isoformat()
 
-        health_due = await db.health_reminders.count_documents({
+        health_due = await db.health_reminders.count_documents(await health_fence.scoped(db, user, "health_reminders", {
             "barn_id": barn_id,
             "archived_at": {"$exists": False},
             "data.status": {"$in": ["due", "expired"]},
-        })
-        open_injuries = await db.injury_lameness_cases.count_documents({
-            "barn_id": barn_id,
-            "archived_at": {"$exists": False},
-            "data.status": {"$in": ["open", "monitoring", "vet_called"]},
-        })
+        }, barn_id))
+        open_injuries = await db.injury_lameness_cases.count_documents(await health_fence.scoped(
+            db, user, "injury_lameness_cases", {
+                "barn_id": barn_id,
+                "archived_at": {"$exists": False},
+                "data.status": {"$in": ["open", "monitoring", "vet_called"]},
+            }, barn_id))
         open_staff_tasks = await db.staff_task_assignments.count_documents({
             "barn_id": barn_id,
             "archived_at": {"$exists": False},
@@ -2832,6 +3175,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             q["$or"] = share_clauses
         elif role not in ("admin", "barn_manager", "trainer"):  # audit finding 17: providers read through grants
             raise HTTPException(403, "Permission denied")
+        if role not in ("horse_owner", "parent"):
+            q = await health_fence.scoped(db, user, "health_documents", q, barn_id)
         rows = await db.health_documents.find(q, {"_id": 0}).sort("updated_at", -1).to_list(100)
         return rows
 
@@ -2851,6 +3196,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             weight_q["$or"] = [{"horse_id": horse_filter}, {"data.horse_id": horse_filter}]
         elif role not in ("admin", "barn_manager", "trainer"):  # audit finding 17: providers read through grants
             raise HTTPException(403, "Permission denied")
+        else:
+            reminder_q = await health_fence.scoped(db, user, "health_reminders", reminder_q, barn_id)
+            weight_q = await health_fence.scoped(db, user, "weight_condition_entries", weight_q, barn_id)
 
         reminders = await db.health_reminders.find(reminder_q, {"_id": 0}).sort("data.due_date", 1).to_list(100)
         weight_entries = await db.weight_condition_entries.find(weight_q, {"_id": 0}).sort("data.recorded_at", -1).to_list(100)
@@ -2994,7 +3342,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "data.audience": {"$in": ["owners", "custom"]},
         }
         if role in ("horse_owner", "parent"):
-            clauses = _owner_announcement_clauses(user)
+            from core.minor_communication import with_minor_reader
+            clauses = _owner_announcement_clauses(await with_minor_reader(db, user))
             if not clauses:
                 return []
             q["$or"] = clauses
@@ -3327,7 +3676,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             {"barn_id": user.get("barn_id") or DEFAULT_BARN_ID},
             {"_id": 0},
         ).sort("created_at", -1).to_list(250)
-        return [row for row in rows if automation_access.audit_visible(user, row)]
+        fence = await health_fence.load(db, user, user.get("barn_id") or DEFAULT_BARN_ID)
+        return [row for row in rows if automation_access.audit_visible(user, row)
+                and not (fence and fence.hides_audit(row))]
 
     @router.get(
         "/reports/backlog-dashboard",
@@ -3347,7 +3698,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 _expense_report_rows(expenses[:_REPORT_LIMIT]), as_of=as_of,
                 truncated=len(raw)>_REPORT_LIMIT or len(expenses)>_REPORT_LIMIT)
         stall_rows = await db.stall_assignments.find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
-        health_due = await db.health_reminders.count_documents({"barn_id": barn_id, "data.status": {"$in": ["due", "expired"]}})
+        health_due = await db.health_reminders.count_documents(await health_fence.scoped(
+            db, user, "health_reminders", {"barn_id": barn_id, "data.status": {"$in": ["due", "expired"]}}, barn_id))
         occupied = sum(1 for s in stall_rows if (s.get("data") or {}).get("status") == "occupied")
         return {"occupancy": {"occupied": occupied, "total_stalls": len(stall_rows)}, "financial": financial,
                 "health": {"due_or_expired": health_due}, "exports": {"excel": "export_ready", "pdf": "export_ready"}}
@@ -3373,7 +3725,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         "/reports/export",
         dependencies=[Depends(require_capability("reporting:read", get_current_user))],
     )
-    async def export_report(body: ReportExportIn, user=Depends(get_current_user)):
+    async def export_report(body: ReportExportIn, request: Request, response: Response, user=Depends(get_current_user)):
+        response.headers["Cache-Control"] = "no-store, private"  # FF-31-R006: an export is never cached
         require_permission(user, "reporting:read")
         export_format = (body.format or "xlsx").lower()
         if export_format not in ("xlsx", "pdf"):
@@ -3394,19 +3747,28 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         # most recently updated records per source, filtered those, and still
         # said "ready", so matching older records vanished without notice.
         from core import report_selection as selection
+        from core import report_exports as rx
         until = selection.deadline()
         rows: List[Dict[str, Any]] = []
         sources: List[Dict[str, Any]] = []
         for mod in selected:
             query = {"barn_id": barn_id, "archived_at": {"$exists": False}}
             if mod["key"] == automation_access.MODULE:query = automation_access.query(user, query)
+            query = await health_fence.scoped(db, user, mod["collection"], query, barn_id)
             def project(batch, mod=mod):
                 return automation_access.project(user, batch) if mod["key"] == automation_access.MODULE else batch
             records, covered = await selection.select_records(
                 db[mod["collection"]], query, "updated_at",
-                lambda raw: _matches_report_filters(raw, body.filters), project, until=until)
+                # Filters see only what the report releases (core/report_exports.report_view).
+                lambda raw, mod=mod: _matches_report_filters(rx.report_view(mod["collection"], raw), body.filters),
+                project, until=until)
             sources.append({"module_key": mod["key"], "coverage": covered})
+            # FF-37 export fences: the same fields the file exports release (core/report_exports.ALLOWED_FIELDS),
+            # with secrets and provider account ids dropped at any depth. A fenced (health or financial) source
+            # names no account in created_by / updated_by either: those are not on its screens.
+            fenced = mod["collection"] in rx.ALLOWED_FIELDS
             for record in records:
+                data = record.get("data") if isinstance(record.get("data"), dict) else {}
                 rows.append({
                     "module_key": mod["key"],
                     "module_label": mod["label"],
@@ -3414,9 +3776,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     "id": record.get("id"),
                     "created_at": record.get("created_at"),
                     "updated_at": record.get("updated_at"),
-                    "created_by": record.get("created_by"),
-                    "updated_by": record.get("updated_by"),
-                    "data": record.get("data") or {},
+                    "created_by": None if fenced else record.get("created_by"),
+                    "updated_by": None if fenced else record.get("updated_by"),
+                    # FF-36-R005: a fenced source's server-only fields (an expense's kept original and corrections)
+                    # are released through the same field list as the file exports, never from typed data.
+                    "data": rx.fence_fields(mod["collection"], rx.sanitize_value(
+                        rx.with_server_fields(mod["collection"], record, data))),
                 })
         complete = all(source["coverage"]["exhaustive"] for source in sources)
 
@@ -3445,9 +3810,19 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                        f"Partial: a source matched more than {selection.CAP} records, so only the {selection.CAP} most "
                        "recently updated matches from it are included. Narrow the filters for a complete export.",
         }
+        async def check():
+            # FF-37-R001: the account, facility, role and grants are read again, uncached, before the rows leave, as the
+            # native file export's release does (routes/report_exports.py). Access that changed while the sources were
+            # read stops the export; the entry check alone would let it through.
+            fresh = await selection.current_actor(get_current_user, request, user, until=until, db=db)
+            require_permission(fresh, "reporting:read")
+            for mod in selected:
+                _require_module_permission(fresh, mod)
+            return fresh
+        fresh = await check()
         await write_audit(
             action="report_export_requested",
-            user=user,
+            user=fresh,
             collection=BACKLOG_AUDIT_COLLECTION,
             metadata={
                 "format": export_format,
@@ -3457,6 +3832,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "filename": filename,
             },
         )
+        await check()  # After the last awaited write, before release.
         return manifest
 
     from core import onboarding_commands as commands
@@ -3467,6 +3843,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             mod = _module_for(module_key)
             _require_module_permission(user, mod, "write")
             _validate_record(mod, body.data)
+            _require_finite_numbers(mod, body.data)
             allowed = {field["key"] for field in mod["fields"]}
             if set(body.data) - allowed: raise HTTPException(422, "This setup editor cannot change those fields.")
             if module_key == "stall-map" and facility_locations.enabled():
@@ -3586,6 +3963,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 allowed = {field["key"] for field in mod["fields"]}
                 if set(parsed.data) - allowed: raise HTTPException(422, "This editor cannot change those fields.")
                 _validate_record(mod, {**target.get("data", {}), **parsed.data})
+                if context["subject_id"] == "arena-schedule":
+                    # The save's own checks, which only read: their refusals come before the receipt is claimed, with
+                    # their reason, instead of holding every action on the page. The save still checks in its transaction.
+                    from core import arena_admission
+                    await arena_admission.classify(db, target["barn_id"], {**target.get("data", {}), **parsed.data}, None,
+                                                   exclude_record_id=target["id"], previous=target.get("data") or {})
                 if stalls:  # FF-18-R006 refusals come before the receipt is claimed
                     await facility_locations.check_assignment(db, target["barn_id"], {**target.get("data", {}), **parsed.data}, existing=target)
             elif stalls:
@@ -3593,14 +3976,33 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     raise HTTPException(422, {"code": "end_reason_required", "message": "Say why this assignment is ending."})
             elif parsed.data: raise HTTPException(422, "Archiving does not edit record fields.")
         async def execute(parsed, request, user, context, base, request_id):
-            await preflight(parsed, user, context, base)
-            rows = await workspace_module_source(user, context)
-            if commands.version(rows) != base: raise HTTPException(409, "The current record changed.")
+            from core.editor_commands import ModuleActionNotApplied
+            from core.tenancy import resolve_barn_id
+            def nothing_saved(refusal):  # the receipt says so, and the page is free again
+                return ModuleActionNotApplied({"actor_id": user["id"], "barn_id": resolve_barn_id(user), "request_id": request_id,
+                    "action": action, "subject_id": context["subject_id"], "target_id": parsed.target_id,
+                    "effect": "not_recorded"}, refusal.detail)
+            try:  # these only read, as they do before the claim
+                await preflight(parsed, user, context, base)
+                rows = await workspace_module_source(user, context)
+                if commands.version(rows) != base: raise HTTPException(409, "The current record changed.")
+            except HTTPException as refusal:
+                if 400 <= refusal.status_code < 500 and context["subject_id"] in SAVES_THAT_MARK_THEIR_WRITE:
+                    raise nothing_saved(refusal) from refusal
+                raise
             target = next(row for row in rows if row["id"] == parsed.target_id)
             request.state.editor_record_version = commands.version(target)
             if parsed.data.get("end_reason"): request.state.editor_end_reason = str(parsed.data["end_reason"]).strip()[:500]
-            if action == "update": await update_record(context["subject_id"], parsed.target_id, FeatureRecordIn(data=parsed.data), request, user)
-            else: await archive_record(context["subject_id"], parsed.target_id, request, user)
+            request.state.editor_write_started = False
+            try:
+                if action == "update": await update_record(context["subject_id"], parsed.target_id, FeatureRecordIn(data=parsed.data), request, user)
+                else: await archive_record(context["subject_id"], parsed.target_id, request, user)
+            except HTTPException as refusal:
+                # Only where every step before the write is known to read, and only while the save says it hasn't begun.
+                if (400 <= refusal.status_code < 500 and context["subject_id"] in SAVES_THAT_MARK_THEIR_WRITE
+                        and getattr(request.state, "editor_write_started", True) is False):
+                    raise nothing_saved(refusal) from refusal
+                raise
             return {"id": parsed.target_id, "ok": True}
         register_editor_command(router, db=db, get_current_user=get_current_user, adapter="workspace_module", action=action,
             model=ModuleActionBody, authorize=workspace.authorize, execute=execute, preflight=preflight)

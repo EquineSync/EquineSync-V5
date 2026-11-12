@@ -4,8 +4,12 @@
 Prints a JSON inventory derived statically from `backend/` (tests excluded):
 
 - the MongoDB collections the code names (`db.<name>`, `db["<name>"]`,
-  `db.get_collection("<name>")`, `*_COLLECTION = "<name>"` constants, and
-  any `NAME = "<name>"` constant used as `db[NAME]`);
+  `db.get_collection("<name>")`, `*_COLLECTION = "<name>"` constants,
+  any `NAME = "<name>"` constant used as `db[NAME]`, a name passed to a
+  helper method straight after a database handle
+  (`ledger.claim(db, "<name>", ...)`), a
+  `collection=` / `collections=` keyword argument, and the string entries of a
+  module constant named `*COLLECTIONS` or `NAME_ONLY`);
 - the object stores and their configuration names (`STORAGE_*` for files,
   `AI_STORAGE_*` for AI sources);
 - the environment variable names the code reads through `os.environ`,
@@ -29,6 +33,7 @@ also shows as missing; the list is for review, not a pass/fail verdict.
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import re
@@ -85,6 +90,75 @@ _DB_CONSTANT_USE = re.compile(r"\bdb\[\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Z][A-Z
 _STRING_CONSTANT = re.compile(r"^([A-Z][A-Z0-9_]*)\s*(?::\s*str\s*)?=\s*[\"']([a-z_][a-z0-9_]*)[\"']", re.M)
 
 
+_COLLECTION_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
+# Names a database handle goes by when it is passed to a helper.
+_DB_HANDLES = {"db", "_db", "database", "mongo_db"}
+# Module constants whose string entries are collection names.
+_COLLECTION_LIST_NAME = re.compile(r"(?:^|_)COLLECTIONS$|^NAME_ONLY$")
+_COLLECTION_KEYWORDS = {"collection", "collections"}
+
+
+def _names_in(node: ast.AST) -> Set[str]:
+    """String constants in a literal, a tuple/list/set of them, or a
+    frozenset()/set()/tuple() call over one. Anything else names nothing."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value} if _COLLECTION_NAME.match(node.value) else set()
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        out: Set[str] = set()
+        for elt in node.elts:
+            out |= _names_in(elt)
+        return out
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id in {"frozenset", "set", "tuple"} and len(node.args) == 1):
+        return _names_in(node.args[0])
+    return set()
+
+
+def _is_db_handle(node: ast.AST) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in _DB_HANDLES
+    return isinstance(node, ast.Attribute) and node.attr in _DB_HANDLES  # self.db
+
+
+def _ast_collections(text: str, source: str = "<text>") -> Set[str]:
+    """Names the regex patterns cannot see: a name passed right after a
+    database handle (`ledger.claim(db, "provider_billing_events", ...)`), a
+    `collection=` / `collections=` keyword, and the entries of a module
+    constant such as `SOFT_DELETE_COLLECTIONS` or `NAME_ONLY`.
+
+    Only module-level constants are read, and only tuple, list, set and
+    frozenset values, not dicts. A file this interpreter cannot parse adds
+    nothing, and is named on stderr so a changed list or hash is explained."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as exc:
+        print(f"backup_inventory: skipped string forms in {source}: {exc.msg} (line {exc.lineno})", file=sys.stderr)
+        return set()
+    found: Set[str] = set()
+    for node in tree.body:
+        targets: List[ast.AST] = []
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        for target in targets:
+            if isinstance(target, ast.Name) and _COLLECTION_LIST_NAME.search(target.id):
+                found |= _names_in(value)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        # Only a helper's method (`ledger.claim`, `te.reserve_creation`): a bare
+        # function such as getattr(db, "_flag") or _resolve_plan(db, "free")
+        # takes other strings after the handle.
+        if (isinstance(node.func, ast.Attribute) and len(node.args) >= 2 and _is_db_handle(node.args[0])
+                and isinstance(node.args[1], ast.Constant)):
+            found |= _names_in(node.args[1])
+        for keyword in node.keywords:
+            if keyword.arg in _COLLECTION_KEYWORDS:
+                found |= _names_in(keyword.value)
+    return found
+
+
 def collections(files: Iterable[Path]) -> List[str]:
     found: Set[str] = set()
     constants: Dict[str, Set[str]] = {}
@@ -93,6 +167,7 @@ def collections(files: Iterable[Path]) -> List[str]:
         text = path.read_text(errors="replace")
         for pattern in _COLLECTION_PATTERNS:
             found.update(pattern.findall(text))
+        found |= _ast_collections(text, str(path.relative_to(BACKEND)) if path.is_relative_to(BACKEND) else str(path))
         used_constants.update(_DB_CONSTANT_USE.findall(text))
         for name, value in _STRING_CONSTANT.findall(text):
             constants.setdefault(name, set()).add(value)

@@ -111,6 +111,21 @@ MODERN_STRIPE_PLAN_TIERS = {
 
 # ---------------- helpers ----------------
 
+
+def welcome_trial_line(user: dict, tier: str, tier_label: str, *, local_trial: bool, modern: bool) -> str:
+    """The welcome email's trial sentence (FF-35-R002). Only the legacy
+    marketplace tiers carry the local seven-day no-card trial; a modern plan's
+    trial is Stripe's, decided at checkout by the same rule (FD-2026-10-07-51)."""
+    if local_trial:
+        return (f"Your 7-day free trial of the {tier_label} tier starts now. "
+                "No card on file — we'll remind you before it ends.")
+    if modern:
+        from routes.subscriptions import trial_days_for
+        days = trial_days_for(user, tier, 0)
+        return (f"Your {days}-day free trial of the {tier_label} plan starts when you finish checkout."
+                if days else f"Finish checkout to start the {tier_label} plan.")
+    return ""
+
 def hash_pwd(p: str) -> str:
     return bcrypt.hashpw(p.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
@@ -185,6 +200,10 @@ def make_current_user_dependency(db):
         # G1 A12 (V5F-014): sign-out-everywhere ends older tokens now (auth_security).
         if session_revoked(user, payload):
             raise HTTPException(status_code=401, detail="Session ended")
+        # Founder answer 13 (9 Nov 2026): a child's own login under 13 is locked once a guardian is linked.
+        if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
+            from core.guardian_managed_login import refuse_if_guardian_managed
+            await refuse_if_guardian_managed(db, user, status_code=401)
         # Defense-in-depth: block unverified users when enforcement is on, even
         # if they hold a pre-issued token. Missing field => treated as verified.
         if not user_verification_ok(user):
@@ -224,6 +243,11 @@ async def user_safe_with_context(db, user: dict) -> dict:
         # endpoints still enforce current authority and the UI offers retry.
         safe["billing_capabilities"] = {"draft_invoices": False, "manage_invoices": False, "manage_responsibilities": False,
                                         "my_bills": False, "review_responsibility": False, "unavailable": True}
+    from core import inventory_operations
+    try:
+        safe["purchase_orders"] = await inventory_operations.holds_purchase_orders(db, user)
+    except Exception:  # a menu entry; its own page and routes still check
+        safe["purchase_orders"] = False
     role = (safe.get("role") or "").strip().lower()
     # The Settings account card shows the barn's name, falling back to its id;
     # the response never carried the name, so production showed the id.
@@ -246,12 +270,30 @@ async def user_safe_with_context(db, user: dict) -> dict:
     for internal in ("home_role", "active_membership_id"):
         safe.pop(internal, None)
     if role in {"admin", "barn_owner"} and not safe.get("platform_role"):
-        progress = await db.onboarding_progress.find_one(
-            {"user_id": safe["id"]}, {"_id": 0, "completed": 1}
-        )
-        completed = bool(progress.get("completed")) if progress else False
+        # FF-05-R001: progress is per person and barn. Setup counts as complete for this barn when this person
+        # completed it here (a record from before, with no barn, still answers), or when this barn's setup was
+        # launched by anyone (only /onboarding/complete stamps completed_at; a joining member's row never does).
+        from core.onboarding_progress import find_progress
+        barn = resolve_barn_id(safe)
+        mine = await find_progress(db, safe["id"], barn, {"_id": 0, "completed": 1})
+        launched = None if (mine or {}).get("completed") else await db.onboarding_progress.find_one(
+            {"barn_id": barn, "completed": True, "completed_at": {"$nin": [None, ""]}}, {"_id": 0, "completed": 1})
+        completed = bool((mine or {}).get("completed") or launched)
         safe["onboarding_completed"] = completed
         safe["facility_setup_complete"] = completed
+    # FF-04-R008: a rider account with no age is asked for its date of birth. With IDENTITY_FEATURES=
+    # birthdate_required (founder, 9 Nov 2026) every account with no age is, and the app makes it a step that cannot
+    # be skipped (birthdate_required tells it which), unless a barn record already speaks for the age.
+    from routes.adulthood import rider_age_missing
+    from core import signup_birthdate
+    if signup_birthdate.enabled():
+        if not signup_birthdate.has_age(user):
+            from core.minor_communication import barn_records_age_for
+            if not await barn_records_age_for(db, user):
+                safe["needs_birthdate"] = True
+                safe["birthdate_required"] = True
+    elif rider_age_missing(user):
+        safe["needs_birthdate"] = True
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
     trial = limited_trial.limited_trial_state(user)
     if trial:
@@ -287,6 +329,8 @@ class UserCreate(BaseModel):
     email: EmailStr
     password: str
     full_name: str
+    # IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): required then; ignored with the switch off.
+    birthdate: Optional[str] = None
     # NOTE: `role` is intentionally accepted-but-ignored on public registration.
     # Any client-supplied value is discarded; the server forces a safe default.
     role: Optional[str] = None
@@ -458,10 +502,21 @@ def build_router(db) -> APIRouter:
         existing = await db.users.find_one({"email": body.email.lower()})
         if existing:
             raise HTTPException(400, "Email already registered")
+        from core import signup_birthdate
+        age: dict = {}
+        if signup_birthdate.enabled():   # founder, 9 Nov 2026: every sign-up gives a date of birth
+            age = signup_birthdate.age_for_new_account(body.birthdate)
+            gate = signup_birthdate.creation_gate(age["minor_status"])
+            if gate["decision"] != "allow":
+                await audit.record(action="auth.signup_blocked", actor_email=body.email.lower(), request=request,
+                                   resource_type="user", outcome="denied",
+                                   metadata={"reason_code": gate["reason_code"], "role": PUBLIC_REGISTRATION_ROLE})
+                raise HTTPException(403, signup_birthdate.refusal_detail(gate))
         user = {
             "id": new_id(),
             "email": body.email.lower(),
             "full_name": body.full_name,
+            **age,
             "role": PUBLIC_REGISTRATION_ROLE,
             # FD-2026-10-02-44: a public signup starts in a private workspace of
             # its own (set below), never the shared primary barn. It then
@@ -472,11 +527,8 @@ def build_router(db) -> APIRouter:
         }
         user.update(barn_joining.signup_workspace_fields(user))  # FD-2026-10-02-44: its own workspace
         await db.users.insert_one(user)
-        # FD-08: a leasee grant issued to this email before the account
-        # existed becomes active now (same barn only).
-        await leasee_grants.activate_pending_grants(db, user)
-        await horse_ledger_grants.activate_pending_grants(db, user)  # FD-27
-        await provider_client_requests.attach_pending_requests(db, user)  # FD-2026-09-28-38 item 3, Phase B
+        # FD-08, FD-27 and provider requests addressed to this email wait until the email is verified (verify_email
+        # below): a signup alone doesn't prove the inbox, so it binds nothing addressed to it.
         # Issue + send an email-verification token (best-effort; never blocks signup).
         verify_ttl = email_verify_ttl_hours()
         raw_verify = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, verify_ttl)
@@ -517,7 +569,9 @@ def build_router(db) -> APIRouter:
     async def signup_profile_types():
         """FD-2026-09-09-30: the public sign-up profile types, in the founder's
         order, with the role each creates and the fields it needs."""
+        from core import signup_birthdate
         return {"decision": profile_types.DECISION, "profile_types": profile_types.catalog(),
+                "birthdate_required": signup_birthdate.enabled(),
                 "facility_contact_fields": [{"name": n, "label": lb} for n, lb in profile_types.FACILITY_CONTACT_FIELDS]}
 
     @router.post("/auth/signup", dependencies=[Depends(auth_rate_limiter)])
@@ -554,7 +608,9 @@ def build_router(db) -> APIRouter:
         # so no client can create a thinner account than the sign-up page.
         missing, invalid = signup_rules.validate_marketplace_signup(
             role, body.model_dump(), body.profile, profile_type=ptype.id if ptype else None)
-        if ptype and ptype.requires_birthdate and not body.birthdate:
+        from core import signup_birthdate
+        birthdate_required = signup_birthdate.enabled()   # founder, 9 Nov 2026: every sign-up gives a date of birth
+        if ((ptype and ptype.requires_birthdate) or birthdate_required) and not body.birthdate:
             missing.append("birthdate")
         if missing or invalid:
             await audit.record(
@@ -575,10 +631,11 @@ def build_router(db) -> APIRouter:
         # minor could plausibly be signing up as. Require a birthdate and run
         # the age gate before this path can ever create a login for one.
         minor_status = None
-        if role == "rider":
+        if role == "rider" or birthdate_required:
             if not body.birthdate:
                 raise HTTPException(422, "birthdate is required to sign up as a rider")
-            minor_status = minor_status_from_birthdate(body.birthdate)
+            minor_status = (signup_birthdate.age_for_new_account(body.birthdate)["minor_status"] if birthdate_required
+                            else minor_status_from_birthdate(body.birthdate))
             gate = account_creation_decision(minor_status)
             if gate["decision"] != "allow":
                 await audit.record(
@@ -589,7 +646,8 @@ def build_router(db) -> APIRouter:
                     outcome="denied",
                     metadata={"reason_code": gate["reason_code"], "role": role},
                 )
-                raise HTTPException(403, {"code": gate["reason_code"], "message": gate["message"]})
+                raise HTTPException(403, signup_birthdate.refusal_detail(gate) if birthdate_required
+                                    else {"code": gate["reason_code"], "message": gate["message"]})
         role_status = "pending_review" if role in MARKETPLACE_PENDING_REVIEW_ROLES else "active"
         chosen_tier = body.tier or "free"
         is_modern_stripe_plan = chosen_tier in MODERN_STRIPE_PLAN_TIERS
@@ -630,8 +688,9 @@ def build_router(db) -> APIRouter:
                 if limited_trial.is_limited_trial_path(enrollment_path, role) else None),
             "signup_consent": signup_rules.consent_record(
                 body.model_dump(), now_iso=now_iso(), ip=(await client_meta(request))[1]),
-            "birthdate": body.birthdate if role == "rider" else None,
-            "minor_status": minor_status if role == "rider" else None,
+            "birthdate": ((signup_birthdate.age_for_new_account(body.birthdate)["birthdate"] if birthdate_required
+                           else body.birthdate) if (role == "rider" or birthdate_required) else None),
+            "minor_status": minor_status if (role == "rider" or birthdate_required) else None,
             "membership_tier": chosen_tier,
             "subscription_plan_code": chosen_tier,
             "subscription_customer_type": (
@@ -653,11 +712,8 @@ def build_router(db) -> APIRouter:
         }
         user.update(barn_joining.signup_workspace_fields(user))  # FD-2026-10-02-44: its own workspace
         await db.users.insert_one(user)
-        # FD-08: a leasee grant issued to this email before the account
-        # existed becomes active now (same barn only).
-        await leasee_grants.activate_pending_grants(db, user)
-        await horse_ledger_grants.activate_pending_grants(db, user)  # FD-27
-        await provider_client_requests.attach_pending_requests(db, user)  # FD-2026-09-28-38 item 3, Phase B
+        # FD-08, FD-27 and provider requests addressed to this email wait until the email is verified (verify_email
+        # below): a signup alone doesn't prove the inbox, so it binds nothing addressed to it.
         # Best-effort verification email (never blocks signup).
         verify_ttl = email_verify_ttl_hours()
         raw_verify = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, verify_ttl)
@@ -677,11 +733,9 @@ def build_router(db) -> APIRouter:
                     "credentials check out. You'll have full read access in the "
                     "meantime — we'll email you the moment you're verified."
                 )
-            elif is_paid:
-                extra = (
-                    f"Your 7-day free trial of the {tier_label} tier starts now. "
-                    "No card on file — we'll remind you before it ends."
-                )
+            else:
+                extra = welcome_trial_line(user, chosen_tier, tier_label,
+                                           local_trial=bool(trial_expires_at), modern=is_modern_stripe_plan)
             html = f"""
             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>
               <div style='font-family: Cormorant Garamond, serif; font-size: 32px; margin-bottom: 8px;'>Welcome to EquineSync.</div>
@@ -845,6 +899,17 @@ def build_router(db) -> APIRouter:
         return pyjwt.encode({"sub": user["id"], "purpose": "mfa_device", SESSION_VERSION_CLAIM: user_epoch(user), "jti": jti, "iat": now, "exp": exp}, JWT_SECRET, algorithm=JWT_ALG)
 
     async def _issue_session(user, request: Request, ua, ip, *, amr):
+        # Founder answer 13 (9 Nov 2026): only now, with the password and any second factor proved, may the reply say
+        # this login is a child's that a guardian manages; before this point it stays "Invalid credentials".
+        if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
+            from core.guardian_managed_login import guardian_managed, GUARDIAN_MANAGED_MESSAGE
+            if await guardian_managed(db, user):
+                await audit.record(
+                    action="auth.login.failure", user=user, request=request,
+                    resource_type="session", outcome="denied", status_code=403,
+                    metadata={"reason": "guardian_managed", "amr": list(amr)},
+                )
+                raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
         # P01-D (D-03): the sign-in session is opened once, with the factors it
         # used; the access token and the refresh token both carry its claims
         # and the account's session epoch (#462).
@@ -1104,6 +1169,12 @@ def build_router(db) -> APIRouter:
                 metadata={"reason": "account_suspended"},
             )
             raise HTTPException(401, "Session unavailable")
+        if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
+            from core.guardian_managed_login import guardian_managed, GUARDIAN_MANAGED_MESSAGE
+            if await guardian_managed(db, user):
+                # The app shows this text on its sign-in page (lib/api.js), so the child is not dropped there blank.
+                await revoke_refresh_token(db, body.refresh_token)
+                raise HTTPException(401, GUARDIAN_MANAGED_MESSAGE)
         await revoke_refresh_token(db, body.refresh_token)
         # P01-D (D-03 (3)): a refresh re-issues the same session: the claims
         # (sid, amr, auth_time) are carried forward, the absolute clock is not
@@ -1243,8 +1314,14 @@ def build_router(db) -> APIRouter:
         )
         u = await db.users.find_one(
             {"id": rec["user_id"]},
-            {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1, "barn_id": 1},
+            {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1, "barn_id": 1, "email_verified": 1},
         )
+        if u:
+            # The inbox is proven now: what was addressed to this email binds to this account (FD-08, FD-27,
+            # provider requests). Each is idempotent, so a second verification binds nothing twice.
+            await leasee_grants.activate_pending_grants(db, u)
+            await horse_ledger_grants.activate_pending_grants(db, u)
+            await provider_client_requests.attach_pending_requests(db, u)
         if u and u.get("email"):
             await _send_email_verified_app_download(u)
         await audit.record(

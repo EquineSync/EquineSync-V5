@@ -26,7 +26,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core import report_exports as rx
 from core import report_selection as selection
-from core.provider_access import grant_care_filter, grant_horse_filter, provider_grants, redact_for_grants
+from core.provider_access import (catalog_email_clause, grant_care_filter, grant_note_filter, grant_horse_filter, provider_grants,
+                                  redact_for_grants)
 
 CAPABILITY = "advanced_reporting"
 
@@ -145,7 +146,7 @@ async def covered_provider_grants(db, user, *, until):
     uid = user.get("id")
     clauses = []
     if uid:clauses += [{"provider_user_id": uid}, {"user_id": uid}, {"linked_user_id": uid}]
-    if user.get("email"):clauses.append({"email": user["email"]})
+    clauses += await selection.bounded(catalog_email_clause(db, user), until)   # its flag read, bounded as the rest
     async def probe(collection, query, limit):
         rows = await selection.bounded(collection.find(query, {"_id": 0}).max_time_ms(selection.SERVER_MS).to_list(limit + 1), until)
         if len(rows) > limit:raise selection.unavailable()
@@ -198,7 +199,7 @@ async def build_family_sheets(db, user: Dict[str, Any], family_key: str,
     if fam.key == "invoices":
         await add("Invoices", "provider_invoices", {"provider_user_id": uid}, "created_at", INVOICE_COLUMNS + ("line_items",), safe_invoice, fam.date_field)
     elif fam.key == "visits":
-        await add("Visit notes", "provider_visit_notes", grant_care_filter(grants) if grants else None,
+        await add("Visit notes", "provider_visit_notes", await grant_note_filter(db, grants) if grants else None,
             "created_at", VISIT_COLUMNS, safe_visit, fam.date_field, lambda raw: raw.get("provider_user_id") == uid)
     elif fam.key == "care":
         for title, collection in [("Vet records", "vet_records"), ("Farrier records", "farrier_history")]:

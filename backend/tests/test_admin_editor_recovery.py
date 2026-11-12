@@ -166,3 +166,31 @@ def test_install_fails_closed_when_a_declared_route_is_missing():
     from core.admin_editor_commands import SPECS,install
     _,_,method,path,_,_=SPECS[0]
     with pytest.raises(RuntimeError,match=re.escape(f'{method} {path}')):install(APIRouter(),None,lambda:None)
+
+
+def test_an_emergency_access_draft_is_a_super_admins_alone():
+    import asyncio
+    from fastapi import HTTPException
+    from core import recovery_admin_editors as editors
+    from privileged_session_support import proven_verdict
+    context = {'adapter': 'admin_emergency_access_editor', 'source_version': editors.SOURCE_VERSION}
+
+    def check(role):
+        class Users:
+            async def find_one(self, *_a):
+                return {'platform_role': role}
+        db = type('Db', (), {'users': Users()})()
+        return asyncio.run(editors.authorize(db, {'id': 'a', 'platform_role': role, '_privileged_session': proven_verdict()}, context))
+    assert check('super_admin') is None
+    for role in ('platform_admin', 'support_admin', 'billing_admin', 'read_only_auditor'):
+        with pytest.raises(HTTPException) as refused:
+            check(role)
+        assert refused.value.status_code == 403
+    editors.validate_payload('admin_emergency_access_editor', {'form': {'barnId': 'b', 'reason': 'r', 'summary': 's'}, 'baseVersion': 'new'})
+    with pytest.raises(HTTPException):
+        editors.validate_payload('admin_emergency_access_editor', {'form': {'password': 'x'}, 'baseVersion': 'new'})
+    for forged in ({'request_id': 'attempt-1', 'action': 'disable', 'state': 'sending'}, {'request_id': 'attempt-1', 'action': 'open', 'state': 'done'}):
+        with pytest.raises(HTTPException) as refused:
+            editors.validate_payload('admin_emergency_access_editor', {'form': {'barnId': 'b'}, 'baseVersion': 'new', 'pendingCreate': forged})
+        assert refused.value.status_code == 422
+

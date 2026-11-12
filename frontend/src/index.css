@@ -8,8 +8,14 @@
    ============================================================ */
 @layer base {
   :root {
-    /* FD-2026-10-19-01: two families; font faces load once from public/index.html. */
-    --font-display: 'Lora', Georgia, 'Times New Roman', serif;
+    /* FD-2026-10-31-01: three families; font faces load once from public/index.html.
+       --font-hero is Bodoni Moda. FD-2026-11-02-01 took it off the landing hero
+       for legibility, so no role currently uses this token; it is retained for a
+       future Bodoni Moda surface. --font-display is Libre Bodoni, a sturdier
+       Bodoni cut that stays solid from card titles up to hero sizes.
+       --font-interface is unchanged: Source Sans 3 carries all operational reading. */
+    --font-hero: 'Bodoni Moda', Didot, Georgia, 'Times New Roman', serif;
+    --font-display: 'Libre Bodoni', Didot, Georgia, 'Times New Roman', serif;
     --font-interface: 'Source Sans 3', 'Segoe UI', Arial, sans-serif;
     --font-weight-regular: 400;
     --font-weight-medium: 500;
@@ -42,6 +48,7 @@
     --surface-3:       #FFFFFF;
     --hairline:        var(--es-mist);
     --border-soft:     var(--es-silver-blue);
+    --field-border:    #828292;   /* form controls: 3.10:1 on soft, 3.78:1 on white (#848494 is the lightest that clears 3:1 on soft) */
 
     /* Ink */
     --ink:             var(--es-text);
@@ -95,6 +102,7 @@
     --surface-3:       #37405E;
     --hairline:        rgba(227,230,235,0.16);
     --border-soft:     rgba(188,201,214,0.32);
+    --field-border:    var(--border-soft);
 
     --ink:             var(--es-frost);
     --ink-muted:       var(--es-silver-blue);
@@ -174,18 +182,45 @@
   ::selection { background: var(--icy); color: var(--navy); }
   button, [role="button"], a { -webkit-tap-highlight-color: transparent; }
   input, textarea, select { font-family: var(--font-interface); font-size: 1rem; line-height: 1.5; }
+  /* Every text control gets a visible boundary. Tailwind's preflight sets borders to 0, so a control with no border
+     class drew as bare text. Utilities and component classes still win over this, so styled fields keep their look. */
+  /* :where() keeps this at (0,0,1): after preflight's `input { padding: 0 }`, below every utility and component class. */
+  input:where(:not([type="checkbox"], [type="radio"], [type="hidden"], [type="file"], [type="range"], [type="color"], [type="submit"], [type="button"], [type="reset"], [type="image"])),
+  select, textarea {
+    border: 1px solid var(--field-border);
+    border-radius: 0.5rem;
+    padding: 0.375rem 0.625rem;
+  }
 }
 
 @layer components {
   /* Typography roles: choose by purpose, independently of heading level. */
   .es-page-title, .es-section-title, .es-display {
     font-family: var(--font-display);
-    font-weight: var(--font-weight-medium);
-    letter-spacing: -0.014em;
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.005em;
   }
   .es-page-title { font-size: var(--font-size-page-title); line-height: 1.3; }
   .es-section-title { font-size: var(--font-size-section-title); line-height: 1.4; }
-  .es-display { font-size: var(--font-size-display); font-weight: var(--font-weight-regular); line-height: 1.25; }
+  .es-display { font-size: var(--font-size-display); font-weight: var(--font-weight-semibold); line-height: 1.25; }
+  /* Marketing display. FD-2026-11-02-01 moved this role from Bodoni Moda 500 to
+     Libre Bodoni 600: with font-optical-sizing at its default of auto, a hero at
+     48-72px drives Bodoni Moda's opsz axis (6-96) to the display end, where the
+     hairlines thin out. Measured against its own glyph box, Bodoni Moda 500 at
+     opsz 72 inks 25% less than Libre Bodoni 500, and the landing hero sets white
+     text over photography, where those hairlines read worst. Keep this role off
+     operational screens, where .es-display or .es-page-title apply instead. */
+  .es-hero {
+    font-family: var(--font-display);
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: -0.01em;
+    line-height: 1.05;
+  }
+  /* One accent phrase per headline: italic and Smoky Lilac change together.
+     Inherits its family from the headline, so it is Libre Bodoni italic since
+     FD-2026-11-02-01. Dark surfaces only - lilac on frost measures 1.98:1 and
+     fails WCAG AA. */
+  .es-hero-accent { font-style: italic; color: var(--es-lilac); }
   .es-interface-heading, .es-body, .es-label, .es-operational {
     font-family: var(--font-interface);
     letter-spacing: 0;
@@ -206,6 +241,8 @@
   @container es-logo (max-width: 14em) {
     .es-logo-copy { display: none; }
   }
+  /* Libre Bodoni, not Bodoni Moda: the wordmark renders at 24px on narrow
+     screens, below the 28px floor where Bodoni Moda's hairlines hold. */
   .es-wordmark {
     font-family: var(--font-display);
     font-size: var(--es-wordmark-size, var(--font-size-wordmark));
@@ -357,12 +394,47 @@
     background: linear-gradient(180deg, var(--es-lavender), var(--es-lilac));
     box-shadow: 0 0 14px rgba(184,174,207,0.42);
   }
+  /* Inside a header's options panel (alternate approved colour) the lilac rail
+     would be 1.8:1; there it is Slate Navy (10.4:1 on Ice Blue). */
+  .nav-active-rail.nav-active-rail-on-submenu::before {
+    left: 0;
+    background: #2E3448;
+    box-shadow: none;
+  }
 
   /* ============ Pills ============ */
   .pill {
-    @apply inline-flex items-center px-2.5 py-1 rounded-full border es-label;
+    @apply inline-flex items-center w-fit px-2.5 py-1 rounded-full border es-label;   /* w-fit: in a grid it would stretch to the cell */
     text-transform: none;
   }
+
+  /* ============ Status labels: the jewel ladder (StatusPill, founder 7 Nov) ============ */
+  /* Each tone is a tinted pill in its own deep ink. `urgent` is the one solid label and `warning` the one with an edge,
+     so what needs a person stands out first. These colours sit outside the brand palette by the founder's decision;
+     StatusPill.test.jsx holds the words on every fill to 6.3:1, and the urgent fill and warning edge to 3:1. */
+  .status-label {
+    @apply inline-flex items-center w-fit gap-1.5 es-label;
+    text-transform: none;
+    padding: 1px 10px 1px 8px;
+    border-radius: 12px;     /* round at one line (23px tall), and still a tidy shape if a long label wraps */
+    color: var(--status-ink);
+    background: var(--status-tint);
+    box-shadow: var(--status-edge, 0 0 0 0 transparent), var(--status-ring, 0 0 0 0 transparent);
+  }
+  .status-label-icon { @apply w-3.5 h-3.5 shrink-0; }
+  .status-label-dot { @apply w-2 h-2 rounded-full shrink-0; background: currentColor; }
+  .status-label[data-tone="urgent"] { --status-tint: #9E2B3A; --status-ink: #FFFFFF; }
+  .status-label[data-tone="critical"] { --status-tint: #FADDE0; --status-ink: #8E2233; }
+  .status-label[data-tone="warning"] { --status-tint: #F1ECF8; --status-ink: #4A2C82; --status-edge: inset 0 0 0 1.5px #6B4FA0; }   /* plum edge, founder 11 Nov: no yellow */
+  .status-label[data-tone="success"] { --status-tint: #DDF2E7; --status-ink: #17603F; }
+  .status-label[data-tone="info"] { --status-tint: #E1E9FB; --status-ink: #274690; }
+  .status-label[data-tone="brass"] { --status-tint: #E2E5F0; --status-ink: #2E3550; }
+  .status-label[data-tone="saddle"] { --status-tint: #ECE4F9; --status-ink: #5B3A9E; }
+  .status-label[data-tone="neutral"] { --status-tint: #ECEEF2; --status-ink: #4F5664; }
+  /* The solid label is close to navy, so on a navy panel it gets a Frost White ring. */
+  .status-label-dark[data-tone="urgent"] { --status-ring: 0 0 0 1px var(--es-frost); }
+  /* On a photo every label gets the ring, so its edge shows over the darker parts of the image. */
+  .status-label-photo { --status-ring: 0 0 0 1px var(--es-frost); }
 
   /* ============ Editorial section divider ============ */
   .section-eyebrow { @apply flex items-center gap-3 mb-5; }
@@ -398,10 +470,18 @@
     @apply w-full rounded-xl px-4 py-3 transition-colors duration-200 outline-none;
     background: var(--surface-2);
     color: var(--ink);
-    border: 1px solid var(--border-soft);
+    border: 1px solid var(--field-border);
   }
   .input-field:focus { border-color: var(--icy); box-shadow: 0 0 0 3px rgba(167,183,231,0.2); }
-  .input-field::placeholder { color: var(--ink-soft); }
+  .input-field::placeholder { color: theme('colors.equine.inkMuted'); }
+  /* `input-luxe` (86 fields) and `input` (120) were used before any stylesheet defined them, so they drew with no
+     border or padding. Field border, rounded-lg, ink value, inkMuted placeholder. Width and margins stay with each
+     caller; a utility a caller adds (border, padding) wins over this. */
+  .input-luxe, .input {
+    @apply rounded-lg px-3 py-2.5 border border-equine-field bg-white text-equine-ink placeholder:text-equine-inkMuted outline-none transition-colors duration-200;
+  }
+  .input-luxe:focus, .input:focus { border-color: var(--icy); box-shadow: 0 0 0 3px rgba(167,183,231,0.2); }
+  .input-luxe:disabled, .input:disabled { opacity: 0.6; cursor: not-allowed; }
 }
 
 @layer base {
@@ -413,3 +493,15 @@
 .animate-fade-in-delay-1 { animation: fadeInUp 0.5s ease-out 0.05s both; }
 .animate-fade-in-delay-2 { animation: fadeInUp 0.5s ease-out 0.1s both; }
 .animate-fade-in-delay-3 { animation: fadeInUp 0.5s ease-out 0.15s both; }
+
+/* Form controls carry the field border (3:1 or better) even where a light decorative border colour was set on them.
+   `:is(input, select, textarea)` lifts these to (0,1,1), above the plain utility (0,1,0); `focus:`, `hover:` and
+   error colours such as clay (0,2,0, or not listed) still win. Cards, dividers and dark-surface fields are untouched. */
+:is(input, select, textarea):is(
+  .border-equine-hairline, .border-equine-graphite, .border-equine-graphite\/40, .border-equine-graphite\/50,
+  .border-equine-graphite\/60, .border-equine-silver\/10, .border-equine-silver\/15, .border-equine-silver\/20,
+  .border-equinesync-graphite\/10, .border-equinesync-graphite\/15, .border-equinesync-graphite\/20,
+  .border-slate-300
+) {
+  border-color: var(--field-border);
+}

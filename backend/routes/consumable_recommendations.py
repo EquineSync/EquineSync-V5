@@ -29,8 +29,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get(f"{root}/capabilities")
     async def capabilities(user=Depends(get_current_user)):
         on = cr.enabled()
-        # care_instructions: a bought item is not yet proposed as a care-instruction change (Care's entry point is pending).
-        return {"enabled": on, "may_advise": on and cr.may_advise(user), "kinds": list(cr.KINDS), "care_instructions": False,
+        from core import barn_scope
+        from core import care_item_instructions as cip
+        # care_instructions: whether Care records the instructions that travel with a recommendation (B7-4).
+        return {"enabled": on, "may_advise": on and cr.may_advise(user), "kinds": list(cr.KINDS),
+                "care_instructions": on and cip.enabled(), "may_confirm_medication": on and barn_scope.is_barn_lead(user),
                 "read_only": on and await guardian_lists.is_minor(db, user),
                 "managed_minors": await guardian_lists.minors_for(db, user) if on else []}
 
@@ -40,9 +43,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await cr.owners(db, user, horse_id)
 
     @router.get(root)
-    async def recommendations(sent: bool = False, user=Depends(get_current_user)):
+    async def recommendations(sent: bool = False, horse_id: Optional[str] = None, user=Depends(get_current_user)):
         _require_on()
-        return await cr.list_for(db, user, sent)
+        return await cr.list_for(db, user, sent, horse_id=horse_id)
 
     @router.post(root)
     async def recommend(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
@@ -65,6 +68,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action=f"consumable_recommendation.{row['status']}", user=user, request=request,
                            resource_type="consumable_recommendation", resource_id=rec_id, outcome="success", status_code=200,
                            metadata={"recurring_order_id": row.get("recurring_order_id")}, _db=db)
+        return row
+
+    @router.post(f"{root}/{{rec_id}}/delivered")
+    async def delivered(rec_id: str, request: Request, user=Depends(get_current_user)):
+        _require_on()
+        row = await cr.confirm_delivered(db, user, rec_id, request)
+        if row.get("changed"):
+            lead = bool(row.get("lead_confirmed_by")) and (row["lead_confirmed_by"] or {}).get("id") == user.get("id")
+            await audit.record(action="consumable_recommendation.medication_confirmed" if lead else "consumable_recommendation.delivered",
+                               user=user, request=request, resource_type="consumable_recommendation", resource_id=rec_id,
+                               outcome="success", status_code=200,
+                               metadata={"kind": row.get("kind"), "care_state": (row.get("care") or {}).get("state")}, _db=db)
         return row
 
     @router.get(orders)

@@ -33,3 +33,12 @@ def inventory_read_projection(record):
             projected[field] = None
     projected["low_stock"] = stock_is_low(record)
     return projected
+
+
+def inventory_view_for(user, record):
+    """What this reader sees: staff outside management see stock, not what it costs (lead, FF-24-R003)."""
+    from core import barn_scope  # call time: harnesses stub core modules
+    view = inventory_read_projection(record)
+    if not barn_scope.is_barn_management(user):
+        view.pop("cost_per_unit", None)
+    return view

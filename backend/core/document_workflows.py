@@ -79,6 +79,9 @@ LEGAL_DOCUMENT_TYPES = (
     "lesson_program_agreement",
     "boarding_facility_services_agreement",
     "trainer_service_provider_agreement",
+    # FF-07-R002 (founder D1 and 31 Oct): a horse lease, signed by the lessee; when its envelope completes, the lease
+    # it is linked to starts (core/lease_agreements.py). Never required of anyone by role or workflow.
+    "lease_agreement",
 )
 
 ACKNOWLEDGEMENT_DOCUMENT_TYPES = (
@@ -88,6 +91,20 @@ ACKNOWLEDGEMENT_DOCUMENT_TYPES = (
 )
 
 DOCUMENT_TYPE_MATRIX: Dict[str, Dict[str, Any]] = {
+    "lease_agreement": {
+        "display_name": "Horse lease agreement",
+        "workflow_kind": WORKFLOW_PROVIDER_SIGNATURE,
+        "provider": PROVIDER_DOCUSIGN,
+        "required_for_customer_types": [],
+        "required_for_roles": [],
+        "required_for_workflows": [],
+        "requires_guardian_signature": True,
+        "requires_facility_countersignature": False,
+        "requires_platform_countersignature": False,
+        "expires_after_days": None,  # the lease has its own end
+        "launch_behavior": LAUNCH_BEHAVIOR_SOFT_WARNING,
+        "exportable_evidence": True,
+    },
     "general_liability_waiver": {
         "display_name": "General liability waiver",
         "workflow_kind": WORKFLOW_PROVIDER_SIGNATURE,
@@ -303,6 +320,13 @@ PRIVATE_DOCUMENT_FIELDS = {
     "signed_user_ids",
     # FF-30-R006 (core/docusign_envelopes.py): attempt ids, signer ids and hashes.
     "docusign_send",
+    # FF-30-R006 (core/guardian_envelopes.py): which guardians were sent a copy and who consented.
+    "guardian_fanout",
+    "guardian_consent",
+    "guardian_user_id",
+    "guardian_copy",
+    "guardian_void",
+    "guardian_envelope_of",
 }
 PROVIDER_REF_FIELDS = {
     "provider_envelope_id",

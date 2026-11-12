@@ -26,6 +26,18 @@ def test_preferences_cas_preserves_sms_and_lost_receipt_proves_domain_marker():
     scenario(run)
 
 
+def test_a_barn_owner_saves_the_barn_clock():
+    async def run(c,db,actor):
+        c._transport.app.include_router(notifications.build_router(db,lambda:actor,include_sms_webhooks=False),prefix='/api')
+        await db.barns.insert_one({'id':'barn','name':'Barn','timezone':'America/New_York'})
+        actor['role']='barn_owner'
+        adapter='notification_barn_clock';source=(await c.get('/api/editor-sources/'+adapter,params={'subject_id':'barn'})).json()['source_version']
+        data={'timezone':'America/Denver','quiet_hours_enabled':False,'quiet_hours_start':'21:00','quiet_hours_end':'06:30'}
+        result=await c.post('/api/editor-commands/'+adapter+'/save',json=envelope(adapter,data,source));assert result.status_code==200,result.text
+        assert (await db.barns.find_one({'id':'barn'}))['timezone']=='America/Denver'
+    scenario(run)
+
+
 def test_quiet_hours_only_changes_clock_and_role_revocation_blocks_receipt():
     async def run(c,db,actor):
         c._transport.app.include_router(notifications.build_router(db,lambda:actor,include_sms_webhooks=False),prefix='/api')

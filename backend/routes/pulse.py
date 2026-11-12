@@ -225,7 +225,8 @@ async def _build_facility_cards(
         db.service_requests,
         {"barn_id": barn_id, "source": "owner_care_ledger", "status": {"$in": ["new", "in_progress"]}},
     )
-    progress = await _find_one(db.onboarding_progress, {"user_id": user.get("id")}, {"_id": 0, "completed": 1, "steps": 1})
+    from core.onboarding_progress import find_progress  # FF-05-R001: this barn's setup, not another's
+    progress = await find_progress(db, user.get("id"), barn_id, {"_id": 0, "completed": 1, "steps": 1})
     usage = await _find_one(db.account_usage_limits, {"account_id": barn_id}, {"_id": 0})
     horse_limit = None if not usage else usage.get("horse_limit")
     over_horse_limit = bool(isinstance(horse_limit, int) and horse_count > horse_limit)
@@ -280,9 +281,11 @@ def _completion_percent(progress: Optional[Dict[str, Any]]) -> Optional[int]:
 
 
 async def _build_individual_owner_cards(db, *, user: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    progress = await _find_one(db.onboarding_progress, {"user_id": user.get("id")}, {"_id": 0, "completed": 1, "steps": 1})
+    from core.onboarding_progress import find_progress  # FF-05-R001: this workspace's setup
+    progress = await find_progress(db, user.get("id"), user.get("barn_id"), {"_id": 0, "completed": 1, "steps": 1})
     user_id = user.get("id")
-    horse_q = {"$or": [{"primary_owner_id": user_id}, {"owner_id": user_id}]} if user_id else {"id": "__none__"}
+    from core.leasee_grants import owner_clause  # every owner field, co-owners included (founder C91)
+    horse_q = owner_clause(user_id)
     horse_count = await _count(db.horses, horse_q)
 
     return {

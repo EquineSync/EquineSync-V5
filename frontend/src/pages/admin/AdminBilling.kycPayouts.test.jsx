@@ -51,3 +51,61 @@ test("opening an account lists its payouts with failure reasons and no bank deta
   expect(screen.getByTestId("admin-billing-payout-po_2")).toHaveTextContent("bank_account ****6789");
   expect(api.get).toHaveBeenCalledWith("/admin/billing/kyc/accounts/individual/u1");
 });
+
+// FF-33-R004: reading an account again from Stripe, only while the switch is on.
+async function openAccount(withDetail) {
+  api.get.mockImplementation((url) => {
+    if (url === "/admin/billing/kyc/accounts") return Promise.resolve({ data: roster });
+    if (url === "/admin/billing/kyc/accounts/individual/u1") return Promise.resolve({ data: withDetail });
+    return Promise.resolve({ data: { items: [], total: 0, next_cursor: null } });
+  });
+  render(<AdminBilling />);
+  await userEvent.click(screen.getByTestId("admin-billing-tab-kyc"));
+  await userEvent.click(await screen.findByTestId("admin-billing-kyc-open-u1"));
+  await screen.findByTestId("admin-billing-kyc-detail");
+}
+
+test("the read-again form is not offered while the switch is off", async () => {
+  await openAccount({ ...detail, resync_enabled: false });
+  expect(screen.queryByTestId("admin-billing-kyc-resync")).not.toBeInTheDocument();
+});
+
+test("reading an account again sends the reason, says what changed and reloads the account", async () => {
+  await openAccount({ ...detail, resync_enabled: true });
+  api.post.mockResolvedValueOnce({ data: { changed: true, previous_status: "pending_verification", status: "eligible" } });
+  const submit = screen.getByTestId("admin-billing-kyc-resync-submit");
+  expect(submit).toBeDisabled();
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  const loads = api.get.mock.calls.filter(([url]) => url === "/admin/billing/kyc/accounts/individual/u1").length;
+  await userEvent.click(submit);
+  expect(api.post).toHaveBeenCalledWith("/admin/billing/kyc/accounts/individual/u1/resync", { reason: "Webhook lost" });
+  expect(await screen.findByTestId("admin-billing-kyc-resync-notice")).toHaveTextContent("pending_verification is now eligible");
+  await screen.findByTestId("admin-billing-kyc-detail");
+  expect(api.get.mock.calls.filter(([url]) => url === "/admin/billing/kyc/accounts/individual/u1").length).toBe(loads + 1);
+});
+
+test("a step-up request or Stripe's refusal is said plainly and nothing is claimed", async () => {
+  await openAccount({ ...detail, resync_enabled: true });
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  api.post.mockRejectedValueOnce({ response: { status: 403, headers: { "x-privileged-session": "step_up_required" }, data: { detail: "Privileged session refused." } } });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  expect(await screen.findByTestId("admin-billing-kyc-resync-notice")).toHaveTextContent("Nothing was read yet");
+  api.post.mockRejectedValueOnce({ response: { status: 502, data: { detail: "Stripe could not be read; nothing was changed. Try again." } } });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  expect(await screen.findByText("Stripe could not be read; nothing was changed. Try again.")).toBeInTheDocument();
+});
+
+test("opening another account starts the read-again form afresh", async () => {
+  const other = { id: "u2", full_name: "Sam Shoes", status: "not_started", payout_summary: {}, payouts: [], resync_enabled: true };
+  await openAccount({ ...detail, resync_enabled: true });
+  api.get.mockImplementation((url) => {
+    if (url === "/admin/billing/kyc/accounts") return Promise.resolve({ data: roster });
+    if (url === "/admin/billing/kyc/accounts/individual/u1") return Promise.resolve({ data: { ...detail, resync_enabled: true } });
+    if (url === "/admin/billing/kyc/accounts/individual/u2") return Promise.resolve({ data: other });
+    return Promise.resolve({ data: { items: [], total: 0, next_cursor: null } });
+  });
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "For Casey");
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-open-u2"));
+  expect(await screen.findByText(/Sam Shoes · not_started/)).toBeInTheDocument();
+  expect(screen.getByTestId("admin-billing-kyc-resync-reason")).toHaveValue("");
+});

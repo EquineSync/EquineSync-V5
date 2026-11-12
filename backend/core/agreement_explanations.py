@@ -41,8 +41,9 @@ from typing import Annotated, Optional
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from core import agreement_texts as texts
+from core import agreement_texts as texts, barn_scope
 from core.agreement_text_receipts import ENVELOPE_FIELD
+from core.ai_minor_names import barn_minor_names, redactor
 from core.ai_workflows import current_actor
 from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
 from core.tenancy import resolve_barn_id
@@ -53,10 +54,14 @@ OUTPUT = "private_agreement_explanation"
 CONTEXT_KEY = "agreement_explanation_context"
 LABEL = "A review aid, not legal advice"
 PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"}
-MANAGERS = {"admin", "barn_manager"}  # routes.document_signatures.DOCUMENT_MANAGER_ROLES
+MANAGERS = barn_scope.BARN_MANAGEMENT_ROLES  # routes.document_signatures.DOCUMENT_MANAGER_ROLES
 NOT_DECIDED = ("acceptance", "signature", "consent", "amendment", "waiver", "legal_advice", "legal_interpretation")
 BOUNDARY = {"review_aid": True, "legal_advice": False, "binding": False, "effects": []}
 MAX_SOURCE_CHARS = 15000  # the draft-job source_text limit is 16000
+# In lower case these are the document's words, whoever else has that name. A capitalised one is withheld.
+DOCUMENT_WORDS = frozenset("""will may shall must can bill case grant lease law mark note page pay rent rule sue term art hope
+rose grace joy dawn faith drew frank rich long young white black brown green best day date price fee field hill bell lane
+cash stone ward reed""".split())
 
 
 def enabled() -> bool:
@@ -65,6 +70,17 @@ def enabled() -> bool:
 
 def fail(message, status=409, code="agreement_explanation_unavailable"):
     raise HTTPException(status, {"code": code, "message": message}, headers=PRIVATE)
+
+
+def digest_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _unchanged(stored, sent) -> bool:
+    """Is a paragraph as sent still the stored one? An older explanation holds no hash, and sent the text as stored."""
+    if stored is None:
+        return False
+    return digest_text(stored) == sent["source_sha256"] if "source_sha256" in sent else stored == sent["text"]
 
 
 def paragraphs(text: str) -> list[dict]:
@@ -156,8 +172,11 @@ class Explanations:
         wanted = body.paragraph_ids or [p["id"] for p in available]
         if len(set(wanted)) != len(wanted) or any(key not in by_id for key in wanted):
             fail("Select paragraphs of this stored version.", 422)
+        minors = await barn_minor_names(self.db, actor)
+        names, clean = redactor(minors, ordinary=DOCUMENT_WORDS), redactor(minors)  # the reader's question is typed
+        sent = [{"id": key, "text": names(by_id[key]["text"], None), "source_sha256": digest_text(by_id[key]["text"])} for key in wanted]
         original = {"schema": SCHEMA, "label": LABEL, "version": {**texts.reference(row), "document_type": row.get("document_type")},
-                    "paragraphs": [by_id[key] for key in wanted], "question": body.question,
+                    "paragraphs": sent, "question": clean(body.question, None),
                     "question_author": "The reader; not part of the agreement"}
         text = json.dumps(original, sort_keys=True, ensure_ascii=False)
         if len(text) > MAX_SOURCE_CHARS:
@@ -197,9 +216,9 @@ class Explanations:
         cited = original["version"]
         row = await stored_version(self.db, actor, cited["version_id"])
         stored = {p["id"]: p["text"] for p in paragraphs(row["text"])}
-        if row["sha256"] != cited["sha256"] or any(stored.get(p["id"]) != p["text"] for p in original["paragraphs"]):
+        if row["sha256"] != cited["sha256"] or not all(_unchanged(stored.get(p["id"]), p) for p in original["paragraphs"]):
             fail("The explained text no longer matches the stored version, so the explanation is not shown.")
-        allowed = {p["id"]: p["text"] for p in original["paragraphs"]}
+        allowed = {p["id"]: stored[p["id"]] for p in original["paragraphs"]}  # the stored words: what was sent may be masked
         raw = (job.get("draft_result") or {}).get(SOURCE_TYPE) or {}
         points, dropped = [], 0
         for point in raw.get("points", []):

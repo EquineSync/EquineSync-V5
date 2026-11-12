@@ -30,7 +30,8 @@ conflict and one is retried against the new count (the arena-admission fence
 pattern). The final place therefore goes to exactly one entry. A freed place
 is never filled automatically; staff admit the head of the waitlist.
 
-Who sees what: staff with ``training:write`` see names and every entry.
+Who sees what: staff with ``training:write`` see names and every entry, except
+the name of a horse whose owner removed them (FD-27).
 Everyone else with ``training:read`` sees non-draft events, the entered and
 waitlist counts, their own riders' entries (``rider_access.riders_visible_to``)
 and other names only when staff release the roster.
@@ -543,13 +544,17 @@ async def set_event_status(db, user, event_id: str, body: Dict[str, Any]) -> Dic
 
 # -------------------------------------------------------------- entries
 
-async def _subject_names(db, user, entries: List[Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
+async def _subject_names(db, user, entries: List[Dict[str, Any]], *, as_recorded: bool = False) -> Dict[str, Dict[str, str]]:
+    """The names this person may read. ``as_recorded`` skips the FD-27 fence, for a check that must see every entry and
+    shows no name: it must never reach a response."""
+    from core import training_event_documents as tdocs
     rider_ids = sorted({e["rider_id"] for e in entries})
     horse_ids = sorted({e["horse_id"] for e in entries if e.get("horse_id")})
     riders = await db.riders.find(barn_filter(user, {"id": {"$in": rider_ids}}), {"_id": 0, "id": 1, "full_name": 1}).to_list(len(rider_ids) or 1)
-    horses = await db.horses.find(barn_filter(user, {"id": {"$in": horse_ids}}), {"_id": 0, "id": 1, "name": 1}).to_list(len(horse_ids) or 1)
+    horses = await db.horses.find(barn_filter(user, {"id": {"$in": horse_ids}}),
+                                  {"_id": 0, "id": 1, "name": 1, **tdocs.FENCE_FIELDS}).to_list(len(horse_ids) or 1)
     return {"riders": {r["id"]: r.get("full_name") or "Rider" for r in riders},
-            "horses": {h["id"]: h.get("name") or "Horse" for h in horses}}
+            "horses": {h["id"]: h.get("name") or "Horse" for h in horses if as_recorded or not tdocs.removed_from(user, h)}}
 
 
 def _entry_view(entry: Dict[str, Any], names: Dict[str, Dict[str, str]], *, full: bool, staff: bool = False) -> Dict[str, Any]:
@@ -650,10 +655,13 @@ async def get_event(db, user, event_id: str) -> Dict[str, Any]:
 
 
 async def _pair(db, user, rider_id: Any, horse_id: Any) -> None:
+    from core import training_event_documents as tdocs
     if not isinstance(rider_id, str) or not await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0, "id": 1}):
         raise _bad("Choose a rider from this barn.")
-    if horse_id is not None and (not isinstance(horse_id, str)
-                                 or not await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0, "id": 1})):
+    if horse_id is None:
+        return
+    horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0, **tdocs.FENCE_FIELDS}) if isinstance(horse_id, str) else None
+    if horse is None or tdocs.removed_from(user, horse):
         raise _bad("Choose a horse from this barn, or no horse.")
 
 
@@ -965,8 +973,9 @@ async def request_entry(db, user, event_id: str, body: Dict[str, Any]) -> Dict[s
         # A family names only a horse it owns; staff pair any other horse. One
         # message for "no such horse" and "not yours", so ids cannot be probed.
         from core.horse_scope import horse_read_filter
+        from core.leasee_grants import owner_clause
         if not isinstance(horse_id, str) or not await db.horses.find_one(
-                horse_read_filter(user, {"id": horse_id, "owner_id": user.get("id")}), {"_id": 0, "id": 1}):
+                horse_read_filter(user, {"id": horse_id, **owner_clause(user.get("id"))}), {"_id": 0, "id": 1}):
             raise _bad("Choose one of your own horses, or leave the horse for the trainer to choose.")
     await _pair(db, user, rider_id, horse_id)
     rider = await _rider(db, user, rider_id)
@@ -1115,7 +1124,8 @@ async def cancel_with_withdrawals(db, user, event_id: str, body: Dict[str, Any])
 
 async def documents_view(db, user, event_id: str) -> Dict[str, Any]:
     """FF-17-R008: document readiness. Staff reviewers see every active entry
-    with document details; everyone else sees their own riders' states only."""
+    with document details, except for a horse whose owner removed them;
+    everyone else sees their own riders' states only."""
     from core import training_event_documents as tdocs
     _require_participant_read(user)
     event = await _event(db, user, _id(event_id, "event_id"))
@@ -1127,7 +1137,7 @@ async def documents_view(db, user, event_id: str) -> Dict[str, Any]:
         own = await _own_rider_ids(db, user)
         entries = [e for e in entries if e["rider_id"] in own]
     return {"event_id": event["id"], "version": event["version"], "requirements": event.get("document_requirements") or [],
-            "entries": await tdocs.readiness_view(db, event, entries, staff=reviewer), "can_review": reviewer}
+            "entries": await tdocs.readiness_view(db, event, entries, user, staff=reviewer), "can_review": reviewer}
 
 
 async def accept_document(db, user, event_id: str, entry_id: str, requirement_key: str, body: Dict[str, Any]) -> Dict[str, Any]:

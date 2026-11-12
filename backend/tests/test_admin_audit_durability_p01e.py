@@ -533,7 +533,11 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     assert policy.classify("POST", "/api/admin/billing/operations/{operation_id}/reconcile") == "fail_closed_action:critical"
     assert policy.classify("GET", "/api/admin/portal/users") == "fail_closed_read"
     assert policy.classify("GET", "/api/admin/portal/alerts") == "fail_closed_read"  # R-420-05, then D-08a
-    assert policy.UNRESOLVED == frozenset()
+    # only the two routes main added after D-08a, awaiting a Founder class
+    assert policy.UNRESOLVED == frozenset({
+        ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),
+        ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),
+    })
 
 
 # ---------------------------------------------------------------------------

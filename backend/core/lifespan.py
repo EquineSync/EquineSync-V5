@@ -263,6 +263,12 @@ def register_lifecycle(app, *, send_nudges):
             try:
                 await ensure_minor_safety_indexes(db)
                 await ensure_guardian_minor_safeguarding_indexes(db)
+                # C48: protected reports are read per subject, reporter and student (audit reads, notice exceptions).
+                await db.safeguarding_reports.create_index([("barn_id", 1), ("about_user_id", 1)])
+                await db.safeguarding_reports.create_index([("barn_id", 1), ("reported_by_user_id", 1)])
+                await db.safeguarding_reports.create_index([("student_profile_id", 1), ("status", 1)])
+                await db.safeguarding_reports.create_index("about_user_id")         # the unscoped case-party read
+                await db.safeguarding_reports.create_index("reported_by_user_id")
                 runtime_state.mark_index_block("minor_safety", True)
             except Exception:
                 logger.exception("Build-Next-5A minor safety index foundation failed")
@@ -337,6 +343,11 @@ def register_lifecycle(app, *, send_nudges):
             await db.store_billing_events.create_index("event_id", unique=True)
             await db.subscription_invoices.create_index("stripe_invoice_id", unique=True)
             await db.payments.create_index("stripe_payment_intent_id", unique=True)
+            # FF-01-R010: one open pending purchase per buyer, package and rider, so
+            # two clicks that race reuse one row and one Checkout Session.
+            await db.trainer_package_purchases.create_index(
+                "open_attempt_key", unique=True, name="open_attempt_key_unique",
+                partialFilterExpression={"open_attempt_key": {"$type": "string"}})
             # Partial, not sparse: a sparse unique index still indexes an
             # explicit null, so two manual/free rows (which have no Stripe
             # subscription) collided on it. Only real Stripe ids are unique.
@@ -525,6 +536,16 @@ def register_lifecycle(app, *, send_nudges):
             await db.horse_ledger_audit.create_index(
                 [("actor_user_id", 1), ("ts", -1)]
             )
+            # core/trainer_elsewhere.py reads a trainer's lessons and standing holds across barns on each offer and
+            # booking, so no barn_id leads these. Its own step: a failure costs only speed, so it's logged by name and
+            # never stops a boot, and it adds no wait of its own when the store can't be reached.
+            try:
+                for trainer_field in ("trainer_id", "trainer_user_id", "substitute_trainer_id"):
+                    await db.lessons.create_index([(trainer_field, 1), ("start_time", 1)], name=f"lessons_by_{trainer_field}_start")
+                await db.lesson_openings.create_index([("trainer_user_id", 1), ("status", 1)], name="lesson_openings_by_trainer")
+                await db.lesson_standing_commitments.create_index([("opening_id", 1), ("ends_on", 1)], name="lesson_commitments_by_opening_only")
+            except Exception:
+                logger.exception("trainer-elsewhere index creation failed; reads across barns stay correct, only slower")
             runtime_state.mark_index_block("horse_ledger", True)
         except Exception:
             logger.exception("HorseOps-1A index creation failed (non-fatal in dev)")
@@ -606,6 +627,170 @@ def register_lifecycle(app, *, send_nudges):
 
         if os.environ.get("DISABLE_BREAK_GLASS", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_break_glass_loop())
+
+        # FF-14-R006: expired lesson package credits are forfeit or held as refund due,
+        # per each purchase's terms (Finance's apply_expiry); a no-op unless
+        # TRAINING_FEATURES names packages.
+        async def _package_credit_expiry_loop():
+            await asyncio.sleep(10 * 60)
+            while True:
+                try:
+                    from core.package_expiry_sweep import failed as package_expiry_failed, sweep as package_expiry_sweep
+                    expiry_counts = await package_expiry_sweep(db)
+                    if any(expiry_counts.values()):
+                        logger.info("Package credit expiry sweep: %s", expiry_counts)
+                    if package_expiry_failed(expiry_counts):  # a purchase that raised, or a notice still owed
+                        runtime_state.mark_job_failure("package_credit_expiry")
+                except Exception:
+                    logger.exception("Package credit expiry sweep failed")
+                    runtime_state.mark_job_failure("package_credit_expiry")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_PACKAGE_CREDIT_EXPIRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_package_credit_expiry_loop())
+
+        # Founder C81: a merge's record move finishes with nobody watching; a no-op unless HLC_FEATURES names it.
+        async def _horse_merge_sweep_loop():
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    from core import horse_merge_preview, horse_merge_run
+                    if horse_merge_preview.enabled():
+                        merge_counts = await horse_merge_run.sweep(db)
+                        if merge_counts["failed"]:  # a run or a notice that raised; the rest went on
+                            runtime_state.mark_job_failure("horse_merge_sweep")
+                except Exception:
+                    logger.exception("Horse merge sweep failed")
+                    runtime_state.mark_job_failure("horse_merge_sweep")
+
+        if os.environ.get("DISABLE_HORSE_MERGE_SWEEP", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_horse_merge_sweep_loop())
+
+        # A sale to another barn whose history copy failed is finished with nobody watching (an accepted transfer
+        # has no Accept to press again).
+        async def _sale_arrival_sweep_loop():
+            legacy_checked = False
+            while True:
+                await asyncio.sleep(120)
+                try:
+                    from core import horse_moves
+                    if not legacy_checked:   # once per boot: sales from before #1219 (a count unless the setting is on)
+                        legacy_checked = True     # tried once either way; a failure here never stops the sweep below
+                        try:
+                            legacy = await horse_moves.mark_legacy_sale_arrivals(db, mark=horse_moves.legacy_sale_carry_on())
+                            if legacy["moved_during_sale"]:   # left for a person: shown on /api/health/ready, not only logged
+                                runtime_state.mark_job_failure("sale_arrival_sweep")
+                        except Exception:
+                            logger.exception("Legacy sale carry marker failed")
+                            runtime_state.mark_job_failure("sale_arrival_sweep")
+                    arrival_counts = await horse_moves.sweep_sale_arrivals(db)
+                    if arrival_counts["failed"] or arrival_counts["stalled"]:   # stalled: an acceptance to look at
+                        runtime_state.mark_job_failure("sale_arrival_sweep")
+                except Exception:
+                    logger.exception("Sale arrival sweep failed")
+                    runtime_state.mark_job_failure("sale_arrival_sweep")
+
+        if os.environ.get("DISABLE_SALE_ARRIVAL_SWEEP", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_sale_arrival_sweep_loop())
+
+        # FF-15-R010 slice 5b (lead D6): lesson notices still owed are retried, oldest first in a bounded batch,
+        # with their fixed ids; a no-op unless TRAINING_FEATURES names lesson_notices.
+        async def _lesson_notice_retry_loop():
+            await asyncio.sleep(7 * 60)
+            while True:
+                try:
+                    from core.lesson_notices import sweep as lesson_notice_sweep
+                    notice_counts = await lesson_notice_sweep(db)
+                    if notice_counts.get("sent"):
+                        logger.info("Lesson notice retry sweep: %s", notice_counts)
+                    if notice_counts.get("failed") or notice_counts.get("stuck"):  # a write failed, or a notice still owed after an earlier try
+                        runtime_state.mark_job_failure("lesson_notice_retry")
+                except Exception:
+                    logger.exception("Lesson notice retry sweep failed")
+                    runtime_state.mark_job_failure("lesson_notice_retry")
+                await asyncio.sleep(15 * 60)
+
+        if os.environ.get("DISABLE_LESSON_NOTICE_RETRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_lesson_notice_retry_loop())
+
+        # Founder 11c, PR C2: training hand-over notices still owed are retried, a bounded batch, with their fixed ids.
+        async def _handover_notice_retry_loop():
+            await asyncio.sleep(8 * 60)
+            while True:
+                try:
+                    from core.handover_notices import sweep as handover_notice_sweep
+                    handover_counts = await handover_notice_sweep(db)
+                    if handover_counts.get("sent"):
+                        logger.info("Hand-over notice retry sweep: %s", handover_counts)
+                    if handover_counts.get("failed") or handover_counts.get("stuck"):  # a write failed, or still owed after an earlier try
+                        runtime_state.mark_job_failure("handover_notice_retry")
+                except Exception:
+                    logger.exception("Hand-over notice retry sweep failed")
+                    runtime_state.mark_job_failure("handover_notice_retry")
+                await asyncio.sleep(15 * 60)
+
+        if os.environ.get("DISABLE_HANDOVER_NOTICE_RETRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_handover_notice_retry_loop())
+
+        # C73 (founder 3 Nov): each owner is told once that the barn holds standing care authority over the
+        # horse's turnout time until they choose; a no-op unless the C72 turnout switches are on.
+        async def _c73_owner_notice_loop():
+            await asyncio.sleep(15 * 60)
+            while True:
+                try:
+                    from core.turnout_approvals import c73_notice_sweep
+                    c73_counts = await c73_notice_sweep(db)
+                    if c73_counts.get("told"):
+                        logger.info("C73 owner notice sweep: %s", c73_counts)
+                    if c73_counts.get("failed"):  # a horse whose notice raised; the rest went on
+                        runtime_state.mark_job_failure("facility_authority_notice")
+                except Exception:
+                    logger.exception("C73 owner notice sweep failed")
+                    runtime_state.mark_job_failure("facility_authority_notice")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_C73_OWNER_NOTICE", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_c73_owner_notice_loop())
+
+        # FF-34-R006: reminders on days 1, 4 and 10 after a failed barn-invoice payment
+        # (Finance's payment_recovery); a no-op unless FINANCE_FEATURES names payment_recovery.
+        async def _payment_recovery_loop():
+            await asyncio.sleep(12 * 60)
+            while True:
+                try:
+                    from core.payment_recovery import sweep as payment_recovery_sweep
+                    recovery_counts = await payment_recovery_sweep(db)
+                    if recovery_counts.get("sent"):
+                        logger.info("Payment recovery sweep: %s", recovery_counts)
+                    if recovery_counts.get("failed"):  # an invoice that raised
+                        runtime_state.mark_job_failure("payment_recovery")
+                except Exception:
+                    logger.exception("Payment recovery sweep failed")
+                    runtime_state.mark_job_failure("payment_recovery")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_PAYMENT_RECOVERY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_payment_recovery_loop())
+
+        # FF-48-R005 (lead 9 Nov 2026, consent draft 7.3): a rider-health purge that failed during account deletion
+        # is retried, at most five times per account; after that support sees "purge failed" on the account.
+        async def _rider_health_purge_retry_loop():
+            await asyncio.sleep(9 * 60)
+            while True:
+                try:
+                    from core.account_lifecycle import retry_rider_health_purges
+                    purge_counts = await retry_rider_health_purges(db)
+                    if purge_counts.get("purged") or purge_counts.get("stopped") or purge_counts.get("resolved"):
+                        logger.info("Rider health purge retry sweep: %s", purge_counts)
+                    if purge_counts.get("failed"):  # a deleted account's readings are still stored
+                        runtime_state.mark_job_failure("rider_health_purge_retry")
+                except Exception:
+                    logger.exception("Rider health purge retry sweep failed")
+                    runtime_state.mark_job_failure("rider_health_purge_retry")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_RIDER_HEALTH_PURGE_RETRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_rider_health_purge_retry_loop())
 
         # ---------- Notification dispatcher ----------
         async def _notification_dispatcher_supervisor(mailer_handle):
@@ -721,6 +906,12 @@ def register_lifecycle(app, *, send_nudges):
                 except Exception:
                     logger.exception("Care reminder loop failed")
                     runtime_state.mark_job_failure("care_reminders")
+                try:   # Providers 4d: recommendations undecided for seven days, on its own so neither pass stops the other
+                    from core.provider_recommendations import remind_undecided
+                    logger.info("Recommendation reminder pass: %s", await remind_undecided(db))
+                except Exception:
+                    logger.exception("Recommendation reminder pass failed")
+                    runtime_state.mark_job_failure("care_reminders")
                 await asyncio.sleep(24 * 3600)
 
         if os.environ.get("DISABLE_CARE_REMINDERS", "").lower() not in ("1", "true", "yes"):
@@ -798,7 +989,7 @@ def register_lifecycle(app, *, send_nudges):
                     try:
                         # P01-E (D-08, F-06-1): each automatic pass leaves a job row (fail-open).
                         stats = await audit.job_pass("subscription_email_pass", run_subscription_email_pass(db, mailer))
-                        if any(stats.get(k) for k in ("sent", "failed", "permanent_failures", "unknown_pulled")):
+                        if any(stats.get(k) for k in ("sent", "failed", "held", "permanent_failures", "unknown_pulled")):
                             logger.info("Subscription email pass: %s", stats)
                     except Exception:
                         logger.exception("Subscription email loop iteration failed")
@@ -952,7 +1143,7 @@ def register_lifecycle(app, *, send_nudges):
             asyncio.create_task(_tack_loan_overdue_loop())
 
         # Retention and deletion job (core/retention.py, FD-2026-09-09-20).
-        # One bounded pass a day over the three retention windows in
+        # One bounded pass a day over the four retention windows in
         # docs/SERVICE_PROVIDER_REGISTER.md §2, the same run_retention_job
         # pass POST /admin/retention/run runs on demand. Dry run unless
         # RETENTION_JOB_APPLY is true, so the loop can be on from cutover

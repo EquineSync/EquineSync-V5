@@ -72,6 +72,7 @@ def test_removed_output_is_not_readable_or_saveable_through_the_workflow():
             await _remove(h, "ai_draft_jobs", {"id": job_id})
             await h.refresh()
             assert h.w["sources"][0]["output_removed"] is True
+            assert (await h.http.get("/api/ai/draft-jobs/" + job_id)).status_code == 404  # nor through the job read
             _check_hidden(h)
             refused = await h.cmd("confirm", body, "confirm_after_removal")
             assert refused["command"]["state"] == "rejected"
@@ -91,6 +92,7 @@ def test_removed_source_document_hides_values_and_refuses_save():
             await _remove(h, "ai_draft_sources", {"id": job["source_id"]})
             await h.refresh()
             _check_hidden(h)
+            assert (await h.http.get("/api/ai/draft-jobs/" + job["id"])).status_code == 404  # nor through the job read
             assert h.w["sources"][0]["output_removed"] is True
             # A crafted review cannot rewrite a removed unit either.
             unit = h.w["units"][0]
@@ -168,5 +170,28 @@ def test_first_item_conflict_rejects_and_lists_the_rest_as_not_started(monkeypat
             assert result["command"]["state"] == "rejected"
             assert [o["state"] for o in result["command"]["outcomes"]] == ["conflict", "not_started"]
             assert await h.db.inventory.count_documents({}) == 0
+
+    asyncio.run(run())
+
+
+def test_a_rejected_or_removed_workflow_output_is_withheld_from_every_job_read():
+    from core.ai_workflows import digest
+
+    async def run():
+        async with Harness() as h:
+            await h.create()
+            generated = await h.generate()
+            await h.review()
+            job_id = h.w["units"][0]["job_id"]
+            receipt = "/api/ai/draft-jobs/create-receipts/wf_" + digest([h.w["id"], generated["command"]["request_id"]])
+            first = await h.http.get(receipt)
+            assert first.status_code == 200 and first.json()["job"]["draft_result"] is not None
+            for change in ({"review_status": "rejected"}, {"deleted_at": datetime.now(timezone.utc).isoformat()}):
+                await h.db.ai_draft_jobs.update_one({"id": job_id}, {"$set": change})
+                assert (await h.http.get("/api/ai/draft-jobs/" + job_id)).status_code == 404
+                held = await h.http.get(receipt)  # the receipt stays for reconciliation, without the draft
+                assert held.status_code == 200 and held.json()["job"]["draft_result"] is None
+                assert held.json()["job"]["output_removed"] is True
+                await h.db.ai_draft_jobs.update_one({"id": job_id}, {"$unset": {k: "" for k in change}})
 
     asyncio.run(run())

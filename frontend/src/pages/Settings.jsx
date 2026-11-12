@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import DelegationCard from "../components/DelegationCard";
 import BarnGrantsCard from "../components/BarnGrantsCard";
+import ReviewDelegatesCard from "../components/ReviewDelegatesCard";
+import TrainingProgramRunnersCard from "../components/TrainingProgramRunnersCard";
 import HorseSharingCard from "../components/HorseSharingCard";
 import BarnJoinRequestsCard from "../components/BarnJoinRequestsCard";
 import GuardianAuthorityPanel from "../components/GuardianAuthorityPanel";
@@ -16,7 +18,9 @@ import MyQuietHoursCard from "../components/MyQuietHoursCard";
 import OwnerUpdateEmailCard from "../components/OwnerUpdateEmailCard";
 import SmsProofCard from "../components/SmsProofCard";
 import PushProofCard from "../components/PushProofCard";
+import RiderHealthCard from "../components/RiderHealthCard";
 import { SETUP_ROUTE } from "../lib/roleLanding";
+import { canSetBarnClock } from "../lib/barnZones";
 
 const VISIBILITY_POLICY_ROLES = new Set(["admin", "barn_admin", "barn_owner", "barn_manager"]);
 
@@ -126,7 +130,7 @@ export default function Settings() {
           <div className="flex-1 min-w-[260px]">
             <div className="label-eyebrow">Guided setup</div>
             <h3 className="font-display text-2xl text-equine-ivory mt-1">Re-open barn setup wizard</h3>
-            <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">
+            <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">
               Restart the 10-step guided onboarding to add another barn, refresh templates, or correct configuration. Existing data (horses, owners, etc.) is preserved.
             </p>
           </div>
@@ -139,12 +143,14 @@ export default function Settings() {
       {/* G1 WS-E identity: scoped delegation remains with workspace settings. */}
       {["admin", "barn_manager", "trainer", "groom", "working_student"].includes(user?.role) && <DelegationCard className="mt-6" />}
       {["admin", "barn_owner", "barn_manager", "trainer"].includes(user?.role) && <BarnGrantsCard user={user} className="mt-6" />}
+      {["admin", "barn_owner"].includes(user?.role) && <ReviewDelegatesCard className="mt-6" />}
+      {["admin", "barn_owner", "barn_manager"].includes(user?.role) && <TrainingProgramRunnersCard className="mt-6" />}
       {["admin", "barn_owner", "barn_manager"].includes(user?.role) && user?.workspace !== "private" && <BarnJoinRequestsCard className="mt-6" />}
       {user?.workspace === "private" && (
         <Card className="mt-6" data-testid="barn-access-link-card">
           <div className="label-eyebrow">Your barn</div>
           <h3 className="font-display text-2xl text-equine-ivory mt-1">Create a barn or join one</h3>
-          <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">Your account is on its own until you create a barn or a barn accepts your request to join.</p>
+          <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">Your account is on its own until you create a barn or a barn accepts your request to join.</p>
           <button type="button" onClick={() => navigate("/barn-access")} className="btn-primary mt-3" data-testid="barn-access-link">Open</button>
         </Card>
       )}
@@ -152,7 +158,9 @@ export default function Settings() {
       {/* G1 WS-E (HLF-114): restricted or disputed guardian authority */}
       {["admin", "barn_manager", "trainer"].includes(user?.role) && <GuardianAuthorityPanel className="mt-6" />}
       {/* G1 WS-E: barn time zone and quiet hours */}
-      {["admin", "barn_manager"].includes(user?.role) && <QuietHoursCard className="mt-6" />}
+      {canSetBarnClock(user) && <QuietHoursCard className="mt-6" />}
+      {/* FF-48-R005: shown only while the rider-health switch is on (AI owns this entry, lead 9 Nov 2026). */}
+      <RiderHealthCard className="mt-6" />
 
       {canBulkImport && (
         <Card className="mt-6" data-testid="bulk-import-card">
@@ -160,7 +168,7 @@ export default function Settings() {
             <div className="flex-1 min-w-[260px]">
               <div className="label-eyebrow">Records</div>
               <h3 className="font-display text-2xl text-equine-ivory mt-1">Bulk import from CSV</h3>
-              <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">
+              <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">
                 Horses, owners, riders, team invitations, feed templates, medications, inventory and supplies, schedules, training logs and service providers. Every file is previewed row by row; riders under 18 are held for guardian review.
               </p>
             </div>
@@ -183,7 +191,7 @@ export default function Settings() {
             <div className="flex-1 min-w-[260px]">
               <div className="label-eyebrow">Owner-Safe Summary Visibility</div>
               <h3 className="font-display text-2xl text-equine-ivory mt-1">Total Horse Count</h3>
-              <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-2xl">
+              <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-2xl">
                 Choose whether owner, guardian, and rider views show the barn-wide horse total. This is count-only: no staff notes, alert details, care payloads, billing data, or private horse records are shared.
               </p>
             </div>
@@ -202,7 +210,7 @@ export default function Settings() {
               <EyeOff className="w-4 h-4 mt-0.5 text-equine-lilac flex-shrink-0" />
               <div>
                 <div className="text-[13px] text-equine-ivory">Siloed</div>
-                <div className="text-[11.5px] text-equine-platinum/60 mt-0.5">
+                <div className="text-[11.5px] text-equine-inkMuted mt-0.5">
                   Owners and riders see only their approved horse context.
                 </div>
               </div>
@@ -217,7 +225,7 @@ export default function Settings() {
               <Eye className="w-4 h-4 mt-0.5 text-equine-sage flex-shrink-0" />
               <div>
                 <div className="text-[13px] text-equine-ivory">Community Count</div>
-                <div className="text-[11.5px] text-equine-platinum/60 mt-0.5">
+                <div className="text-[11.5px] text-equine-inkMuted mt-0.5">
                   Owner-safe views may show the total active horse count only.
                 </div>
               </div>
@@ -237,7 +245,7 @@ export default function Settings() {
             <div>
               <StatusPill tone="critical">Admin only</StatusPill>
               <h3 className="font-display text-2xl text-equine-ivory mt-2">Tenant-level reset</h3>
-              <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-2xl">
+              <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-2xl">
                 For support recovery. Use with care — actions cannot be undone. Operational data (horses, vet records, billing) is never touched by these tools.
               </p>
             </div>
@@ -245,10 +253,10 @@ export default function Settings() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-4">
             <button onClick={() => tenantReset("onboarding")} disabled={wiping} data-testid="tenant-reset-onboarding"
               className="btn-secondary text-left p-4 h-auto flex items-start gap-3 disabled:opacity-50 hover:border-equine-amber/60">
-              <RotateCcw className="w-4 h-4 mt-0.5 text-equine-amber flex-shrink-0" />
+              <RotateCcw className="w-4 h-4 mt-0.5 text-equine-clay flex-shrink-0" />
               <div>
                 <div className="text-[13px] text-equine-ivory">Reset onboarding for all users</div>
-                <div className="text-[11.5px] text-equine-platinum/60 mt-0.5">Wizard re-opens at step 1; setup data preserved.</div>
+                <div className="text-[11.5px] text-equine-inkMuted mt-0.5">Wizard re-opens at step 1; setup data preserved.</div>
               </div>
             </button>
             <button onClick={() => tenantReset("all_setup_data")} disabled={wiping} data-testid="tenant-reset-all"
@@ -256,7 +264,7 @@ export default function Settings() {
               <Trash2 className="w-4 h-4 mt-0.5 text-equine-clay flex-shrink-0" />
               <div>
                 <div className="text-[13px] text-equine-ivory">Wipe all setup data</div>
-                <div className="text-[11.5px] text-equine-platinum/60 mt-0.5">Deletes barn profile, locations, templates, inventory, schedules, invites.</div>
+                <div className="text-[11.5px] text-equine-inkMuted mt-0.5">Deletes barn profile, locations, templates, inventory, schedules, invites.</div>
               </div>
             </button>
           </div>

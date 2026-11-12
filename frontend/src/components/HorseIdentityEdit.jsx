@@ -1,0 +1,179 @@
+// FF-06-R001, R002 (founder C83, C84): the owner changes any identity item, with no approval. A change to breed, age, sex
+// or date of birth needs a note, which stays with the horse's passport. With no owner on file, barn management acts as the
+// owner and the history says so. Barn management and a trainer send a change request instead, which the owner accepts or
+// declines here. Behind the server's identity_authority switch: while it is off this shows nothing.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
+import { useAuth } from "../context/AuthContext";
+import useCareRead from "../hooks/useCareRead";
+import { api, fmtDate } from "../lib/api";
+import IdentityRequestReceipt, { NOT_NOTIFIED, NotNotified } from "./IdentityRequestReceipt";
+
+const FIELDS = [["name", "Name"], ["breed", "Breed"], ["color", "Color"], ["age", "Age"], ["height_hands", "Height (hands)"],
+  ["sex", "Sex"], ["microchip_number", "Microchip number"], ["tattoo_number", "Tattoo number"], ["registry_numbers", "Registry numbers"]];
+const input = "w-full border border-equine-hairline rounded-lg px-3 py-2 min-h-11 bg-transparent";
+const text = (value) => (value == null ? "" : Array.isArray(value) ? value.join(", ") : String(value));
+const message = (err) => {
+  const detail = err?.response?.data?.detail;
+  return detail?.message || (typeof detail === "string" ? detail : "The change was not saved. Check the horse, then try again.");
+};
+const shown = (value) => (value == null || value === "" ? "blank" : text(value));
+const birthForm = (data) => {
+  const stated = data.values.date_of_birth || "";
+  if (data.date_of_birth_precision === "age_range" && data.age_range) return { mode: "range", value: "", low: text(data.age_range.low), high: text(data.age_range.high) };
+  return { mode: /^\d{4}$/.test(stated) ? "year" : "day", value: stated, low: "", high: "" };
+};
+
+export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
+  const { user } = useAuth() || {};
+  const [data, setData] = useState(null);
+  const [form, setForm] = useState({});
+  const [birth, setBirth] = useState({ mode: "day", value: "", low: "", high: "" });
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const editing = useRef(false);   // a save elsewhere re-reads the version without wiping what is being typed here
+  const read = useCareRead(() => setData(null), horseId);
+  const load = useCallback(() => read(`/horses/${encodeURIComponent(horseId)}/identity/authority`).then((r) => {
+    setData(r.data);
+    if (editing.current) return;
+    setForm(Object.fromEntries(FIELDS.map(([key]) => [key, text(r.data.values[key])])));
+    setBirth(birthForm(r.data));
+    setNote("");
+  }).catch(() => setData(null)), [horseId, read]);
+  useEffect(() => { load(); }, [load, refresh]);
+
+  const updates = useMemo(() => {
+    if (!data) return {};
+    const out = {};
+    for (const [key] of FIELDS) if (form[key] !== text(data.values[key])) out[key] = form[key];
+    const was = birthForm(data);
+    if (birth.mode === "range" && (was.mode !== "range" || birth.low !== was.low || birth.high !== was.high)) out.age_range = { low: birth.low, high: birth.high };
+    if (birth.mode !== "range" && (was.mode === "range" || birth.value !== was.value)) out.date_of_birth = birth.value;
+    return out;
+  }, [data, form, birth]);
+
+  const authorities = Object.values(data?.authority || {});
+  const canEdit = authorities.includes("edit"), canAsk = authorities.includes("request");
+  // Founder answer 18: with the owner on file unreachable, the profile's manager decides others' requests.
+  const decidesFor = (row) => (row.can_decide === undefined ? canEdit : row.can_decide);
+  if (!data || !(canEdit || canAsk)) return null;
+  const changedBirth = "date_of_birth" in updates || "age_range" in updates;
+  const dirtyAny = Object.keys(updates).length > 0;
+  const noteNeeded = canAsk ? dirtyAny : changedBirth || data.note_fields.some((field) => field in updates);
+  const dirty = dirtyAny;
+  const save = async (e) => {
+    e.preventDefault(); setBusy(true); setError("");
+    try {
+      let told = true;
+      if (canEdit) await api.post(`/horses/${encodeURIComponent(horseId)}/identity/edit`, { version: data.version, updates, note });
+      else told = (await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests`, { updates, reason: note }))?.data?.notification?.state !== "not_notified";
+      editing.current = false; toast.success(canEdit ? "Saved" : told ? "Sent to the owner" : NOT_NOTIFIED); await load(); onChanged?.();
+    } catch (err) { setError(message(err)); }
+    finally { setBusy(false); }
+  };
+  const retry = async (row) => {
+    setBusy(true); setError("");
+    try {
+      const r = await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests/${encodeURIComponent(row.id)}/notify`);
+      if (r?.data?.notification?.state === "notified") toast.success("Sent to the owner");
+      else toast.error(NOT_NOTIFIED);
+      await load();
+    } catch (err) { setError(message(err)); await load(); }
+    finally { setBusy(false); }
+  };
+  // Founder answer 18, part A: the profile's manager reminds an owner who can be reached; they don't decide.
+  const remind = async (row) => {
+    setBusy(true); setError("");
+    try {
+      await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests/${encodeURIComponent(row.id)}/remind`);
+      toast.success("Reminder sent to the owner"); await load();
+    } catch (err) { setError(message(err)); await load(); }
+    finally { setBusy(false); }
+  };
+  const act = async (row, action) => {
+    setBusy(true); setError("");
+    try {
+      await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests/${encodeURIComponent(row.id)}/${action}`, action === "withdraw" ? undefined : {});
+      toast.success(action === "accept" ? "Changed" : action === "decline" ? "Declined" : "Withdrawn");
+      editing.current = false; await load(); onChanged?.();
+    } catch (err) { setError(message(err)); await load(); }
+    finally { setBusy(false); }
+  };
+  return (
+    <section className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-4" data-testid="horse-identity-edit">
+      <div>
+        <h2 className="font-display text-2xl">Horse details</h2>
+        {data.acting === "management_for_no_owner"
+          ? <p className="text-sm text-equine-inkMuted" data-testid="identity-acting-note">No owner is on file, so the barn can change these until one is set. The horse's history says so.</p>
+          : canEdit ? <p className="text-sm text-equine-inkMuted">Your changes save straight away and stay in the horse's history.</p>
+            : <p className="text-sm text-equine-inkMuted" data-testid="identity-ask-note">These belong to the horse's owner. Change what's wrong and say why, and it goes to them to accept.</p>}
+        {data.decides_for_owner && <p className="text-sm text-equine-inkMuted" data-testid="identity-decides-for-owner">The owner on file can't be reached in EquineSync, so you decide others' requests about this horse until they can.</p>}
+      </div>
+      {data.requests?.length > 0 && <div className="space-y-2" data-testid="identity-requests">
+        <h3 className="font-medium">{canEdit || data.decides_for_owner ? "Waiting for you" : "Waiting for a decision"}</h3>
+        <ul className="space-y-3 text-sm">
+          {data.requests.map((row) => (
+            <li key={row.id} className="border border-equine-hairline rounded-lg p-3" data-testid={`identity-request-${row.id}`}>
+              <p>{row.requester_name || "The barn"} asks to change {row.fields.map((field) => `${field.replace(/_/g, " ")} from ${shown(row.previous?.[field])} to ${shown(row.updates?.[field])}`).join("; ")}.</p>
+              <p className="text-equine-inkMuted">{row.reason}</p>
+              {decidesFor(row) && <div className="flex gap-2 mt-2">
+                <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act(row, "accept")} data-testid={`identity-accept-${row.id}`}>Accept</button>
+                <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act(row, "decline")} data-testid={`identity-decline-${row.id}`}>Decline</button>
+              </div>}
+              {row.last_reminded_at && <p className="text-equine-inkMuted" data-testid={`identity-reminded-${row.id}`}>The owner was reminded {fmtDate(row.last_reminded_at)}.</p>}
+              {row.can_remind && <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={() => remind(row)} data-testid={`identity-remind-${row.id}`}>Remind the owner</button>}
+              {row.requester_user_id === user?.id && <NotNotified row={row} onRetry={retry} busy={busy} />}
+              {!canEdit && row.requester_user_id === user?.id && <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={() => act(row, "withdraw")} data-testid={`identity-withdraw-${row.id}`}>Withdraw</button>}
+            </li>
+          ))}
+        </ul>
+      </div>}
+      {(data.closed_requests?.length > 0 || canAsk) && <div className="space-y-2" data-testid="identity-change-requests">
+        <h3 className="font-medium">Change requests</h3>
+        {data.closed_requests?.length > 0
+          ? <ul className="space-y-3">{data.closed_requests.map((row) => <IdentityRequestReceipt key={row.id} row={row} />)}</ul>
+          : <p className="text-sm text-equine-inkMuted">No decided requests yet.</p>}
+        {canAsk && <a href="/my-requests" className="text-sm underline" data-testid="identity-my-requests-link">All my requests</a>}
+      </div>}
+      <form onSubmit={save} onChange={() => { editing.current = true; }} className="space-y-3">
+        <div className="grid sm:grid-cols-2 gap-3">
+          {FIELDS.map(([key, label]) => (
+            <label key={key} className="block text-sm"><span>{label}</span>
+              <input className={input} value={form[key] ?? ""} onChange={(e) => setForm({ ...form, [key]: e.target.value })} data-testid={`identity-${key}`} />
+            </label>
+          ))}
+        </div>
+        <fieldset className="space-y-2 text-sm">
+          <legend>Date of birth</legend>
+          <div className="flex flex-wrap gap-4">
+            {[["day", "Full date"], ["year", "Year only"], ["range", "Age range"]].map(([mode, label]) => (
+              <label key={mode} className="flex items-center gap-2 min-h-11">
+                <input type="radio" name={`birth-${horseId}`} checked={birth.mode === mode} onChange={() => setBirth({ ...birth, mode, value: "" })} data-testid={`identity-birth-${mode}`} />{label}
+              </label>
+            ))}
+          </div>
+          {birth.mode === "day" && <input type="date" aria-label="Full date of birth" className={input} value={birth.value} onChange={(e) => setBirth({ ...birth, value: e.target.value })} data-testid="identity-birth-date" />}
+          {birth.mode === "year" && <input inputMode="numeric" aria-label="Year of birth" placeholder="2015" className={input} value={birth.value} onChange={(e) => setBirth({ ...birth, value: e.target.value })} data-testid="identity-birth-year-value" />}
+          {birth.mode === "range" && <div className="flex items-center gap-2">
+            <input inputMode="numeric" aria-label="Youngest age" placeholder="18" className={input} value={birth.low} onChange={(e) => setBirth({ ...birth, low: e.target.value })} data-testid="identity-birth-low" />
+            <span>to</span>
+            <input inputMode="numeric" aria-label="Oldest age" placeholder="20" className={input} value={birth.high} onChange={(e) => setBirth({ ...birth, high: e.target.value })} data-testid="identity-birth-high" />
+            <span>years</span>
+          </div>}
+        </fieldset>
+        {noteNeeded && <label className="block text-sm"><span>{canEdit ? "Why is this changing? This note is kept with the horse's passport." : "Why should the owner make this change?"}</span>
+          <textarea required className={input} rows={3} value={note} onChange={(e) => setNote(e.target.value)} data-testid="identity-note" />
+        </label>}
+        {error && <p role="alert" className="text-sm" data-testid="identity-error">{error}</p>}
+        <button type="submit" className="btn-secondary min-h-11" disabled={!dirty || busy} data-testid="identity-save">{busy ? "Saving…" : canEdit ? "Save changes" : "Send to the owner"}</button>
+      </form>
+      {data.acting === "owner" && data.notes?.length > 0 && <div data-testid="identity-notes">
+        <h3 className="font-medium">Passport notes</h3>
+        <ul className="space-y-2 text-sm">
+          {data.notes.map((row) => <li key={row.id}>{fmtDate(row.created_at)}: {row.note}</li>)}
+        </ul>
+      </div>}
+    </section>
+  );
+}

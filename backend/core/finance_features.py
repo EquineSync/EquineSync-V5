@@ -13,6 +13,17 @@ from typing import Mapping, Optional
 ENV_VAR = "FINANCE_FEATURES"
 REFERRAL_CREDIT = "referral_credit"
 SERVICE_PLAN_INVOICES = "service_plan_invoices"
+ACCOUNT_CREDIT = "account_credit"  # FF-14-R006: payer-to-trainer account credit
+CHARGEBACKS = "chargebacks"  # FF-34-R005: non-subscription charge.dispute.* recorded as cases
+INVOICE_DISPUTES = "invoice_disputes"  # FF-34-R005 C2: payer disputes on barn/trainer invoices
+REFUND_APPROVAL = "refund_approval"  # FF-34-R002: a second approver for barn-invoice refunds over $500
+PAYMENT_RECOVERY = "payment_recovery"  # FF-34-R006: reminders on days 1, 4 and 10 after a failed payment
+BARN_CREDIT = "barn_credit"  # FF-34-R004: an overpayment stays the payer's credit with the barn
+NONPAYMENT_READ_ONLY = "nonpayment_read_only"  # FF-35-R006: read-only from day 14 past due (replaces the day-60 block)
+CONNECT_RESYNC = "connect_resync"  # FF-33-R004: an operator re-reads a Connect account from Stripe
+CO_OWNER_PAYERS = "co_owner_payers"  # C98: any one co-owner designates or ends a provider payer
+EXPORT_PROVENANCE = "export_provenance"  # FF-36-R004: the accounting CSV names barn, created time and mapping version
+EXPENSE_CORRECTIONS = "expense_corrections"  # FF-36-R005: who entered an expense, review, and corrections that keep the original
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

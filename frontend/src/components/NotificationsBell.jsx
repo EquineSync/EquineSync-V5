@@ -7,9 +7,18 @@ import { useAuth } from "../context/AuthContext";
 import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
 import {useOperationalContext} from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
+import { activateBarnContext, eligibleBarnContexts } from "./BarnSwitcher";
 import { DECISION_STATES, decisionStateForServiceRequest } from "../lib/trustWorkflow";
 
 const DECIDER_ROLES = ["admin", "barn_manager", "trainer"];
+
+// FF-29-R001: Unread is the read marker; Action needed is the state of each
+// record in its own domain (read or not), so the two never settle each other.
+const VIEWS = [
+  { id: "all", label: "All", empty: "A quiet inbox. We'll let you know." },
+  { id: "unread", label: "Unread", empty: "Nothing unread." },
+  { id: "action", label: "Action needed", empty: "Nothing is waiting on you." },
+];
 
 const REQUEST_TYPE_LABEL = {
   extra_ride: "Extra ride",
@@ -56,13 +65,31 @@ function NotificationsWorkspace() {
   };
   // Row activation and the real link share the same target, including when
   // the user opens the link from the keyboard or in another tab.
+  // A notice from a barn the reader isn't working in opens that barn, when they belong to it.
+  const otherBarn = (n) => n.barn_id && n.barn_id !== (activeBarn.get() || user?.barn_id) &&
+    eligibleBarnContexts(user).some((barn) => barn.barn_id === n.barn_id);
+  const openInItsBarn = async (n, link) => {
+    setOpen(false);
+    // Switching reloads the page, which would cancel the read; a slow one doesn't hold the reader up.
+    await Promise.race([markOne(n.id), new Promise((resolve) => setTimeout(resolve, 1500))]);
+    try { await activateBarnContext(n.barn_id, link); }
+    catch { toast.error("Your unfinished work needs attention before switching workspaces."); }
+  };
   const openNotification = (n) => {
-    markOne(n.id);
     const link = notificationLink(n);
+    if (link && otherBarn(n)) { openInItsBarn(n, link); return; }
+    markOne(n.id);
     if (link) { setOpen(false); navigate(link); }
   };
 
   const [open, setOpen] = useState(false);
+  const [view, setView] = useState("all");
+  // Closed, the bell only needs its count: the cheap All view. Each response
+  // carries the view it was asked for and is applied only while that is still
+  // the view to show, so a slow reply never lands under another tab.
+  const fetchView = open ? view : "all";
+  const fetchViewRef = useRef(fetchView);
+  fetchViewRef.current = fetchView;
   const [data, setData] = useState({ items: [], unread: 0 });
   const [pending, setPending] = useState([]);
   // declineFor: id of the request whose inline reason composer is expanded.
@@ -75,8 +102,9 @@ function NotificationsWorkspace() {
 
   const refresh = useCallback(() => {
     const current=capture();
-    api.get("/notifications?limit=25",requestConfig)
-      .then((r) => {if(current())setData(r.data);})
+    const asked = fetchView;
+    api.get(`/notifications?limit=25&view=${asked}`,requestConfig)
+      .then((r) => {if(current() && asked === fetchViewRef.current)setData({ ...r.data, view: asked });})
       .catch(() => {});
     if (canDecide) {
       api.get("/service-requests",requestConfig)
@@ -85,7 +113,7 @@ function NotificationsWorkspace() {
     } else {
       setPending([]);
     }
-  }, [canDecide,capture,requestConfig]);
+  }, [canDecide,capture,requestConfig,fetchView]);
 
   const editor=useWorkspaceEditor({adapter:"service_decision_notice",enabled:canDecide,form:{target_id:declineFor||"",reason:declineReason},setForm:value=>{setDeclineFor(value.target_id||null);setDeclineReason(value.reason||"");},emptyForm:{target_id:"",reason:""},label:"Service request decision",onRestore:()=>setDeclineVisible(true),onSuccess:()=>refresh()});
   const guardLeave=editor.guardLeave;
@@ -109,7 +137,10 @@ function NotificationsWorkspace() {
 
   // FF-29-R001: mark only what this page displayed. Other pages and anything
   // that arrived after the list was fetched stay unread.
-  const shownUnreadIds = data.items.filter((n) => !n.read_at).map((n) => n.id);
+  // Only the list fetched for the view on screen is ever shown or marked.
+  const listLoading = data.view !== view;
+  const listed = listLoading ? [] : data.items;
+  const shownUnreadIds = listed.filter((n) => !n.read_at).map((n) => n.id);
   const [readAnnouncement, setReadAnnouncement] = useState("");
   const [markingShown, setMarkingShown] = useState(false);
   const statusRef = useRef(null);
@@ -184,7 +215,7 @@ function NotificationsWorkspace() {
         >
           <div className="flex items-center justify-between px-4 py-3 border-b border-equine-hairline">
             <div className="flex items-center gap-2">
-              <Inbox className="w-3.5 h-3.5 text-equine-inkSoft" />
+              <Inbox className="w-3.5 h-3.5 text-equine-inkMuted" />
               <span className="text-[12px] uppercase tracking-[0.22em] text-equine-inkMuted font-semibold">
                 Inbox
               </span>
@@ -204,20 +235,29 @@ function NotificationsWorkspace() {
               <span className="sr-only" role="status" aria-live="polite" tabIndex={-1} ref={statusRef} data-testid="notifications-read-status">{readAnnouncement}</span>
             </div>
           </div>
+          <div role="group" aria-label="Show notifications" className="flex gap-1 px-3 py-2 border-b border-equine-hairline">
+            {VIEWS.map((v) => (
+              <button key={v.id} type="button" aria-pressed={view === v.id} data-testid={`notifications-view-${v.id}`}
+                onClick={() => setView(v.id)}
+                className={`min-h-[32px] px-2.5 rounded-full text-[12px] ${view === v.id ? "bg-equine-soft text-equine-ink font-semibold" : "text-equine-inkMuted hover:text-equine-ink"}`}>
+                {v.label}
+              </button>
+            ))}
+          </div>
 
           <div className="max-h-[480px] overflow-y-auto scrollbar-luxe">
             {canDecide&&<><OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}</>}{/* Pending service requests — admin / manager / trainer only */}
-            {canDecide && pending.length > 0 && (
+            {canDecide && view !== "unread" && pending.length > 0 && (
               <div
                 data-testid="pending-requests-section"
                 className="border-b border-equine-hairline"
               >
                 <div className="px-4 pt-3 pb-2 flex items-center gap-2">
                   <MessageSquare className="w-3.5 h-3.5 text-equine-lavender" />
-                  <span className="text-[10.5px] uppercase tracking-[0.22em] text-equine-lavender font-semibold">
+                  <span className="text-[10.5px] uppercase tracking-[0.22em] text-equine-ink font-semibold">
                     Pending requests
                   </span>
-                  <span className="text-[11px] text-equine-inkSoft">{pending.length}</span>
+                  <span className="text-[11px] text-equine-inkMuted">{pending.length}</span>
                 </div>
                 {pending.map((sr) => {
                   const isExpanded = declineVisible && declineFor === sr.id;
@@ -231,7 +271,7 @@ function NotificationsWorkspace() {
                       className="px-4 py-3 hairline"
                     >
                       <div className="text-[13px] text-equine-ink leading-snug">
-                        <span className="text-equine-lavender">
+                        <span className="font-semibold">
                           {REQUEST_TYPE_LABEL[sr.type] || sr.type.replace("_", " ")}
                         </span>
                         {sr.horse_name && ` · ${sr.horse_name}`}
@@ -242,18 +282,18 @@ function NotificationsWorkspace() {
                         </div>
                       )}
                       {sr.type === "arena_use" && (
-                        <div className="text-[12px] text-equine-inkSoft mt-1 leading-relaxed">
+                        <div className="text-[12px] text-equine-inkMuted mt-1 leading-relaxed">
                           {sr.arena_name || "Arena"} · {sr.requested_date || "Date TBD"} {sr.requested_time || ""} · {(sr.rental_duration || "duration").replace(/_/g, " ")}
                         </div>
                       )}
-                      <div className="text-[10.5px] text-equine-inkSoft mt-1">
+                      <div className="text-[10.5px] text-equine-inkMuted mt-1">
                         {sr.requester_name} · {fmtDate(sr.created_at)}
                       </div>
                       <div
                         className="mt-2 rounded-md border border-equine-hairline bg-equine-soft/60 px-2.5 py-2"
                         data-testid={`pending-decision-state-${sr.id}`}
                       >
-                        <div className="text-[10px] uppercase tracking-[0.18em] text-equine-inkSoft font-semibold">
+                        <div className="text-[10px] uppercase tracking-[0.18em] text-equine-inkMuted font-semibold">
                           Decision State · {decision.label}
                         </div>
                         <div className="text-[11.5px] text-equine-inkMuted mt-1 leading-relaxed">
@@ -289,7 +329,7 @@ function NotificationsWorkspace() {
                             placeholder="Optional note for the owner (e.g. 'farrier already booked Thursday')"
                             data-testid={`pending-decline-reason-${sr.id}`}
                             rows={2}
-                            className="w-full bg-equine-soft border border-equine-graphite/50 rounded-md px-2.5 py-2 text-[12.5px] text-equine-ink focus:border-equine-lilac outline-none resize-y"
+                            className="w-full bg-equine-soft border border-equine-graphite/50 rounded-md px-2.5 py-2 text-[12.5px] text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none resize-y"
                           />
                           <div className="flex items-center justify-end gap-2">
                             <button
@@ -318,12 +358,14 @@ function NotificationsWorkspace() {
             )}
 
             {/* Inbox — task-event notifications */}
-            {data.items.length === 0 && (!canDecide || pending.length === 0) ? (
-              <div className="py-10 text-center text-[12.5px] text-equine-inkSoft">
-                A quiet inbox. We'll let you know.
+            {listLoading ? (
+              <div className="py-10 text-center text-[12.5px] text-equine-inkMuted" data-testid="notifications-loading">Loading…</div>
+            ) : listed.length === 0 && (!canDecide || view === "unread" || pending.length === 0) ? (
+              <div className="py-10 text-center text-[12.5px] text-equine-inkMuted" data-testid="notifications-empty">
+                {VIEWS.find((v) => v.id === view).empty}
               </div>
             ) : (
-              data.items.map((n) => (
+              listed.map((n) => (
                 <button
                   key={n.id}
                   onClick={() => openNotification(n)}
@@ -339,14 +381,27 @@ function NotificationsWorkspace() {
                     {!n.read_at && <span className="sr-only">Unread: </span>}
                     <div className="flex-1 min-w-0">
                       <div className="text-[13px] text-equine-ink leading-snug">{n.summary}</div>
-                      <div className="text-[11px] text-equine-inkSoft mt-1">
+                      {n.action_needed && (
+                        <span className="inline-block mt-1 text-[10.5px] uppercase tracking-[0.14em] text-equine-ink font-semibold"
+                          data-testid={`notification-action-${n.id}`}>Needs action</span>
+                      )}
+                      <div className="text-[11px] text-equine-inkMuted mt-1">
                         {fmtDate(n.occurred_at)} · {fmtTime(n.occurred_at)}
                       </div>
                       {n.link && (
                         <Link
                           to={notificationLink(n)}
-                          onClick={(e) => { e.stopPropagation(); markOne(n.id); setOpen(false); }}
-                          className="inline-block mt-1.5 text-[12px] text-equine-lavenderDeep underline"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (otherBarn(n)) {
+                              // A new tab or window (a modified click) stays the reader's choice, but it opens in the
+                              // barn they are working in, so the notice stays unread.
+                              if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+                              e.preventDefault(); openInItsBarn(n, notificationLink(n)); return;
+                            }
+                            markOne(n.id); setOpen(false);
+                          }}
+                          className="inline-block mt-1.5 text-[12px] text-equine-ink underline"
                           data-testid={`notification-link-${n.id}`}
                         >
                           {n.link_label || "Open"}

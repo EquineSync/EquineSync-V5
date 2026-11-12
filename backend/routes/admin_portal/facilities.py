@@ -339,8 +339,10 @@ def register(router, ctx) -> None:
 
         # Recent admin activity for this barn (curated, scrubbed).
         try:
+            from core.safeguarding import case_report_ids_for_party, case_rows_hidden
+            hidden = await case_report_ids_for_party(db, user.get("id"))   # C48: never a case party's own case
             recent_audit = await db.audit_log.find(
-                {"barn_id": barn_id},
+                {"barn_id": barn_id, **(case_rows_hidden(hidden) if hidden else {})},
                 {"_id": 0, "id": 1, "ts": 1, "action": 1, "actor_email": 1,
                  "resource_type": 1, "resource_id": 1, "outcome": 1, "metadata": 1},
             ).sort("ts", -1).limit(10).to_list(length=10)

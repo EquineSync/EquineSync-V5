@@ -1,0 +1,181 @@
+"""core/horse_merge_preview.py — what merging a duplicate into this horse would do (founder C81). Read only.
+
+The manager sees what moves, what stays on the old profile, what a person has to settle, and anything that refuses the
+merge, before anything happens. Counts are this barn's: rows at another barn stay where they are. ``version`` changes when
+the picture does, so the run can refuse a preview that no longer holds.
+
+Behind ``HLC_FEATURES=merge_moves_records``.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import date, datetime, time, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from core import hlc_features
+from core import horse_merge_registry as registry
+
+FEATURE = hlc_features.MERGE_MOVES_RECORDS
+IDENTITY_FIELDS = ("name", "breed", "color", "age", "height_hands", "microchip_number", "tattoo_number", "registry_numbers",
+                   "date_of_birth", "sex")
+
+
+def enabled() -> bool:
+    return hlc_features.enabled(FEATURE)
+
+
+def names_the_horse(fields: Tuple[str, ...], horse_id: str) -> Dict[str, Any]:
+    """Rows naming this horse in any of the fields. Mongo reads a list or a "roster.horse_id" path the same way."""
+    clauses = [{field.replace("[]", ""): horse_id} for field in fields]
+    return clauses[0] if len(clauses) == 1 else {"$or": clauses}
+
+
+async def _count(db, collection: str, barn_id: str, query: Dict[str, Any]) -> int:
+    return await db[collection].count_documents({"barn_id": barn_id, **query})
+
+
+_KEPT = object()   # the kept horse itself: a profile merged straight into it counts in its run's barn, whatever that was
+
+
+async def merged_away(db, horse_id: str) -> List[Dict[str, Any]]:
+    """Where a merge into this horse would have moved a row before evidence stayed (founder C93): one
+    {"horse_id", "barn_id"} clause per profile merged in, in the barn its merge run moved rows in. A reader that showed
+    such a row once it moved reads it through the kept horse with these, so it sees exactly what it saw then (lead,
+    11 Nov 2026), whatever barn the kept horse is in now. Only a merge run moved rows (none while the move switch was
+    off), and only the merge route writes runs. Along a chain a row reached this horse only if every merge on the way
+    ran in its barn. A run moved only the rows written before it finished."""
+    clauses: List[Dict[str, Any]] = []
+    # A run's barn as _one_pass used it: a run with none moved the rows with none ({"barn_id": None} matches those).
+    # A run moved the rows there until it finished (the sweep advances running runs only), so a row written on the
+    # profile after its run finished never moved; along a chain, the earliest finish on the way bounds it.
+    seen, frontier = {horse_id}, {horse_id: (_KEPT, None)}
+    while frontier:
+        runs = await db.horse_merge_runs.find({"target_horse_id": {"$in": list(frontier)}},
+                                              {"_id": 0, "source_horse_id": 1, "target_horse_id": 1, "barn_id": 1,
+                                               "finished_at": 1}).sort("source_horse_id", 1).to_list(None)
+        reached: Dict[str, Any] = {}
+        for run in runs:
+            source, barn = run.get("source_horse_id"), run.get("barn_id")
+            onward, bound = frontier[run["target_horse_id"]]   # the query asked for these targets only
+            if not source or source in seen or (onward is not _KEPT and barn != onward):
+                continue
+            finished = run.get("finished_at") if isinstance(run.get("finished_at"), str) else None
+            until = min(b for b in (bound, finished) if b) if (bound or finished) else None
+            seen.add(source)
+            reached[source] = (barn, until)
+            clauses.append({"horse_id": source, "barn_id": barn,
+                            **({"created_at": {"$not": {"$gt": until}}} if until else {})})
+        frontier = reached
+    return clauses
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+async def barn_zone_or_none(db, barn_id: str):
+    """The barn's own time zone, read as schedule availability reads it: an invalid stored name is None, never a guessed
+    zone that could shift a session across the barn's midnight. A barn with no zone set uses the default zone, as
+    availability does. A database failure isn't swallowed: it stops the pass, and the run stays running for the merge
+    sweep (or the next continue) to try again."""
+    from zoneinfo import ZoneInfoNotFoundError
+    from core import schedule_participant_availability as availability
+    try:
+        return await availability._zone(db, barn_id)
+    except (ZoneInfoNotFoundError, ValueError, TypeError, OSError):
+        return None
+
+
+def starts_at(value: Any, zone: Any) -> Optional[datetime]:
+    """When a session starts, as an instant: an exact time as stored; a time with no zone, in the barn's zone; a bare
+    date, the start of that day in the barn's zone (lead, 11 Nov 2026). None when it can't be read."""
+    if isinstance(value, datetime):   # a BSON date reads back as naive UTC
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str) or len(value) < 10:
+        return None
+    try:
+        if len(value) == 10:   # a bare date; anything longer is a time (fromisoformat takes "T", a space or "t")
+            return datetime.combine(date.fromisoformat(value[:10]), time(0), tzinfo=zone)
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)
+
+
+async def ahead(db, collection: str, barn_id: str, query: Dict[str, Any], field: str, now: datetime,
+                limit: Optional[int] = None) -> Tuple[List[Any], List[Any]]:
+    """The rows of ``query`` starting after ``now`` (their ``_id``s), and those whose start can't be read. With the barn's
+    time zone unreadable, every row is unreadable: none is judged in a zone the barn didn't set."""
+    zone = await barn_zone_or_none(db, barn_id)
+    later, unreadable = [], []
+    for row in await db[collection].find(query, {"_id": 1, field: 1}).to_list(limit):
+        if zone is None:
+            unreadable.append(row["_id"])
+            continue
+        start = starts_at(row.get(field), zone)
+        if start is None:
+            unreadable.append(row["_id"])
+        elif start > now:
+            later.append(row["_id"])
+    return later, unreadable
+
+
+async def _moving(db, collection: str, barn_id: str, horse_id: str, now: Optional[datetime] = None) -> int:
+    _group, fields = registry.MOVES[collection]
+    scope = registry.MOVE_SCOPES.get(collection, {})
+    query = {**names_the_horse(fields, horse_id), **scope.get("only", {})}
+    if scope.get("ahead"):
+        later, _unreadable = await ahead(db, collection, barn_id, {"barn_id": barn_id, **query}, scope["ahead"],
+                                         now or _now())
+        return len(later)
+    return await (db[collection].count_documents(query) if scope.get("no_barn") else _count(db, collection, barn_id, query))
+
+
+async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> List[Dict[str, str]]:
+    """What stops this merge: authority or an open process on the duplicate, or a clash a person has to settle."""
+    from core.horse_owner_needed import a_minor_would_come_across, owners_differ
+    barn_id, source_id, target_id = target.get("barn_id"), source["id"], target["id"]
+    refused: List[Dict[str, str]] = []
+    if await owners_differ(db, target, source):
+        refused.append({"code": "owners_differ", "message": "These profiles name different owners. Settle who owns the horse first."})
+    if await a_minor_would_come_across(db, target, source):
+        refused.append({"code": "minor_owner", "message": "The other profile's owner is a minor, so they can't come across in a merge. "
+                                                          "Their guardian needs to accept a transfer of this horse first."})
+    if await db.horse_merge_runs.count_documents({"target_horse_id": source_id, "state": "running"}):
+        refused.append({"code": "records_still_moving", "message": "Records are still moving onto this profile from an earlier merge. Try again when that has finished."})
+    for collection, hold in registry.HOLDS.items():
+        query = {hold.get("barn", "barn_id"): barn_id, hold.get("field", "horse_id"): source_id, **hold["open"]}
+        if await db[collection].count_documents(query):
+            refused.append({"code": f"open_{collection}", "message": f"{hold['message']}. Keep that profile instead, or end it first."})
+    if source.get("transfer_state") in registry.OPEN_TRANSFER_STATES:
+        refused.append({"code": "open_transfer_state", "message": "This profile has an open transfer. Keep that profile instead, or end it first."})
+    for collection, (message, open_filter) in registry.ACTIVE_ON_BOTH.items():
+        both = [await _count(db, collection, barn_id, {"horse_id": h, **open_filter}) for h in (source_id, target_id)]
+        if all(both):
+            refused.append({"code": f"both_{collection}", "message": f"{message}. A person needs to end one first."})
+    return refused
+
+
+async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, Any]:
+    from core.horse_owner_needed import owners_to_copy
+    barn_id, source_id, target_id = target.get("barn_id"), source["id"], target["id"]
+    moves: Dict[str, int] = {}
+    for collection, (group, _fields) in registry.MOVES.items():
+        count = await _moving(db, collection, barn_id, source_id)
+        if count:
+            moves[group] = moves.get(group, 0) + count
+    refused = await refusals(db, target=target, source=source)
+    kept_as_they_are = [c for c in registry.ONE_PER_HORSE
+                        if await _count(db, c, barn_id, {"horse_id": source_id}) and await _count(db, c, barn_id, {"horse_id": target_id})]
+    stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}
+    running = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.RUNNING_MONEY.items()] if n}
+    differences = [f for f in IDENTITY_FIELDS if source.get(f) not in (None, "", []) and source.get(f) != target.get(f)]
+    medicines = await db.medications.find({"barn_id": barn_id, "horse_id": {"$in": [source_id, target_id]}, "status": "active"},
+                                          {"_id": 0, "horse_id": 1, "name": 1}).to_list(200)
+    held = {h: {str(m.get("name") or "").strip().lower() for m in medicines if m.get("horse_id") == h} for h in (source_id, target_id)}
+    flagged = sorted((held[source_id] & held[target_id]) - {""})
+    picture = {"moves": moves, "refused": refused, "kept_as_they_are": kept_as_they_are, "stays": stays, "running_money": running,
+               "differences": differences, "same_medications": flagged, "owner_comes_across": bool(owners_to_copy(target, source))}
+    return {**picture, "name_only_note": "Older records that hold only a typed name stay as they are.",
+            "version": hashlib.sha256(json.dumps(picture, sort_keys=True, default=str).encode()).hexdigest()}

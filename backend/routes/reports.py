@@ -13,18 +13,25 @@ Phase-F extraction. Routes depend on:
 from __future__ import annotations
 
 from datetime import datetime, timezone, timedelta
+import logging
 import os
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel, Field
 
 from core.tenancy import resolve_barn_id
 
+logger = logging.getLogger(__name__)
+
+
+MOST_DAYS = 36500  # timedelta raises long before MongoDB would see these
+MOST_HOURS = 876000
+
 
 class SendNudgesBody(BaseModel):
-    min_days: int = 3
-    cooldown_hours: int = 24
+    min_days: int = Field(3, ge=0, le=MOST_DAYS)
+    cooldown_hours: int = Field(24, ge=0, le=MOST_HOURS)
     user_ids: Optional[List[str]] = None
 
 
@@ -98,8 +105,10 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
         }
 
     async def nudge_candidates(min_days: int = 3,
-                                barn_id: Optional[str] = None) -> List[Dict[str, Any]]:
+                                barn_id: Optional[str] = None,
+                                cooldown_hours: int = 24) -> List[Dict[str, Any]]:
         cutoff = _now_utc() - timedelta(days=min_days)
+        cooldown = _now_utc() - timedelta(hours=cooldown_hours)
         progress_scope: Dict[str, Any] = {"completed": {"$ne": True}}
         if barn_id is not None:
             progress_scope["barn_id"] = barn_id
@@ -132,8 +141,20 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
                 None,
             )
             days_stalled = max(1, int((_now_utc() - updated).total_seconds() / 86400))
+            # FF-05-R004: the preview says how each person is reached and who
+            # the send will skip, by the same cooldown rule send_nudges applies.
+            will_skip_reason = None
+            try:
+                nudged = datetime.fromisoformat(p["last_nudged_at"]) if p.get("last_nudged_at") else None
+                if nudged and nudged.tzinfo is None:
+                    nudged = nudged.replace(tzinfo=timezone.utc)
+                if nudged and nudged > cooldown:
+                    will_skip_reason = "cooldown"
+            except (TypeError, ValueError):
+                pass
             out.append({
                 "user_id": p["user_id"],
+                "progress_barn_id": p.get("barn_id"),
                 "email": u["email"],
                 "full_name": u.get("full_name", ""),
                 "role": u.get("role"),
@@ -144,14 +165,25 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
                 "updated_at": p.get("updated_at"),
                 "current_step": p.get("current_step"),
                 "last_nudged_at": p.get("last_nudged_at"),
+                "channel": "email",
+                "will_skip_reason": will_skip_reason,
             })
-        return out
+        # FF-05-R001: progress is per person and barn, but a person is nudged once: a person with any row in
+        # cooldown is skipped; otherwise their most stalled row speaks for them.
+        by_person: Dict[str, Dict[str, Any]] = {}
+        for c in out:
+            kept = by_person.get(c["user_id"])
+            if kept is None or (c["will_skip_reason"] and not kept["will_skip_reason"]) or (
+                    bool(c["will_skip_reason"]) == bool(kept["will_skip_reason"])
+                    and c["days_stalled"] > kept["days_stalled"]):
+                by_person[c["user_id"]] = c
+        return list(by_person.values())
 
     async def send_nudges(request: Optional[Request], inviter_name: str,
                            min_days: int = 3, cooldown_hours: int = 24,
                            user_ids: Optional[List[str]] = None,
                            barn_id: Optional[str] = None) -> Dict[str, Any]:
-        candidates = await nudge_candidates(min_days, barn_id)
+        candidates = await nudge_candidates(min_days, barn_id, cooldown_hours)
         if user_ids is not None:
             wanted = set(user_ids)
             candidates = [c for c in candidates if c["user_id"] in wanted]
@@ -176,22 +208,41 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
                         continue
                 except Exception:
                     pass
-            mail = await mailer_send(
-                to=c["email"],
-                subject=f"Pick up where you left off at {barn.get('name') or 'EquineSync'}",
-                template="onboarding_nudge",
-                variables={
-                    "barn_name": barn.get("name") or "EquineSync",
-                    "invitee_name": (c["full_name"].split(" ")[0]
-                                     if c["full_name"] else c["email"].split("@")[0]),
-                    "days_stalled": c["days_stalled"],
-                    "percent_done": c["percent_done"],
-                    "next_step_label": c["next_step_label"],
-                    "resume_url": f"{base}/onboarding",
-                    "ttl_days": 7,
-                },
-            )
-            sent_ok = mail.get("status") in ("sent", "sandbox", "dev_logged")
+            # C47 design row 17: a minor's nudge copies their guardians, or is held with none.
+            from core.minor_communication import notice_addresses, send_notice
+            try:
+                routed = await notice_addresses(db, user_id=c.get("user_id"), address=c["email"], template="onboarding_nudge",
+                                                source={"kind": "onboarding_nudge", "id": str(c.get("user_id"))})
+            except Exception:  # noqa: BLE001 - this person only: the rest of the pass goes on
+                logger.exception("nudge recipient resolution failed")
+                errors += 1
+                detail.append({"email": c["email"], "result": "error", "error": "recipient_resolution_failed"})
+                continue
+            if not routed["deliveries"]:
+                skipped += 1
+                detail.append({"email": c["email"], "result": "held"})
+                continue
+            variables = {
+                "barn_name": barn.get("name") or "EquineSync",
+                "invitee_name": (c["full_name"].split(" ")[0]
+                                 if c["full_name"] else c["email"].split("@")[0]),
+                "days_stalled": c["days_stalled"],
+                "percent_done": c["percent_done"],
+                "next_step_label": c["next_step_label"],
+                "resume_url": f"{base}/onboarding",
+                "ttl_days": 7,
+            }
+
+            async def to_address(address, variables=variables):
+                return await mailer_send(
+                    to=address,
+                    subject=f"Pick up where you left off at {barn.get('name') or 'EquineSync'}",
+                    template="onboarding_nudge",
+                    variables=variables,
+                )
+            outcome = await send_notice(routed, to_address, accepted=lambda r: (r or {}).get("status") in ("sent", "sandbox", "dev_logged"))
+            mail = outcome["result"] or {}
+            sent_ok = bool(outcome["reached"])   # the cooldown runs from anyone being reached
             if mail.get("status") == "sent":
                 sent += 1
                 detail.append({"email": c["email"], "result": "sent"})
@@ -206,6 +257,8 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
                 update_scope: Dict[str, Any] = {"user_id": c["user_id"]}
                 if barn_id is not None:
                     update_scope["barn_id"] = barn_id
+                else:
+                    update_scope["barn_id"] = c.get("progress_barn_id")  # FF-05-R001: the row that was nudged
                 await db.onboarding_progress.update_one(
                     update_scope,
                     {"$set": {"last_nudged_at": _iso(_now_utc())},
@@ -250,9 +303,10 @@ def build_router(*, db, get_current_user, onboarding_steps, mailer_send, track,
         return await setup_health_payload(resolve_barn_id(user))
 
     @router.get("/reports/nudge-candidates")
-    async def list_nudge_candidates(min_days: int = 3, user=Depends(get_current_user)):
+    async def list_nudge_candidates(min_days: int = Query(3, ge=0, le=MOST_DAYS), cooldown_hours: int = Query(24, ge=0, le=MOST_HOURS),
+                                    user=Depends(get_current_user)):
         require_setup_role(user)
-        return await nudge_candidates_fn(min_days, resolve_barn_id(user))
+        return await nudge_candidates_fn(min_days, resolve_barn_id(user), cooldown_hours)
 
     @router.post("/admin/send-nudges")
     async def admin_send_nudges(body: SendNudgesBody, request: Request,

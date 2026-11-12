@@ -125,7 +125,7 @@ async def _personal(db, user, event, entries, trips, duty, own: Set[str]) -> Dic
     divisions = {d["id"]: d["name"] for d in event.get("divisions") or []}
     stabling = await db[logistics.STABLING].find({"event_id": event["id"], "barn_id": event["barn_id"],
                                                   "horse_id": {"$in": sorted(horses)}}, {"_id": 0}).sort("horse_id", 1).to_list(100)
-    readiness = await tdocs.readiness_view(db, event, mine, staff=False)
+    readiness = await tdocs.readiness_view(db, event, mine, user, staff=False)
     entry_rows = []
     for entry in mine:
         review = entry.get("guardian_review") or {}

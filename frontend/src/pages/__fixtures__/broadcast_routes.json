@@ -1,0 +1,476 @@
+{
+ "handler_added": {
+  "body": "Footing work.",
+  "channels": {
+   "email": "held_pending_proof",
+   "in_app": "delivered",
+   "sms": "held_pending_proof"
+  },
+  "criteria": {
+   "kind": "facility_clients"
+  },
+  "delivered_count": 5,
+  "delivery_state": "delivered",
+  "dropped_count": 0,
+  "handler_history": [
+   {
+    "action": "add",
+    "at": "2026-11-04T03:45:32.853918+00:00",
+    "by": "mgr",
+    "reason": "sender",
+    "user_id": "mgr"
+   },
+   {
+    "action": "add",
+    "at": "2026-11-04T03:45:33.192488+00:00",
+    "by": "mgr",
+    "reason": "Covers the arena.",
+    "user_id": "trainer-1"
+   }
+  ],
+  "handler_user_ids": [
+   "mgr",
+   "trainer-1"
+  ],
+  "held_by_guardian_restriction": 0,
+  "id": "bc_3a6ebef1336dc428e60f365782c9cdf0",
+  "minor_rule": {
+   "guardian_copies": 0,
+   "held": 1,
+   "through_guardians": 0
+  },
+  "recipient_count": 5,
+  "sender_name": "Mgr",
+  "sender_user_id": "mgr",
+  "sent_at": "2026-11-04T03:45:32.853918+00:00",
+  "subject": "Arena closed Saturday"
+ },
+ "people": {
+  "clients": [
+   {
+    "name": "Aunt-1",
+    "user_id": "aunt-1"
+   },
+   {
+    "name": "Kid-1",
+    "user_id": "kid-1"
+   },
+   {
+    "name": "Mom-1",
+    "user_id": "mom-1"
+   },
+   {
+    "name": "Owner-1",
+    "user_id": "owner-1"
+   },
+   {
+    "name": "Owner-2",
+    "user_id": "owner-2"
+   },
+   {
+    "name": "Teen-1",
+    "user_id": "teen-1"
+   }
+  ],
+  "scope": "facility",
+  "staff": [
+   {
+    "name": "Groom-1",
+    "user_id": "groom-1"
+   },
+   {
+    "name": "Mgr",
+    "user_id": "mgr"
+   },
+   {
+    "name": "Trainer-1",
+    "user_id": "trainer-1"
+   }
+  ]
+ },
+ "received_list": {
+  "broadcasts": [
+   {
+    "barn_id": "barn-a",
+    "body": "Footing work.",
+    "id": "bc_3a6ebef1336dc428e60f365782c9cdf0",
+    "read_at": null,
+    "sender_name": "Mgr",
+    "sent_at": "2026-11-04T03:45:32.853918+00:00",
+    "subject": "Arena closed Saturday"
+   }
+  ]
+ },
+ "received_one": {
+  "barn_id": "barn-a",
+  "body": "Footing work.",
+  "id": "bc_3a6ebef1336dc428e60f365782c9cdf0",
+  "read_at": "2026-11-04T03:45:33.399682+00:00",
+  "sender_name": "Mgr",
+  "sent_at": "2026-11-04T03:45:32.853918+00:00",
+  "subject": "Arena closed Saturday"
+ },
+ "review": {
+  "channels": [
+   "in_app"
+  ],
+  "computed_at": "2026-11-04T03:45:32.670948+00:00",
+  "count": 5,
+  "criteria": {
+   "kind": "facility_clients"
+  },
+  "delivery": "not_sent",
+  "held_by_guardian_restriction": 0,
+  "held_channels": [
+   "email",
+   "sms"
+  ],
+  "minor_rule": {
+   "guardian_copies": 0,
+   "held": 1,
+   "through_guardians": 0
+  },
+  "not_eligible_user_ids": [],
+  "recipients": [
+   {
+    "name": "Aunt-1",
+    "user_id": "aunt-1"
+   },
+   {
+    "name": "Mom-1",
+    "user_id": "mom-1"
+   },
+   {
+    "name": "Owner-1",
+    "user_id": "owner-1"
+   },
+   {
+    "name": "Owner-2",
+    "user_id": "owner-2"
+   },
+   {
+    "name": "Teen-1",
+    "user_id": "teen-1"
+   }
+  ],
+  "recipients_visible_to_each_other": false,
+  "review_token": "9ac93843e23b41ba132285353fe0aaf44f6fb818f74f7e4525a16aaacb458558"
+ },
+ "review_someone_out_of_reach": {
+  "channels": [
+   "in_app"
+  ],
+  "computed_at": "2026-11-04T03:45:32.698933+00:00",
+  "count": 1,
+  "criteria": {
+   "kind": "named",
+   "user_ids": [
+    "not-a-client",
+    "owner-1"
+   ]
+  },
+  "delivery": "not_sent",
+  "held_by_guardian_restriction": 0,
+  "held_channels": [
+   "email",
+   "sms"
+  ],
+  "minor_rule": {
+   "guardian_copies": 0,
+   "held": 0,
+   "through_guardians": 0
+  },
+  "not_eligible_user_ids": [
+   "not-a-client"
+  ],
+  "recipients": [
+   {
+    "name": "Owner-1",
+    "user_id": "owner-1"
+   }
+  ],
+  "recipients_visible_to_each_other": false,
+  "review_token": "893d08dc679bb727abe0a8db18c0512032fefa7d753f7c4a52b82548c97f6e83"
+ },
+ "saved": {
+  "created_at": "2026-11-04T03:45:32.716124+00:00",
+  "criteria": {
+   "kind": "named",
+   "user_ids": [
+    "owner-1",
+    "owner-2"
+   ]
+  },
+  "id": "aud_17e61253f2934243adf677fc",
+  "name": "Two owners",
+  "reviewed_at": "2026-11-04T03:45:32.716124+00:00",
+  "reviewed_count": 2,
+  "updated_at": "2026-11-04T03:45:32.716124+00:00"
+ },
+ "saved_archive": {
+  "archived_at": "2026-11-04T03:45:32.807576+00:00",
+  "id": "aud_17e61253f2934243adf677fc"
+ },
+ "saved_confirm": {
+  "created_at": "2026-11-04T03:45:32.716124+00:00",
+  "criteria": {
+   "kind": "named",
+   "user_ids": [
+    "owner-1",
+    "owner-2"
+   ]
+  },
+  "id": "aud_17e61253f2934243adf677fc",
+  "name": "Two owners",
+  "reviewed_at": "2026-11-04T03:45:32.797824+00:00",
+  "reviewed_count": 2,
+  "updated_at": "2026-11-04T03:45:32.797824+00:00"
+ },
+ "saved_list": {
+  "audiences": [
+   {
+    "created_at": "2026-11-04T03:45:32.716124+00:00",
+    "criteria": {
+     "kind": "named",
+     "user_ids": [
+      "owner-1",
+      "owner-2"
+     ]
+    },
+    "id": "aud_17e61253f2934243adf677fc",
+    "name": "Two owners",
+    "reviewed_at": "2026-11-04T03:45:32.716124+00:00",
+    "reviewed_count": 2,
+    "updated_at": "2026-11-04T03:45:32.716124+00:00"
+   }
+  ]
+ },
+ "saved_review": {
+  "added_user_ids": [
+   "owner-2"
+  ],
+  "audience": {
+   "created_at": "2026-11-04T03:45:32.716124+00:00",
+   "criteria": {
+    "kind": "named",
+    "user_ids": [
+     "owner-1",
+     "owner-2"
+    ]
+   },
+   "id": "aud_17e61253f2934243adf677fc",
+   "name": "Two owners",
+   "reviewed_at": "2026-11-04T03:45:32.716124+00:00",
+   "reviewed_count": 2,
+   "updated_at": "2026-11-04T03:45:32.716124+00:00"
+  },
+  "channels": [
+   "in_app"
+  ],
+  "computed_at": "2026-11-04T03:45:32.776288+00:00",
+  "count": 2,
+  "criteria": {
+   "kind": "named",
+   "user_ids": [
+    "owner-1",
+    "owner-2"
+   ]
+  },
+  "delivery": "not_sent",
+  "held_by_guardian_restriction": 0,
+  "held_channels": [
+   "email",
+   "sms"
+  ],
+  "minor_rule": {
+   "guardian_copies": 0,
+   "held": 0,
+   "through_guardians": 0
+  },
+  "not_eligible_user_ids": [],
+  "recipients": [
+   {
+    "name": "Owner-1",
+    "user_id": "owner-1"
+   },
+   {
+    "name": "Owner-2",
+    "user_id": "owner-2"
+   }
+  ],
+  "recipients_visible_to_each_other": false,
+  "removed_user_ids": [],
+  "review_required": true,
+  "review_token": "163ebb105dc67fe0171ee5b73f27c1d03df3b0fbfcc56d01bf27c0df511ccb5c"
+ },
+ "send_stale": {
+  "detail": {
+   "code": "audience_changed",
+   "message": "The audience changed. Review it again.",
+   "review": {
+    "channels": [
+     "in_app"
+    ],
+    "computed_at": "2026-11-04T03:45:33.188156+00:00",
+    "count": 5,
+    "criteria": {
+     "kind": "facility_clients"
+    },
+    "delivery": "not_sent",
+    "held_by_guardian_restriction": 0,
+    "held_channels": [
+     "email",
+     "sms"
+    ],
+    "minor_rule": {
+     "guardian_copies": 0,
+     "held": 1,
+     "through_guardians": 0
+    },
+    "not_eligible_user_ids": [],
+    "recipients": [
+     {
+      "name": "Aunt-1",
+      "user_id": "aunt-1"
+     },
+     {
+      "name": "Mom-1",
+      "user_id": "mom-1"
+     },
+     {
+      "name": "Owner-1",
+      "user_id": "owner-1"
+     },
+     {
+      "name": "Owner-2",
+      "user_id": "owner-2"
+     },
+     {
+      "name": "Teen-1",
+      "user_id": "teen-1"
+     }
+    ],
+    "recipients_visible_to_each_other": false,
+    "review_token": "9ac93843e23b41ba132285353fe0aaf44f6fb818f74f7e4525a16aaacb458558"
+   }
+  }
+ },
+ "sent_list": {
+  "broadcasts": [
+   {
+    "body": "Footing work.",
+    "channels": {
+     "email": "held_pending_proof",
+     "in_app": "delivered",
+     "sms": "held_pending_proof"
+    },
+    "criteria": {
+     "kind": "facility_clients"
+    },
+    "delivered_count": 5,
+    "delivery_state": "delivered",
+    "dropped_count": 0,
+    "handler_history": [
+     {
+      "action": "add",
+      "at": "2026-11-04T03:45:32.853918+00:00",
+      "by": "mgr",
+      "reason": "sender",
+      "user_id": "mgr"
+     },
+     {
+      "action": "add",
+      "at": "2026-11-04T03:45:33.192488+00:00",
+      "by": "mgr",
+      "reason": "Covers the arena.",
+      "user_id": "trainer-1"
+     }
+    ],
+    "handler_user_ids": [
+     "mgr",
+     "trainer-1"
+    ],
+    "held_by_guardian_restriction": 0,
+    "id": "bc_3a6ebef1336dc428e60f365782c9cdf0",
+    "minor_rule": {
+     "guardian_copies": 0,
+     "held": 1,
+     "through_guardians": 0
+    },
+    "read_count": 0,
+    "recipient_count": 5,
+    "sender_name": "Mgr",
+    "sender_user_id": "mgr",
+    "sent_at": "2026-11-04T03:45:32.853918+00:00",
+    "subject": "Arena closed Saturday",
+    "thread_count": 1
+   }
+  ]
+ },
+ "sent_one": {
+  "body": "Footing work.",
+  "channels": {
+   "email": "held_pending_proof",
+   "in_app": "delivered",
+   "sms": "held_pending_proof"
+  },
+  "criteria": {
+   "kind": "facility_clients"
+  },
+  "delivered_count": 5,
+  "delivery_state": "delivered",
+  "dropped_count": 0,
+  "handler_history": [
+   {
+    "action": "add",
+    "at": "2026-11-04T03:45:32.853918+00:00",
+    "by": "mgr",
+    "reason": "sender",
+    "user_id": "mgr"
+   }
+  ],
+  "handler_user_ids": [
+   "mgr"
+  ],
+  "held_by_guardian_restriction": 0,
+  "id": "bc_3a6ebef1336dc428e60f365782c9cdf0",
+  "minor_rule": {
+   "guardian_copies": 0,
+   "held": 1,
+   "through_guardians": 0
+  },
+  "recipient_count": 5,
+  "sender_name": "Mgr",
+  "sender_user_id": "mgr",
+  "sent_at": "2026-11-04T03:45:32.853918+00:00",
+  "subject": "Arena closed Saturday"
+ },
+ "thread": {
+  "broadcast_id": "bc_3a6ebef1336dc428e60f365782c9cdf0",
+  "client_user_id": "owner-1",
+  "created_at": "2026-11-04T03:45:33.208812+00:00",
+  "id": "bct_3cc39752c8c2e877c993eb24a4087786",
+  "messages": [
+   {
+    "author_name": "Owner-1",
+    "author_user_id": "owner-1",
+    "body": "Thanks",
+    "created_at": "2026-11-04T03:45:33.273950+00:00",
+    "id": "bcm_db07e962c655afb6434dbb5ba2af4ef2"
+   }
+  ],
+  "subject": "Arena closed Saturday"
+ },
+ "threads": {
+  "threads": [
+   {
+    "broadcast_id": "bc_3a6ebef1336dc428e60f365782c9cdf0",
+    "client_user_id": "owner-1",
+    "created_at": "2026-11-04T03:45:33.208812+00:00",
+    "id": "bct_3cc39752c8c2e877c993eb24a4087786",
+    "subject": "Arena closed Saturday",
+    "updated_at": "2026-11-04T03:45:33.208812+00:00"
+   }
+  ]
+ }
+}

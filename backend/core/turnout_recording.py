@@ -168,17 +168,20 @@ async def record(engine, task_id, body, user, tenant_id, *, review=None):
         for item in current_reports:
             await db[ch.REPORTS_COLLECTION].update_one({'id': item['id'], 'barn_id': barn_id, 'status': ch.REPORT_PENDING}, {'$set': {'status': ch.REPORT_SUPERSEDED, 'superseded_at': timestamp, 'superseded_by_user_id': user['id'], 'superseded_by_name': ch._name(user), 'completion_id': completion['id'], 'updated_at': timestamp}}, session=session)
             if item.get('reported_by_user_id'):
-                await db.notifications.insert_one(notice(reports[item['id']]['notice_id'], item, timestamp, 'community_help.report_superseded', f"Recorded by staff: {item.get('task_title')}", f"{ch._name(user)} recorded this as {body.outcome} before your report was reviewed; your report is closed"), session=session)
+                from core import in_app_notices  # C47: the one in-app notice writer (call time)
+                await in_app_notices.insert_one(db, notice(reports[item['id']]['notice_id'], item, timestamp, 'community_help.report_superseded', f"Recorded by staff: {item.get('task_title')}", f"{ch._name(user)} recorded this as {body.outcome} before your report was reviewed; your report is closed"), session=session)
             await db.audit_log.insert_one(deepcopy(reports[item['id']]['audit']), session=session); superseded.append(item['id'])
         approved = None
         if review:
             values_report = {'status': ch.REPORT_APPROVED, 'reviewed_at': timestamp, 'reviewed_by_user_id': user['id'], 'reviewed_by_name': ch._name(user), 'review_note': review.get('note'), 'completion_id': completion['id'], 'superseded_by_staff_completion': False, 'updated_at': timestamp}
             await db[ch.REPORTS_COLLECTION].update_one({'id': report['id'], 'barn_id': barn_id, 'status': ch.REPORT_PENDING}, {'$set': values_report}, session=session)
-            await db.notifications.insert_one(notice(review_notice, report, timestamp, 'community_help.report_approved', f"Approved: {report.get('task_title')}", f"{ch._name(user)} approved your report; it is now on the official record"), session=session)
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, notice(review_notice, report, timestamp, 'community_help.report_approved', f"Approved: {report.get('task_title')}", f"{ch._name(user)} approved your report; it is now on the official record"), session=session)
             await db.audit_log.insert_one(deepcopy(review_audit), session=session)
             approved = {**report, **values_report}
             await complete_registered_receipt(db, registered, user, {'ok': True, 'id': report['id'], 'status': ch.REPORT_APPROVED}, session, timestamp, ('care_editor_community_review', 'approve'))
-        snapshot = {'outcome': body.outcome, 'completion_id': completion['id'], 'notes': body.notes, 'media_ids': completion['media_ids'], 'evidence_attachment_count': len(body.evidence_attachments)}
+        # completed_at: when the note was typed (a device, or a member's report), which dates it for owners (T4).
+        snapshot = {'outcome': body.outcome, 'completion_id': completion['id'], 'notes': body.notes, 'completed_at': completion.get('completed_at'), 'media_ids': completion['media_ids'], 'evidence_attachment_count': len(body.evidence_attachments)}
         if superseded: snapshot['community_reports_superseded'] = superseded
         if review: snapshot['community_report_approved'] = report['id']
         await db.task_events.insert_one(event(task, user, event_id, timestamp, 'task.skipped' if new_status == 'skipped' else 'task.completed', snapshot), session=session)
@@ -295,7 +298,7 @@ async def submit_member_report(db, task, body, member, scope, request=None, perf
     entry['ts'] = report['created_at']
     async def apply(session):
         current = await db.tasks.find_one({'id': task['id'], 'barn_id': barn}, {'_id': 0}, session=session)
-        current_scope = await ch.resolve_member_scope(_ReadSessionDB(db, session), barn, member)
+        current_scope = await ch.resolve_member_scope(_ReadSessionDB(db, session), barn, member, writing=True)
         if not ch.is_member_role(member) or member.get('disabled') or not current or not ch.scope_is_active(current_scope) or not ch.task_in_scope(current_scope, current) or not ch.is_community_help_eligible(current): raise HTTPException(403, 'This routine care report is no longer available')
         current_reviewers = await ch.report_reviewer_ids(_ReadSessionDB(db, session), barn, current)
         if set(current_reviewers) != set(reviewers): raise HTTPException(409, 'The review recipients changed before this report was saved')
@@ -313,7 +316,8 @@ async def submit_member_report(db, task, body, member, scope, request=None, perf
         for uid, identity in notices.items():
             item = notice(identity, report, report['created_at'], 'community_help.report_submitted', f"Community report: {task.get('title')}", f"{report['reported_by_name']} reported {body.outcome}; waiting for your review")
             item['user_id'] = uid
-            await db.notifications.insert_one(item, session=session)
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, item, session=session)
         await db.audit_log.insert_one(deepcopy(entry), session=session)
         await complete_registered_receipt(db, registered, member, {'id': report['id'], 'status': report['status']}, session, report['created_at'], ('care_editor_community_task', 'report'))
         return {'report': report, 'deduped': False}
@@ -343,7 +347,8 @@ async def reconcile_reports(db, task, completion, actor, now=None):
             if not report or report.get('status') != ch.REPORT_PENDING or report != values['report']: continue
             await db[ch.REPORTS_COLLECTION].update_one({'id': identity, 'barn_id': barn, 'status': ch.REPORT_PENDING}, {'$set': {'status': ch.REPORT_SUPERSEDED, 'superseded_at': timestamp, 'superseded_by_user_id': actor['id'], 'superseded_by_name': ch._name(actor), 'completion_id': completion['id'], 'updated_at': timestamp}}, session=session)
             if report.get('reported_by_user_id'):
-                await db.notifications.insert_one(notice(values['notice_id'], report, timestamp, 'community_help.report_superseded', f"Recorded by staff: {report.get('task_title')}", f"{ch._name(actor)} recorded this as {completion.get('outcome')}; your report is closed"), session=session)
+                from core import in_app_notices  # C47: the one in-app notice writer (call time)
+                await in_app_notices.insert_one(db, notice(values['notice_id'], report, timestamp, 'community_help.report_superseded', f"Recorded by staff: {report.get('task_title')}", f"{ch._name(actor)} recorded this as {completion.get('outcome')}; your report is closed"), session=session)
             await db.audit_log.insert_one(deepcopy(values['audit']), session=session); closed.append(identity)
         remains = await db[ch.REPORTS_COLLECTION].find_one({'barn_id': barn, 'task_id': task['id'], 'status': ch.REPORT_PENDING}, {'id': 1}, session=session)
         if closed and not remains: await db.tasks.update_one({'id': task['id'], 'barn_id': barn}, {'$unset': {'community_review_state': '', 'community_report_id': ''}, '$set': {'updated_at': timestamp}}, session=session)

@@ -23,6 +23,12 @@ function ProtectedProof() {
 }
 const mount = () => render(<AuthProvider><ProtectedProof /></AuthProvider>);
 const defer = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
+// FF-39-R005: an answer from the server versus no answer at all.
+const refusal = status => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status } });
+const noAnswer = () => Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
+const back = () => window.dispatchEvent(new PopStateEvent("popstate", { state: { idx: 1 } }));
+// A JWT-shaped access token whose payload names its person ("sub"); unsigned, as the client never verifies.
+const jwtFor = (sub) => `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_")}.s`;
 const persisted = type => { const event = new Event(type); Object.defineProperty(event, "persisted", { value: true }); return event; };
 beforeEach(() => {
   localStorage.clear(); tokens.clear(); sessionIdentity.set(null);
@@ -183,7 +189,7 @@ test("an active-barn storage change validates the new context before restoring t
 
 test("current validation failure removes the old account and its credentials", async () => {
   mount(); await screen.findByText("Bailey private page");
-  api.get.mockRejectedValueOnce(new Error("current session refused"));
+  api.get.mockRejectedValueOnce(refusal(401));
   act(() => window.dispatchEvent(persisted("pageshow")));
   await screen.findByText("Sign in");
   expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
@@ -281,3 +287,226 @@ test("a dirty Back Stay decision keeps its actor and input without starting auth
   expect(screen.getByLabelText("Unsent local text")).toHaveValue("still here");
   expect(api.get).toHaveBeenCalledTimes(1); expect(flush).not.toHaveBeenCalled();
 });
+
+test("an unanswered identity check on Back keeps the confirmed account, its credentials and its queue, then confirms on reconnect", async () => {
+  const { setWriteQueueContext } = jest.requireMock("../lib/writeQueue");
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(noAnswer());
+  act(() => back());
+  expect(await screen.findByText("Bailey private page")).toBeVisible();
+  expect(tokens.getAccess()).toBe("access-a"); expect(tokens.getRefresh()).toBe("refresh-a");
+  expect(sessionIdentity.get()?.userId).toBe("a");
+  expect(setWriteQueueContext.mock.calls.at(-1)[0]?.id).toBe("a");
+  api.get.mockResolvedValueOnce({ data: a });
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  expect(screen.getByText("Bailey private page")).toBeVisible();
+  expect(sessionIdentity.get()?.userId).toBe("a");
+});
+
+test.each([
+  ["a timeout", () => Object.assign(new Error("timeout of 10000ms exceeded"), { code: "ECONNABORTED" })],
+  ["a rate limit", () => refusal(429)],
+  ["a server fault", () => refusal(503)],
+])("%s on the identity check keeps the session", async (_label, failure) => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(failure());
+  act(() => window.dispatchEvent(persisted("pageshow")));
+  expect(await screen.findByText("Bailey private page")).toBeVisible();
+  expect(tokens.getAccess()).toBe("access-a"); expect(sessionIdentity.get()?.userId).toBe("a");
+});
+
+test.each([401, 403])("a %s on the identity check ends the session", async status => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(refusal(status));
+  act(() => back());
+  await screen.findByText("Sign in");
+  expect(tokens.getAccess()).toBeNull(); expect(tokens.getRefresh()).toBeNull();
+  expect(sessionIdentity.get()).toBeNull();
+});
+
+test("an unanswered check after another tab changed the credentials shows no cached account and keeps the new credentials", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(noAnswer());
+  localStorage.setItem("equine_token", "access-b"); localStorage.setItem("equine_refresh_token", "refresh-b");
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_token", newValue: "access-b" })));
+  await screen.findByText("Sign in");
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+  expect(tokens.getAccess()).toBe("access-b"); expect(sessionIdentity.get()).toBeNull();
+});
+
+test("an unanswered check never restores an account whose credentials now belong to someone else", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(noAnswer());
+  tokens.set({ token: "access-b", refresh_token: "refresh-b" }); sessionIdentity.set(b);
+  act(() => back());
+  await screen.findByText("Sign in");
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+  expect(tokens.getAccess()).toBe("access-b"); expect(sessionIdentity.get()).toBeNull();
+});
+
+test("two storage events from another tab's sign-in never hand the old account to the new credentials", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  // Every identity check gets no answer; the first one is superseded by the next.
+  api.get.mockRejectedValue(noAnswer());
+  // Another tab's tokens.set writes both keys before this tab sees either event.
+  localStorage.setItem("equine_token", "access-b"); localStorage.setItem("equine_refresh_token", "refresh-b");
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_token", newValue: "access-b" })));
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_refresh_token", newValue: "refresh-b" })));
+  await screen.findByText("Sign in");
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+  expect(sessionIdentity.get()).toBeNull(); expect(sessionIdentity.boundUser()).toBeNull();
+  expect(tokens.getAccess()).toBe("access-b");
+});
+
+test("a storage change then an unanswered Back never restores the old account", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  // Every identity check gets no answer; the first one is superseded by the next.
+  api.get.mockRejectedValue(noAnswer());
+  localStorage.setItem("equine_token", "access-b"); localStorage.setItem("equine_refresh_token", "refresh-b");
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_token", newValue: "access-b" })));
+  act(() => back());
+  await screen.findByText("Sign in");
+  expect(sessionIdentity.get()).toBeNull(); expect(tokens.getAccess()).toBe("access-b");
+});
+
+test("an unanswered check after the active barn changed shows no cached account", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(noAnswer());
+  localStorage.setItem("equine_active_barn", "barn-b");
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_active_barn", newValue: "barn-b" })));
+  await screen.findByText("Sign in");
+  expect(screen.queryByTestId("barn")).not.toBeInTheDocument();
+  expect(sessionIdentity.get()).toBeNull(); expect(tokens.getAccess()).toBe("access-a");
+});
+
+test("a later successful check drops the pending reconnect re-check", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(noAnswer());
+  act(() => back());
+  expect(await screen.findByText("Bailey private page")).toBeVisible();
+  act(() => window.dispatchEvent(persisted("pageshow")));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  await screen.findByText("Bailey private page");
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  expect(api.get).toHaveBeenCalledTimes(3);
+});
+
+test("credentials replaced by another tab while the check waits are never given the old account", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockImplementationOnce(async () => {
+    localStorage.setItem("equine_token", "access-b"); localStorage.setItem("equine_refresh_token", "refresh-b");
+    throw noAnswer();
+  }).mockRejectedValue(noAnswer());
+  act(() => back());
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+  // The other tab's write reaches this tab as a storage event: a fresh check, still unanswered.
+  act(() => window.dispatchEvent(new StorageEvent("storage", { key: "equine_token", newValue: "access-b" })));
+  await screen.findByText("Sign in");
+  expect(sessionIdentity.get()).toBeNull(); expect(tokens.getAccess()).toBe("access-b");
+});
+
+test("a stale active-barn refusal keeps the credentials", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(Object.assign(new Error("Request failed with status code 403"),
+    { response: { status: 403, data: { detail: "You are not a member of that barn" } } }));
+  act(() => back());
+  expect(await screen.findByText("Bailey private page")).toBeVisible();
+  expect(tokens.getAccess()).toBe("access-a"); expect(tokens.getRefresh()).toBe("refresh-a");
+});
+
+test("the reconnect re-check cannot cancel a sign-out in progress", async () => {
+  const push = jest.requireMock("../native/pushRegistration");
+  mount(); await screen.findByText("Bailey private page");
+  api.get.mockRejectedValueOnce(noAnswer());
+  act(() => back());   // arms the reconnect re-check
+  expect(await screen.findByText("Bailey private page")).toBeVisible();
+  jest.spyOn(api, "post").mockResolvedValue({ data: { ok: true } });
+  const pending = defer(); push.disableNativePush.mockImplementationOnce(() => pending.promise);
+  let result;
+  act(() => { result = auth.logout(); });
+  await waitFor(() => expect(push.disableNativePush).toHaveBeenCalled());
+  await act(async () => { window.dispatchEvent(new Event("online")); });
+  await act(async () => pending.resolve());
+  expect(await result).toBe(true);
+  expect(tokens.getAccess()).toBeNull(); expect(tokens.getRefresh()).toBeNull();
+  expect(screen.getByText("Sign in")).toBeVisible();
+  expect(api.get).toHaveBeenCalledTimes(2);
+});
+
+test("after sign-out an unanswered check never brings the former account back", async () => {
+  mount(); await screen.findByText("Bailey private page");
+  jest.spyOn(api, "post").mockResolvedValue({ data: { ok: true } });
+  await act(async () => { await auth.logout(); });
+  await screen.findByText("Sign in");
+  // Credentials bound to the same person again, without a confirmed account in this tab.
+  tokens.set({ token: "access-a", refresh_token: "refresh-a" }); sessionIdentity.set({ id: "a", barn_id: "barn-a" });
+  api.get.mockRejectedValueOnce(noAnswer());
+  act(() => back());
+  await screen.findByText("Sign in");
+  expect(screen.queryByText("Bailey private page")).not.toBeInTheDocument();
+});
+
+test("sign-out turns push off while the identity is still confirmed, after stopping the queue", async () => {
+  const push = jest.requireMock("../native/pushRegistration");
+  const { setWriteQueueContext } = jest.requireMock("../lib/writeQueue");
+  mount(); await screen.findByText("Bailey private page");
+  jest.spyOn(api, "post").mockResolvedValue({ data: { ok: true } });
+  let identityAtDisable = "unset", queueStopped = false;
+  push.disableNativePush.mockImplementationOnce(async () => {
+    identityAtDisable = sessionIdentity.get()?.userId;
+    queueStopped = setWriteQueueContext.mock.calls.at(-1)[0] === null;
+  });
+  await act(async () => { expect(await auth.logout()).toBe(true); });
+  expect(identityAtDisable).toBe("a");
+  expect(queueStopped).toBe(true);
+  expect(sessionIdentity.get()).toBeNull(); expect(tokens.getAccess()).toBeNull();
+});
+
+test("signup and invite acceptance register this device's push and billing identity for the confirmed person", async () => {
+  const push = jest.requireMock("../native/pushRegistration");
+  const billing = jest.requireMock("../native/storeBilling");
+  mount(); await screen.findByText("Bailey private page");
+  push.registerNativePush.mockClear(); billing.configureStoreBilling.mockClear();
+  // As Signup and AcceptInvite do: store the server's tokens, then set the server's user.
+  act(() => { tokens.set({ token: jwtFor("b"), refresh_token: "refresh-b" }); auth.setSession(b); });
+  expect(screen.getByText("Alex private page")).toBeVisible();
+  expect(push.registerNativePush).toHaveBeenCalledTimes(1);
+  expect(billing.configureStoreBilling).toHaveBeenCalledWith("b");
+});
+
+test("setSession without a person registers nothing", async () => {
+  const push = jest.requireMock("../native/pushRegistration");
+  const billing = jest.requireMock("../native/storeBilling");
+  mount(); await screen.findByText("Bailey private page");
+  push.registerNativePush.mockClear(); billing.configureStoreBilling.mockClear();
+  act(() => { auth.setSession(null); });
+  expect(push.registerNativePush).not.toHaveBeenCalled();
+  expect(billing.configureStoreBilling).not.toHaveBeenCalled();
+});
+
+test("setSession with no stored credentials registers nothing", async () => {
+  const push = jest.requireMock("../native/pushRegistration");
+  const billing = jest.requireMock("../native/storeBilling");
+  mount(); await screen.findByText("Bailey private page");
+  push.registerNativePush.mockClear(); billing.configureStoreBilling.mockClear();
+  // A caller that skipped storing the response's tokens.
+  act(() => { tokens.clear(); auth.setSession(b); });
+  expect(push.registerNativePush).not.toHaveBeenCalled();
+  expect(billing.configureStoreBilling).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["a leftover token issued to someone else", () => jwtFor("a")],
+  ["a token that is not a JWT", () => "access-b"],
+])("setSession with %s registers nothing", async (_label, token) => {
+  const push = jest.requireMock("../native/pushRegistration");
+  const billing = jest.requireMock("../native/storeBilling");
+  mount(); await screen.findByText("Bailey private page");
+  push.registerNativePush.mockClear(); billing.configureStoreBilling.mockClear();
+  act(() => { tokens.set({ token: token(), refresh_token: "refresh-x" }); auth.setSession(b); });
+  expect(push.registerNativePush).not.toHaveBeenCalled();
+  expect(billing.configureStoreBilling).not.toHaveBeenCalled();
+});
+

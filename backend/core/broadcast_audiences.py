@@ -17,8 +17,13 @@ Who may address clients, and which clients (founder, 27 Oct 2026, row B36
 * grooms and working students have no client audience (they can still message
   staff through the ordinary composer).
 
-A client is a current facility member whose role is horse owner, parent or
-rider, whose account is current. Leasees hold the same roles
+A client is someone with an active membership row placed at the barn as horse
+owner, parent or rider, whose account is current. A row that moved to another
+barn doesn't count, even with a stale account_id (F-30-10), and a closed account
+or a suspended role is out. It stays a row rule on purpose (4 Nov 2026): home
+clients are reached through their mirror row, and a trainer who also owns a horse
+here is a client of the barn, so core/barn_members.py alone would be wrong here
+in both directions. Leasees hold the same roles
 (``leasee_grants.LESSEE_ROLES``), so they are clients of the barn too. Identity search never grants reach: named
 people outside the sender's eligible set are reported as not eligible and left
 out, never added.
@@ -52,10 +57,9 @@ from fastapi import HTTPException
 from core import barn_scope
 from core import minor_communication as minors
 from core import minor_contact_restrictions as restrictions
-from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+from core.barn_members import placed_at
 from core.communication_commands import require_active
 from core.horse_documents import owner_user_ids
-from core.horse_ledger_grants import REMOVED_FIELD
 from core.tenancy import resolve_barn_id
 
 COLLECTION = "broadcast_audiences"
@@ -117,8 +121,7 @@ async def require_sender(db, user: Dict[str, Any]) -> str:
         raise HTTPException(403, "Your role has no client audience.")
     barn_id = resolve_barn_id(user)
     rows = await db.account_memberships.find({
-        "user_id": user.get("id"), "account_type": "facility",
-        "$or": [{"barn_id": barn_id}, {"account_id": barn_id}],
+        "user_id": user.get("id"), "account_type": "facility", **placed_at(barn_id),
         "membership_status": "active", "role": barn_scope.role_of(user),
     }, {"_id": 0, "role_status": 1}).to_list(10)
     if not any(str(r.get("role_status") or "active").lower() == "active" for r in rows):
@@ -126,23 +129,42 @@ async def require_sender(db, user: Dict[str, Any]) -> str:
     return barn_id
 
 
-async def _facility_clients(db, barn_id: str, only: Optional[List[str]] = None) -> List[str]:
-    """Current clients of the barn; with ``only``, just which of those ids are."""
-    query = {"account_type": "facility", "$or": [{"barn_id": barn_id}, {"account_id": barn_id}],
-             "membership_status": "active", "role": {"$in": sorted(CLIENT_ROLES)}}
+async def _row_holders(db, barn_id: str, roles: Iterable[str], only: Optional[List[str]] = None) -> List[str]:
+    query = {"account_type": "facility", "membership_status": "active", "role": {"$in": sorted(roles)}, **placed_at(barn_id)}
     if only is not None:
         query["user_id"] = {"$in": list(only)}
     rows = await _bounded(db.account_memberships.find(query, {"_id": 0, "user_id": 1, "role_status": 1}))
     return _ids(r.get("user_id") for r in rows if str(r.get("role_status") or "active").lower() == "active")
 
 
+async def _facility_clients(db, barn_id: str, only: Optional[List[str]] = None) -> List[str]:
+    """Current clients of the barn; with ``only``, just which of those ids are."""
+    from core.barn_members import PERSON_PROJECTION, person_is_current  # call time: harnesses stub other core modules
+    held = await _row_holders(db, barn_id, CLIENT_ROLES, only)
+    if not held:
+        return []
+    rows = await db.users.find({"id": {"$in": held}}, PERSON_PROJECTION).to_list(len(held))
+    current = {row["id"] for row in rows if person_is_current(row)}
+    return [uid for uid in held if uid in current]
+
+
+async def current_staff(db, barn_id: str, only: Optional[List[str]] = None) -> List[str]:
+    """Who may handle replies: the list the screen offers and the check a change makes are this one read. Unlike a client,
+    a handler acts through the app, so they must also be staff by the read path: a home role decides at the home barn."""
+    from core.barn_members import members  # call time: harnesses stub other core modules
+    held = await _row_holders(db, barn_id, barn_scope.BARN_STAFF_ROLES, only)
+    if not held:
+        return []
+    current = await members(db, barn_id, barn_scope.BARN_STAFF_ROLES, only=held)
+    return [uid for uid in held if uid in current]
+
+
 async def _program_clients(db, user: Dict[str, Any], barn_id: str) -> List[str]:
     trainer = user.get("id")
     horses = await _bounded(db.horses.find(
         {"barn_id": barn_id, "$or": [{"trainer_id": trainer}, {"trainer_user_id": trainer}], **LIVE}, {"_id": 0}))
-    # A custodian removed from the horse is no longer its owner here.
-    owners = [uid for horse in horses for uid in owner_user_ids(horse)
-              if uid not in set(horse.get(REMOVED_FIELD) or [])]
+    # Whoever the horse names as owner stays in the audience: the removed list never reaches a listed owner.
+    owners = [uid for horse in horses for uid in owner_user_ids(horse)]
     lessons = await _bounded(db.lessons.find(
         {"barn_id": barn_id, "$or": [{"trainer_id": trainer}, {"trainer_user_id": trainer}],
          "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}, **LIVE},
@@ -156,10 +178,7 @@ async def _program_clients(db, user: Dict[str, Any], barn_id: str) -> List[str]:
     return await _facility_clients(db, barn_id, only=_ids([*owners, *rider_users]))
 
 
-async def eligible_clients(db, user: Dict[str, Any], barn_id: str, only: Optional[List[str]] = None) -> List[str]:
-    """The clients this sender may currently address, recomputed now; with
-    ``only`` (a named audience), just which of those ids are. The size bound
-    applies to whole-barn and whole-program audiences only."""
+async def _reachable(db, user: Dict[str, Any], barn_id: str, only: Optional[List[str]] = None) -> List[str]:
     if sender_scope(user) == "facility":
         candidates = await _facility_clients(db, barn_id, only=only)
     else:
@@ -167,14 +186,32 @@ async def eligible_clients(db, user: Dict[str, Any], barn_id: str, only: Optiona
         if only is not None:
             named = set(only)
             candidates = [uid for uid in candidates if uid in named]
-    candidates = [uid for uid in candidates if uid != user.get("id")]
+    return [uid for uid in candidates if uid != user.get("id")]
+
+
+async def eligible_clients(db, user: Dict[str, Any], barn_id: str, only: Optional[List[str]] = None) -> List[str]:
+    """The clients this sender may currently address, recomputed now; with
+    ``only`` (a named audience), just which of those ids are. The size bound
+    applies to whole-barn and whole-program audiences only."""
+    candidates = await _reachable(db, user, barn_id, only)
     if only is None and len(candidates) > MAX_CANDIDATES:
         raise _too_large()
-    if not candidates:
-        return []
-    rows = await db.users.find({"id": {"$in": candidates}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(candidates))
-    current = {row["id"] for row in rows if principal_is_current(row)}
-    return [uid for uid in candidates if uid in current]
+    return candidates
+
+
+async def people(db, user: Dict[str, Any], barn_id: str) -> Dict[str, Any]:
+    """Who this sender may name, and who may handle replies. Reach comes from the rules a send uses. A minor's holds
+    (a guardian's stop-contact, no guardian left) are shown at review instead, per audience. Not size-bound: naming people
+    is how a sender narrows an audience too large to review. Names are for the sender only."""
+    clients = await _reachable(db, user, barn_id)
+    staff = await current_staff(db, barn_id)
+    wanted = sorted(set(clients) | set(staff))
+    names = {row["id"]: row.get("full_name") or "" for row in await db.users.find(
+        {"id": {"$in": wanted}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(wanted) or 1)}
+
+    def rows(ids_: List[str]) -> List[Dict[str, str]]:
+        return sorted(({"user_id": uid, "name": names.get(uid, "")} for uid in ids_), key=lambda r: (r["name"].lower(), r["user_id"]))
+    return {"scope": sender_scope(user), "clients": rows(clients), "staff": rows(staff)}
 
 
 def normalize_criteria(raw: Any) -> Dict[str, Any]:
@@ -225,20 +262,31 @@ async def compute(db, user: Dict[str, Any], barn_id: str, criteria: Any) -> Dict
                       if str(r.get("student_profile_id")) in restricted_students}
     chosen = [uid for uid in chosen if uid not in restricted_ids]
     allowed_resolved = [r for r in resolved if str(r.get("user_id")) not in restricted_ids]
-    recipients, policy = minors.apply_recipient_list_rules(chosen, allowed_resolved)
+    recipients, policy = minors.apply_recipient_list_rules(chosen, allowed_resolved, drop_withheld_guardians=True)
     # Nothing goes to a minor alone: one left with no current guardian is held.
     alone = {str(r.get("user_id")) for r in allowed_resolved if not r.get("guardian_user_ids")}
     held_alone = [uid for uid in recipients if uid in alone]
     recipients = sorted(set(uid for uid in recipients if uid not in alone))
+    # Founder C47: a sender who may not message minors did not pick the child here, so an audience
+    # send reaches the minor's guardians (already added by the rule) instead of the minor.
+    from core import minor_sender_policy
+    minor_ids = {str(r.get("user_id")) for r in allowed_resolved}
+    through_guardians = []
+    if minor_ids & set(recipients) and not await minor_sender_policy.may_message_minors(db, barn_id, user):
+        through_guardians = [uid for uid in recipients if uid in minor_ids]
+        recipients = [uid for uid in recipients if uid not in minor_ids]
     names = {row["id"]: row.get("full_name") or "" for row in await db.users.find(
         {"id": {"$in": recipients}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(recipients) or 1)}
+    minor_rule = {"held": len(policy.get("held_from_user_ids") or []) + len(held_alone),
+                  "guardian_copies": len(policy.get("guardian_copies_added") or [])}
+    if minor_sender_policy.in_effect():
+        minor_rule["through_guardians"] = len(through_guardians)   # the shape is main's while C47 is off
     return {
         "criteria": criteria,
         "count": len(recipients),
         "recipients": [{"user_id": uid, "name": names.get(uid, "")} for uid in recipients],
         "not_eligible_user_ids": not_eligible,
-        "minor_rule": {"held": len(policy.get("held_from_user_ids") or []) + len(held_alone),
-                       "guardian_copies": len(policy.get("guardian_copies_added") or [])},
+        "minor_rule": minor_rule,
         "held_by_guardian_restriction": len(restricted_ids),
         "channels": list(CHANNELS),
         "held_channels": list(HELD_CHANNELS),

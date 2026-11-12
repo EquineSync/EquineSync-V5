@@ -52,7 +52,10 @@ REVIEW_PENDING = "pending"
 REVIEW_DONE = "reviewed"
 REVIEW_NOT_REQUIRED = "not_required"
 logger = logging.getLogger(__name__)
-_indexed = False
+# Databases whose indexes exist, by (client, name). One flag for the whole
+# process let a sweep on one database mark another as indexed: that database
+# then never got bg_one_open_per_operator, and a second open grant succeeded.
+_indexed: set = set()
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -76,15 +79,19 @@ def view(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return None if row is None else {k: v for k, v in row.items() if k not in ("_id", "sid", "open_key")}
 
 
+def _db_key(db) -> tuple:
+    return (id(getattr(db, "client", None)), getattr(db, "name", None))
+
+
 async def ensure_indexes(db) -> None:
-    global _indexed
-    if _indexed:
+    key = _db_key(db)
+    if key in _indexed:
         return
     await db[COLLECTION].create_index("id", unique=True, name="bg_id_unique")
     await db[COLLECTION].create_index("open_key", unique=True, sparse=True, name="bg_one_open_per_operator")
     await db[COLLECTION].create_index([("status", 1), ("expires_at", 1)], name="bg_status_expiry")
     await db[COLLECTION].create_index([("review_status", 1), ("review_due_at", 1)], name="bg_review_due")
-    _indexed = True
+    _indexed.add(key)
 
 
 async def open_grant(db, user: Dict[str, Any], *, barn_id: str, reason: str) -> Dict[str, Any]:
@@ -108,6 +115,10 @@ async def open_grant(db, user: Dict[str, Any], *, barn_id: str, reason: str) -> 
         "review_status": REVIEW_PENDING, "review_due_at": iso(now + timedelta(days=REVIEW_DAYS)),
         "reviewed_by": None, "reviewed_at": None, "review_summary": None, "reads": 0,
     }
+    # The unique index settles two opens at the same moment; this answers the
+    # ordinary case plainly even where the index could not be built.
+    if await db[COLLECTION].find_one({"open_key": user["id"]}, {"_id": 1}):
+        raise HTTPException(409, "You already have an open emergency access grant. Close it first.")
     try:
         await db[COLLECTION].insert_one(dict(row))
     except DuplicateKeyError:
@@ -157,28 +168,22 @@ async def require_grant(db, user: Dict[str, Any], barn_id: Optional[str]) -> Dic
 
 async def _barn_management_ids(db, barn_id: str) -> List[str]:
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-    ids = set()
+    from core.barn_members import member_ids
+    ids = set(await member_ids(db, barn_id, MANAGEMENT_ROLES))
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "owner_user_id": 1})
     if (barn or {}).get("owner_user_id"):
         ids.add(barn["owner_user_id"])
-    for row in await db.users.find({"barn_id": barn_id, "role": {"$in": list(MANAGEMENT_ROLES)}},
-                                   {"_id": 0, "id": 1}).to_list(50):
-        ids.add(row["id"])
-    for row in await db.account_memberships.find(
-            {"barn_id": barn_id, "membership_status": "active", "role": {"$in": list(MANAGEMENT_ROLES)}},
-            {"_id": 0, "user_id": 1}).to_list(50):
-        if row.get("user_id"):
-            ids.add(row["user_id"])
     people = await db.users.find({"id": {"$in": sorted(ids)}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(ids) or 1)
     return sorted(p["id"] for p in people if principal_is_current(p))
 
 
-async def _store_notice(db, grant_id: str, uid: str, summary: str, now: str) -> None:
-    await db.notifications.update_one(
+async def _store_notice(db, grant_id: str, uid: str, summary: str, now: str, barn_id: str = None) -> None:
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.update_one(db, 
         {"event_id": grant_id, "event_type": "break_glass_used", "user_id": uid},
         {"$setOnInsert": {
             "id": str(uuid.uuid4()), "user_id": uid, "event_id": grant_id, "event_type": "break_glass_used",
-            "category": "break_glass", "title": "Emergency access to your barn's records", "summary": summary,
+            **({"barn_id": barn_id} if barn_id else {}), "category": "break_glass", "title": "Emergency access to your barn's records", "summary": summary,
             "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now,
         }}, upsert=True)
 
@@ -206,7 +211,7 @@ async def _notify_barn(db, row: Dict[str, Any]) -> int:
                    f"on {opened} UTC for up to one hour, read-only. Reason given: {row.get('reason')}")
         now = iso(now_utc())
         for uid in recipients:
-            await _store_notice(db, row["id"], uid, summary, now)
+            await _store_notice(db, row["id"], uid, summary, now, row.get("barn_id"))
     except Exception:
         # Release the claim so the next pass retries straight away.
         await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {"notice_claimed_at": None}})
@@ -290,7 +295,8 @@ async def flag_overdue_reviews(db) -> int:
             continue
         now = iso(now_utc())
         for admin in await db.users.find({"platform_role": OPERATOR_ROLE}, {"_id": 0, "id": 1}).to_list(10):
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()), "user_id": admin["id"], "event_id": row["id"],
                 "event_type": "break_glass_review_overdue", "category": "break_glass",
                 "title": "An emergency access review is overdue",

@@ -71,7 +71,7 @@ def _result(**series):
              confirmed_completion={"value": 1, "fact_kind": "confirmed"}), "declared 'self_reported'"),
     (_result(self_reported_steps={}, confirmed_completion={"value": None}), "without saying why"),
     (_result(self_reported_steps={}), "lacks series 'confirmed_completion'"),
-    ({**_result(self_reported_steps={}, confirmed_completion={"value": None, "missing": "no_telemetry"}), "version": 2},
+    ({**_result(self_reported_steps={}, confirmed_completion={"value": None, "missing": "no_telemetry"}), "version": 99},
      "another metric or version"),
 ])
 def test_served_results_cannot_mix_fact_kinds_or_hide_missing_data(result, message):
@@ -104,7 +104,7 @@ async def member(db, user_id, role="barn_manager", barn_id="barn", status="activ
 
 
 def progress(user_id, barn_id="barn", completed=False, **steps):
-    return {"user_id": user_id, "barn_id": barn_id, "completed": completed,
+    return {"user_id": user_id, "barn_id": barn_id, "completed": completed, "completed_at": "2026-10-01T00:00:00+00:00" if completed else None,
             "steps": {step: steps.get(step, "pending") for step in STEPS}}
 
 
@@ -201,7 +201,8 @@ def test_metrics_need_the_setup_role(path):
     assert all(not c.queries for c in db.values())
 
 
-def test_metric_route_serves_registered_ids_only_scoped_to_the_callers_barn():
+def test_metric_route_serves_registered_ids_only_scoped_to_the_callers_barn(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", "report_metrics")
     manager, db = _api({"id": "m", "role": "barn_manager", "barn_id": "barn"})
     assert manager.get("/api/analytics/metrics/adoption.unregistered").status_code == 404
     response = manager.get("/api/analytics/metrics/adoption.barn_setup_progress")

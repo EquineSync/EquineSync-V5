@@ -604,6 +604,20 @@ def test_package_cycle_replay_and_undo_after_new_stop_preserve_exact_history(h):
     run(check())
 
 
+def test_an_editor_request_id_is_not_taken_as_a_direct_request_id(h):
+    """FF-15-R010 slice 2: the editor copies its own request id (6 characters may pass there) onto the route body;
+    the direct-route identity ignores it, so the editor's receipts alone answer its retries."""
+    async def check():
+        async with client_for(h) as client:
+            done = await client.post('/editor-commands/lesson_completion/complete', json=await command_body(client, 'ed-c01'))
+            assert done.status_code == 200 and done.json()['state'] == 'completed', done.text
+            assert lesson(h)['completed'] is True and lesson(h)['complete_request'] is None
+            undo = await client.post('/editor-commands/lesson_completion/reopen', json=await command_body(client, 'ed-r01', 'reopen'))
+            assert undo.status_code == 200 and undo.json()['state'] == 'completed', undo.text
+            assert lesson(h)['completed'] is False and lesson(h)['reopen_request'] is None
+    run(check())
+
+
 @pytest.mark.parametrize('loss', ['receipt', 'commit'])
 def test_unknown_success_reconciles_exact_evidence_without_reexecution(h, loss):
     async def check():

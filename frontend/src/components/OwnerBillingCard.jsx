@@ -1,11 +1,11 @@
-import { invoiceAgingState, invoiceAgingText } from "../lib/invoiceAging";
+import { invoiceAgingText } from "../lib/invoiceAging";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtDate, money } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { Wallet, ChevronDown, CreditCard } from "lucide-react";
 import { InvoiceLineItems } from "./InvoiceLineItems";
 import { InvoiceBreakdown } from "./InvoiceBreakdown";
-import { normalizeInvoiceForDisplay, isPastDue, statusTone } from "../lib/invoices";
+import { normalizeInvoiceForDisplay, isPastDue, statusTone, pastDueTone, pastDueWord } from "../lib/invoices";
 import { useAuth } from "../context/AuthContext";
 import { invoiceFinancialProjection, invoiceMoney } from "../lib/invoiceFinancialProjection";
 import PaymentRailChooser, { availablePaymentRails } from "./PaymentRailChooser";
@@ -98,7 +98,7 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
       >
         <ChevronDown
           strokeWidth={1.5}
-          className={`w-4 h-4 shrink-0 text-equine-inkSoft transition-transform duration-200 ${open ? "rotate-180" : ""}`}
+          className={`w-4 h-4 shrink-0 text-equine-inkMuted transition-transform duration-200 ${open ? "rotate-180" : ""}`}
         />
         <div className="flex-1 min-w-0">
           <div className="text-[13.5px] font-medium text-equine-ink break-words">{reference ? `Invoice ${reference}` : "Invoice reference unavailable"}</div>
@@ -111,7 +111,7 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
             Due {inv.due_date ? fmtDate(inv.due_date) : "—"}{invoiceAgingText(inv) ? ` · ${invoiceAgingText(inv)}` : ""}
           </div>
         </div>
-        <StatusPill tone={statusTone(pastDue ? "overdue" : inv.status === "overdue" ? "open" : inv.status)}>{awaitingSettlement ? "awaiting bank transfer" : hold ? "Needs review" : inv.status === "overdue" ? (invoiceAgingState(inv) === "past_due" ? "overdue" : "open") : inv.status}</StatusPill>
+        <StatusPill tone={pastDue ? pastDueTone(inv, Boolean(hold)) : statusTone(inv.status === "overdue" ? "open" : inv.status)}>{awaitingSettlement ? "awaiting bank transfer" : hold ? "Needs review" : pastDueWord(inv) || (inv.status === "overdue" ? "open" : inv.status)}</StatusPill>
       </button>
       {hold && <p className="pb-2 pl-7 text-[12.5px] text-equine-clay" data-testid={`owner-invoice-hold-${inv.id}`}>{hold}</p>}
       {payable && !awaitingSettlement && !paying && (
@@ -140,6 +140,7 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
             {[
               ["Recorded payments", financial.recorded_payment_cents],
               ["Applied credits", financial.recorded_credit_cents],
+              ["Discounts", financial.recorded_discount_cents],
               ["Returned payments", financial.recorded_return_cents],
               ["Recorded refunds", financial.recorded_refund_cents],
               ["Returned-payment fee still due", financial.returned_payment_fee_due_cents],
@@ -232,12 +233,12 @@ export default function OwnerBillingCard({ endpoint = "/billing/my-invoices", re
       )}
 
       {!billingError && invoices === null && (
-        <div className="py-8 text-center text-equine-inkSoft text-[13px]">Loading your billing…</div>
+        <div className="py-8 text-center text-equine-inkMuted text-[13px]">Loading your billing…</div>
       )}
       {invoices !== null && requestedInvoiceId && !invoices.some((row) => row.id === requestedInvoiceId) && <p role="status" className="mb-4">This invoice is not available to your account in the current facility. Check the selected facility or contact the issuer.</p>}
 
       {invoices !== null && invoices.length === 0 && (
-        <div className="py-8 text-center text-equine-inkSoft text-[13px]" data-testid="owner-billing-empty">
+        <div className="py-8 text-center text-equine-inkMuted text-[13px]" data-testid="owner-billing-empty">
           No invoices on file.
         </div>
       )}
@@ -246,12 +247,12 @@ export default function OwnerBillingCard({ endpoint = "/billing/my-invoices", re
         <>
           <div className="grid grid-cols-2 gap-4 mb-5">
             <div className="bg-equine-soft/60 border border-equine-hairline rounded-xl px-4 py-3" data-testid="owner-balance">
-              <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft mb-1">Amount due</div>
+              <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkMuted mb-1">Amount due</div>
               <div className="font-display text-2xl text-equine-ink">{needsReview ? "Needs review" : invoiceMoney(Math.round(balance * 100))}</div>
               <p className="text-xs text-equine-inkMuted mt-1">{needsReview ? "A payment or adjustment needs reconciliation. Your full balance is unavailable; review the notes on each bill." : "Includes platform service fees on eligible invoices. Package purchases and provider invoices are separate."}</p>
             </div>
             <div className="bg-equine-soft/60 border border-equine-hairline rounded-xl px-4 py-3" data-testid="owner-next-due">
-              <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft mb-1">Next due</div>
+              <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkMuted mb-1">Next due</div>
               <div className="font-display text-2xl text-equine-ink">{nextDue ? fmtDate(nextDue) : "—"}</div>
             </div>
           </div>

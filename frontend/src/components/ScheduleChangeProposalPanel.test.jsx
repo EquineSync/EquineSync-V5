@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import ScheduleChangeProposalPanel from './ScheduleChangeProposalPanel';
 import { api } from '../lib/api';
 let mockUser, mockRestore, mockValue, mockPreserve, mockLocked;
@@ -160,4 +160,92 @@ test('a context without participant results shows no participant summary',async(
  mount();await fill();
  expect(screen.queryByText(/Recorded schedules/)).not.toBeInTheDocument();
  expect(screen.getByText(/arena time conflicts/)).toBeInTheDocument();
+});
+
+// FF-38-R007 (T4): apply and other times, for the lesson's own trainer.
+const heldRow={id:'proposal',request_id:'r1',lesson_id:'lesson',state:'held_for_agreement',reviewed_context:context};
+const applyView={proposal_id:'proposal',state:'held_for_agreement',context_version:'d'.repeat(64),selection,lesson,blockers:[],can_apply:true,arena_booking_moved:false};
+function withHistory(extra={}){
+ api.get.mockImplementation(path=>{
+  if(path===root+'/sources')return Promise.resolve({data:{jobs:[{id:'job',candidates:[{date:'2026-11-02',start_time:'11:00'}]}]}});
+  if(path===root)return Promise.resolve({data:{proposals:[heldRow]}});
+  if(extra[path])return extra[path]();
+  return Promise.reject({response:{status:404}});
+ });
+}
+async function openHistory(){mount();fireEvent.click(screen.getByText('Open schedule proposal review'));fireEvent.click(screen.getByText('Load sources and retained proposals'));await screen.findByText('Check before applying');}
+
+test('the trainer applies a held proposal once, after checking, with one confirmation',async()=>{
+ withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:applyView})});
+ api.post.mockResolvedValue({data:{proposal:{...heldRow,state:'applied'},lesson:{id:'lesson',start_time:'2026-11-02T11:15:00+00:00'},arena_booking_moved:false,messages_sent:false}});
+ await openHistory();fireEvent.click(screen.getByText('Check before applying'));
+ await screen.findByText(/There is no override/);expect(screen.getByText('Apply change')).toBeDisabled();
+ fireEvent.click(screen.getByLabelText(/I teach this lesson/));fireEvent.click(screen.getByText('Apply change'));
+ await screen.findByText(/Lesson moved to 2026-11-02T11:15/);
+ expect(api.post).toHaveBeenCalledTimes(1);
+ expect(api.post).toHaveBeenCalledWith(root+'/proposal/apply',{context_version:applyView.context_version,confirm_apply:true},expect.any(Object));
+ expect(screen.getByText(/Applied by the lesson's trainer/)).toBeInTheDocument();
+});
+
+test('a conflict found while applying is named and nothing is retried',async()=>{
+ withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:applyView})});
+ api.post.mockRejectedValue({response:{status:409,data:{detail:{code:'schedule_conflict_review_required',blockers:['guardian_agreement_required']}}}});
+ await openHistory();fireEvent.click(screen.getByText('Check before applying'));await screen.findByText(/There is no override/);
+ fireEvent.click(screen.getByLabelText(/I teach this lesson/));fireEvent.click(screen.getByText('Apply change'));
+ await screen.findByText(/Not applied. The lesson is unchanged/);
+ expect(within(screen.getByLabelText('Apply this proposal')).getByText(/guardian readiness/)).toBeInTheDocument();
+ expect(screen.queryByText('Apply change')).not.toBeInTheDocument();expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test('a blocked proposal offers no apply button',async()=>{
+ withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:{...applyView,blockers:['arena_agreement_required'],can_apply:false}})});
+ await openHistory();fireEvent.click(screen.getByText('Check before applying'));
+ await screen.findByText(/cannot be applied while/);expect(screen.queryByText('Apply change')).not.toBeInTheDocument();
+});
+
+test('a proposal the lease refuses says the lease is why',async()=>{
+ withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:{...applyView,blockers:['rider_not_allowed_by_lease'],can_apply:false}})});
+ await openHistory();fireEvent.click(screen.getByText('Check before applying'));
+ await screen.findByText(/lease does not allow this rider in lessons/);expect(screen.queryByText('Apply change')).not.toBeInTheDocument();
+});
+
+test('with the switch off the trainer is told to use Reschedule',async()=>{
+ withHistory();await openHistory();fireEvent.click(screen.getByText('Check before applying'));
+ await screen.findByText(/Applying from here is not available/);expect(api.post).not.toHaveBeenCalled();
+});
+
+test('another clear time fills the form for a fresh review and nothing is sent',async()=>{
+ const other={...selection,proposed_date:'2026-11-04',proposed_time:'15:00'};
+ withHistory({[root+'/proposal/options']:()=>Promise.resolve({data:{proposal_id:'proposal',options:[{opening_id:'o',selection:other,start_time:'2026-11-04T15:00:00+00:00'}],
+   message_suggestion:'Could we move the lesson to one of these times?',communications:{send_allowed:false},calendar_changed:false}})});
+ await openHistory();fireEvent.click(screen.getByText('Find other clear times'));
+ await screen.findByText('Use this time');expect(screen.getByLabelText(/nothing is sent here/)).toHaveValue('Could we move the lesson to one of these times?');
+ fireEvent.click(screen.getByText('Use this time'));
+ expect(screen.getByLabelText('Proposed local date')).toHaveValue('2026-11-04');expect(screen.getByLabelText('Proposed arena local time')).toHaveValue('15:00');
+ expect(api.post).not.toHaveBeenCalled();
+});
+
+test('managers see held proposals without apply controls',async()=>{
+ mockUser={...mockUser,role:'barn_manager'};withHistory();mount();
+ fireEvent.click(screen.getByText('Open schedule proposal review'));fireEvent.click(screen.getByText('Load sources and retained proposals'));
+ await screen.findByText(/Held for agreement/);expect(screen.queryByText('Check before applying')).not.toBeInTheDocument();
+});
+
+test('an already-applied proposal reports so and refreshes the lessons', async () => {
+ const refresh = jest.fn();
+ withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:{proposal_id:'proposal',state:'applied',applied_start_time:'x',blockers:[],can_apply:false,arena_booking_moved:false}})});
+ render(<ScheduleChangeProposalPanel lessons={[lesson]} onLessonsChanged={refresh} />);
+ fireEvent.click(screen.getByText('Open schedule proposal review'));fireEvent.click(screen.getByText('Load sources and retained proposals'));
+ fireEvent.click(await screen.findByText('Check before applying'));
+ await screen.findByText(/already applied/);expect(refresh).toHaveBeenCalled();
+ expect(screen.getByText(/Applied by the lesson's trainer/)).toBeInTheDocument();
+ expect(screen.queryByText(/ordinary lesson Reschedule action only after/)).not.toBeInTheDocument();
+});
+
+test('a refusal that is not a conflict never claims the lesson is unchanged', async () => {
+ withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:applyView})});
+ api.post.mockRejectedValue({response:{status:409,data:{detail:{code:'schedule_change_unavailable',message:'This proposal was already applied.'}}}});
+ await openHistory();fireEvent.click(screen.getByText('Check before applying'));await screen.findByText(/There is no override/);
+ fireEvent.click(screen.getByLabelText(/I teach this lesson/));fireEvent.click(screen.getByText('Apply change'));
+ await screen.findByText(/Check it again before applying/);expect(screen.queryByText(/lesson is unchanged/)).not.toBeInTheDocument();
 });

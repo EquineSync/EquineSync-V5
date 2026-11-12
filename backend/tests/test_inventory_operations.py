@@ -196,6 +196,60 @@ def test_extra_and_short_follow_every_delivery_and_a_short_order_cannot_close_un
     assert states == [("short", 5, "resolved"), ("short", 2, "open")]  # superseded, not stale
 
 
+def test_the_people_offered_are_the_people_the_save_accepts(client, db, on):
+    db.users.insert_many([{"id": uid, "email": f"{uid}@example.test", "full_name": name, "role": role, "barn_id": "barn_far",
+                           "email_verified": True, "account_status": "active", "role_status": "active"}
+                          for uid, name, role in (("guest_o", "Guest Groom", "groom"), ("visitor_o", "Visitor", "groom"))])
+    db.account_memberships.insert_many([
+        {"id": "mg", "user_id": "guest_o", "barn_id": BARN, "account_type": "facility", "membership_status": "active", "role": "groom", "source": "invite"},
+        {"id": "mv", "user_id": "visitor_o", "barn_id": BARN, "account_type": "facility", "membership_status": "active", "role": "horse_owner", "source": "invite"}])
+    body = client.get(f"{ROOT}/purchasers", headers=h("mgr_o")).json()
+    offered = {p["id"]: p["role"] for p in body["people"]}
+    assert offered["guest_o"] == "groom" and "visitor_o" not in offered            # staff here by membership, not a boarder
+    assert "mgr_o" not in offered                                                  # management purchases anyway
+    saved = client.put(f"{ROOT}/purchasers", headers=h("mgr_o"), json={"user_ids": sorted(offered), "version": body["version"]})
+    assert saved.status_code == 200, saved.text
+
+
+def test_only_those_who_designate_are_given_names_and_a_listed_person_who_left_drops_off(client, db, on):
+    assert client.put(f"{ROOT}/purchasers", headers=h("mgr_o"), json={"user_ids": ["groom2_o"], "version": 0}).status_code == 200
+    staff = client.get(f"{ROOT}/purchasers", headers=h("groom2_o")).json()
+    assert staff["people"] == [] and staff["user_ids"] == ["groom2_o"]
+    db.users.update_one({"id": "groom2_o"}, {"$set": {"role": "horse_owner"}})
+    body = client.get(f"{ROOT}/purchasers", headers=h("mgr_o")).json()
+    assert "groom2_o" not in [p["id"] for p in body["people"]] and body["user_ids"] == ["groom2_o"]
+
+
+def test_a_named_purchaser_gets_the_menu_flag_and_only_an_orders_total(client, db, on):
+    me = lambda who: client.get("/api/auth/me", headers=h(who)).json().get("purchase_orders")
+    assert me("groom2_o") is False and me("mgr_o") is False                        # management has /inventory
+    assert client.put(f"{ROOT}/purchasers", headers=h("mgr_o"), json={"user_ids": ["groom2_o"], "version": 0}).status_code == 200
+    assert me("groom2_o") is True and me("groom_o") is False
+    vendor = client.post(f"{ROOT}/vendors", headers=h("mgr_o"), json={"name": "Feed Co"}).json()
+    made = client.post(f"{ROOT}/purchase-orders", headers=h("groom_o"), json={
+        "request_id": "po-view-1", "vendor_id": vendor["id"], "lines": [{"item_id": "inv_grain", "quantity": 2, "unit_price": 10}]}).json()
+    assert made["total"] == 20 and "unit_price" not in str(made)                   # even their own, once it's an order
+    staff = client.get(f"{ROOT}/purchase-orders", headers=h("groom2_o")).json()[0]
+    assert staff["total"] == 20 and "unit_price" not in str(staff)
+    assert client.get(f"{ROOT}/purchase-orders", headers=h("mgr_o")).json()[0]["lines"][0]["unit_price"] == 10
+    done = client.post(f"{ROOT}/purchase-orders/{made['id']}/actions", headers=h("groom2_o"), json={"action": "approve", "version": made["version"]})
+    assert done.status_code == 200 and done.json()["status"] == "approved" and "unit_price" not in str(done.json())
+
+
+def test_staff_read_stock_without_what_it_costs(client, db, on):
+    db.inventory.update_one({"id": "inv_grain"}, {"$set": {"cost_per_unit": 12.5}})
+    groom = client.get("/api/inventory", headers=h("groom_o"))
+    assert groom.status_code == 200 and "cost_per_unit" not in str(groom.json())
+    assert [i for i in groom.json() if i["id"] == "inv_grain"][0]["quantity"] == 10
+    manager = client.get("/api/inventory", headers=h("mgr_o")).json()
+    assert [i for i in manager if i["id"] == "inv_grain"][0]["cost_per_unit"] == 12.5
+
+
+def test_with_purchasing_off_nobody_holds_the_menu_flag(client, db):
+    db.inventory_purchasers.insert_one({"barn_id": BARN, "user_ids": ["groom2_o"], "version": 1})
+    assert client.get("/api/auth/me", headers=h("groom2_o")).json().get("purchase_orders") is False
+
+
 def test_a_purchaser_is_staff_in_this_barn_and_a_designation_ends_with_that(client, db, on):
     # A groom elsewhere who only boards here is not staff here.
     db.users.insert_one({"id": "visitor_o", "email": "v@example.test", "full_name": "Visitor", "role": "groom", "barn_id": "barn_far",

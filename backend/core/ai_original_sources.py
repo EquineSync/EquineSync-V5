@@ -90,11 +90,35 @@ def _open(source, job_id):
 
 
 def _job_identity(job):
-    return {key: job.get(key) for key in ("id", "user_id", "barn_id", "source_id", "source_sha256", "source_type", "care_checklist_context", "shift_briefing_context", "cited_summary_context", "agreement_explanation_context", "equipment_comparison_context")}
+    return {key: job.get(key) for key in ("id", "user_id", "barn_id", "source_id", "source_sha256", "source_type", "care_checklist_context", "shift_briefing_context", "cited_summary_context", "agreement_explanation_context", "equipment_comparison_context", "training_log_context", "incident_report_context", "owner_message_context")}
 
 
 def _removed(row):
     return row.get("deleted_at") or row.get("discarded_at") or row.get("status") in {"deleted", "discarded"}
+
+
+SOURCE_STATE = {"_id": 0, "id": 1, "deleted_at": 1, "discarded_at": 1, "status": 1}
+
+
+async def output_removed(db, job, *, sources=None, session=None):
+    """FF-38-R014, one rule for every read of a job's draft (the workflow view's
+    core/ai_workflows.removed_outputs): the job or its source document removed, a
+    workflow job rejected, or the source row missing where there is a draft it would
+    expose (a failed attempt whose source was never stored stays in the history).
+    ``sources`` is an optional prefetched {source id: row} map."""
+    if _removed(job) or (job.get("workflow_id") and job.get("review_status") == "rejected"):
+        return True
+    if not job.get("source_id"):
+        return False
+    if sources is not None:
+        source = sources.get(job["source_id"])
+    else:
+        source = await db["ai_draft_sources"].find_one(
+            {"id": job["source_id"], "barn_id": job.get("barn_id"), "user_id": job.get("user_id")}, SOURCE_STATE,
+            **({"session": session} if session else {}))
+    if source is None:
+        return job.get("draft_result") is not None
+    return bool(_removed(source))
 
 
 async def original_source(db, actor, job_id):
@@ -114,8 +138,8 @@ writer atomically with HTTP delivery. Cancellation alone is not disposal.
         from core.ai_shift_briefings import current_briefing_actor
         await current_briefing_actor(db, actor)
     if job.get("source_type") == "cited_summary":
-        from core.ai_cited_summaries import current_summary_actor
-        await current_summary_actor(db, actor, (job.get("cited_summary_context") or {}).get("kind"))
+        from core.ai_cited_summaries import current_summary_reader
+        await current_summary_reader(db, actor, job)
     if job.get("source_type") == "agreement_explanation":
         from core.agreement_explanations import current_explanation_actor
         explained = (job.get("agreement_explanation_context") or {}).get("version_id")
@@ -124,6 +148,18 @@ writer atomically with HTTP delivery. Cancellation alone is not disposal.
         from core.ai_equipment_comparison import current_comparison_actor
         compared = (job.get("equipment_comparison_context") or {}).get("horse_id")
         await current_comparison_actor(db, actor, compared)
+    if job.get("source_type") == "training_log":
+        from core.ai_training_log import current_training_log_actor
+        logged = (job.get("training_log_context") or {}).get("horse_id")
+        await current_training_log_actor(db, actor, logged)
+    if job.get("source_type") == "incident_report":
+        from core.ai_incident_draft import current_incident_actor
+        reported = (job.get("incident_report_context") or {}).get("horse_id")
+        await current_incident_actor(db, actor, reported)
+    if job.get("source_type") == "owner_message":
+        from core.ai_owner_message import current_message_actor
+        messaged = (job.get("owner_message_context") or {}).get("horse_id")
+        await current_message_actor(db, actor, messaged)
     if job.get("source_type") == "care_checklist":
         from core.ai_care_checklists import current_care_actor, photo_evidence
         care = job.get("care_checklist_context") or {}
@@ -147,11 +183,17 @@ writer atomically with HTTP delivery. Cancellation alone is not disposal.
     if job.get("source_type") == "shift_briefing":
         await current_briefing_actor(db, actor)
     if job.get("source_type") == "cited_summary":
-        await current_summary_actor(db, actor, (job.get("cited_summary_context") or {}).get("kind"))
+        await current_summary_reader(db, actor, latest_job)
     if job.get("source_type") == "agreement_explanation":
         await current_explanation_actor(db, actor, explained)
     if job.get("source_type") == "equipment_comparison":
         await current_comparison_actor(db, actor, compared)
+    if job.get("source_type") == "training_log":
+        await current_training_log_actor(db, actor, logged)
+    if job.get("source_type") == "incident_report":
+        await current_incident_actor(db, actor, reported)
+    if job.get("source_type") == "owner_message":
+        await current_message_actor(db, actor, messaged)
     if job.get("source_type") == "care_checklist":
         await current_care_actor(db, actor, care.get("horse_id"))
         if care.get("photo_job_id"):

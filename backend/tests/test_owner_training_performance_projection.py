@@ -170,8 +170,17 @@ EXPECTED_PUBLIC = {
 
 
 @pytest.fixture
-def endpoint(backlog):
+def endpoint(backlog, monkeypatch):
     clients = []
+
+    # A parent reaches a horse as the verified guardian of its minor owner (founder B7-5: a guardian link that stands,
+    # resolved by core.care_item_instructions and tested in test_parent_owner_access_links.py). This file is about
+    # what the training projection shows, so that resolution is given here, read live from the fixture's horse rows
+    # (their guardian_user_ids stand in for the verified link) so a relationship that ends is seen on the next read.
+    async def guarded(db_, user, barn_id):
+        return [h["id"] for h in db_.horses.rows
+                if h.get("barn_id") == barn_id and user.get("id") in (h.get("guardian_user_ids") or [])]
+    monkeypatch.setattr("core.care_item_instructions.guardian_horse_ids", guarded)
 
     def make(role="horse_owner", *, db=None):
         db = db or Database()

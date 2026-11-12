@@ -54,19 +54,19 @@ export default function DocusignCallback() {
                   : "This page is available for DocuSign redirects. When the consent flow is retried, DocuSign should land here instead of an unreachable or generic page."}
             </p>
 
-            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12px] text-equine-inkMuted">
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12px] text-equine-ink">
               <div data-testid="docusign-callback-code-ref">
-                <span className="text-equine-inkSoft">Code ref:</span> {codeRef || "none"}
+                <span className="text-equine-inkMuted">Code ref:</span> {codeRef || "none"}
               </div>
               <div data-testid="docusign-callback-state-ref">
-                <span className="text-equine-inkSoft">State ref:</span> {stateRef || "none"}
+                <span className="text-equine-inkMuted">State ref:</span> {stateRef || "none"}
               </div>
             </div>
 
             {error && (
               <div
                 data-testid="docusign-callback-error"
-                className="mt-4 rounded-lg border border-equine-clay/30 bg-equine-clay/8 p-3 text-[12.5px] text-equine-inkMuted"
+                className="mt-4 rounded-lg border border-equine-clay/30 bg-equine-clay/10 p-3 text-[12.5px] text-equine-inkMuted"
               >
                 <div className="font-medium text-equine-ink mb-1">{error}</div>
                 <div>{errorDescription || "No additional DocuSign error description was provided."}</div>
@@ -86,7 +86,7 @@ export default function DocusignCallback() {
           <Link
             to="/forms-signatures"
             data-testid="docusign-callback-go-forms"
-            className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide px-4 py-2 rounded-full border border-equine-graphite/40 text-equine-ink hover:border-equine-lavenderDeep/40 hover:text-equine-lavenderDeep transition-colors"
+            className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide px-4 py-2 rounded-full border border-equine-graphite/40 text-equine-ink hover:border-equine-lavenderDeep/40 hover:underline transition-colors"
           >
             Forms and signatures
           </Link>

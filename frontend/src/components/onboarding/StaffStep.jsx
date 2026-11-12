@@ -94,7 +94,7 @@ const StaffStep = ({ onAnyChange }) => {
 
   return (
     <div data-testid="step-staff">
-      <p className="text-equine-silver/70 text-[14px] mb-5">
+      <p className="text-equine-inkMuted text-[14px] mb-5">
         Invite barn managers, trainers, grooms, vets, parents and owners. Each invitee receives a private accept link to set their password — no separate signup required.
         Roles with setup permissions (Owner / Barn Manager) will be guided through this setup automatically on first login.
       </p>
@@ -136,15 +136,15 @@ const StaffStep = ({ onAnyChange }) => {
       {lastDevLink && (
         <div className="mb-5 p-4 rounded-xl bg-equine-amber/10 border border-equine-amber/40" data-testid="dev-link-banner">
           <div className="flex items-start gap-3">
-            <AlertTriangle className="w-4 h-4 text-equine-amber mt-0.5 flex-shrink-0" />
+            <AlertTriangle className="w-4 h-4 text-equine-clay mt-0.5 flex-shrink-0" />
             <div className="flex-1 min-w-0">
-              <div className="text-[12.5px] text-equine-amber font-medium mb-1">Invite link available</div>
-              <div className="text-[12px] text-equine-platinum/70 mb-2">
+              <div className="text-[12.5px] text-equine-clay font-medium mb-1">Invite link available</div>
+              <div className="text-[12px] text-equine-inkMuted mb-2">
                 Email delivery is not available for this invite. Copy this secure accept link and share it directly with{" "}
                 <strong className="text-equine-ivory">{lastDevLink.email}</strong>:
               </div>
               <div className="flex items-center gap-2">
-                <code className="flex-1 truncate bg-equine-card px-3 py-2 rounded-lg text-[11.5px] text-equine-lilac font-mono">
+                <code className="flex-1 truncate bg-equine-card px-3 py-2 rounded-lg text-[11.5px] text-equine-ink font-mono">
                   {lastDevLink.url}
                 </code>
                 <button onClick={() => copy(lastDevLink.url)} className="btn-secondary !py-1.5 !px-3 text-[12px] inline-flex items-center gap-1">
@@ -152,7 +152,7 @@ const StaffStep = ({ onAnyChange }) => {
                 </button>
               </div>
             </div>
-            <button onClick={() => setLastDevLink(null)} className="text-equine-platinum/60 hover:text-equine-ivory">
+            <button onClick={() => setLastDevLink(null)} className="text-equine-inkMuted hover:text-equine-ivory">
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -161,7 +161,7 @@ const StaffStep = ({ onAnyChange }) => {
 
       <div className="label-eyebrow mb-2">Invitations · {loaded ? invites.length : "unavailable"}</div>
       <div className="space-y-2">
-        {loaded && invites.length === 0 && <div className="text-equine-platinum/60 text-sm py-3">No invitations yet.</div>}
+        {loaded && invites.length === 0 && <div className="text-equine-inkMuted text-sm py-3">No invitations yet.</div>}
         {invites.map((iv) => {
           const tone = iv.status === "accepted" ? "success"
             : iv.status === "revoked" || iv.status === "expired" ? "neutral"
@@ -170,20 +170,20 @@ const StaffStep = ({ onAnyChange }) => {
             <div key={iv.id} className="flex items-center gap-3 py-3 px-4 rounded-lg bg-equine-soft border border-equine-graphite/40">
               <div className="flex-1 min-w-0">
                 <div className="text-equine-silver text-[13.5px] truncate">{iv.full_name || iv.email}</div>
-                <div className="text-[11.5px] text-equine-platinum/60 capitalize truncate">
+                <div className="text-[11.5px] text-equine-inkMuted capitalize truncate">
                   {iv.role.replace("_", " ")} · {iv.email}
                 </div>
-                <div className="text-xs text-equine-platinum/70 mt-1">{deliveryDescription(iv.sends?.[iv.sends.length - 1]?.status)}</div>
+                <div className="text-xs text-equine-inkMuted mt-1">{deliveryDescription(iv.sends?.[iv.sends.length - 1]?.status)}</div>
               </div>
               <StatusPill tone={tone}>{iv.status}</StatusPill>
               {iv.status === "pending" && (
                 <>
                   <button disabled={editor.disabled} onClick={() => resend(iv.id)} data-testid={`invite-resend-${iv.id}`}
-                          className="text-equine-platinum/60 hover:text-equine-lilac p-1.5" title="Resend">
+                          className="text-equine-inkMuted hover:text-equine-ink p-1.5" title="Resend">
                     <Send className="w-4 h-4" />
                   </button>
                   <button disabled={editor.disabled} onClick={() => revoke(iv.id)} data-testid={`invite-revoke-${iv.id}`}
-                          className="text-equine-platinum/60 hover:text-equine-clay p-1.5" title="Revoke">
+                          className="text-equine-inkMuted hover:text-equine-clay p-1.5" title="Revoke">
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </>

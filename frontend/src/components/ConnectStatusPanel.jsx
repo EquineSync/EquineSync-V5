@@ -101,7 +101,7 @@ export default function ConnectStatusPanel({ surface, testid = "connect-status-p
           <div className="label-eyebrow mb-1">{config.title}</div>
           <div className="text-[13px] text-equine-inkMuted">{config.body}</div>
           {eligibility?.reasons?.length > 0 && (
-            <div className="text-[12.5px] text-equine-inkSoft mt-2" data-testid={`${testid}-reasons`}>
+            <div className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`${testid}-reasons`}>
               Outstanding: {eligibility.reasons.map(labelFor).join(", ")}
               {dueCount > 0 ? ` (${dueCount} item${dueCount === 1 ? "" : "s"} requested by Stripe)` : ""}
               {eligibility.current_deadline ? ` · deadline ${eligibility.current_deadline}` : ""}
@@ -111,7 +111,7 @@ export default function ConnectStatusPanel({ surface, testid = "connect-status-p
             <div className="text-[12.5px] text-equine-clay mt-2">Payments to this account are on hold by EquineSync; contact support.</div>
           )}
           {data.payouts?.last && (
-            <div className="text-[12.5px] text-equine-inkSoft mt-2" data-testid={`${testid}-last-payout`}>
+            <div className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`${testid}-last-payout`}>
               Last payout: {(data.payouts.last.amount_cents / 100).toFixed(2)} {(data.payouts.last.currency || "").toUpperCase()} · {data.payouts.last.status}
               {data.payouts.last.arrival_date ? ` · arrives ${data.payouts.last.arrival_date.slice(0, 10)}` : ""}
               {data.payouts.last.failure_code ? ` · ${data.payouts.last.failure_code}` : ""}
@@ -126,7 +126,7 @@ export default function ConnectStatusPanel({ surface, testid = "connect-status-p
             </button>
           )}
           {!canOpenLink && actionLabel && (
-            <span className="text-[12px] text-equine-inkSoft">{actionLabel}</span>
+            <span className="text-[12px] text-equine-inkMuted">{actionLabel}</span>
           )}
         </div>
       </div>

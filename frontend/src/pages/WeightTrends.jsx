@@ -92,7 +92,7 @@ export default function WeightTrends() {
       />
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading trends…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading trends…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -105,7 +105,7 @@ export default function WeightTrends() {
         <Empty>
           <Activity strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No measurements yet</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add a weight or body-condition entry to start the trend line.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add a weight or body-condition entry to start the trend line.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="weight-trends-empty-add">
             <Plus className="w-4 h-4" /> Add first entry
           </button>
@@ -202,7 +202,7 @@ const TrendChart = ({ rows }) => {
     .sort((a, b) => String(a.date).localeCompare(String(b.date)));
 
   if (points.length < 2) {
-    return <div className="h-28 rounded-xl bg-equine-soft border border-equine-hairline flex items-center justify-center text-[12px] text-equine-inkSoft">Add another weight entry for a trend line.</div>;
+    return <div className="h-28 rounded-xl bg-equine-soft border border-equine-hairline flex items-center justify-center text-[12px] text-equine-inkMuted">Add another weight entry for a trend line.</div>;
   }
 
   const weights = points.map((p) => p.weight);

@@ -6,6 +6,8 @@ thread model, notification channel, or frontend surface.
 """
 from __future__ import annotations
 
+import html
+import logging
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from core import audit
@@ -28,6 +30,8 @@ from core.minor_safety import (
     normalize_minor_status,
     requires_guardian,
 )
+
+logger = logging.getLogger(__name__)
 
 # FD-2026-09-09-16 (founder decision, 9 Sep 2026): guardian-only under 13,
 # guardian-copy for 13 to 17; direct minor messaging is not approved for
@@ -74,7 +78,18 @@ _MESSAGE_RESPONSE_PRIVATE_FIELDS = {
 }
 
 
-def message_response_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
+def sender_echo(out: Dict[str, Any], doc: Dict[str, Any], viewer_id: Optional[str]) -> Dict[str, Any]:
+    """HLF-115, scoped (C47 PR 1): only the sender sees the addressee they chose when delivery went to someone else
+    (a withheld guardian); management and the recipients see the real addressee."""
+    from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
+    policy = (doc or {}).get("minor_recipient_policy")
+    if (isinstance(policy, dict) and policy.get("addressee_withheld") and policy.get("submitted_to_user_id")
+            and (not in_effect() or (viewer_id and viewer_id == (doc or {}).get("from_user_id")))):
+        out["to_user_id"] = policy["submitted_to_user_id"]
+    return out
+
+
+def message_response_projection(doc: Dict[str, Any], *, viewer_id: Optional[str] = None) -> Dict[str, Any]:
     """Project message rows to the legacy public shape.
 
     BN5-C stores minor/guardian context so the server can enforce guardian
@@ -82,6 +97,7 @@ def message_response_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
     """
     out = dict(doc or {})
     out.pop("_id", None)
+    sender_echo(out, doc, viewer_id)
     for key in _MESSAGE_RESPONSE_PRIVATE_FIELDS:
         out.pop(key, None)
     return out
@@ -406,7 +422,7 @@ async def message_guardian_minor_safeguarding_gate(
 # FD-2026-09-09-16 — recipient rules for minors
 # ---------------------------------------------------------------------------
 
-_STUDENT_USER_FIELDS = ("user_id", "rider_user_id", "minor_user_id", "student_user_id")
+_STUDENT_USER_FIELDS = ("linked_user_id", "user_id", "rider_user_id", "minor_user_id", "student_user_id")
 _RIDER_USER_FIELDS = ("id", "user_id", "rider_user_id", "minor_user_id", "student_user_id")
 
 
@@ -428,10 +444,12 @@ async def _student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[
 
     Order: the user account's own minor status or birthdate (issue-login and
     rider sign-up write them); then the student profile linked to the user
-    id in any barn; then a rider row in any barn. ``barn_id`` is the sender's
-    barn and is only a fallback for a stand-in that has no barn of its own.
-    An id with no user, profile or rider anywhere is an adult by the 6 Sep
-    account rule and is not listed.
+    id in any barn (``linked_user_id`` is what issue-login writes); then a
+    rider row in any barn. ``barn_id`` is the sender's barn and is only a
+    fallback for a stand-in that has no barn of its own. A rider account
+    with none of these is unknown age (FF-04-R008). Any other id with no
+    user, profile or rider anywhere is an adult by the 6 Sep account rule
+    and is not listed.
     """
     users = getattr(db, "users", None)
     user_row = await _find_one(users, {"id": user_id}, {"_id": 0}) if users is not None else None
@@ -439,6 +457,13 @@ async def _student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[
         linked = None
         if user_row.get("student_profile_id"):
             linked = await _find_one(db[STUDENT_PROFILE_COLLECTION], {"id": str(user_row["student_profile_id"])}, {"_id": 0})
+        # FF-04-R008: an age the account holds for itself (a rider may record
+        # their own) never hides a minor the barn has recorded elsewhere.
+        recorded = await _recorded_student_for_user(db, barn_id=barn_id, user_id=user_id)
+        if recorded and minor_status_for_student(recorded) in (MINOR_STATUS_UNDER_13, MINOR_STATUS_MINOR_13_TO_17) \
+                and (not linked or _stricter(minor_status_for_student(linked), minor_status_for_student(recorded))
+                     != minor_status_for_student(linked)):
+            linked = recorded
         student = dict(linked) if linked else {
             "id": str(user_row.get("student_profile_id") or ""),
             "barn_id": user_row.get("barn_id") or barn_id,
@@ -448,6 +473,22 @@ async def _student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[
         student["minor_status"] = _stricter(student.get("minor_status"), user_row.get("minor_status"))
         student["birthdate"] = student.get("birthdate") or user_row.get("birthdate")
         return student
+    if user_row and user_row.get("student_profile_id"):
+        linked = await _find_one(db[STUDENT_PROFILE_COLLECTION], {"id": str(user_row["student_profile_id"])}, {"_id": 0})
+        if linked:
+            return linked
+    recorded = await _recorded_student_for_user(db, barn_id=barn_id, user_id=user_id)
+    if recorded:
+        return recorded
+    # FF-04-R008: a rider account with no age anywhere (an invited rider
+    # records none) is unknown age, so guardian-only, never a direct adult.
+    if user_row and str(user_row.get("role") or "").strip().lower() == "rider":
+        return {"id": "", "barn_id": user_row.get("barn_id") or barn_id, "minor_status": MINOR_STATUS_UNKNOWN}
+    return None
+
+
+async def _recorded_student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+    """A student profile or rider row the barn keeps that names this user."""
     for field in _STUDENT_USER_FIELDS:
         student = await _find_one(db[STUDENT_PROFILE_COLLECTION], {field: user_id}, {"_id": 0})
         if student:
@@ -460,6 +501,58 @@ async def _student_for_user(db: Any, *, barn_id: str, user_id: str) -> Optional[
     return None
 
 
+async def barn_records_age_for(db: Any, user: Dict[str, Any]) -> bool:
+    """FF-04-R008: whether a barn record (a linked student profile or rider
+    row) speaks for this account's age. A rider may record their own date of
+    birth only when none does; otherwise the barn corrects it."""
+    if user.get("student_profile_id"):
+        if await _find_one(db[STUDENT_PROFILE_COLLECTION], {"id": str(user["student_profile_id"])}, {"_id": 0, "id": 1}):
+            return True
+    return bool(await _recorded_student_for_user(db, barn_id=str(user.get("barn_id") or ""), user_id=str(user.get("id") or "")))
+
+
+def _holds_age(row: Optional[Dict[str, Any]]) -> bool:
+    if not row:
+        return False
+    if row.get("birthdate") or row.get("age") is not None:
+        return True
+    status = str(row.get("minor_status") or "").strip()
+    return bool(status) and normalize_minor_status(status) != MINOR_STATUS_UNKNOWN
+
+
+async def no_age_on_file(db: Any, *, user_id: str) -> bool:
+    """Founder C77: whether no record anywhere holds an age for this account, so it is unknown only because
+    nothing was ever recorded. The account, the profile it links, every student profile and rider row naming it,
+    and the profile each such rider row links: none may hold a birthdate, an age or a status other than unknown.
+    The resolver folds a recorded 13-17 profile and an unknown account into unknown (the protective direction);
+    this tells the two apart. Any read failure answers False: an age may be on file."""
+    try:
+        users = getattr(db, "users", None)
+        user_row = await _find_one(users, {"id": user_id}, {"_id": 0}) if users is not None else None
+        if _holds_age(user_row):
+            return False
+        if user_row and user_row.get("student_profile_id"):
+            linked = await _find_one(db[STUDENT_PROFILE_COLLECTION], {"id": str(user_row["student_profile_id"])}, {"_id": 0})
+            if _holds_age(linked):
+                return False
+        for collection, fields in ((db[STUDENT_PROFILE_COLLECTION], _STUDENT_USER_FIELDS),
+                                   (getattr(db, "riders", None), _RIDER_USER_FIELDS)):
+            if collection is None:
+                continue
+            rows = await collection.find({"$or": [{f: user_id} for f in fields]}, {"_id": 0}).to_list(None)
+            if any(_holds_age(row) for row in rows):
+                return False
+            # A rider row's age may live on the profile it links (any barn: stricter than the resolver's read).
+            for row in rows:
+                if row.get("student_profile_id") and _holds_age(await _find_one(
+                        db[STUDENT_PROFILE_COLLECTION], {"id": str(row["student_profile_id"])}, {"_id": 0})):
+                    return False
+        return True
+    except Exception:  # noqa: BLE001 - fail closed: the notice is held
+        logger.warning("C77 age check failed; treating the age as possibly on file", exc_info=True)
+        return False
+
+
 def _stricter(a: Any, b: Any) -> str:
     """The more protective of two minor statuses (unknown counts as protective)."""
     rank = {MINOR_STATUS_UNDER_13: 3, MINOR_STATUS_UNKNOWN: 2, "minor_13_to_17": 1, "adult": 0}
@@ -467,6 +560,27 @@ def _stricter(a: Any, b: Any) -> str:
     if not candidates:
         return MINOR_STATUS_UNKNOWN
     return max(candidates, key=lambda v: rank.get(v, 2))
+
+
+async def with_minor_reader(db: Any, user: Dict[str, Any]) -> Dict[str, Any]:
+    """The reader, marked ``minor_reader`` when the recipient rules treat them as
+    a minor (13 to 17, under 13 or unknown age), so barn_scope's message reads
+    show them only what names them (founder C47). Barn management is unmarked."""
+    from core.barn_scope import is_barn_management
+    from core.minor_sender_policy import in_effect
+    from core.tenancy import resolve_barn_id
+    if not in_effect() or not user.get("id") or is_barn_management(user):
+        return user
+    resolved = await resolve_minor_recipients(db, barn_id=resolve_barn_id(user), user_ids=[user["id"]])
+    return {**user, "minor_reader": True} if resolved else user
+
+
+async def account_minor_status(db: Any, *, barn_id: str, user_id: str) -> str:
+    """One account's age as the recipient rules read it (its own records in any
+    barn): a minor status, or adult for an id they do not list (the 6 Sep account
+    rule). Document requests take the subject's age from here, never the client."""
+    found = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user_id])
+    return normalize_minor_status(found[0].get("minor_status")) if found else MINOR_STATUS_ADULT
 
 
 async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[Any]) -> List[Dict[str, Any]]:
@@ -513,24 +627,36 @@ async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[
 
 
 def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict[str, Any]], *,
-                                sender_user_id: Optional[str] = None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+                                sender_user_id: Optional[str] = None, named_minor: bool = False,
+                                named_withheld: Iterable[str] = ()) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Rewrite a /messages payload per FD-2026-09-09-16 and record what was
     done. Returns (message, summary); the message is unchanged (and the
-    summary empty) when no minor is among the recipients."""
+    summary empty) when no minor is among the recipients. ``named_minor``
+    and ``named_withheld`` cover a minor the message names only by student
+    profile: it counts as concerning a minor, and that student's withheld
+    guardians are withheld here too (HLF-115)."""
+    from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
+    c47 = in_effect()
     doc = dict(message)
     items = [dict(item) for item in resolved or []]
-    if not items:
+    if not items and not named_minor:
         return doc, {}
     participants = _clean_ids(doc.get("participant_user_ids"))
     guardians = _clean_ids(doc.get("guardian_user_ids"))
     to_user_id = str(doc.get("to_user_id") or "").strip() or None
+    submitted_to = to_user_id
     sender = str(sender_user_id or "").strip() or None
+    # The people the sender chose (HLF-115 re-addressing only ever picks one of them).
+    chosen = list(_clean_ids(doc.get("participant_user_ids")))
     held: List[str] = []
     added: List[str] = []
     applied: List[Dict[str, Any]] = []
     # G1 WS-E (HLF-115): a guardian under an open protected report about this
     # student is withheld even when the sender named them.
     withheld_guardians: List[str] = []
+    for gid in _clean_ids(named_withheld):
+        if gid not in withheld_guardians:
+            withheld_guardians.append(gid)
     for item in items:
         for gid in _clean_ids(item.get("withheld_guardian_user_ids")):
             if gid not in withheld_guardians:
@@ -541,17 +667,25 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
     for item in items:
         uid = str(item.get("user_id") or "")
         for gid in _clean_ids(item.get("guardian_user_ids")):
+            if gid in withheld_guardians:
+                # Withheld for one child the message names: not copied back in
+                # through another child it names.
+                continue
             if gid not in guardians:
                 guardians.append(gid)
                 added.append(gid)
             if gid not in participants:
                 participants.append(gid)
         is_sender = bool(sender) and uid == sender
-        if item.get("rule") == RULE_GUARDIAN_ONLY and not is_sender:
+        live = [g for g in _clean_ids(item.get("guardian_user_ids")) if g not in withheld_guardians]
+        # Under 13 or unknown age: guardians stand in. Founder C47 ("always have guardian attached"):
+        # any minor recipient left with no guardian who receives is held too, never reached alone.
+        unguarded = c47 and not live
+        if (item.get("rule") == RULE_GUARDIAN_ONLY or unguarded) and not is_sender:
             if uid in participants:
                 participants.remove(uid)
             if to_user_id == uid:
-                to_user_id = next(iter(_clean_ids(item.get("guardian_user_ids"))), None)
+                to_user_id = next(iter(live if c47 else _clean_ids(item.get("guardian_user_ids"))), None)
             if uid not in held:
                 held.append(uid)
         applied.append({
@@ -562,6 +696,15 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
             "role": "sender" if is_sender else "recipient",
             "guardian_user_ids": _clean_ids(item.get("guardian_user_ids")),
         })
+    # HLF-115: a withheld guardian is not the addressee either (they were only
+    # dropped from the participants and guardians). The message goes to the
+    # first other person the sender chose who still receives it, never someone
+    # the rules added; with nobody left the send is refused (compose_message),
+    # never left unaddressed, which would reach the barn.
+    addressee_withheld = bool(to_user_id) and to_user_id in withheld_guardians
+    if addressee_withheld:
+        to_user_id = next((p for p in chosen if p in participants and p != sender and p not in held
+                           and p not in withheld_guardians), None)
     strictest = max((a["rule"] for a in applied if a["role"] == "recipient"), key=_RULE_RANK.get,
                     default=RULE_GUARDIAN_COPY)
     doc["participant_user_ids"] = participants
@@ -575,6 +718,9 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
         "guardian_copies_added": added,
         "guardian_notice_exceptions": withheld_guardians,
     }
+    if addressee_withheld:
+        doc["minor_recipient_policy"]["addressee_withheld"] = True
+        doc["minor_recipient_policy"]["submitted_to_user_id"] = submitted_to
     summary = {
         "policy_version": RECIPIENT_POLICY_VERSION,
         "recipient_rule": strictest,
@@ -585,6 +731,30 @@ def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict
         "student_profile_ids": _clean_ids(a["student_profile_id"] for a in applied),
     }
     return doc, summary
+
+
+async def route_minors_named_as_guardians(db: Any, *, actor_user: Dict[str, Any],
+                                          message: Dict[str, Any]) -> Dict[str, Any]:
+    """A message's ``guardian_user_ids`` is a list the sender's client sends. Someone
+    the recipient rules treat as a minor (13 to 17, under 13 or unknown age) is never
+    a guardian copy: they are moved to ``participant_user_ids`` before any gate, so
+    the same guardian gates, refusals and recipient rule apply as to a minor named
+    directly (an under-13 is held, a 13 to 17 has their guardians copied, and
+    without them the send is refused). The sender, if listed, is only dropped. Adult
+    guardians are untouched (lead, 3 Nov 2026: it reached a minor on main)."""
+    listed = _clean_ids(message.get("guardian_user_ids"))
+    if not listed:
+        return message
+    resolved = await resolve_minor_recipients(db, barn_id=actor_user.get("barn_id") or "primary", user_ids=listed)
+    minors = {str(item.get("user_id")) for item in resolved}
+    if not minors:
+        return message
+    sender = str(actor_user.get("id") or "")
+    doc = dict(message)
+    doc["guardian_user_ids"] = [g for g in listed if g not in minors]
+    participants = _clean_ids(doc.get("participant_user_ids"))
+    doc["participant_user_ids"] = participants + [g for g in listed if g in minors and g != sender and g not in participants]
+    return doc
 
 
 async def apply_message_minor_recipient_rules(*, db: Any, actor_user: Dict[str, Any],
@@ -603,28 +773,66 @@ async def apply_message_minor_recipient_rules(*, db: Any, actor_user: Dict[str, 
         ids.add(str(actor_user["id"]))
     resolved = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=sorted(ids))
     await mcr.enforce_for_sender(db, actor_user=actor_user, resolved=resolved, request=request)
-    return apply_minor_recipient_rules(message, resolved, sender_user_id=str(actor_user.get("id") or ""))
+    # HLF-115: a minor named only by student profile (their own account not
+    # among the recipients) still concerns a minor, and that student's
+    # withheld guardians are not reached through it.
+    seen = {str(item.get("student_profile_id")) for item in resolved if item.get("student_profile_id")}
+    named = sorted({str(x) for x in [message.get("student_profile_id"), *(message.get("student_profile_ids") or [])]
+                    if x} - seen)
+    named_minor, named_withheld = False, []
+    if named:
+        from core.safeguarding import guardian_notice_exceptions
+        for sid in named:
+            student = await _student_from_profile_id(db, barn_id=barn_id, student_id=sid)
+            if not student or recipient_rule_for(minor_status_for_student(student)) == RULE_DIRECT:
+                continue
+            named_minor = True
+            named_withheld.extend(sorted(await guardian_notice_exceptions(db, sid)))
+    return apply_minor_recipient_rules(message, resolved, sender_user_id=str(actor_user.get("id") or ""),
+                                       named_minor=named_minor, named_withheld=named_withheld)
 
 
-def apply_recipient_list_rules(recipient_user_ids: Iterable[Any], resolved: Iterable[Dict[str, Any]]
-                               ) -> Tuple[List[str], Dict[str, Any]]:
+def apply_recipient_list_rules(recipient_user_ids: Iterable[Any], resolved: Iterable[Dict[str, Any]], *,
+                               drop_withheld_guardians: bool = False) -> Tuple[List[str], Dict[str, Any]]:
     """The same rules for a plain recipient id list (Group Messaging custom
     audiences): guardian-only minors are replaced by their guardians,
-    guardian-copy minors keep their place and their guardians are added."""
+    guardian-copy minors keep their place and their guardians are added.
+    A minor left with no guardian is held (founder C47; before it is in effect,
+    only with ``drop_withheld_guardians``). ``drop_withheld_guardians``
+    (a sender-written text: broadcasts, Group Messaging) also drops a guardian
+    withheld for any minor on the list, even one named directly."""
+    from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
+    c47 = in_effect()
     ids = _clean_ids(recipient_user_ids)
     items = [dict(item) for item in resolved or []]
     if not items:
         return ids, {}
+    withheld: set = set()
+    if drop_withheld_guardians:
+        # HLF-115: for a sender-written text, a guardian under an open protected
+        # report about a minor on the list is dropped even when named directly,
+        # and not copied back in through another minor on it (as for /messages).
+        # System notices about a person's own horse keep them.
+        withheld = {gid for item in items for gid in _clean_ids(item.get("withheld_guardian_user_ids"))}
+        ids = [uid for uid in ids if uid not in withheld]
     held: List[str] = []
     added: List[str] = []
     applied: List[Dict[str, Any]] = []
     for item in items:
         uid = str(item.get("user_id") or "")
-        for gid in _clean_ids(item.get("guardian_user_ids")):
+        item_guardians = _clean_ids(item.get("guardian_user_ids"))
+        copied = [gid for gid in item_guardians if gid not in withheld]
+        for gid in copied:
             if gid not in ids:
                 ids.append(gid)
                 added.append(gid)
-        if item.get("rule") == RULE_GUARDIAN_ONLY and uid in ids:
+        if (c47 or drop_withheld_guardians) and not copied and uid in ids:
+            # No guardian of this minor is left (withheld, for them or another
+            # minor on the list, or none current): nothing reaches them alone
+            # (founder C47: "always have guardian attached").
+            ids.remove(uid)
+            held.append(uid)
+        elif item.get("rule") == RULE_GUARDIAN_ONLY and uid in ids:
             ids.remove(uid)
             held.append(uid)
         applied.append({"user_id": uid, "student_profile_id": item.get("student_profile_id"),
@@ -649,6 +857,7 @@ HELD_MINOR_RULE = "held_minor_rule"                     # under 13 or unknown ag
 HELD_GUARDIAN_UNDELIVERABLE = "held_guardian_undeliverable"  # canon §27: nothing goes to the minor alone
 HELD_NO_ADDRESS = "held_no_address"
 HELD_DUPLICATE_ADDRESS = "held_duplicate_address"  # a different user already delivered at this address
+HELD_SWITCHED_OFF = "held_switched_off"                 # this person turned this mail off
 HELD_CONTACT_RESTRICTION = "guardian_contact_restriction"   # Requirement A, refused before delivery
 AS_RECIPIENT = "recipient"
 AS_GUARDIAN_COPY = "guardian_copy"
@@ -671,6 +880,114 @@ NOTICE_TEMPLATE_ALLOWLIST = frozenset({
     "task_event_notice",                # notifications.py dispatcher: task and care event summaries
     "sms_privacy_safe_proof",           # notifications.py: the founder's SMS proof text, no content
 })
+# Founder C47 (Q4, C49): with C47 on, only the account holder's own account-security mail still reaches a 13 to 17
+# recipient alone; everything else copies their guardians (design row 17).
+ACCOUNT_SECURITY_TEMPLATES = frozenset({"verify_email", "email_verified_app_download", "password_reset"})
+
+
+def notice_allowlist() -> frozenset:
+    from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
+    return ACCOUNT_SECURITY_TEMPLATES if in_effect() else NOTICE_TEMPLATE_ALLOWLIST
+
+
+
+# Founder C77 (lead, 3 Nov): the direct notices that still reach an account holder of unknown age, with no age on file
+# and no guardian who may receive them, as in_app_notices.ACCOUNT_AND_BILLING_CATEGORIES does in the app. Closed list.
+ACCOUNT_AND_BILLING_TEMPLATES = frozenset({"subscription_lifecycle"})
+
+
+async def notice_addresses(db: Any, *, user_id: Any, address: Optional[str], template: str, source: Dict[str, Any],
+                           barn_id: Optional[str] = None) -> Dict[str, Any]:
+    """Where a notice sent straight to an account holder's address goes (C47 design row 17). With C47 off, or for
+    anyone the recipient rules do not list, it is the caller's address, unchanged. With it on, a minor's goes through
+    ``resolve_delivery_recipients``: their guardians are copied or reached instead, and with none deliverable it is
+    held. Returns ``{"deliveries": [{"address", "as", "user_id"}], "held": reason or None}`` for ``send_notice``."""
+    from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
+    unchanged = {"deliveries": [{"address": address, "as": AS_RECIPIENT, "user_id": str(user_id or "")}] if address else [],
+                 "held": None}
+    uid = str(user_id or "").strip()
+    if not uid or not in_effect():
+        return unchanged
+    resolved = await resolve_minor_recipients(db, barn_id=barn_id or "primary", user_ids=[uid])
+    if not resolved:
+        return unchanged
+    resolution = await resolve_delivery_recipients(db, channel="email", recipient_user_ids=[uid], source=source, template=template)
+    deliveries = [{"address": d["address"], "as": d["as"], "user_id": d["user_id"]} for d in resolution["deliveries"]]
+    if deliveries:
+        return {"deliveries": deliveries, "held": None}
+    if (template in ACCOUNT_AND_BILLING_TEMPLATES and resolved[0].get("minor_status") == MINOR_STATUS_UNKNOWN
+            and await no_age_on_file(db, user_id=uid)):
+        await audit.record(action="minor_communication.notice_routed", user=None, request=None, resource_type="notice",
+                           resource_id=None, metadata={"template": template, "outcome": "account_notice_unknown_age"}, _db=db)
+        return unchanged
+    return {"deliveries": [], "held": (resolution.get("held") or [{}])[0].get("reason") or "held"}
+
+
+async def send_notice(routed: Dict[str, Any], send: Any, *, accepted: Any, already: Iterable[str] = ()) -> Dict[str, Any]:
+    """Send a ``notice_addresses`` result, one state per person. Guardians go first, and a minor's own copy never goes
+    after a guardian's failed: nothing reaches a minor alone. ``already`` are user ids an earlier attempt reached,
+    skipped so a retry adds nothing; ``reached`` is that list for the caller to keep (user ids, never addresses).
+    ``result`` is the first failure, else the last acceptance; ``failed`` says whether anything failed, whatever a
+    mailer returned."""
+    done, reached = set(already), []
+    failed, blocked, attempted = [], False, 0
+    first_failure, last_ok = None, None
+    for delivery in sorted(routed["deliveries"], key=lambda d: d["as"] == AS_RECIPIENT):
+        if delivery.get("user_id") and delivery["user_id"] in done:
+            continue
+        if delivery["as"] == AS_RECIPIENT and failed:
+            blocked = True
+            continue
+        attempted += 1
+        try:
+            result = await send(delivery["address"])
+        except Exception as exc:  # noqa: BLE001 - one state per person: the caller decides what a failure means
+            logger.exception("notice send failed")
+            result = {"status": "error", "error": str(exc), "raised": True}
+        if accepted(result):
+            reached.append(delivery.get("user_id"))
+            last_ok = result
+        else:
+            if not failed:
+                first_failure = result
+            failed.append(delivery.get("user_id"))
+    return {"reached": [uid for uid in reached if uid], "failed": bool(failed), "blocked": blocked, "attempted": attempted,
+            "result": first_failure if failed else last_ok}
+
+
+async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send: Any, source: Dict[str, Any]) -> int:
+    """With C47 on, a separate notice to the guardians of a minor invited at this address (lead, 3 Nov). An invite
+    carries an accept link that acts as the invitee, and a guardian's copy never carries a credential or such a link,
+    so the invitee keeps the link and their guardians are told, first name only, with no link. Never blocks the invite:
+    reported as a count, and an address with no account has no one to classify. Returns the notices sent."""
+    from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
+    if not in_effect():
+        return 0
+    try:
+        user = await db.users.find_one({"email": str(email or "").lower()}, {"_id": 0, "id": 1, "full_name": 1, "name": 1})
+        uid = str((user or {}).get("id") or "")
+        if not uid or not await resolve_minor_recipients(db, barn_id="primary", user_ids=[uid]):
+            return 0
+        resolution = await resolve_delivery_recipients(db, channel="email", recipient_user_ids=[uid], source=source, template=None)
+    except Exception:  # noqa: BLE001 - the invite itself stands
+        logger.exception("guardian invite notice failed")
+        return 0
+    full = str(user.get("full_name") or user.get("name") or "").strip()
+    name = full.split()[0] if full else "Your rider"
+    place = f"{barn_name} on EquineSync" if barn_name != "EquineSync" else "EquineSync"
+    subject = f"{name} was invited to {barn_name}"
+    text = f"{name} has been invited to join {place}. They will accept from their own email."
+    sent = 0
+    for delivery in resolution["deliveries"]:
+        if delivery["as"] == AS_RECIPIENT:
+            continue
+        try:   # one guardian's failure never stops the next
+            result = await send(to=delivery["address"], subject=subject, text=text,
+                                html=f"<p>{html.escape(text)}</p><p>— EquineSync</p>")
+            sent += (result or {}).get("status") != "error"
+        except Exception:  # noqa: BLE001 - the invite itself stands
+            logger.exception("guardian invite notice failed")
+    return sent
 
 
 async def _address_for(db: Any, user_id: str, channel: str) -> Optional[str]:
@@ -689,10 +1006,17 @@ async def _address_for(db: Any, user_id: str, channel: str) -> Optional[str]:
     return str(number).strip() or None if number else None
 
 
+async def _switched_off(db: Any, user_id: str, switches: Iterable[str]) -> bool:
+    prefs_coll = getattr(db, "notification_preferences", None)
+    prefs = await _find_one(prefs_coll, {"user_id": user_id}, {"_id": 0}) if prefs_coll is not None else None
+    return bool(prefs) and any(prefs.get(switch) is False for switch in switches)
+
+
 async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_ids: Iterable[Any],
                                       source: Dict[str, Any], template: Optional[str] = None,
                                       actor_user: Optional[Dict[str, Any]] = None,
-                                      request: Any = None) -> Dict[str, Any]:
+                                      request: Any = None, off_switches: Iterable[str] = (),
+                                      requested_by: Optional[str] = None) -> Dict[str, Any]:
     """Resolve who an email or SMS may go to, and where, before anything is
     handed to Resend or Twilio.
 
@@ -701,12 +1025,19 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
     caller to send, ``held`` (user id and reason), and ``policy``, the
     record to store beside ``minor_recipient_policy``: it names ids, rules
     and counts, never an address or content.
+
+    ``off_switches``: the preferences that stop this routine email for a person
+    who has set one to false (lead, 4 Nov 2026). They're read per person, so a
+    minor's switch leaves their guardian's copy alone, and a guardian with one
+    off isn't copied, which holds a 13 to 17 recipient as an unreachable
+    guardian does. ``requested_by`` asked for this mail, so their own switches
+    don't stop it.
     """
     from core import minor_contact_restrictions as mcr  # local: avoids an import cycle
     if channel not in DELIVERY_CHANNELS:
         raise ValueError(f"unknown delivery channel {channel!r}")
     ids = _clean_ids(recipient_user_ids)
-    notice_allowlisted = bool(template) and template in NOTICE_TEMPLATE_ALLOWLIST
+    notice_allowlisted = bool(template) and template in notice_allowlist()
     sender_barn = (actor_user or {}).get("barn_id") or "primary"
     resolved = await resolve_minor_recipients(db, barn_id=sender_barn, user_ids=ids)
     by_user = {str(r["user_id"]): r for r in resolved}
@@ -738,6 +1069,8 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
             reason = HELD_NO_ADDRESS
         elif address.lower() in seen_addresses:
             reason = HELD_DUPLICATE_ADDRESS
+        elif off_switches and channel == CHANNEL_EMAIL and user_id != requested_by and await _switched_off(db, user_id, off_switches):
+            reason = HELD_SWITCHED_OFF
         if reason:
             if hold:
                 held.append({"user_id": user_id, "reason": reason})

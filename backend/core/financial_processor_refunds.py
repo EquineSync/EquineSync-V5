@@ -20,7 +20,10 @@ def quote(invoice, payment_entry_id, amount):
     charged = payment.get('charged_cents')
     if not isinstance(charged, int) or charged <= 0 or str(payment.get('currency')).upper() != 'USD':
         raise HTTPException(409, 'The original payment needs its exact gross amount and currency reconciled')
-    refunds = [entry for entry in entries if entry.get('related_entry_id') == payment_entry_id]
+    # A reversed refund or return (recorded in error) and its reversal no longer stand against the payment.
+    undone = journal._reversed(entries)
+    refunds = [entry for entry in entries if entry.get('related_entry_id') == payment_entry_id
+               and entry.get('kind') != 'reversal' and entry['id'] not in undone]
     if any(entry['kind'] != 'processor_refund' for entry in refunds):
         raise HTTPException(409, 'The original payment has external refund or return evidence that must be reconciled')
     used_gross = sum(entry.get('charged_refund_cents', 0) for entry in refunds)
@@ -35,37 +38,48 @@ def quote(invoice, payment_entry_id, amount):
         'destination_account': payment.get('destination_account')}
 
 
-async def refund(db, user, invoice, body, *, authorize, client):
+async def refund(db, user, invoice, body, *, authorize, client, approval=None):
     from core.trainer_program_commands import invoice_authority_lock
     async with invoice_authority_lock(db, user, invoice, action="refund", request_id=body["request_id"]):
-        return await _refund(db, user, invoice, body, authorize=authorize, client=client)
+        return await _refund(db, user, invoice, body, authorize=authorize, client=client, approval=approval)
 
 
-async def _refund(db, user, invoice, body, *, authorize, client):
+async def _refund(db, user, invoice, body, *, authorize, client, approval=None):
     await authorize(invoice)
     from core.finance_editor_commands import assert_source_record
     assert_source_record('invoices', invoice)
     if not body.get('confirmed'): raise HTTPException(422, 'Review and confirm the exact refund preview')
+    # FF-34-R002: an approved refund runs once, whoever approves it; checked before anything is quoted or sent.
+    if approval and any((entry.get('approval') or {}).get('approval_id') == approval['approval_id']
+                        for entry in invoice['financial_ledger']['entries']):
+        return {'id': invoice['id'], 'state': 'completed'}
     plan = quote(invoice, body['payment_entry_id'], body['amount_cents'])
     existing = next((entry for entry in invoice['financial_ledger']['entries'] if entry.get('request_id') == body['request_id'] and entry.get('recorded_by') == user['id']), None)
     if existing: return {'id': invoice['id'], 'state': 'completed'}
     claim = await commands.claim(db, invoice, actor_id=user['id'], actor=user, kind='ledger_processor_refund', details={
-        'request_id': body['request_id'], 'payment_entry_id': body['payment_entry_id'], 'amount_cents': body['amount_cents'], 'service_refund_cents': plan['service_refund_cents'], 'plan': plan, 'reason': body['reason']})
+        'request_id': body['request_id'], 'payment_entry_id': body['payment_entry_id'], 'amount_cents': body['amount_cents'], 'service_refund_cents': plan['service_refund_cents'], 'plan': plan, 'reason': body['reason'],
+        **({'approval': approval} if approval else {})})
     try: await authorize(invoice)
     except HTTPException:
         await commands.finish(db, invoice, claim, state='rejected')
         raise
+    # An approved refund sends the same parameters on every attempt (the processor refuses a reused key with
+    # different ones), so it names its approval, never this attempt's command.
+    metadata = ({'equinesync_invoice_id': invoice['id'], 'equinesync_refund_approval_id': approval['approval_id']} if approval
+                else {'equinesync_invoice_id': invoice['id'], 'financial_command_id': claim['id']})
     params = {'payment_intent': plan['payment_intent'], 'amount': plan['payer_refund_cents'], 'reason': 'requested_by_customer',
-        'metadata': {'equinesync_invoice_id': invoice['id'], 'financial_command_id': claim['id']}}
+        'metadata': metadata}
     if plan['destination_account']: params.update(reverse_transfer=True, refund_application_fee=True)
-    result = client().v1.refunds.create(params=params, options={'idempotency_key': 'invoice-ledger-refund:' + claim['id']})
+    # An approved refund's key is the approval's own, so any rerun of it returns the processor's first refund.
+    key = 'invoice-ledger-refund-approval:' + approval['approval_id'] if approval else 'invoice-ledger-refund:' + claim['id']
+    result = client().v1.refunds.create(params=params, options={'idempotency_key': key})
     result = result if isinstance(result, dict) else result.to_dict()
     if result.get('id'):
         await db[commands.COLLECTION].update_one({'_id': claim['id']}, {'$set': {'provider_refund_id': result['id']}})
-    return await finalize(db, invoice, claim, user['id'], body, plan, result)
+    return await finalize(db, invoice, claim, user['id'], body, plan, result, approval=approval)
 
 
-async def finalize(db, invoice, claim, actor_id, body, plan, result):
+async def finalize(db, invoice, claim, actor_id, body, plan, result, approval=None):
     if not result.get('id') or result.get('status') != 'succeeded' or result.get('amount') != plan['payer_refund_cents'] or str(result.get('currency', '')).upper() != 'USD' or result.get('payment_intent') != plan['payment_intent']:
         raise HTTPException(409, 'Refund confirmation is pending or differs from the exact request. Check its saved receipt; do not submit again')
     ledger = deepcopy(invoice['financial_ledger'])
@@ -75,6 +89,7 @@ async def finalize(db, invoice, claim, actor_id, body, plan, result):
             'amount_cents': plan['service_refund_cents'], 'charged_refund_cents': plan['payer_refund_cents'], 'fee_refund_cents': plan['fee_refund_cents'],
             'related_entry_id': body['payment_entry_id'], 'evidence_reference': result['id'], 'reason': body['reason'], 'recorded_at': stamp,
             'recorded_by': actor_id, 'request_id': body['request_id'], 'payment_basis': 'verified_processor_refund'}
+        if approval: entry['approval'] = approval  # FF-34-R002: who asked and who approved
         # Preserve the original command actor/source even if a later reader's
         # current role differs. Missing historical capture remains unavailable.
         from core import financial_evidence as evidence
@@ -100,10 +115,12 @@ async def finalize(db, invoice, claim, actor_id, body, plan, result):
 
 
 async def reconcile(db, user, invoice, request_id, *, client):
-    claim = await db[commands.COLLECTION].find_one({'invoice_id': invoice['id'], 'barn_id': invoice['barn_id'], 'actor_id': user['id'], 'kind': 'ledger_processor_refund', 'details.request_id': request_id})
+    # Newest first: after a release and a re-approval by the same person, the older claim is the rejected one.
+    claim = await db[commands.COLLECTION].find_one({'invoice_id': invoice['id'], 'barn_id': invoice['barn_id'], 'actor_id': user['id'], 'kind': 'ledger_processor_refund', 'details.request_id': request_id},
+                                                   sort=[('started_at', -1)])
     if not claim or not claim.get('provider_refund_id') or (invoice.get('financial_command') or {}).get('id') != claim['_id']: return None
     result = client().v1.refunds.retrieve(claim['provider_refund_id'])
     result = result if isinstance(result, dict) else result.to_dict()
     if result.get('id') != claim['provider_refund_id']: return None
     details = claim['details']
-    return await finalize(db, invoice, claim, user['id'], details, details['plan'], result)
+    return await finalize(db, invoice, claim, user['id'], details, details['plan'], result, approval=details.get('approval'))

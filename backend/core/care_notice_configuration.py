@@ -96,6 +96,28 @@ TRIGGERS: Tuple[Trigger, ...] = (
             "A community report is submitted, appealed, approved, rejected or superseded, or an alert is "
             "acknowledged", "Reviewers for submissions and appeals; the reporting member for decisions",
             ("inbox",), "Runs with community help", INBOX_QUIET, "Not required", "Care"),
+    Trigger("group_visit_notices", STATUS_NOTICE, "Group provider visit notices",
+            "Barn management opens sign-up for a group provider visit, or an owner signs a horse up after its "
+            "deadline",
+            "The owner side of each horse on the roster when sign-up opens (a minor owner's standing guardians, "
+            "never the minor); the barn admin and managers (never the person acting) for a late sign-up",
+            ("inbox",), "Runs with group visits (CARE_GROUP_VISITS_ENABLED for the environment). Notices about "
+            "the visit itself (planned, rescheduled, cancelled, declined) come from Providers",
+            INBOX_QUIET, "Not required. A delivered notice never means the provider has accepted", "Care"),
+    Trigger("instruction_review_notices", STATUS_NOTICE, "Changed care instruction to review",
+            "A material change to a horse's care instructions (care plan, care profile or stall rest)",
+            "Each current staff member on the horse's open tasks due in the next 7 days, never the person who "
+            "made the change", ("inbox",),
+            "Runs with instruction reviews (CARE_INSTRUCTION_REVIEWS_ENABLED for the environment)",
+            INBOX_QUIET, "The worker reviews that version; a shift handoff or task completion never counts. Until "
+            "then an urgent version holds that worker's \"done\" on the horse's tasks",
+            "Care"),
+    Trigger("urgent_instruction_change", REQUIRED_ESCALATION, "Urgent care instruction change",
+            "A change its editor marks urgent", "The barn's current owner, admin and managers, except the person making "
+            "it",
+            ("inbox",), "Runs with instruction reviews (CARE_INSTRUCTION_REVIEWS_ENABLED); SMS is not available "
+            "(FD-53 is not active)",
+            INBOX_QUIET, "Not tracked: an inbox notice is not proof someone responded", "Care"),
 )
 
 
@@ -121,6 +143,10 @@ async def configuration(db, *, barn_id: str, env: Optional[Mapping[str, str]] = 
     escalation_auto = not _off(env, "DISABLE_COMMUNITY_HELP_ESCALATION")
     manual_only = "Automatic run is off here; only a manual run notifies"
     need_help = await care_help.status(db, barn_id)
+    from core import care_group_visits
+    group_visits_on = care_group_visits.enabled(env)
+    from core import care_instruction_reviews
+    reviews_on = care_instruction_reviews.enabled(env)
     need_help_on = bool(need_help.get("need_help_enabled")) and care_help.enabled(env)
     need_help_missing = list(need_help["missing_configuration"]) if need_help_on else []
     if need_help.get("need_help_enabled") and not care_help.enabled(env):
@@ -151,6 +177,9 @@ async def configuration(db, *, barn_id: str, env: Optional[Mapping[str, str]] = 
         "task_status_notices": (not _off(env, "DISABLE_NOTIFICATIONS"), not _off(env, "DISABLE_NOTIFICATIONS"),
                                 []),
         "community_help_review_notices": (community_on, None, []),
+        "group_visit_notices": (group_visits_on, None, needs_manager(group_visits_on)),
+        "instruction_review_notices": (reviews_on, None, []),
+        "urgent_instruction_change": (reviews_on, None, needs_manager(reviews_on)),
     }
     rows = []
     for trigger in TRIGGERS:

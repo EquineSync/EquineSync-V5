@@ -60,6 +60,7 @@ class FakeCollection:
                 return None
         if upsert:
             doc = dict(filt)
+            doc.update((update or {}).get("$setOnInsert", {}))
             _apply_update(doc, update)
             self.rows.append(doc)
         return None
@@ -77,6 +78,7 @@ class FakeDb:
             "feed_templates",
             "horses",
             "inventory",
+            "invites",  # FF-05-R001: the staff step counts accepted invitations
             "locations",
             "onboarding_progress",
             "owners",

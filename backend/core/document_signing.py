@@ -12,7 +12,7 @@ import base64
 import hashlib
 import hmac
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional
 from urllib.parse import urlparse
 
 import jwt
@@ -180,33 +180,77 @@ def docusign_hmac_signature(body: bytes, secret: str) -> str:
     return base64.b64encode(digest).decode("ascii")
 
 
+def docusign_signature_headers(headers: Mapping[str, str]) -> list[tuple[int, str]]:
+    """Every ``X-DocuSign-Signature-<n>`` header, as (n, value), in order.
+
+    DocuSign signs each Connect message once per HMAC key on the account
+    (header -1 for the first key, -2 for the second, ...), so the key this
+    service holds may sign any of them, not only -1."""
+    found = []
+    for key, value in (headers or {}).items():
+        name = key.lower()
+        number = name[len("x-docusign-signature-"):]
+        # ASCII digits only: str.isdigit() also accepts superscripts that int() refuses.
+        if name.startswith("x-docusign-signature-") and number and number.isascii() and number.isdecimal():
+            found.append((int(number), (value or "").strip()))
+    return sorted(found)
+
+
+def docusign_hmac_failure(
+    body: bytes,
+    headers: Mapping[str, str],
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[Dict[str, Any]]:
+    """None when the signature verifies; otherwise why not, safe to log: a
+    reason and the signature header numbers present, never a value."""
+    e = _env(env)
+    secret = (e.get(DOCUSIGN_WEBHOOK_SECRET) or "").strip()
+    supplied = docusign_signature_headers(headers)
+    numbers = [n for n, _ in supplied]
+    if not secret:
+        return {"reason": "secret_not_set", "signature_headers": numbers}
+    if not any(value for _, value in supplied):
+        return {"reason": "no_signature_header", "signature_headers": numbers}
+    expected = docusign_hmac_signature(body, secret).encode("ascii")
+    # Compared as bytes (a header value may hold non-ASCII bytes, which compare_digest
+    # refuses as str), and every header is compared, so the time taken does not say which one matched.
+    matched = [hmac.compare_digest(value.encode("latin-1", "replace"), expected) for _, value in supplied if value]
+    if any(matched):
+        return None
+    return {"reason": "no_signature_matched", "signature_headers": numbers}
+
+
 def verify_docusign_hmac(
     body: bytes,
     headers: Mapping[str, str],
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
     """Verify DocuSign Connect HMAC without logging payload or secret values."""
-    e = _env(env)
-    secret = (e.get(DOCUSIGN_WEBHOOK_SECRET) or "").strip()
-    if not secret:
-        return False
-    supplied = ""
-    for key, value in (headers or {}).items():
-        if key.lower() == "x-docusign-signature-1":
-            supplied = (value or "").strip()
-            break
-    if not supplied:
-        return False
-    expected = docusign_hmac_signature(body, secret)
-    return hmac.compare_digest(supplied, expected)
+    return docusign_hmac_failure(body, headers, env) is None
+
+
+# A Connect configuration that does not include the envelope summary sends
+# only the event's name; these name the envelope's status.
+DOCUSIGN_ENVELOPE_EVENT_STATUS = {
+    "envelope-created": "created",
+    "envelope-sent": "sent",
+    "envelope-delivered": "delivered",
+    "envelope-completed": "completed",
+    "envelope-declined": "declined",
+    "envelope-voided": "voided",
+    # One recipient declining ends the whole envelope as declined.
+    "recipient-declined": "declined",
+}
 
 
 def docusign_webhook_status(payload: Mapping[str, Any]) -> str:
     """Extract provider status from a DocuSign Connect JSON payload."""
     data = (payload or {}).get("data") or {}
     summary = data.get("envelopeSummary") or {}
-    status = summary.get("status") or payload.get("event") or ""
-    return str(status).strip().lower()
+    if summary.get("status"):
+        return str(summary["status"]).strip().lower()
+    event = str((payload or {}).get("event") or "").strip().lower()
+    return DOCUSIGN_ENVELOPE_EVENT_STATUS.get(event, event)
 
 
 def docusign_webhook_envelope_id(payload: Mapping[str, Any]) -> str:

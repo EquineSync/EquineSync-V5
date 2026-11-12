@@ -12,9 +12,9 @@ scope by ``barn_id`` alone.
 These helpers add the exclusion to that scope:
 
 * ``horse_read_filter(user, extra)``: ``tenancy.barn_filter`` plus
-  ``removed_custodian_user_ids: {"$nin": [user id]}`` for the ``horses``
-  collection. A removed custodian gets the same 404 as a horse in another
-  barn; nothing reveals that the horse exists.
+  ``removed_custodian_exclusion(user)`` for the ``horses`` collection. A
+  removed custodian gets the same 404 as a horse in another barn; nothing
+  reveals that the horse exists.
 * ``account_horse_read_filter(db, user, ...)``: the same over the BN3C
   account-context filter used by the horse list and detail routes.
 * ``fenced_horse_ids(db, user)``: the ids of the horses in the caller's barn
@@ -23,7 +23,9 @@ These helpers add the exclusion to that scope:
   ``horse_id: {"$nin": fenced ids}`` for the care lists; a fenced ``horse_id``
   asked for by name is a 404.
 
-Owners are never removed from their own horse (FD-28); providers read
+Owners are never removed from their own horse (FD-28), so nothing here fences
+anyone named in an owner field, whatever the list says. A removed person who
+later receives the horse comes off the list at the transfer; providers read
 through their grants (``core/provider_access.py``), which the FD-27
 revocation already ends; platform roles reach any record through the
 EquineSync Admin assist surface (FD-31), which does not use these helpers.
@@ -36,44 +38,92 @@ from fastapi import HTTPException
 
 from core.account_route_context import account_barn_filter
 from core.horse_ledger_grants import REMOVED_FIELD
+from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, is_owner_of
 from core.tenancy import barn_filter, resolve_barn_id
 
 HORSE_NOT_FOUND = "Horse not found"
 
 
 def removed_custodian_exclusion(user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """The ``horses`` clause that hides a horse from a custodian its owner removed."""
+    """The ``horses`` clause that hides a horse from a custodian its owner removed, never from one of its owners
+    (the five fields of ``leasee_grants.is_owner_of``). Add it with ``with_fence``, so a query's own ``$or`` survives."""
     user_id = (user or {}).get("id")
     if not user_id:
         return {}
-    return {REMOVED_FIELD: {"$nin": [user_id]}}
+    return {"$or": [{REMOVED_FIELD: {"$nin": [user_id]}},
+                    *({field: user_id} for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS))]}
+
+
+def with_fence(query: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """``query`` narrowed by the exclusion, alongside whatever it already holds."""
+    clause = removed_custodian_exclusion(user)
+    if clause:
+        query["$and"] = [*query.get("$and", []), clause]
+    return query
+
+
+async def take_off_the_list(db, horse_id: Optional[str], user_id: Optional[str], *, session=None) -> None:
+    """The owner removed this person, and now they are the owner, by account or through an owner record. Its own write,
+    matched on the list: a move leaves the field null, and ``$pull`` on null fails, which would refuse the transfer."""
+    if not user_id:
+        return
+    from core.leasee_grants import people_behind
+    for person in {user_id, *await people_behind(db, [user_id])}:
+        await db.horses.update_one({"id": horse_id, REMOVED_FIELD: person}, {"$pull": {REMOVED_FIELD: person}},
+                                   **({"session": session} if session else {}))
+
+
+# FF-06-R005: a list a person picks a horse from leaves out a profile merged into another, so nothing new is recorded on
+# it. The merged profile itself still reads by id, and its records stay on it.
+NOT_MERGED: Dict[str, Any] = {"lifecycle_state": {"$ne": "merged"}}
 
 
 def horse_read_filter(user: Optional[Dict[str, Any]], extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """``barn_filter`` for the ``horses`` collection with the removed-custodian exclusion."""
-    query = barn_filter(user, extra)
-    query.update(removed_custodian_exclusion(user))
-    return query
+    return with_fence(barn_filter(user, extra), user)
+
+
+async def refuse_merged(db, user: Dict[str, Any], horse: Optional[Dict[str, Any]], *,
+                        then: str = "make the change there") -> None:
+    """FF-06-R005: a profile merged into another keeps its record as it was, so nothing new is written to it and no
+    provider is granted it (the lead, 11 Nov 2026, from #1371). One rule for the horse ledger's routes and the care
+    editor commands bound to them; an ending (a grant archived, an alert closed) is the caller's to let through, and a
+    permission refusal comes before this. The person is sent to the kept horse, named only when they can read it."""
+    if not horse or horse.get("lifecycle_state") != "merged":
+        return
+    from fastapi import HTTPException
+    kept_id = horse.get("merged_into_horse_id")
+    kept = await db.horses.find_one(horse_read_filter(user, {"id": kept_id}), {"_id": 0, "name": 1}) if kept_id else None
+    name = (kept or {}).get("name")
+    name = name.strip() if isinstance(name, str) and name.strip() else "another horse"
+    raise HTTPException(409, {"code": "horse_merged", "message": f"This profile was merged into {name}; {then}."})
 
 
 async def account_horse_read_filter(
     db, user: Dict[str, Any], *, account_id: Optional[str] = None, extra: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """``account_barn_filter`` for the ``horses`` collection with the exclusion."""
-    query = await account_barn_filter(db, user, account_id=account_id, extra=extra)
-    query.update(removed_custodian_exclusion(user))
-    return query
+    return with_fence(await account_barn_filter(db, user, account_id=account_id, extra=extra), user)
 
 
-async def fenced_horse_ids(db, user: Optional[Dict[str, Any]]) -> List[str]:
-    """Ids of the horses in the caller's barn whose owner removed the caller."""
+async def fenced_horse_ids(db, user: Optional[Dict[str, Any]], barn_id: Optional[str] = None) -> List[str]:
+    """Ids of the horses whose owner removed the caller, in any barn: a horse that has moved leaves rows behind in the
+    barn the caller is reading (FD-27 is about the person, not the barn). A horse the caller owns is never one of them."""
     user_id = (user or {}).get("id")
     if not user_id:
         return []
     rows = await db.horses.find(
-        {"barn_id": resolve_barn_id(user), REMOVED_FIELD: user_id}, {"_id": 0, "id": 1},
+        {REMOVED_FIELD: user_id},
+        {"_id": 0, "id": 1, **{field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}},
     ).to_list(1000)
-    return [row["id"] for row in rows if row.get("id")]
+    return [row["id"] for row in rows if row.get("id") and not is_owner_of(user, row)]
+
+
+async def fence_clause(db, user: Optional[Dict[str, Any]], field: str, barn_id: Optional[str] = None) -> Dict[str, Any]:
+    """FD-27 for a barn-wide read of rows naming horses in ``field`` (a horse id or a list of them): leave out the
+    horses whose owner removed the reader. Empty for everyone else, so their query is unchanged."""
+    fenced = await fenced_horse_ids(db, user, barn_id)
+    return {field: {"$nin": fenced}} if fenced else {}
 
 
 async def care_read_filter(

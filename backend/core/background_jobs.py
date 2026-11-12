@@ -66,7 +66,8 @@ JOBS: Tuple[JobSpec, ...] = (
             "Daily concierge nudges to inactive members.", "Communications owner", (OUTBOUND_MESSAGE, DATA_WRITE),
             "daily after a 6 h warm-up"),
     JobSpec("care_reminders", "_care_reminders_loop", "DISABLE_CARE_REMINDERS", True,
-            "Provider care reminders seven days before and on the due date.", "Provider owner",
+            "Provider care reminders seven days before and on the due date, and one reminder per deciding side for a "
+            "provider recommendation undecided for seven days.", "Provider owner",
             (OUTBOUND_MESSAGE, DATA_WRITE), "daily after a 20 min warm-up"),
     JobSpec("ai_workflow_cleanup", "consume_workflow_cleanup", "DISABLE_AI_WORKFLOW_CLEANUP", True,
             "Bounded cancellation cleanup of AI workflow journals; never resumes generation.",
@@ -99,6 +100,40 @@ JOBS: Tuple[JobSpec, ...] = (
             "Closes emergency access grants at 60 minutes, tells the barn, flags overdue reviews; "
             "no-op unless IDENTITY_FEATURES names break_glass.",
             "Identity owner", (DATA_WRITE,), "every 5 minutes after a 2 min warm-up"),
+    JobSpec("package_credit_expiry", "_package_credit_expiry_loop", "DISABLE_PACKAGE_CREDIT_EXPIRY", True,
+            "Hands lesson package purchases whose credits have expired to Finance's apply_expiry (forfeit, or "
+            "held as refund due for the trainer to confirm); no-op unless TRAINING_FEATURES names packages.",
+            "Training owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 10 min warm-up"),
+    JobSpec("lesson_notice_retry", "_lesson_notice_retry_loop", "DISABLE_LESSON_NOTICE_RETRY", True,
+            "Delivers in-app lesson notices still owed (a write that failed, or a safeguarding read that could not be "
+            "made), oldest first in a bounded batch, with their fixed ids; no-op unless TRAINING_FEATURES names "
+            "lesson_notices.", "Training owner", (DATA_WRITE,), "every 15 minutes after a 7 min warm-up"),
+    JobSpec("handover_notice_retry", "_handover_notice_retry_loop", "DISABLE_HANDOVER_NOTICE_RETRY", True,
+            "Delivers in-app training hand-over notices still owed (a write that failed, or a request that ended before "
+            "delivery), oldest first in a bounded batch, with their fixed ids; finds nothing while no hand-over owes one "
+            "(TRAINING_FEATURES=enrollment_handover off).", "Training owner", (DATA_WRITE,),
+            "every 15 minutes after an 8 min warm-up"),
+    JobSpec("horse_merge_sweep", "_horse_merge_sweep_loop", "DISABLE_HORSE_MERGE_SWEEP", True,
+            "Finishes moving a merged horse's records once its claim has run out, so a move completes with nobody "
+            "watching (founder C81); no-op unless HLC_FEATURES names merge_moves_records.",
+            "Care domain owner", (DATA_WRITE, OUTBOUND_MESSAGE), "every minute"),
+    JobSpec("sale_arrival_sweep", "_sale_arrival_sweep_loop", "DISABLE_SALE_ARRIVAL_SWEEP", True,
+            "Finishes carrying a sold horse's health history and equipment to its new barn when the acceptance's "
+            "own copy failed, and closes an arrival whose horse has since gone elsewhere. Once per boot it counts sales "
+            "to another barn from before #1219, and marks them for carrying only when HLC_LEGACY_SALE_CARRY is on.",
+            "Care domain owner", (DATA_WRITE,), "every 2 minutes"),
+    JobSpec("facility_authority_notice", "_c73_owner_notice_loop", "DISABLE_C73_OWNER_NOTICE", True,
+            "Tells each horse's owner side once that the barn holds standing care authority over turnout time "
+            "until they choose (C73); no-op unless FACILITY_FEATURES names turnout_plans and trainer_authority.",
+            "Facilities owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 15 min warm-up"),
+    JobSpec("payment_recovery", "_payment_recovery_loop", "DISABLE_PAYMENT_RECOVERY", True,
+            "Reminds the payer on days 1, 4 and 10 after a failed or returned barn-invoice payment while it is "
+            "still owed; no-op unless FINANCE_FEATURES names payment_recovery.",
+            "Finance owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 12 min warm-up"),
+    JobSpec("rider_health_purge_retry", "_rider_health_purge_retry_loop", "DISABLE_RIDER_HEALTH_PURGE_RETRY", True,
+            "Finishes deleting a deleted account's rider-health sessions and readings when the deletion's own purge "
+            "failed; at most five tries per account, then the account is marked so support sees the purge failed "
+            "(FF-48-R005, consent draft 7.3).", "AI owner", (DATA_DELETE, DATA_WRITE), "hourly after a 9 min warm-up"),
     JobSpec("provider_succession_handover", "_provider_succession_handover_loop",
             "DISABLE_PROVIDER_SUCCESSION_HANDOVER", True,
             "Ends each departing provider's own grants once their handover date has come (FF-46-R009 C.4); "

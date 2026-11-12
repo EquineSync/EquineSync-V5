@@ -231,3 +231,56 @@ def test_registered_remaining_care_commands_return_readable_safe_receipt(_requir
             assert (await client.get(path + '/care-request-expanded')).json() == response.json()
             assert (await client.post(path, json=body)).json() == response.json()
     run_db(check)
+
+
+def test_a_barn_owner_acknowledges_a_miss_and_starts_and_ends_stall_rest_through_the_editors(_require_mongo):
+    """C75 (founder, 3 Nov 2026): the barn owner holds care:acknowledge_miss and stall_rest:manage, so the editors the
+    page uses (CareWatch, StallRestPanel) complete for them as for a manager."""
+    async def check(db):
+        await seed(db)
+        user = {'id': 'barn-owner', 'barn_id': 'barn', 'role': 'barn_owner', 'full_name': 'Barn Owner'}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(db, user)), base_url='http://test') as client:
+            for name, action, subject, data in (
+                    ('miss', 'acknowledge', 'miss', {'reason': 'weather', 'action_taken': 'kept inside'}),
+                    ('stall_start', 'start', 'horse', {'reason': 'recovery', 'turnout': 'none'}),
+                    ('stall_end', 'end', 'horse', {'reason': 'vet cleared', 'outcome': 'returned_to_work'})):
+                adapter = 'care_editor_' + name
+                source = await client.get('/editor-sources/' + adapter, params={'subject_id': subject})
+                assert source.status_code == 200, (name, source.text)
+                body = {'request_id': 'c75-' + name, 'context': {'subject_id': subject, 'record_id': None,
+                        'source_version': registry.SOURCE_VERSION}, 'base_version': source.json()['source_version'], 'data': data}
+                response = await client.post('/editor-commands/' + adapter + '/' + action, json=body)
+                assert response.status_code == 200, (name, response.text)
+                assert response.json()['state'] == 'completed', (name, response.text)
+        assert (await db.care_misses.find_one({'id': 'miss'}))['acknowledged_by_user_id'] == 'barn-owner'
+        assert (await db.horses.find_one({'id': 'horse'}))['status'] == 'active'
+        assert await db.stall_rest_orders.count_documents({'horse_id': 'horse', 'ended_at': {'$ne': None}}) == 1
+    run_db(check)
+
+
+def test_a_removed_custodian_cannot_open_or_acknowledge_a_miss_on_that_horse_through_the_editor(_require_mongo):
+    """FD-27 (lead, 3 Nov 2026): the miss editor refuses a custodian the horse's owner removed, as the route does."""
+    async def check(db):
+        await seed(db)
+        await db.horses.update_one({'id': 'horse'}, {'$set': {'removed_custodian_user_ids': ['manager']}})
+        await db.care_misses.update_one({'id': 'miss'}, {'$set': {'horse_ids': ['horse']}})
+        user = {'id': 'manager', 'barn_id': 'barn', 'role': 'barn_manager'}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(db, user)), base_url='http://test') as client:
+            source = await client.get('/editor-sources/care_editor_miss', params={'subject_id': 'miss'})
+            assert source.status_code == 404, source.text
+            body = {'request_id': 'fd27-miss', 'context': {'subject_id': 'miss', 'record_id': None,
+                    'source_version': registry.SOURCE_VERSION}, 'base_version': 'x',
+                    'data': {'reason': 'weather', 'action_taken': 'kept inside'}}
+            response = await client.post('/editor-commands/care_editor_miss/acknowledge', json=body)
+            assert response.status_code == 404, response.text
+        assert (await db.care_misses.find_one({'id': 'miss'})).get('acknowledged_at') is None
+        # Fenced from another horse only: this horse's miss is theirs to acknowledge.
+        await db.horses.update_one({'id': 'horse'}, {'$set': {'removed_custodian_user_ids': []}})
+        await db.horses.insert_one({'id': 'other', 'barn_id': 'barn', 'name': 'Other', 'removed_custodian_user_ids': ['manager']})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(db, user)), base_url='http://test') as client:
+            source = await client.get('/editor-sources/care_editor_miss', params={'subject_id': 'miss'})
+            assert source.status_code == 200, source.text
+            body = {**body, 'request_id': 'fd27-miss-2', 'base_version': source.json()['source_version']}
+            response = await client.post('/editor-commands/care_editor_miss/acknowledge', json=body)
+            assert response.status_code == 200 and response.json()['state'] == 'completed', response.text
+    run_db(check)

@@ -25,6 +25,8 @@ def matches(row, query):
         actual = field(row, k)
         if k == '$or':
             if not any(matches(row, q) for q in v): return False
+        elif k == '$and':
+            if not all(matches(row, q) for q in v): return False
         elif isinstance(v, dict) and set(v) == {'$in'}:
             if actual not in v['$in']: return False
         elif isinstance(v, dict) and set(v) == {'$nin'}:
@@ -46,8 +48,15 @@ class Collection(FakeCollection):
                         for k, v in projection.items():
                             if v == 0: out.pop(k, None)
                 return out
+    async def count_documents(self, query, **kwargs):
+        return sum(1 for r in self.rows if matches(r, query))
+
     def find(self, query, projection=None, **kwargs):
-        return FakeCursor([deepcopy(r) for r in self.rows if matches(r, query)])
+        rows = [deepcopy(r) for r in self.rows if matches(r, query)]
+        dropped = [k for k, v in (projection or {}).items() if v == 0]
+        if dropped and not any(v == 1 for v in projection.values()):  # an exclusion projection, as Mongo applies it
+            rows = [{k: v for k, v in r.items() if k not in dropped} for r in rows]
+        return FakeCursor(rows)
 
 
 class DB(FakeDb):

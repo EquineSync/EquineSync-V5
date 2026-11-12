@@ -21,10 +21,18 @@ care info/ care instructions."
   the owner's Recurring orders list, once. Nothing is ordered, charged or reserved.
 * Recurring orders is the owner's own list, stored by owner, not by barn, so it
   moves with them. The owner adds, edits and archives it; nobody else reads it.
-* The care-instruction half: a bought item becomes a PENDING care-instruction
-  change that barn staff confirm, never a direct write (lead, 28 Oct; Care owns
-  those records). Care's entry point is not available yet, so a bought record
-  keeps ``care_change_id`` None until it is; the proposal is then made once.
+* Care instructions (founder B7-4, final, 28 Oct): "Instructions travel with the
+  recommendation and show pending until then"; "Delivery can be confirmed by the
+  owner or staff for supplements and specialized feed. A medication instruction
+  takes effect only when management or the care lead confirms, so nothing is
+  given on the owner's word alone."
+  - The recommendation carries its instructions from the moment it is sent.
+  - Care owns the instruction and its state (core/care_item_instructions.py).
+    Facilities records each fact first: sent, bought or not needed, delivered,
+    and for a medication the barn lead's confirmation. It then tells Care once
+    per event, through Care's calls.
+  - A Care answer never blocks the Facilities step. Each event's outcome is kept
+    on the record, and a missed one is replayed in order on a later read.
 """
 from __future__ import annotations
 
@@ -107,7 +115,7 @@ async def _advisor(db, user: Dict[str, Any], horse_id: Any) -> str:
     from core import barn_scope
     if _tr()._role(user) == "trainer":
         from core import community_help as ch
-        if horse_id in await ch.trainer_roster_horse_ids(db, barn_id, user.get("id")):
+        if horse_id in await ch.trainer_roster_horse_ids(db, barn_id, user.get("id"), "recommend"):
             return barn_id
     elif barn_scope.is_barn_management(user):
         return barn_id
@@ -139,12 +147,12 @@ async def owners(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
 
 def view(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in ("id", "horse_id", "horse_name", "owner_user_id", "owner_name", "from_user_id", "from_name",
-                                    "item_name", "kind", "how_often", "note", "purchase_url", "purchase_site", "status",
-                                    "recurring_order_id", "care_change_id", "notice", "created_at", "updated_at", "version",
-                                    "decided_by")}
+                                    "item_name", "kind", "how_often", "instructions", "note", "purchase_url", "purchase_site",
+                                    "status", "recurring_order_id", "notice", "created_at", "updated_at", "version",
+                                    "decided_by", "delivered_at", "delivered_by", "lead_confirmed_by", "care")}
 
 
-_REC_FIELDS = ("horse_id", "owner_user_id", "item_name", "kind", "how_often", "note", "purchase_url")
+_REC_FIELDS = ("horse_id", "owner_user_id", "item_name", "kind", "how_often", "instructions", "note", "purchase_url")
 
 
 async def recommend(db, user: Dict[str, Any], body: Dict[str, Any], request=None) -> Dict[str, Any]:
@@ -159,10 +167,12 @@ async def recommend(db, user: Dict[str, Any], body: Dict[str, Any], request=None
         if prior.get("create_fingerprint") != fingerprint:
             raise _conflict("request_id_reused", "That request id was already used for a different recommendation.")
         resolved = await tr.resolve_notice(db, user, prior, collection=COLLECTION)
-        return {**view(resolved or prior), "replayed": True, "resolved": bool(resolved)}
+        synced = await _sync_care(db, resolved or prior, actors={user.get("id"): user}, request=request)
+        return {**view(synced), "replayed": True, "resolved": bool(resolved)}
     item_name = tr._text(body.get("item_name"), "item_name", 120, required=True)
     kind = _kind(body.get("kind"))
     how_often = tr._text(body.get("how_often"), "how_often", 120, required=True)
+    instructions = tr._text(body.get("instructions"), "instructions", 2000, required=True)  # B7-4: they travel with it
     note = tr._text(body.get("note"), "note", 1000)
     link = tr.purchase_link(body.get("purchase_url"))
     scope, owners = await tr._owner_contacts(db, user, horse_id)
@@ -173,17 +183,19 @@ async def recommend(db, user: Dict[str, Any], body: Dict[str, Any], request=None
     now = tr._now()
     rec = {"id": f"crec_{uuid.uuid4().hex}", "barn_id": barn_id, "horse_id": horse_id,
            "horse_name": scope["horse"].get("name"), "owner_user_id": owner["user_id"], "owner_name": owner.get("name"),
-           "from_user_id": user.get("id"), "from_name": user.get("full_name") or "Your barn",
-           "item_name": item_name, "kind": kind, "how_often": how_often, "note": note,
+           "from_user_id": user.get("id"), "from_name": user.get("full_name") or "Your barn", "from_role": user.get("role"),
+           "item_name": item_name, "kind": kind, "how_often": how_often, "instructions": instructions, "note": note,
            "purchase_url": (link or {}).get("url"), "purchase_site": (link or {}).get("site"),
-           "status": "open", "recurring_order_id": None, "care_change_id": None, "notice": None, "audience_user_ids": [],
+           "status": "open", "recurring_order_id": None, "notice": None, "audience_user_ids": [],
+           "delivered_at": None, "delivered_by": None, "lead_confirmed_by": None, "care": None, "care_events": {},
            "version": 1, "created_at": now, "updated_at": now, "create_request_id": request_id, "create_fingerprint": fingerprint}
     try:
         await db[COLLECTION].insert_one(dict(rec))
     except DuplicateKeyError:
         return await recommend(db, user, body, request)
     horse_name = scope["horse"].get("name") or "your horse"
-    lines = [f"{rec['from_name']} recommends {item_name} ({kind}, {how_often}) for {horse_name}."]
+    lines = [f"{rec['from_name']} recommends {item_name} ({kind}, {how_often}) for {horse_name}.",
+             f"Care instructions: {instructions}"]
     if note:
         lines.append(note)
     if rec["purchase_url"]:
@@ -193,20 +205,27 @@ async def recommend(db, user: Dict[str, Any], body: Dict[str, Any], request=None
     audience = await tr._audience(db, notice.get("message_id"), rec) if notice.get("outcome") == "sent" else []
     saved = await db[COLLECTION].find_one_and_update({"id": rec["id"]}, {"$set": {"notice": notice, "audience_user_ids": audience}},
                                                      projection={"_id": 0}, return_document=ReturnDocument.AFTER)
-    return {**view(saved or {**rec, "notice": notice}), "replayed": False, "resolved": False}
+    saved = await _sync_care(db, saved or {**rec, "notice": notice}, actors={user.get("id"): user}, request=request)
+    return {**view(saved), "replayed": False, "resolved": False}
 
 
-async def list_for(db, user: Dict[str, Any], sent: bool = False) -> List[Dict[str, Any]]:
-    if sent:
+async def list_for(db, user: Dict[str, Any], sent: bool = False, horse_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    if horse_id:
+        # Staff who may recommend for this horse see what was recommended for it here, to confirm deliveries.
+        barn_id = await _advisor(db, user, horse_id)
+        query = {"barn_id": barn_id, "horse_id": horse_id}
+    elif sent:
         # What this person sent from the barn they are working in now.
         query = {"from_user_id": user.get("id"), "barn_id": resolve_barn_id(user)}
     else:
         # Only what the message path actually delivered to this person.
         query = {"audience_user_ids": user.get("id"), "notice.outcome": "sent"}
     rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(200)
-    if not sent:
+    if not sent and not horse_id:
         # A bought answer whose order could not be added at the time is finished on the next look.
         rows = [await _add_bought_quietly(db, r) for r in rows]
+    # A Care event missed at the time is replayed, in order, on the next look.
+    rows = [await _sync_care(db, r) for r in rows]
     return [view(r) for r in rows]
 
 
@@ -226,8 +245,8 @@ async def decide(db, user: Dict[str, Any], rec_id: str, body: Dict[str, Any]) ->
     status = body.get("status")
     if status not in ("bought", "not_needed"):
         raise HTTPException(422, "status is bought or not_needed.")
-    if rec["status"] == status:
-        return {**view(await _add_bought(db, rec)), "changed": False}  # a resend changes nothing (finishes a missed add)
+    if rec["status"] == status:  # a resend changes nothing (finishes a missed add or Care event)
+        return {**view(await _sync_care(db, await _add_bought(db, rec), actors={user.get("id"): user})), "changed": False}
     if rec["status"] != "open":
         raise _conflict("already_decided", "This recommendation was already answered.", current=view(rec))
     # Claim the answer first, so two people answering differently at once can never both act.
@@ -235,15 +254,181 @@ async def decide(db, user: Dict[str, Any], rec_id: str, body: Dict[str, Any]) ->
     saved = await db[COLLECTION].find_one_and_update(
         {**reached, "status": "open"},
         {"$set": {"status": status, "decided_at": now, "updated_at": now,
-                  "decided_by": {"id": user.get("id"), "name": user.get("full_name")}},
+                  "decided_by": _who(user, rec["barn_id"])},
          "$inc": {"version": 1}}, projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if saved is None:
         current = await db[COLLECTION].find_one({"id": rec_id}, {"_id": 0})
         if current and current.get("status") == status:
-            return {**view(await _add_bought(db, current)), "changed": False}
+            return {**view(await _sync_care(db, await _add_bought(db, current), actors={user.get("id"): user})), "changed": False}
         raise _conflict("already_decided", "This recommendation was already answered.")
-    # The answer is recorded (and audited) even if adding the order fails now; the next look adds it.
-    return {**view(await _add_bought_quietly(db, saved)), "changed": True}
+    # The answer is recorded (and audited) even if adding the order or telling Care fails now; the next look does it.
+    saved = await _add_bought_quietly(db, saved)
+    return {**view(await _sync_care(db, saved, actors={user.get("id"): user})), "changed": True}
+
+
+def _who(user: Dict[str, Any], barn_id: str) -> Dict[str, Any]:
+    """Who acted, for the record. Their role is kept only when they acted in this record's barn: a role held in
+    another barn (an owner who trains elsewhere) must never be replayed here as staff or a barn lead; which other
+    barn it was is not kept, so this barn's staff never learn it."""
+    here = resolve_barn_id(user) == barn_id
+    return {"id": user.get("id"), "name": user.get("full_name"), "role": user.get("role") if here else None}
+
+
+def _is_lead(user: Dict[str, Any], barn_id: str) -> bool:
+    from core import barn_scope
+    return barn_scope.is_barn_lead(user) and resolve_barn_id(user) == barn_id
+
+
+async def confirm_delivered(db, user: Dict[str, Any], rec_id: str, request=None) -> Dict[str, Any]:
+    """A bought item has arrived (founder B7-4). The owner's side (owner or verified guardian) or the horse's barn staff
+    record it once. For a medication that is a report: only barn management or the care lead's confirmation makes the
+    instruction take effect, so a lead's later confirmation is recorded too. Care decides the instruction's state."""
+    rec = await db[COLLECTION].find_one({"id": rec_id, "notice.outcome": "sent"}, {"_id": 0})
+    if not rec:
+        raise HTTPException(404, "Recommendation not found")
+    from core import barn_scope, guardian_lists
+    staff_here = barn_scope.is_barn_staff(user) and resolve_barn_id(user) == rec["barn_id"]
+    if staff_here:
+        from core.horse_scope import horse_read_filter
+        # The horse ledger's fence: a removed custodian is told it does not exist (FD-2026-09-09-27).
+        if not await db.horses.find_one(horse_read_filter(user, {"id": rec["horse_id"]}), {"_id": 0, "id": 1}):
+            raise HTTPException(404, "Recommendation not found")
+    else:
+        if user.get("id") not in (rec.get("audience_user_ids") or []):
+            raise HTTPException(404, "Recommendation not found")
+        if await guardian_lists.is_minor(db, user):
+            raise HTTPException(403, "Your guardian confirms deliveries for you.")
+        if rec.get("owner_user_id") != user.get("id"):
+            await guardian_lists.list_owner(db, user, rec.get("owner_user_id"), write=True)
+    if rec.get("status") != "bought":
+        raise _conflict("not_bought", "Only a bought item can be delivered.")
+    who = _who(user, rec["barn_id"])
+    now = _tr()._now()
+    changed = None
+    if not rec.get("delivered_by"):
+        changed = await db[COLLECTION].find_one_and_update(
+            {"id": rec_id, "delivered_by": None},
+            {"$set": {"delivered_at": now, "delivered_by": who, "updated_at": now}, "$inc": {"version": 1}},
+            projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    reported_by_someone_else = (rec.get("delivered_by") or {}).get("id") not in (None, user.get("id"))
+    if (changed is None and rec.get("kind") == "medication" and not rec.get("lead_confirmed_by")
+            and reported_by_someone_else and _is_lead(user, rec["barn_id"])):
+        # Delivery was already reported by someone else: the lead's confirmation is its own fact.
+        changed = await db[COLLECTION].find_one_and_update(
+            {"id": rec_id, "lead_confirmed_by": None, "delivered_by": {"$ne": None},
+             "delivered_by.id": {"$ne": user.get("id")}},
+            {"$set": {"lead_confirmed_by": {**who, "at": now}, "updated_at": now}, "$inc": {"version": 1}},
+            projection={"_id": 0}, return_document=ReturnDocument.AFTER)
+    current = changed or await db[COLLECTION].find_one({"id": rec_id}, {"_id": 0})
+    return {**view(await _sync_care(db, current, actors={user.get("id"): user}, request=request)), "changed": changed is not None}
+
+
+# ---- telling Care (core/care_item_instructions.py), once per event, in order ----
+
+_CARE_KIND = {"supplement": "supplement", "medication": "medication", "feed": "specialized_feed"}
+_CARE_PERMANENT = {"care_instruction_recommendation_reused"}  # never resolves by retrying
+
+
+def _care_plan(rec: Dict[str, Any]) -> List[tuple]:
+    """The Care events this record's facts call for, in order, each with who did it and in what role."""
+    plan = []
+    if (rec.get("notice") or {}).get("outcome") != "sent":
+        return plan  # nobody was told, so nothing travels to the care plan
+    plan.append(("recommended", {"id": rec.get("from_user_id"), "role": rec.get("from_role")}))
+    decided = rec.get("decided_by") or {}
+    if rec.get("status") == "not_needed":
+        plan.append(("withdrawn", decided))
+    elif rec.get("status") == "bought":
+        plan.append(("purchased", decided))
+        if rec.get("delivered_by"):
+            plan.append(("delivered", rec["delivered_by"]))
+        if rec.get("lead_confirmed_by"):
+            plan.append(("lead_confirmed", rec["lead_confirmed_by"]))
+    return plan
+
+
+async def _acting(db, rec: Dict[str, Any], who: Dict[str, Any], live: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The person as they acted: the live signed-in user, or for a replay their account in this record's barn
+    with the role they had there at the time (a later promotion never turns a report into a lead's confirmation).
+    With no role recorded for this barn they replay as an owner, never with their account's current role."""
+    if not who.get("id"):
+        return None
+    if who["id"] in live:
+        return live[who["id"]]
+    user = await db.users.find_one({"id": who["id"]}, {"_id": 0})
+    if not user:
+        return None
+    return {**user, "barn_id": rec["barn_id"], "role": who.get("role") or "horse_owner"}
+
+
+async def _care_call(db, event: str, rec: Dict[str, Any], actor: Dict[str, Any]) -> Dict[str, Any]:
+    from core import care_item_instructions as cip
+    common = {"barn_id": rec["barn_id"], "facilities_recommendation_id": rec["id"]}
+    if event == "recommended":
+        return await cip.record_recommendation(db, recommender=actor, horse_id=rec["horse_id"], kind=_CARE_KIND[rec["kind"]],
+                                               item_name=rec["item_name"], instructions=rec.get("instructions") or "",
+                                               frequency=rec.get("how_often"), **common)
+    if event == "purchased":
+        return await cip.mark_purchased(db, actor=actor, **common)
+    if event in ("delivered", "lead_confirmed"):
+        return await cip.confirm_delivery(db, actor=actor, **common)
+    return await cip.withdraw(db, actor=actor, reason="Not needed (answered on the recommendation)", **common)
+
+
+async def _sync_care(db, rec: Dict[str, Any], *, actors: Optional[Dict[str, Dict[str, Any]]] = None,
+                     request=None) -> Dict[str, Any]:
+    """Tell Care each event it has not had yet, in order. Never raises: Care's answer is kept on the record."""
+    from core import care_item_instructions as cip
+    if not rec or not rec.get("instructions") or not cip.enabled():
+        return rec  # Care off (or a record from before instructions): replayed once Care is on
+    events = dict(rec.get("care_events") or {})
+    care = rec.get("care")
+    changed = False
+    for event, who in _care_plan(rec):
+        actor_id = who.get("id")
+        if (events.get(event) or {}).get("outcome") == "done":
+            continue
+        if (events.get(event) or {}).get("outcome") == "refused":
+            if event == "delivered":
+                continue  # a refused delivery report never stops a barn lead's own confirmation
+            break  # a permanent refusal: later events cannot follow it
+        actor = await _acting(db, rec, who, actors or {})
+        if not actor:
+            break
+        try:
+            result = await _care_call(db, event, rec, actor)
+        except HTTPException as exc:
+            code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+            permanent = exc.status_code in (403, 404, 422) or code in _CARE_PERMANENT
+            events[event] = {"outcome": "refused" if permanent else "pending", "status": exc.status_code, "code": code,
+                             "at": _tr()._now()}
+            changed = True
+            if permanent and event == "delivered":
+                continue
+            break
+        except Exception:
+            logger.exception("consumable recommendation %s: Care event %s not recorded yet; the next look retries",
+                             rec.get("id"), event)
+            break
+        if result.get("care") == "off":
+            break
+        instruction = result.get("instruction") or {}
+        events[event] = {"outcome": "done", "at": _tr()._now(), "by": actor_id}
+        care = {"instruction_id": instruction.get("id"), "state": instruction.get("state"),
+                "held_reason": instruction.get("held_reason")}
+        changed = True
+        if (event in ("delivered", "lead_confirmed") and not result.get("replayed")
+                and instruction.get("kind") == "medication" and instruction.get("state") == "active"):
+            # Care's own route audits this; the Facilities path does it for Care's call (Care, 28 Oct).
+            from core import audit
+            await audit.record(action="care.item_instruction.medication_confirmed", user=actor, request=request,
+                               barn_id=rec["barn_id"],
+                               resource_type="care_item_instruction", resource_id=instruction.get("id"),
+                               outcome="success", status_code=200, metadata={"horse_id": rec.get("horse_id")}, _db=db)
+    if not changed:
+        return rec
+    return await db[COLLECTION].find_one_and_update({"id": rec["id"]}, {"$set": {"care_events": events, "care": care}},
+                                                    projection={"_id": 0}, return_document=ReturnDocument.AFTER) or rec
 
 
 async def _add_bought_quietly(db, rec: Dict[str, Any]) -> Dict[str, Any]:
@@ -284,9 +469,9 @@ async def _owned_horse(db, user: Dict[str, Any], horse_id: Any) -> Optional[Dict
         return None
     if not isinstance(horse_id, str) or not horse_id.strip():
         raise HTTPException(422, "horse_id is a horse id or null.")
-    from core.horse_documents import owner_user_ids
+    from core.horse_ledger_grants import owns_in_own_right
     horse = await db.horses.find_one({"id": horse_id, "archived_at": {"$exists": False}}, {"_id": 0})
-    if not horse or user.get("id") not in owner_user_ids(horse):
+    if not horse or not await owns_in_own_right(db, user, horse):
         raise HTTPException(422, "A recurring order can name only a horse you own.")
     return {"id": horse["id"], "name": horse.get("name")}
 

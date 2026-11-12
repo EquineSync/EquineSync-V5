@@ -4,6 +4,7 @@ import { Plus, AlertTriangle } from "lucide-react";
 import { api, fmtDate, fmtTime } from "../lib/api";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import IncidentDraft from "../components/IncidentDraft";
 import PendingWrites from "../components/PendingWrites";
 import { subscribe as subscribeWriteQueue } from "../lib/writeQueue";
 import SyncConflictsCard from "../components/SyncConflictsCard";
@@ -103,7 +104,7 @@ export default function Incidents() {
         <Empty>
           <AlertTriangle strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-amber" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No incidents reported</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">A clean record is a good thing. Report any safety event — even minor — to build a trustworthy timeline.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">A clean record is a good thing. Report any safety event — even minor — to build a trustworthy timeline.</div>
           <button onClick={() => setAddOpen(true)} data-testid="incidents-empty-add" className="btn-primary inline-flex items-center gap-2">
             <Plus className="w-4 h-4" /> Report first incident
           </button>
@@ -117,20 +118,20 @@ export default function Incidents() {
                 <div className="flex items-center gap-2 flex-wrap">
                   {i.status && i.status !== "open" && <StatusPill tone={i.status === "resolved" ? "success" : "critical"} data-testid={`incident-status-${i.id}`}>{i.status === "escalated" ? `escalated · ${String(i.escalation_level || "").replace(/_/g, " ")}` : i.status}</StatusPill>}
                   {i.preserved_at && <StatusPill tone="neutral">evidence preserved</StatusPill>}
-                  <StatusPill tone={i.severity === "severe" ? "critical" : i.severity === "moderate" ? "warning" : "neutral"}>
+                  <StatusPill tone={i.severity === "severe" ? (i.status === "resolved" ? "critical" : "urgent") : i.severity === "moderate" ? "warning" : "neutral"}>
                     {i.severity || "moderate"}
                   </StatusPill>
                 </div>
               </div>
-              <div className="text-[12.5px] text-equine-platinum/60">
+              <div className="text-[12.5px] text-equine-inkMuted">
                 {fmtDate(i.occurred_at)} · {fmtTime(i.occurred_at)}
                 {i.horse_name ? ` · ${i.horse_name}` : " · Facility"}
                 {i.reported_by ? ` · Reported by ${i.reported_by}` : ""}
               </div>
               <div className="text-equine-silver/80 text-[14px] mt-2">{i.description}</div>
               {i.follow_up && <div className="text-[13px] text-equine-lilac mt-2">Follow-up: {i.follow_up}</div>}
-              {i.medication_error && <div className="text-[13px] text-equine-platinum/70 mt-1">Medication error: {i.medication_error.medication_name} · given {i.medication_error.dose_given || "?"}{i.medication_error.dose_expected ? `, due ${i.medication_error.dose_expected}` : ""}{i.medication_error.route ? ` · ${i.medication_error.route}` : ""}</div>}
-              {i.loose_horse && <div className="text-[13px] text-equine-platinum/70 mt-1">Loose horse: last seen {i.loose_horse.last_seen_location} · {String(i.loose_horse.containment || "unknown").replace(/_/g, " ")}</div>}
+              {i.medication_error && <div className="text-[13px] text-equine-inkMuted mt-1">Medication error: {i.medication_error.medication_name} · given {i.medication_error.dose_given || "?"}{i.medication_error.dose_expected ? `, due ${i.medication_error.dose_expected}` : ""}{i.medication_error.route ? ` · ${i.medication_error.route}` : ""}</div>}
+              {i.loose_horse && <div className="text-[13px] text-equine-inkMuted mt-1">Loose horse: last seen {i.loose_horse.last_seen_location} · {String(i.loose_horse.containment || "unknown").replace(/_/g, " ")}</div>}
               <button type="button" onClick={() => setOpenId(openId === i.id ? null : i.id)} data-testid={`incident-open-${i.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 mt-3">
                 {openId === i.id ? "Close" : "Contacts, escalation and evidence"}
               </button>
@@ -151,6 +152,7 @@ export default function Incidents() {
         queueMeta={{ label: "Incident report" }}
         initialValues={{ occurred_at: defaultOccurredAt(), severity: "moderate" }}
         transform={transform}
+        renderTop={(form, { fill }) => <IncidentDraft horseId={form.horse_id} fill={fill} />}
         submitLabel="Save report"
         testidPrefix="incidents-add"
         onCreated={load}

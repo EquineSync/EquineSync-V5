@@ -1,0 +1,219 @@
+import React from "react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+
+jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, fmtDate: v => String(v || "").slice(0, 10) }));
+import { api } from "../lib/api";
+import BarnMetrics from "./BarnMetrics";
+// What the real routes returned: backend/tests/test_barn_metrics_screen_contract.py keeps this file true.
+import routes from "./__fixtures__/barn_metric_routes.json";
+
+const COACHING = "trainer.coaching_time", TURNOUT = "facility.turnout_intervals", SETUP = "adoption.barn_setup_progress";
+const clone = value => JSON.parse(JSON.stringify(value));
+const refused = status => ({ response: { status } });
+function wire(answers = {}) {
+  const table = { "/analytics/metrics": routes.listed, [`/analytics/metrics/${COACHING}`]: routes.coaching, [`/analytics/metrics/${TURNOUT}`]: routes.turnout, [`/analytics/metrics/${SETUP}`]: routes.setup, ...answers };
+  api.get.mockImplementation(url => {
+    const answer = typeof table[url] === "function" ? table[url]() : table[url];
+    return answer === undefined || answer.response ? Promise.reject(answer || refused(404)) : Promise.resolve({ data: clone(answer) });
+  });
+}
+const show = async () => { await act(async () => { render(<BarnMetrics />); }); };
+const row = (box, name) => within(box).getByText(name).closest("li");
+const cell = (item, title) => within(item).getByText(title).nextSibling.textContent;
+
+beforeEach(() => jest.resetAllMocks());
+
+test("coaching shows hours and names, and actual time reads as not recorded, never zero", async () => {
+  wire();
+  await show();
+  const sam = row(screen.getByTestId("metric-coaching"), "Sam Rivers");
+  expect(cell(sam, "Booked lesson time")).toBe("2 h 15 min");
+  expect(cell(sam, "Actual time")).toBe("Not recorded");
+  expect(screen.getByTestId(`metric-${COACHING}`)).toHaveTextContent("Booked time covers lessons marked complete, and is not time worked.");
+});
+
+test("an id with no name is never shown raw", async () => {
+  wire();
+  await show();
+  const box = screen.getByTestId("metric-coaching");
+  expect(within(box).getByText("Someone no longer listed")).toBeInTheDocument();
+  expect(box).not.toHaveTextContent("gone-1");
+});
+
+test("a recorded zero is a zero and a missing value is not", async () => {
+  wire();
+  await show();
+  const box = screen.getByTestId("metric-turnout");
+  const halo = row(box, "Halo"), mercury = row(box, "Mercury");
+  expect(cell(halo, "Turnout time")).toBe("3 h");
+  expect(cell(halo, "Out now")).toBe("0");
+  expect(cell(mercury, "Turnout time")).toBe("Not recorded");
+  expect(cell(mercury, "Out now")).toBe("1");
+});
+
+test("an empty barn says nothing was recorded, in every measure", async () => {
+  wire({ [`/analytics/metrics/${COACHING}`]: routes.coaching_empty, [`/analytics/metrics/${TURNOUT}`]: routes.turnout_empty, [`/analytics/metrics/${SETUP}`]: routes.setup_empty });
+  await show();
+  expect(screen.getByTestId(`metric-${COACHING}`)).toHaveTextContent("Nothing was recorded in this period.");
+  expect(screen.getByTestId(`metric-${TURNOUT}`)).toHaveTextContent("Nothing was recorded in this period.");
+  expect(screen.getByTestId("metric-setup-confirmed")).toHaveTextContent("Confirmed complete: not recorded.");
+  expect(screen.queryByTestId("metric-setup")).toBeNull();
+});
+
+test("setup keeps what people marked apart from what is confirmed", async () => {
+  wire();
+  await show();
+  expect(screen.getByTestId("metric-setup-confirmed")).toHaveTextContent("Confirmed complete: 0 of 1 person with setup progress.");
+  const box = screen.getByTestId("metric-setup");
+  expect(cell(row(box, "Barn Profile"), "Marked done")).toBe("1");
+  expect(cell(row(box, "Locations"), "Not marked")).toBe("1");
+  expect(screen.getByTestId(`metric-${SETUP}`)).toHaveTextContent("Each step below is what people marked for themselves.");
+});
+
+test("setup says who can confirm, so a finished barn doesn't read as a manager's unfinished step", async () => {
+  wire();
+  await show();
+  expect(screen.getByTestId(`metric-${SETUP}`)).toHaveTextContent("Only a barn owner or admin can confirm setup, so a manager can't complete this count.");
+});
+
+test("a partial coaching read says so", async () => {
+  wire({ [`/analytics/metrics/${COACHING}`]: { ...routes.coaching, complete: false, capped: true, skipped_records: 2, unattributed_sessions: 1 } });
+  await show();
+  const notes = within(screen.getByTestId(`metric-${COACHING}`)).getByTestId("metric-notes");
+  expect(notes).toHaveTextContent("Only part of this period could be read, so these totals may be low.");
+  expect(notes).toHaveTextContent("2 records could not be read and are not counted.");
+  expect(notes).toHaveTextContent("1 session names no trainer and is not counted.");
+});
+
+test("a partial turnout read says so", async () => {
+  wire({ [`/analytics/metrics/${TURNOUT}`]: { ...routes.turnout, complete: false, unidentified_intervals: 2, undated_intervals: 1 } });
+  await show();
+  const notes = within(screen.getByTestId(`metric-${TURNOUT}`)).getByTestId("metric-notes");
+  expect(notes).toHaveTextContent("2 records name no horse and are not counted.");
+  expect(notes).toHaveTextContent("1 record has no time that can be read and is not counted.");
+});
+
+test("setup says who it can't count", async () => {
+  wire({ [`/analytics/metrics/${SETUP}`]: { ...routes.setup, without_progress_record: 2, unattributable_multi_barn: 1 } });
+  await show();
+  const notes = within(screen.getByTestId(`metric-${SETUP}`)).getByTestId("metric-notes");
+  expect(notes).toHaveTextContent("2 people have no setup progress yet.");
+  expect(notes).toHaveTextContent("1 person has a place at another barn, now or in the past, so their progress can't be counted here.");
+});
+
+test("a complete read has no notes", async () => {
+  wire();
+  await show();
+  expect(within(screen.getByTestId(`metric-${COACHING}`)).queryByTestId("metric-notes")).toBeNull();
+});
+
+test("one measure failing leaves the others, and it can be retried", async () => {
+  let reads = 0;
+  wire({ [`/analytics/metrics/${TURNOUT}`]: () => { reads += 1; return reads === 1 ? refused(500) : routes.turnout; } });
+  await show();
+  const box = screen.getByTestId(`metric-${TURNOUT}`);
+  expect(within(box).getByRole("alert")).toHaveTextContent("This measure could not be loaded.");
+  expect(screen.getByTestId("metric-coaching")).toBeInTheDocument();
+  await act(async () => { fireEvent.click(within(box).getByRole("button", { name: "Try again" })); });
+  expect(screen.getByTestId("metric-turnout")).toBeInTheDocument();
+  expect(within(box).queryByRole("alert")).toBeNull();
+});
+
+test("a measure the list leaves out isn't shown or read", async () => {
+  wire({ "/analytics/metrics": { metrics: routes.listed.metrics.filter(m => m.id === SETUP) } });
+  await show();
+  expect(screen.getByTestId(`metric-${SETUP}`)).toBeInTheDocument();
+  expect(screen.queryByTestId(`metric-${COACHING}`)).toBeNull();
+  expect(api.get).not.toHaveBeenCalledWith(`/analytics/metrics/${COACHING}`);
+});
+
+test("a measure this screen doesn't know says so, by its contract title, and reads nothing", async () => {
+  wire({ "/analytics/metrics": { metrics: [{ ...routes.listed.metrics[0], id: "new.measure", title: "A new measure" }] }, "/analytics/metrics/new.measure": routes.setup });
+  await show();
+  expect(screen.getByTestId("metric-new.measure")).toHaveTextContent("A new measure");
+  expect(screen.getByTestId("metric-new.measure")).toHaveTextContent("This measure can't be shown here yet.");
+  expect(api.get).not.toHaveBeenCalledWith("/analytics/metrics/new.measure");
+});
+
+test("a horse the records can't place reads as unclear, never as not out", async () => {
+  wire({ [`/analytics/metrics/${TURNOUT}`]: { ...routes.turnout, unresolved_now: { h1: 1 } } });
+  await show();
+  const box = screen.getByTestId("metric-turnout");
+  expect(cell(row(box, "Halo"), "Out now")).toBe("Unclear");
+  expect(cell(row(box, "Mercury"), "Out now")).toBe("1");
+});
+
+test("a turnout total that leaves records out says so", async () => {
+  const turnout = clone(routes.turnout);
+  turnout.unknown_intervals.h1.value = 1;
+  wire({ [`/analytics/metrics/${TURNOUT}`]: turnout });
+  await show();
+  expect(within(screen.getByTestId(`metric-${TURNOUT}`)).getByTestId("metric-notes")).toHaveTextContent("Turnout time leaves out conflicting and incomplete records");
+});
+
+test("nothing recorded isn't claimed when records exist but couldn't be counted", async () => {
+  wire({ [`/analytics/metrics/${COACHING}`]: { ...routes.coaching_empty, unattributed_sessions: 3 }, [`/analytics/metrics/${TURNOUT}`]: { ...routes.turnout_empty, undated_intervals: 2 } });
+  await show();
+  expect(screen.queryByText("Nothing was recorded in this period.")).toBeNull();
+  expect(screen.getByTestId(`metric-${COACHING}`)).toHaveTextContent("3 sessions name no trainer and are not counted.");
+  expect(screen.getByTestId(`metric-${TURNOUT}`)).toHaveTextContent("2 records have no time that can be read and are not counted.");
+});
+
+test("marks it can't read are said, not dropped", async () => {
+  const setup = clone(routes.setup);
+  setup.self_reported_steps.barn.value.other = 1;
+  wire({ [`/analytics/metrics/${SETUP}`]: setup });
+  await show();
+  expect(within(screen.getByTestId(`metric-${SETUP}`)).getByTestId("metric-notes")).toHaveTextContent("1 mark could not be read and is not shown.");
+});
+
+test("a measure switched off since the list was read goes away, with no retry that can't work", async () => {
+  wire({ [`/analytics/metrics/${TURNOUT}`]: refused(404) });
+  await show();
+  expect(screen.queryByTestId(`metric-${TURNOUT}`)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
+
+test("a long list starts short and can be opened", async () => {
+  const turnout = clone(routes.turnout);
+  const ids = Array.from({ length: 12 }, (_, i) => `h-${i}`);
+  ["turnout_minutes", "ongoing_turnouts", "conflicting_intervals", "unknown_intervals"].forEach(name => { turnout[name] = Object.fromEntries(ids.map(id => [id, { value: 1, fact_kind: "recorded" }])); });
+  turnout.names = Object.fromEntries(ids.map(id => [id, `Horse ${id}`]));
+  wire({ [`/analytics/metrics/${TURNOUT}`]: turnout });
+  await show();
+  const box = screen.getByTestId("metric-turnout");
+  expect(box.querySelectorAll("li")).toHaveLength(8);
+  fireEvent.click(screen.getByRole("button", { name: "Show all 12" }));
+  expect(box.querySelectorAll("li")).toHaveLength(12);
+  expect(screen.getByRole("button", { name: "Show fewer" })).toBeInTheDocument();   // the button stays, so focus isn't lost
+});
+
+test("the section has a real heading, and the page's Refresh reads it again", async () => {
+  wire();
+  const view = render(<BarnMetrics refresh={0} />);
+  await act(async () => {});
+  expect(screen.getByRole("region", { name: "Barn measures" })).toBeInTheDocument();
+  const lists = () => api.get.mock.calls.filter(([url]) => url === "/analytics/metrics").length;
+  const before = lists();
+  await act(async () => { view.rerender(<BarnMetrics refresh={1} />); });
+  expect(lists()).toBe(before + 1);   // the list too: a measure switched on since appears
+});
+
+test("a failed list can be tried again", async () => {
+  let reads = 0;
+  wire({ "/analytics/metrics": () => { reads += 1; return reads === 1 ? refused(500) : routes.listed; } });
+  await show();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Try again" })); });
+  expect(screen.getByTestId("barn-metrics")).toBeInTheDocument();
+});
+
+test("nothing listed shows nothing, and a failed list says so", async () => {
+  wire({ "/analytics/metrics": { metrics: [] } });
+  await show();
+  expect(screen.queryByTestId("barn-metrics")).toBeNull();
+  jest.resetAllMocks();
+  document.body.innerHTML = "";
+  wire({ "/analytics/metrics": refused(500) });
+  await show();
+  expect(screen.getByRole("alert")).toHaveTextContent("Barn measures could not be loaded.");
+});

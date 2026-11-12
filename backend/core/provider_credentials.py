@@ -43,11 +43,14 @@ eligibility check, which will consume ``effective_status``.
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
 from core import provider_features
+
+logger = logging.getLogger(__name__)
 
 COLLECTION = "provider_credentials"
 FEATURE = "credentials"
@@ -102,6 +105,36 @@ def license_key(number: str) -> str:
 
 REVIEWER_ROLES = ("super_admin", "platform_admin", "support_admin")
 SUMMARY_FIELDS = ("id", "kind", "credential_label", "jurisdiction")
+
+
+# What the provider is told after a reviewer's decision, and where it takes them.
+NOTICE_LINK = "/dashboard/service-provider"
+DECISION_NOTICES = {
+    "verify": ("Credential verified", "Your {label} is verified."),
+    "reject": ("Credential not verified", "We could not verify your {label}. The reason is on your dashboard."),
+    "suspend": ("Credential suspended", "Your {label} is suspended. The reason is on your dashboard."),
+    "revoke": ("Credential revoked", "Your {label} is revoked. The reason is on your dashboard."),
+    "reinstate": ("Credential reinstated", "Your {label} is verified again."),
+    "restrict": ("Restrictions changed", "The restrictions on your {label} changed. They are on your dashboard."),
+}
+
+
+async def tell_provider(db, row: Dict[str, Any], action: str) -> None:
+    """The provider hears about a decision on their credential. Best effort: the decision is saved by now, so a
+    lost notice is logged, never a failed decision. It names no reviewer."""
+    from core import in_app_notices  # the one in-app notice writer (call time)
+
+    title, summary = DECISION_NOTICES[action]
+    now = iso(now_utc())
+    try:
+        await in_app_notices.insert_one(db, {
+            "id": str(uuid.uuid4()), "user_id": row.get("provider_user_id"), "event_id": row.get("id"),
+            "event_type": f"provider_credential.{action}", "category": "providers", "title": title,
+            "summary": summary.format(label=row.get("credential_label") or "credential"), "link": NOTICE_LINK,
+            "link_label": "Open", "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None,
+            "created_at": now})
+    except Exception:
+        logger.exception("Credential notice failed for %s", row.get("id"))
 
 
 def enabled(env=None) -> bool:
