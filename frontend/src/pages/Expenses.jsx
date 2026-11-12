@@ -65,6 +65,7 @@ function ScopedExpenses() {
     const current = capture(); const sequence = ++request.current;
     const accepts = () => current() && sequence === request.current;
     setRecords([]); setExpenseReport(null); setQuickBooksManifest(null); setCorrectionsEnabled(false); setCorrecting(null);
+    setArchiving(null);
     setLoading(true);
     setError(null);
     try {
@@ -178,10 +179,12 @@ function ScopedExpenses() {
     }
   };
 
-  // FF-36-R005 slice D (switch on): the Archive sheet sends the optional reason; its errors stay on the sheet.
+  // FF-36-R005 slice D (switch on): the Archive sheet sends the optional reason and the version it showed, so an
+  // expense someone has changed since is refused, not archived; its errors stay on the sheet.
   const archiveWithReason = async (record, reason) => {
     const current = capture();
-    await api.delete(`/feature-modules/expenses/records/${record.id}`, { ...requestConfig, ...(reason ? { data: { reason } } : {}) });
+    await api.delete(`/feature-modules/expenses/records/${record.id}`,
+      { ...requestConfig, data: { seen_updated_at: record.updated_at, ...(reason ? { reason } : {}) } });
     if (!current()) return;
     setArchiving(null);
     toast.success("Archived");

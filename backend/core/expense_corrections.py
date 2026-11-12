@@ -81,6 +81,10 @@ def removal_reason(reason: Optional[str]) -> Optional[str]:
     return why or None
 
 
+# FF-36-R005 slice D2: with the switch off a removal reason has nowhere to go, so it is refused rather than dropped.
+REASON_NOT_KEPT = "A reason can't be kept with this expense right now, so it was not archived. Reload, then archive it again."
+
+
 def carries_state(record: Dict[str, Any]) -> bool:
     """True once an expense has an original, corrections or a review status."""
     return any(key in record for key in ("original", "corrections", "review_status"))
@@ -127,11 +131,13 @@ _SEEN_REFUSALS = {
                "This expense changed since you looked at it. Review the current version."),
     "correction": ("Say which version you are correcting (seen_updated_at).",
                    "This expense changed since you opened it. Reload and correct the current version."),
+    "archive": ("Say which version you are archiving (seen_updated_at).",
+                "This expense changed since you opened it. Reload and archive the current version."),
 }
 
 
 def require_seen_version(existing: Dict[str, Any], seen_updated_at: Any, action: str = "review") -> None:
-    """A review or correction names the version the person looked at; a newer version is refused.
+    """A review, correction or archive names the version the person looked at; a newer version is refused.
 
     A correction made from an older version would stack on a change the person never saw, so two
     people correcting the same expense cannot silently overwrite each other's reasons.

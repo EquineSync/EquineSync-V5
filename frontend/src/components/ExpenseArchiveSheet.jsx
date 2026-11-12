@@ -14,7 +14,13 @@ const inputCls = "w-full bg-equine-soft border border-equine-field rounded-lg px
 function archiveError(err) {
   const status = err?.response?.status;
   const detail = err?.response?.data?.detail;
-  if (status === 422) return typeof detail === "string" ? detail : `Keep the reason to ${MAX_REASON} characters.`;
+  // 409: the expense changed since the sheet opened, or a reason can't be kept right now. Nothing was archived either way.
+  if (status === 409) return typeof detail === "string" ? detail : "This expense changed since you opened it. Reload and archive the current version.";
+  if (status === 422) {
+    // A reason over the limit is refused by the request model, whose detail is a list naming the field.
+    const aboutReason = Array.isArray(detail) && detail.some((item) => Array.isArray(item?.loc) && item.loc.includes("reason"));
+    return aboutReason ? `Keep the reason to ${MAX_REASON} characters.` : "The expense was not archived. Reload before trying again.";
+  }
   if (status === 403 || status === 404) return "This expense can no longer be archived here. It may already be archived, or your access changed.";
   return "The expense may not have been archived. Reload before trying again.";
 }
@@ -73,16 +79,20 @@ export default function ExpenseArchiveSheet({ record, opener, fallbackFocus, onS
             <Dialog.Description className="text-[12.5px] text-equine-inkMuted">
               Archiving takes this expense off the list, the financial report and the accounting export.
             </Dialog.Description>
-            <label className="block">
-              <div className="label-eyebrow mb-1.5">Why are you archiving it? (optional)</div>
-              <textarea ref={field} rows={3} value={reason} maxLength={MAX_REASON} disabled={saving}
-                onChange={(e) => { setReason(e.target.value); setError(null); }}
-                data-testid="expense-archive-reason" aria-describedby="expense-archive-reason-hint"
-                className={`${inputCls} resize-y`} />
-              <div id="expense-archive-reason-hint" className="text-[12px] text-equine-inkMuted mt-1" data-testid="expense-archive-reason-hint">
-                Recommended: a reason keeps the barn's records transparent. It is kept with the expense. {reason.length}/{MAX_REASON}
+            <div>
+              <label className="block">
+                <div className="label-eyebrow mb-1.5">Why are you archiving it? (optional)</div>
+                <textarea ref={field} rows={3} value={reason} maxLength={MAX_REASON} disabled={saving}
+                  onChange={(e) => { setReason(e.target.value); setError(null); }}
+                  data-testid="expense-archive-reason" aria-describedby="expense-archive-reason-hint"
+                  className={`${inputCls} resize-y`} />
+              </label>
+              {/* Outside the label, so the field's name is its question alone; the counter is not part of the description. */}
+              <div className="text-[12px] text-equine-inkMuted mt-1" data-testid="expense-archive-reason-hint">
+                <span id="expense-archive-reason-hint">Recommended: a reason keeps the barn's records transparent. It is kept with the expense.</span>
+                {" "}{reason.length}/{MAX_REASON}
               </div>
-            </label>
+            </div>
             {error && (
               <div role="alert" data-testid="expense-archive-error"
                 className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-clay/10 border border-equine-clay/30 text-equine-ink text-[12.5px] leading-relaxed">
