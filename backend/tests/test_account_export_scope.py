@@ -87,6 +87,12 @@ def barn(isolated_app_database):
          "horse_id": "h1", "notes": "Thank you", "created_by_user_id": b, "last_delivery": {"held": {}}},
         # The barn's unsent draft for the owner: the payer never sees it.
         {"id": "inv_draft", "barn_id": barn_id, "owner_id": o, "status": "draft", "total": 999},
+        # A trainer-program draft: program bills skip the facility payer check, so the draft rule alone keeps it out.
+        {"id": "inv_program_draft", "barn_id": barn_id, "owner_id": o, "status": "draft", "issuer_kind": "trainer_program",
+         "trainer_program_id": "prog_1", "total": 77},
+        # A sent bill whose payer assignment no longer resolves to the owner: the app no longer shows it to them.
+        {"id": "inv_reassigned", "barn_id": barn_id, "owner_id": o, "status": "sent", "total": 55,
+         "payer_assignment_id": "pa_gone", "payer_assignment_version": 1},
         {"id": "inv_client", "barn_id": barn_id, "owner_id": "client_x", "items": [{"description": "Lesson"}],
          "total": 80, "created_by_user_id": b},
         {"id": "inv_guardian", "barn_id": barn_id, "owner_id": g, "total": 60, "created_by_user_id": t},
