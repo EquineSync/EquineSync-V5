@@ -191,7 +191,7 @@ def _window(now: datetime, seconds: int) -> dict:
 
 async def _spend_client(db, key: str, amount: int, seconds: int, now: datetime) -> Optional[int]:
     """One atomic update: drop hits older than the window, then add one if fewer than ``amount`` remain.
-    None when allowed; otherwise the seconds until the oldest hit leaves the window."""
+    None when allowed; otherwise the seconds until one more fits (``_wait_for``)."""
     from pymongo import ReturnDocument
     doc = await db[COLLECTION].find_one_and_update(
         {"_id": key},
@@ -258,8 +258,8 @@ def _client_key(client: Optional[str]) -> str:
 
 async def check_client(db, client: Optional[str]) -> None:
     """The visible recovery limit, per client and shared by both recovery screens: 429 with Retry-After once spent.
-    Called before the address is read, so the answer can't depend on what was typed. If the store fails, the request
-    is allowed and logged. Off wherever ``RATE_LIMIT_ENABLED`` turns the IP limits off."""
+    Called before the address is read, so the answer can't depend on what was typed. If the store fails while
+    deciding, the request is allowed and logged; once a refusal is decided, it stands. Off wherever ``RATE_LIMIT_ENABLED`` turns the IP limits off."""
     from core.config import rate_limit_enabled
     if not rate_limit_enabled():
         return

@@ -725,3 +725,24 @@ def test_a_refusal_already_decided_stands_if_the_store_then_fails(client, isolat
         raise RuntimeError("store unavailable")
     monkeypatch.setattr(auth_abuse, "_peek_wait", broken)                      # the hour's wait can't be read
     _assert_limited(_forgot(client, UNKNOWN))                                   # the minute's refusal stands
+
+
+def test_after_a_limit_is_lowered_the_wait_is_until_one_more_fits():
+    now = T0
+    hits = [now - timedelta(minutes=m) for m in (50, 40, 30, 20)]       # four held, the limit now two
+    assert auth_abuse._wait_for(sorted(hits), 2, 3600, now) == 30 * 60   # the third oldest (30 min old) must leave
+    assert auth_abuse._wait_for(sorted(hits), 4, 3600, now) == 10 * 60   # unchanged limit: the oldest
+
+
+def test_a_minute_hit_that_cannot_be_given_back_leaves_the_refusal_standing(client, isolated_app_database, switched_on,
+                                                                          mail, monkeypatch):
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "1/hour")
+    _seed(isolated_app_database)
+    assert _forgot(client, UNKNOWN).status_code == 200
+    real = auth_abuse._without_one
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("store unavailable")
+    monkeypatch.setattr(auth_abuse, "_without_one", broken)
+    _assert_limited(_forgot(client, UNKNOWN))                                   # refused by the hour, stands
+    monkeypatch.setattr(auth_abuse, "_without_one", real)
