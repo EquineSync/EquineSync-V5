@@ -330,6 +330,50 @@ def test_an_edit_on_the_kept_horse_between_passes_does_not_stop_the_old_history_
     assert len(brought) == 1 and brought[0]["urgent"] is True           # from the imported change, not the routine edit
 
 
+def test_a_head_with_no_changes_comes_across_and_the_plan_is_recorded_without_an_arrival_time(client, isolated_app_database):
+    """A head can exist with no change (a version taken by a writer that failed before recording it). Nothing in an
+    empty history asks anyone, arrival time or not, so the plan is recorded for review."""
+    db = isolated_app_database
+    _seed(db)
+    db.care_instruction_heads.insert_one({"horse_id": "h_dup", "barn_id": BARN, "version": 1})
+    preview = _preview(client)
+    assert (preview["care_plan_comes_across"], preview["other_history_stays"], preview["staff_asked_to_review"]) == (True, False, True)
+    run = _merge(client, preview["version"])
+    assert run["state"] == "completed", run
+    assert db.care_instruction_heads.find_one({"horse_id": "h_main"})["version"] >= 1   # the head came across
+    assert db.care_instruction_changes.count_documents({"horse_id": "h_main", "source": "merge_care_plan"}) == 1
+
+
+def test_a_kept_horse_that_moves_barns_before_the_record_still_gets_the_plan_recorded(client, isolated_app_database,
+                                                                                     monkeypatch):
+    """History left in a barn the kept horse has since moved out of is never current for it, so the record step,
+    resumed after the move, still records the plan, in the barn the horse is in now, once."""
+    db = isolated_app_database
+    _seed(db)
+    _change(client, "h_dup", "3 qt")
+    real, calls = run_module._record_care_plan_brought_across, []
+
+    async def dies_once(db_, run):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("worker lost after the move committed")
+        return await real(db_, run)
+    monkeypatch.setattr(run_module, "_record_care_plan_brought_across", dies_once)
+    preview = _preview(client)
+    made = client.post("/api/horses/h_main/merge", headers=_headers(),
+                       json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
+    run_id = made.json()["run"]["id"]
+    assert _where(db) == {c: ["h_main"] for c in PAIR}                  # history current here, so no record yet
+    assert db.care_instruction_changes.count_documents({"source": "merge_care_plan"}) == 0
+    db.barns.insert_one({"id": "barn_next", "name": "Next Barn", "status": "active", "timezone": "America/Denver"})
+    db.horses.update_one({"id": "h_main"}, {"$set": {"barn_id": "barn_next",
+                                                     "moved_at": datetime.now(timezone.utc).isoformat()}})
+    asyncio.run(_again(db.name, run_id))
+    asyncio.run(_again(db.name, run_id))
+    brought = list(db.care_instruction_changes.find({"horse_id": "h_main", "source": "merge_care_plan"}))
+    assert len(brought) == 1 and brought[0]["barn_id"] == "barn_next"
+
+
 def test_the_urgency_comes_from_the_other_profiles_own_current_stay(client, isolated_app_database):
     """An urgent change from before the other profile itself arrived in the barn was not current there, so the plan
     brought across is not urgent either: the same rule as when its history stays behind."""
