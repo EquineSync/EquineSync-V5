@@ -433,13 +433,13 @@ export default function Landing() {
         <div className="max-w-7xl mx-auto px-6 md:px-12 py-20">
           <div className="max-w-3xl mb-10">
             <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4">
-              What you can use today
+              Getting started
             </div>
             <h2 className="es-hero text-4xl md:text-5xl text-white">
-              Straight answers about what's ready now, and what still needs setting up.
+              What's there the moment you sign in, and what needs your setup first.
             </h2>
             <p className="mt-5 text-[15px] md:text-base leading-relaxed text-white/65 max-w-2xl">
-              We would rather tell you plainly what EquineSync does today than promise what it might do later. Here is where each part of the platform stands.
+              Nothing here is a promise about later. Some of it simply needs your horses, your people or your payment provider before it can do its job.
             </p>
           </div>
 

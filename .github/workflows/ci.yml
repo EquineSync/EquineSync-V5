@@ -166,8 +166,10 @@ jobs:
     # Skipped on draft pull requests (28 Oct 2026, to cut Actions minutes).
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    # A shard is planned at ~11 minutes of tests; 30 leaves room for a slow
-    # runner without hiding a hang.
+    # A shard is planned at about 20 minutes (12 Nov 2026: ~76 minutes of tests
+    # in all, the frontend build counted on its shard), plus ~2 minutes of setup;
+    # 30 leaves room for a slow runner without hiding a hang. Refresh
+    # ci_shard_durations.json when a shard nears 25 (backend/tests/README.md).
     timeout-minutes: 30
     strategy:
       fail-fast: false
