@@ -597,7 +597,9 @@ def test_the_expense_list_says_corrections_are_on_only_when_they_are(client, bar
     assert client.get("/api/feature-modules/expenses", headers=people["manager"]).json()["corrections_enabled"] is True
 
 
-@pytest.mark.parametrize("amount", ["$30", "30,00", "abc", True, "NaN"])
+# "sNaN" passes the shared finite check (float() cannot read it) but is not a finite decimal; "25.999" and "1e20"
+# are finite numbers the expense report still holds (a fraction of a cent; past the exact-integer limit).
+@pytest.mark.parametrize("amount", ["$30", "30,00", "abc", True, "NaN", "sNaN", "25.999", 25.999, "1e20"])
 def test_a_corrected_amount_the_reports_cannot_read_is_refused_and_writes_nothing(client, barn, on, amount):
     db, people = barn
     made = _create(client, people["manager"])
@@ -607,7 +609,7 @@ def test_a_corrected_amount_the_reports_cannot_read_is_refused_and_writes_nothin
     assert _stored(db, made["id"]) == before
 
 
-@pytest.mark.parametrize("amount,cents", [(30.5, 3050), ("31", 3100)])
+@pytest.mark.parametrize("amount,cents", [(30.5, 3050), ("31", 3100), ("25.99", 2599)])
 def test_a_readable_corrected_amount_is_kept_and_counted(client, barn, on, amount, cents):
     db, people = barn
     made = _create(client, people["manager"])

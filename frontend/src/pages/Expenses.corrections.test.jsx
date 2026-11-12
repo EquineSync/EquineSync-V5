@@ -111,6 +111,17 @@ test("a double tap sends one correction", async () => {
   await act(async () => { finish({ data: {} }); });
 });
 
+test("a second submit while the first is in flight sends nothing, even with the button bypassed", async () => {
+  let finish; api.patch.mockImplementation(() => new Promise((done) => { finish = done; }));
+  renderPage();
+  await open();
+  type("amount", "30"); type("reason", "typo");
+  const form = submit().closest("form");
+  fireEvent.submit(form); fireEvent.submit(form);       // Enter in a field submits the form without the button
+  expect(api.patch).toHaveBeenCalledTimes(1);
+  await act(async () => { finish({ data: {} }); });
+});
+
 test("a stale version says so, keeps the typed correction and offers a reload", async () => {
   api.patch.mockRejectedValue({ response: { status: 409, data: { detail: "changed" } } });
   renderPage();

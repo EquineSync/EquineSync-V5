@@ -51,14 +51,23 @@ def _changed(before: Dict[str, Any], after: Dict[str, Any]) -> list:
     return sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
 
 
-def _readable_amount(value: Any) -> bool:
-    """A finite number, or text that reads as one. "$30", "30,00", a boolean or a blank is not."""
-    if value is None or isinstance(value, bool):
-        return False
+def amount_cents(raw: Any) -> Optional[int]:
+    """An amount in whole cents, read by the expense report's rule; ``None`` when the report would hold it.
+
+    Not a number ("$30", "30,00", a boolean, a blank), not finite ("NaN", "sNaN"), a fraction of a cent ("25.999")
+    or past the exact-integer limit ("1e20"): routes/backlog.py _expense_report_rows holds every one of these.
+    """
+    if raw is None or isinstance(raw, bool):
+        return None
     try:
-        return Decimal(str(value)).is_finite()
-    except (ValueError, ArithmeticError):   # InvalidOperation is an ArithmeticError
-        return False
+        cents = Decimal(str(raw)) * 100
+    except (ArithmeticError, ValueError):   # every decimal error (InvalidOperation, Overflow, ...) reads as unavailable
+        return None
+    # The size check comes before anything that builds the integer: a huge but in-range value would otherwise make
+    # an integer too long to serialise, or take minutes to build.
+    if not cents.is_finite() or abs(cents) > MAX_CENTS or cents != cents.to_integral_value():
+        return None
+    return int(cents)
 
 
 def carries_state(record: Dict[str, Any]) -> bool:
@@ -78,9 +87,9 @@ def correction_fields(existing: Dict[str, Any], data: Dict[str, Any], user: Dict
     changed = _changed(previous, data)
     if not changed:
         return {}
-    if "amount" in changed and not _readable_amount(data.get("amount")):
+    if "amount" in changed and amount_cents(data.get("amount")) is None:
         # A corrected amount the reports cannot read would hold every total and the accounting export.
-        raise HTTPException(422, "Amount must be a number.")
+        raise HTTPException(422, "Amount must be a number in whole cents (no more than 2 decimal places).")
     why = (reason or "").strip()
     if not why:
         raise HTTPException(422, "Say why this expense is being corrected.")
@@ -133,18 +142,7 @@ def original_amount_cents(record: Dict[str, Any]) -> Optional[int]:
     original = record.get("original")
     if not isinstance(original, dict):
         return None
-    raw = original.get("amount")
-    if raw is None or isinstance(raw, bool):
-        return None
-    try:
-        cents = Decimal(str(raw)) * 100
-    except (ArithmeticError, ValueError):   # every decimal error (InvalidOperation, Overflow, ...) reads as unavailable
-        return None
-    # The size check comes before anything that builds the integer: a huge but in-range value would otherwise make
-    # an integer too long to serialise, or take minutes to build.
-    if not cents.is_finite() or abs(cents) > MAX_CENTS or cents != cents.to_integral_value():
-        return None
-    return int(cents)
+    return amount_cents(original.get("amount"))
 
 
 def report_fields(record: Dict[str, Any]) -> Dict[str, Any]:

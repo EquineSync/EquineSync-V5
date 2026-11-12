@@ -335,7 +335,7 @@ function ScopedExpenses() {
                       </a>
                     ) : <span className="text-[12px] text-equine-inkMuted">No receipt</span>}
                     {(correctionsEnabled || carriesCorrectionState(record)) && (
-                      <button type="button" onClick={() => setCorrecting(record)} className="text-[12px] text-equine-navy hover:text-equine-lilac" data-testid={`expense-correct-${record.id}`}>
+                      <button type="button" onClick={() => setCorrecting(record)} className="text-[12px] text-equine-navy hover:underline" data-testid={`expense-correct-${record.id}`}>
                         Correct
                       </button>
                     )}

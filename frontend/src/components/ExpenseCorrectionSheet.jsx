@@ -98,8 +98,10 @@ export default function ExpenseCorrectionSheet({ record, fields, onSubmit, onClo
               const wrapperCls = f.full ? "sm:col-span-2" : "";
               if (f.kind === "select") {
                 const opts = [...new Set([...f.opts, form[f.key]].filter(Boolean))].map((o) => ({ v: o, l: o.replace(/_/g, " ") }));
+                // No option is blank, so a blank value is never a choice: Radix Select can fire onValueChange("") on
+                // its own mount, which would otherwise send the field as cleared.
                 return <div key={f.key} className={wrapperCls}>
-                  <Select label={f.label} value={form[f.key]} onChange={(v) => update(f.key, v)} options={opts} testid={`expense-correct-${f.key}`} />
+                  <Select label={f.label} value={form[f.key]} onChange={(v) => { if (v !== "") update(f.key, v); }} options={opts} testid={`expense-correct-${f.key}`} />
                 </div>;
               }
               const common = { value: form[f.key], onChange: (e) => update(f.key, e.target.value), placeholder: f.placeholder,
