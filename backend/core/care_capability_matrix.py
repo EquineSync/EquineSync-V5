@@ -277,7 +277,9 @@ ACTIONS: Tuple[Action, ...] = (
     # ---------------- FF-10 clinical ----------------
     Action("medication_order", "FF-10", ("FF-10-R001",), "Record a medication order", CURRENT,
            _r("POST /api/medications"),
-           "medication_orders.require_order_writer: barn staff only, no provider writes; horse in scope "
+           "medication_orders.require_order_writer: barn staff only, no provider writes (with CARE_ORDER_AUTHORS_ENABLED, "
+           "founder C55: medication_orders.order_author_basis, the horse's barn management, its trainer, a vet with a "
+           "grant on it, or its owner side); horse in scope "
            "(one path for the route and an accepted provider recommendation, 20b)",
            ("medications",)),
     Action("medication_administration", "FF-10", ("FF-10-R002", "FF-10-R003"),

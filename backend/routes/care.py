@@ -506,6 +506,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return await medication_orders.create_medication_order(
             db, user, horse={"id": body.horse_id}, fields=body.model_dump(exclude={"horse_id"}))
 
+    @router.get("/care/order-entry")
+    async def order_entry(horse_id: str, user=Depends(get_current_user)):
+        # C54 quick entry: whether the horse profile offers the order form to this person (404 while the switch is off).
+        if not medication_orders.quick_entry_enabled():
+            raise HTTPException(404, "Not found")
+        return await medication_orders.quick_entry(db, user, horse_id)
+
     @router.get("/medication-logs")
     async def list_med_logs(medication_id: Optional[str] = None, user=Depends(get_current_user)):
         if is_provider_user(user):

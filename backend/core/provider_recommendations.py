@@ -402,16 +402,9 @@ async def _may_ask_again(db, user: Dict[str, Any], horse: Dict[str, Any], kind: 
                                           "status": DECLINED}, {"_id": 0, "decided_at": 1}).sort("decided_at", -1).to_list(1)
     if not declined or not declined[0].get("decided_at"):
         return
-    since = declined[0]["decided_at"]
-    visits = await db.provider_visits.find(
-        {"provider_user_id": user.get("id"), "horse_ids": horse.get("id"), "status": {"$ne": "cancelled"},
-         "results": {"$elemMatch": {"horse_id": horse.get("id"), "outcome": "completed", "recorded_at": {"$gt": since}}}},
-        {"_id": 0, "results": 1}).sort("created_at", -1).to_list(50)
-    for visit in visits:
-        mine = sorted((r for r in visit.get("results") or [] if r.get("horse_id") == horse.get("id")),
-                      key=lambda r: r.get("version") or 0)
-        if mine and mine[-1].get("outcome") == "completed" and str(mine[0].get("recorded_at") or "") > since:
-            return
+    from core.provider_visits import completed_visit_since   # shared with Providers 5b's access requests
+    if await completed_visit_since(db, user.get("id"), horse.get("id"), declined[0]["decided_at"]):
+        return
     raise HTTPException(409, f"Your last {KIND_LABELS[kind].lower()} recommendation for this horse was declined. You can "
                              "recommend it again after your next completed visit with this horse.")
 

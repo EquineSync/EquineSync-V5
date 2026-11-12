@@ -90,6 +90,9 @@ function Notes({ row, texts }) {
 // it is under review.
 const DOSE_OUTCOME = { done: "Given", refused: "Refused", skipped: "Not given", partial: "Partly given",
   issue: "Problem recorded" };
+// Founder C58: where the server sends the word (CARE_DOSE_OUTCOMES_ENABLED), it is said as the founder put it.
+const doseWord = (d) => (typeof d.outcome_word === "string" && d.outcome_word
+  ? d.outcome_word.charAt(0).toUpperCase() + d.outcome_word.slice(1) : label(DOSE_OUTCOME, d.outcome));
 // A supplement row: the feed's outcome, as the completion records the whole feed and never each supplement.
 const FEED_OUTCOME = { done: (f) => `Given with the ${f}`, skipped: (f) => `The ${f} was not given`,
   refused: (f) => `The ${f} was refused`, partial: (f) => `The ${f} was partly given`,
@@ -106,7 +109,7 @@ function DoseRow({ d }) {
       <span className="font-medium">{typeof d.medication === "string" && d.medication ? d.medication : "Medication"}</span>
       {amount && <Field name="Dose">{amount}</Field>}
       {typeof d.route === "string" && d.route && <Field name="Route">{d.route}</Field>}
-      <Field name="Outcome">{d.kind === "supplement" ? feedOutcome(d) : label(DOSE_OUTCOME, d.outcome)}{d.corrected ? " (corrected)" : ""}</Field>
+      <Field name="Outcome">{d.kind === "supplement" ? feedOutcome(d) : doseWord(d)}{d.corrected ? " (corrected)" : ""}</Field>
       <span className="text-equine-inkMuted">
         By {typeof who.name === "string" && who.name ? who.name : "a person whose name is not recorded"}
         {typeof who.profile_type === "string" && who.profile_type ? `, ${who.profile_type}` : ""}

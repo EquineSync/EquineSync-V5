@@ -144,9 +144,10 @@ REDACTIONS: Dict[str, Dict[str, Any]] = {
 }
 REDACTION_KEYS = tuple(REDACTIONS)
 # Who a redaction hides can also sit inside an object on the horse: the owner who set the emergency veterinary
-# authorization (routes/safeguarding.py, owner-only) is named on it. Dropped with the redaction, and the object kept.
+# authorization (routes/safeguarding.py, owner-only) is named on it, and whether they set it as a minor owner's guardian
+# (set_as, FF-10-R008), which says the owner is a minor. Dropped with the redaction, and the object kept.
 NESTED_REDACTIONS: Dict[str, Dict[str, tuple]] = {
-    "owner_identity": {"emergency_vet_authorization": ("updated_by_name", "updated_by_user_id")},
+    "owner_identity": {"emergency_vet_authorization": ("updated_by_name", "updated_by_user_id", "set_as")},
 }
 
 # What can never be withheld from a granted view (FD-27 no-hide rule). These
@@ -580,6 +581,15 @@ async def extend(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], ends_a
                   "grantee_user_id": grant_row.get("grantee_user_id"), "previous_ends_at": grant_row["ends_at"],
                   "ends_at": iso(new_end)},
     )
+    # Providers 5b: approving a provider's request for more time is this extension, so it answers any open request on
+    # this access, with the date given. Here, not in a route, so every way of extending answers it. Never fails this:
+    # the extension is saved and audited by now.
+    try:
+        from core import provider_access_requests
+        await provider_access_requests.answer_with_extension(db, grant_row, new_end, actor, current)
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.getLogger(__name__).exception("Access requests on %s were not answered", grant_row.get("id"))
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
 
 
@@ -751,8 +761,13 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
             row["provider_name"] = safe_name(row["provider_name"], fallback=None)
         return {**row, **({"attribution": pv.attribution(n)} if named else {})}
 
+    # A note on a profile merged into this horse stays there (C93) and is read through it, where its merge would have
+    # moved it: what this share showed when such notes moved (lead, 11 Nov 2026).
+    from core.horse_merge_preview import merged_away
+    merged = await merged_away(db, horse_id)
+    note_query = {"$or": [{"horse_id": horse_id}, *merged]} if merged else {"horse_id": horse_id}
     notes = [without_account_ids(shared_note(n)) for n in await capped(
-        "provider_visit_notes", db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 100)]
+        "provider_visit_notes", db.provider_visit_notes.find(note_query, {"_id": 0}).sort("created_at", -1), 100)]
     # 14a: the provider visits completed on this horse, by horse_id like the notes (agreed with HLC, 9 Nov 2026):
     # structured facts and who made each, never the provider's words. Only with the switch on.
     visits = [{"id": v.get("id"), "completed_at": v.get("completed_at"),

@@ -153,6 +153,17 @@ test("C81: a pass that fails offers Continue, and a finished run isn't driven", 
   expect(api.post).not.toHaveBeenCalled();
 });
 
+test("C93: the preview says what stays on the old profile, and that it stays linked from this horse", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: {},
+    stays: { provider_visit_notes: 1 }, name_only_note: "Older records stay." } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  expect(await screen.findByTestId("merge-stays")).toHaveTextContent("records of work done, stay on the old profile, linked from this horse.");
+  expect(screen.getByTestId("merge-stays")).not.toHaveTextContent("show on this horse");
+});
+
 test("C81: choosing a duplicate shows what the merge would move and refuse, and nothing while the server doesn't offer it", async () => {
   mockLoads(identity());
   const real = api.get.getMockImplementation();

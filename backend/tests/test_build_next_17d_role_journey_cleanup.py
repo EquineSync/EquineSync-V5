@@ -83,7 +83,8 @@ def test_messaging_entry_separates_accepted_participants_from_operational_compos
 
 def test_personal_invoice_receipts_use_authenticated_scope_instead_of_static_role_grants():
     app = _read(FRONTEND / "App.js")
-    authenticated_shell = app.index('<Route element={<Protected><AppShell /></Protected>}>')
+    # The signed-in shell, behind the payment gate since 10 Nov 2026 (components/PaymentGate.jsx).
+    authenticated_shell = app.index('<Route element={<Protected><PaymentGate><AppShell /></PaymentGate></Protected>}>')
     for path, kind in [("/billing/invoices/:invoiceId", "barn"), ("/billing/provider-invoices/:invoiceId", "provider")]:
         receipt = f'<Route path="{path}" element={{<InvoicePaymentReturn kind="{kind}" />}} />'
         assert app.index(receipt) > authenticated_shell
