@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { AlertTriangle, CalendarDays, Download, FileSpreadsheet, FileText, HeartPulse, RefreshCw, Stethoscope, Users } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate, activeBarn } from "../../lib/api";
+import { DOCUMENT_UPLOAD, documentFileProblem, documentUploadHint, storedFileFacts } from "../../lib/uploadLimits";
 import { Card, PageHeader, SectionEyebrow, Stat, StatusPill } from "../../components/Primitives";
 import LastSyncedBadge from "../../components/today/LastSyncedBadge";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
@@ -707,26 +708,28 @@ const ProviderDocumentsCard = ({ state, horses }) => {
             </select>
             <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title (optional)" className="input-luxe" data-testid="provider-document-title" />
             <div className="flex items-center gap-2">
-              <input type="file" accept="application/pdf,image/jpeg,image/png" disabled={!files.ready||files.busy} onChange={async event=>{const chosen=event.target.files?.[0];event.target.value="";if(chosen){const current=scope.capture();try{const saved=await files.preserve(chosen);if(current())setFile(saved);}catch(error){if(current())toast.error(error.message);}}}} className="text-[12px]" data-testid="provider-document-file" />
+              <input type="file" accept={DOCUMENT_UPLOAD.accept} aria-label={`Document file (${documentUploadHint})`} aria-describedby="provider-document-file-hint" disabled={!files.ready||files.busy} onChange={async event=>{const chosen=event.target.files?.[0];event.target.value="";const problem=documentFileProblem(chosen);if(problem){toast.error(problem);return;}if(chosen){const current=scope.capture();try{const saved=await files.preserve(chosen);if(current())setFile(saved);}catch(error){if(current())toast.error(error.message);}}}} className="text-[12px]" data-testid="provider-document-file" />
               <button type="submit" disabled={editor.disabled || files.busy || !files.ready} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-document-upload">
                 {busy ? "Uploading" : "Upload"}
               </button>
             </div>
+            <p id="provider-document-file-hint" className="md:col-span-4 text-[11px] text-equine-inkMuted" data-testid="provider-document-file-hint">{documentUploadHint}</p>
           </form></fieldset>{files.files.map(retained=><div key={retained.attachment_id} className="text-sm">{retained.name} · {retained.state}<button type="button" className="underline ml-2" disabled={editor.disabled} onClick={()=>setFile(retained)}>Use this file</button><button type="button" className="underline ml-2" disabled={editor.disabled||files.busy} onClick={async()=>{const current=scope.capture();try{await files.remove(retained.attachment_id);if(current()&&file?.attachment_id===retained.attachment_id)setFile(null);}catch(error){if(current())toast.error(error.message);}}}>Discard private file</button></div>)}
           <div ref={documentsRef} tabIndex={-1} role="group" aria-label="Your documents" data-testid="provider-document-card-list">
           {items.length === 0 ? (
-            <div className="text-[13px] text-equine-inkMuted">No documents yet. PDF, JPEG, or PNG up to 20 MB, on the horses you hold grants for.</div>
+            <div className="text-[13px] text-equine-inkMuted">No documents yet. {documentUploadHint}, on the horses you hold grants for.</div>
           ) : (
             <div className="space-y-2">
               {items.map((doc) => (
                 <div key={doc.id} className="flex items-center justify-between gap-3 rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-3" data-testid={`provider-document-${doc.id}`}>
                   <div className="min-w-0">
                     <div className="text-equine-ink text-[14px] truncate">{doc.title || doc.filename}</div>
-                    <div className="text-[12px] text-equine-inkMuted">{doc.horse_name} · {DOCUMENT_KIND_LABEL[doc.kind] || labelFor(doc.kind)} · {fmtDate(doc.uploaded_at || doc.created_at)} · {labelFor(doc.status)}</div>
+                    <div className="text-[12px] text-equine-inkMuted">{doc.horse_name} · {DOCUMENT_KIND_LABEL[doc.kind] || labelFor(doc.kind)} · {doc.uploaded_at ? `received ${fmtDate(doc.uploaded_at)}` : `started ${fmtDate(doc.created_at)}`} · {labelFor(doc.status)}</div>
+                    {storedFileFacts(doc) && <div className="text-[12px] text-equine-inkMuted truncate" data-testid={`provider-document-stored-${doc.id}`}>{storedFileFacts(doc)}</div>}
                   </div>
                   <div className="flex items-center gap-2">
-                    {doc.status === "uploaded" && <button type="button" onClick={() => open(doc)} className="btn-secondary text-[12px]">Open</button>}
-                    <button type="button" onClick={() => setArchiving(doc)} className="btn-secondary text-[12px]" data-testid={`provider-document-archive-${doc.id}`}>Archive</button>
+                    {doc.status === "uploaded" && <button type="button" onClick={() => open(doc)} aria-label={`Open ${doc.title || doc.filename}`} className="btn-secondary text-[12px]">Open</button>}
+                    <button type="button" onClick={() => setArchiving(doc)} aria-label={`Archive ${doc.title || doc.filename}`} className="btn-secondary text-[12px]" data-testid={`provider-document-archive-${doc.id}`}>Archive</button>
                   </div>
                 </div>
               ))}

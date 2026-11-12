@@ -1,7 +1,7 @@
 """Explicit transition commands with exact current records and held outcomes."""
 from contextvars import ContextVar
 from fastapi import Depends,HTTPException,Response
-from core import care_editor_commands as ce, barn_joining as bj, horse_moves as hm
+from core import care_editor_commands as ce, barn_joining as bj, horse_moves as hm, paywall_gate
 from core import recovery_transition_editors as recovery
 from core.editor_commands import identity,receipt_view,validate_projection
 
@@ -57,6 +57,9 @@ def register_barn(router,db,get_current_user,namespace):
             actual=await db.users.find_one({'id':user['id']},{'_id':0}) or user
             if name in {'barn_create','barn_join'} and action!='withdraw':bj._require_private(actual)
             if action=='create' and (barn_scope_role(actual) not in bj.CREATOR_ROLES or bj._is_minor(actual)):raise HTTPException(403,'Only an eligible adult account can create a facility.')
+            # Founder, 10 Nov 2026 (core/paywall_gate.py): the same refusal as /barn-access/create, here so no receipt is
+            # left pending for a facility an owner with no paid plan in force cannot make.
+            if action=='create' and await paywall_gate.payment_required(db,actual):raise HTTPException(paywall_gate.STATUS_CODE,paywall_gate.DETAIL)
             payload={k:v for k,v in body.items() if k not in {'request_id','confirmed'}}
             if model:
                 try:model(**payload)

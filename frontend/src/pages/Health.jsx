@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api, fmtDate, fmtTime, money } from "../lib/api";
 import { withMergedHorses } from "../lib/ownerNeeded";
+import { failureKind } from "../lib/readFailure";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Stethoscope, Hammer, Calendar, Activity } from "lucide-react";
 
@@ -30,22 +31,50 @@ const UpcomingRow = ({ task, horseLookup, icon: Icon }) => {
   );
 };
 
+// FF-10-R009: loading, a failed read and an empty list each say so; only a read that succeeded and found nothing says
+// there is nothing. A failed read is never shown as "No vet records yet."
+const Listed = ({ items, failed, what, empty, onRetry, children }) => {
+  if (failed === "refused") return (
+    <div role="status" className="text-equine-inkMuted text-[13px] py-4" data-testid={`health-refused-${what.replace(/ /g, "-")}`}>
+      These {what} aren't available to you.
+    </div>
+  );
+  if (failed) return (
+    <div role="alert" className="text-equine-clay text-[13px] py-4 flex items-center gap-3 flex-wrap" data-testid={`health-failed-${what.replace(/ /g, "-")}`}>
+      These {what} could not be loaded. Check your connection before assuming there are none.
+      <button type="button" className="btn-secondary min-h-[44px]" onClick={onRetry}>Try again</button>
+    </div>
+  );
+  if (items === undefined) return <div role="status" className="text-equine-inkMuted text-[13px] py-6 text-center">Loading…</div>;
+  if (items.length === 0) return empty;
+  return children;
+};
+
 export default function Health() {
-  const [vet, setVet] = useState([]);
-  const [farrier, setFarrier] = useState([]);
-  const [injuries, setInjuries] = useState([]);
-  const [upcoming, setUpcoming] = useState([]);
+  const [vet, setVet] = useState(undefined);
+  const [farrier, setFarrier] = useState(undefined);
+  const [injuries, setInjuries] = useState(undefined);
+  const [upcoming, setUpcoming] = useState(undefined);
   const [horses, setHorses] = useState({});
+  const [failed, setFailed] = useState({});
+  const [attempt, setAttempt] = useState(0);
+  const retry = () => setAttempt((n) => n + 1);   // reads only: nothing here writes
 
   useEffect(() => {
-    api.get("/vet-records").then((r) => setVet(r.data)).catch(() => {});
-    api.get("/farrier-history").then((r) => setFarrier(r.data)).catch(() => setFarrier([]));
-    api.get("/injuries").then((r) => setInjuries(r.data)).catch(() => {});
+    let live = true;
+    setFailed({});   // a retry shows "Loading…" until each read answers again
+    const fail = (name) => (err) => { if (live) setFailed((f) => ({ ...f, [name]: failureKind(err) })); };
+    const got = (name, assign) => (r) => { if (!live) return; assign(Array.isArray(r?.data) ? r.data : []); setFailed((f) => ({ ...f, [name]: false })); };
+    api.get("/vet-records").then(got("vet", setVet)).catch(fail("vet"));
+    api.get("/farrier-history").then(got("farrier", setFarrier)).catch(fail("farrier"));
+    api.get("/injuries").then(got("injuries", setInjuries)).catch(fail("injuries"));
     api.get("/horses", withMergedHorses()).then((r) => {
+      if (!live) return;
       const map = {};
       (r.data || []).forEach((h) => { map[h.id] = h; });
       setHorses(map);
-    }).catch(() => {});
+      setFailed((f) => ({ ...f, horses: false }));
+    }).catch(fail("horses"));
     // Pull upcoming vet + farrier from the unified engine (next 30 days)
     const start = new Date().toISOString();
     const end = new Date(Date.now() + 30 * 86400000).toISOString();
@@ -53,12 +82,15 @@ export default function Health() {
       api.get(`/tasks?category=vet&start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`),
       api.get(`/tasks?category=farrier&start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`),
     ]).then(([v, f]) => {
+      if (!live) return;
       const merged = [...(v.data.items || []), ...(f.data.items || [])]
         .filter((t) => t.status !== "completed" && t.status !== "skipped" && t.status !== "cancelled")
         .sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at));
       setUpcoming(merged);
-    }).catch(() => setUpcoming([]));
-  }, []);
+      setFailed((x) => ({ ...x, upcoming: false }));
+    }).catch(fail("upcoming"));
+    return () => { live = false; };
+  }, [attempt]);
 
   return (
     <div data-testid="health-page">
@@ -75,31 +107,44 @@ export default function Health() {
             <Calendar strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
             <h2 className="font-display text-2xl text-equine-ink">Upcoming visits</h2>
           </div>
-          <StatusPill tone="info">{upcoming.length} scheduled</StatusPill>
+          <StatusPill tone={failed.upcoming === "failed" ? "warning" : "info"}>
+            {failed.upcoming === "refused" ? "Not available" : failed.upcoming ? "Not loaded"
+              : upcoming === undefined ? "Loading" : `${upcoming.length} scheduled`}
+          </StatusPill>
         </div>
-        {upcoming.length === 0 ? (
+        {failed.horses === "refused" && (
+          <p role="status" className="text-[12.5px] text-equine-inkMuted mb-2" data-testid="health-refused-horses">
+            Horse names aren't available to you, so records below may say "Horse".
+          </p>
+        )}
+        {failed.horses === "failed" && (
+          <p role="status" className="text-[12.5px] text-equine-clay mb-2" data-testid="health-failed-horses">
+            Horse names could not be loaded, so records below may say "Horse".
+            <button type="button" className="btn-secondary min-h-[44px] ml-3" onClick={retry}>Try again</button>
+          </p>
+        )}
+        <Listed items={upcoming} failed={failed.upcoming} what="visits" onRetry={retry} empty={
           <div className="text-equine-inkMuted text-[13px] py-6 text-center italic">
             No vet or farrier visits scheduled in the next 30 days.
           </div>
-        ) : (
-          upcoming.map((t) => (
+        }>
+          {(upcoming || []).map((t) => (
             <UpcomingRow
               key={t.id}
               task={t}
               horseLookup={horses}
               icon={t.category === "vet" ? Stethoscope : Hammer}
             />
-          ))
-        )}
+          ))}
+        </Listed>
       </Card>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Recent vet records</h2>
-          {vet.length === 0 && (
-            <div className="text-equine-inkMuted text-[13px] py-6 text-center">No vet records yet.</div>
-          )}
-          {vet.slice(0, 12).map((v) => (
+          <Listed items={vet} failed={failed.vet} what="vet records" onRetry={retry}
+            empty={<div className="text-equine-inkMuted text-[13px] py-6 text-center">No vet records yet.</div>}>
+          {(vet || []).slice(0, 12).map((v) => (
             <div key={v.id} className="py-3 hairline">
               <div className="flex items-center justify-between">
                 <div>
@@ -108,7 +153,7 @@ export default function Health() {
                   </div>
                   <div className="text-[12.5px] text-equine-inkMuted">
                     {fmtDate(v.date)}{v.vet_name ? ` · ${v.vet_name}` : ""}
-                    {v.source === "task_engine" && <span className="ml-2 text-equine-lilac text-[10.5px] uppercase tracking-[0.18em]">via engine</span>}
+                    {v.source === "task_engine" && <span className="ml-2 text-equine-inkMuted text-[10.5px] uppercase tracking-[0.18em]">via engine</span>}
                   </div>
                 </div>
                 <div className="text-right">
@@ -117,24 +162,25 @@ export default function Health() {
                 </div>
               </div>
               {v.follow_up_due && (
-                <div className="text-[11.5px] text-equine-lilac mt-1.5">
+                <div className="text-[11.5px] text-equine-navy mt-1.5">
                   Follow-up scheduled · {fmtDate(v.follow_up_due)}
                 </div>
               )}
             </div>
           ))}
+          </Listed>
         </Card>
 
         <Card data-testid="farrier-history-card">
           <h2 className="font-display text-2xl mb-4 text-equine-ink flex items-center gap-2">
             <Hammer className="w-4 h-4 text-equine-navy" /> Farrier history
           </h2>
-          {farrier.length === 0 ? (
+          <Listed items={farrier} failed={failed.farrier} what="farrier visits" onRetry={retry} empty={
             <div className="text-equine-inkMuted text-[13px] py-6 text-center italic">
               Farrier visits will appear here automatically when completed.
             </div>
-          ) : (
-            farrier.slice(0, 12).map((f) => (
+          }>
+            {(farrier || []).slice(0, 12).map((f) => (
               <div key={f.id} className="py-3 hairline">
                 <div className="flex items-center justify-between">
                   <div>
@@ -150,24 +196,23 @@ export default function Health() {
                   <div className="text-right">
                     {f.cost > 0 && <div className="text-equine-inkMuted text-[13px]">{money(f.cost)}</div>}
                     {f.next_visit_due && (
-                      <div className="text-[11px] text-equine-lilac">next {fmtDate(f.next_visit_due)}</div>
+                      <div className="text-[11px] text-equine-navy">next {fmtDate(f.next_visit_due)}</div>
                     )}
                   </div>
                 </div>
                 {f.trim_notes && <div className="text-[12px] text-equine-inkMuted mt-1 italic">{f.trim_notes}</div>}
               </div>
-            ))
-          )}
+            ))}
+          </Listed>
         </Card>
 
         <Card className="lg:col-span-2">
           <h2 className="font-display text-2xl mb-4 text-equine-ink flex items-center gap-2">
             <Activity className="w-4 h-4 text-equine-navy" /> Injuries & rehab
           </h2>
-          {injuries.length === 0 && (
-            <div className="text-equine-inkMuted text-[13px] py-6 text-center">No active injuries.</div>
-          )}
-          {injuries.map((i) => (
+          <Listed items={injuries} failed={failed.injuries} what="injuries" onRetry={retry}
+            empty={<div className="text-equine-inkMuted text-[13px] py-6 text-center">No active injuries.</div>}>
+          {(injuries || []).map((i) => (
             <div key={i.id} className="py-3 hairline">
               <div className="flex items-center justify-between mb-1">
                 <div className="text-equine-ink">{i.horse_name} — {i.title}</div>
@@ -177,10 +222,11 @@ export default function Health() {
               </div>
               <div className="text-[12.5px] text-equine-inkMuted">{i.description}</div>
               {i.rehab_plan && (
-                <div className="text-[12.5px] text-equine-lilac mt-1.5">Plan: {i.rehab_plan}</div>
+                <div className="text-[12.5px] text-equine-inkMuted mt-1.5">Plan: {i.rehab_plan}</div>
               )}
             </div>
           ))}
+          </Listed>
         </Card>
       </div>
     </div>

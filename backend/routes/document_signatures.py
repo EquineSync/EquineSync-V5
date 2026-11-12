@@ -130,6 +130,17 @@ def _projection(doc: Dict[str, Any]) -> Dict[str, Any]:
     return project_document_record(doc, include_provider_refs=False)
 
 
+def _manager_request_row(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Barn management's list row. FF-30-R006 (behind COMMS_FEATURES=docusign_send): a request sent to each
+    guardian also says how many copies went and how many did not (counts, never who), so the rest can be sent."""
+    from core import docusign_envelopes, guardian_envelopes  # call time: harnesses stub core modules
+    projected = _projection(doc)
+    summary = guardian_envelopes.copy_summary(doc) if docusign_envelopes.enabled() else None
+    if summary:
+        projected["guardian_copies"] = summary
+    return projected
+
+
 def _owner_document_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
     projected = _projection(doc)
     return {
@@ -441,6 +452,13 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             *[_owner_document_projection(row) for row in request_rows],
             *[_owner_form_projection(row) for row in form_rows],
         ]
+        from core import signer_copies  # call time: harnesses stub core modules
+        if signer_copies.enabled():
+            # FF-30-R013: which requests have a copy this person was sent whose exact text can be read back.
+            readable = await signer_copies.readable_ids(database, requests=request_rows, user_id=str(user.get("id") or ""))
+            for doc in documents:
+                if doc["kind"] == "document_request":
+                    doc["sent_text_available"] = doc["id"] in readable
         documents.sort(
             key=lambda row: str(row.get("updated_at") or row.get("created_at") or ""),
             reverse=True,
@@ -450,6 +468,28 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             "live_signing_enabled": False,
             "provider_live_activation": "disabled",
         }
+
+    @router.get("/owner-portal/documents/{request_id}/sent-text")
+    async def owner_portal_sent_text(request_id: str, user=Depends(get_current_user)):
+        """FF-30-R013 / R002 (COMMS_FEATURES=signer_document_copies; 404 while off): the exact agreement text the
+        copy this person was sent was made from, hash-checked. Only a request My Documents shows them, and only
+        their own copy."""
+        from core import signer_copies
+        if not signer_copies.enabled():
+            raise HTTPException(status_code=404, detail="Not found")
+        if (user or {}).get("role") not in OWNER_DOCUMENT_ROLES:
+            raise HTTPException(status_code=403, detail="Permission denied")
+        clauses = _owner_document_access_clauses(user)
+        doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
+            barn_filter(user, {"id": request_id, "guardian_envelope_of": {"$exists": False}, "$or": clauses}),
+            {"_id": 0},
+        ) if clauses else None
+        if not doc:
+            raise HTTPException(status_code=404, detail="Not found")
+        try:
+            return await signer_copies.read(database, request=doc, user_id=str(user.get("id") or ""))
+        except signer_copies.SignerCopyError as refused:
+            raise HTTPException(status_code=refused.status, detail={"code": refused.code, "message": refused.message})
 
     @router.get("/document-signatures/templates")
     async def list_document_templates(user=Depends(get_current_user)):
@@ -504,7 +544,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             barn_filter(user, {"guardian_envelope_of": {"$exists": False}}),
             {"_id": 0},
         ).sort("created_at", -1).to_list(500)
-        return {"requests": [_projection(row) for row in rows]}
+        return {"requests": [_manager_request_row(row) for row in rows]}
 
     @router.post("/document-signatures/requests")
     async def create_document_request(

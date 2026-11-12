@@ -1,0 +1,187 @@
+"""Payment before access for a self-serve horse owner.
+
+Founder, 10 Nov 2026: "we need to collect payment info before access is granted". A horse owner who signed up on
+the public sign-up page onto a paid owner plan, in their own private workspace, reaches the product only once that
+workspace has an active, trialing or past-due subscription on a paid plan. Stripe Checkout's 14-day trial collects
+the card, so a trialing subscription counts. Until then the routers mounted behind the facility gate (core.tenancy,
+PRODUCT_FACILITY_DEPS) and barn creation (by route and by editor command) answer 402 ``payment_required``, and the app
+sends them to billing. Routers mounted without that gate (horses, tasks, dashboard and others; lead, 12 Nov 2026) still
+answer their reads; whether to gate those is with the lead.
+
+Lead's rulings, 10 Nov 2026 (from the founder's words):
+- the horse-owner dunning carve-out (core.tenancy) is for paying customers who fall behind, not accounts that never
+  paid;
+- "free" (the Invited Horse Owner Portal) is never a self-serve choice; it is for owners a barn invites, so a "free"
+  subscription does not count as paid here.
+
+Paid status is read from the workspace's subscriptions only, never the user row: sign-up leaves the user row at
+"pending_payment" and nothing moves it, and the legacy /membership/start-trial can set it to "trialing" with no card.
+
+A workspace with a paid plan in force now (active, trialing or past due) is let in. Once that ends, it is let in only
+if money was actually collected for it at some point (or EquineSync comped it): it then falls through to the dunning
+rules in core.tenancy, where a horse owner keeps their data, since the carve-out is for paying customers who fall
+behind. A trial that ended without a charge (cancelled in the trial, or the card failed at its end) is refused again.
+
+Never gated: platform roles (with or without a privileged session), barn staff, invited owners, an owner whose barn
+is no longer their own workspace, parents and guardians, limited trials, riders, providers, trainers and facility
+owners, and legacy accounts with no sign-up source.
+
+Emergency off switch: ``PAYWALL_GATE_DISABLED=1`` stops every refusal this gate makes (no 402, /auth/me reports
+``payment_required: false``, a "free" sign-up and checkout are allowed again), so a wrong refusal never needs a code
+change to undo. It does not bring back the app's old redirect of a ``pending_payment`` user row to billing: that row is
+never updated after checkout, so the redirect sent paying owners to billing at every sign-in, and it stays removed.
+"""
+from __future__ import annotations
+
+import os
+from typing import Any, Dict, Mapping, Optional
+
+from core.billing_provisioning import PLAN_CATALOG
+from core.billing_workspace import personal_workspace_id
+from core.limited_trial import is_limited_trial_account, is_limited_trial_path
+from core.permissions import PLATFORM_ROLES, platform_role
+from core.entitlements import normalize_subscription_status
+from core.store_subscriptions import is_active
+
+DISABLE_ENV = "PAYWALL_GATE_DISABLED"
+STATUS_CODE = 402
+DETAIL = {"code": "payment_required",
+          "message": "Add a payment method to start using EquineSync. Your plan's free trial starts once you do."}
+
+# The paid self-serve owner plans this gate covers: the plan every public horse-owner sign-up now records (the one it
+# names, or DEFAULT_OWNER_PLAN when it names none; naming "free" is refused). An account recorded on "free" is not
+# gated: older accounts and limited trials. A self-serve owner who picks "free" at the plan step keeps their paid plan
+# on the user row, and a "free" subscription never counts as paid, so they stay gated.
+GATED_PLANS = frozenset({"individual_owner", "private_owner_plus"})
+DEFAULT_OWNER_PLAN = "individual_owner"   # the sign-up page's recommended owner plan (Signup.jsx ROLE_TO_PLAN)
+# A plan with no price and no Stripe product (as routes/subscriptions.py's LOCAL_FREE_TIERS reads the catalog).
+FREE_PLANS = frozenset(
+    tier["tier_code"] for tier in PLAN_CATALOG
+    if not tier.get("stripe_provisioned") and not tier.get("contact_sales")
+    and (tier.get("monthly_price_cents") or 0) == 0)
+# Evidence that money was collected and kept: Stripe's subscription payments (db.payments, written on invoice.paid and
+# invoice_payment.paid since August, with each refund and dispute written back onto the payment), and the ledger's
+# "paid" facts (core/subscription_payment_ledger.py, since 27 Oct 2026: an invoice with money taken, a store purchase
+# or renewal outside a trial).
+LEDGER_COLLECTION = "subscription_payment_ledger"
+LEDGER_PAID = "paid"
+LEDGER_REFUNDED = "refunded"
+# Lead's ruling, 10 Nov 2026: "paid once" means at least one payment whose money was kept, judged per payment. A
+# payment fully refunded, or under a lost or still-open dispute, does not count; a partial refund, a won dispute and a
+# closed inquiry do. One refunded month never cancels another payment that was kept.
+DISPUTE_NOT_KEPT = frozenset({"lost", "needs_response", "under_review", "warning_needs_response",
+                              "warning_under_review", "charge_refunded"})
+_SCAN = 500   # payments or ledger facts read per workspace; a self-serve owner has a few dozen at most
+COMP_PROVIDER = "comped"   # core.comped_plans.PROVIDER (not imported: that module reaches core.tenancy)
+SIGNUP_DETAIL = {"code": "plan_required",
+                 "message": "Choose an owner plan to create your account. The free plan is for owners a barn invites."}
+# Stripe keeps a subscription past_due for weeks after a failed charge, the trial's first charge included, so past_due
+# counts as paid only for a workspace that was once charged.
+
+
+def disabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    value = ((env if env is not None else os.environ).get(DISABLE_ENV) or "").strip().lower()
+    return value in ("1", "true", "yes", "on")
+
+
+def applies_to(user: Optional[Dict[str, Any]]) -> bool:
+    """Whether this account is a self-serve horse owner on a paid owner plan in their own workspace. Pure: no reads."""
+    if not user or disabled():
+        return False
+    if (user.get("role") or "").strip().lower() != "horse_owner":
+        return False
+    if user.get("signup_source") != "marketplace" or user.get("workspace") != "private":
+        return False
+    if not user.get("id") or user.get("barn_id") != personal_workspace_id(user):
+        return False
+    plan = (user.get("subscription_plan_code") or user.get("membership_tier") or "").strip().lower()
+    if plan not in GATED_PLANS or is_limited_trial_account(user):
+        return False
+    # Platform staff are never gated, with or without a privileged session: without one, the route's own refusal
+    # (no_session, step_up_required) must reach the app, not a 402 that sends an operator to billing.
+    return platform_role(user) not in PLATFORM_ROLES
+
+
+def refuses_signup_tier(role: Optional[str], tier: Optional[str], enrollment_path: Optional[str]) -> bool:
+    """A public horse-owner sign-up naming any plan but a gated owner plan: "free" (ruling (b)), or another role's or a
+    legacy tier, which this gate would not cover. A limited trial keeps its own plan."""
+    if disabled() or (role or "").strip().lower() != "horse_owner":
+        return False
+    if (tier or "").strip().lower() in GATED_PLANS:
+        return False
+    return not is_limited_trial_path(enrollment_path, "horse_owner")
+
+
+def default_signup_tier(role: Optional[str], enrollment_path: Optional[str]) -> str:
+    """The plan recorded for a public sign-up that names none. Lead's ruling, 10 Nov 2026: only an invitation (an
+    invited owner, or an account a trainer or barn makes, none of which come through /auth/signup) lands on the $0
+    plan, so a self-serve horse owner who names no plan is put on the owner plan and gated until they pay. A limited
+    trial keeps "free", and with the gate off this is the server's old default."""
+    if disabled() or (role or "").strip().lower() != "horse_owner" or is_limited_trial_path(enrollment_path, "horse_owner"):
+        return "free"
+    return DEFAULT_OWNER_PLAN
+
+
+async def _in_force_status(db, workspace_id: str) -> Optional[str]:
+    """The status of the workspace's subscription when it is in force on a paid plan, else None."""
+    barn = await db.barns.find_one({"id": workspace_id}, {"_id": 0, "subscription_id": 1})
+    sub_id = (barn or {}).get("subscription_id")
+    if not sub_id:
+        return None
+    sub = await db.subscriptions.find_one({"id": sub_id}, {"_id": 0, "status": 1, "plan_tier_code": 1})
+    if not is_active(sub) or (sub.get("plan_tier_code") or "").strip().lower() in FREE_PLANS:
+        return None
+    return normalize_subscription_status(sub.get("status"))   # a missing status reads "active", as is_active reads it
+
+
+def _kept(payment: Mapping[str, Any]) -> bool:
+    """A Stripe subscription payment whose money EquineSync kept. The refund totals are Stripe's own
+    (charge.refunded) and the admin refund path's; the dispute status is the latest charge.dispute.* one."""
+    amount = int(payment.get("amount_cents") or 0)
+    refunded = max(int(payment.get("stripe_amount_refunded_cents") or 0), int(payment.get("refunded_amount_cents") or 0))
+    if amount <= 0 or refunded >= amount:
+        return False
+    return (payment.get("stripe_dispute_status") or "").strip().lower() not in DISPUTE_NOT_KEPT
+
+
+async def _ever_paid(db, workspace_id: str) -> bool:
+    # Stripe, per payment: db.payments carries each charge with its refund total and dispute status.
+    payments = await db.payments.find(
+        {"barn_id": workspace_id, "status": {"$in": ["succeeded", "refunded"]}, "amount_cents": {"$gt": 0},
+         "subscription_id": {"$nin": [None, ""]}},
+        {"_id": 0, "amount_cents": 1, "stripe_amount_refunded_cents": 1, "refunded_amount_cents": 1,
+         "stripe_dispute_status": 1, "stripe_invoice_id": 1}).to_list(length=_SCAN)
+    if any(_kept(p) for p in payments):
+        return True
+    judged_invoices = {p["stripe_invoice_id"] for p in payments if p.get("stripe_invoice_id")}
+    facts = await getattr(db, LEDGER_COLLECTION).find(
+        {"account_id": workspace_id, "kind": {"$in": [LEDGER_PAID, LEDGER_REFUNDED]}},
+        {"_id": 0, "source": 1, "kind": 1, "refs": 1}).to_list(length=_SCAN)
+    # A Stripe paid fact whose invoice has no payment row to judge (no payment intent recorded) counts, as on main.
+    if any(f.get("source") == "stripe" and f.get("kind") == LEDGER_PAID
+           and (f.get("refs") or {}).get("stripe_invoice_id") not in judged_invoices for f in facts):
+        return True
+    # Store facts name no transaction; each store refund takes back one whole purchase, so some money was kept only
+    # while purchases outnumber refunds.
+    store_paid = sum(1 for f in facts if f.get("source") == "store" and f.get("kind") == LEDGER_PAID)
+    store_refunded = sum(1 for f in facts if f.get("source") == "store" and f.get("kind") == LEDGER_REFUNDED)
+    if store_paid > store_refunded:
+        return True
+    comp = await db.subscriptions.find_one(
+        {"barn_id": workspace_id, "billing_provider": COMP_PROVIDER, "plan_tier_code": {"$nin": sorted(FREE_PLANS)}},
+        {"_id": 1})
+    return comp is not None
+
+
+async def has_paid(db, user: Dict[str, Any]) -> bool:
+    """The workspace has a paid plan in force, or money was once collected for one. A subscription in force with no plan
+    recorded counts as paid, so a paying customer is never refused over a missing field."""
+    workspace_id = personal_workspace_id(user)
+    status = await _in_force_status(db, workspace_id)
+    if status and status != "past_due":
+        return True
+    return await _ever_paid(db, workspace_id)
+
+
+async def payment_required(db, user: Optional[Dict[str, Any]]) -> bool:
+    return applies_to(user) and not await has_paid(db, user)

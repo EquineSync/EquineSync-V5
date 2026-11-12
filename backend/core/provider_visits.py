@@ -99,6 +99,23 @@ def _visit_mode(value: Optional[str]) -> str:
     return value
 
 
+async def completed_visit_since(db, provider_user_id: Any, horse_id: Any, since: str) -> bool:
+    """20f's "next visit": the provider has completed a visit with the horse since ``since``, in person or virtual. On
+    that visit, their first result for the horse was recorded after ``since`` (a correction to an earlier visit's result
+    is no new visit) and their latest result for it is still completed (a correction can undo one). A cancelled visit
+    never counts."""
+    visits = await db.provider_visits.find(
+        {"provider_user_id": provider_user_id, "horse_ids": horse_id, "status": {"$ne": "cancelled"},
+         "results": {"$elemMatch": {"horse_id": horse_id, "outcome": "completed", "recorded_at": {"$gt": since}}}},
+        {"_id": 0, "results": 1}).sort("created_at", -1).to_list(50)
+    for visit in visits:
+        mine = sorted((r for r in visit.get("results") or [] if r.get("horse_id") == horse_id),
+                      key=lambda r: r.get("version") or 0)
+        if mine and mine[-1].get("outcome") == "completed" and str(mine[0].get("recorded_at") or "") > since:
+            return True
+    return False
+
+
 def shown_mode(row: Dict[str, Any]) -> Dict[str, str]:
     """The visit's mode for a reader, switch on only; a visit from before it is in person."""
     return {"visit_mode": row.get("visit_mode") or "in_person"} if modes_enabled() else {}

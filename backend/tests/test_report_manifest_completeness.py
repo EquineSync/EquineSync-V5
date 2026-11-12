@@ -40,7 +40,9 @@ def on_mongo(mongo_url, _require_mongo, monkeypatch):
                 from routes.backlog import build_router
                 app = FastAPI()
                 ids = iter(range(10**6))
-                app.include_router(build_router(db=db, get_current_user=lambda: user, new_id=lambda: f"n{next(ids)}"), prefix="/api")
+                async def current_user():  # async like core.auth.get_current_user: the release re-reads it (FF-37-R001)
+                    return user
+                app.include_router(build_router(db=db, get_current_user=current_user, new_id=lambda: f"n{next(ids)}"), prefix="/api")
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", timeout=120) as api:
                     await scenario(db, api)
             finally:

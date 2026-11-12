@@ -111,12 +111,29 @@ def test_a_refusal_that_echoes_its_input_doesn_t_fail_on_the_number():
     assert response.status_code == 422 and json.loads(response.body)["detail"][0]["input"] == {"held": None}
 
 
-def test_one_warning_and_no_value_in_it(small, caplog):
+# When a record is made, not what it says: the response's 15.2 could appear in these by chance (11 Nov 2026, at
+# created 1794399815.2930596 the search matched "15.293" and failed a PR's gate).
+CLOCK_FIELDS = ("created", "msecs", "relativeCreated", "asctime")
+PINNED = 1794399815.2930596   # that instant, so the record's clock always holds "15.2" and the test can't drift
+
+
+def test_one_warning_and_no_value_in_it(small, caplog, monkeypatch):
+    import time
+    import types
+    clock = types.SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")})
+    clock.time, clock.time_ns = (lambda: PINNED), (lambda: int(PINNED * 1e9))
+    monkeypatch.setattr(logging, "time", clock)   # only the logging module's clock
     caplog.set_level(logging.WARNING, logger="equinesync.response_numbers")
     small.get("/default")
     records = [r for r in caplog.records if r.name == "equinesync.response_numbers"]
     assert len(records) == 1
-    assert not re.search(r"\binf\b|\bnan\b|15\.2", json.dumps({k: str(v) for k, v in records[0].__dict__.items() if k not in ("name", "pathname", "filename", "module")}).lower())
+    [record] = records
+    assert record.created == PINNED   # the pin held
+    value = re.compile(r"\binf\b|\bnan\b|15\.2")
+    assert not value.search(record.getMessage().lower()) and not value.search(str(record.args).lower())
+    said = {k: str(v) for k, v in record.__dict__.items()
+            if k not in ("name", "pathname", "filename", "module", *CLOCK_FIELDS)}
+    assert not value.search(json.dumps(said).lower()), said
 
 
 def test_the_warning_carries_the_method_and_path_through_the_real_middleware(client, isolated_app_database, caplog):

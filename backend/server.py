@@ -189,6 +189,7 @@ from routes.break_glass import build_router as build_break_glass_router
 from routes.birthdate_corrections import build_router as build_birthdate_corrections_router
 from routes.provider_visits import build_router as build_provider_visits_router
 from routes.provider_recommendations import build_router as build_provider_recommendations_router
+from routes.provider_access_requests import build_router as build_provider_access_requests_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
 from routes.barn_invoice_payments import build_router as build_barn_invoice_payments_router
 from routes.manager_intake import build_router as build_manager_intake_router
@@ -1245,6 +1246,13 @@ api_router.include_router(build_provider_visits_router(
 # Providers Phase 4a (founder 14b, 20a-20c): a provider's recommendations on a horse they serve
 # (core/provider_recommendations.py), behind PROVIDER_FEATURES=provider_recommendations (404 while off).
 api_router.include_router(build_provider_recommendations_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# Providers 5b (founder 20d-20f, 19f): a provider asks the owner side for a later end date on their ledger access
+# (core/provider_access_requests.py), behind PROVIDER_FEATURES=provider_access_requests with grant_extension.
+api_router.include_router(build_provider_access_requests_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

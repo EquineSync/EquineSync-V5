@@ -5,6 +5,7 @@ import { Pill, Check, CheckCircle2, AlertTriangle, Clock } from "lucide-react";
 import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
 import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
 import { amountMatcher, localNow, plannedAmount, useDoseOutcomes, withZone } from "../lib/doseOutcomes";
+import { failureKind } from "../lib/readFailure";
 
 const capitalised = (word) => word.charAt(0).toUpperCase() + word.slice(1);
 // The queue's states in words, as Today's badges say them (components/today/SyncBadges.jsx). Held and failed records
@@ -100,7 +101,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
   // The old buttons show only where the switch was said to be off: ask again before recording without an amount.
   const whenOff = (record) => async () => { if (await confirmOff()) record(); };
   const [recording, setRecording] = useState(false);
-  // The word this person just saved, for this visit: task rows carry a status, not the word (slice 3 reads it back).
+  // The word this person just saved, until the list's own word (dose_word, from the server) arrives.
   const [recorded, setRecorded] = useState(null);
   const done = task.status === "completed" || task.status === "skipped";
   const payload = task.payload || {};
@@ -110,7 +111,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
 
   return (
     <div data-testid={`med-dose-row-${task.id}`} className={`flex ${recording ? "items-start" : "items-center"} gap-3 py-3 hairline`}>
-      <div className="font-display text-xl text-equine-lilac w-20 flex-shrink-0">
+      <div className="font-display text-xl text-equine-navy w-20 flex-shrink-0">
         <span className="inline-flex items-center gap-1.5">
           <Clock className="w-3 h-3 text-equine-inkMuted" /> {fmtTime(task.scheduled_at)}
         </span>
@@ -148,8 +149,10 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
         </span>
       )}
       {done ? (
-        <StatusPill tone={recorded ? (recorded.outcome === "done" ? "success" : "warning") : refusedBefore ? "warning" : "success"} dot>
-          {recorded?.word || (refusedBefore ? "skipped" : "given")}
+        <StatusPill tone={task.dose_word ? (task.dose_word === "administered" ? "success" : "warning")
+          : recorded ? (recorded.outcome === "done" ? "success" : "warning")
+          : refusedBefore ? "warning" : "success"} dot>
+          {task.dose_word || recorded?.word || (refusedBefore ? "skipped" : "given")}
         </StatusPill>
       ) : rules ? (
         !recording && (
@@ -188,14 +191,20 @@ export default function Medications() {
   const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews, earlierError, readError } =
     useEngineTasksToday(["medication"], { withEarlierOpen: true });
   const { rules, confirmOff } = useDoseOutcomes();
-  const [activeTemplates, setActiveTemplates] = useState([]);
+  const [activeTemplates, setActiveTemplates] = useState(undefined);
+  const [templatesFailed, setTemplatesFailed] = useState(false);
+  const [templatesAttempt, setTemplatesAttempt] = useState(0);
 
   useEffect(() => {
+    let live = true;
+    setTemplatesFailed(false);
     api
       .get("/task-templates?category=medication&active=true")
-      .then((r) => setActiveTemplates(r.data.items || []))
-      .catch(() => setActiveTemplates([]));
-  }, []);
+      .then((r) => { if (live) setActiveTemplates(r.data.items || []); })
+      // FF-10-R009: a failed read says so; it is never "No active medication templates."
+      .catch((err) => { if (live) setTemplatesFailed(failureKind(err)); });
+    return () => { live = false; };
+  }, [templatesAttempt]);
 
   const due = tasks.filter((t) => t.status !== "completed" && t.status !== "skipped").length;
 
@@ -247,7 +256,18 @@ export default function Medications() {
 
         <Card data-testid="med-prescriptions-card">
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Active prescriptions</h2>
-          {activeTemplates.length === 0 ? (
+          {templatesFailed === "refused" ? (
+            <div role="status" className="text-equine-inkMuted text-[13px] py-4" data-testid="med-prescriptions-refused">
+              Active prescriptions aren't available to you.
+            </div>
+          ) : templatesFailed ? (
+            <div role="alert" className="text-equine-clay text-[13px] py-4 flex items-center gap-3 flex-wrap" data-testid="med-prescriptions-failed">
+              Active prescriptions could not be loaded. Check your connection before assuming there are none.
+              <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setTemplatesAttempt((n) => n + 1)}>Try again</button>
+            </div>
+          ) : activeTemplates === undefined ? (
+            <div role="status" className="text-equine-inkMuted text-[13px] py-6 text-center">Loading…</div>
+          ) : activeTemplates.length === 0 ? (
             <div className="text-equine-inkMuted text-[13px] py-6 text-center">No active medication templates.</div>
           ) : (
             activeTemplates.map((m) => {
@@ -271,7 +291,7 @@ export default function Medications() {
                     </div>
                   </div>
                   {m.description && (
-                    <div className="text-[12px] text-equine-amber mt-1 flex items-center gap-1.5">
+                    <div className="text-[12px] text-equine-clay mt-1 flex items-center gap-1.5">
                       <AlertTriangle className="w-3 h-3" /> {m.description}
                     </div>
                   )}

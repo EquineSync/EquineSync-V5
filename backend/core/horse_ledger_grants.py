@@ -144,9 +144,10 @@ REDACTIONS: Dict[str, Dict[str, Any]] = {
 }
 REDACTION_KEYS = tuple(REDACTIONS)
 # Who a redaction hides can also sit inside an object on the horse: the owner who set the emergency veterinary
-# authorization (routes/safeguarding.py, owner-only) is named on it. Dropped with the redaction, and the object kept.
+# authorization (routes/safeguarding.py, owner-only) is named on it, and whether they set it as a minor owner's guardian
+# (set_as, FF-10-R008), which says the owner is a minor. Dropped with the redaction, and the object kept.
 NESTED_REDACTIONS: Dict[str, Dict[str, tuple]] = {
-    "owner_identity": {"emergency_vet_authorization": ("updated_by_name", "updated_by_user_id")},
+    "owner_identity": {"emergency_vet_authorization": ("updated_by_name", "updated_by_user_id", "set_as")},
 }
 
 # What can never be withheld from a granted view (FD-27 no-hide rule). These
@@ -580,6 +581,15 @@ async def extend(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], ends_a
                   "grantee_user_id": grant_row.get("grantee_user_id"), "previous_ends_at": grant_row["ends_at"],
                   "ends_at": iso(new_end)},
     )
+    # Providers 5b: approving a provider's request for more time is this extension, so it answers any open request on
+    # this access, with the date given. Here, not in a route, so every way of extending answers it. Never fails this:
+    # the extension is saved and audited by now.
+    try:
+        from core import provider_access_requests
+        await provider_access_requests.answer_with_extension(db, grant_row, new_end, actor, current)
+    except Exception:  # noqa: BLE001
+        import logging
+        logging.getLogger(__name__).exception("Access requests on %s were not answered", grant_row.get("id"))
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
 
 

@@ -106,6 +106,9 @@ def register_owner(router,db,get_current_user,create_callback,receipt_callback):
         if body.type=='lesson':
             from core import lesson_booking_requests
             await lesson_booking_requests.refuse_a_minor(db,user)
+        # FF-06-R005: the callback refuses a merged profile too, after the claim; here the form stays free (two gates, one rule).
+        from core.horse_scope import refuse_merged
+        await refuse_merged(db,user,horse)
     async def execute(body,request,user,context,base,request_id):
         await preflight(body,user,context,base)
         result=await create_callback(body.horse_id,data(body,request_id),user)
