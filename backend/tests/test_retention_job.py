@@ -901,13 +901,17 @@ def test_an_upload_confirmed_while_the_run_reads_keeps_its_file(monkeypatch, sto
     assert "barn-1/up/hd-old.pdf" not in storage.deleted
 
 
-def test_the_stub_standing_in_deletes_no_abandoned_upload(monkeypatch):
+@pytest.mark.parametrize("apply_mode", ["true", ""], ids=["deleting", "counting"])
+def test_the_stub_standing_in_deletes_no_abandoned_upload_and_a_count_says_so(monkeypatch, apply_mode):
     monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
-    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", apply_mode)
     monkeypatch.setenv("STORAGE_PROVIDER", "r2")
     _stub_store(monkeypatch)
     _capture_audit(monkeypatch)
     db = _abandoned_world()
     run = _run(db, apply=True, actor=SUPER)
     stats = _swept(run, "horse_documents")
-    assert (stats["purged"], stats["object_failures"]) == (0, 1) and "hd-old" in _ids(db, "horse_documents")
+    # A count predicts the delete: with no real store to ask, nothing would go.
+    assert (stats["purged"], stats["objects_deleted"], stats["object_failures"]) == (0, 0, 1)
+    row = next(r for r in db["horse_documents"].rows if r["id"] == "hd-old")
+    assert row["status"] == "upload_pending" and "abandoned_at" not in row
