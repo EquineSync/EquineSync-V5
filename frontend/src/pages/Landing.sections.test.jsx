@@ -19,7 +19,7 @@ const page = (node) => render(<MemoryRouter>{node}</MemoryRouter>);
 
 beforeEach(() => { motion(false); window.scrollTo = jest.fn(); });
 
-test("the four principles are stated in the founder's order", () => {
+test("the four principles are stated in the page's order", () => {
   page(<LandingPrinciples />);
   const titles = within(screen.getByTestId("landing-principles")).getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
   expect(titles).toEqual([

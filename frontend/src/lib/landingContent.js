@@ -35,7 +35,8 @@ export const SIGN_IN_PANEL = {
 };
 export const BRAND_FOOTLINE = "Built by horse owners for the people who care for horses";
 
-// What the company stands for. Four, in the founder's own order.
+// What the company stands for: the four aims the founder gave. The page leads
+// with the horse; the founder named openness between owner and barn first.
 export const PRINCIPLES = [
   {
     id: "horse_first",
@@ -46,8 +47,10 @@ export const PRINCIPLES = [
   {
     id: "same_record",
     title: "Owners and barns read the same record.",
-    // FF-09, FF-11, FF-28
-    body: "One entry, two views. When the barn records what was fed, given, ridden or changed, the owner reads that same entry, not a retelling of it. Questions reach the right person, and a sensitive update is reviewed at the barn before it reaches you.",
+    // The owner's view is an owner-safe projection of the horse ledger
+    // (backend/routes/horse_ledger.py), so it is drawn from the barn's entry
+    // without showing every staff field. FF-11, FF-28.
+    body: "One entry, two views. When the barn records what was fed, given, ridden or changed, the owner's view is drawn from that same entry, not from a retelling of it. Questions reach the right person, and a sensitive update is reviewed at the barn before it reaches you.",
   },
   {
     id: "story_intact",
@@ -59,7 +62,7 @@ export const PRINCIPLES = [
     id: "barn_life",
     title: "Built for real barn life.",
     // FF-39, FF-21, FF-48, and the interruption promise that runs through every family
-    body: "Barns have dead spots, full hands and constant interruptions. Record work with no signal and it waits on your phone, marked pending, then syncs once when you are back in range. Get pulled away halfway, or have two people act at once, and nothing is lost or recorded twice.",
+    body: "Barns have dead spots, full hands and constant interruptions. Record work with no signal and it waits on your phone, marked pending, then syncs once when you are back in range. Get pulled away halfway, or have two people act at once, and what you entered is kept and is not recorded twice.",
   },
 ];
 
@@ -141,7 +144,7 @@ export const FEATURE_GROUPS = [
     points: [
       "Providers see only the horses they have been granted",
       "Visits prepared in advance, results recorded per horse",
-      "Verified public profiles that clients can find and book",
+      "Reviewed public profiles that clients can find and book",
     ],
   },
   {
@@ -157,7 +160,7 @@ export const FEATURE_GROUPS = [
     id: "money",
     title: "Billing and payments",
     points: [
-      "Invoices built from recorded work, not from memory",
+      "Invoice lines drafted from recorded work, for a person to approve",
       "The full cost shown before you pay",
       "Refunds, credits and shared costs handled by rule",
     ],
@@ -186,7 +189,7 @@ export const FEATURE_GROUPS = [
     points: [
       "One account, even if you are an owner, a trainer and a parent",
       "Guardians always present for young riders",
-      "Export your data, or close your account, whenever you choose",
+      "Export your own records, or close your account, whenever you choose",
     ],
   },
 ];
