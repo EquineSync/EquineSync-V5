@@ -3238,7 +3238,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if bad:
             raise HTTPException(422, f"Field not editable: {bad[0]!r}")
         new_status = body.get("status")
-        if new_status is not None and new_status not in _OWNER_STATUS:
+        # A list or an object can't be looked up in a set: refused as invalid, never a 500.
+        if new_status is not None and (not isinstance(new_status, str) or new_status not in _OWNER_STATUS):
             raise HTTPException(422, "status invalid.")
         if "staff_note" in body and body["staff_note"] is not None:
             sn = body["staff_note"]
@@ -3319,7 +3320,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     editors.bind(router, db, get_current_user, "visibility_template", "save", put_owner_visibility_template, validator=validate_policy_editor)
     editors.bind(router, db, get_current_user, "visibility_template", "apply", apply_owner_visibility_template, project_result=lambda row: {"ok": row["ok"], "applied_count": row["applied_count"]})
     editors.bind(router, db, get_current_user, "alert_close", "close", patch_alert, arguments={"horse_id": "subject_id", "alert_id": "record_id"})
-    editors.bind(router, db, get_current_user, "owner_status", "update", patch_owner_request, arguments={"horse_id": "subject_id", "rid": lambda body, ctx: body.get("request_id")}, body_transform=lambda body, ctx: {"status": body.get("status")})
+    editors.bind(router, db, get_current_user, "owner_status", "update", patch_owner_request, arguments={"horse_id": "subject_id", "rid": lambda body, ctx: body.get("request_id")}, body_transform=lambda body, ctx: {k: body[k] for k in ("status", "staff_note") if k in body})   # the note the screen sends is kept
 
     from core.service_editor_commands import register_owner as register_owner_portal_editor
     register_owner_portal_editor(router,db,get_current_user,create_owner_request,owner_request_receipt)

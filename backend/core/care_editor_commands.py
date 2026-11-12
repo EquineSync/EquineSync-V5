@@ -364,7 +364,8 @@ async def validate_registered(db, name, action, parsed, user, context):
         if set(data) - recovery.FORMS['assignment']: raise HTTPException(422, 'Unsupported provider assignment field.')
     if name == 'owner_status':
         required('request_id')
-        if data.get('status') not in {'new', 'in_progress', 'resolved'}: raise HTTPException(422, 'Choose a request status.')
+        status = data.get('status')
+        if not isinstance(status, str) or status not in {'new', 'in_progress', 'resolved'}: raise HTTPException(422, 'Choose a request status.')
         if not await db.service_requests.find_one({'id': data['request_id'], 'horse_id': context['subject_id'], 'barn_id': resolve_barn_id(user), 'source': 'owner_care_ledger'}): raise HTTPException(404, 'Owner request unavailable.')
     if name == 'community_review':
         required('record_id')
