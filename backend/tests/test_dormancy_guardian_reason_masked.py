@@ -7,9 +7,15 @@ staff, a co-owner, a share holder) reads "Removed", as the granted view already 
 was written.
 
 Real application, normal JWT, test DB; the provider dormancy world, ended through its real route."""
+import asyncio
+import os
+
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from core import provider_dormancy
 from core.auth import create_token
 from core.provider_dormancy import GUARDIAN_REVOKE_REASON
-from test_provider_dormancy import BARN, GUARD, MINE, VET, enabled, guardianship, run, seed  # noqa: F401
+from test_provider_dormancy import BARN, GUARD, MINE, OWNER, VET, enabled, guardianship, run, seed  # noqa: F401
 from test_provider_dormancy import h as dormancy_h
 
 GUARD2, STAFF = "do-guard2", "do-staff"
@@ -23,8 +29,10 @@ def h(uid):
     return dormancy_h(uid)
 
 
-def _world(db, client):
+def _world(db, client, co_owner=False):
     seed(db)
+    if co_owner:   # an adult who co-owns the minor's horse (as secondary_owner_ids names one)
+        db.horses.update_one({"id": "do-h3"}, {"$set": {"secondary_owner_ids": [OWNER]}})
     guardianship(db)
     # a second verified guardian of the same minor, as the first
     db.users.insert_one({"id": GUARD2, "barn_id": BARN, "role": "parent", "full_name": "Do-Guard2",
@@ -84,3 +92,36 @@ def test_the_guardian_who_ended_it_and_the_minors_other_guardian_read_it_as_writ
     for uid in (GUARD, GUARD2):
         assert _grant_reasons(client, uid) == (GUARDIAN_REVOKE_REASON, [GUARDIAN_REVOKE_REASON]), uid
         assert _assignment_reason(client, uid) is None, uid
+
+
+def test_an_adult_co_owner_of_the_minors_horse_reads_removed(client, isolated_app_database, enabled):
+    db = isolated_app_database
+    _world(db, client, co_owner=True)
+    assert _grant_reasons(client, OWNER) == (REMOVED, [REMOVED])
+    assert _assignment_reason(client, OWNER) == REMOVED
+    assert _grant_reasons(client, GUARD) == (GUARDIAN_REVOKE_REASON, [GUARDIAN_REVOKE_REASON])
+
+
+def _shown(db, uid):
+    """provider_dormancy.shown_reasons on the real records, for a reader no screen admits any more."""
+    horse = db.horses.find_one({"id": "do-h3"}, {"_id": 0})
+    rows = list(db.horse_access_grants.find({"horse_id": "do-h3"}, {"_id": 0}))
+
+    async def shown():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await provider_dormancy.shown_reasons(motor[os.environ["DB_NAME"]], {"id": uid}, horse, rows,
+                                                         field="revoke_reason", history=True)
+        finally:
+            motor.close()
+    return next(r for r in asyncio.run(shown()) if r["id"] == "do-g3")["revoke_reason"]
+
+
+def test_the_guardian_who_ended_it_keeps_reading_it_after_their_link_ends(client, isolated_app_database, enabled):
+    """Whoever ended it reads it as written, guardian now or not; the minor's guardian set alone no longer covers them."""
+    db = isolated_app_database
+    _world(db, client)
+    db.guardian_links.update_one({"id": "gl_do"}, {"$set": {"status": "revoked"}})   # their link ends
+    assert _shown(db, GUARD) == GUARDIAN_REVOKE_REASON          # they ended it
+    assert _shown(db, GUARD2) == GUARDIAN_REVOKE_REASON         # the minor's guardian now
+    assert _shown(db, "do-stranger") == REMOVED                 # anyone else

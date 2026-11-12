@@ -464,7 +464,7 @@ async def owner_view(db, user: Dict[str, Any], horse_id: Optional[str] = None) -
 
 def _guardian_coded(row: Dict[str, Any], field: str, history: bool) -> bool:
     return row.get(field) == GUARDIAN_REVOKE_REASON or (history and any(
-        (h or {}).get("reason") == GUARDIAN_REVOKE_REASON for h in row.get("history") or []))
+        isinstance(h, dict) and h.get("reason") == GUARDIAN_REVOKE_REASON for h in row.get("history") or []))
 
 
 async def shown_reasons(db, user: Dict[str, Any], horse: Dict[str, Any], rows: List[Dict[str, Any]], *,
@@ -490,7 +490,8 @@ async def shown_reasons(db, user: Dict[str, Any], horse: Dict[str, Any], rows: L
         if shown.get(field) == GUARDIAN_REVOKE_REASON:
             shown[field] = hlg.REMOVED
         if history:
-            shown["history"] = [{**h, "reason": hlg.REMOVED} if (h or {}).get("reason") == GUARDIAN_REVOKE_REASON else h
+            shown["history"] = [{**h, "reason": hlg.REMOVED}
+                                if isinstance(h, dict) and h.get("reason") == GUARDIAN_REVOKE_REASON else h
                                 for h in row.get("history") or []]
         out.append(shown)
     return out
