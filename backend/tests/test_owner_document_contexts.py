@@ -351,9 +351,10 @@ def test_the_active_barn_is_never_put_to_the_gate_again_only_each_other_barn_onc
 
     async def scenario(db, api):
         await other_barns(db)
+        await db.account_memberships.update_one({"id": "m-east"}, {"$set": {"role": "rider"}})   # a second barn
         asked = record_gate_calls(monkeypatch)
         assert (await call(db, "owner")).status_code == 200
-        assert asked == [("west", "rider")]
+        assert sorted(asked) == [("east", "rider"), ("west", "rider")]
         asked.clear()
         assert (await call(db, "owner", path=sent_text("home-1"))).json()["detail"]["code"] == "not_sent_to_you"
         assert (await call(db, "owner", path=sent_text("home-1", BARN))).json()["detail"]["code"] == "not_sent_to_you"
@@ -361,9 +362,9 @@ def test_the_active_barn_is_never_put_to_the_gate_again_only_each_other_barn_onc
         assert (await call(db, "owner", path=sent_text("west-1", "west"))).json()["detail"]["code"] == "not_sent_to_you"
         assert asked == [("west", "rider")]
         asked.clear()
-        await db.account_memberships.delete_one({"id": "m-west"})
+        await db.account_memberships.delete_many({"id": {"$in": ["m-west", "m-east"]}})
         assert ids(await call(db, "owner")) == ["home-1"]
-        assert asked == []
+        assert asked == []                                               # the active barn alone: none asked
     on_mongo(scenario)
 
 

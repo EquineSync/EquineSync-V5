@@ -80,7 +80,7 @@ def _as_switched_to(user: Dict[str, Any], barn_id: str, role: Optional[str]) -> 
     probe.pop("active_membership_id", None)
     home = user.get("home_barn_id") or user.get("barn_id")
     if barn_id == home:
-        probe.update(barn_id=home, role=user.get("home_role") or role or user.get("role"),
+        probe.update(barn_id=home, role=user["home_role"] if "home_role" in user else (role or user.get("role")),
                      workspace=user["home_workspace"] if "home_workspace" in user else user.get("workspace"))
     else:
         probe.update(barn_id=barn_id, role=role or user.get("role"), workspace="barn")

@@ -267,7 +267,7 @@ async def user_safe_with_context(db, user: dict) -> dict:
         barns = []
     if len(barns) > 1:
         safe["barns"] = barns
-    for internal in ("home_role", "active_membership_id"):
+    for internal in ("home_role", "home_workspace", "active_membership_id"):
         safe.pop(internal, None)
     if role in {"admin", "barn_owner"} and not safe.get("platform_role"):
         # FF-05-R001: progress is per person and barn. Setup counts as complete for this barn when this person
