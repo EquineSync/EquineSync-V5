@@ -1,6 +1,8 @@
 # EquineSync marketing plan — first draft for the founder
 
 Written 11 November 2026. Draft 1, for the founder to review and change.
+Section 13, a recommended answer to each of the eighteen questions, was added
+on 12 November 2026.
 
 **This is a plan on paper.** Nothing in it has been done. No account has been
 created, nothing has been posted, no email has been sent, no advertisement has
@@ -11,6 +13,7 @@ the working detail. Section 11 lists what only the founder can decide or supply.
 Section 12 gathers every assumption in the plan as a question. Wherever the plan
 assumes something about budget, people or timing, it is marked **Assumption**
 with a number (Q1, Q2 and so on) that matches a question in section 12.
+Section 13 gives a recommended answer to each question.
 
 **The standing direction this plan follows** (founder, 11 November 2026):
 marketing is written on the basis that everything in the build plan is working
@@ -760,9 +763,299 @@ Every assumption the plan makes about budget, people or timing.
 
 ---
 
+## 13. Recommended answers to the eighteen questions
+
+Added 12 November 2026. These are recommendations, not decisions. Each one says
+what it rests on. Where only the founder knows the answer, it says so and
+recommends what to do either way. No sum of money is suggested anywhere,
+because no quotation has been sought.
+
+### The short version
+
+| # | Recommended answer |
+|---|---|
+| Q1 | Reserve about five hours a week: one half-day for barn conversations and one hour for approving posts. |
+| Q2 | Do not wait for the hire. Claude drafts the posts and prepares the sample-barn screens until a contractor is engaged. |
+| Q3 | Commit to two Instagram and Facebook pieces a week. Treat three as the ceiling. |
+| Q4 | One batch a week on a fixed day. No explicit approval, no publication. |
+| Q5 | Confirm: no paid advertising in the twelve weeks. |
+| Q6 | Set one monthly ceiling. Spend in this order: the contractor, photography, printing, events. |
+| Q7 | Accept the phase lengths as minimums. Hold one firm: at least three weeks of presence before the pilot. |
+| Q8 | Week 1 is the Monday after Q2, Q4, Q6 and the appearance decision are answered. Reset the 21 and 28 November dates in writing. |
+| Q9 | Yes, on the public pages only: counts of visits, no cookies, no profiles of visitors. |
+| Q10 | No earlier than week 6, and not across the last two weeks of December unless the facilities say they are working normally. |
+| Q11 | Do not commit to a launch in week 11. Commit to weeks 1 to 10 and hold weeks 11 and 12 until the signed go-ahead. |
+| Q12 | Only the founder speaks to barns, through launch. |
+| Q13 | Keep ten: about six boarding barns, two trainers and two lesson programmes, all within reach for a visit. |
+| Q14 | Yes. Ask each pilot facility three short questions. |
+| Q15 | The engineering lead confirms each one in writing before its phase, by using it. |
+| Q16 | Keep the terms as recorded. Switch on at launch. State them to paying members only, for now. |
+| Q17 | Read the story once for facts and approve it in writing before Phase 1. |
+| Q18 | Yes: English, United States, starting in the founder's own region. |
+
+### Q1. Hours for conversations with barns
+
+**Recommendation.** Reserve about five hours a week from week 1: one half-day
+for barn conversations and one hour for the weekly approval batch (Q4). If the
+time available is nearer two or three hours, cut the wider list from ten barns
+to five. Do not shorten the conversations.
+
+**Why.** The calendar asks for five barns in week 6 and five in week 8. A
+conversation with the fifteen-minute walk-through, plus a note in Attio
+afterwards, is roughly an hour. Five hours is this plan's estimate, not a
+measured figure. Only the founder knows what the week allows.
+
+### Q2. The contractor
+
+**Recommendation.** Do not let the plan wait on a hire. Until someone is
+engaged, Claude drafts every post and prepares the sample-barn screens and
+short recordings, the same way the landing page's product pictures were made,
+and the founder approves them. Engage a contractor for the three things that
+need a person on the accounts each day: publishing on schedule, answering
+comments and messages, and photography.
+
+**Why.** Drafting is not the constraint. Approval and daily presence are.
+Whether a contractor has been engaged is something only the founder knows. The
+20 September schedule expected it by 1 November.
+
+### Q3. The pace
+
+**Recommendation.** Commit to two Instagram and Facebook pieces a week through
+Phase 1, and treat three as the ceiling. Move to three only after three weeks
+in a row in which every piece was approved and published on time. In a week
+that carries an instalment of the founder's story, keep the instalment and one
+product piece, and move the other to the reserve list. Keep LinkedIn at two a
+month and the letter at one a month.
+
+**Why.** In Phase 1 the accounts exist to look steady when a barn manager
+checks them. Two pieces every week does that. Three in some weeks and none in
+others does not. Each piece also needs the founder's approval and a row in the
+claims register, so the real limit is the founder's hour, not the writing.
+
+### Q4. How posts are approved
+
+**Recommendation.** One batch a week, on the same day each week, covering the
+following week. Four rules: a piece with no explicit approval is not
+published; silence is never approval; a piece changed after approval is
+approved again; each approval is noted beside the piece's row in the claims
+register.
+
+**Why.** This keeps the 20 September decision exactly: every post is still
+approved by the founder. A fixed day means the person publishing never has to
+chase, and nothing goes out on an assumption.
+
+### Q5. Paid advertising
+
+**Recommendation.** Confirm that there is none in the twelve weeks.
+
+**Why.** The reasons in section 6.3 stand. There is also one more. The privacy
+policy says EquineSync "uses no advertising or cross-site tracking cookies" and
+builds no advertising profiles. Most paid social advertising is measured with
+exactly those tools. Paid advertising therefore needs a decision about the
+policy before it needs a budget.
+
+### Q6. What may be spent
+
+**Recommendation.** Set a single monthly ceiling, so nobody has to ask item by
+item, and spend in this order:
+
+1. **The contractor's hours.**
+2. **Photography.** Use the founder's own photographs of the founder's own
+   horses first. The rights are clear and they fit the story. Add a small
+   number of licensed photographs for the landing page positions described in
+   the photography brief of 2 November. Commission no shoot before the pilot
+   closes.
+3. **Printing.** A short run of the one-page barn summary. It carries prices,
+   so it must be reprinted whenever the catalogue changes. Print few.
+4. **Events.** Nothing before Phase 3. Then attend one as a visitor before
+   paying for a stand anywhere.
+
+**Why.** The order follows what the first twelve weeks depend on. The amounts
+are the founder's to set.
+
+### Q7. Phase lengths
+
+**Recommendation.** Accept them as minimums, not deadlines. Hold one of them
+firm: the quiet presence runs for at least three weeks before the pilot opens.
+
+**Why.** The decision of 20 September is that marketing is live before the
+pilot, not alongside it. A presence opened the week before is not live in any
+sense a barn manager would recognise. Foundations may well take longer than two
+weeks if the appearance decision or the imagery checklist is still open. That
+is acceptable. Nothing public depends on the date.
+
+### Q8. When week 1 begins
+
+**Recommendation.** Week 1 is the Monday after four things are answered: Q2,
+Q4, Q6 and how the founder appears (below). Treat the 21 and 28 November dates
+as lapsed, and set new ones in writing.
+
+**Why.** Those four answers are what Phase 0 cannot proceed without. As an
+illustration only: if week 1 were Monday 16 November, the accounts would open
+on Monday 30 November, so a presence live by 21 November is no longer
+possible. The decision of 20 September is that no gate is left unresolved by
+default, so the date should be replaced openly, not allowed to pass.
+
+### Q9. Counting visitors on the public site
+
+**Recommendation.** Yes, within four limits:
+
+1. Only on the public pages: the landing page, the story, pricing and the
+   legal pages. Never inside the signed-in product.
+2. Counts only: how many visits, to which page, arriving from where.
+3. No cookies, no profile of any individual visitor and no recording of
+   anyone's session.
+4. Nothing passed to an advertising company.
+
+**Why.** Without it, the website row in section 9 stays unmeasured, and there
+is no way to tell whether a post or a conversation sent anyone to the site.
+The limits keep the privacy policy's statements true as they are written. It
+needs three things: the founder's approval, because the 2 October direction
+reserves that; a small change to the site; and a read of the privacy policy
+before it is switched on.
+
+### Q10. When the pilot opens
+
+**Recommendation.** No earlier than the start of week 6, and only once the
+gates ahead of it are closed or deferred in writing. Avoid a pilot that runs
+across the last two weeks of December unless each facility confirms it is
+working normally then. If week 6 would fall there, hold the pilot to the first
+full week of January and extend the quiet presence with the reserve list.
+
+**Why.** The pilot is three weeks of daily work, not scripted tests. Weeks in
+which a barn runs a holiday routine would test less and prove less. On the
+illustration in Q8, week 6 would begin on 21 December. The date itself is the
+founder's to set, and each facility should be asked.
+
+### Q11. Whether launch belongs in the twelve weeks
+
+**Recommendation.** Do not commit to it. Treat weeks 1 to 10 as the committed
+calendar. Prepare weeks 11 and 12, and hold them until the signed go-ahead.
+
+**Why.** Launch needs the pilot to close, the founder's decision on it and a
+signed go-ahead. None of those can be scheduled from here. The calendar is
+already built to wait at a gate, so holding two weeks costs nothing, and
+nothing in weeks 1 to 10 promises a launch date.
+
+### Q12. Who speaks to barns
+
+**Recommendation.** Only the founder, through launch. Whoever publishes may
+answer simple questions using approved wording. Anything about price, a
+particular barn's situation or a demonstration goes to the founder.
+
+**Why.** The founder approves every post through launch. A conversation with a
+barn is a larger commitment than a post and deserves the same standard. Barns
+are also deciding whether to trust the person, not only the product.
+
+### Q13. The wider list of barns
+
+**Recommendation.** Keep ten. A shape that mirrors the pilot cohort: about six
+boarding barns, two independent trainers and two lesson programmes. Choose
+places within reach for a visit, where the founder knows the owner or manager
+or is one introduction away, and where that person makes the decision
+themselves.
+
+**Why.** Ten matches the figure already set for the client-acquisition gate.
+The mix tests the barn, trainer and programme messages in section 4 against
+real people. The names are the founder's to supply.
+
+### Q14. Asking the pilot facilities where people talk
+
+**Recommendation.** Yes. Ask each facility three questions and note the
+answers in Attio:
+
+1. Where do you and your boarders talk day to day: a group text, a Facebook
+   group, Instagram, a notice board?
+2. Where did you last hear about something you then bought for the barn?
+3. Whom do your boarders ask when they want a recommendation?
+
+**Why.** The choice of Instagram and Facebook is a decision, not a
+measurement, and this is the cheapest evidence available. Use the answers at
+the twelve-week review. Do not change channels part-way on three answers.
+
+### Q15. Who confirms each switch
+
+**Recommendation.** One named person, the engineering lead, confirms in
+writing before each phase's gate that what the phase relies on is working on
+the live site, and confirms it by using it:
+
+| Before | Confirmed by |
+|---|---|
+| Phase 1 | Sending a test request through the contact form and seeing it arrive in Attio |
+| Phase 3 | Recording and signing a test testimonial consent |
+| Phase 4 | Issuing a referral code and seeing it accepted on a test account |
+
+The founder receives one line each time.
+
+**Why.** A setting that reads "on" is not the same as the thing working for a
+visitor. The 11 November direction lets the copy assume everything is
+available. It does not make a public promise safe to publish unchecked.
+
+### Q16. The referral terms
+
+**Recommendation.** Keep the terms exactly as recorded on 27 October. Switch
+the programme on at launch. For the first twelve weeks, state the terms only
+to paying members, by email and in conversation, and not in public posts. Do
+not mention it to veterinarians.
+
+**Why.** Three reasons. A public offer of months without charge reads as a
+discount, and it should not appear in marketing before it has its own row in
+the claims register. The credit for a subscription bought through the App
+Store or Google Play depends on store offers being set up, so a public promise
+could be one EquineSync cannot yet keep for those members. And a referral only
+earns anything after 60 days of payment, so nothing is lost by starting with
+the people who are already paying.
+
+### Q17. The landing page and the story page
+
+**Recommendation.** Read the story once for facts and approve it in writing
+before Phase 1. Three places deserve a second look, because they are the most
+personal: "six figures"; "ridden daily, by me, by my daughter or by our
+trainer"; and the signature. Then merge the rebuilt pages before the accounts
+open.
+
+**Why.** The story was written from what the founder said on 11 November, and
+its own note says the whole text is the founder's to approve before it is
+promoted. Every channel in this plan points at those two pages.
+
+### Q18. The starting market
+
+**Recommendation.** Yes: English, and the United States. Within that, start in
+the founder's own region, close enough to visit a barn in a day. Do not turn
+away anyone who signs up from elsewhere. Simply do not market elsewhere yet.
+
+**Why.** The catalogue is priced in US dollars. The first and sixth channels
+are conversations and visits in person, which only work near home.
+
+### Three decisions from section 11 that the questions do not cover
+
+**How the founder appears.** Sign the story with the founder's own name, and
+use one photograph of the founder with one of the horses. The horses may be
+pictured, named or not as the founder prefers. The founder's daughter is
+neither named nor pictured: the story's own words, "my daughter", are enough.
+The trainer appears only with their own written permission. *Why:* a story
+signed by nobody reads as marketing, and a barn deciding whether to trust
+EquineSync is deciding whether to trust a person. Nothing the story gains from
+picturing a child is worth the exposure, and the imagery checklist would
+require a guardian's permission on record in any case.
+
+**Which pilot facility to ask for a story.** Ask one, after the pilot closes
+and not during it: whichever used EquineSync most in its daily work. The
+consent record comes first, and a refusal is recorded and respected. *Why:*
+asking during the pilot puts a participant in an awkward position and colours
+their feedback.
+
+**The monthly letter.** Offer it, with its own tick-box and its own wording,
+separate from the request for a demonstration. *Why:* the contact form's
+present consent covers contact about a demonstration only. A letter sent on
+that consent would go beyond what the person agreed to.
+
+---
+
 ## Sources
 
-Read on 11 November 2026.
+Read on 11 November 2026. The privacy policy wording quoted in section 13 was
+read on 12 November 2026.
 
 - The approved positioning: the landing page and founder's story copy
   (`frontend/src/lib/landingContent.js`, on the branch for PR #1392).
