@@ -3,7 +3,8 @@
 Written 11 November 2026. Draft 1, for the founder to review and change.
 Section 13, a recommended answer to each of the eighteen questions, was added
 on 12 November 2026. Section 14 was added the same day, after the founder
-reported creating a Google Ads account and a Render.AI account.
+reported creating a Google Ads account and a Render.AI account. Section 14.8
+records the founder's decision of 12 November about the Google Ads tag.
 
 **This is a plan on paper.** Nothing in it has been done by the plan's author.
 Nothing has been posted, no email has been sent and nobody has been contacted.
@@ -74,6 +75,7 @@ says so.
 | Claims register | A register of every public claim (the claim, its evidence, the date checked, where it is used). The founder approves each new claim. Posts reuse approved claims. | Founder row B12 (27 Oct 2026) |
 | Testimonials | Each needs written consent naming the person, the media, the channels, the audience and an end date. Revocable at any time. No payment or credit in exchange. A child's testimonial needs a guardian's authorisation and the child's own assent. | Founder rows A11, B10 (27 Oct 2026) |
 | Referrals | A two-sided referral credit, in months of the member's own plan, earned once the new member has paid for 60 days. Veterinarians are excluded until a separate review. | FD-2026-09-20-24; founder row B19 (27 Oct 2026) |
+| The Google Ads tag | Stays off the website for now. To be added before public launch. Section 14.8 sets out what has to be finished first. | Founder, 12 Nov 2026 |
 
 The build plan also carries its own rules for marketing (requirement family
 FF-45). They are restated as the ground rules in section 3.
@@ -430,11 +432,15 @@ decision (FD-2026-09-20-19).
 - App store listing text and screenshots are finalised.
 - Launch-week material is drafted and approved.
 - The referral programme is checked and ready to switch on.
+- The Google Ads tag is added to the public pages, once the four steps in
+  section 14.8 are finished (founder's decision, 12 November).
 
 ### Phase 4 — Public launch
 
 **Must be true before it starts:**
 - The founder's explicit, signed go-ahead (FD-2026-09-20-25).
+- The Google Ads tag is on the public pages with the four steps in section
+  14.8 finished, or the founder has decided in writing to launch without it.
 - The catalogue has been read again and every price in launch material matches
   it.
 - Each of the four audience routes has been walked through on the live site.
@@ -782,7 +788,7 @@ because no quotation has been sought.
 | Q2 | Do not wait for the hire. Claude drafts the posts and prepares the sample-barn screens until a contractor is engaged. |
 | Q3 | Commit to two Instagram and Facebook pieces a week. Treat three as the ceiling. |
 | Q4 | One batch a week on a fixed day. No explicit approval, no publication. |
-| Q5 | Revised in section 14: search advertising only, no earlier than pilot close, and the Google Ads tag stays off the site. |
+| Q5 | Revised in section 14: search advertising only, no earlier than pilot close. The Google Ads tag stays off the site for now and is added before public launch (founder, 12 November; section 14.8). |
 | Q6 | Set one monthly ceiling. Spend in this order: the contractor, photography, printing, events. |
 | Q7 | Accept the phase lengths as minimums. Hold one firm: at least three weeks of presence before the pilot. |
 | Q8 | Week 1 is the Monday after Q2, Q4, Q6 and the appearance decision are answered. Reset the 21 and 28 November dates in writing. |
@@ -921,6 +927,13 @@ The limits keep the privacy policy's statements true as they are written. It
 needs three things: the founder's approval, because the 2 October direction
 reserves that; a small change to the site; and a read of the privacy policy
 before it is switched on.
+
+**Note, 12 November.** These four limits describe visitor counting. The
+Google Ads tag is a separate decision, recorded in section 14.8. When the tag
+is added before public launch, it will be the first cookie on the public
+pages and the first thing passed to an advertising company. That is why the
+privacy policy is reworded before the tag goes on, and why the tag asks each
+visitor first.
 
 ### Q10. When the pilot opens
 
@@ -1078,7 +1091,7 @@ accounts change in the plan, and what should be true before either is used.
 |---|---|
 | The Google Ads account | Keep it, set up and paused. Having it costs nothing and commits to nothing. |
 | The first campaign | Search advertising only, aimed at barns and trainers in the founder's own region, no earlier than Phase 3 (pilot close). |
-| The Google Ads tag | Do not put it on the website now. Advertising can run and be measured without it. |
+| The Google Ads tag | Do not put it on the website now. Advertising can run and be measured without it. **Decided by the founder on 12 November:** it stays off for now and is added before public launch (section 14.8). |
 | Telling which enquiries came from an advertisement | Record it on the contact form itself, with no cookie and nothing sent to Google. This needs a small change to the site. |
 | The Render.AI account | Use it for drafts and illustration. Never for product screens, people, testimonials or the founder's own story. |
 
@@ -1173,7 +1186,9 @@ The tag is not a secret in the way a password is. Once a tag is on a website,
 anybody can read it there. Keeping it in the password manager is tidy, and
 nothing depends on hiding it.
 
-**If the founder later wants the tag on the site**, four things come first:
+**Before the tag goes on the site**, four things come first. The founder
+decided on 12 November that it will go on before public launch, so these are
+now work to schedule. Section 14.8 says who does each and when to start.
 
 1. The privacy policy is reworded, and the new wording is read by whoever
    advises EquineSync on it.
@@ -1287,8 +1302,79 @@ one more thing that costs money (section 11).
 | # | The plan assumes | The question | Recommended answer |
 |---|---|---|---|
 | Q19 | The Google Ads account has been created to be ready, and no campaign is running. | Is a campaign intended inside the twelve weeks? If so, what is the monthly ceiling? | Keep the account paused until pilot close. Then run one small search campaign in the founder's region, under a ceiling the founder sets. |
-| Q20 | The tag is not on the website. This was checked on 12 November and it is not. | May the tag stay off the site for now? | Yes. Trace enquiries through the contact form instead (section 14.4). |
+| Q20 | The tag is not on the website. This was checked on 12 November and it is not. | May the tag stay off the site for now? | Yes. Trace enquiries through the contact form instead (section 14.4). **Answered by the founder on 12 November:** yes, keep it off for now, and add it before public launch (section 14.8). |
 | Q21 | The Render.AI account makes pictures, video or words, and the founder operates it. | What does it produce, and who uses it: the founder, the contractor or both? | Whoever uses it, the rules in section 14.6 apply, and its login is kept in the password manager with the others. |
+
+### 14.8 Decided on 12 November: the tag stays off for now and goes on before public launch
+
+The founder answered Q20 on 12 November 2026: keep the Google Ads tag off the
+website for now, and add it before public launch.
+
+**What this means, phase by phase:**
+
+| When | The tag | How enquiries from advertisements are counted |
+|---|---|---|
+| Now, through the pilot | Off the site. It stays in the password manager. | No advertisement is running. |
+| Pilot close to launch (Phase 3) | Added to the public pages, once the four steps below are finished. | If a search campaign runs before the tag is on (Q19), by the campaign label on the contact form (section 14.4). |
+| Public launch onward (Phase 4) | On the public pages only. | By the tag, for visitors who agree to it, and by the campaign label for everyone. |
+
+Nothing has been added to the website as a result of this decision. The tag
+has not been read.
+
+**The four steps that come first.** These are the four in section 14.3. The
+tag goes on only when all four are finished.
+
+| # | Step | Whose work | Start by |
+|---|---|---|---|
+| 1 | **The privacy policy is reworded**, read by whoever advises EquineSync on it, and published. The new wording is live before the tag is, never after. | The founder and their adviser | Phase 2. A review takes as long as it takes, so this starts first. |
+| 2 | **The tag loads only on the public pages.** Never on a signed-in screen and never inside the iPhone or Android apps. A check is written that proves it. | The engineering lead | Phase 2 |
+| 3 | **The site asks each visitor first.** The tag loads only for a visitor who says yes. | The engineering lead | Phase 2 |
+| 4 | **The tag only counts enquiries.** Inside the Google Ads account, anything that shows advertisements to past visitors, or builds lists of them, is switched off. | The founder, in the account, with the engineering lead confirming the settings against Google's current documentation | Phase 3, before the tag goes on |
+
+**Notes on each step.**
+
+- **Step 1.** At least these statements in the policy have to change: that
+  EquineSync "uses no advertising or cross-site tracking cookies", and the
+  list of companies that handle data for EquineSync, where Google appears
+  today only for push notifications and for subscriptions bought in the
+  Android app. The new wording has to say three things plainly. The
+  public website uses a Google advertising cookie. It is set only after the
+  visitor agrees. Its purpose is to count which advertisements led to an
+  enquiry. It should also keep saying, because it will still be true, that
+  the signed-in product and the phone apps carry no advertising cookies and
+  build no advertising profiles. This plan does not draft the policy's words.
+  That is for the founder and their adviser.
+- **Step 2.** The site already keeps its visitor counting away from the phone
+  apps, so the pattern exists. The answers given to the Apple and Google app
+  stores about tracking stay true only if the tag never loads inside the
+  apps. That should be confirmed again on the day the tag goes on.
+- **Step 3.** The site has no such prompt today. Its code was searched on 12
+  November and none was found, so it has to be built. Two rules for it:
+  saying no is as easy as saying yes, and every public page works fully for
+  a visitor who says no.
+- **Step 4.** The rule in section 14.3 does not change: no list of members,
+  enquirers or their email addresses is ever uploaded to the account.
+
+Steps 2 and 3 are product work. They have not been started, and each needs
+the founder's go-ahead as its own piece of work.
+
+**What stays as it was.**
+
+- The campaign label on the contact form (section 14.4) is still worth
+  building. It covers any campaign that runs before the tag is on. After
+  that, it counts the enquiries of visitors who say no to the tag, and it is
+  a check on Google's own count.
+- The rules for advertisements (section 14.5) and for the Render.AI account
+  (section 14.6) are unchanged.
+- The conditions for the first campaign (section 14.2) are unchanged. The tag
+  is not one of them.
+
+**If the four steps are not finished when launch comes.** The recommendation
+is to launch without the tag and add it when they are finished. A tag added
+in a hurry is the one way this decision could make the privacy policy
+untrue. Section 7 words the launch condition that way: the tag
+is on with the four steps finished, or the founder has decided in writing to
+launch without it.
 
 ---
 
@@ -1296,7 +1382,9 @@ one more thing that costs money (section 11).
 
 Read on 11 November 2026. The privacy policy wording quoted in sections 13 and
 14 was read on 12 November 2026. For section 14, the website's code was also
-searched on 12 November for any advertising tag, and none was found.
+searched on 12 November for any advertising tag, and none was found. For
+section 14.8 it was searched the same day for a prompt asking visitors to
+agree to cookies, and none was found.
 
 - The approved positioning: the landing page and founder's story copy
   (`frontend/src/lib/landingContent.js`, on the branch for PR #1392).
