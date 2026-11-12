@@ -460,6 +460,8 @@ async def create(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Di
     if not await _asks_for(db, kind, user, barn_id, target, field):
         raise HTTPException(409, {"code": "turnout_change_directly",
                                   "message": "Turnout location is yours to set here: change it directly."})
+    from core.horse_scope import refuse_merged   # FF-06-R005: a new request on a merged profile is a new fact
+    await refuse_merged(db, user, horse, then="ask for the change there")
     # Asked by someone on the owner side (an owner, or a trainer who owns the horse): barn management decides.
     owner_side_request = kind == "owner" or await _speaks(db, user, horse, barn_id)
     value = spec["clean"](field, body.get("value"))
@@ -558,6 +560,8 @@ async def decide(db, barn_id: str, user: Dict[str, Any], request_id: str, body: 
     if not _kind_may_ask(await _requester_kind(db, requester, barn_id, horse), row["target"], row["field"]):
         out = await _close(db, row, LAPSED, None, "The requester no longer has authority for this horse.")
         raise HTTPException(409, {"code": "request_lapsed", "message": out["reason"]})
+    from core.horse_scope import refuse_merged   # FF-06-R005: approving writes a new turnout fact; declining is let through
+    await refuse_merged(db, user, horse, then="decline this request and ask again there")
     _register_care_targets()
     spec = TARGETS[row["target"]]
     out = await _close(db, row, APPROVED, user, None)  # claim it first: a concurrent decline cannot follow an applied change
