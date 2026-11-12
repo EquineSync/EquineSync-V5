@@ -253,10 +253,9 @@ lesson packages and credits (FF-14).
 **Supporting messages, in order.**
 - Publish your openings and let clients book. Groups and waiting lists work
   properly (FF-15).
-- A guardian is always part of a coach's messages about a young rider. That
-  cannot be switched off (FF-04, FF-28). Say "about", not "with": for the
-  youngest riders the messages go to the guardian and not to the child.
-  Check the exact rule in the claims register before publishing.
+- A coach cannot message a young rider without the guardian. From 13 to 17
+  the guardian is in the same thread. Under 13 the message goes to the
+  guardian and not to the child (FF-04, FF-28).
 - Shows and clinics from entries to costs, with a personal itinerary (FF-17).
 
 **What to show.** The trainer's daily queue on the sample barn, a ride marked
@@ -366,8 +365,8 @@ The reasons for selling to barns first:
 2. **The central promise needs both sides.** "Owners and barns read the same
    record" is only true when the barn writes the record in EquineSync. An
    owner alone at a barn that does not use it gets a private notebook.
-3. **Barns are few and findable.** A company with no audience cannot reach
-   thousands of owners. It can reach ten barns by name.
+3. **Barns are few and findable.** A company that, as far as this plan knows,
+   has no audience yet cannot reach thousands of owners. It can reach ten barns by name.
 4. **The pilot is already built this way.** The three pilot facilities are a
    boarding barn, a trainer and a riding programme.
 5. **A barn also brings its providers.** Its vet and farrier arrive by
@@ -410,7 +409,7 @@ sample barn.
 | Left out | Why | When to look again |
 |---|---|---|
 | Paid advertising | As far as this plan knows there is no proof to show yet. There is no visitor counting on the site to tell whether an advertisement worked, and the founder ruled out an agency before launch evidence. | When all four are true: site visits are counted; one consented customer story exists; one group of trials has been seen through to paying; a budget is set. A Google Ads account now exists: section 14 sets separate conditions for search advertising. |
-| Paid riders, ambassadors or influencers | These are testimonials, and the founder's rule is that no payment or credit is given in exchange for a testimonial. A paid endorsement is therefore not allowed as the rule stands, and disclosing the payment does not change that. An unpaid one still needs a consent record, with any other incentive disclosed. There is nothing yet for anyone to speak honestly about. | After pilot close, and then only unpaid, unless the founder changes the rule. |
+| Paid riders, ambassadors or influencers | These are testimonials, and the founder's rule is that no payment or credit is given in exchange for a testimonial. A paid endorsement is therefore not allowed as the rule stands, and disclosing the payment does not change that. An unpaid one still needs a consent record, with any other incentive disclosed. As far as this plan knows, there is nothing yet for anyone to speak honestly about. | After pilot close, and then only unpaid, unless the founder changes the rule. |
 | Press and equestrian media | A founder's story is stronger alongside a working product in real barns. | After the founder's pilot-close decision. |
 | A blog or articles section on the site | The site has no such section today. Building one is product work. The emailed letter and longer Facebook and LinkedIn posts carry long-form writing until then. | At the twelve-week review. |
 | Video-first platforms | Regular video needs time nobody has yet. Short screen recordings of the sample barn are made for Instagram and Facebook and can be reused later. | At the twelve-week review. |
@@ -422,7 +421,7 @@ sample barn.
 Five phases. Each lists what must be true before it starts. If a condition is
 not met, the phase waits and the previous phase's work continues.
 
-### Phase 0 — Foundations (the website only; no posts and no outreach)
+### Phase 0 — Foundations (the website only; no posts and no public outreach)
 
 **Must be true before it starts:** the founder has reviewed this plan,
 answered at least Q2, Q4 and Q6 in section 12, and decided how they appear
@@ -566,7 +565,7 @@ horse's story stays intact, 4 built for real barn life.
 | # | Audience | Channel | What it is | Draws on |
 |---|---|---|---|---|
 | 4.1 | Barn | Instagram + Facebook | A short screen recording: a task recorded with no signal, shown as pending, then synced once. | Principle 4; point of difference 5; working with no signal (FF-39) |
-| 4.2 | Barn, trainer | Instagram + Facebook | "Pulled away halfway." What you entered is kept and is not recorded twice. | Principle 4; the interruption requirement in care plans (FF-08) and the daily care record (FF-09) |
+| 4.2 | Barn | Instagram + Facebook | "Pulled away halfway." What you entered is kept and is not recorded twice. | Principle 4; the interruption requirement in care plans (FF-08) and the daily care record (FF-09) |
 | 4.3 | Owner | Instagram + Facebook | The founder's story, part two: a six-figure racehorse that arrived with a Coggins and a travel approval. | Founder's story, second section; Principle 3 |
 | 4.4 | Everyone on the letter list | Email | Letter 1: "Why EquineSync exists", leading to the story page. | Founder's story; Principles 1 to 4 |
 
@@ -586,7 +585,7 @@ horse's story stays intact, 4 built for real barn life.
 |---|---|---|---|---|
 | 6.1 | Trainer | Instagram + Facebook | The daily work queue. "Finish the ride. Write the notes later." | Training programmes (FF-13) |
 | 6.2 | Trainer, owner | Instagram + Facebook | Lesson credits the client can see for themselves. | Lesson packages and credits (FF-14) |
-| 6.3 | Owner (parents and guardians) | Instagram + Facebook | A guardian is always part of a coach's messages about a young rider. | Invitations, minors and guardians (FF-04); messages (FF-28) |
+| 6.3 | Owner (parents and guardians) | Instagram + Facebook | A coach cannot message a young rider without the guardian. From 13 to 17 the guardian is in the same thread. Under 13 the message goes to the guardian and not to the child. | Invitations, minors and guardians (FF-04); messages (FF-28) |
 | 6.4 | Barn | Founder's conversation | The first five barns on the founder's wider list, each offered the sample-barn walk-through. | Six points of difference; demonstration rule (FF-45-R004) |
 
 ### Week 7 — Pilot (Phase 2). Theme: money you can trace.
@@ -736,7 +735,7 @@ to check when the founder reads the story. It has three sections.
 |---|---|
 | The story page on the website | The full text. This is its home, and every other use points here. |
 | The landing page | The short teaser proposed in PR #1392, which leads to the story page. |
-| Instagram and Facebook | A three-part telling across weeks 3, 4 and 5, one section each. The facts are the founder's and the joining words are not, and the text awaits the founder's approval. |
+| Instagram and Facebook | A three-part telling across weeks 3, 4 and 5, one section each. By the text's own note the facts are the founder's and the joining words are not. The founder has not confirmed that, and the text awaits the founder's approval. |
 | The first emailed letter | "Why EquineSync exists." |
 | The founder's own conversations | Told in person, at the end of a conversation, as the reason the founder cares. |
 | LinkedIn | One line in the company description. |
@@ -754,7 +753,7 @@ to check when the founder reads the story. It has three sections.
 | In app store feature lists | Those describe what the app does. |
 | With added detail | No horse's name, racing record, earnings figure, seller, previous owner, price or date beyond what the founder has said. "Six figures" stays as the founder told it. |
 | With the founder's daughter or trainer named or pictured | The story mentions both. Neither appears by name or in a photograph unless the founder decides so, the imagery checklist is satisfied, and the trainer has given their own permission. |
-| So often that it becomes the brand | No more than one piece a week while it is being told (weeks 3 to 5), and rarely after that. EquineSync is about every horse, not these three. |
+| So often that it becomes the brand | No more than one social piece a week while it is being told (weeks 3 to 5), and rarely after that. The first letter, in week 4, is the one exception: it leads to the story page. EquineSync is about every horse, not these three. |
 
 Any new wording of the story, in any length, is approved by the founder before
 it is used.
@@ -838,7 +837,7 @@ Every assumption the plan makes about budget, people or timing.
 | Q12 | The founder, not a hired salesperson, holds every barn conversation. | Is anyone else to speak for EquineSync to barns? |
 | Q13 | The wider list is about ten barns, matching the existing gate's figure. | Is ten the right number, and do you already know who they are? |
 | Q14 | Barn owners and boarders use Instagram and Facebook. This rests on the 20 September decision. The plan has no data of its own. | Should we ask each pilot facility where they and their boarders actually talk to one another? |
-| Q15 | The contact form, the referral programme and the testimonial consent records are available when their phase begins, in line with the 11 November direction. | Who confirms each is switched on before the phase that needs it? |
+| Q15 | The contact form, the referral programme, the testimonial consent records and the pilot-close scorecard are available when their phase begins, in line with the 11 November direction. | Who confirms each is switched on before the phase that needs it? |
 | Q16 | The referral terms recorded on 27 October still stand. | Are they unchanged, and may they be stated publicly? |
 | Q17 | The rebuilt landing page and story page are live before Phase 1. | Are you content with both as they stand? |
 | Q18 | Posts are in English and aimed at the United States, since the catalogue is priced in US dollars. | Is that the right starting market? |
@@ -1077,7 +1076,7 @@ the live site, and confirms it by using it:
 | Before | Confirmed by |
 |---|---|
 | Phase 1 | Sending a test request through the contact form and seeing it arrive in Attio |
-| Phase 2 | Opening the pilot-close scorecard as an EquineSync administrator |
+| Phase 2 | Reading the pilot-close scorecard as an EquineSync platform administrator |
 | Phase 3 | Recording and signing a test testimonial consent |
 | Phase 4 | Issuing a referral code and seeing it accepted on a test account |
 
