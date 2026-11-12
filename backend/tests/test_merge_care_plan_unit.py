@@ -295,6 +295,38 @@ def test_a_history_from_before_the_kept_horse_arrived_comes_across_and_the_plan_
     assert [s for v, (_, s) in needs.items() if v != brought[0]["version"]] == ["unassigned"]   # the old stay's need closed
 
 
+def test_an_edit_on_the_kept_horse_between_passes_does_not_stop_the_old_history_being_recorded(
+        client, isolated_app_database, monkeypatch):
+    """The run decides from the history it brought across, as the preview did, not from the kept horse's own changes:
+    staff editing the kept horse after the move (and before the record step runs) make a change of their own that
+    covers only what they changed, so the imported plan is still recorded for review, once."""
+    db = isolated_app_database
+    _seed(db)
+    _change(client, "h_dup", "3 qt")
+    _arrived(db, days_ago=1, history_days_ago=3)
+    real, calls = run_module._record_care_plan_brought_across, []
+
+    async def dies_once(db_, run):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("worker lost after the move committed")
+        return await real(db_, run)
+    monkeypatch.setattr(run_module, "_record_care_plan_brought_across", dies_once)
+    preview = _preview(client)
+    assert preview["staff_asked_to_review"] is True
+    made = client.post("/api/horses/h_main/merge", headers=_headers(),
+                       json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
+    run_id = made.json()["run"]["id"]
+    assert _where(db) == {c: ["h_main"] for c in PAIR}                  # the move committed, the record didn't
+    _change(client, "h_main", "4 qt")                                   # staff edit the kept horse in between
+    for _ in range(5):
+        run = client.post(f"/api/horses/h_main/merge-runs/{run_id}/continue", headers=_headers()).json()
+        if run["state"] != "running":
+            break
+    assert run["state"] == "completed", run
+    assert db.care_instruction_changes.count_documents({"horse_id": "h_main", "source": "merge_care_plan"}) == 1
+
+
 def test_the_urgency_comes_from_the_other_profiles_own_current_stay(client, isolated_app_database):
     """An urgent change from before the other profile itself arrived in the barn was not current there, so the plan
     brought across is not urgent either: the same rule as when its history stays behind."""

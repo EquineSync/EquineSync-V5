@@ -424,7 +424,8 @@ async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
         return
     head_moved = bool(await db[ITEMS].find_one({"merge_id": merge_id, "collection": "care_instruction_heads", "state": "moved"},
                                                {"_id": 1}))
-    if head_moved and not await preview.history_before_arrival(db, run["barn_id"], target, target):
+    if head_moved and not await preview.history_before_arrival(db, run["barn_id"], target, target,
+                                                               await _moved_ids(db, run, cir.CHANGES)):
         return   # it came with its history, and the moved head's current version opens the kept horse's needs
     kept = await db.horses.find_one({"id": target}, cir._HORSE_FIELDS)
     # Looked for in any barn: the kept horse may have moved barns since an earlier pass recorded it.

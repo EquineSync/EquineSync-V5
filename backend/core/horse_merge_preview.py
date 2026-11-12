@@ -201,17 +201,22 @@ async def care_plan_decision(db, barn_id: str, source_id: str, target_id: str) -
             "move_plan": move_plan, "move_head": move_head, "record": record}
 
 
-async def history_before_arrival(db, barn_id: str, history_horse_id: str, kept_id: str) -> bool:
+async def history_before_arrival(db, barn_id: str, history_horse_id: str, kept_id: str,
+                                 only_ids: Optional[List[Any]] = None) -> bool:
     """Whether the instruction history held under ``history_horse_id`` in this barn has no change from the kept horse's
     current stay in the barn. Care counts only changes made since a horse arrived (care_instruction_reviews._this_stay,
     by ``moved_at``), so a history from before then opens no review need and its open needs are closed as unassigned.
-    False when the kept horse has no arrival time in this barn: then all its history counts."""
+    False when the kept horse has no arrival time in this barn: then all its history counts. ``only_ids`` limits it to
+    those changes: after the move, the ones the run brought across, so an edit made on the kept horse since doesn't
+    count as the imported history being current."""
     kept = await db.horses.find_one({"id": kept_id}, {"_id": 0, "barn_id": 1, "moved_at": 1}) or {}
     arrived = kept.get("moved_at")
     if kept.get("barn_id") != barn_id or not isinstance(arrived, str) or not arrived:
         return False
-    return not await db.care_instruction_changes.find_one({"horse_id": history_horse_id, "barn_id": barn_id,
-                                                           "created_at": {"$gte": arrived}}, {"_id": 1})
+    query: Dict[str, Any] = {"horse_id": history_horse_id, "barn_id": barn_id, "created_at": {"$gte": arrived}}
+    if only_ids is not None:
+        query["_id"] = {"$in": only_ids}
+    return not await db.care_instruction_changes.find_one(query, {"_id": 1})
 
 
 def unit_query(collection: str, barn_id: str, horse_id: str, not_ids: Optional[List[Any]] = None) -> Dict[str, Any]:
