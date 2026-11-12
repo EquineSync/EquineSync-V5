@@ -604,15 +604,17 @@ def _abandoned_query(cutoff: str, extra: Dict[str, Any], lease_cutoff: str) -> D
 
 async def _sweep_abandoned(
     db, collection: str, query: Dict[str, Any], *, holds: List[Dict[str, Any]],
-    delete: bool, limit: int, run_id: str, actor: Optional[Dict[str, Any]], stamp: str,
+    delete: bool, limit: int, run_id: str, actor: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """Like ``_purge_collection``, but a row is first claimed (still unconfirmed, then marked abandoned), so a
-    confirmation that lands mid-run keeps its file: confirm only accepts an ``upload_pending`` row."""
+    confirmation that lands mid-run keeps its file: confirm only accepts an ``upload_pending`` row. The claim is
+    stamped when it is made (the lease runs from there), and every later write names this run, so a run that took
+    over a stale claim is never undone, nor its purge counted, by the run it took over from."""
     open_query, held_query = _split_by_holds(query, hold_clauses(collection, holds))
     rows = await db[collection].find(open_query, _CANDIDATE_PROJECTION).to_list(limit)
     held = await db[collection].count_documents(held_query) if held_query else 0
     stats = {"candidates": len(rows), "held": held, "purged": 0, "objects_deleted": 0, "object_failures": 0,
-             "confirmed_meanwhile": 0}
+             "confirmed_meanwhile": 0, "claim_lost": 0}
     purged_refs: List[str] = []
     store_usable = object_store_usable()
     for row in rows:
@@ -628,18 +630,23 @@ async def _sweep_abandoned(
             continue
         claimed = await db[collection].update_one(
             {**_row_filter(row), **query},
-            {"$set": {"status": STATUS_UPLOAD_ABANDONED, "abandoned_at": stamp, "retention_run_id": run_id}})
+            {"$set": {"status": STATUS_UPLOAD_ABANDONED, "abandoned_at": iso(now_utc()), "retention_run_id": run_id}})
         if getattr(claimed, "modified_count", 0) != 1:
             stats["confirmed_meanwhile"] += 1      # confirmed (or changed) since it was read: left alone
             continue
         if not await _delete_object(row["storage_key"]):
-            await db[collection].update_one({**_row_filter(row), "status": STATUS_UPLOAD_ABANDONED},
+            await db[collection].update_one({**_row_filter(row), "status": STATUS_UPLOAD_ABANDONED,
+                                             "retention_run_id": run_id},
                                             {"$set": {"status": STATUS_UPLOAD_PENDING},
                                              "$unset": {"abandoned_at": "", "retention_run_id": ""}})
             stats["object_failures"] += 1          # back to pending, so a later run tries again
             continue
         stats["objects_deleted"] += 1
-        await db[collection].delete_many({**_row_filter(row), "status": STATUS_UPLOAD_ABANDONED})
+        removed = await db[collection].delete_many({**_row_filter(row), "status": STATUS_UPLOAD_ABANDONED,
+                                                    "retention_run_id": run_id})
+        if getattr(removed, "deleted_count", 0) != 1:
+            stats["claim_lost"] += 1              # another run took the claim over: its purge, not this run's
+            continue
         stats["purged"] += 1
         purged_refs.append(_row_ref(row))
     if purged_refs:
@@ -718,7 +725,7 @@ async def run_retention_job(
             uploads["collections"][name] = await _sweep_abandoned(
                 db, name, _abandoned_query(upload_cutoff, extra, iso(current - timedelta(minutes=ABANDONED_CLAIM_LEASE_MINUTES))),
                 holds=holds, delete=sweep_deletes,
-                limit=per_collection, run_id=run_id, actor=actor, stamp=iso(current),
+                limit=per_collection, run_id=run_id, actor=actor,
             )
 
     totals = {"candidates": 0, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 0}
