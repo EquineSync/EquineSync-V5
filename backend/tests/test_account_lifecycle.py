@@ -543,10 +543,34 @@ def test_a_persons_recurring_orders_are_exported_and_go_with_a_deleted_account(f
     assert [o["id"] for o in db.recurring_orders.rows] == ["ro_2"]
 
 
-def test_a_barn_admin_cannot_delete_a_member_whose_card_plan_can_still_charge():
+class _StripeFromRows:
+    """Stripe as the fake DB's rows describe it: the assisted path now reads Stripe itself (lead, 12 Nov 2026)."""
+    def __init__(self, db):
+        self.db = db
+        self.v1 = type("V1", (), {"subscriptions": self})()
+
+    def list(self, params=None, options=None):
+        return {"data": [], "has_more": False}
+
+    def retrieve(self, sid, params=None, options=None):
+        row = next(r for r in self.db.subscriptions.rows if r.get("stripe_subscription_id") == sid)
+        return {"id": sid, "status": row.get("status"), "cancel_at_period_end": row.get("cancel_at_period_end"),
+                "cancel_at": None, "current_period_end": None}
+
+
+@pytest.fixture
+def stripe_rows(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_lifecycle")
+    def install(db):
+        monkeypatch.setattr("routes.account.stripe_client", lambda *a, **k: _StripeFromRows(db))
+    return install
+
+
+def test_a_barn_admin_cannot_delete_a_member_whose_card_plan_can_still_charge(stripe_rows):
     """Lead, 12 Nov 2026: an account is never deleted while it can still be charged, and only its owner's own deletion
     cancels the plan. Another person's deletion is refused until the plan is cancelled."""
     db = _FakeDB()
+    stripe_rows(db)
     admin = _adult(id="user-admin-1", role="admin")
     member = _adult(id="user-member-1", email="member@example.com", role="horse_owner")
     db.users.rows.extend([dict(admin), dict(member)])
@@ -577,8 +601,9 @@ def test_a_barn_admin_cannot_delete_a_member_whose_store_subscription_keeps_rene
     assert next(r for r in db.users.rows if r["id"] == "user-member-2")["account_status"] == "active"
 
 
-def test_a_guardian_cannot_delete_a_linked_minor_whose_card_plan_can_still_charge():
+def test_a_guardian_cannot_delete_a_linked_minor_whose_card_plan_can_still_charge(stripe_rows):
     db = _FakeDB()
+    stripe_rows(db)
     guardian = _adult(id="user-guardian-9", email="g9@example.com", role="parent")
     minor = _adult(id="user-minor-9", email="m9@example.com", role="rider")
     db.users.rows.extend([dict(guardian), dict(minor)])
@@ -611,9 +636,10 @@ def test_a_guardian_cannot_delete_a_linked_minor_whose_store_subscription_keeps_
     assert next(r for r in db.users.rows if r["id"] == "user-minor-8")["account_status"] == "active"
 
 
-def test_a_barn_admin_cannot_delete_a_manager_who_pays_for_the_barns_plan():
+def test_a_barn_admin_cannot_delete_a_manager_who_pays_for_the_barns_plan(stripe_rows):
     """A facility checkout records the buyer as owner_user_id: deleting them would leave the barn's plan on their card."""
     db = _FakeDB()
+    stripe_rows(db)
     admin = _adult(id="user-admin-7", role="admin")
     manager = _adult(id="user-manager-7", email="mgr7@example.com", role="barn_manager")
     db.users.rows.extend([dict(admin), dict(manager)])

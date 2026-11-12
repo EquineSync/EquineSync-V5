@@ -26,13 +26,18 @@ class _Stripe:
         self.subs, self.outcomes = {}, []
         self.cancels, self.retrieves, self.lists = [], [], []
         self.read_fails = self.retrieve_fails = False
+        self.page_size = 100
         self.v1 = type("V1", (), {"subscriptions": self})()
 
     def list(self, params=None, options=None):
         self.lists.append(params)
         if self.read_fails:
             raise RuntimeError("Stripe unreachable")
-        return {"data": [dict(s) for s in self.subs.values() if s["customer"] == params["customer"]], "has_more": False}
+        mine = [dict(s) for s in sorted(self.subs.values(), key=lambda s: s["id"]) if s["customer"] == params["customer"]]
+        after = params.get("starting_after")
+        if after:
+            mine = mine[[s["id"] for s in mine].index(after) + 1:]
+        return {"data": mine[:self.page_size], "has_more": len(mine) > self.page_size}
 
     def retrieve(self, sid, params=None, options=None):
         self.retrieves.append(sid)
@@ -327,6 +332,12 @@ def test_a_second_plan_that_fails_leaves_the_account_and_says_the_first_was_canc
     first = stripe.cancels[0]["id"]
     assert stripe.subs[first]["status"] == "canceled"
     assert stripe.subs[next(p for p in plans if p != first)]["status"] == "active"
+    # The cancellation already made is recorded at once, as ours, before the second plan was tried.
+    row = db.subscriptions.find_one({"id": first}, {"_id": 0})
+    assert row["status"] == "canceled" and row["canceled_reason"] == "account_deleted"
+    assert db.subscription_payment_ledger.find_one({"_id": f"stripe:cancel:{first}:deleted"})["refs"]["reason"] == \
+        "account_deleted"
+    assert db.audit_log.find_one({"action": "account.subscription_cancelled_for_deletion", "resource_id": first})
 
 
 def test_a_retry_after_an_unknown_outcome_sends_the_same_key(client, isolated_app_database, stripe):
@@ -425,3 +436,49 @@ def test_the_check_tells_the_page_what_deleting_would_do(client, isolated_app_da
     assert [p["plan_tier_code"] for p in body["plans_to_cancel"]] == ["individual_owner"]
     assert body["store_subscriptions"] == [{"plan_tier_code": "individual_owner", "manage_through": "Google Play"}]
     assert stripe.cancels == []                    # reading the check changes nothing
+
+
+def test_every_page_of_the_customers_plans_is_read(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    plans = [_plan(db, stripe, user) for _ in range(3)]
+    stripe.page_size = 1
+    assert _delete(client, headers).status_code == 200
+    assert sorted(c["id"] for c in stripe.cancels) == sorted(plans)
+    assert len(stripe.lists) == 3
+
+
+def _member_of_a_barn(db, role="horse_owner"):
+    from core.auth import create_token, hash_pwd
+    barn_id = f"barn_{uuid.uuid4().hex[:8]}"
+    people = {}
+    for key, r in (("admin", "admin"), ("member", role)):
+        uid = f"{key}_{uuid.uuid4().hex[:8]}"
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.com", "full_name": f"Synthetic {key}", "role": r,
+                             "barn_id": barn_id, "password_hash": hash_pwd("securepass1"), "email_verified": True,
+                             "account_status": "active"})
+        people[key] = {"id": uid, "headers": {"Authorization": f"Bearer {create_token(uid, r, barn_id)}"}}
+    return people
+
+
+def test_an_admin_deletion_is_decided_from_stripe_too(client, isolated_app_database, stripe):
+    """The member set their plan to end, then turned renewal back on, and the webhook was lost: the local row says it
+    will end, Stripe will renew it. Another person's deletion is refused (lead, 12 Nov 2026)."""
+    db = isolated_app_database
+    people = _member_of_a_barn(db)
+    member = {"id": people["member"]["id"]}
+    _plan(db, stripe, member, customer="cus_member", local={"cancel_at_period_end": True, "cancel_at": _iso(_ts(20))})
+    r = client.post(f"/api/account/{member['id']}/delete", headers=people["admin"]["headers"], json={"confirm": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_in_force"
+    assert stripe.cancels == [] and not _deleted(db, member)
+
+
+def test_an_admin_deletion_waits_when_stripe_cannot_be_read(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    people = _member_of_a_barn(db)
+    member = {"id": people["member"]["id"]}
+    _plan(db, stripe, member, customer="cus_member", cancel_at_period_end=True, cancel_at=_ts(20))
+    stripe.read_fails = True
+    r = client.post(f"/api/account/{member['id']}/delete", headers=people["admin"]["headers"], json={"confirm": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unconfirmed"
+    assert not _deleted(db, member)

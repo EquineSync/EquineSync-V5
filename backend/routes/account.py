@@ -92,6 +92,8 @@ STRIPE_UNREAD_MESSAGE = ("We could not check your plan with our payment provider
                          "nothing was changed. Please try again in a few minutes.")
 STRIPE_UNREAD_CHECK_MESSAGE = ("We could not check your plan with our payment provider just now, so your account can't be "
                                "deleted yet. Please try again in a few minutes.")
+STRIPE_UNREAD_OTHER_MESSAGE = ("We could not check this account's plan with our payment provider, so it was not deleted. "
+                               "Please try again in a few minutes.")
 REASON_DELETION_INCOMPLETE = "account_deletion_incomplete"
 DELETION_INCOMPLETE_MESSAGE = ("Your plan was cancelled, with no refund, but your account was not deleted. Try again, or "
                                "email support@equine-sync.com.")
@@ -364,13 +366,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if billing["store"] and not body.acknowledge_store_subscription:
             raise HTTPException(409, {"code": REASON_STORE_SUBSCRIPTION_ACK, "message": STORE_ACK_MESSAGE,
                                       "store_subscriptions": billing["summary"]["store_subscriptions"]})
-        outcomes = []
-        for sub in billing["stripe"]:
-            outcomes.append((sub, await _cancel_at_stripe(
-                sub, user, request, already_cancelled=sum(1 for _s, o in outcomes if o["ours"]))))
-        ours = [sub["stripe_subscription_id"] for sub, outcome in outcomes if outcome["ours"]]
+        ours = []
         try:
-            for sub, outcome in outcomes:
+            # Each confirmed cancel is recorded before the next plan is tried, so a later plan's failure (whose 409
+            # names the plans already cancelled) never leaves a cancellation of ours unrecorded.
+            for sub in billing["stripe"]:
+                outcome = await _cancel_at_stripe(sub, user, request, already_cancelled=len(ours))
+                if outcome["ours"]:
+                    ours.append(sub["stripe_subscription_id"])
                 await _record_cancel(sub, outcome, user, request)
             result = await anonymize_and_deactivate_user(db, user, performed_by=user, reason=body.reason)
             await revoke_all_user_refresh_tokens(db, user["id"])
@@ -383,6 +386,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 metadata={"initiated_by": "self", "reason": body.reason, "cancelled_stripe_subscriptions": ours,
                           "store_subscription_acknowledged": bool(billing["store"])},
             )
+        except HTTPException:
+            raise   # a cancel's own refusal, which already says which plans were cancelled
         except Exception:
             if not ours:
                 raise
@@ -415,7 +420,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         # Another person never cancels this account's card plan: while it can still charge, the account is not deleted.
         # Nor is it deleted while it pays through a store that keeps renewing: only the holder can cancel there.
-        target_billing = await deletion_billing_state(db, target)
+        # Decided from Stripe, as for the person's own deletion (lead, 12 Nov 2026): a lost webhook must not let anyone
+        # delete an account Stripe can still bill.
+        try:
+            target_billing = await _billing_from_stripe(target)
+        except StripeReadFailed:
+            await audit.record(
+                action="account.deletion_blocked", user=user, request=request, resource_type="user",
+                resource_id=target_user_id, outcome="denied",
+                metadata={"reason_code": REASON_STRIPE_UNREAD, "initiated_by": user["id"]},
+            )
+            raise HTTPException(409, {"code": REASON_STRIPE_UNREAD, "message": STRIPE_UNREAD_OTHER_MESSAGE})
         for rows, code, message in ((target_billing["stripe"] + target_billing["facility"], REASON_SUBSCRIPTION_IN_FORCE,
                                      IN_FORCE_MESSAGE),
                                     (target_billing["store"], REASON_STORE_SUBSCRIPTION_IN_FORCE, STORE_IN_FORCE_MESSAGE)):
