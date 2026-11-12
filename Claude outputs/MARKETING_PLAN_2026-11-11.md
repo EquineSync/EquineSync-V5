@@ -4,7 +4,12 @@ Written 11 November 2026. Draft 1, for the founder to review and change.
 Section 13, a recommended answer to each of the eighteen questions, was added
 on 12 November 2026. Section 14 was added the same day, after the founder
 reported creating a Google Ads account and a Render.AI account. Section 14.8
-records the founder's decision of 12 November about the Google Ads tag.
+records the founder's decision of 12 November about the Google Ads tag. The
+draft was corrected the same day after an independent review.
+
+Dates in this plan are in UTC. The entries dated 12 November were made in the
+first six hours of that day in UTC, so the founder's local date for them may
+be 11 November.
 
 **This is a plan on paper.** Nothing in it has been done by the plan's author.
 Nothing has been posted, no email has been sent and nobody has been contacted.
@@ -13,11 +18,12 @@ no advertisement has been bought.
 
 **How to read it.** Sections 1 to 3 are the short version. Sections 4 to 10 are
 the working detail. Section 11 lists what only the founder can decide or supply.
-Section 12 gathers every assumption in the plan as a question. Wherever the plan
-assumes something about budget, people or timing, it is marked **Assumption**
-with a number (Q1, Q2 and so on) that matches a question in section 12.
-Section 13 gives a recommended answer to each question. Section 14 covers the
-two new accounts and adds questions Q19 to Q21.
+Section 12 gathers every assumption the plan makes about budget, people or
+timing as a numbered question (Q1 to Q18). Four of them (Q3, Q4, Q7 and Q8)
+are also marked **Assumption** where they appear in the text. Section 13 gives
+a recommended answer to each question. Section 14 covers the two new accounts
+and adds questions Q19 to Q22. Sections 12 and 14 together are the complete
+list of questions.
 
 **The standing direction this plan follows** (founder, 11 November 2026):
 marketing is written on the basis that everything in the build plan is working
@@ -66,7 +72,7 @@ says so.
 | Approval | The founder approves every post through launch. | FD-2026-09-20-23 |
 | Who does the work | A part-time content and social contractor is authorised. No full-service agency before there is launch evidence. | FD-2026-09-20-23 |
 | Marketing before the pilot | The marketing presence must be live before the pilot opens, not alongside it. | FD-2026-09-20-26 |
-| Pilot cohort | Three invited facilities, roughly 12 to 20 active users, three weeks, paying and using EquineSync for daily work: Abby Road Eventing (boarding facility), Bridget Mason Eventing (individual trainer), LVM Riding (boutique riding programme). **These names are internal. They are not used publicly without each facility's recorded permission.** | FD-2026-09-20-17 |
+| Pilot cohort | Three invited facilities, roughly 12 to 20 active users, three weeks, paying and using EquineSync for daily work: a boarding facility, an individual trainer and a boutique riding programme. They are named in the decision record and not in this plan. **The names are internal. They are not used publicly without each facility's recorded permission.** | FD-2026-09-20-17 |
 | Pilot close | The pilot closes only on an explicit founder decision, against criteria set in advance. | FD-2026-09-20-19 |
 | Public launch | Needs an explicit, signed founder go-ahead. Nothing else stands in for it. | FD-2026-09-20-25 |
 | Imagery | A written imagery rights and safeguarding checklist is in place before marketing starts. Identifiable children need affirmative parent or guardian permission for any marketing use. | FD-2026-09-20-22 |
@@ -75,7 +81,7 @@ says so.
 | Claims register | A register of every public claim (the claim, its evidence, the date checked, where it is used). The founder approves each new claim. Posts reuse approved claims. | Founder row B12 (27 Oct 2026) |
 | Testimonials | Each needs written consent naming the person, the media, the channels, the audience and an end date. Revocable at any time. No payment or credit in exchange. A child's testimonial needs a guardian's authorisation and the child's own assent. | Founder rows A11, B10 (27 Oct 2026) |
 | Referrals | A two-sided referral credit, in months of the member's own plan, earned once the new member has paid for 60 days. Veterinarians are excluded until a separate review. | FD-2026-09-20-24; founder row B19 (27 Oct 2026) |
-| The Google Ads tag | Stays off the website for now. To be added before public launch. Section 14.8 sets out what has to be finished first. | Founder, 12 Nov 2026 |
+| The Google Ads tag | Stays off the website for now. To be added before public launch. That is the whole of the decision. What this plan recommends is finished first is in section 14.8, and awaits the founder's acceptance. | Founder, 12 Nov 2026 (UTC) |
 
 The build plan also carries its own rules for marketing (requirement family
 FF-45). They are restated as the ground rules in section 3.
@@ -97,7 +103,8 @@ listings and anything said in a demonstration.
 3. **Every claim has a row in the claims register** before it is published:
    what is claimed, for whom, the evidence, the exact words, and the founder's
    approval. Approval lapses if the evidence changes. (FF-45-R003)
-4. **Demonstrations use the sample barn and say so.** The approved line is:
+4. **Demonstrations use the sample barn and say so.** The line proposed in
+   PR #1392, awaiting the founder's approval, is:
    "Every screen here is EquineSync itself, showing a sample barn. The people
    and horses are not real." (FF-45-R004)
 5. **No testimonial, customer name, logo or photograph without a consent
@@ -111,19 +118,25 @@ listings and anything said in a demonstration.
 9. **The name is always EquineSync.** One word, capital E, capital S. The
    tagline is exactly "Every Horse. Every Task. In Sync."
 10. **The voice is calm.** The brand guide asks for quiet authority: "quietly
-    powerful", "premium without arrogance". No exclamation marks, no urgency,
-    no superlatives, no promises about the future.
+    powerful", "premium without arrogance". From that, this plan sets its own
+    rule: no exclamation marks, no urgency, no superlatives, no promises about
+    the future.
 
 ---
 
 ## 4. The four audiences
 
-One sentence holds the whole position, and it is already approved on the
-sign-in page: **"Everyone who cares for your horse, on the same page."**
+One sentence holds the whole position. It is proposed for the sign-in page in
+PR #1392 and awaits the founder's approval:
+**"Everyone who cares for your horse, on the same page."**
 
 Each audience hears that sentence differently. For each one below: who they
 are, what worries them, the one message that matters most, what to show, how
 they join, and what to avoid.
+
+The lines under "The worry" are written in the first person to make each
+worry plain. They are this plan's own wording and nobody said them. They must
+not be published as quotations.
 
 ### 4.1 Horse owner
 
@@ -190,7 +203,9 @@ care plan change, staff acknowledging it, a task done with no signal, the
 owner's view, the invoice line that results.
 
 **How they join.** **Sign up directly**, or begin from a conversation with the
-founder.
+founder. A barn's sign-up then **waits for review**: EquineSync reviews barn
+accounts before giving full access to the workspace, and the barn can complete
+its profile and look around in the meantime. Marketing says so.
 
 **Avoid.** Leading with transparency. To an owner, "you see everything" is the
 promise. To a barn manager, heard cold, it can sound like being watched. For
@@ -221,8 +236,11 @@ lesson packages and credits (FF-14).
 **What to show.** The trainer's daily queue on the sample barn, a ride marked
 done with notes added later, and a client's view of their credits.
 
-**How they join.** **Sign up directly.** A trainer's riders, guardians and
-owners then arrive by invitation, so a trainer also brings people with them.
+**How they join.** **Sign up directly.** A trainer's sign-up then **waits for
+review**: EquineSync reviews trainer accounts before giving full access to the
+workspace, and the trainer can complete their intake in the meantime.
+Marketing says so. A trainer's riders, guardians and owners then arrive by
+invitation, so a trainer also brings people with them.
 
 **Avoid.** Suggesting EquineSync judges riders or horses. Assessments compare
 evidence. The product never invents a score (FF-16).
@@ -248,13 +266,16 @@ Medications and provider orders (FF-10).
 - Visits are prepared before you arrive, and results are recorded per horse
   (FF-26).
 - A public, verified profile that clients can find and book (FF-27, FF-46).
+  By the founder's decision of 27 October the public directory stays off
+  through the pilot, so this message waits until it is switched on.
 
 **What to show.** A provider's order on the sample barn, the barn carrying it
 out, and the record showing the same dose cannot be given twice.
 
 **How they join.** Most arrive by **invitation** when a barn or owner grants
-them a horse. A provider can also **sign up directly**. Some provider listings
-wait for **review** before they appear publicly, and marketing says so.
+them a horse. A provider can also **sign up directly**. A provider's own
+sign-up **waits for review** before EquineSync gives full access to the
+workspace, and marketing says so.
 
 **Avoid.** Any wording that suggests EquineSync gives clinical advice. Do not mention the referral programme to
 veterinarians: the founder excluded them from it pending a separate review.
@@ -358,7 +379,7 @@ sample barn.
 | Left out | Why | When to look again |
 |---|---|---|
 | Paid advertising | There is no proof to show, no visitor counting on the site to tell whether an advertisement worked, and the founder ruled out an agency before launch evidence. | When all four are true: site visits are counted; one consented customer story exists; one group of trials has been seen through to paying; a budget is set. A Google Ads account now exists: section 14 sets separate conditions for search advertising. |
-| Paid riders, ambassadors or influencers | These are testimonials. Each needs a consent record, and any incentive must be disclosed. There is nothing yet for them to speak honestly about. | After pilot close. |
+| Paid riders, ambassadors or influencers | These are testimonials, and the founder's rule is that no payment or credit is given in exchange for a testimonial. A paid endorsement is therefore not allowed as the rule stands, and disclosing the payment does not change that. An unpaid one still needs a consent record, with any other incentive disclosed. There is nothing yet for anyone to speak honestly about. | After pilot close, and then only unpaid, unless the founder changes the rule. |
 | Press and equestrian media | A founder's story is stronger alongside a working product in real barns. | After the founder's pilot-close decision. |
 | A blog or articles section on the site | The site has no such section today. Building one is product work. The monthly letter and longer Facebook and LinkedIn posts carry long-form writing until then. | At the twelve-week review. |
 | Video-first platforms | Regular video needs time nobody has yet. Short screen recordings of the sample barn are made for Instagram and Facebook and can be reused later. | At the twelve-week review. |
@@ -432,15 +453,18 @@ decision (FD-2026-09-20-19).
 - App store listing text and screenshots are finalised.
 - Launch-week material is drafted and approved.
 - The referral programme is checked and ready to switch on.
-- The Google Ads tag is added to the public pages, once the four steps in
-  section 14.8 are finished (founder's decision, 12 November).
+- The Google Ads tag is added to the public pages. The founder decided on 12
+  November that it goes on before public launch. This plan recommends that
+  it goes on only once the four steps in section 14.8 are finished. That
+  recommendation awaits the founder's acceptance (Q22).
 
 ### Phase 4 — Public launch
 
 **Must be true before it starts:**
 - The founder's explicit, signed go-ahead (FD-2026-09-20-25).
-- The Google Ads tag is on the public pages with the four steps in section
-  14.8 finished, or the founder has decided in writing to launch without it.
+- Recommended, awaiting the founder's acceptance (Q22): the Google Ads tag is
+  on the public pages with the four steps in section 14.8 finished, or the
+  founder has decided in writing to launch without it.
 - The catalogue has been read again and every price in launch material matches
   it.
 - Each of the four audience routes has been walked through on the live site.
@@ -481,7 +505,7 @@ horse's story stays intact, 4 built for real barn life.
 | # | Audience | Channel | What it is | Draws on |
 |---|---|---|---|---|
 | 1.1 | All four | Website | The founder's story page in its final form, with the name, signature and photographs the founder chooses. | Founder's story; Principle 3 |
-| 1.2 | All four | Instagram, Facebook, LinkedIn | Profile text for the three accounts: one sentence on what EquineSync is, the tagline, a link to the site. | Sign-in line "Everyone who cares for your horse, on the same page"; brand guide tagline |
+| 1.2 | All four | Instagram, Facebook, LinkedIn | Profile text for the three accounts: one sentence on what EquineSync is, the tagline, a link to the site. | Sign-in line proposed in PR #1392, "Everyone who cares for your horse, on the same page"; brand guide tagline |
 | 1.3 | Barn | Printed page and PDF | "EquineSync for your barn": the six points of difference on one page, with barn plan names and prices read from the catalogue on the day it is made. | Six points of difference; pricing rule (FF-45-R002) |
 | 1.4 | Barn, trainer | Founder's conversation | A fifteen-minute walk through one day on the sample barn: care plan, staff acknowledgement, owner's view, invoice line. | Care plans (FF-08); daily care record (FF-09); invoices (FF-32); demonstration rule (FF-45-R004) |
 | 2.1 | All four | Instagram + Facebook | An opening set of six pieces, published together so the profiles are not empty on day one: what EquineSync is; one for each of the four principles; and the sample-barn notice. | "What's inside" list; Principles 1 to 4; demonstration rule (FF-45-R004) |
@@ -533,7 +557,7 @@ horse's story stays intact, 4 built for real barn life.
 | 7.1 | Barn | Instagram + Facebook | Invoices built from recorded work, not from memory. | Invoices (FF-32) |
 | 7.2 | Owner | Instagram + Facebook | The full cost shown before you pay. | Payments (FF-33) |
 | 7.3 | Owner (co-owners, people who lease) | Instagram + Facebook | Leases, shares and part-ownership, with shared costs split by rule. | Ownership, leases and shares (FF-07); estimates and shared costs (FF-36) |
-| 7.4 | Provider | LinkedIn | A public, verified profile clients can find and book. | Provider profiles (FF-27); service businesses (FF-46) |
+| 7.4 | Provider | LinkedIn | For a service business: finishing the work and settling the money are recorded as two separate steps. | Service businesses (FF-46) |
 | 7.5 | Everyone on the letter list | Email | Letter 2: "A barn's day in EquineSync", told through the sample barn. | Care plans (FF-08); daily care record (FF-09); tasks (FF-21); no signal (FF-39) |
 
 ### Week 8 — Pilot (Phase 2). Theme: never guesses.
@@ -589,7 +613,7 @@ horse's story stays intact, 4 built for real barn life.
 ### Reserve list
 
 Use these when a week is held at a gate or a conditional item cannot run. None
-depends on the pilot.
+depends on the pilot. One is marked as waiting on a switch.
 
 | Audience | Channel | What it is | Draws on |
 |---|---|---|---|
@@ -602,6 +626,7 @@ depends on the pilot.
 | Trainer, owner (parents) | Instagram + Facebook | A rider's practice checklist and progress, with the guardian in control of what is shared. | Rider progress (FF-16) |
 | Trainer | Instagram + Facebook | Publish your openings and let clients book. | Lesson booking (FF-15) |
 | All four | Instagram + Facebook | One account, even if you are an owner, a trainer and a parent. | Your account (FF-02) |
+| Provider | LinkedIn | A public, verified profile clients can find and book. **Not before the provider directory is switched on.** By the founder's decision of 27 October it stays off through the pilot. | Provider profiles (FF-27); service businesses (FF-46) |
 
 ---
 
@@ -616,12 +641,12 @@ ten barns in active conversation before public launch.
 
 | Question | What to count | Where it is recorded today | Gap |
 |---|---|---|---|
-| Are barns interested? | Conversations begun; demonstrations given; barns moving from Lead to Demo to Pilot to Customer. | Attio. The contact form sends name, email, role, barn name and number of horses. | The form does not ask how the person heard of EquineSync. Until it does, the founder notes the source by hand in Attio. |
+| Are barns interested? | Conversations begun; demonstrations given; barns moving from Lead to Demo to Pilot to Customer. | Attio. The contact form sends name, email, role, barn name and number of horses. It also has fields for a phone number and a message. | The form does not ask how the person heard of EquineSync. Until it does, the founder notes the source by hand in Attio. |
 | Which audience is responding? | Contact-form requests by role. | Attio. The form offers six roles: barn owner or manager, trainer, horse owner, rider or parent, service provider, other. | None. |
 | Does a barn bring its owners? | Invitations sent per barn; invitations accepted; time between the two. | EquineSync records each invitation sent and each one accepted. | The figures exist. No single view gathering them for the founder was found. |
 | Do new barns finish setting up? | Set-up steps completed and skipped; barns that finish. | EquineSync records set-up progress for each barn. | Shown to each barn's own managers. No view across all barns for the founder was found. |
 | Do trials become paying members? | Trials begun; trials that become paid; which plan. | EquineSync's subscription records and the payment provider. | Needs a simple monthly read. |
-| Do paying members stay? | Members still paying at 60 days with no refund or cancellation. | EquineSync already works this out, because the referral credit depends on it. | None. |
+| Do paying members stay? | Members still paying at 60 days with no refund or cancellation. | EquineSync already works this out for each referred member, because the referral credit depends on it. | No count across all members was found. Needs a simple monthly read. |
 | Is word of mouth working? | Referral codes shared; codes used by a new member; referrals that qualify. | EquineSync's referral records. | Counts only once the programme is switched on. |
 | Is the pilot healthy? | The close-of-pilot criteria. | The pilot-close scorecard, visible to EquineSync administrators. Where no honest signal exists it says the check is manual. | None. It never declares the pilot closed. That stays the founder's decision. |
 | Is anyone seeing the posts? | Followers, reach, saves, profile visits, link taps. | Instagram, Facebook and LinkedIn's own figures. | Outside EquineSync. Noted by hand once a week. |
@@ -654,16 +679,16 @@ ten barns in active conversation before public launch.
 ## 10. The founder's story
 
 The story is the strongest thing EquineSync has that no competitor can copy. It
-is also the easiest thing to overuse or to bend. The approved text already sets
-the standard: every fact in it is the founder's own, and no name, date or
-detail has been added.
+is also the easiest thing to overuse or to bend. The text proposed in PR #1392
+awaits the founder's approval. It already sets the standard: every fact in it
+is the founder's own, and no name, date or detail has been added.
 
 ### Where it is used
 
 | Place | How |
 |---|---|
 | The story page on the website | The full text. This is its home, and every other use points here. |
-| The landing page | The short teaser already written: three horses arrived with almost none of their history. |
+| The landing page | The short teaser proposed in PR #1392: three horses arrived with almost none of their history. |
 | Instagram and Facebook | A four-part telling across weeks 3, 4, 5 and 9, one section each, in the founder's words. |
 | The first emailed letter | "Why EquineSync exists." |
 | The founder's own conversations | Told in person, at the end of a conversation, as the reason the founder cares. |
@@ -752,7 +777,7 @@ Every assumption the plan makes about budget, people or timing.
 
 | # | Assumption | Question for the founder |
 |---|---|---|
-| Q1 | The founder has time each week for conversations with barns: the pilot facilities in Phase 0 and about five barns a week in weeks 6 to 8. | How many hours a week can you give to conversations with barns? |
+| Q1 | The founder has time each week for conversations with barns: the pilot facilities in Phase 0, then five barns in week 6 and five in week 8. | How many hours a week can you give to conversations with barns? |
 | Q2 | One part-time contractor produces the content, as authorised on 20 September. The 20 September schedule expected them engaged by 1 November. | Has the contractor been engaged? If not, who drafts posts, and should the pace in Q3 be lower? |
 | Q3 | The pace is three Instagram and Facebook pieces a week, two LinkedIn posts a month and one letter a month. | Is that pace right for the people available? |
 | Q4 | The founder approves posts in one batch a week, which still means every post is approved. | Does a weekly batch suit you, or do you want to see each post as it is ready? |
@@ -762,7 +787,7 @@ Every assumption the plan makes about budget, people or timing.
 | Q8 | Week 1 has no date. The 20 September gate schedule put the marketing presence live by 21 November and client-acquisition tooling by 28 November. This plan does not assume those dates still hold. | When does week 1 begin? Do the 21 and 28 November dates still stand? |
 | Q9 | The public site will not count visitors unless you change the 2 October direction. | Do you want visitors counted on the public site, and with what limits? |
 | Q10 | The pilot opens during the twelve weeks. Its date is on record as not yet set. | When do you expect the pilot to open? |
-| Q11 | Public launch falls in week 11. The earlier schedule suggested December at the earliest. | Is a launch inside this twelve-week window realistic, or should the calendar stop at pilot close? |
+| Q11 | Public launch falls in week 11. The gate schedule proposed on 20 September put the pilot opening in the week of 1 December and launch in mid-January 2027. | Is a launch inside this twelve-week window realistic, or should the calendar stop at pilot close? |
 | Q12 | The founder, not a hired salesperson, holds every barn conversation. | Is anyone else to speak for EquineSync to barns? |
 | Q13 | The wider list is about ten barns, matching the existing gate's figure. | Is ten the right number, and do you already know who they are? |
 | Q14 | Barn owners and boarders use Instagram and Facebook. This rests on the 20 September decision. The plan has no data of its own. | Should we ask each pilot facility where they and their boarders actually talk to one another? |
@@ -877,8 +902,8 @@ item, and spend in this order:
 2. **Photography.** Use the founder's own photographs of the founder's own
    horses first. The rights are clear and they fit the story. Add a small
    number of licensed photographs for the landing page positions described in
-   the photography brief of 2 November. Commission no shoot before the pilot
-   closes.
+   the landing photography brief of 2 November (a working note, listed under
+   Sources). Commission no shoot before the pilot closes.
 3. **Printing.** A short run of the one-page barn summary. It carries prices,
    so it must be reprinted whenever the catalogue changes. Print few.
 4. **Events.** Nothing before Phase 3. Then attend one as a visitor before
@@ -1089,7 +1114,7 @@ accounts change in the plan, and what should be true before either is used.
 
 | Subject | Recommendation |
 |---|---|
-| The Google Ads account | Keep it, set up and paused. Having it costs nothing and commits to nothing. |
+| The Google Ads account | Keep it, set up and paused. As this plan understands it, an account with no campaign running costs nothing. Confirm that on the account's own billing page. |
 | The first campaign | Search advertising only, aimed at barns and trainers in the founder's own region, no earlier than Phase 3 (pilot close). |
 | The Google Ads tag | Do not put it on the website now. Advertising can run and be measured without it. **Decided by the founder on 12 November:** it stays off for now and is added before public launch (section 14.8). |
 | Telling which enquiries came from an advertisement | Record it on the contact form itself, with no cookie and nothing sent to Google. This needs a small change to the site. |
@@ -1113,8 +1138,11 @@ the first campaign is switched on:
    (Q15).
 3. **An enquiry can be traced to an advertisement** in a way that keeps the
    privacy policy true (section 14.4).
-4. **The founder has set a monthly ceiling** (Q6), and the same ceiling is set
-   inside the Google Ads account so that it cannot be exceeded.
+4. **The founder has set a monthly ceiling** (Q6), and the same ceiling is
+   entered in the Google Ads account. How strictly the account holds spending
+   to a limit has not been checked for this plan. It must be checked against
+   Google's current documentation before any campaign starts, and the
+   account's spending read each week until that is known.
 5. **Every advertisement's words are approved by the founder**, and each claim
    in them has a row in the claims register (ground rule 3). The decision of
    20 September that the founder approves every post applies to
@@ -1177,24 +1205,29 @@ apps. That would put the answers given to the Apple and Google app stores
 about tracking in question as well.
 
 **Recommendation: leave the tag in the password manager and off the site.**
-It is not needed to advertise. Without it, the Google Ads account still shows
-how often each advertisement appeared, how often it was clicked and what it
-cost. What is lost is Google's own count of which clicks became enquiries.
-Section 14.4 gives another way to get that count.
+As this plan understands Google Ads, the tag is not needed to advertise.
+Without it, the account still shows how often each advertisement appeared,
+how often it was clicked and what it cost. What is lost is Google's own count
+of which clicks became enquiries. The engineering lead should confirm this
+against Google's current documentation. Section 14.4 gives another way to get
+that count.
 
 The tag is not a secret in the way a password is. Once a tag is on a website,
 anybody can read it there. Keeping it in the password manager is tidy, and
 nothing depends on hiding it.
 
-**Before the tag goes on the site**, four things come first. The founder
-decided on 12 November that it will go on before public launch, so these are
-now work to schedule. Section 14.8 says who does each and when to start.
+**Before the tag goes on the site**, this plan recommends that four things
+come first. The founder decided on 12 November that the tag will go on before
+public launch. The four steps are the plan's recommendation, not part of that
+decision, and they await the founder's acceptance. Section 14.8 suggests who
+does each and when to start.
 
 1. The privacy policy is reworded, and the new wording is read by whoever
    advises EquineSync on it.
 2. The tag loads only on the public pages. Never on a signed-in screen and
-   never inside the phone apps. The site already fences its visitor counting
-   in this way, so the pattern exists.
+   never inside the phone apps. The site's visitor counting is already kept
+   off the live site and out of the phone apps, so part of the pattern
+   exists. It is not limited to public pages, so that part would be new.
 3. The tag loads only after the visitor has agreed to it.
 4. It is used only to count enquiries. Not to follow visitors with
    advertisements afterwards. EquineSync has children's accounts, and the
@@ -1239,8 +1272,8 @@ to posts. Four of them need care in this setting:
   only as the catalogue gives it: 14 days, on a first paid subscription.
 - **Words.** No "best", no "number one", no "leading". No compliance or
   accreditation claim of any kind. No health claim. No exclamation marks and
-  no urgency. Advertising platforms encourage all of these. The brand guide
-  rules them out.
+  no urgency. Advertising platforms encourage all of these. This plan's
+  ground rules 7, 8 and 10 rule them out.
 - **Proof.** No testimonial, customer name, rating or number of customers.
   There are none to give.
 - **Audience.** No advertisement is aimed at children.
@@ -1248,11 +1281,12 @@ to posts. Four of them need care in this setting:
 ### 14.6 The Render.AI account
 
 The founder named this account "Render.AI" and described it as being for
-content creation. It is a different company from Render, which hosts part of
-the product and is named in the privacy policy. The two should not be
-confused in any record. This plan does not know what the Render.AI account
-produces: pictures, video or words (Q21). The rules below hold whichever it
-is.
+content creation. This plan takes it to be a different company from Render,
+which hosts part of the product and is named in the privacy policy. That has
+not been checked, and it is for the founder to confirm (Q21). Until then, the
+two should not be confused in any record. This plan does not know what the
+Render.AI account produces: pictures, video or words (Q21). The rules below
+hold whichever it is.
 
 **What it may be used for:**
 
@@ -1266,7 +1300,7 @@ is.
 **What it is never used for:**
 
 - **Product screens.** Every screen shown is a real capture of EquineSync
-  showing the sample barn, with the approved line beside it (ground rule 4).
+  showing the sample barn, with the sample-barn line beside it (ground rule 4).
   A generated or redrawn screen would make that line untrue.
 - **People.** No generated person shown as a customer, a member of barn
   staff, a vet, a farrier, a trainer or a rider. No generated child in any
@@ -1303,14 +1337,23 @@ one more thing that costs money (section 11).
 |---|---|---|---|
 | Q19 | The Google Ads account has been created to be ready, and no campaign is running. | Is a campaign intended inside the twelve weeks? If so, what is the monthly ceiling? | Keep the account paused until pilot close. Then run one small search campaign in the founder's region, under a ceiling the founder sets. |
 | Q20 | The tag is not on the website. This was checked on 12 November and it is not. | May the tag stay off the site for now? | Yes. Trace enquiries through the contact form instead (section 14.4). **Answered by the founder on 12 November:** yes, keep it off for now, and add it before public launch (section 14.8). |
-| Q21 | The Render.AI account makes pictures, video or words, and the founder operates it. | What does it produce, and who uses it: the founder, the contractor or both? | Whoever uses it, the rules in section 14.6 apply, and its login is kept in the password manager with the others. |
+| Q21 | The Render.AI account makes pictures, video or words, and the founder operates it. | What does it produce, and who uses it: the founder, the contractor or both? Is it a separate company from Render, the hosting company? | Whoever uses it, the rules in section 14.6 apply, and its login is kept in the password manager with the others. |
 
-### 14.8 Decided on 12 November: the tag stays off for now and goes on before public launch
+### 14.8 The founder's decision on the tag, and what this plan recommends before it goes on
 
-The founder answered Q20 on 12 November 2026: keep the Google Ads tag off the
-website for now, and add it before public launch.
+The founder answered Q20 on 12 November 2026 (UTC). The decision is two
+things:
 
-**What this means, phase by phase:**
+- The Google Ads tag stays off the website for now.
+- It is added before public launch.
+
+Everything else in this section is this plan's recommendation: the four
+steps, who does each, when each starts, and the wording added to Phases 3 and
+4 in section 7. None of it is part of the founder's decision unless the
+founder accepts it (Q22, at the end of this section).
+
+**What the decision means, phase by phase, if the recommendation is
+accepted:**
 
 | When | The tag | How enquiries from advertisements are counted |
 |---|---|---|
@@ -1321,10 +1364,10 @@ website for now, and add it before public launch.
 Nothing has been added to the website as a result of this decision. The tag
 has not been read.
 
-**The four steps that come first.** These are the four in section 14.3. The
-tag goes on only when all four are finished.
+**The four steps recommended first.** These are the four in section 14.3.
+The recommendation is that the tag goes on only when all four are finished.
 
-| # | Step | Whose work | Start by |
+| # | Step | Suggested owner | Suggested start |
 |---|---|---|---|
 | 1 | **The privacy policy is reworded**, read by whoever advises EquineSync on it, and published. The new wording is live before the tag is, never after. | The founder and their adviser | Phase 2. A review takes as long as it takes, so this starts first. |
 | 2 | **The tag loads only on the public pages.** Never on a signed-in screen and never inside the iPhone or Android apps. A check is written that proves it. | The engineering lead | Phase 2 |
@@ -1340,14 +1383,20 @@ tag goes on only when all four are finished.
   Android app. The new wording has to say three things plainly. The
   public website uses a Google advertising cookie. It is set only after the
   visitor agrees. Its purpose is to count which advertisements led to an
-  enquiry. It should also keep saying, because it will still be true, that
-  the signed-in product and the phone apps carry no advertising cookies and
-  build no advertising profiles. This plan does not draft the policy's words.
+  enquiry. It should also keep saying, once the engineering lead has confirmed
+  it is true (see step 2), that the signed-in product and the phone apps carry
+  no advertising cookies and build no advertising profiles. This plan does not
+  draft the policy's words.
   That is for the founder and their adviser.
 - **Step 2.** The site already keeps its visitor counting away from the phone
-  apps, so the pattern exists. The answers given to the Apple and Google app
-  stores about tracking stay true only if the tag never loads inside the
-  apps. That should be confirmed again on the day the tag goes on.
+  apps, so that part of the pattern exists. The answers given to the Apple
+  and Google app stores about tracking stay true only if the tag never loads
+  inside the apps. That should be confirmed again on the day the tag goes on.
+  One thing to check first: the iPhone app's list of software packages names
+  two Google measurement libraries beside the one used for push
+  notifications. It was not determined for this plan whether either is built
+  into the app. The engineering lead should settle that before the reworded
+  policy says anything about the apps. This plan changes nothing in the apps.
 - **Step 3.** The site has no such prompt today. Its code was searched on 12
   November and none was found, so it has to be built. Two rules for it:
   saying no is as easy as saying yes, and every public page works fully for
@@ -1376,18 +1425,29 @@ untrue. Section 7 words the launch condition that way: the tag
 is on with the four steps finished, or the founder has decided in writing to
 launch without it.
 
+**One question this adds.**
+
+| # | The plan assumes | The question | Recommended answer |
+|---|---|---|---|
+| Q22 | The founder's decision is that the tag stays off now and goes on before public launch. The four steps, their suggested owners and timing, and the Phase 3 and Phase 4 wording in section 7 are this plan's additions. | Do you accept the four steps and that wording, or do you want the tag to go on before launch without them? | Accept them. The first step, rewording the privacy policy, is the one that should not be skipped: without it the site would set an advertising cookie while the policy says it sets none. |
+
 ---
 
 ## Sources
 
-Read on 11 November 2026. The privacy policy wording quoted in sections 13 and
+Read on 11 November 2026 (dates here are UTC). The privacy policy wording quoted in sections 13 and
 14 was read on 12 November 2026. For section 14, the website's code was also
 searched on 12 November for any advertising tag, and none was found. For
 section 14.8 it was searched the same day for a prompt asking visitors to
 agree to cookies, and none was found.
 
-- The approved positioning: the landing page and founder's story copy
-  (`frontend/src/lib/landingContent.js`, on the branch for PR #1392).
+- The proposed positioning: the landing page and founder's story copy
+  (`frontend/src/lib/landingContent.js`, on the branch for PR #1392). That
+  pull request was open when this was written. Its wording, including the
+  story, awaits the founder's approval.
+- The landing photography brief of 2 November 2026
+  (`Claude outputs/LANDING_PHOTOGRAPHY_BRIEF_2026-11-02.md`), a working note
+  that is not in the repository.
 - The feature translation and the landing page structure note (PR #1372):
   `MARKETING_FEATURE_TRANSLATION_2026-11-11.md` and
   `LANDING_PAGE_STRUCTURE_2026-11-11.md`.
