@@ -822,9 +822,10 @@ def test_a_failed_ttl_index_is_tried_again_after_its_window_not_on_every_request
     assert attempts == [1000.0, 1000.0 + auth_abuse.INDEX_RETRY_SECONDS] and "limits_db" in auth_abuse._indexed
 
 
-def test_an_attempt_that_never_answers_counts_as_failed_and_frees_the_next(monkeypatch):
-    """A store that stalls without answering (no socket timeout is set) can't hold the claim for good: past
-    INDEX_ATTEMPT_SECONDS the attempt counts as failed, and the next comes a window later."""
+def test_an_attempt_past_its_bound_frees_the_request_but_holds_the_claim_until_the_driver_returns(monkeypatch):
+    """The client sets no socket timeout and Motor runs the call on a thread a timeout can't stop. So past
+    INDEX_ATTEMPT_SECONDS the request goes on and the window starts, but no second call starts beside the stalled one,
+    even after the window, until it really returns; one that finally succeeds counts as made."""
     now = [1000.0]
     monkeypatch.setattr(auth_abuse, "_seconds", lambda: now[0])
     monkeypatch.setattr(auth_abuse, "_indexed", set())
@@ -833,20 +834,32 @@ def test_an_attempt_that_never_answers_counts_as_failed_and_frees_the_next(monke
     monkeypatch.setattr(auth_abuse, "INDEX_ATTEMPT_SECONDS", 0.05)
     attempts = []
 
-    class Rows:
-        async def create_index(self, *args, **kwargs):
-            attempts.append(now[0])
-            await asyncio.Event().wait()                                    # never answers
+    async def scenario():
+        returns = asyncio.Event()
 
-    class Store:
-        name = "limits_db"
+        class Rows:
+            async def create_index(self, *args, **kwargs):
+                attempts.append(now[0])
+                await returns.wait()                                        # the stalled driver call
 
-        def __getitem__(self, _):
-            return Rows()
-    store = Store()
-    asyncio.run(asyncio.wait_for(auth_abuse.ensure_indexes(store), 5))    # returns: the stalled attempt gave up
-    assert "limits_db" not in auth_abuse._index_trying and "limits_db" not in auth_abuse._indexed
-    assert auth_abuse._index_retry_at["limits_db"] == 1000.0 + auth_abuse.INDEX_RETRY_SECONDS
+        class Store:
+            name = "limits_db"
+
+            def __getitem__(self, _):
+                return Rows()
+        store = Store()
+        await asyncio.wait_for(auth_abuse.ensure_indexes(store), 5)         # the request gives up and goes on
+        assert auth_abuse._index_retry_at["limits_db"] == 1000.0 + auth_abuse.INDEX_RETRY_SECONDS
+        now[0] += auth_abuse.INDEX_RETRY_SECONDS + 1                        # past the window, still stalled
+        await asyncio.wait_for(auth_abuse.ensure_indexes(store), 5)
+        assert attempts == [1000.0] and "limits_db" in auth_abuse._index_trying   # no second call beside it
+        returns.set()                                                       # the driver finally answers
+        for _ in range(20):
+            if "limits_db" not in auth_abuse._index_trying:
+                break
+            await asyncio.sleep(0)
+        assert "limits_db" not in auth_abuse._index_trying and "limits_db" in auth_abuse._indexed
+    asyncio.run(scenario())
 
 
 def test_a_slow_attempt_is_the_only_one_and_its_window_starts_when_it_fails(monkeypatch):
