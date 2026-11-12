@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CalendarClock, HeartPulse, Pill, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
+import { versionConfig } from "../lib/recordWrites";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 
@@ -54,6 +55,22 @@ const STATUS_TONE = {
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
+const FIELDS_BY_MODULE = { "farrier-history": FARrier_FIELDS, "medication-logs": MED_FIELDS, "injury-tracking": INJURY_FIELDS };
+const same = (a, b) => JSON.stringify(a === "" ? null : a ?? null) === JSON.stringify(b === "" ? null : b ?? null);
+
+// FF-10-R010: the fields that differ between the entry the person acted on and the one saved since, named as the
+// form names them, in the form's order.
+export const changedFieldLabels = (moduleKey, mine, current) => {
+  const before = mine || {};
+  const after = current || {};
+  const fields = FIELDS_BY_MODULE[moduleKey] || [];
+  const known = fields.map((field) => field.key);
+  const extra = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((key) => !known.includes(key));
+  return [...known, ...extra]
+    .filter((key) => !same(before[key], after[key]))
+    .map((key) => fields.find((field) => field.key === key)?.label || labelFor(key));
+};
+
 // FF-10-R003 / founder C59: an entry with an outcome is a dose record. Changing or archiving it needs a reason; the
 // server decides who may (whoever recorded it, within 24 hours, or barn management) and keeps every earlier version.
 const DOSE_OUTCOMES = ["administered", "missed", "held"];
@@ -80,6 +97,7 @@ export default function HealthCareLogs() {
   const [error, setError] = useState(null);
   const [sheet, setSheet] = useState(null);
   const [pending, setPending] = useState(null); // the id of a dose record whose archive waits for its reason
+  const [conflicts, setConflicts] = useState({}); // record id -> the fields changed since the person opened it
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -108,27 +126,59 @@ export default function HealthCareLogs() {
     injuryOpen: injuries.filter((record) => !["resolved"].includes((record.data || {}).status || "open")).length,
   }), [farrier, meds, injuries]);
 
+  const settle = (recordId) => setConflicts((prev) => {
+    if (!(recordId in prev)) return prev;
+    const next = { ...prev };
+    delete next[recordId];
+    return next;
+  });
+
+  // FF-10-R010: a write names the version the person read. If the entry changed in between, nothing is saved: the
+  // row keeps saying which fields changed, and the list reloads so the person acts on what is there now.
+  const refused = (moduleKey, record, err, fallback) => {
+    const detail = err?.response?.data?.detail;
+    if (err?.response?.status === 409 && detail?.code === "record_changed" && detail.current) {
+      setConflicts((prev) => ({ ...prev, [record.id]: changedFieldLabels(moduleKey, record.data, detail.current.data) }));
+      load();
+      return;
+    }
+    if (err?.response?.status === 428 && detail?.code === "record_version_required") {
+      toast.error("This list was out of date and has been refreshed. Check the entry and try again.");
+      load();
+      return;
+    }
+    toast.error(refusalText(err, fallback));
+  };
+
   const updateStatus = async (moduleKey, record, status) => {
     try {
-      await api.patch(`/feature-modules/${moduleKey}/records/${record.id}`, { data: { status } });
+      const url = `/feature-modules/${moduleKey}/records/${record.id}`;
+      const config = versionConfig(record); // none while the server sends no version: the call is as it always was
+      await (config ? api.patch(url, { data: { status } }, config) : api.patch(url, { data: { status } }));
       toast.success("Health log updated");
       setPending(null);
+      settle(record.id);
       load();
     } catch (err) {
-      toast.error(refusalText(err, "Could not update health log"));
+      refused(moduleKey, record, err, "Could not update health log");
     }
   };
 
   const archiveRecord = async (moduleKey, record, reason) => {
+    const config = { ...(versionConfig(record) || {}), ...(reason ? { data: { reason } } : {}) };
     try {
-      await api.delete(`/feature-modules/${moduleKey}/records/${record.id}`, reason ? { data: { reason } } : undefined);
+      await api.delete(`/feature-modules/${moduleKey}/records/${record.id}`, Object.keys(config).length ? config : undefined);
       toast.success("Archived");
       setPending(null);
+      settle(record.id);
       load();
     } catch (err) {
-      toast.error(refusalText(err, "Could not archive health log"));
+      refused(moduleKey, record, err, "Could not archive health log");
     }
   };
+
+  const conflictFor = (record) => (record.id in conflicts
+    ? { fields: conflicts[record.id], onDismiss: () => settle(record.id) } : undefined);
 
   const sheetConfig = {
     farrier: {
@@ -211,6 +261,7 @@ export default function HealthCareLogs() {
                   onPrimary={() => updateStatus("farrier-history", record, "complete")}
                   primaryLabel="Complete"
                   onArchive={() => archiveRecord("farrier-history", record)}
+                  conflict={conflictFor(record)}
                 />
               );
             }}
@@ -241,6 +292,7 @@ export default function HealthCareLogs() {
                   onArchive={() => (doseRecord
                     ? setPending(record.id)
                     : archiveRecord("medication-logs", record))}
+                  conflict={conflictFor(record)}
                   extra={(
                     <>
                       <DoseCorrections record={record} />
@@ -278,6 +330,7 @@ export default function HealthCareLogs() {
                   onPrimary={() => updateStatus("injury-tracking", record, "resolved")}
                   primaryLabel="Resolve"
                   onArchive={() => archiveRecord("injury-tracking", record)}
+                  conflict={conflictFor(record)}
                 />
               );
             }}
@@ -333,7 +386,7 @@ const LogColumn = ({ title, icon: Icon, records, emptyText, onAdd, render }) => 
 );
 
 // `tone` overrides the shared status map for one column; `urgent` adds a solid label for an urgent, unresolved case.
-const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary, primaryLabel, onArchive, extra }) => (
+const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary, primaryLabel, onArchive, extra, conflict }) => (
   <div className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4">
     <div className="flex items-start justify-between gap-3 mb-2">
       <div className="min-w-0">
@@ -348,10 +401,23 @@ const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary
     <div className="text-[12px] text-equine-inkMuted">{meta}</div>
     {notes && <div className="text-[13px] text-equine-inkMuted mt-2">{notes}</div>}
     {extra}
+    {conflict && <ChangedSinceOpened {...conflict} />}
     <div className="hairline mt-3 pt-3 flex items-center gap-2">
       {onPrimary && <button type="button" onClick={onPrimary} className="btn-primary text-[12px] py-2 px-4">{primaryLabel}</button>}
       <button type="button" onClick={onArchive} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">Archive</button>
     </div>
+  </div>
+);
+
+// FF-10-R010: stays on the row until the person acts on the entry again or dismisses it.
+const ChangedSinceOpened = ({ fields, onDismiss }) => (
+  <div role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-equine-hairline bg-white p-3 text-[12.5px] text-equine-ink">
+    <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-equine-clay" aria-hidden="true" />
+    <div className="min-w-0 flex-1">
+      This entry was changed after you opened it, so your change was not saved.
+      {fields.length > 0 && <> Changed: {fields.join(", ")}.</>} Check it and try again.
+    </div>
+    <button type="button" onClick={onDismiss} className="underline min-h-11 sm:min-h-0">Dismiss</button>
   </div>
 );
 
