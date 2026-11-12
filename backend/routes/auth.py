@@ -443,7 +443,9 @@ def _recovery_rate_limiter(ip_limiter):
     limit, shared by both screens and decided before the address is read, so a person meets one limit with one set of
     words; otherwise today's per-IP-and-path limit, bound here as the decorator bound it before."""
     import inspect
-    takes_request = bool(inspect.signature(ip_limiter).parameters)   # as FastAPI would resolve it as a dependency
+    if not inspect.iscoroutinefunction(ip_limiter):   # the IP limiters are async; anything else is a wiring mistake
+        raise TypeError("the recovery routes' IP limiter must be an async function")
+    takes_request = bool(inspect.signature(ip_limiter).parameters)   # none, or the request, as the IP limiters take
 
     async def recovery_rate_limiter(request: Request) -> None:
         if auth_abuse.enabled():

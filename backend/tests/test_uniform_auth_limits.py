@@ -146,6 +146,8 @@ def test_with_the_switch_on_the_recovery_routes_meet_one_limit_not_two(monkeypat
     async def ip_limiter(request):
         called.append(request)
     limiter = auth_routes._recovery_rate_limiter(ip_limiter)
+    with pytest.raises(TypeError):
+        auth_routes._recovery_rate_limiter(lambda request: None)                # a sync limiter is a wiring mistake
     monkeypatch.setenv("IDENTITY_FEATURES", auth_abuse.FEATURE)
     aio.run(limiter("request"))
     assert called == []
@@ -656,6 +658,8 @@ def test_a_refused_link_rule_send_leaves_the_rule_where_it_was(client, isolated_
         return False if refusing[0] else None
     monkeypatch.setattr(auth_routes, "_send_reset_email", provider)
     _forgot(client, KNOWN, ip=next(ip))                                         # the link-rule send, refused
+    row = isolated_app_database[auth_abuse.COLLECTION].find_one({"_id": f"address:{auth_abuse.identifier_tag(KNOWN)}"})
+    assert row["last_sent"]["reset"].replace(tzinfo=timezone.utc) == T0         # the last link is the delivered one again
     refusing[0] = False
     assert _forgot(client, KNOWN, ip=next(ip)).json().get("dev_token")          # so the next one still goes
     assert len(mail) == 3
@@ -665,10 +669,28 @@ def test_a_spent_hour_says_how_long_the_hour_is(client, isolated_app_database, s
     monkeypatch.setenv("AUTH_RECOVERY_CLIENT_BURST", "2/minute")
     _seed(isolated_app_database)
     _forgot(client, UNKNOWN), _forgot(client, UNKNOWN)                         # the hour (2) and the minute (2) both spent
-    switched_on[0] += timedelta(minutes=2)                                      # the minute has passed; the hour hasn't
-    limited = _forgot(client, KNOWN)
+    limited = _forgot(client, KNOWN)                                            # the minute refuses it first...
     _assert_limited(limited)
-    assert int(limited.headers["Retry-After"]) > 60
+    assert int(limited.headers["Retry-After"]) == 3600                          # ...but names the hour's longer wait
+
+
+def test_a_burst_the_minute_refuses_does_not_spend_the_hour(client, isolated_app_database, switched_on, mail,
+                                                            monkeypatch):
+    """A script firing at one client: the minute refuses most of it, and none of that counts against the hour, so the
+    others behind the same client (a barn office, a carrier NAT) keep their hour."""
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "3/hour")
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_BURST", "1/minute")
+    _seed(isolated_app_database)
+    assert _forgot(client, UNKNOWN).status_code == 200                         # hour 1
+    for _ in range(5):
+        _assert_limited(_forgot(client, UNKNOWN))                               # refused by the minute: not counted
+    for _ in range(2):
+        switched_on[0] += timedelta(minutes=1, seconds=1)
+        assert _forgot(client, UNKNOWN).status_code == 200                     # hours 2 and 3
+    switched_on[0] += timedelta(minutes=1, seconds=1)
+    _assert_limited(_forgot(client, UNKNOWN))                                   # the hour, now really spent
+    burst = isolated_app_database[auth_abuse.COLLECTION].find_one({"_id": auth_abuse._client_key(A) + ":burst"})
+    assert len([h for h in burst["hits"] if h.replace(tzinfo=timezone.utc) > switched_on[0] - timedelta(minutes=1)]) == 0
 
 
 @pytest.mark.parametrize("status, given_back", [("error", True), ("sandbox", True), ("unknown", False), ("sent", False)])

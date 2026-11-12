@@ -41,6 +41,8 @@ from typing import Mapping, NamedTuple, Optional
 
 logger = logging.getLogger(__name__)
 
+from fastapi import HTTPException  # noqa: E402
+
 FEATURE = "uniform_auth_limits"
 ENV_VAR = "IDENTITY_FEATURES"
 COLLECTION = "auth_recovery_limits"
@@ -265,18 +267,32 @@ async def check_client(db, client: Optional[str]) -> None:
         return
     await ensure_indexes(db)
     key, now = _client_key(client), _stamp()
-    # The hour first, so a client whose hour is spent hears how long that is, not the minute's wait.
-    for setting, default, suffix in (
-            (recovery_client_limit(), _fallback("AUTH_RECOVERY_CLIENT_LIMIT", DEFAULT_CLIENT_LIMIT, DEV_CLIENT_LIMIT), ""),
-            (recovery_client_burst(), _fallback("AUTH_RECOVERY_CLIENT_BURST", DEFAULT_CLIENT_BURST, DEV_CLIENT_BURST), ":burst")):
-        amount, seconds = _parsed(setting, default)
-        try:
-            wait = await _spend_client(db, key + suffix, amount, seconds, now)
-        except Exception:  # noqa: BLE001 - a database blip must not block recovery
-            logger.warning("auth_abuse: recovery client limit unavailable; allowing the request", exc_info=True)
-            wait = None
+    burst = _parsed(recovery_client_burst(), _fallback("AUTH_RECOVERY_CLIENT_BURST", DEFAULT_CLIENT_BURST, DEV_CLIENT_BURST))
+    hour = _parsed(recovery_client_limit(), _fallback("AUTH_RECOVERY_CLIENT_LIMIT", DEFAULT_CLIENT_LIMIT, DEV_CLIENT_LIMIT))
+    try:
+        # The minute first: a request it refuses records nothing, so a burst doesn't spend the client's hour. Its
+        # answer still names the longer wait if the hour is spent too (read, not written).
+        wait = await _spend_client(db, key + ":burst", *burst, now)
         if wait is not None:
+            raise too_many(max(wait, await _peek_wait(db, key, *hour, now) or 0), "recovery requests")
+        wait = await _spend_client(db, key, *hour, now)
+        if wait is not None:
+            # Refused by the hour: the minute's hit this request took is given back.
+            await db[COLLECTION].update_one({"_id": key + ":burst"}, [{"$set": {"hits": _without_one("$hits", now)}}])
             raise too_many(wait, "recovery requests")
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001 - a database blip must not block recovery
+        logger.warning("auth_abuse: recovery client limit unavailable; allowing the request", exc_info=True)
+
+
+async def _peek_wait(db, key: str, amount: int, seconds: int, now: datetime) -> Optional[int]:
+    """The seconds until a client's row would let one more through, read without spending anything."""
+    row = await db[COLLECTION].find_one({"_id": key}, {"hits": 1}) or {}
+    hits = sorted(_aware(h) for h in row.get("hits") or [] if _aware(h) > now - timedelta(seconds=seconds))
+    if len(hits) < amount:
+        return None
+    return max(1, math.ceil((hits[0] + timedelta(seconds=seconds) - now).total_seconds()))
 
 
 async def address_allows(db, address: str, kind: str, link_hours: float, *, mails: bool) -> Allowance:
