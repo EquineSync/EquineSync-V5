@@ -189,7 +189,7 @@ export const FEATURE_GROUPS = [
     points: [
       "One account, even if you are an owner, a trainer and a parent",
       "Guardians always present for young riders",
-      "Export your own records, or close your account, whenever you choose",
+      "Export your own records, and see what is kept before you close your account",
     ],
   },
 ];
