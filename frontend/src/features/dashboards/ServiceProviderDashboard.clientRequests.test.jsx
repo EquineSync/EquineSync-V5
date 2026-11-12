@@ -22,7 +22,8 @@ jest.mock("../../hooks/useWorkspaceEditor", () => (config) => {
 
 const REQUESTS = [
   { id: "r1", owner_email: "known@example.com", status: "pending", horse_ids: [] },
-  { id: "r2", owner_email: "nobody@example.com", status: "pending", horse_ids: [] },
+  // An older server's field: the card no longer reads it, so it can never show "awaiting signup".
+  { id: "r2", owner_email: "nobody@example.com", status: "pending", awaiting_signup: true, horse_ids: [] },
   { id: "r3", owner_email: "declined@example.com", status: "declined", horse_ids: [] },
   { id: "r4", owner_email: "olive@example.com", status: "approved", owner_name: "Olive Owner", horse_ids: ["h1"] },
 ];

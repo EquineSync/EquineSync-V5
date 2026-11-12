@@ -9,6 +9,8 @@ The FD-08 fake-DB route harness from tests/test_provider_client_requests.py; syn
 from __future__ import annotations
 
 import asyncio
+import inspect
+import json
 import pytest
 
 from core import audit_barn_view
@@ -108,6 +110,41 @@ def test_a_declined_request_keeps_the_name_hidden_and_an_approved_one_shows_it()
     approved = next(r for r in provider.get(CREATE).json() if r["id"] == second["id"])
     assert approved["status"] == "approved" and approved["owner_name"] == "Olive Owner"
     assert not {"owner_user_id", "mail", "grant_ids"} & set(approved)
+
+
+def test_an_owner_reached_at_a_new_address_is_not_linked_to_the_old_one():
+    """The duplicate check keys on the address typed. Keyed on the account, a request to an owner's new address
+    was refused while one to their old address was pending, tying the two addresses to one account."""
+    db = _world()
+    provider = _client(db, PROVIDER)
+    assert provider.post(CREATE, json={"email": "owner@example.com"}).status_code == 200
+    next(u for u in db.users.rows if u["id"] == "owner-1")["email"] = "olive.new@example.com"
+    again = provider.post(CREATE, json={"email": "olive.new@example.com"})
+    assert again.status_code == 200, again.text
+
+
+def test_the_providers_workspace_audit_rows_read_the_same_for_every_address(monkeypatch):
+    """What a reader of the provider's own workspace audit log is shown per request, rows and metadata, is the same
+    for an adult's account, no account and a minor's; the minor's delivery_resolved row is filed with the platform."""
+    from core import audit as core_audit
+    allowed = set(inspect.signature(core_audit.build_entry).parameters)
+    rows = []
+
+    async def keep(**kwargs):
+        rows.append(core_audit.build_entry(**{k: v for k, v in kwargs.items() if k in allowed}))
+    monkeypatch.setattr(core_audit, "record", keep)
+    db = _world()
+    provider = _client(db, PROVIDER)
+    ids = {kind: provider.post(CREATE, json={"email": email}).json()["id"] for kind, email in ADDRESSES.items()}
+    office = {"id": "office-1", "role": "admin", "barn_id": PROVIDER["barn_id"]}
+
+    def seen(request_id):
+        return sorted((r["action"], json.dumps(audit_barn_view.shown(r, office)["metadata"], sort_keys=True))
+                      for r in rows if r["barn_id"] == PROVIDER["barn_id"] and r["resource_id"] == request_id)
+    assert seen(ids["known"]) == seen(ids["unknown"]) == seen(ids["held"]) != []
+    minor_rows = [r for r in rows if r["resource_id"] == ids["held"]
+                  and r["action"] == "minor_communication.delivery_resolved"]
+    assert minor_rows and {r["barn_id"] for r in minor_rows} == {core_audit.PLATFORM_AUDIT_BARN_ID}
 
 
 def test_cancel_answers_with_the_provider_view():

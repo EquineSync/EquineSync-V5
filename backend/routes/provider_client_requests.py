@@ -114,6 +114,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     db, channel="email", recipient_user_ids=[owner["id"]],
                     source={"kind": "provider_client_request", "id": row["id"]}, template=None,
                     actor_user=user, request=request,
+                    # A minor's address leaves a delivery_resolved audit row; filed with the platform, not the
+                    # provider's workspace, so the provider's staff can't tell a minor's account from the audit log.
+                    audit_barn_id=audit.PLATFORM_AUDIT_BARN_ID,
                 )
                 mail["held"] = len(resolved.get("held") or [])
                 mail["delivery_recipient_policy"] = resolved.get("policy")
