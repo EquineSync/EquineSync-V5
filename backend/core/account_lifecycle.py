@@ -314,9 +314,14 @@ _INCIDENT_FIELDS = ("id", "type", "title", "description", "severity", "occurred_
 # A bill the person pays, as the app shows it to its payer (core/trainer_invoice_operations.py's owner view): what was
 # billed, by whom, and its state. Who raised, delivered, aged or proved it, Connect account ids, ledger evidence and
 # copies of earlier rows stay with the barn (export review, 12 Nov 2026).
+# The facility payer view (core.financial_evidence.public_invoice) adds the bill's own sums, payment and refund state,
+# what it was for, its public attachments and the issuer's note to the payer (export re-check, 12 Nov 2026).
 _INVOICE_FIELDS = ("id", "invoice_number", "issue_date", "owner_id", "currency", "total", "subtotal", "items", "status",
                    "due_date", "created_at", "issued_at", "sent_at", "issuer_kind", "issuer_id", "issuer_name",
-                   "trainer_program_id", "service_from", "service_through")
+                   "trainer_program_id", "service_from", "service_through", "discount", "tax_rate", "tax_amount",
+                   "paid_at", "settlement_status", "payment_returned_at", "refunded_amount", "refunded_amount_cents",
+                   "last_refunded_at", "horse_id", "rider_id", "student_profile_id", "attachments", "viewed_at",
+                   "notes")
 _RIDER_WITHHELD = ("_id", "created_by", "editor_proofs")
 _OWNER_WITHHELD = ("_id", "editor_proofs")
 # The person's own activity: what they did and when, not the details other people's records hold (metadata).
@@ -452,9 +457,27 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     await section("riders", "riders", {**in_barn, "$or": [{"student_profile_id": {"$in": own_profiles}}, {"user_id": uid},
                                                          {"rider_user_id": uid}]},
                   shape=lambda r: _without(r, _RIDER_WITHHELD))
-    # Bills the person pays, not the ones they raised for others.
-    await section("invoices", "invoices", {**in_barn, "$or": [{"owner_id": uid}, {"bill_to_user_id": uid}]},
-                  shape=lambda r: _only(r, _INVOICE_FIELDS))
+    # Bills the person pays, not the ones they raised for others, and only the ones the app shows them as payer: never a
+    # draft (the barn's unsent work), nor a bill whose payer assignment no longer resolves to them
+    # (core.billing_responsibility.can_read_personal); a trainer-program bill is theirs when it is addressed to them
+    # and sent, as its owner view reads it (core/trainer_invoice_operations.py).
+    from core import billing_responsibility as br
+    from core.trainer_billing_authority import program_bound
+
+    async def payer_reads(row: Dict[str, Any]) -> bool:
+        if row.get("status") == "draft" or row.get("owner_id") != uid:
+            return False
+        if program_bound(row):
+            return True
+        try:
+            return await br.can_read_personal(db, user, row)
+        except Exception:   # a minor account pays no bills (billing_access.require_not_minor)
+            return False
+
+    # owner_id is the payer on every bill a writer makes (nothing writes a bill_to_user_id).
+    bills = await db.invoices.find({**in_barn, "owner_id": uid}, {"_id": 0}).to_list(EXPORT_CAP + 1) if uid else []
+    cut_off["invoices"] = len(bills) > EXPORT_CAP
+    out["invoices"] = [_only(r, _INVOICE_FIELDS) for r in bills[:EXPORT_CAP] if await payer_reads(r)]
     # The person's own rider profile, not the ones they created as staff; staff notes about it stay with the barn.
     await section("student_profiles", "student_profiles", {**in_barn, "linked_user_id": uid},
                   shape=lambda r: _only(r, _STUDENT_PROFILE_FIELDS))

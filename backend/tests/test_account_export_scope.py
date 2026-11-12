@@ -72,12 +72,21 @@ def barn(isolated_app_database):
                     "legacy_program_binding": {"reason": "Trainer note", "original": {"created_by_user_id": t}},
                     "financial_ledger": {"entries": [{"evidence": {"actor_id": t}}]},
                     "payment_evidence": {"actor_id": t}, "voided_by": b, "void_reason": "Staff reason",
-                    "editor_proofs": [{"actor_id": t}], "notes": "Staff note on the bill"}
+                    "editor_proofs": [{"actor_id": t}], "notes": "Note to the payer"}
     db.invoices.insert_many([
+        # A trainer-program bill (program-bound, read through its owner view) carrying every staff field.
         {"id": "inv_owner", "barn_id": barn_id, "owner_id": o, "items": [{"description": "Board", "amount": 500}],
          "total": 500, "subtotal": 500, "currency": "usd", "status": "sent", "issue_date": "2026-03-01",
-         "due_date": "2026-03-15", "issuer_kind": "trainer", "issuer_id": t, "issuer_name": "Tess Training",
-         "created_by_user_id": t, **staff_fields},
+         "due_date": "2026-03-15", "issuer_kind": "trainer_program", "issuer_id": t, "issuer_name": "Tess Training",
+         "trainer_program_id": "prog_1", "created_by_user_id": t, **staff_fields},
+        # A facility bill the owner pays: its sums, payment and refund, and what it was for, as the payer sees it.
+        {"id": "inv_facility", "barn_id": barn_id, "owner_id": o, "invoice_number": "INV-7", "issue_date": "2026-04-01",
+         "items": [{"description": "Farrier", "amount": 100}], "subtotal": 100, "discount": 10, "tax_rate": 0.05,
+         "tax_amount": 4.5, "total": 94.5, "status": "paid", "paid_at": "2026-04-05T00:00:00Z",
+         "settlement_status": "settled", "refunded_amount_cents": 500, "last_refunded_at": "2026-04-06T00:00:00Z",
+         "horse_id": "h1", "notes": "Thank you", "created_by_user_id": b, "last_delivery": {"held": {}}},
+        # The barn's unsent draft for the owner: the payer never sees it.
+        {"id": "inv_draft", "barn_id": barn_id, "owner_id": o, "status": "draft", "total": 999},
         {"id": "inv_client", "barn_id": barn_id, "owner_id": "client_x", "items": [{"description": "Lesson"}],
          "total": 80, "created_by_user_id": b},
         {"id": "inv_guardian", "barn_id": barn_id, "owner_id": g, "total": 60, "created_by_user_id": t},
@@ -154,12 +163,21 @@ def test_a_barn_owner_gets_none_of_the_bills_they_raised(client, barn):
 
 def test_an_owner_gets_the_bills_they_pay_without_who_raised_or_delivered_them(client, barn):
     body = _export(client, barn["owner"])
-    # Exactly the payer's view of the bill: none of the staff, delivery, Connect, ledger or earlier-copy fields.
-    assert body["invoices"] == [{
+    # Exactly the payer's view of each bill: none of the staff, delivery, Connect, ledger or earlier-copy fields, and
+    # no draft.
+    bills = {bill["id"]: bill for bill in body["invoices"]}
+    assert sorted(bills) == ["inv_facility", "inv_owner"]
+    assert bills["inv_owner"] == {
         "id": "inv_owner", "owner_id": barn["owner"]["id"], "currency": "usd", "total": 500, "subtotal": 500,
         "items": [{"description": "Board", "amount": 500}], "status": "sent", "issue_date": "2026-03-01",
-        "due_date": "2026-03-15", "issuer_kind": "trainer", "issuer_id": barn["trainer"]["id"],
-        "issuer_name": "Tess Training"}]
+        "due_date": "2026-03-15", "issuer_kind": "trainer_program", "issuer_id": barn["trainer"]["id"],
+        "issuer_name": "Tess Training", "trainer_program_id": "prog_1", "notes": "Note to the payer"}
+    assert bills["inv_facility"] == {
+        "id": "inv_facility", "owner_id": barn["owner"]["id"], "invoice_number": "INV-7", "issue_date": "2026-04-01",
+        "items": [{"description": "Farrier", "amount": 100}], "subtotal": 100, "discount": 10, "tax_rate": 0.05,
+        "tax_amount": 4.5, "total": 94.5, "status": "paid", "paid_at": "2026-04-05T00:00:00Z",
+        "settlement_status": "settled", "refunded_amount_cents": 500, "last_refunded_at": "2026-04-06T00:00:00Z",
+        "horse_id": "h1", "notes": "Thank you"}
     # The linked record only, without proofs: not the same-email record nobody linked, nor the other barn's.
     assert body["owners"] == [{"id": "own_1", "barn_id": barn["barn_id"], "linked_user_id": barn["owner"]["id"],
                                "full_name": "Synthetic owner", "emergency_contact": "Partner 555-0101"}]
@@ -219,4 +237,5 @@ def test_every_section_says_whether_it_reached_the_limit(client, barn, isolated_
                                                 "id": "inc_2"})
     body = _export(client, barn["owner"])
     assert body["cut_off"]["incidents"] is True and len(body["incidents"]) == 1
-    assert body["cut_off"]["invoices"] is False
+    assert body["cut_off"]["invoices"] is True and len(body["invoices"]) <= 1   # three bills, one read
+    assert body["cut_off"]["owners"] is False                                   # one linked record
