@@ -37,15 +37,12 @@ def enabled() -> bool:
     return comms_features.enabled(FEATURE)
 
 
-SIGNING_ROLES = ("subject", "guardian")
-
-
 def _went_to(row: Dict[str, Any], user_id: str, *, guardian_copy: bool) -> bool:
     """This copy was actually sent through DocuSign (not a draft) for this person to sign.
 
-    The send record (docusign_envelopes.send) lists the signers it was sent to. A guardian copy is one person's by
-    construction; the request itself needs its signers list to name this person as the subject, or, when an earlier
-    envelope was adopted and the list is unknown, the person to be the request's subject.
+    The send record (docusign_envelopes.send) lists the signers it was sent to; it must name this person. When an
+    earlier envelope was adopted and the list is unknown, a guardian copy is its guardian's and the request is its
+    subject's. (The barn's countersigner is also on the list, but My Documents never shows them the request.)
     """
     from core import docusign_envelopes as envelopes
     if not user_id or not row.get("provider_envelope_id"):
@@ -55,7 +52,7 @@ def _went_to(row: Dict[str, Any], user_id: str, *, guardian_copy: bool) -> bool:
         return False
     signers = (send.get("sent") or {}).get("signers")
     if signers is not None:
-        return any(str(s.get("user_id") or "") == user_id and s.get("role") in SIGNING_ROLES for s in signers)
+        return any(str(s.get("user_id") or "") == user_id for s in signers)
     if guardian_copy:
         return str(row.get("guardian_user_id") or "") == user_id
     return str(row.get("subject_user_id") or "") == user_id

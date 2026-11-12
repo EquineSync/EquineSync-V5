@@ -245,3 +245,38 @@ def test_an_adopted_envelope_with_unknown_contents_was_sent_but_its_text_is_not_
         r = await as_person(db, "mom", path=sent_text())
         assert r.status_code == 404
     on_mongo(scenario)
+
+
+def test_an_adult_student_who_signed_through_their_profile_reads_their_copy(on_mongo, ds, monkeypatch):
+    """resolve_signers takes the signer from the student profile when the request names no subject account."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        await db.student_profiles.insert_one({"id": "sp-adult", "barn_id": BARN, "user_id": "owner", "minor_status": "adult"})
+        await db[REQUESTS].insert_one(request_row(subject_user_id=None, subject_student_profile_id="sp-adult"))
+        assert (await send(api)).status_code == 200
+        r = await as_person(db, "owner", path=sent_text())
+        assert r.status_code == 200, r.text
+        assert r.json()["text"] == AGREEMENT
+        assert listed_flag(await as_person(db, "owner")) is True
+    on_mongo(scenario)
+
+
+def test_a_version_rewritten_whole_with_its_own_hashes_is_still_not_the_one_sent(on_mongo, ds, monkeypatch):
+    """A stored version replaced by another text, with both of its own hashes recomputed so it passes its checks,
+    is not what the copy was made from: the hash the copy recorded when sent still decides."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        await db[REQUESTS].insert_one(request_row())
+        await send(api)
+        row = await db[texts.COLLECTION].find_one({"version": 1}, {"_id": 0})
+        other = "Boarding agreement\n1. Board is due on the 15th.\n"
+        row.update(text=other, sha256=texts.sha256_text(other))
+        row["record_sha256"] = texts.record_sha256(row)
+        assert texts.intact(row, barn_id=BARN)
+        await db[texts.COLLECTION].replace_one({"id": row["id"]}, row)
+        r = await as_person(db, "owner", path=sent_text())
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "agreement_text_integrity_failed"
+        assert "15th" not in r.text
+    on_mongo(scenario)
