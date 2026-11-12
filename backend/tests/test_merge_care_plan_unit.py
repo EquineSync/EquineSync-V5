@@ -141,6 +141,7 @@ def test_when_the_kept_horse_has_neither_the_plan_and_all_its_history_move_toget
     monkeypatch.setattr(run_module, "PASS_SIZE", pass_size)   # one row a pass: the plan moving first can't strand the rest
     preview = _preview(client)
     assert preview["kept_as_they_are"] == [] and preview["own_care_plan_stays"] is False
+    assert preview["moves"].get("care") == 4                 # the plan, its head, the change and the need move
     run = _merge(client, preview["version"])
     assert run["state"] == "completed", run
     assert _where(db) == {c: ["h_main"] for c in PAIR}
@@ -160,3 +161,51 @@ def test_with_the_switch_off_no_preview_is_offered_and_the_merge_moves_nothing(c
     assert made.status_code == 200 and "run" not in made.json()
     assert _where(db) == before and db.horse_merge_runs.count_documents({}) == 0
     assert db.tasks.find_one({"id": "t_feed"})["linked_horse_ids"] == ["h_dup"]
+
+
+def test_a_kept_plan_written_in_another_barn_still_holds_the_unit(client, isolated_app_database):
+    """A plan keeps the barn it was last edited in, so a kept horse that moved barns can hold one stamped elsewhere: it
+    is still the kept horse's plan (one per horse), and the other plan and its history stay."""
+    db = isolated_app_database
+    _seed(db)
+    db.horse_care_profiles.insert_one({"id": "hcp_main_old", "horse_id": "h_main", "barn_id": "barn_before",
+                                       "feeding": {"amount": "1 qt"}})
+    _change(client, "h_dup", "3 qt")
+    before = _where(db)
+    preview = _preview(client)
+    assert "horse_care_profiles" in preview["kept_as_they_are"] and preview["own_care_plan_stays"] is True
+    run = _merge(client, preview["version"])
+    assert run["state"] == "completed", run
+    assert _where(db) == before and db.care_instruction_heads.count_documents({"horse_id": "h_main"}) == 0
+
+
+def test_a_unit_found_held_while_it_moves_stays_whole_and_says_why(client, isolated_app_database, monkeypatch):
+    """If the kept horse gains a plan or a history between the check and the move, the transaction sees it and every row
+    of the unit stays, journalled with the reason: never the plan without its head, or the reverse."""
+    from core import horse_merge_preview
+    db = isolated_app_database
+    _seed(db)
+    _change(client, "h_dup", "3 qt")
+    preview = _preview(client)
+    db.care_instruction_heads.insert_one({"id": "head_main", "barn_id": BARN, "horse_id": "h_main", "version": 1})
+    real = horse_merge_preview.kept_horse_holds
+
+    async def stale(db_, barn_id, target_id, moved=None):            # the check made before that write
+        held = await real(db_, barn_id, target_id, moved)
+        return held - {"horse_care_profiles", "care_instruction_heads"}
+    monkeypatch.setattr(run_module.preview, "kept_horse_holds", stale)
+    run = _merge(client, preview["version"])
+    assert run["state"] == "completed_with_items_left", run
+    assert db.horse_care_profiles.find_one({"id": "hcp_dup"})["horse_id"] == "h_dup"
+    assert db.care_instruction_heads.count_documents({"horse_id": "h_dup"}) == 1
+    left = list(db.horse_merge_move_items.find({"state": "left"}, {"_id": 0, "collection": 1, "reason": 1}))
+    assert sorted(r["collection"] for r in left) == ["care_instruction_heads", "horse_care_profiles"]
+    assert all("gained its own care plan" in r["reason"] for r in left)
+
+
+def test_when_only_the_history_stays_the_screen_is_not_told_of_a_plan(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, kept_plan=True, dup_plan=False)
+    db.care_instruction_heads.insert_one({"id": "head_dup", "barn_id": BARN, "horse_id": "h_dup", "version": 1})
+    preview = _preview(client)
+    assert preview["kept_as_they_are"] == ["care_instruction_heads"] and preview["own_care_plan_stays"] is False

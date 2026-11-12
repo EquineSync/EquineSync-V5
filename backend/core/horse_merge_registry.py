@@ -97,6 +97,9 @@ ONE_PER_HORSE: Tuple[str, ...] = ("horse_care_profiles", "horse_owner_visibility
 # moving without its plan asked the kept horse's staff to review a change to a plan that wasn't theirs).
 ONE_PER_HORSE_UNITS: Tuple[Tuple[str, ...], ...] = (("horse_care_profiles", "care_instruction_heads"),)
 CARE_PLAN_UNIT: Tuple[str, ...] = ONE_PER_HORSE_UNITS[0]
+# A unit member's rows across every barn (a care plan is one per horse wherever it was written, and keeps the barn it was
+# last edited in); members not named here are this barn's (an instruction history starts again in a new barn).
+HELD_IN_ANY_BARN: Tuple[str, ...] = ("horse_care_profiles",)
 # A versioned care instruction moves whole, with its head.
 FOLLOWS_HEAD: Tuple[str, ...] = ("care_instruction_changes", "care_instruction_reviews")
 # collection: the message, the filter that means it's open, and where it isn't the usual barn_id and horse_id.

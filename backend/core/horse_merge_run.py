@@ -295,6 +295,62 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
     return False
 
 
+async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[int, int]:
+    """(rows moved, rows left) for one unit: every row of it moves to the kept horse in one transaction, or every row
+    stays, journalled with why. Whether the kept horse holds any part of it is read inside that transaction, so a write
+    to the kept horse can't land between two of its rows, and a row that can't move (a unique key) keeps the rest with
+    it. Rows already journalled for this merge are done."""
+    source, target, barn_id = run["source_horse_id"], run["target_horse_id"], run["barn_id"]
+    done = {c: {*await _moved_ids(db, run, c), *await _left_ids(db, run, c)} for c in unit}
+    rows: List[Tuple[str, Any]] = []
+    for collection in unit:
+        for row in await db[collection].find(preview.unit_query(collection, barn_id, source), {"_id": 1}).to_list(None):
+            if row["_id"] not in done[collection]:
+                rows.append((collection, row["_id"]))
+    if not rows:
+        return 0, 0
+    # Kept as they are (the preview's kept_as_they_are), as any one-per-horse record the kept horse holds: not "left".
+    if await preview.kept_horse_holds(db, barn_id, target) & set(unit):
+        return 0, 0
+    entry = {"merge_id": run["merge_id"], "barn_id": barn_id}
+
+    async def apply(session):
+        for collection in unit:
+            if await db[collection].find_one(preview.unit_query(collection, barn_id, target), {"_id": 1}, session=session):
+                raise _Stays("the kept horse gained its own care plan or instruction history while this one moved")
+        for collection, row_id in rows:
+            row = await db[collection].find_one({"_id": row_id, "horse_id": source}, {"horse_id": 1}, session=session)
+            if not row:
+                raise _Stays("part of it changed while it was moving")
+            written = await db[collection].update_one({"_id": row_id, "horse_id": source}, {"$set": {"horse_id": target}},
+                                                      session=session)
+            if written.matched_count != 1:
+                raise _Stays("part of it changed while it was moving")
+            await db[ITEMS].insert_one({**entry, "collection": collection, "row_id": row_id, "id": uuid.uuid4().hex,
+                                        "state": "moved", "at": _now().isoformat(),
+                                        "changes": [{"path": "horse_id", "before": source, "after": target}]}, session=session)
+
+    try:
+        await _commit(db, apply)
+        return len(rows), 0
+    except _Stays as stays:
+        reason = stays.reason
+    except DuplicateKeyError:
+        reason = "a record like it already exists on the kept horse, so this one stays whole"
+    except (OperationFailure, TypeError, ValueError) as error:
+        if _passing(error):
+            raise
+        logger.exception("horse merge run %s could not move a unit %s", run["id"], unit)
+        reason = "the move couldn't be completed on this record"
+    for collection, row_id in rows:
+        try:
+            await db[ITEMS].insert_one({**entry, "collection": collection, "row_id": row_id, "id": uuid.uuid4().hex,
+                                        "state": "left", "reason": reason, "changes": [], "at": _now().isoformat()})
+        except DuplicateKeyError:
+            pass   # another worker recorded it first
+    return 0, len(rows)
+
+
 async def _left_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
     rows = await db[ITEMS].find({"merge_id": run["merge_id"], "collection": collection, "state": "left"}, {"_id": 0, "row_id": 1}).to_list(None)
     return [row["row_id"] for row in rows]
@@ -316,13 +372,29 @@ async def _one_pass(db, run: Dict[str, Any], user: Dict[str, Any], budget: int, 
     moved = left = 0
     source, barn_id = run["source_horse_id"], run["barn_id"]
     work = [(c, registry.MOVES[c][1], registry.MOVE_SCOPES.get(c, {})) for c in _order()]
-    moved_here = {c: await _moved_ids(db, run, c) for c in registry.ONE_PER_HORSE}
+    in_units = {c for unit in registry.ONE_PER_HORSE_UNITS for c in unit}
+    moved_here = {c: await _moved_ids(db, run, c) for c in registry.ONE_PER_HORSE if c not in in_units}
     held = await preview.kept_horse_holds(db, barn_id, run["target_horse_id"], moved_here)
     for collection in registry.ONE_PER_HORSE:
-        if collection not in held:      # a unit the kept horse holds any part of stays whole (the preview's own rule)
+        if collection not in in_units and collection not in held:
             work.append((collection, ("horse_id",), {}))
+    # A unit moves whole in one transaction, or stays whole (horse_merge_registry.ONE_PER_HORSE_UNITS).
+    work.extend(("", unit, {"unit": True}) for unit in registry.ONE_PER_HORSE_UNITS)
     work.extend((c, ("horse_id",), {"with_head": True}) for c in registry.FOLLOWS_HEAD)
     for collection, fields, scope in work:
+        if scope.get("unit"):
+            if budget <= 0:
+                return moved, left, 0
+            if not await _reclaim(db, run["id"], token):
+                return moved, left, 0
+            outcome = await _move_unit(db, run, fields)
+            # A unit moves whole even past the pass's budget (it is one transaction); the pass then ends.
+            if outcome == (0, 0):          # nothing of it left to do here: it costs the pass nothing
+                continue
+            moved, left, budget = moved + outcome[0], left + outcome[1], max(budget - (outcome[0] + outcome[1]), 0)
+            if budget <= 0:
+                return moved, left, 0
+            continue
         if scope.get("with_head") and not await _head_moved(db, run):
             continue
         query: Dict[str, Any] = {**preview.names_the_horse(fields, source), **scope.get("only", {})}

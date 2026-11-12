@@ -157,6 +157,10 @@ async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Lis
     return refused
 
 
+async def _count_all(db, collection: str, barn_id: str, horse_id: str) -> int:
+    return await db[collection].count_documents(unit_query(collection, barn_id, horse_id))
+
+
 async def kept_horse_holds(db, barn_id: str, target_id: str,
                            moved: Optional[Dict[str, List[Any]]] = None) -> set:
     """The one-per-horse records the kept horse already holds, a unit (``registry.ONE_PER_HORSE_UNITS``) counted whole:
@@ -165,15 +169,23 @@ async def kept_horse_holds(db, barn_id: str, target_id: str,
     the other profile's, not the kept horse's own (a unit can move over two passes)."""
     held = set()
     for collection in registry.ONE_PER_HORSE:
-        query: Dict[str, Any] = {"barn_id": barn_id, "horse_id": target_id}
-        if (moved or {}).get(collection):
-            query["_id"] = {"$nin": moved[collection]}
-        if await db[collection].find_one(query, {"_id": 1}):
+        if await db[collection].find_one(unit_query(collection, barn_id, target_id, (moved or {}).get(collection)), {"_id": 1}):
             held.add(collection)
     for unit in registry.ONE_PER_HORSE_UNITS:
         if held & set(unit):
             held |= set(unit)
     return held
+
+
+def unit_query(collection: str, barn_id: str, horse_id: str, not_ids: Optional[List[Any]] = None) -> Dict[str, Any]:
+    """A one-per-horse collection's rows for a horse: in any barn for those that are one per horse wherever written (a
+    care plan keeps the barn it was last edited in), else in this barn."""
+    query: Dict[str, Any] = {"horse_id": horse_id}
+    if collection not in registry.HELD_IN_ANY_BARN:
+        query["barn_id"] = barn_id
+    if not_ids:
+        query["_id"] = {"$nin": not_ids}
+    return query
 
 
 async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, Any]:
@@ -185,17 +197,25 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
         if count:
             moves[group] = moves.get(group, 0) + count
     refused = await refusals(db, target=target, source=source)
-    held = await kept_horse_holds(db, barn_id, target_id)
-    kept_as_they_are = [c for c in registry.ONE_PER_HORSE if c in held and await _count(db, c, barn_id, {"horse_id": source_id})]
-    # The other profile's own care plan (or its instruction history) stays: named on its own, not only in the general line.
-    own_care_plan_stays = any(c in kept_as_they_are for c in registry.CARE_PLAN_UNIT)
+    kept_holds = await kept_horse_holds(db, barn_id, target_id)
+    kept_as_they_are = [c for c in registry.ONE_PER_HORSE
+                        if c in kept_holds and await db[c].find_one(unit_query(c, barn_id, source_id), {"_id": 1})]
+    # The other profile's own care plan stays: named on its own, not only in the general line (only when it has a plan).
+    own_care_plan_stays = "horse_care_profiles" in kept_as_they_are
+    # A unit the kept horse holds none of moves whole, with the history that follows its head: counted as care.
+    for unit in registry.ONE_PER_HORSE_UNITS:
+        if not kept_holds & set(unit):
+            whole = sum([await _count_all(db, c, barn_id, source_id) for c in unit])
+            if whole:
+                whole += sum([await _count(db, c, barn_id, {"horse_id": source_id}) for c in registry.FOLLOWS_HEAD])
+                moves["care"] = moves.get("care", 0) + whole
     stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}
     running = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.RUNNING_MONEY.items()] if n}
     differences = [f for f in IDENTITY_FIELDS if source.get(f) not in (None, "", []) and source.get(f) != target.get(f)]
     medicines = await db.medications.find({"barn_id": barn_id, "horse_id": {"$in": [source_id, target_id]}, "status": "active"},
                                           {"_id": 0, "horse_id": 1, "name": 1}).to_list(200)
-    held = {h: {str(m.get("name") or "").strip().lower() for m in medicines if m.get("horse_id") == h} for h in (source_id, target_id)}
-    flagged = sorted((held[source_id] & held[target_id]) - {""})
+    named = {h: {str(m.get("name") or "").strip().lower() for m in medicines if m.get("horse_id") == h} for h in (source_id, target_id)}
+    flagged = sorted((named[source_id] & named[target_id]) - {""})
     picture = {"moves": moves, "refused": refused, "kept_as_they_are": kept_as_they_are,
                "own_care_plan_stays": own_care_plan_stays, "stays": stays, "running_money": running,
                "differences": differences, "same_medications": flagged, "owner_comes_across": bool(owners_to_copy(target, source))}
