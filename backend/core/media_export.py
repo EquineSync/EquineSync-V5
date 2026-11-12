@@ -148,7 +148,9 @@ async def horse_manifest(db, user: Dict[str, Any], horse_id: str) -> Dict[str, A
         if not reason:
             included.append(_entry(row, horse["id"], provider, await hdocs.view(db, horse, row, view_ctx)))
         elif _listable_omission(user, row):
-            omitted.append({"class": CLASS_HORSE_DOCUMENT, "id": row["id"], "filename": row.get("filename"), "reason": reason})
+            # FD11: the filename as view gives it, withheld with a previous owner's name.
+            shown = await hdocs.view(db, horse, row, view_ctx)
+            omitted.append({"class": CLASS_HORSE_DOCUMENT, "id": row["id"], "filename": shown.get("filename"), "reason": reason})
     return {
         "manifest_version": MANIFEST_VERSION,
         "horse": {"id": horse["id"], "name": horse.get("name") or "Horse"},
