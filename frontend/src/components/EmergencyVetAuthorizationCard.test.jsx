@@ -142,3 +142,24 @@ test("with the switch on, a setter no longer named reads as such, and nothing se
   expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
   expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Set authorization");
 });
+
+// FF-10-R009: a failed read says the authorization may still be on file; a refusal or the editor's own context change
+// shows nothing, as before.
+test("a read that failed says so and offers to try again", async () => {
+  api.get.mockRejectedValueOnce({ response: { status: 503 } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-unloaded")).toHaveTextContent("could not be loaded, so it may still be on file");
+  api.get.mockResolvedValueOnce({ data: { ...set } });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("Authorized up to USD 300");
+  expect(screen.queryByTestId("emergency-authorization-unloaded")).toBeNull();
+});
+
+test.each([["a refusal", { response: { status: 403 } }], ["no such horse for this reader", { response: { status: 404 } }],
+  ["the editor's context changing", new Error("This editor's context changed.")]])("%s shows nothing", async (_, err) => {
+  api.get.mockRejectedValueOnce(err);
+  const { container } = render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  await act(async () => {});
+  expect(container).toBeEmptyDOMElement();
+});
