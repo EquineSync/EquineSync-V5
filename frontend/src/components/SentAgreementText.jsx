@@ -47,7 +47,9 @@ export default function SentAgreementText({ doc }) {
     setLoading(true);
     setError(null);
     try {
-      const { data } = await api.get(`/owner-portal/documents/${encodeURIComponent(doc.id)}/sent-text`);
+      const url = `/owner-portal/documents/${encodeURIComponent(doc.id)}/sent-text`;
+      // FF-30-R004: a card listed from another of this person's barns names it; the server checks the membership.
+      const { data } = await (doc.barn_id ? api.get(url, { params: { barn_id: doc.barn_id } }) : api.get(url));
       // Text that arrives after it was hidden again doesn't take focus on the next open.
       justLoaded.current = isOpen.current;
       setCopy(data);
