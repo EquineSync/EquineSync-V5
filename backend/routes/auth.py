@@ -298,6 +298,14 @@ async def user_safe_with_context(db, user: dict) -> dict:
     trial = limited_trial.limited_trial_state(user)
     if trial:
         safe["limited_trial"] = trial
+    # Founder, 10 Nov 2026: payment info before access (core/paywall_gate.py). The app sends a self-serve horse owner
+    # whose workspace has no paid plan in force to billing; the product API refuses them 402 either way. A failure here
+    # must not stop a sign-in, and the server gate still refuses.
+    from core import paywall_gate
+    try:
+        safe["payment_required"] = await paywall_gate.payment_required(db, user)
+    except Exception:
+        safe["payment_required"] = False
     return safe
 
 
@@ -649,7 +657,12 @@ def build_router(db) -> APIRouter:
                 raise HTTPException(403, signup_birthdate.refusal_detail(gate) if birthdate_required
                                     else {"code": gate["reason_code"], "message": gate["message"]})
         role_status = "pending_review" if role in MARKETPLACE_PENDING_REVIEW_ROLES else "active"
-        chosen_tier = body.tier or "free"
+        # Lead's rulings, 10 Nov 2026: "free" is never a self-serve horse owner's choice, and one who names no plan is
+        # put on the owner plan, so they choose and pay before access (core/paywall_gate.py).
+        from core import paywall_gate
+        if body.tier and paywall_gate.refuses_signup_tier(role, body.tier, enrollment_path):
+            raise HTTPException(422, paywall_gate.SIGNUP_DETAIL)
+        chosen_tier = body.tier or paywall_gate.default_signup_tier(role, enrollment_path)
         is_modern_stripe_plan = chosen_tier in MODERN_STRIPE_PLAN_TIERS
         is_paid = chosen_tier not in {"free", "service_provider_free"}
         # Legacy Phase 14 marketplace tiers used a local 7-day no-card trial.

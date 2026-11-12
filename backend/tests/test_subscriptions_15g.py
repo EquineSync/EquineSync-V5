@@ -188,6 +188,8 @@ def test_manual_free_tiers_do_not_collide_on_stripe_subscription_index(client, i
             "password": "securepass1",
             "full_name": "G15G Owner",
             "role": "horse_owner", **signup_fields("horse_owner"),
+            # A self-serve owner may not finalize "free" (core/paywall_gate.py); a limited trial keeps it.
+            "enrollment_path": "limited_individual_owner_trial",
         },
     )
     assert owner_resp.status_code == 200, owner_resp.text

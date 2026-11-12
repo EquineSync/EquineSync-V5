@@ -163,6 +163,7 @@ import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents"
 import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
 import AddPeople from "./pages/AddPeople";
 import PurchaseOrders from "./pages/PurchaseOrders";
+import PaymentGate from "./components/PaymentGate";
 
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
@@ -394,7 +395,7 @@ function App() {
                 a loop. */}
             <Route path="/admin/portal/login" element={<AdminLogin />} />
 
-            <Route element={<Protected><AppShell /></Protected>}>
+            <Route element={<Protected><PaymentGate><AppShell /></PaymentGate></Protected>}>
               <Route path="/dashboard" element={<DashboardResolver />} />
               <Route path="/dashboard/facility" element={permit(<FacilityDashboard />, ROLE_DASHBOARD_ROLES.facility)} />
               <Route path="/dashboard/manager" element={permit(<ManagerDashboard />, ROLE_DASHBOARD_ROLES.manager)} />
