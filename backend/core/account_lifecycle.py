@@ -506,13 +506,13 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     from core.leasee_grants import owner_clause  # every owner field, co-owners included (founder C91)
     await section("horses_owned_reference", "horses", {**in_barn, **owner_clause(uid)} if uid else {},
                   projection={"_id": 0, "id": 1, "name": 1})
-    # The person's own actor rows in their home barn, without their metadata. No safeguarding case row reaches anyone
-    # party to the case (C48; the same filter as /audit-logs in routes/audit.py), even a row they wrote themselves.
-    from core.safeguarding import case_report_ids_for_party, case_rows_hidden
-    audit_query: Dict[str, Any] = {"actor_user_id": uid, **in_barn}
-    involved = await case_report_ids_for_party(db, uid, barn_id) if uid else []
-    if involved:
-        audit_query.update(case_rows_hidden(involved))
+    # The person's own actor rows, without their metadata: those filed under their home barn, and those the platform
+    # files under its own audit barn to keep them away from the barn (a rider's health consents, FF-48-R005), never
+    # another barn's. These are rows the person wrote. A safeguarding case's notice and later rows are system or staff
+    # rows (no actor, or another actor), so they are never here; filtering further would only drop the person's own
+    # report (C48 lead review; tests/test_rider_assessment_family.py pins it).
+    from core.audit import PLATFORM_AUDIT_BARN_ID
+    audit_query: Dict[str, Any] = {"actor_user_id": uid, "barn_id": {"$in": [barn_id, PLATFORM_AUDIT_BARN_ID]}}
     await section("audit_log_about_me", "audit_log", audit_query, shape=lambda r: _only(r, _AUDIT_FIELDS))
     out["subscription_history"] = await subscription_history_for_user(db, uid)
     # subscription_history reads at most 2000 of each; reaching that is said, not hidden.

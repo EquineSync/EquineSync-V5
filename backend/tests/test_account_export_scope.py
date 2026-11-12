@@ -1,7 +1,7 @@
 """What GET /api/account/export holds for each kind of person (lead, 12 Nov 2026; FF-43-R001: "export permission is not
 blanket data ownership"). The file is the person's own records in their home barn: the bills they pay, their own rider
 profile and records, their guardian links without what staff wrote, the incidents they reported without others'
-notes, and their own activity log with no safeguarding case row. Never a record they created about someone else, and
+notes, and their own activity log (their home barn's rows and those the platform files for them, never another barn's). Never a record they created about someone else, and
 no messages. Every check names the field; nothing searches the whole response for a short string.
 The real app over a real MongoDB; synthetic people only.
 """
@@ -129,6 +129,9 @@ def barn(isolated_app_database):
          "resource_type": "horse", "resource_id": "h1", "outcome": "success", "actor_email": f"{o}@example.com",
          "metadata": {"old_birthdate": "2011-05-05", "evidence_note": "About another person"}},
         {"id": "a_o_far", "barn_id": other_barn, "actor_user_id": o, "action": "horse.updated", "ts": "2026-03-02T00:00:00Z"},
+        # Filed under the platform's audit barn to keep it away from the barn (FF-48-R005): still the person's own.
+        {"id": "a_o_platform", "barn_id": "platform", "actor_user_id": o, "action": "rider_health.consent.grant",
+         "ts": "2026-03-02T00:00:00Z"},
     ])
     people["barn_id"] = barn_id
     # A copy of each of the person's own rows in another barn: the export is the home barn only.
@@ -162,7 +165,9 @@ def test_a_trainer_gets_none_of_the_students_or_bills_they_created(client, barn)
     assert body["invoices"] == []
     assert body["guardian_links"] == [] and body["guardian_workflow_consents"] == []
     assert body["riders"] == [] and body["incidents"] == []
-    assert _audit_ids(body) == ["a_t"]                      # the safeguarding case row is left out
+    # Their own activity, their own safeguarding report included (C48 lead review: the case's later rows are staff or
+    # system rows, never theirs, so nothing about the case beyond what they wrote reaches them).
+    assert _audit_ids(body) == ["a_sg", "a_t"]
 
 
 def test_a_barn_owner_gets_none_of_the_bills_they_raised(client, barn):
@@ -198,7 +203,7 @@ def test_an_owner_gets_the_bills_they_pay_without_who_raised_or_delivered_them(c
     [activity] = [row for row in body["audit_log_about_me"] if row["id"] == "a_o"]
     assert activity == {"id": "a_o", "ts": "2026-03-02T00:00:00Z", "action": "horse.updated", "resource_type": "horse",
                         "resource_id": "h1", "outcome": "success"}
-    assert _audit_ids(body) == ["a_o"]                      # the home barn only
+    assert _audit_ids(body) == ["a_o", "a_o_platform"]      # home barn and platform-filed, never another barn's
     assert _ids(body["incidents"]) == ["inc_1"]
 
 
