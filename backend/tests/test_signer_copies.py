@@ -152,3 +152,18 @@ def test_switched_off_nothing_changes(on_mongo, ds, monkeypatch):
         assert r.status_code == 404 and r.json()["detail"] == "Not found"
         assert listed_flag(await as_person(db, "owner")) == "absent"
     on_mongo(scenario)
+
+
+def test_a_receipt_not_marked_recorded_is_never_trusted_even_if_it_names_a_version(on_mongo, ds, monkeypatch):
+    """No sending path writes a version id on a receipt that isn't "recorded" today; a row shaped that way (older
+    code, a hand edit) still proves nothing about what was sent, so it is refused, not read."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        await db[REQUESTS].insert_one(request_row())
+        await send(api)
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {f"{ENVELOPE_FIELD}.state": "provider_template_mismatch"}})
+        r = await as_person(db, "owner", path=sent_text())
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "no_recorded_text"
+        assert listed_flag(await as_person(db, "owner")) is False
+    on_mongo(scenario)
