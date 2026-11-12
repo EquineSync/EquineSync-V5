@@ -41,7 +41,9 @@ async def other_barns(db):
         {"id": "m-north", "user_id": "owner", "barn_id": "north", "account_type": "facility",
          "membership_status": "active", "role": "horse_owner", "role_status": "pending"},
     ])
-    await db.users.insert_one({"id": "wmgr", "barn_id": "west", "role": "barn_manager", "full_name": "Wes Manager"})
+    # A blank full name gives way to the plain name.
+    await db.users.insert_one({"id": "wmgr", "barn_id": "west", "role": "barn_manager", "full_name": "  ",
+                               "name": "Wes Manager"})
     await db[REQUESTS].insert_many([
         request_row("home-1", updated_at="2026-11-01", requested_by_user_id="mgr", purpose="Winter board",
                     due_at="2026-11-20", expires_at="2026-12-01T00:00:00Z"),
@@ -142,6 +144,7 @@ def test_a_due_date_or_purpose_that_cannot_be_kept_is_refused_not_dropped(on_mon
             ({"due_at": "2026-12-02", "expires_at": "2026-12-01"}, "due_after_expiry"),
             ({"due_at": "next week"}, "due_date_invalid"),
             ({"due_at": "2026-11-20T10:00:00Z"}, "due_date_invalid"),
+            ({"due_at": "2026-W47-5"}, "due_date_invalid"),            # an ISO week date is 10 characters too
             ({"purpose": "x" * 201}, "purpose_too_long"),
         ]
         for extra, code in cases:
