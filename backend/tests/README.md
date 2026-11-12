@@ -23,7 +23,17 @@ about 42 minutes of tests. `backend/scripts/ci_shards.py split` assigns whole te
 files to shards, longest first by the measured times in `ci_shard_durations.json`;
 a file it has no time for weighs the median. Every test file lands in exactly one
 shard. The files that grade the frontend build (`FRONTEND_BUILD_FILES`) stay
-together, so only one shard builds the bundle.
+together, so only one shard builds the bundle; the split counts that build
+(`FRONTEND_BUILD_SECONDS`, 3 minutes) so that shard gets less test time.
+
+**Refreshing the times.** The suite grows, so the times go stale and one shard
+drifts toward the 30-minute job cap (12 Nov 2026: shard 2 at 25–27 minutes,
+from times last measured on 9 Nov). To refresh, download the four
+`backend-shard-K` artifacts of one or two recent green `main` runs, add each
+file's time with `ci_shards.py durations --junit <junit-shard.xml>` (averaging
+across runs), give the live-only files 0 (they are deselected), and write
+`ci_shard_durations.json`. `ci_shards.py plan --shards 4` should then show four
+equal shards. On 12 Nov the measured total was about 76 minutes, about 20 per shard.
 
 The required job "Backend known-failure non-regression gate" waits for all four.
 It merges their reports with `ci_shards.py merge`, which refuses a missing shard

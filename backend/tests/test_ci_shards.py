@@ -327,3 +327,13 @@ def test_collect_job_publishes_the_inventories_the_gate_reads():
     upload = next(s for s in jobs["steps"] if s.get("uses", "").startswith("actions/upload-artifact"))
     for name in ("/tmp/collect.log", "/tmp/live-collect.txt", "/tmp/not-live-collect.txt"):
         assert name in upload["with"]["path"]
+
+
+def test_the_shard_that_builds_the_frontend_carries_the_build_in_its_weight():
+    files, durations = cs.test_files(), cs.load_durations()
+    bins = cs.plan(files, durations, 4)
+    holder = next(b for b in bins if cs.FRONTEND_BUILD_FILES[0] in b)
+    tests_only = sum(durations.get(f, 0.0) for f in holder)
+    assert cs.shard_weight(holder, durations) == tests_only + cs.FRONTEND_BUILD_SECONDS
+    others = [sum(durations.get(f, 0.0) for f in b) for b in bins if b is not holder]
+    assert tests_only < min(others)   # it is given less test time to make room for the build
