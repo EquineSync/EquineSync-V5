@@ -294,6 +294,14 @@ function SubscriptionBillingWorkspace() {
   // One resume button per cycle the plan prices (monthly first).
   const resumeCycles = currentPlan ? planCycles(currentPlan) : ["monthly", "annual"];
   const resumePending = isResumable && SUBSCRIBABLE_TIERS.has(planTier) && !resumeMonthlyOk && !resumeAnnualOk;
+  // Founder, 12 Nov 2026: "No refund to be issues for early cancelation, but they will not be billed for the next
+  // subscription cycle." Said only for an active or trialing card plan managed in Stripe: a past-due plan's unpaid
+  // invoice is still retried, so "won't be billed again" would not be true of it. The date is shown only when the
+  // row carries one; a scheduled end reads cancel_at first, as the Auto-renew line does.
+  const showCancelTerms = !nativeShell && canManageStripe && ["active", "trialing"].includes(sub?.status);
+  const cancelScheduled = sub?.cancel_at_period_end === true;
+  const keepUntilIso = cancelScheduled ? sub?.cancel_at || sub?.current_period_end : sub?.current_period_end;
+  const keepUntil = keepUntilIso ? fmtDate(keepUntilIso) : "the end of the period you've paid for";
 
   return (
     <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
@@ -483,6 +491,16 @@ function SubscriptionBillingWorkspace() {
               ) : (
                 <div className="text-[11px] text-equine-inkMuted text-right max-w-[180px]">
                   Available after your first subscription checkout.
+                </div>
+              )}
+              {showCancelTerms && (
+                <div
+                  data-testid="subscription-cancel-terms"
+                  className="text-[11.5px] text-equine-inkMuted text-right max-w-[260px] leading-relaxed"
+                >
+                  {cancelScheduled
+                    ? `Your plan won't renew. You keep it until ${keepUntil}, you won't be billed again, and there is no refund for the time left.`
+                    : `Cancelling stops renewal: you keep your plan until ${keepUntil}, you won't be billed again, and there is no refund for the time left.`}
                 </div>
               )}
               {nativeShell && (
