@@ -190,14 +190,20 @@ export default function Medications() {
   const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews, earlierError, readError } =
     useEngineTasksToday(["medication"], { withEarlierOpen: true });
   const { rules, confirmOff } = useDoseOutcomes();
-  const [activeTemplates, setActiveTemplates] = useState([]);
+  const [activeTemplates, setActiveTemplates] = useState(undefined);
+  const [templatesFailed, setTemplatesFailed] = useState(false);
+  const [templatesAttempt, setTemplatesAttempt] = useState(0);
 
   useEffect(() => {
+    let live = true;
+    setTemplatesFailed(false);
     api
       .get("/task-templates?category=medication&active=true")
-      .then((r) => setActiveTemplates(r.data.items || []))
-      .catch(() => setActiveTemplates([]));
-  }, []);
+      .then((r) => { if (live) setActiveTemplates(r.data.items || []); })
+      // FF-10-R009: a failed read says so; it is never "No active medication templates."
+      .catch(() => { if (live) setTemplatesFailed(true); });
+    return () => { live = false; };
+  }, [templatesAttempt]);
 
   const due = tasks.filter((t) => t.status !== "completed" && t.status !== "skipped").length;
 
@@ -249,7 +255,14 @@ export default function Medications() {
 
         <Card data-testid="med-prescriptions-card">
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Active prescriptions</h2>
-          {activeTemplates.length === 0 ? (
+          {templatesFailed ? (
+            <div role="alert" className="text-equine-clay text-[13px] py-4 flex items-center gap-3 flex-wrap" data-testid="med-prescriptions-failed">
+              Active prescriptions could not be loaded. Check your connection before assuming there are none.
+              <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setTemplatesAttempt((n) => n + 1)}>Try again</button>
+            </div>
+          ) : activeTemplates === undefined ? (
+            <div role="status" className="text-equine-inkMuted text-[13px] py-6 text-center">Loading…</div>
+          ) : activeTemplates.length === 0 ? (
             <div className="text-equine-inkMuted text-[13px] py-6 text-center">No active medication templates.</div>
           ) : (
             activeTemplates.map((m) => {
