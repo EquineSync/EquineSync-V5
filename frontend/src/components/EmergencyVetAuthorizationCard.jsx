@@ -27,6 +27,7 @@ export const setByLine = (a) => `Set ${fmtDate(a.updated_at)} by ${a.updated_by_
 export default function EmergencyVetAuthorizationCard({ horseId, className = "" }) {
   const [data, setData] = useState(null);
   const [unloaded, setUnloaded] = useState(false);   // FF-10-R009: a failed read says so; a refusal (403/404) shows nothing
+  const [retrying, setRetrying] = useState(false);   // one read again at a time: two at once could answer out of order
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState({});
   const [busy, setBusy] = useState(false);
@@ -46,7 +47,8 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
       <p role="alert" className="text-[13.5px] text-equine-clay">
         Your emergency authorization could not be loaded, so it may still be on file. Check your connection and try again.
       </p>
-      <button type="button" onClick={() => load()} className="btn-secondary text-[12px] !py-2 !px-3 mt-3 min-h-[44px]">Try again</button>
+      <button type="button" disabled={retrying} onClick={async () => { setRetrying(true); try { await load(); } finally { setRetrying(false); } }}
+        className="btn-secondary text-[12px] !py-2 !px-3 mt-3 min-h-[44px] disabled:opacity-50">{retrying ? "Trying again…" : "Try again"}</button>
     </Card>
   );
   if (!data) return null;

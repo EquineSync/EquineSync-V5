@@ -163,3 +163,28 @@ test.each([["a refusal", { response: { status: 403 } }], ["no such horse for thi
   await act(async () => {});
   expect(container).toBeEmptyDOMElement();
 });
+
+test("a request that got no answer counts as a failed read; a plain error without one does not", async () => {
+  api.get.mockRejectedValueOnce(Object.assign(new Error("timeout"), { isAxiosError: true, request: {} }));
+  const first = render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-unloaded")).toBeInTheDocument();
+  first.unmount();
+  api.get.mockRejectedValueOnce(new Error("Network Error"));   // not from the request itself: shows nothing, as before
+  const { container } = render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  await act(async () => {});
+  expect(container).toBeEmptyDOMElement();
+});
+
+test("Try again can't be pressed twice while its read is out", async () => {
+  api.get.mockRejectedValueOnce({ response: { status: 500 } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  const again = await screen.findByRole("button", { name: "Try again" });
+  let answer;
+  api.get.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+  fireEvent.click(again);
+  expect(screen.getByRole("button", { name: "Trying again…" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Trying again…" }));
+  expect(api.get).toHaveBeenCalledTimes(2);   // the first read and one read again
+  await act(async () => { answer({ data: { ...set } }); });
+  expect(await screen.findByTestId("emergency-authorization-summary")).toBeInTheDocument();
+});

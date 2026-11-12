@@ -55,3 +55,24 @@ test("horse names that could not be loaded are said, not hidden", async () => {
   await mount();
   expect(screen.getByTestId("health-failed-horses")).toHaveTextContent("Horse names could not be loaded");
 });
+
+test("while a read is out the section says Loading, never that there is nothing", async () => {
+  serve({ "/vet-records": () => new Promise(() => {}) });
+  await mount();
+  expect(screen.getAllByRole("status").some((el) => el.textContent === "Loading…")).toBe(true);
+  expect(screen.queryByText("No vet records yet.")).toBeNull();
+});
+
+test("an answer from before Try again never replaces the newer one", async () => {
+  let stale;
+  let attempt = 0;
+  serve({
+    "/injuries": () => (++attempt === 1 ? new Promise((resolve) => { stale = resolve; }) : Promise.resolve({ data: [] })),
+    "/vet-records": () => (attempt <= 1 ? down() : Promise.resolve({ data: [] })),
+  });
+  await mount();
+  await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "Try again" })[0]); });
+  expect(screen.getByText("No active injuries.")).toBeInTheDocument();
+  await act(async () => { stale({ data: [{ id: "i-old", horse_name: "Comet", title: "Old cut", status: "active" }] }); });
+  expect(screen.queryByText(/Old cut/)).toBeNull();
+});
