@@ -117,6 +117,7 @@ STRIPE_UNRESOLVED_MESSAGE = ("We could not match your plan with our payment prov
 STRIPE_UNRESOLVED_CHECK_MESSAGE = ("We could not match your plan with our payment provider, so your account can't be "
                                    "deleted here. Email support@equine-sync.com to delete your account.")
 _LIVE_KEY_MODES = ("restricted_live", "secret_live")
+_TEST_KEY_MODES = ("restricted_test", "secret_test")
 
 
 def _stripe_says_missing(exc: Exception) -> bool:
@@ -188,7 +189,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows makes no call."""
         local = await deletion_billing_state(db, user)
         personal = local["personal_workspace"]
-        key_live = stripe_key_mode(os.environ.get("STRIPE_API_KEY")) in _LIVE_KEY_MODES
+        key_mode = stripe_key_mode(os.environ.get("STRIPE_API_KEY"))
+        key_live = key_mode in _LIVE_KEY_MODES
+        if local["stripe_rows"] and key_mode not in _LIVE_KEY_MODES + _TEST_KEY_MODES:
+            # Without a live or test secret key the mode rule below cannot be applied: never treat a row as another
+            # mode's because the key is missing or unrecognised (money review, 12 Nov 2026).
+            raise StripeReadFailed(f"no usable Stripe key ({key_mode})")
         # A row recorded in the other mode (provider_livemode, written by the webhook since P01-F) is not this
         # environment's plan: this key can neither see nor cancel it.
         rows = {r["stripe_subscription_id"]: r for r in local["stripe_rows"]

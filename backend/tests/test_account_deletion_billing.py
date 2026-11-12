@@ -554,3 +554,19 @@ def test_a_stripe_outage_on_a_single_plan_read_says_try_again(client, isolated_a
     r = _delete(client, headers)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unconfirmed"
     assert sid in stripe.retrieves and not _deleted(db, user)
+
+
+@pytest.mark.parametrize("key", [None, "pk_live_publishable_only", "not-a-key"])
+def test_without_a_usable_stripe_key_a_person_with_a_plan_is_not_deleted(
+        client, isolated_app_database, stripe, monkeypatch, key):
+    """With no live or test secret key the mode of a row cannot be judged, so nothing is skipped as another mode's."""
+    db = isolated_app_database
+    user, headers = _owner(client)
+    _plan(db, stripe, user, local={"provider_livemode": True})
+    if key is None:
+        monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("STRIPE_API_KEY", key)
+    r = _delete(client, headers)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unconfirmed"
+    assert not _deleted(db, user)
