@@ -41,7 +41,6 @@ from typing import Mapping, NamedTuple, Optional
 
 logger = logging.getLogger(__name__)
 
-from fastapi import HTTPException  # noqa: E402
 
 FEATURE = "uniform_auth_limits"
 ENV_VAR = "IDENTITY_FEATURES"
@@ -203,8 +202,7 @@ async def _spend_client(db, key: str, amount: int, seconds: int, now: datetime) 
         upsert=True, return_document=ReturnDocument.AFTER)
     if doc.get("allowed"):
         return None
-    oldest = _aware(min(doc["hits"]))
-    return max(1, math.ceil((oldest + timedelta(seconds=seconds) - now).total_seconds()))
+    return _wait_for(sorted(_aware(h) for h in doc["hits"]), amount, seconds, now)
 
 
 class Allowance(NamedTuple):
@@ -269,21 +267,31 @@ async def check_client(db, client: Optional[str]) -> None:
     key, now = _client_key(client), _stamp()
     burst = _parsed(recovery_client_burst(), _fallback("AUTH_RECOVERY_CLIENT_BURST", DEFAULT_CLIENT_BURST, DEV_CLIENT_BURST))
     hour = _parsed(recovery_client_limit(), _fallback("AUTH_RECOVERY_CLIENT_LIMIT", DEFAULT_CLIENT_LIMIT, DEV_CLIENT_LIMIT))
+    # The minute first: a request it refuses records nothing, so a burst doesn't spend the client's hour. Its answer
+    # still names the longer wait if the hour is spent too (read, not written). A store failure while deciding allows
+    # the request; once a refusal is decided, a failure in what follows never turns it into an allow.
     try:
-        # The minute first: a request it refuses records nothing, so a burst doesn't spend the client's hour. Its
-        # answer still names the longer wait if the hour is spent too (read, not written).
         wait = await _spend_client(db, key + ":burst", *burst, now)
-        if wait is not None:
-            raise too_many(max(wait, await _peek_wait(db, key, *hour, now) or 0), "recovery requests")
-        wait = await _spend_client(db, key, *hour, now)
-        if wait is not None:
-            # Refused by the hour: the minute's hit this request took is given back.
-            await db[COLLECTION].update_one({"_id": key + ":burst"}, [{"$set": {"hits": _without_one("$hits", now)}}])
-            raise too_many(wait, "recovery requests")
-    except HTTPException:
-        raise
     except Exception:  # noqa: BLE001 - a database blip must not block recovery
         logger.warning("auth_abuse: recovery client limit unavailable; allowing the request", exc_info=True)
+        return
+    if wait is not None:
+        try:
+            wait = max(wait, await _peek_wait(db, key, *hour, now) or 0)
+        except Exception:  # noqa: BLE001 - the minute's own wait still stands
+            logger.warning("auth_abuse: the hour's wait could not be read", exc_info=True)
+        raise too_many(wait, "recovery requests")
+    try:
+        wait = await _spend_client(db, key, *hour, now)
+    except Exception:  # noqa: BLE001
+        logger.warning("auth_abuse: recovery client limit unavailable; allowing the request", exc_info=True)
+        return
+    if wait is not None:
+        try:   # refused by the hour: the minute's hit this request took is given back
+            await db[COLLECTION].update_one({"_id": key + ":burst"}, [{"$set": {"hits": _without_one("$hits", now)}}])
+        except Exception:  # noqa: BLE001 - the refusal stands either way
+            logger.warning("auth_abuse: a refused request's minute hit could not be given back", exc_info=True)
+        raise too_many(wait, "recovery requests")
 
 
 async def _peek_wait(db, key: str, amount: int, seconds: int, now: datetime) -> Optional[int]:
@@ -292,7 +300,13 @@ async def _peek_wait(db, key: str, amount: int, seconds: int, now: datetime) -> 
     hits = sorted(_aware(h) for h in row.get("hits") or [] if _aware(h) > now - timedelta(seconds=seconds))
     if len(hits) < amount:
         return None
-    return max(1, math.ceil((hits[0] + timedelta(seconds=seconds) - now).total_seconds()))
+    return _wait_for(hits, amount, seconds, now)
+
+
+def _wait_for(hits, amount: int, seconds: int, now: datetime) -> int:
+    """Seconds until one more fits: until the hit that must leave the window for the count to drop below ``amount``
+    leaves it (the oldest, unless the limit was lowered while more hits were held)."""
+    return max(1, math.ceil((hits[len(hits) - amount] + timedelta(seconds=seconds) - now).total_seconds()))
 
 
 async def address_allows(db, address: str, kind: str, link_hours: float, *, mails: bool) -> Allowance:

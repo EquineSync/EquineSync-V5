@@ -713,3 +713,15 @@ def test_only_a_definite_refusal_is_given_back(client, isolated_app_database, sw
     second = _forgot(client, KNOWN, ip=next(ip))
     assert calls[0] is True                                                     # asked to keep "unknown" apart
     assert bool(second.json().get("dev_token")) is given_back                   # given back: the next one goes
+
+
+def test_a_refusal_already_decided_stands_if_the_store_then_fails(client, isolated_app_database, switched_on, mail,
+                                                                   monkeypatch):
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_BURST", "1/minute")
+    _seed(isolated_app_database)
+    assert _forgot(client, UNKNOWN).status_code == 200
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("store unavailable")
+    monkeypatch.setattr(auth_abuse, "_peek_wait", broken)                      # the hour's wait can't be read
+    _assert_limited(_forgot(client, UNKNOWN))                                   # the minute's refusal stands
