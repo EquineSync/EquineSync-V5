@@ -35,6 +35,9 @@ test("each barn's requests sit under that barn, the active barn first, and a bar
   expect(within(sections[0]).getAllByTestId(/^owner-document-card-/).map(el => el.dataset.testid)).toEqual(
     ["owner-document-card-h1", "owner-document-card-h2"]);
   expect(within(sections[1]).getByTestId("owner-document-card-w1")).toBeInTheDocument();
+  for (const title of ["Agreement h1", "Agreement h2"]) expect(within(sections[0]).getByText(title)).toBeInTheDocument();
+  expect(within(sections[1]).getByText("Agreement w1")).toBeInTheDocument();
+  expect(within(sections[1]).queryByText("Agreement h1")).toBeNull();
   expect(screen.queryByText("Quiet Barn")).toBeNull();
   expect(screen.getByText(/grouped by the barn that asked/)).toBeInTheDocument();
 });

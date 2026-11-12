@@ -61,6 +61,8 @@ def clean(*, purpose: Optional[str], due_at: Optional[str], expires_at: Optional
         if not due:
             raise ContextError("due_date_invalid", "Give the due date as a date (YYYY-MM-DD).")
         expiry = _day(expires_at) if expires_at else None
+        if expires_at and not expiry:
+            raise ContextError("expiry_invalid", "Give the expiry as a date so the due date can be checked.")
         if expiry and due > expiry:
             raise ContextError("due_after_expiry", "The due date can't be after the request expires.")
         out["due_at"] = due.isoformat()
@@ -71,15 +73,12 @@ async def owner_barns(db, user: Dict[str, Any], roles: Iterable[str]) -> List[Di
     """[{barn_id, name, active}] for each barn where this person holds one of ``roles``, the active barn first.
 
     The active barn is always included: the route has already checked the person's role there. A failed read of the
-    other memberships leaves the active barn alone."""
+    other memberships is raised, not narrowed to the active barn: each caller decides what a failure means."""
     from core.active_barn import barns_for
     from core.tenancy import find_barn_doc, resolve_barn_id
     roles = set(roles)
     active = resolve_barn_id(user)
-    try:
-        entries = await barns_for(db, user)
-    except Exception:
-        entries = []
+    entries = await barns_for(db, user)
     out: Dict[str, Dict[str, Any]] = {}
     for entry in entries:
         barn_id = entry.get("barn_id")
@@ -102,7 +101,11 @@ async def read_barn(db, user: Dict[str, Any], requested: Optional[str], roles: I
         return active
     if not enabled():
         return None
-    return requested if any(b["barn_id"] == requested for b in await owner_barns(db, user, roles)) else None
+    try:
+        barns = await owner_barns(db, user, roles)
+    except Exception:
+        return None  # a membership check that cannot be read refuses
+    return requested if any(b["barn_id"] == requested for b in barns) else None
 
 
 async def requester_names(db, rows: Iterable[Dict[str, Any]]) -> Dict[str, str]:

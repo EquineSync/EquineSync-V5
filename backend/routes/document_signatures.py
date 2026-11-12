@@ -80,6 +80,7 @@ logger = logging.getLogger(__name__)
 
 DOCUMENT_MANAGER_ROLES = barn_scope.BARN_MANAGEMENT_ROLES
 OWNER_DOCUMENT_ROLES = {"horse_owner", "parent", "rider"}
+UNREAD_BARNS = "We couldn't read all of your barns just now, so nothing is shown. Try again in a moment."
 DOCUMENT_READ_CAPABILITY = "document_forms" + ":read"
 TEMPLATE_STATUSES = {"draft", "active", "archived"}
 
@@ -464,7 +465,11 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             ]
         else:
             # FF-30-R004: every barn where this person is an owner, parent or rider, each read on its own.
-            barns = await owner_document_contexts.owner_barns(database, user, OWNER_DOCUMENT_ROLES)
+            try:
+                barns = await owner_document_contexts.owner_barns(database, user, OWNER_DOCUMENT_ROLES)
+            except Exception:
+                # Never a partial list that the page would describe as every barn's.
+                raise HTTPException(status_code=503, detail=UNREAD_BARNS)
             request_rows, documents = [], []
             for barn in barns:
                 barn_requests, barn_forms = await rows_in(barn["barn_id"])

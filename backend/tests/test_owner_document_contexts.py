@@ -146,13 +146,16 @@ def test_a_due_date_or_purpose_that_cannot_be_kept_is_refused_not_dropped(on_mon
             ({"due_at": "2026-11-20T10:00:00Z"}, "due_date_invalid"),
             ({"due_at": "2026-W47-5"}, "due_date_invalid"),            # an ISO week date is 10 characters too
             ({"purpose": "x" * 201}, "purpose_too_long"),
+            ({"due_at": "2026-11-20", "expires_at": "soon"}, "expiry_invalid"),  # else the due date goes unchecked
         ]
         for extra, code in cases:
             r = await create(db, **extra)
             assert r.status_code == 422, (extra, r.text)
             assert r.json()["detail"]["code"] == code
         assert (await create(db, purpose="x" * 200)).status_code == 200
-        assert await db[REQUESTS].count_documents({}) == 1
+        # No due date: an expiry is stored as it always was.
+        assert (await create(db, purpose="Winter board", expires_at="soon")).status_code == 200
+        assert await db[REQUESTS].count_documents({}) == 2
     on_mongo(scenario)
 
 
@@ -219,4 +222,24 @@ def test_the_home_barn_counts_by_the_role_held_there_not_the_role_in_the_barn_be
         assert sorted(d["id"] for d in body["documents"]) == ["form-west", "west-1"]
         r = await call(db, "owner", path=sent_text("home-1", BARN), active="west")
         assert r.status_code == 404 and r.json()["detail"] == "Not found"
+    on_mongo(scenario)
+
+
+def test_on_a_membership_read_that_fails_shows_nothing_rather_than_one_barn_as_every_barn(on_mongo, monkeypatch):
+    """The page says these are every barn's documents, so a list it can't complete is an error, not the active barn's
+    rows alone. Opening another barn's card refuses (not found) rather than reading outside the checked barns."""
+    monkeypatch.setenv("COMMS_FEATURES", ON + ",signer_document_copies")
+
+    async def scenario(db, api):
+        await other_barns(db)
+
+        async def unreadable(db, user):
+            raise RuntimeError("memberships unreadable")
+        monkeypatch.setattr("core.active_barn.barns_for", unreadable)
+        r = await call(db, "owner")
+        assert r.status_code == 503
+        assert r.json()["detail"].startswith("We couldn't read all of your barns")
+        r = await call(db, "owner", path=sent_text("west-1", "west"))
+        assert r.status_code == 404 and r.json()["detail"] == "Not found"
+        assert (await call(db, "owner", path=sent_text("home-1"))).json()["detail"]["code"] == "not_sent_to_you"
     on_mongo(scenario)
