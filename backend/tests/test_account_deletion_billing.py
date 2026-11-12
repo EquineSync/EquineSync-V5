@@ -60,9 +60,11 @@ def _iso(days=0):
     return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
 
 
-def _plan(db, user, *, status="active", provider=None, cancel_at_period_end=False, cancel_at=None, owner=None):
+def _plan(db, user, *, status="active", provider=None, cancel_at_period_end=False, cancel_at=None, owner=None,
+          barn_id=None):
     sid = f"sub_{uuid.uuid4().hex[:10]}"
-    row = {"id": sid, "barn_id": personal_workspace_id(user), "owner_user_id": owner or user["id"], "status": status,
+    row = {"id": sid, "barn_id": barn_id or personal_workspace_id(user), "owner_user_id": owner or user["id"],
+           "status": status,
            "plan_tier_code": "individual_owner", "current_period_start": _iso(-10), "current_period_end": _iso(20),
            "cancel_at_period_end": cancel_at_period_end, "cancel_at": cancel_at}
     if provider in ("apple", "google"):
@@ -153,7 +155,8 @@ def test_nothing_is_deleted_unless_stripe_confirms_the_cancellation(client, isol
     r = _delete(client, headers)
     assert r.status_code == 409, r.text
     assert r.json()["detail"]["code"] == "subscription_cancel_failed"
-    assert "Cancel your plan in Billing first" in r.json()["detail"]["message"]
+    assert r.json()["detail"]["message"] == ("Your account was not deleted. We could not confirm that your plan was "
+                                             "cancelled: check Billing, or try again.")
     assert not _deleted(db, user)
     assert db.subscriptions.find_one({"id": sid}, {"_id": 0})["status"] == "active"
     assert db.subscription_payment_ledger.find_one({"_id": f"stripe:cancel:{sid}:deleted"}) is None
@@ -213,7 +216,8 @@ def test_the_check_tells_the_page_what_deleting_would_do(client, isolated_app_da
     db = isolated_app_database
     user, headers = _owner(client)
     assert client.get("/api/account/deletion-check", headers=headers).json() == {
-        "decision": "allow", "reason_code": "ok", "message": None, "plans_to_cancel": [], "store_subscriptions": []}
+        "decision": "allow", "reason_code": "ok", "message": None, "plans_to_cancel": [], "facility_plans": [],
+        "store_subscriptions": []}
     _plan(db, user)
     _plan(db, user, provider="google")
     body = client.get("/api/account/deletion-check", headers=headers).json()
@@ -222,10 +226,81 @@ def test_the_check_tells_the_page_what_deleting_would_do(client, isolated_app_da
     assert stripe_fake["subs"].cancels == []                    # reading the check changes nothing
 
 
-def test_a_second_delete_after_the_first_cancels_and_deletes_nothing_more(client, isolated_app_database, stripe_fake):
+class _Sequence(_FakeSubscriptions):
+    """Answers each cancel from a list: "canceled", or "raise" (the call fails and Stripe cannot be read back)."""
+    def __init__(self, outcomes):
+        super().__init__()
+        self.outcomes = list(outcomes)
+
+    def cancel(self, sid, params=None, options=None):
+        self.cancels.append({"id": sid, "params": params, "options": options})
+        if self.outcomes.pop(0) == "raise":
+            raise RuntimeError("connection reset")
+        return {"id": sid, "status": "canceled"}
+
+
+def test_every_plan_that_can_still_charge_is_cancelled(client, isolated_app_database, stripe_fake):
     db = isolated_app_database
     user, headers = _owner(client)
-    _plan(db, user)
+    first, second = _plan(db, user), _plan(db, user, status="trialing")
+    r = _delete(client, headers)
+    assert r.status_code == 200 and r.json()["plans_cancelled"] == 2
+    assert sorted(c["id"] for c in stripe_fake["subs"].cancels) == sorted([first, second])
+    assert {db.subscriptions.find_one({"id": sid})["status"] for sid in (first, second)} == {"canceled"}
+
+
+def test_a_second_plan_that_fails_leaves_the_account_and_says_the_first_was_cancelled(
+        client, isolated_app_database, stripe_fake):
+    db = isolated_app_database
+    stripe_fake["subs"] = _Sequence(["canceled", "raise"])
+    user, headers = _owner(client)
+    plans = [_plan(db, user), _plan(db, user)]
+    r = _delete(client, headers)
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert detail["code"] == "subscription_cancel_failed" and detail["plans_cancelled"] == 1
+    assert detail["message"].endswith("1 of your other plans was already cancelled, with no refund.")
+    assert not _deleted(db, user)
+    first = stripe_fake["subs"].cancels[0]["id"]
+    assert db.subscriptions.find_one({"id": first})["status"] == "canceled"
+    assert db.subscriptions.find_one({"id": next(p for p in plans if p != first)})["status"] == "active"
+
+
+def test_a_retry_after_an_unknown_outcome_sends_the_same_key(client, isolated_app_database, stripe_fake):
+    db = isolated_app_database
+    stripe_fake["subs"] = _Sequence(["raise", "canceled"])
+    user, headers = _owner(client)
+    sid = _plan(db, user)
+    assert _delete(client, headers).status_code == 409
     assert _delete(client, headers).status_code == 200
-    assert _delete(client, headers).status_code == 401
-    assert len(stripe_fake["subs"].cancels) == 1
+    keys = [c["options"]["idempotency_key"] for c in stripe_fake["subs"].cancels]
+    assert keys == [f"account-delete-cancel:{user['id']}:{sid}"] * 2
+    assert _deleted(db, user)
+
+
+def test_a_live_key_with_the_self_service_switch_on_cancels_and_deletes(
+        client, isolated_app_database, stripe_fake, monkeypatch):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    sid = _plan(db, user)
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_ready")
+    monkeypatch.setenv("STRIPE_LIVE_PORTAL_ENABLED", "true")
+    assert client.get("/api/account/deletion-check", headers=headers).json()["decision"] == "allow"
+    assert _delete(client, headers).status_code == 200
+    assert [c["id"] for c in stripe_fake["subs"].cancels] == [sid] and _deleted(db, user)
+
+
+def test_a_barn_plan_the_person_paid_for_is_never_cancelled_and_stops_the_deletion(
+        client, isolated_app_database, stripe_fake):
+    """A facility checkout records the buyer as owner_user_id; cancelling would take the plan from the whole barn and
+    deleting would leave it on their card, so support moves or ends it first (money review, 12 Nov 2026)."""
+    db = isolated_app_database
+    user, headers = _owner(client)
+    sid = _plan(db, user, barn_id="barn_facility_paid_by_this_person")
+    check = client.get("/api/account/deletion-check", headers=headers).json()
+    assert check["decision"] == "block" and check["reason_code"] == "facility_plan_payer"
+    assert check["facility_plans"] == [{"plan_tier_code": "individual_owner", "status": "active"}]
+    r = _delete(client, headers)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "facility_plan_payer"
+    assert stripe_fake["subs"].cancels == [] and not _deleted(db, user)
+    assert db.subscriptions.find_one({"id": sid})["status"] == "active"

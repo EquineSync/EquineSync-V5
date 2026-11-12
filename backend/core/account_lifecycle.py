@@ -176,6 +176,8 @@ async def deletion_gate(db, user: Dict[str, Any]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 REASON_SUBSCRIPTION_IN_FORCE = "subscription_in_force"
+REASON_FACILITY_PLAN_PAYER = "facility_plan_payer"
+REASON_STORE_SUBSCRIPTION_IN_FORCE = "store_subscription_in_force"
 REASON_SUBSCRIPTION_CANCEL_FAILED = "subscription_cancel_failed"
 REASON_STORE_SUBSCRIPTION_ACK = "store_subscription_acknowledgement_required"
 _CHARGING_STATUSES = frozenset({"active", "trialing", "past_due"})
@@ -218,18 +220,31 @@ def store_keeps_charging(sub: Dict[str, Any]) -> bool:
             and not sub.get("cancel_at_period_end"))
 
 
-async def deletion_billing_state(db, user_id: str) -> Dict[str, Any]:
-    """The plans this person bought that bear on deleting the account: Stripe plans that can still charge (cancelled
-    at Stripe as part of a self-service deletion) and store subscriptions that keep renewing (a warning only)."""
+async def deletion_billing_state(db, user: Dict[str, Any]) -> Dict[str, Any]:
+    """The plans this person bought that bear on deleting the account:
+    - ``stripe``: card plans on their own personal workspace that can still charge (cancelled at Stripe as part of a
+      self-service deletion);
+    - ``facility``: a barn's own card plan that they paid for and that can still charge (a facility checkout records
+      the buyer as ``owner_user_id``). Deleting the account would leave the barn paying on their card, and cancelling
+      it would take the plan from the whole barn, so the deletion is refused until support moves or ends it;
+    - ``store``: App Store or Google Play subscriptions that keep renewing (a warning only)."""
+    from core.billing_workspace import personal_workspace_id
+    user_id = (user or {}).get("id")
     rows = await db.subscriptions.find({"owner_user_id": user_id}, {"_id": 0}).to_list(200) if user_id else []
-    stripe_rows = [r for r in rows if can_still_charge(r)]
+    personal = personal_workspace_id(user) if user_id else None
+    charging = [r for r in rows if can_still_charge(r)]
+    stripe_rows = [r for r in charging if r.get("barn_id") == personal]
+    facility_rows = [r for r in charging if r.get("barn_id") != personal]
     store_rows = [r for r in rows if store_keeps_charging(r)]
     return {
         "stripe": stripe_rows,
+        "facility": facility_rows,
         "store": store_rows,
         "summary": {
             "plans_to_cancel": [{"plan_tier_code": r.get("plan_tier_code"), "status": r.get("status"),
                                  "current_period_end": r.get("current_period_end")} for r in stripe_rows],
+            "facility_plans": [{"plan_tier_code": r.get("plan_tier_code"), "status": r.get("status")}
+                               for r in facility_rows],
             "store_subscriptions": [{"plan_tier_code": r.get("plan_tier_code"), "manage_through": manage_through_for(r)}
                                     for r in store_rows],
         },
@@ -290,24 +305,30 @@ _STUDENT_PROFILE_FIELDS = ("id", "display_name", "birthdate", "minor_status", "s
                            "adult_since", "created_at", "updated_at")
 _GUARDIAN_LINK_FIELDS = ("id", "student_profile_id", "relationship", "is_primary", "status", "consent_status",
                          "authority_scopes", "restricted_scopes", "restricted_workflows", "disputed", "created_at",
-                         "updated_at", "revoked_at")
+                         "updated_at", "revoked_at", "revoked_reason", "continuation")
 _GUARDIAN_CONSENT_FIELDS = ("id", "student_profile_id", "workflow", "policy_version", "status", "effective_at",
                             "expires_at", "revoked_at", "created_at", "updated_at")
 _INCIDENT_FIELDS = ("id", "type", "title", "description", "severity", "occurred_at", "follow_up", "medication_error",
-                    "loose_horse", "horse_id", "horse_name", "lesson_id", "status", "created_at")
-# A bill the person pays is theirs; who raised it, and how it was delivered or aged, are other people's and the barn's.
-_INVOICE_WITHHELD = frozenset({"created_by_user_id", "created_by_role", "issued_by_user_id", "issuer_payee_user_id",
-                               "creation_evidence", "aging_basis", "last_delivery", "payer_assignment_id",
-                               "payer_assignment_version", "guardian_guard_scope_reference",
-                               "guardian_guard_state_token", "guardian_guard_policy_version", "create_request_hash"})
+                    "loose_horse", "horse_id", "horse_name", "lesson_id", "lesson_id_unmatched", "status", "created_at",
+                    "updated_at")
+# A bill the person pays, as the app shows it to its payer (core/trainer_invoice_operations.py's owner view): what was
+# billed, by whom, and its state. Who raised, delivered, aged or proved it, Connect account ids, ledger evidence and
+# copies of earlier rows stay with the barn (export review, 12 Nov 2026).
+_INVOICE_FIELDS = ("id", "invoice_number", "issue_date", "owner_id", "currency", "total", "subtotal", "items", "status",
+                   "due_date", "created_at", "issued_at", "sent_at", "issuer_kind", "issuer_id", "issuer_name",
+                   "trainer_program_id", "service_from", "service_through")
+_RIDER_WITHHELD = ("_id", "created_by", "editor_proofs")
+_OWNER_WITHHELD = ("_id", "editor_proofs")
+# The person's own activity: what they did and when, not the details other people's records hold (metadata).
+_AUDIT_FIELDS = ("id", "ts", "action", "resource_type", "resource_id", "outcome", "status_code", "ip", "user_agent")
 
 
 def _only(row: Dict[str, Any], fields: tuple) -> Dict[str, Any]:
     return {field: row[field] for field in fields if field in row}
 
 
-def _invoice_row(row: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: v for k, v in row.items() if k not in _INVOICE_WITHHELD and not k.endswith("_operations")}
+def _without(row: Dict[str, Any], fields: tuple) -> Dict[str, Any]:
+    return {k: v for k, v in row.items() if k not in fields}
 
 
 # This is an export contract, not a copy of the authenticated user document.
@@ -417,15 +438,23 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         out[name] = [shape(r) for r in rows] if shape else rows
 
     in_barn = {"barn_id": barn_id}
-    # The client record the barn keeps about the person: the one linked to their login, or entered with their email.
-    await section("owners", "owners", {**in_barn, "$or": [{"linked_user_id": uid}, {"user_id": uid}]
-                                       + ([{"email": email}] if email else [])})
-    # The person's own rider record, once linked to their login.
-    await section("riders", "riders", {**in_barn, "$or": [{"account_user_id": uid}, {"user_id": uid}]},
-                  projection={"_id": 0, "created_by": 0})
+    # The client record the barn keeps about the person: the one linked to their account (the same fields as their own
+    # owner read, routes/care.py). An email alone never links a record (core/owner_record_links.py).
+    await section("owners", "owners", {**in_barn, "$or": [{"user_id": uid}, {"owner_user_id": uid}, {"account_user_id": uid},
+                                                         {"linked_user_id": uid}, {"user_ids": uid}]},
+                  shape=lambda r: _without(r, _OWNER_WITHHELD))
+    # The person's own rider record: through their own profile, or linked to their login. Not a rider whose account
+    # pays for them (account_user_id), who is another person (core/rider_access.py).
+    own_profiles = [r["id"] for r in await db.student_profiles.find({**in_barn, "linked_user_id": uid},
+                                                                    {"_id": 0, "id": 1}).to_list(50) if r.get("id")] if uid else []
+    if user.get("student_profile_id"):
+        own_profiles.append(user["student_profile_id"])
+    await section("riders", "riders", {**in_barn, "$or": [{"student_profile_id": {"$in": own_profiles}}, {"user_id": uid},
+                                                         {"rider_user_id": uid}]},
+                  shape=lambda r: _without(r, _RIDER_WITHHELD))
     # Bills the person pays, not the ones they raised for others.
     await section("invoices", "invoices", {**in_barn, "$or": [{"owner_id": uid}, {"bill_to_user_id": uid}]},
-                  shape=_invoice_row)
+                  shape=lambda r: _only(r, _INVOICE_FIELDS))
     # The person's own rider profile, not the ones they created as staff; staff notes about it stay with the barn.
     await section("student_profiles", "student_profiles", {**in_barn, "linked_user_id": uid},
                   shape=lambda r: _only(r, _STUDENT_PROFILE_FIELDS))
@@ -439,22 +468,21 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
                   shape=lambda r: _only(r, _INCIDENT_FIELDS))
 
     from core.leasee_grants import owner_clause  # every owner field, co-owners included (founder C91)
-    out["horses_owned_reference"] = (
-        await db.horses.find(
-            {"barn_id": barn_id, **owner_clause(uid)}, {"_id": 0, "id": 1, "name": 1}
-        ).to_list(2000)
-        if uid
-        else []
-    )
-    # The person's own actor rows in their home barn. No safeguarding case row reaches anyone party to the case (C48;
-    # the same filter as /audit-logs in routes/audit.py), even a row they wrote themselves.
+    await section("horses_owned_reference", "horses", {**in_barn, **owner_clause(uid)} if uid else {},
+                  projection={"_id": 0, "id": 1, "name": 1})
+    # The person's own actor rows in their home barn, without their metadata. No safeguarding case row reaches anyone
+    # party to the case (C48; the same filter as /audit-logs in routes/audit.py), even a row they wrote themselves.
     from core.safeguarding import case_report_ids_for_party, case_rows_hidden
     audit_query: Dict[str, Any] = {"actor_user_id": uid, **in_barn}
     involved = await case_report_ids_for_party(db, uid, barn_id) if uid else []
     if involved:
         audit_query.update(case_rows_hidden(involved))
-    await section("audit_log_about_me", "audit_log", audit_query)
+    await section("audit_log_about_me", "audit_log", audit_query, shape=lambda r: _only(r, _AUDIT_FIELDS))
     out["subscription_history"] = await subscription_history_for_user(db, uid)
+    # subscription_history reads at most 2000 of each; reaching that is said, not hidden.
+    cut_off["subscription_history"] = any(len(out["subscription_history"].get(k) or []) >= 2000
+                                          for k in ("subscriptions", "store_billing_events"))
+    cut_off["owner_tack"] = cut_off["recurring_orders"] = False
     if uid:
         # FF-48-R005: present only when the person has rider-health records.
         from core.rider_health import export_for_account
@@ -467,18 +495,21 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
             out["rider_health"] = health
         # B7 phase 1: the person's own tack list (owner-scoped, not barn-scoped); present only when they keep one.
         tack = await db.owner_tack_items.find({"owner_user_id": uid}, {"_id": 0, "create_request_id": 0,
-                                                                       "create_fingerprint": 0}).to_list(2000)
+                                                                       "create_fingerprint": 0}).to_list(EXPORT_CAP + 1)
+        cut_off["owner_tack"] = len(tack) > EXPORT_CAP
         if tack:
-            out["owner_tack"] = tack
+            out["owner_tack"] = tack[:EXPORT_CAP]
         # B7 phase 4: the person's own Recurring orders (owner-scoped); present only when they keep any.
         orders = await db.recurring_orders.find({"owner_user_id": uid}, {"_id": 0, "create_request_id": 0,
-                                                                         "create_fingerprint": 0}).to_list(2000)
+                                                                         "create_fingerprint": 0}).to_list(EXPORT_CAP + 1)
+        cut_off["recurring_orders"] = len(orders) > EXPORT_CAP
         if orders:
-            out["recurring_orders"] = orders
+            out["recurring_orders"] = orders[:EXPORT_CAP]
     out["note"] = (
         "This export holds your account details and the records about you in your current barn: the bills you pay, "
         "your own rider profile and records, your guardian links, the incidents you reported, and your own activity "
-        "log. Records you created about other people are not included, and neither are messages. Horses are listed "
+        "log (what you did and when). Records you created about other people are not included, and neither are "
+        "messages. Horses are listed "
         "by reference only, not exported in full - a horse's record is not your personal data. A section marked in "
         "cut_off reached the limit of 2000 records."
     )

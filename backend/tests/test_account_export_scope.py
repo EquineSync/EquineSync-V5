@@ -41,8 +41,14 @@ def barn(isolated_app_database):
          "minor_status": "minor_13_to_17", "status": "active", "notes": "Staff note about another child",
          "created_by_user_id": t, "created_at": "2026-01-01T00:00:00Z"},
     ])
-    db.riders.insert_one({"id": "rider_row", "barn_id": barn_id, "full_name": "Rae Rider", "account_user_id": r,
-                          "goals": "Canter", "created_by": t})
+    db.riders.insert_many([
+        # The rider's own record, through their own profile.
+        {"id": "rider_row", "barn_id": barn_id, "full_name": "Rae Rider", "student_profile_id": "sp_rider",
+         "goals": "Canter", "created_by": t, "editor_proofs": [{"actor_id": t}]},
+        # Another adult whose bills the owner pays: account_user_id is the paying account, not this rider's login.
+        {"id": "rider_paid_for", "barn_id": barn_id, "full_name": "Pat Payee", "birthdate": "1990-01-01",
+         "emergency_contact": "Someone 555-0199", "account_user_id": o},
+    ])
     db.guardian_links.insert_one({
         "id": "gl_1", "barn_id": barn_id, "student_profile_id": "sp_other", "guardian_user_id": g,
         "relationship": "parent", "is_primary": True, "status": "active", "consent_status": "granted",
@@ -55,18 +61,26 @@ def barn(isolated_app_database):
         "workflow": "lesson_ready", "scope_reference": "Staff scope text", "policy_version": "v1", "status": "granted",
         "evidence_reference": "Staff evidence text", "granted_by_user_id": t, "grantor_authority_scope": "CONTACT",
         "effective_at": "2026-02-01T00:00:00Z", "created_at": "2026-02-01T00:00:00Z"})
+    # Fields the writers set that the payer view leaves out (routes/billing.py, core/trainer_invoice_operations.py,
+    # core/trainer_legacy_binding.py, core/financial_journal.py, core/finance_editor_commands.py).
     staff_fields = {"created_by_role": "trainer", "issued_by_user_id": b, "issuer_payee_user_id": t,
                     "creation_evidence": {"actor_id": t}, "aging_basis": {"actor_id": t},
                     "last_delivery": {"recipient_user_ids": [o, "someone_else"], "held": {"x": "reason"}},
                     "payer_assignment_id": "pa_1", "payer_assignment_version": 2,
-                    "refund_operations": {"op": {"amount_cents": 1}}}
+                    "refund_operations": {"op": {"amount_cents": 1}}, "issuer_connect_account_id": "acct_trainer",
+                    "stripe_destination_account_id": "acct_trainer",
+                    "legacy_program_binding": {"reason": "Trainer note", "original": {"created_by_user_id": t}},
+                    "financial_ledger": {"entries": [{"evidence": {"actor_id": t}}]},
+                    "payment_evidence": {"actor_id": t}, "voided_by": b, "void_reason": "Staff reason",
+                    "editor_proofs": [{"actor_id": t}], "notes": "Staff note on the bill"}
     db.invoices.insert_many([
         {"id": "inv_owner", "barn_id": barn_id, "owner_id": o, "items": [{"description": "Board", "amount": 500}],
-         "total": 500, "status": "sent", "notes": "For your horse", "created_by_user_id": t, **staff_fields},
+         "total": 500, "subtotal": 500, "currency": "usd", "status": "sent", "issue_date": "2026-03-01",
+         "due_date": "2026-03-15", "issuer_kind": "trainer", "issuer_id": t, "issuer_name": "Tess Training",
+         "created_by_user_id": t, **staff_fields},
         {"id": "inv_client", "barn_id": barn_id, "owner_id": "client_x", "items": [{"description": "Lesson"}],
          "total": 80, "created_by_user_id": b},
-        {"id": "inv_guardian", "barn_id": barn_id, "owner_id": "client_y", "bill_to_user_id": g, "total": 60,
-         "created_by_user_id": t},
+        {"id": "inv_guardian", "barn_id": barn_id, "owner_id": g, "total": 60, "created_by_user_id": t},
         {"id": "inv_elsewhere", "barn_id": other_barn, "owner_id": o, "total": 1},
     ])
     db.incidents.insert_one({
@@ -77,8 +91,12 @@ def barn(isolated_app_database):
         "escalations": [{"by_name": "Tess Staff", "note": "Staff escalation note"}],
         "resolution": "Staff resolution text", "resolved_by_name": "Tess Staff", "preserved_by_name": "Tess Staff",
         "created_at": "2026-03-01T10:00:00Z"})
-    db.owners.insert_one({"id": "own_1", "barn_id": barn_id, "linked_user_id": o, "full_name": "Synthetic owner",
-                          "emergency_contact": "Partner 555-0101"})
+    db.owners.insert_many([
+        {"id": "own_1", "barn_id": barn_id, "linked_user_id": o, "full_name": "Synthetic owner",
+         "emergency_contact": "Partner 555-0101", "editor_proofs": [{"actor_id": b}]},
+        # A record with the same email that management never linked (or unlinked): an email alone never links.
+        {"id": "own_email_only", "barn_id": barn_id, "email": f"{o}@example.com", "full_name": "Unlinked record"},
+    ])
     db.messages.insert_one({"id": "msg_1", "barn_id": barn_id, "from_user_id": o, "to_user_id": t,
                             "user_id": o, "body": "A message"})
     # Safeguarding: the trainer reported a case; its audit row is not served to the trainer, their other rows are.
@@ -88,9 +106,20 @@ def barn(isolated_app_database):
         {"id": "a_sg", "barn_id": barn_id, "actor_user_id": t, "action": "safeguarding.report_filed",
          "resource_id": "sg_1", "ts": "2026-03-02T00:00:00Z"},
         {"id": "a_t", "barn_id": barn_id, "actor_user_id": t, "action": "lesson.created", "ts": "2026-03-02T00:00:00Z"},
-        {"id": "a_o", "barn_id": barn_id, "actor_user_id": o, "action": "horse.updated", "ts": "2026-03-02T00:00:00Z"},
+        {"id": "a_o", "barn_id": barn_id, "actor_user_id": o, "action": "horse.updated", "ts": "2026-03-02T00:00:00Z",
+         "resource_type": "horse", "resource_id": "h1", "outcome": "success", "actor_email": f"{o}@example.com",
+         "metadata": {"old_birthdate": "2011-05-05", "evidence_note": "About another person"}},
         {"id": "a_o_far", "barn_id": other_barn, "actor_user_id": o, "action": "horse.updated", "ts": "2026-03-02T00:00:00Z"},
     ])
+    people["barn_id"] = barn_id
+    # A copy of each of the person's own rows in another barn: the export is the home barn only.
+    elsewhere = {"barn_id": other_barn}
+    db.owners.insert_one({"id": "own_far", "linked_user_id": o, **elsewhere})
+    db.riders.insert_one({"id": "rider_far", "student_profile_id": "sp_rider", **elsewhere})
+    db.student_profiles.insert_one({"id": "sp_far", "linked_user_id": r, **elsewhere})
+    db.guardian_links.insert_one({"id": "gl_far", "guardian_user_id": g, **elsewhere})
+    db.guardian_workflow_consents.insert_one({"id": "gc_far", "guardian_user_id": g, **elsewhere})
+    db.incidents.insert_one({"id": "inc_far", "reported_by_user_id": o, **elsewhere})
     return people
 
 
@@ -125,15 +154,21 @@ def test_a_barn_owner_gets_none_of_the_bills_they_raised(client, barn):
 
 def test_an_owner_gets_the_bills_they_pay_without_who_raised_or_delivered_them(client, barn):
     body = _export(client, barn["owner"])
-    [bill] = body["invoices"]
-    assert bill["id"] == "inv_owner" and bill["total"] == 500 and bill["items"] == [{"description": "Board", "amount": 500}]
-    assert bill["notes"] == "For your horse"
-    for field in ("created_by_user_id", "created_by_role", "issued_by_user_id", "issuer_payee_user_id",
-                  "creation_evidence", "aging_basis", "last_delivery", "payer_assignment_id",
-                  "payer_assignment_version", "refund_operations"):
-        assert field not in bill, field
-    assert _ids(body["owners"]) == ["own_1"] and body["owners"][0]["emergency_contact"] == "Partner 555-0101"
+    # Exactly the payer's view of the bill: none of the staff, delivery, Connect, ledger or earlier-copy fields.
+    assert body["invoices"] == [{
+        "id": "inv_owner", "owner_id": barn["owner"]["id"], "currency": "usd", "total": 500, "subtotal": 500,
+        "items": [{"description": "Board", "amount": 500}], "status": "sent", "issue_date": "2026-03-01",
+        "due_date": "2026-03-15", "issuer_kind": "trainer", "issuer_id": barn["trainer"]["id"],
+        "issuer_name": "Tess Training"}]
+    # The linked record only, without proofs: not the same-email record nobody linked, nor the other barn's.
+    assert body["owners"] == [{"id": "own_1", "barn_id": barn["barn_id"], "linked_user_id": barn["owner"]["id"],
+                               "full_name": "Synthetic owner", "emergency_contact": "Partner 555-0101"}]
+    assert body["riders"] == []                             # the rider they pay for is another person
+    [activity] = [row for row in body["audit_log_about_me"] if row["id"] == "a_o"]
+    assert activity == {"id": "a_o", "ts": "2026-03-02T00:00:00Z", "action": "horse.updated", "resource_type": "horse",
+                        "resource_id": "h1", "outcome": "success"}
     assert _audit_ids(body) == ["a_o"]                      # the home barn only
+    assert _ids(body["incidents"]) == ["inc_1"]
 
 
 def test_an_owner_gets_the_incident_they_reported_without_others_notes(client, barn):
@@ -169,14 +204,16 @@ def test_a_rider_gets_their_own_profile_without_the_staff_note(client, barn):
     assert body["student_profiles"] == [{"id": "sp_rider", "display_name": "Rae Rider", "birthdate": "2000-01-01",
                                          "minor_status": "adult", "status": "active",
                                          "linked_user_id": barn["rider"]["id"], "created_at": "2026-01-01T00:00:00Z"}]
-    [rider] = body["riders"]
-    assert rider["id"] == "rider_row" and rider["goals"] == "Canter" and "created_by" not in rider
+    assert body["riders"] == [{"id": "rider_row", "barn_id": barn["barn_id"], "full_name": "Rae Rider",
+                               "student_profile_id": "sp_rider", "goals": "Canter"}]
 
 
 def test_every_section_says_whether_it_reached_the_limit(client, barn, isolated_app_database, monkeypatch):
     body = _export(client, barn["owner"])
     assert body["cut_off"] == dict.fromkeys(["owners", "riders", "invoices", "student_profiles", "guardian_links",
-                                             "guardian_workflow_consents", "incidents", "audit_log_about_me"], False)
+                                             "guardian_workflow_consents", "incidents", "horses_owned_reference",
+                                             "audit_log_about_me", "subscription_history", "owner_tack",
+                                             "recurring_orders"], False)
     monkeypatch.setattr(account_lifecycle, "EXPORT_CAP", 1)
     isolated_app_database.incidents.insert_one({**isolated_app_database.incidents.find_one({"id": "inc_1"}, {"_id": 0}),
                                                 "id": "inc_2"})

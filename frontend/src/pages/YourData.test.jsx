@@ -113,6 +113,23 @@ test("a plan that could not be cancelled sends the person to Billing and deletes
   expect(logout).not.toHaveBeenCalled();
 });
 
+test("where nobody can cancel in the app, the refusal sends the person to support, not to Billing", async () => {
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: {
+    code: "subscription_cancel_unavailable", message: "Email support@equine-sync.com to cancel your plan and delete your account." } } } });
+  show({ check: { ...ALLOW, plans_to_cancel: [{ plan_tier_code: "individual_owner" }] } });
+  fireEvent.change(await confirmBox(), { target: { value: "DELETE" } });
+  fireEvent.click(deleteButton());
+  expect(await screen.findByTestId("your-data-delete-error")).toHaveTextContent("Email support@equine-sync.com");
+  expect(screen.queryByRole("link", { name: "Go to Billing" })).not.toBeInTheDocument();
+});
+
+test("a barn plan the person pays for is explained before any button", async () => {
+  show({ check: { decision: "block", reason_code: "facility_plan_payer", plans_to_cancel: [], store_subscriptions: [],
+    facility_plans: [{ plan_tier_code: "starter_barn" }], message: "You pay for your barn's EquineSync plan, so your account was not deleted." } });
+  expect(await screen.findByTestId("your-data-delete-blocked")).toHaveTextContent("You pay for your barn's EquineSync plan");
+  expect(screen.queryByRole("button", { name: /Delete my account/ })).not.toBeInTheDocument();
+});
+
 test("the plan words show before confirming, only when a plan will be cancelled", async () => {
   show({ check: { ...ALLOW, plans_to_cancel: [{ plan_tier_code: "individual_owner", status: "active" }] } });
   expect(await screen.findByTestId("your-data-plan-cancel")).toHaveTextContent(
