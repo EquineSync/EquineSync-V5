@@ -491,9 +491,12 @@ def test_export_preserves_envelope_records_and_repeated_request_audit(fake_db):
         assert set(body) == {
             "generated_at", "account", "owners", "riders", "invoices",
             "student_profiles", "guardian_links", "guardian_workflow_consents",
-            "messages", "incidents", "horses_owned_reference", "audit_log_about_me",
-            "subscription_history", "note",
+            "incidents", "horses_owned_reference", "audit_log_about_me",
+            "subscription_history", "note", "cut_off",
         }
+        # Messages are not part of the export yet (lead, 12 Nov 2026); every section says whether it was cut off.
+        assert body["cut_off"] == dict.fromkeys(["owners", "riders", "invoices", "student_profiles", "guardian_links",
+                                                 "guardian_workflow_consents", "incidents", "audit_log_about_me"], False)
         assert body["account"] == user
         assert body["owners"] == [owner]
         assert body["horses_owned_reference"] == [{"id": "horse-1", "name": "Synthetic Horse"}]

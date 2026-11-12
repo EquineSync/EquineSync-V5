@@ -51,6 +51,9 @@ def test_tw9_gate_doc_declares_scope_and_boundaries():
         "does not authorize production launch",
         "No payment provider activation or new checkout behavior",
         "No live data export or account portability workflow",
+        # The founder made the account-data download and account deletion live on 12 Nov 2026; the gate
+        # document keeps its approved line and records the change beside it.
+        'Superseded on 2026-11-12 by the founder: "Yes, downloads and account cancelation should be functional"',
         "No document signature activation",
         "No provider lifecycle activation",
         "No external SMS, push, email, or broad messaging delivery",
@@ -85,7 +88,9 @@ def test_business_source_declares_capability_and_portability_posture():
         "What each plan includes, so you can see which one fits your barn.",
         "Your billing details, payment method and subscription are kept separate from one another.",
         "How far your setup has got, and who has accepted their invitation.",
-        "Downloading your horse records, account data and reports is planned.",
+        # Founder, 12 Nov 2026: downloads are live. The signal names where the download is and, in the same
+        # sentence, its scope; the former pin was "...is planned".
+        "You can download your account data from Settings, Your data: your account details and the records about you in your current barn.",
         "Anything we show publicly reflects what the platform actually does.",
         "Horse Ledger & Passport",
         "Provider Access",

@@ -60,6 +60,10 @@ CANCEL_FAILED_MESSAGE = ("We could not cancel your plan, so your account was not
                          "Cancel your plan in Billing first, or try again.")
 IN_FORCE_MESSAGE = ("This account has a plan that can still be charged. Cancel the plan in Billing first, "
                     "then delete the account.")
+# Where a live key's self-service switch is off, nobody can cancel in the app, so the words must not send them to Billing.
+CANCEL_UNAVAILABLE_MESSAGE = ("Your plan can't be cancelled in the app right now, so your account was not deleted. Email "
+                              "support@equine-sync.com to cancel your plan and delete your account.")
+REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE = "subscription_cancel_unavailable"
 STORE_ACK_MESSAGE = ("Your App Store or Google Play subscription keeps charging until you cancel it there. "
                      "Confirm that you have read this to delete your account.")
 
@@ -108,11 +112,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         plan is cancelled."""
         sid = sub["stripe_subscription_id"]
         key = cancel_idempotency_key(user["id"], sid)
+        if not stripe_live_session_enabled("portal"):
+            await audit.record(
+                action="account.deletion_blocked", user=user, request=request, resource_type="user",
+                resource_id=user["id"], outcome="denied",
+                metadata={"reason_code": REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE, "stripe_subscription_id": sid},
+            )
+            raise HTTPException(409, {"code": REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE,
+                                      "message": CANCEL_UNAVAILABLE_MESSAGE})
         status: Optional[str] = None
         client = None
         try:
-            if not stripe_live_session_enabled("portal"):
-                raise RuntimeError("live self-service cancellation is not enabled")
             client = stripe_client(os.environ.get("STRIPE_API_KEY"))
             # invoice_now and prorate false: nothing is billed or credited for the time left (founder, 12 Nov 2026).
             # Stripe also stops collecting the plan's open invoices once it is cancelled.
@@ -159,6 +169,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         the card plans it would cancel, and the store subscriptions that keep charging."""
         gate = await deletion_gate(db, user)
         billing = await deletion_billing_state(db, user["id"])
+        cancel_available = stripe_live_session_enabled("portal")
+        if gate["decision"] == "allow" and billing["stripe"] and not cancel_available:
+            return {"decision": "block", "reason_code": REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE,
+                    "message": CANCEL_UNAVAILABLE_MESSAGE, **billing["summary"]}
         return {"decision": gate["decision"], "reason_code": gate["reason_code"], "message": gate["message"],
                 **billing["summary"]}
 

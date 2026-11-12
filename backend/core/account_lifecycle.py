@@ -281,16 +281,33 @@ async def subscription_history_for_user(db, uid: Optional[str]) -> Dict[str, Any
     return {"subscriptions": rows, "store_billing_events": events}
 
 
-_EXPORT_COLLECTIONS: List[str] = [
-    "owners",
-    "riders",
-    "invoices",
-    "student_profiles",
-    "guardian_links",
-    "guardian_workflow_consents",
-    "messages",
-    "incidents",
-]
+# The export holds the person's own records, never rows they wrote about other people (lead, 12 Nov 2026, and FF-43-R001:
+# "export permission is not blanket data ownership"). Each section names the rows that are about the person and, where a
+# row also carries what staff wrote or other people's details, the fields that are theirs. A field added to one of these
+# collections is not exported until it is reviewed here.
+EXPORT_CAP = 2000   # rows per section; a section that reaches it says so in "cut_off"
+_STUDENT_PROFILE_FIELDS = ("id", "display_name", "birthdate", "minor_status", "status", "linked_user_id",
+                           "adult_since", "created_at", "updated_at")
+_GUARDIAN_LINK_FIELDS = ("id", "student_profile_id", "relationship", "is_primary", "status", "consent_status",
+                         "authority_scopes", "restricted_scopes", "restricted_workflows", "disputed", "created_at",
+                         "updated_at", "revoked_at")
+_GUARDIAN_CONSENT_FIELDS = ("id", "student_profile_id", "workflow", "policy_version", "status", "effective_at",
+                            "expires_at", "revoked_at", "created_at", "updated_at")
+_INCIDENT_FIELDS = ("id", "type", "title", "description", "severity", "occurred_at", "follow_up", "medication_error",
+                    "loose_horse", "horse_id", "horse_name", "lesson_id", "status", "created_at")
+# A bill the person pays is theirs; who raised it, and how it was delivered or aged, are other people's and the barn's.
+_INVOICE_WITHHELD = frozenset({"created_by_user_id", "created_by_role", "issued_by_user_id", "issuer_payee_user_id",
+                               "creation_evidence", "aging_basis", "last_delivery", "payer_assignment_id",
+                               "payer_assignment_version", "guardian_guard_scope_reference",
+                               "guardian_guard_state_token", "guardian_guard_policy_version", "create_request_hash"})
+
+
+def _only(row: Dict[str, Any], fields: tuple) -> Dict[str, Any]:
+    return {field: row[field] for field in fields if field in row}
+
+
+def _invoice_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in row.items() if k not in _INVOICE_WITHHELD and not k.endswith("_operations")}
 
 
 # This is an export contract, not a copy of the authenticated user document.
@@ -374,12 +391,12 @@ def _account_export_row(user: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
-    """Assemble a self-service, read-only export of this account's data.
+    """Assemble a self-service, read-only export of this account's own data.
 
-    Covers records that reference the account's id or email within its own
-    barn. Never mutates anything. Horses are listed only as a reference (an
-    owner's link to a horse, not the horse's full record) — the horse itself
-    is not this person's personal data.
+    Covers records about the person in their home barn, field by field where a row also holds what others wrote, and
+    never the records they created about other people (see the section rules above). Never mutates anything. Horses
+    are listed only as a reference (an owner's link to a horse, not the horse's full record) — the horse itself is not
+    this person's personal data. Messages are not included yet (lead, 12 Nov 2026: a later slice).
     """
     uid = user.get("id")
     email = (user.get("email") or "").strip().lower() or None
@@ -390,28 +407,36 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         "account": _account_export_row(user),
     }
 
-    id_or_email_clauses: List[Dict[str, Any]] = []
-    if uid:
-        id_or_email_clauses += [
-            {"user_id": uid},
-            {"linked_user_id": uid},
-            {"created_by_user_id": uid},
-            {"guardian_user_id": uid},
-            {"bill_to_user_id": uid},
-            {"owner_user_id": uid},
-            {"reported_by_user_id": uid},
-            {"actor_user_id": uid},
-        ]
-    if email:
-        id_or_email_clauses.append({"email": email})
+    cut_off: Dict[str, bool] = {}
+    out["cut_off"] = cut_off
 
-    for collection in _EXPORT_COLLECTIONS:
-        if not id_or_email_clauses:
-            out[collection] = []
-            continue
-        out[collection] = await db[collection].find(
-            {"barn_id": barn_id, "$or": id_or_email_clauses}, {"_id": 0}
-        ).to_list(2000)
+    async def section(name: str, collection: str, query: Dict[str, Any], shape=None, projection=None) -> None:
+        rows = await db[collection].find(query, projection or {"_id": 0}).to_list(EXPORT_CAP + 1) if uid else []
+        cut_off[name] = len(rows) > EXPORT_CAP
+        rows = rows[:EXPORT_CAP]
+        out[name] = [shape(r) for r in rows] if shape else rows
+
+    in_barn = {"barn_id": barn_id}
+    # The client record the barn keeps about the person: the one linked to their login, or entered with their email.
+    await section("owners", "owners", {**in_barn, "$or": [{"linked_user_id": uid}, {"user_id": uid}]
+                                       + ([{"email": email}] if email else [])})
+    # The person's own rider record, once linked to their login.
+    await section("riders", "riders", {**in_barn, "$or": [{"account_user_id": uid}, {"user_id": uid}]},
+                  projection={"_id": 0, "created_by": 0})
+    # Bills the person pays, not the ones they raised for others.
+    await section("invoices", "invoices", {**in_barn, "$or": [{"owner_id": uid}, {"bill_to_user_id": uid}]},
+                  shape=_invoice_row)
+    # The person's own rider profile, not the ones they created as staff; staff notes about it stay with the barn.
+    await section("student_profiles", "student_profiles", {**in_barn, "linked_user_id": uid},
+                  shape=lambda r: _only(r, _STUDENT_PROFILE_FIELDS))
+    # The person's guardian links and consents: the link, its state and dates, without staff names or what staff wrote.
+    await section("guardian_links", "guardian_links", {**in_barn, "guardian_user_id": uid},
+                  shape=lambda r: _only(r, _GUARDIAN_LINK_FIELDS))
+    await section("guardian_workflow_consents", "guardian_workflow_consents", {**in_barn, "guardian_user_id": uid},
+                  shape=lambda r: _only(r, _GUARDIAN_CONSENT_FIELDS))
+    # Incident reports the person filed, with only what they wrote; others' escalations and resolutions stay out.
+    await section("incidents", "incidents", {**in_barn, "reported_by_user_id": uid},
+                  shape=lambda r: _only(r, _INCIDENT_FIELDS))
 
     from core.leasee_grants import owner_clause  # every owner field, co-owners included (founder C91)
     out["horses_owned_reference"] = (
@@ -421,11 +446,14 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         if uid
         else []
     )
-    # The person's own actor rows. A safeguarding case's notice rows are system rows (no actor), so they are never
-    # here; filtering this further would only drop rows the person wrote themselves (C48 lead review).
-    out["audit_log_about_me"] = (
-        await db.audit_log.find({"actor_user_id": uid}, {"_id": 0}).to_list(2000) if uid else []
-    )
+    # The person's own actor rows in their home barn. No safeguarding case row reaches anyone party to the case (C48;
+    # the same filter as /audit-logs in routes/audit.py), even a row they wrote themselves.
+    from core.safeguarding import case_report_ids_for_party, case_rows_hidden
+    audit_query: Dict[str, Any] = {"actor_user_id": uid, **in_barn}
+    involved = await case_report_ids_for_party(db, uid, barn_id) if uid else []
+    if involved:
+        audit_query.update(case_rows_hidden(involved))
+    await section("audit_log_about_me", "audit_log", audit_query)
     out["subscription_history"] = await subscription_history_for_user(db, uid)
     if uid:
         # FF-48-R005: present only when the person has rider-health records.
@@ -448,9 +476,11 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         if orders:
             out["recurring_orders"] = orders
     out["note"] = (
-        "This export covers records referencing your account id or email within "
-        "your barn. Horses are listed by reference only, not exported in full — "
-        "a horse's record is not your personal data."
+        "This export holds your account details and the records about you in your current barn: the bills you pay, "
+        "your own rider profile and records, your guardian links, the incidents you reported, and your own activity "
+        "log. Records you created about other people are not included, and neither are messages. Horses are listed "
+        "by reference only, not exported in full - a horse's record is not your personal data. A section marked in "
+        "cut_off reached the limit of 2000 records."
     )
     return out
 

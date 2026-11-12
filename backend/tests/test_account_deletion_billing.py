@@ -176,8 +176,14 @@ def test_a_live_key_without_the_self_service_switch_cancels_nothing_and_deletes_
     _plan(db, user)
     monkeypatch.setenv("STRIPE_API_KEY", "sk_live_not_ready")
     monkeypatch.delenv("STRIPE_LIVE_PORTAL_ENABLED", raising=False)
+    check = client.get("/api/account/deletion-check", headers=headers).json()
+    assert check["decision"] == "block" and check["reason_code"] == "subscription_cancel_unavailable"
     r = _delete(client, headers)
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_cancel_failed"
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_cancel_unavailable"
+    # Nobody can cancel in the app here, so the words send the person to support, not to Billing.
+    assert r.json()["detail"]["message"] == ("Your plan can't be cancelled in the app right now, so your account was "
+                                             "not deleted. Email support@equine-sync.com to cancel your plan and delete "
+                                             "your account.")
     assert stripe_fake["subs"].cancels == []
     assert not _deleted(db, user)
 
