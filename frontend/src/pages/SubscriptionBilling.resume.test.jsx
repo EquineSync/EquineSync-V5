@@ -3,6 +3,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import SubscriptionBilling from "./SubscriptionBilling";
 import { api } from "../lib/api";
+import { RESUMABLE_STATUSES } from "../lib/subscriptionBilling";
 
 // A card plan that has ended or fell behind (canceled, past_due, incomplete_expired, unpaid) opens Billing with a way
 // back: a Resume button per cycle the plan sells, or, when none can be bought, "Billing setup pending". Since #105 the
@@ -35,7 +36,12 @@ beforeEach(() => {
   mockUser = { id: "adult-a", barn_id: "barn-a", role: "owner", minor_status: "adult" };
 });
 
-test.each(["canceled", "past_due", "incomplete_expired", "unpaid"])(
+// Every status the page treats as resumable, read from the page's own list, so a status added later is rendered too.
+test("the page's resumable list is not empty, so the renders below run", () => {
+  expect(RESUMABLE_STATUSES.size).toBeGreaterThan(0);
+});
+
+test.each([...RESUMABLE_STATUSES])(
   "a %s card plan opens Billing with a Resume button for each cycle the plan sells", async (status) => {
     serve(SOLD, status);
     render(view());
@@ -46,7 +52,7 @@ test.each(["canceled", "past_due", "incomplete_expired", "unpaid"])(
     expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
   });
 
-test.each(["canceled", "past_due"])("a %s plan whose tier sells no cycle says billing setup is pending", async (status) => {
+test.each([...RESUMABLE_STATUSES])("a %s plan whose tier sells no cycle says billing setup is pending", async (status) => {
   serve(NOT_SOLD, status);
   render(view());
   expect((await screen.findByTestId("subscription-resume-billing-setup-pending")).textContent)
