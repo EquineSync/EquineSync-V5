@@ -290,6 +290,24 @@ def test_a_history_from_before_the_kept_horse_arrived_comes_across_and_the_plan_
     assert len(brought) == 1 and brought[0]["urgent"] is True     # urgent as the other profile's current change was
     newest = db.care_instruction_changes.find({"horse_id": "h_main", "barn_id": BARN}).sort("version", -1).limit(1)[0]
     assert newest["id"] == brought[0]["id"]                      # the kept horse's current change, in its current stay
+    needs = {n["version"]: (n["worker_id"], n["status"]) for n in db.care_instruction_reviews.find({"horse_id": "h_main"})}
+    assert needs[brought[0]["version"]] == ("cpu_groom", "open")   # the groom on the moved task is asked about the plan
+    assert [s for v, (_, s) in needs.items() if v != brought[0]["version"]] == ["unassigned"]   # the old stay's need closed
+
+
+def test_the_urgency_comes_from_the_other_profiles_own_current_stay(client, isolated_app_database):
+    """An urgent change from before the other profile itself arrived in the barn was not current there, so the plan
+    brought across is not urgent either: the same rule as when its history stays behind."""
+    db = isolated_app_database
+    _seed(db)
+    _change(client, "h_dup", "3 qt")
+    db.care_instruction_changes.update_many({"horse_id": "h_dup"}, {"$set": {"urgent": True}})
+    _arrived(db, days_ago=1, history_days_ago=3)
+    db.horses.update_one({"id": "h_dup"}, {"$set": {"moved_at": (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()}})
+    run = _merge(client, _preview(client)["version"])
+    assert run["state"] == "completed", run
+    brought = list(db.care_instruction_changes.find({"horse_id": "h_main", "source": "merge_care_plan"}))
+    assert len(brought) == 1 and brought[0]["urgent"] is False
 
 
 def test_a_history_from_the_kept_horses_current_stay_comes_across_without_a_second_change(client, isolated_app_database):

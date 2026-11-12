@@ -75,7 +75,7 @@ OPEN, REVIEWED, SUPERSEDED, UNASSIGNED = "open", "reviewed", "superseded", "unas
 COMPLETING_OUTCOMES = frozenset({"done", "partial"})
 SOURCES = ("care_plan_change", "care_profile_edit", "stall_rest_started", "stall_rest_ended", "turnout_request",
            "stall_rest_restrictions",   # FF-10-R007: a revised stall-rest restriction
-           "merge_care_plan")           # a merge brought a care plan across without its history (core/horse_merge_run)
+           "merge_care_plan")           # a merge brought a care plan across without a history current here (core/horse_merge_run)
 # Descriptive care-profile fields that are not instructions anyone carries out.
 NOT_MATERIAL: Mapping[str, frozenset] = {
     "riding_training": frozenset({"discipline", "current_level", "goals_short_term", "goals_long_term",

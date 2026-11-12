@@ -254,7 +254,7 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
     care_plan = {
         # This horse has a plan, so the other's stays (the first sentence).
         "own_care_plan_stays": plan["dup_plan"] and plan["kept_plan"],
-        # This horse has none, so the other's comes across without its history, recorded as a change here.
+        # This horse has none, so the other's comes across without a history current here, recorded as a change here.
         "care_plan_comes_across": plan["record"],
         "other_history_stays": plan["record"] and plan["dup_head"] and not plan["move_head"],
         # Only while care-instruction reviews are on, and only if the plan holds anything someone carries out.
