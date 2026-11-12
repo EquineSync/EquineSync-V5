@@ -16,6 +16,9 @@ Two endpoints:
 """
 from __future__ import annotations
 
+import logging
+import os
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -23,19 +26,50 @@ from pydantic import BaseModel
 
 from auth_security import revoke_all_user_refresh_tokens
 from core import audit
+from core import subscription_payment_ledger as ledger
 from core.account_lifecycle import (
+    REASON_STORE_SUBSCRIPTION_ACK,
+    REASON_SUBSCRIPTION_CANCEL_FAILED,
+    REASON_SUBSCRIPTION_IN_FORCE,
     anonymize_and_deactivate_user,
+    deletion_billing_state,
     deletion_gate,
     export_user_data,
     find_linked_minor_profile,
 )
 from core.permissions import require
+from core.stripe_client import stripe_client, stripe_live_session_enabled, stripe_value
 from core.tenancy import resolve_barn_id
+
+logger = logging.getLogger("equinesync.account")
 
 
 class AccountDeleteBody(BaseModel):
     reason: Optional[str] = None
     confirm: bool = False
+    # The person has read that an App Store or Google Play subscription keeps charging until they cancel it there.
+    acknowledge_store_subscription: bool = False
+
+
+# Founder, 12 Nov 2026: "No refund to be issues for early cancelation, but they will not be billed for the next
+# subscription cycle." Lead, 12 Nov 2026: an account is never deleted while it can still be charged, so a self-service
+# deletion cancels the person's card plan at Stripe first, at once, with no refund and no proration, and deletes nothing
+# unless Stripe says the plan is cancelled. Cancelling your own plan is the customer portal's authority, so a live key
+# uses the portal's readiness switch (core.stripe_client.stripe_live_session_enabled("portal")).
+CANCEL_FAILED_MESSAGE = ("We could not cancel your plan, so your account was not deleted and nothing was changed. "
+                         "Cancel your plan in Billing first, or try again.")
+IN_FORCE_MESSAGE = ("This account has a plan that can still be charged. Cancel the plan in Billing first, "
+                    "then delete the account.")
+STORE_ACK_MESSAGE = ("Your App Store or Google Play subscription keeps charging until you cancel it there. "
+                     "Confirm that you have read this to delete your account.")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def cancel_idempotency_key(user_id: str, stripe_subscription_id: str) -> str:
+    return f"account-delete-cancel:{user_id}:{stripe_subscription_id}"
 
 
 def _require_confirm(body: AccountDeleteBody) -> None:
@@ -60,6 +94,73 @@ async def _is_active_guardian_of(db, guardian_user_id: str, target_user: Dict[st
 
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["account"])
+
+    def _stripe_status(client, stripe_subscription_id: str) -> Optional[str]:
+        """Stripe's own word on the plan, read back when the cancel call's outcome is unknown."""
+        try:
+            return stripe_value(client.v1.subscriptions.retrieve(stripe_subscription_id), "status")
+        except Exception:
+            logger.exception("account deletion: could not read back Stripe subscription %s", stripe_subscription_id)
+            return None
+
+    async def _cancel_for_deletion(sub: Dict[str, Any], user: Dict[str, Any], request: Request) -> None:
+        """Cancel one plan at Stripe now (no refund, no proration), then record it. Raises 409 unless Stripe says the
+        plan is cancelled."""
+        sid = sub["stripe_subscription_id"]
+        key = cancel_idempotency_key(user["id"], sid)
+        status: Optional[str] = None
+        client = None
+        try:
+            if not stripe_live_session_enabled("portal"):
+                raise RuntimeError("live self-service cancellation is not enabled")
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+            # invoice_now and prorate false: nothing is billed or credited for the time left (founder, 12 Nov 2026).
+            # Stripe also stops collecting the plan's open invoices once it is cancelled.
+            result = client.v1.subscriptions.cancel(
+                sid, params={"invoice_now": False, "prorate": False,
+                             "cancellation_details": {"comment": "Account deleted by its owner"}},
+                options={"idempotency_key": key})
+            status = stripe_value(result, "status")
+        except Exception:
+            logger.exception("account deletion: Stripe cancel of %s for %s failed or its outcome is unknown",
+                             sid, user.get("id"))
+            if client is not None:
+                status = _stripe_status(client, sid)
+        if (status or "").strip().lower() != "canceled":
+            await audit.record(
+                action="account.deletion_blocked", user=user, request=request, resource_type="user",
+                resource_id=user["id"], outcome="denied",
+                metadata={"reason_code": REASON_SUBSCRIPTION_CANCEL_FAILED, "stripe_subscription_id": sid,
+                          "stripe_status": status},
+            )
+            raise HTTPException(409, {"code": REASON_SUBSCRIPTION_CANCEL_FAILED, "message": CANCEL_FAILED_MESSAGE})
+        now = _now_iso()
+        await db.subscriptions.update_one(
+            {"stripe_subscription_id": sid},
+            {"$set": {"status": "canceled", "canceled_at": now, "ended_at": now, "cancel_at_period_end": False,
+                      "canceled_reason": "account_deleted", "updated_at": now}},
+        )
+        if sub.get("barn_id"):
+            # The same key the customer.subscription.deleted webhook uses, so its arrival records nothing new.
+            await ledger.record(db, key=f"stripe:cancel:{sid}:deleted", account_id=sub["barn_id"],
+                                source=ledger.SOURCE_STRIPE, kind=ledger.KIND_CANCELED, at=now,
+                                refs={"stripe_subscription_id": sid, "terminal": True, "reason": "account_deleted"})
+        await audit.record(
+            action="account.subscription_cancelled_for_deletion", user=user, request=request,
+            resource_type="subscription", resource_id=sid, outcome="success",
+            metadata={"stripe_subscription_id": sid, "plan_tier_code": sub.get("plan_tier_code"),
+                      "previous_status": sub.get("status"), "refund": False, "prorate": False,
+                      "idempotency_key": key},
+        )
+
+    @router.get("/account/deletion-check")
+    async def deletion_check(user=Depends(get_current_user)):
+        """What deleting this account would do, read before the person confirms: whether it may be deleted at all,
+        the card plans it would cancel, and the store subscriptions that keep charging."""
+        gate = await deletion_gate(db, user)
+        billing = await deletion_billing_state(db, user["id"])
+        return {"decision": gate["decision"], "reason_code": gate["reason_code"], "message": gate["message"],
+                **billing["summary"]}
 
     @router.get("/account/export")
     async def export_my_data(request: Request, user=Depends(get_current_user)):
@@ -91,6 +192,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             )
             raise HTTPException(409, {"code": gate["reason_code"], "message": gate["message"]})
 
+        billing = await deletion_billing_state(db, user["id"])
+        if billing["store"] and not body.acknowledge_store_subscription:
+            raise HTTPException(409, {"code": REASON_STORE_SUBSCRIPTION_ACK, "message": STORE_ACK_MESSAGE,
+                                      "store_subscriptions": billing["summary"]["store_subscriptions"]})
+        for sub in billing["stripe"]:
+            await _cancel_for_deletion(sub, user, request)
+
         result = await anonymize_and_deactivate_user(db, user, performed_by=user, reason=body.reason)
         await revoke_all_user_refresh_tokens(db, user["id"])
         await audit.record(
@@ -99,9 +207,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             request=request,
             resource_type="user",
             resource_id=user["id"],
-            metadata={"initiated_by": "self", "reason": body.reason},
+            metadata={"initiated_by": "self", "reason": body.reason,
+                      "cancelled_stripe_subscriptions": [sub["stripe_subscription_id"] for sub in billing["stripe"]],
+                      "store_subscription_acknowledged": bool(billing["store"])},
         )
-        return {"ok": True, **result}
+        return {"ok": True, **result, "plans_cancelled": len(billing["stripe"])}
 
     @router.post("/account/{target_user_id}/delete")
     async def delete_other_account(
@@ -122,6 +232,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # capability, same gate every other admin-only route in this
             # codebase uses.
             require(user, "barn:manage")
+
+        # Another person never cancels this account's card plan: while it can still charge, the account is not deleted.
+        if (await deletion_billing_state(db, target_user_id))["stripe"]:
+            await audit.record(
+                action="account.deletion_blocked", user=user, request=request, resource_type="user",
+                resource_id=target_user_id, outcome="denied",
+                metadata={"reason_code": REASON_SUBSCRIPTION_IN_FORCE, "initiated_by": user["id"]},
+            )
+            raise HTTPException(409, {"code": REASON_SUBSCRIPTION_IN_FORCE, "message": IN_FORCE_MESSAGE})
 
         gate = await deletion_gate(db, target)
         # A guardian or admin performing this on the account holder's behalf is

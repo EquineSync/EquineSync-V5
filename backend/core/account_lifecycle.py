@@ -44,7 +44,8 @@ from core.minor_safety import (
 )
 from core.account_memberships import MEMBERSHIP_COLLECTION, MEMBERSHIP_STATUS_ENDED
 from core.tenancy import resolve_barn_id
-from core.store_subscriptions import manage_through_for, subscription_provider
+from core.entitlements import normalize_subscription_status
+from core.store_subscriptions import STORE_PROVIDERS, manage_through_for, subscription_provider
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +167,73 @@ async def deletion_gate(db, user: Dict[str, Any]) -> Dict[str, Any]:
             ),
         }
     return {"decision": "allow", "reason_code": "ok", "message": None}
+
+
+# ---------------------------------------------------------------------------
+# Plans that can still charge (lead, 12 Nov 2026: an account is never deleted while it can still be charged;
+# founder, 12 Nov 2026: "No refund to be issues for early cancelation, but they will not be billed for the next
+# subscription cycle.")
+# ---------------------------------------------------------------------------
+
+REASON_SUBSCRIPTION_IN_FORCE = "subscription_in_force"
+REASON_SUBSCRIPTION_CANCEL_FAILED = "subscription_cancel_failed"
+REASON_STORE_SUBSCRIPTION_ACK = "store_subscription_acknowledgement_required"
+_CHARGING_STATUSES = frozenset({"active", "trialing", "past_due"})
+
+
+def _parse_iso(value: Any) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def ends_without_another_charge(sub: Dict[str, Any]) -> bool:
+    """Set to end no later than the close of the period already paid for (or the trial), so Stripe bills it no more.
+    The webhook stores Stripe's intent as ``cancel_at_period_end`` true, set from either the boolean or a ``cancel_at``
+    date (routes/subscriptions_webhook_handlers._cancel_state); a ``cancel_at`` after the current period's end still
+    bills the periods before it, so it does not count. A past-due plan never counts: its unpaid invoice is retried."""
+    if not sub.get("cancel_at_period_end"):
+        return False
+    if normalize_subscription_status(sub.get("status")) == "past_due":
+        return False
+    cancel_at, period_end = _parse_iso(sub.get("cancel_at")), _parse_iso(sub.get("current_period_end"))
+    return cancel_at is None or period_end is None or cancel_at <= period_end
+
+
+def can_still_charge(sub: Dict[str, Any]) -> bool:
+    """A Stripe subscription that Stripe will bill again unless it is cancelled."""
+    return (subscription_provider(sub) == "stripe" and bool(sub.get("stripe_subscription_id"))
+            and normalize_subscription_status(sub.get("status")) in _CHARGING_STATUSES
+            and not ends_without_another_charge(sub))
+
+
+def store_keeps_charging(sub: Dict[str, Any]) -> bool:
+    """An App Store or Google Play subscription that renews: only the store can stop it."""
+    return (subscription_provider(sub) in STORE_PROVIDERS
+            and normalize_subscription_status(sub.get("status")) in _CHARGING_STATUSES
+            and not sub.get("cancel_at_period_end"))
+
+
+async def deletion_billing_state(db, user_id: str) -> Dict[str, Any]:
+    """The plans this person bought that bear on deleting the account: Stripe plans that can still charge (cancelled
+    at Stripe as part of a self-service deletion) and store subscriptions that keep renewing (a warning only)."""
+    rows = await db.subscriptions.find({"owner_user_id": user_id}, {"_id": 0}).to_list(200) if user_id else []
+    stripe_rows = [r for r in rows if can_still_charge(r)]
+    store_rows = [r for r in rows if store_keeps_charging(r)]
+    return {
+        "stripe": stripe_rows,
+        "store": store_rows,
+        "summary": {
+            "plans_to_cancel": [{"plan_tier_code": r.get("plan_tier_code"), "status": r.get("status"),
+                                 "current_period_end": r.get("current_period_end")} for r in stripe_rows],
+            "store_subscriptions": [{"plan_tier_code": r.get("plan_tier_code"), "manage_through": manage_through_for(r)}
+                                    for r in store_rows],
+        },
+    }
 
 
 # ---------------------------------------------------------------------------

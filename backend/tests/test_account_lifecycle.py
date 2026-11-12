@@ -535,3 +535,22 @@ def test_a_persons_recurring_orders_are_exported_and_go_with_a_deleted_account(f
     assert [o["id"] for o in body["recurring_orders"]] == ["ro_1"]
     assert client.post("/api/account/delete", json={"confirm": True, "reason": "leaving"}).status_code == 200
     assert [o["id"] for o in db.recurring_orders.rows] == ["ro_2"]
+
+
+def test_a_barn_admin_cannot_delete_a_member_whose_card_plan_can_still_charge():
+    """Lead, 12 Nov 2026: an account is never deleted while it can still be charged, and only its owner's own deletion
+    cancels the plan. Another person's deletion is refused until the plan is cancelled."""
+    db = _FakeDB()
+    admin = _adult(id="user-admin-1", role="admin")
+    member = _adult(id="user-member-1", email="member@example.com", role="horse_owner")
+    db.users.rows.extend([dict(admin), dict(member)])
+    db.subscriptions.rows.append({"id": "sub_m", "stripe_subscription_id": "sub_m", "owner_user_id": "user-member-1",
+                                  "barn_id": "barn-1", "status": "active", "cancel_at_period_end": False})
+    client = _client(db, admin)
+
+    resp = client.post("/api/account/user-member-1/delete", json={"confirm": True})
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["code"] == "subscription_in_force"
+    assert next(r for r in db.users.rows if r["id"] == "user-member-1")["account_status"] == "active"
+    db.subscriptions.rows[0]["cancel_at_period_end"] = True     # set to end at the period's close: no more charges
+    assert client.post("/api/account/user-member-1/delete", json={"confirm": True}).status_code == 200
