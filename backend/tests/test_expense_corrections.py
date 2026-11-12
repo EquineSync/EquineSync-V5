@@ -213,7 +213,7 @@ def test_only_finance_writers_review_and_another_barns_expense_is_not_found(clie
 def test_an_archived_expense_cannot_be_reviewed(client, barn, on):
     db, people = barn
     made = _create(client, people["manager"])
-    assert client.request("DELETE", f"{RECORDS}/{made['id']}", headers=people["manager"]).status_code == 200
+    assert _remove(client, people["manager"], made["id"]).status_code == 200
     assert _review(client, db, people["manager"], made["id"]).status_code == 404
 
 
@@ -677,14 +677,34 @@ def test_a_readable_corrected_amount_is_kept_and_counted(client, barn, on, amoun
 # Founder, 12 Nov 2026 (shortly before 05:08Z), FF-36-R005 item 3f: "Explanation for removing an expense is optional,
 # but it is recommended to support transparency principal".
 
-def _remove(client, who, record_id, body=None):
-    return client.request("DELETE", f"{RECORDS}/{record_id}", headers=who, **({"json": body} if body is not None else {}))
+def _listed_version(client, who, record_id):
+    listed = client.get("/api/feature-modules/expenses", headers=who)
+    rows = listed.json().get("records", []) if listed.status_code == 200 else []
+    return next((row.get("updated_at") for row in rows if row.get("id") == record_id), None)
+
+
+def _remove(client, who, record_id, body=None, seen=_CURRENT):
+    """Archive the version the page shows now, as the sheet would, unless ``seen`` names another (``None``: none).
+
+    With no body and no version nothing is sent, as the one-tap Archive (switch off) sends."""
+    if seen is _CURRENT:
+        seen = _listed_version(client, who, record_id)
+    sent = {**(body or {}), **({"seen_updated_at": seen} if seen is not None else {})}
+    return client.request("DELETE", f"{RECORDS}/{record_id}", headers=who,
+                          **({"json": sent} if body is not None or seen is not None else {}))
 
 
 def _removal_audit(db, record_id):
     rows = list(db.backlog_audit_events.find({"action": "record_archived", "record_id": record_id}, {"_id": 0}))
     assert len(rows) == 1, rows
     return rows[0]
+
+
+def _nothing_removed(db, record_id):
+    stored = _stored(db, record_id)
+    assert "archived_at" not in stored and "archive_reason" not in stored, stored
+    assert db.backlog_audit_events.count_documents({"action": "record_archived", "record_id": record_id}) == 0
+    return stored
 
 
 def test_a_reason_given_for_removing_an_expense_is_kept_with_it_and_in_the_audit_entry(client, barn, on):
@@ -697,8 +717,8 @@ def test_a_reason_given_for_removing_an_expense_is_kept_with_it_and_in_the_audit
     assert _removal_audit(db, made["id"])["after"]["archive_reason"] == "Entered twice; the March feed bill."
 
 
-@pytest.mark.parametrize("body", [None, {}, {"reason": None}, {"reason": ""}, {"reason": "   "}],
-                         ids=["no body", "empty body", "null", "empty", "spaces"])
+@pytest.mark.parametrize("body", [{}, {"reason": None}, {"reason": ""}, {"reason": "   "}],
+                         ids=["no reason", "null", "empty", "spaces"])
 def test_an_expense_is_removed_without_a_reason_and_none_is_recorded(client, barn, on, body):
     db, people = barn
     made = _create(client, people["manager"])
@@ -709,11 +729,54 @@ def test_an_expense_is_removed_without_a_reason_and_none_is_recorded(client, bar
     assert "archive_reason" not in _removal_audit(db, made["id"])["after"]
 
 
-def test_with_the_switch_off_removing_an_expense_is_unchanged_and_keeps_no_reason(client, barn, monkeypatch):
+# Slice D2 (lead, 12 Nov 2026): an archive names the version it was made from, as a correction does.
+@pytest.mark.parametrize("body", [None, {"reason": "Entered twice"}], ids=["no body", "a reason"])
+def test_with_the_switch_on_an_archive_that_names_no_version_is_refused_and_nothing_is_removed(client, barn, on, body):
+    db, people = barn
+    made = _create(client, people["manager"])
+    refused = _remove(client, people["manager"], made["id"], body, seen=None)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == "Say which version you are archiving (seen_updated_at)."
+    _nothing_removed(db, made["id"])
+
+
+def test_an_archive_made_from_a_version_someone_has_since_corrected_is_refused_and_the_correction_stands(client, barn, on):
+    db, people = barn
+    made = _create(client, people["manager"])
+    seen_by_a = _listed_version(client, people["manager"], made["id"])   # manager A opens the sheet on 25
+    assert _patch(client, people["owner"], made["id"], {"amount": 250}, "Receipt says 250").status_code == 200
+    refused = _remove(client, people["manager"], made["id"], {"reason": "Entered twice"}, seen=seen_by_a)
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == "This expense changed since you opened it. Reload and archive the current version."
+    stored = _nothing_removed(db, made["id"])
+    assert stored["data"]["amount"] == 250 and len(stored["corrections"]) == 1
+    removed = _remove(client, people["manager"], made["id"], {"reason": "Entered twice"})   # the current version
+    assert removed.status_code == 200, removed.text
+    assert _stored(db, made["id"])["archive_reason"] == "Entered twice"
+
+
+def test_with_the_switch_off_a_reason_is_refused_rather_than_dropped_and_one_tap_is_unchanged(client, barn, monkeypatch):
     db, people = barn
     monkeypatch.delenv("FINANCE_FEATURES", raising=False)
     made = _create(client, people["manager"])
-    removed = _remove(client, people["manager"], made["id"], {"reason": "Entered twice"})
+    refused = _remove(client, people["manager"], made["id"], {"reason": "Entered twice"})
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == {"code": "reason_not_kept",
+                                        "message": "A reason can't be kept with this expense right now, so it was not "
+                                                   "archived. Reload, then archive it again."}
+    _nothing_removed(db, made["id"])
+    removed = _remove(client, people["manager"], made["id"], seen=None)   # the one-tap Archive sends nothing
+    assert removed.status_code == 200, removed.text
+    stored = _stored(db, made["id"])
+    assert stored["archived_at"] and "archive_reason" not in stored
+
+
+@pytest.mark.parametrize("body", [{"reason": "   "}, {}], ids=["blank reason", "no reason"])
+def test_with_the_switch_off_a_blank_reason_or_an_old_version_does_not_stop_an_archive(client, barn, monkeypatch, body):
+    db, people = barn
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    made = _create(client, people["manager"])
+    removed = _remove(client, people["manager"], made["id"], body, seen="2020-01-01T00:00:00+00:00")
     assert removed.status_code == 200, removed.text
     stored = _stored(db, made["id"])
     assert stored["archived_at"] and "archive_reason" not in stored
@@ -724,13 +787,36 @@ def test_a_removal_reason_over_500_characters_is_refused_and_nothing_is_removed(
     made = _create(client, people["manager"])
     refused = _remove(client, people["manager"], made["id"], {"reason": "x" * 501})
     assert refused.status_code == 422, refused.text
-    assert "archived_at" not in _stored(db, made["id"])
+    _nothing_removed(db, made["id"])
     assert _remove(client, people["manager"], made["id"], {"reason": "x" * 500}).status_code == 200
     assert _stored(db, made["id"])["archive_reason"] == "x" * 500
 
 
-def test_a_removal_reason_on_another_module_is_not_kept(client, barn, on):
+@pytest.mark.parametrize("reason", [123, {"text": "Entered twice"}, ["Entered twice"]], ids=["number", "object", "list"])
+def test_a_removal_reason_that_is_not_text_is_refused_and_nothing_is_removed(client, barn, on, reason):
     db, people = barn
+    made = _create(client, people["manager"])
+    refused = _remove(client, people["manager"], made["id"], {"reason": reason})
+    assert refused.status_code == 422, refused.text
+    _nothing_removed(db, made["id"])
+
+
+def test_someone_without_expense_write_who_sends_a_reason_is_refused_and_nothing_is_kept(client, barn, on):
+    db, people = barn
+    made = _create(client, people["manager"])
+    refused = _remove(client, people["groom"], made["id"], {"reason": "Entered twice"},
+                      seen=_listed_version(client, people["manager"], made["id"]))
+    assert refused.status_code == 403, refused.text
+    _nothing_removed(db, made["id"])
+
+
+@pytest.mark.parametrize("switch", ["on", "off"])
+def test_a_removal_reason_on_another_module_is_not_kept_or_refused(client, barn, monkeypatch, switch):
+    db, people = barn
+    if switch == "on":
+        monkeypatch.setenv("FINANCE_FEATURES", "expense_corrections")
+    else:
+        monkeypatch.delenv("FINANCE_FEATURES", raising=False)
     made = client.post("/api/feature-modules/competitions/records", headers=people["manager"],
                        json={"data": {"show_name": "Autumn show"}})
     assert made.status_code == 200, made.text

@@ -11,15 +11,28 @@ import { MAX_REASON } from "./ExpenseCorrectionSheet";
 // a button in Safari), or to fallbackFocus when a successful archive has reloaded the list and that control is gone.
 const inputCls = "w-full bg-equine-soft border border-equine-field rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] transition-colors";
 
+const STALE = "This expense changed since you opened it. Reload and archive the current version.";
+
+/** Words for a refused or unknown archive; ``reload`` offers Reload on the sheet. The typed reason stays until then. */
 function archiveError(err) {
   const status = err?.response?.status;
   const detail = err?.response?.data?.detail;
-  if (status === 422) return typeof detail === "string" ? detail : `Keep the reason to ${MAX_REASON} characters.`;
-  if (status === 403 || status === 404) return "This expense can no longer be archived here. It may already be archived, or your access changed.";
-  return "The expense may not have been archived. Reload before trying again.";
+  if (status === 409) {
+    // Nothing was archived. A reason the server can't keep says so; every other 409 (an older version, or a change
+    // that landed while this one was being saved) means the expense changed.
+    if (detail?.code === "reason_not_kept" && typeof detail.message === "string") return { message: detail.message, reload: true };
+    return { message: STALE, reload: true };
+  }
+  if (status === 422) {
+    // A reason over the limit is refused by the request model, whose detail is a list naming the field.
+    const aboutReason = Array.isArray(detail) && detail.some((item) => Array.isArray(item?.loc) && item.loc.includes("reason"));
+    return { message: aboutReason ? `Keep the reason to ${MAX_REASON} characters.` : "The expense was not archived. Reload before trying again." };
+  }
+  if (status === 403 || status === 404) return { message: "This expense can no longer be archived here. It may already be archived, or your access changed." };
+  return { message: "The expense may not have been archived. Reload before trying again." };
 }
 
-export default function ExpenseArchiveSheet({ record, opener, fallbackFocus, onSubmit, onClose }) {
+export default function ExpenseArchiveSheet({ record, opener, fallbackFocus, onSubmit, onClose, onReload }) {
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
@@ -73,21 +86,26 @@ export default function ExpenseArchiveSheet({ record, opener, fallbackFocus, onS
             <Dialog.Description className="text-[12.5px] text-equine-inkMuted">
               Archiving takes this expense off the list, the financial report and the accounting export.
             </Dialog.Description>
-            <label className="block">
-              <div className="label-eyebrow mb-1.5">Why are you archiving it? (optional)</div>
-              <textarea ref={field} rows={3} value={reason} maxLength={MAX_REASON} disabled={saving}
-                onChange={(e) => { setReason(e.target.value); setError(null); }}
-                data-testid="expense-archive-reason" aria-describedby="expense-archive-reason-hint"
-                className={`${inputCls} resize-y`} />
-              <div id="expense-archive-reason-hint" className="text-[12px] text-equine-inkMuted mt-1" data-testid="expense-archive-reason-hint">
-                Recommended: a reason keeps the barn's records transparent. It is kept with the expense. {reason.length}/{MAX_REASON}
+            <div>
+              <label className="block">
+                <div className="label-eyebrow mb-1.5">Why are you archiving it? (optional)</div>
+                <textarea ref={field} rows={3} value={reason} maxLength={MAX_REASON} disabled={saving}
+                  onChange={(e) => { setReason(e.target.value); setError(null); }}
+                  data-testid="expense-archive-reason" aria-describedby="expense-archive-reason-hint"
+                  className={`${inputCls} resize-y`} />
+              </label>
+              {/* Outside the label, so the field's name is its question alone; the counter is not part of the description. */}
+              <div className="text-[12px] text-equine-inkMuted mt-1" data-testid="expense-archive-reason-hint">
+                <span id="expense-archive-reason-hint">Recommended: a reason keeps the barn's records transparent. It is kept with the expense.</span>
+                {" "}{reason.length}/{MAX_REASON}
               </div>
-            </label>
+            </div>
             {error && (
               <div role="alert" data-testid="expense-archive-error"
                 className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-clay/10 border border-equine-clay/30 text-equine-ink text-[12.5px] leading-relaxed">
                 <AlertCircle strokeWidth={1.6} className="w-4 h-4 mt-px shrink-0 text-equine-clay" />
-                <span className="flex-1">{error}</span>
+                <span className="flex-1">{error.message}</span>
+                {error.reload && <button type="button" onClick={onReload} className="btn-secondary text-[12px] py-1 px-3" data-testid="expense-archive-reload">Reload</button>}
               </div>
             )}
             <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">
