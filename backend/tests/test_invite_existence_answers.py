@@ -1,0 +1,140 @@
+"""Reliability R1(b), lead 12 Nov 2026: no invitation route tells its sender whether an address already has an account.
+
+Every route a signed-in person types an address into answers a known and an unknown address with the same status and
+the same body (apart from the row's own id, address, name and times). The account is looked up only when the invitee
+accepts, after their password is checked. Rows written before this change may still hold ``existing_user_id``; no
+route returns it.
+
+Real app and Mongo for the HTTP routes; no mail is sent (the key is blanked, so the mailer only logs).
+"""
+from __future__ import annotations
+
+import asyncio
+
+import httpx
+import pytest
+
+from test_c103_minor_owner_writes import BARN, _headers, _seed
+
+MANAGER = _headers("manager", "barn_manager")
+KNOWN, UNKNOWN = "buyer@example.test", "nobody-here@example.test"   # "buyer" is an adult account _seed creates
+# A row's own facts, which differ between any two invitations; everything else must match.
+OWN = {"id", "email", "full_name", "created_at", "expires_at", "updated_at", "sends", "dev_accept_url",
+       "invitation_id", "request_id", "receipt_id", "invite_id"}
+
+
+@pytest.fixture(autouse=True)
+def _no_mail(monkeypatch):
+    monkeypatch.setenv("RESEND_API_KEY", "")
+
+
+def _shared(body):
+    assert isinstance(body, dict), body
+    return {k: v for k, v in body.items() if k not in OWN}
+
+
+def _alike(known, unknown):
+    assert known.status_code == unknown.status_code, (known.text, unknown.text)
+    a, b = known.json(), unknown.json()
+    assert set(a) == set(b), (sorted(a), sorted(b))
+    assert _shared(a) == _shared(b)
+    for body in (a, b):
+        assert "existing_user" not in body and "existing_user_id" not in body
+    return a, b
+
+
+def _create(client, email):
+    return client.post("/api/invites", headers=MANAGER, json={"email": email, "role": "horse_owner", "barn_id": BARN})
+
+
+def test_creating_an_invitation_answers_a_known_and_an_unknown_address_alike(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    known, unknown = _alike(_create(client, KNOWN), _create(client, UNKNOWN))
+    for row in (known, unknown):   # nor is it written down for a later read to give away
+        assert "existing_user_id" not in db.invites.find_one({"id": row["id"]})
+
+
+def test_the_invitation_list_and_a_resend_answer_alike_and_hide_a_legacy_field(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    known, unknown = _create(client, KNOWN).json(), _create(client, UNKNOWN).json()
+    # A row written before this change still holds the account's id: no answer carries it.
+    db.invites.update_one({"id": known["id"]}, {"$set": {"existing_user_id": "buyer"}})
+    rows = {row["id"]: row for row in client.get("/api/invites", headers=MANAGER).json()}
+    assert set(rows[known["id"]]) == set(rows[unknown["id"]])
+    assert _shared(rows[known["id"]]) == _shared(rows[unknown["id"]])
+    assert all("existing_user_id" not in row and "token_hash" not in row for row in rows.values())
+    _alike(client.post(f"/api/invites/{known['id']}/resend", headers=MANAGER),
+           client.post(f"/api/invites/{unknown['id']}/resend", headers=MANAGER))
+
+
+def test_a_guardian_invitation_answers_alike_new_or_reused(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+
+    def invite(email):
+        return client.post("/api/student-profiles/stu_minor/guardian-invites", headers=MANAGER,
+                           json={"email": email, "relationship": "parent"})
+
+    first = _alike(invite(KNOWN), invite(UNKNOWN))
+    db.invites.update_one({"id": first[0]["id"]}, {"$set": {"existing_user_id": "buyer"}})   # a legacy row
+    again = _alike(invite(KNOWN), invite(UNKNOWN))                                           # the reuse path
+    assert [row["id"] for row in again] == [row["id"] for row in first]
+    assert "existing_user_id" not in db.invites.find_one({"id": first[1]["id"]})
+
+
+def test_the_onboarding_staff_list_answers_alike(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+
+    def add(email):
+        return client.post("/api/staff-invites", headers=MANAGER, json={"email": email, "role": "groom"})
+
+    _alike(add(KNOWN), add(UNKNOWN))
+    # A second entry for the same address is the barn's own duplicate, refused alike either way.
+    _alike(add(KNOWN), add(UNKNOWN))
+    assert add(KNOWN).status_code == 409
+
+
+def test_the_staff_csv_preview_says_nothing_about_an_existing_account():
+    from test_csv_import_expansion import FakeDb, _app, _commit, _preview
+    db = FakeDb()
+    db.users.rows.append({"id": "u9", "email": "member@example.test"})
+    client = _app(db)
+    preview = _preview(client, "staff", "email,full_name,role\nnew@example.test,New,groom\nmember@example.test,Member,groom\n")
+    new, member = preview["row_reviews"]
+    assert (new["status"], new["messages"]) == (member["status"], member["messages"]) == ("ready", [])
+    _commit(client, "staff", preview["rows"])
+    assert all("existing_user_id" not in row for row in db.invites.rows)
+
+
+@pytest.mark.requires_mongo
+def test_the_editor_commands_answer_alike(_require_mongo):
+    from test_onboarding_recovery_commands import actor, body, run_db, setup_app
+    from test_workspace_editor_commands import command, source
+
+    async def check(db):
+        user = actor()
+        await db.users.insert_many([{"id": "acct", "email": KNOWN, "full_name": "Known"},
+                                    {"id": "acct2", "email": f"staff-{KNOWN}", "full_name": "Known staff"}])
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_app(db, user)), base_url="http://test") as c:
+            answers = []
+            for n, email in enumerate((KNOWN, UNKNOWN)):
+                version = await source(c, "workspace_invite", user["barn_id"])
+                answers.append(await c.post("/editor-commands/workspace_invite/create", json=command(
+                    "workspace_invite", user["barn_id"], {"email": email, "role": "horse_owner"}, version, request=f"r-{n}")))
+            _alike(*answers)
+            staff = [await c.post("/onboarding/commands/staff-invite",
+                                  json=body({"email": f"staff-{email}", "role": "groom"}, request_id=f"s-{n}"))
+                     for n, email in enumerate((KNOWN, UNKNOWN))]
+            _alike(*staff)
+            assert all(r.status_code == 200 for r in answers + staff), [r.text for r in answers + staff]
+            rows = [row async for row in db.invites.find({})]
+            assert len(rows) == 4 and all("existing_user_id" not in row for row in rows)
+    run_db(check)
+
+
+def test_the_shared_projection_drops_the_token_hash_and_the_account_id():
+    from core.invitation_operations import RESPONSE_PROJECTION
+    assert RESPONSE_PROJECTION == {"_id": 0, "token_hash": 0, "existing_user_id": 0}

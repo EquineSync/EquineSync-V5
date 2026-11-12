@@ -10,6 +10,10 @@ from pymongo.errors import DuplicateKeyError
 
 COLLECTION = 'invitation_destination_claims'
 
+# What an invitation route answers its sender with: never the token hash, and never whether the address already has
+# an account (Reliability R1(b), lead 12 Nov 2026). Rows written before then may still hold existing_user_id.
+RESPONSE_PROJECTION = {'_id': 0, 'token_hash': 0, 'existing_user_id': 0}
+
 async def reserve(db, barn_id, email, invitation_id):
     key = hashlib.sha256((barn_id + '\0' + email.strip().lower()).encode()).hexdigest()
     row = {'_id': key, 'barn_id': barn_id, 'invitation_id': invitation_id}
