@@ -177,12 +177,12 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "marketplace_signup_review_posture", A_ENROLL,
-        "Owner sign-up is active at once; trainer, facility, and service-provider sign-up land in pending review; "
+        "Owner, trainer, facility, and service-provider sign-up are active at once, each in its own workspace; "
         "riders over 18 and guardians enroll publicly into the limited trial (FD-30); staff are not public main "
         "paths.",
         STATUS_LAUNCH_READY,
         (T("backend/tests/test_marketplace_signup.py::test_signup_horse_owner_active"),
-         T("backend/tests/test_marketplace_signup.py::test_signup_trainer_pending_review"),
+         T("backend/tests/test_marketplace_signup.py::test_signup_trainer_active_at_once"),
          T("backend/tests/test_rf5_web_enrollment_account_health.py::"
            "test_rf5_keeps_staff_invite_first_while_riders_and_guardians_enroll_publicly"),
          M("backend/core/rf5_web_enrollment_account_health.py"), D("docs/RF5_WEB_ENROLLMENT_ACCOUNT_HEALTH.md")),

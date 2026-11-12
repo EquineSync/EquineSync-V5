@@ -113,8 +113,9 @@ def test_each_decided_path_accepts_the_decided_shape_and_stores_it(role):
     assert consent["terms_accepted_at"] and consent["source"] == "marketplace_signup"
     for field, _label, _allowed in rules.PROFILE_REQUIRED[role]:
         assert row["profile"][field]
-    expected_status = "active" if role == "horse_owner" else "pending_review"
-    assert r.json()["user"]["role_status"] == expected_status  # FD-07: review gating unchanged
+    # Founder, 12 Nov 2026 (supersedes FD-07): no public sign-up role is held for review.
+    assert r.json()["user"]["role_status"] == "active" and row["role_status"] == "active"
+    assert row["workspace"] == "private" and row["barn_id"]  # its own workspace (FD-2026-10-02-44)
 
 
 @pytest.mark.parametrize("role", rules.DECIDED_PATH_ROLES)
@@ -242,3 +243,27 @@ def test_signup_page_collects_the_same_fields_before_creating_the_account():
     for pin in ("facility_or_provider_contact", "signup-step-limited-trial", "signup-finish-limited-trial",
                 "Continue with limited access", "signup-change-role-path", "signup-enrollment-context"):
         assert pin in src, pin
+
+
+# ---------------------------------------------------------------------------
+# Founder, 12 Nov 2026: no sign-up role is held for review
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("role", ["trainer", "barn_owner", "service_provider"])
+def test_a_new_signup_is_not_held_and_the_guard_still_blocks_rejected_and_old_held_accounts(role):
+    """The decision supersedes FD-2026-09-09-07. A new sign-up in a role that
+    used to be held is active and passes the pending-account guard. The guard
+    itself stays: it still refuses an account an admin rejected, and an account
+    held before the decision, outside the paths that finish signing up."""
+    from core.auth import pending_account_blocked
+    from routes.auth import MARKETPLACE_PENDING_REVIEW_ROLES
+
+    assert not MARKETPLACE_PENDING_REVIEW_ROLES
+    client, db = _client()
+    assert _post(client, role).status_code == 200
+    row = db.users.rows[0]
+    assert row["role_status"] == "active" and row["signup_source"] == "marketplace"
+    assert pending_account_blocked(row, "/api/horses") is False
+    for held in ("rejected", "pending_review"):
+        assert pending_account_blocked({**row, "role_status": held}, "/api/horses") is True
+        assert pending_account_blocked({**row, "role_status": held}, "/api/account/export") is False

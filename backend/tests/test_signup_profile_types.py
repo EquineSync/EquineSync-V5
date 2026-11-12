@@ -256,7 +256,7 @@ def test_other_provider_must_specify_and_licensed_types_need_their_credential():
     client, db = _client()
     assert _post(client, "bodyworker").status_code == 200  # no credential required
     assert db.users.rows[-1]["profile"]["provider_type"] == "bodyworker"
-    assert db.users.rows[-1]["role_status"] == "pending_review"  # providers stay review-gated (FD-07)
+    assert db.users.rows[-1]["role_status"] == "active"  # no sign-up is held for review (founder, 12 Nov 2026)
 
 
 def test_trainer_with_lesson_program_lists_disciplines_and_is_flagged():

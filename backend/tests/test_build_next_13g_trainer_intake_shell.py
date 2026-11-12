@@ -295,7 +295,7 @@ def test_tp1_tp2_trainer_review_posture_and_operating_summary_are_truthful():
     assert 'data-testid="trainer-review-posture"' in src
     assert 'data-testid="trainer-operating-summary"' in src
     assert "Trainer Workspace" in src
-    assert "approved assigned-work visibility" in signup
+    assert "Start with trainer intake and assigned-work visibility." in signup  # no review step since 12 Nov 2026
     assert "Complete your trainer intake while EquineSync reviews your profile" in shell
     assert "TP-1 and TP-2 Execution Notes" in plan
     assert "no production launch authority" in plan

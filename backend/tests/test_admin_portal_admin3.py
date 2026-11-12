@@ -87,8 +87,18 @@ def _admin_session(db, plat_role: str = "platform_admin") -> dict:
 
 
 def _pending_target(role: str = "trainer") -> dict:
-    """Create a marketplace user that will land in pending_review."""
-    return _signup(role)
+    """A marketplace user held for review. No public sign-up is held since the
+    founder's decision of 12 Nov 2026, so the hold is written to the user row,
+    which is how an account held before that decision carries it."""
+    s = _signup(role)
+    c = MongoClient(os.environ["MONGO_URL"])
+    try:
+        c[os.environ.get("DB_NAME") or "test_database"].users.update_one(
+            {"id": s["user"]["id"]}, {"$set": {"role_status": "pending_review"}})
+    finally:
+        c.close()
+    s["user"]["role_status"] = "pending_review"
+    return s
 
 
 def _bearer(s: dict) -> dict:
