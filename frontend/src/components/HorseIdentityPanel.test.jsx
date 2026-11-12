@@ -210,3 +210,21 @@ test.each([
   await screen.findByTestId("merge-preview");
   expect(screen.queryByTestId("merge-care-plan-stays")).not.toBeInTheDocument();
 });
+
+
+test.each([
+  [true, true, "This horse has no care plan yet, so the other profile's care plan comes across. Its change history stays on the old profile, and staff on this horse will be asked to review the plan."],
+  [true, false, "This horse has no care plan yet, so the other profile's care plan comes across. Its change history stays on the old profile."],
+  [false, true, "This horse has no care plan yet, so the other profile's care plan comes across, and staff on this horse will be asked to review it."],
+  [false, false, "This horse has no care plan yet, so the other profile's care plan comes across."],
+])("a plan coming across says so (history stays: %s, staff asked: %s)", async (history, asked, words) => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: { care: 1 }, refused: [],
+    version: "v1", own_care_plan_stays: false, care_plan_comes_across: true, other_history_stays: history,
+    staff_asked_to_review: asked } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  expect((await screen.findByTestId("merge-care-plan-comes-across")).textContent).toBe(words);
+  expect(screen.queryByTestId("merge-care-plan-stays")).not.toBeInTheDocument();   // "keeps its own" only with a plan
+});
