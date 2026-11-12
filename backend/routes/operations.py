@@ -2075,7 +2075,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         validate_upload("document", body.mime_type, body.byte_size)
         filename = body.filename.strip().replace("/", "_")[:200] or "attachment"
         key = build_key("default", "document", f"message-attachments/{user['id']}", filename, barn_id=resolve_barn_id(user))
-        intent = get_provider().prepare_upload(key=key, mime=body.mime_type, byte_size=body.byte_size, ttl_minutes=15)
+        from core import upload_verification
+        intent = get_provider().prepare_upload(key=key, mime=body.mime_type, byte_size=body.byte_size, ttl_minutes=15,
+                                               **upload_verification.signed_length_kwargs(body.byte_size))
         row = {"id": new_id(), "barn_id": resolve_barn_id(user), "uploader_user_id": user["id"], "filename": filename,
                "mime_type": body.mime_type, "byte_size": int(body.byte_size), "storage_key": intent.storage_key,
                "storage_provider": get_provider().name(), "status": "upload_pending", "message_id": None, "created_at": _iso(_now_utc())}
@@ -2085,15 +2087,46 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/messages/attachments/{attachment_id}/confirm")
     async def message_attachment_confirm(attachment_id: str, body: AttachmentConfirmIn, user=Depends(get_current_user)):
-        row = await db.message_attachments.find_one({"id": attachment_id, "uploader_user_id": user["id"]}, {"_id": 0})
+        """FF-31-R002: confirm once. A replay of the same confirmation before the
+        attachment is sent returns the recorded upload; a different hash, or any
+        confirmation after it is sent, is refused, so a sent file's record never
+        changes. With COMMS_FEATURES=verified_uploads the store must hold the
+        declared object."""
+        from core import upload_verification
+        from storage import get_provider
+        owned = {"id": attachment_id, "uploader_user_id": user["id"]}
+        row = await db.message_attachments.find_one(owned, {"_id": 0})
         if not row:
             raise HTTPException(404, "Attachment not found")
         if body.byte_size is not None and int(body.byte_size) != int(row["byte_size"]):
             raise HTTPException(409, "Uploaded size does not match the intent")
+        supplied_hash = body.sha256.strip().lower() if body.sha256 else None
+
+        def replay(current):
+            if current.get("message_id"):
+                raise HTTPException(409, "This attachment is already part of a sent message")
+            if current.get("status") != "uploaded" or (supplied_hash is not None and supplied_hash != current.get("sha256")):
+                raise HTTPException(409, "Confirmation does not match the recorded upload")
+            return {"attachment": {**{k: current[k] for k in ("id", "filename", "mime_type", "byte_size")}, "status": "uploaded"}}
+
+        if row.get("status") != "upload_pending" or row.get("message_id"):
+            return replay(row)
+        stored = await upload_verification.require_stored_object(
+            get_provider(), row.get("storage_key"), byte_size=row.get("byte_size"), mime=row.get("mime_type"))
         update = {"status": "uploaded", "uploaded_at": _iso(_now_utc())}
-        if body.sha256:
-            update["sha256"] = body.sha256.strip().lower()
-        await db.message_attachments.update_one({"id": attachment_id}, {"$set": update})
+        if supplied_hash is not None:
+            update["sha256"] = supplied_hash
+        if stored is not None:
+            update["storage_verified_at"] = update["uploaded_at"]
+            update["storage_etag"] = stored.get("etag")
+        result = await db.message_attachments.update_one({**owned, "status": "upload_pending", "message_id": None},
+                                                         {"$set": update})
+        if getattr(result, "matched_count", 0) != 1:
+            # Another confirmation (or a send) got there first: answer from what it recorded.
+            current = await db.message_attachments.find_one(owned, {"_id": 0})
+            if not current:
+                raise HTTPException(404, "Attachment not found")
+            return replay(current)
         return {"attachment": {**{k: row[k] for k in ("id", "filename", "mime_type", "byte_size")}, "status": "uploaded"}}
 
     @router.get("/messages/{message_id}/attachments/{attachment_id}/download")

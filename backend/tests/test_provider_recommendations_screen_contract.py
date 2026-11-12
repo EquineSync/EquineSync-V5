@@ -1,5 +1,5 @@
 """The Recommendations from providers panel (frontend/src/components/ProviderRecommendationsPanel.jsx) is tested against
-what the 4b routes really return. This drives the real application into each state the panel shows and compares each
+what the 4b and 4c routes really return. This drives the real application into each state the panel shows and compares each
 response's shape with frontend/src/pages/__fixtures__/provider_recommendation_routes.json, which the Jest tests read.
 To regenerate after a deliberate change:
   UPDATE_PROVIDER_RECOMMENDATIONS_FIXTURE=1 python -m pytest backend/tests/test_provider_recommendations_screen_contract.py
@@ -67,6 +67,15 @@ def test_the_panels_fixture_is_what_the_routes_return(client, isolated_app_datab
     assert by_status["declined"][0]["decline_explanation"] == "Ask us first; she's on the hay plan."
     assert by_status["accepted"][0]["kind"] == "exercise" and by_status["accepted"][0]["barn_decides"] is False
     assert {r["kind"] for r in captured["management_after"]["items"]} == {"medication", "turnout", "feed"}
+    # 4c: once both sides accept the medication, management may add it to the barn's medication list
+    _decide(client, medication, "management", "accept", MANAGER)
+    captured["management_can_order"] = _list(client, "management", MANAGER)
+    assert next(r for r in captured["management_can_order"]["items"] if r["id"] == medication)["can_order"] is True
+    ordered = client.post(f"/api/provider-recommendations/{medication}/order", headers=h(MANAGER), json={"route": "oral"})
+    assert ordered.status_code == 200, ordered.text
+    captured["ordered"] = ordered.json()
+    captured["management_ordered"] = _list(client, "management", MANAGER)
+    assert next(r for r in captured["management_ordered"]["items"] if r["id"] == medication)["order"]["id"]
 
     if os.environ.get("UPDATE_PROVIDER_RECOMMENDATIONS_FIXTURE"):
         FIXTURE.parent.mkdir(parents=True, exist_ok=True)

@@ -4,12 +4,16 @@ POST /api/medications calls it, and so does an accepted provider recommendation 
 the order goes through Care's own rules and no dose is ever recorded here. A dose is a separate write
 (POST /api/medication-logs) that this module never makes.
 
-A recommendation passes ``source``. The order stores it, and a unique partial index on (source.kind, source.id) means
-a retry returns the order already made instead of making a second one.
+A recommendation passes ``source``. The order stores its kind and id only, and a unique partial index on (source.kind,
+source.id) means a retry returns the order already made instead of making a second one. The source names its provider
+so a malformed call is caught here, but the provider's account id is never stored: owners and barn staff read these
+rows whole, and a decider never reads a provider's account id (4b; lead's ruling, 11 Nov 2026). The recommendation
+that source.id names already records who made it.
 """
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -48,6 +52,102 @@ class MedicationIn(BaseModel):
 ORDER_FIELDS = tuple(name for name in MedicationIn.model_fields if name != "horse_id")
 
 
+# Founder C55 (3 Nov 2026), "a, b, and c": barn management, the horse's trainer, a vet with a grant on the horse, and
+# the owner may all enter medication orders (the owner side: a minor owner's verified guardian). Off, as before.
+AUTHORS_ENV = "CARE_ORDER_AUTHORS_ENABLED"
+NOT_AN_AUTHOR = ("Only barn management, the horse's trainer, a vet with access to it, or its owner enter medication "
+                 "orders.")
+
+
+def authors_enabled() -> bool:
+    return str(os.environ.get(AUTHORS_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+# Founder C54 (3 Nov 2026): orders are quick to enter (label, dose, frequency, route, times), nothing filled in for the
+# person. The horse profile offers the form where the server says this person may order for the horse; off, 404.
+# "Who may give it" is C56's, with the giver check at recording (lead's ruling, 11 Nov 2026): not in this form yet.
+QUICK_ENTRY_ENV = "CARE_ORDER_QUICK_ENTRY_ENABLED"
+REQUIRED_FIELDS = ("name", "dosage", "frequency")
+
+
+def quick_entry_enabled() -> bool:
+    return str(os.environ.get(QUICK_ENTRY_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+async def quick_entry(db, actor: Dict[str, Any], horse_id: Any) -> Dict[str, Any]:
+    """What the horse profile's order form needs: whether this person may enter an order for this horse, decided as the
+    write decides it, and the server's dose rule. A refusal is only ``can_order: False``: the probe never says whether a
+    horse it can't show exists."""
+    from core.tenancy import read_only_for
+    # The facility gate refuses the write, never this GET, for someone whose own barn dunning holds read-only.
+    if await read_only_for(db, actor):
+        return {"can_order": False}
+    try:
+        await _authorize_order(db, actor, horse_id)
+    except HTTPException:
+        return {"can_order": False}
+    return {"can_order": True, "required": list(REQUIRED_FIELDS), "dosage_pattern": MEDICATION_DOSAGE_RE.pattern}
+
+
+async def _vet_holds_grant(db, actor: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    from core import horse_ledger_grants as hlg
+    from core.account_memberships import principal_is_current
+    if (actor.get("role") or "").strip().lower() != "veterinarian" or not actor.get("id"):
+        return False
+    grants = await db[hlg.COLLECTION].find(
+        {"horse_id": horse["id"], "grantee_user_id": actor["id"], "grant_type": hlg.GRANT_TYPE,
+         "category": hlg.CATEGORY_PROVIDER, "status": hlg.STATUS_ACTIVE}, {"_id": 0}).to_list(20)
+    if not any(hlg.effective_status(g) == hlg.STATUS_ACTIVE and (not g.get("barn_id") or g.get("barn_id") ==
+                                                                 horse.get("barn_id")) for g in grants):
+        return False
+    person = await db.users.find_one({"id": actor["id"]}, {"_id": 0})
+    return principal_is_current(person)
+
+
+async def order_author_basis(db, actor: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
+    """Why this person may enter an order for this horse under C55, or None: "management", "trainer", "vet" or
+    "owner_side". Someone the owner removed from the horse is never an author for it."""
+    from core.horse_ledger_grants import is_removed_custodian
+    barn_id = horse.get("barn_id")
+    uid = actor.get("id")
+    if not uid or not barn_id or is_removed_custodian(actor, horse):
+        return None
+    from core import barn_members
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
+    if uid in await barn_members.members(db, barn_id, BARN_MANAGEMENT_ROLES, only=[uid]):
+        return "management"
+    from core.community_help import assigned_trainer_id
+    if (actor.get("role") or "").strip().lower() == "trainer" and await assigned_trainer_id(db, barn_id, horse) == uid:
+        return "trainer"
+    if await _vet_holds_grant(db, actor, horse):
+        return "vet"
+    from core.care_item_instructions import speaks_for_horse, stopped_as_a_minor
+    # A minor's own account doesn't act for a horse: their guardian does (C103), as every owner-side write rules.
+    if await speaks_for_horse(db, actor, horse, barn_id) and not await stopped_as_a_minor(db, actor, barn_id):
+        return "owner_side"
+    return None
+
+
+async def _require_open_barn(db, actor: Dict[str, Any], barn_id: str) -> None:
+    """The facility gate checks the person's own barn; an order written into the horse's barn meets the same rule there:
+    nothing is written into a disabled barn, nor one dunning holds read-only, except by the horse's owner (founder)."""
+    from core.dunning import read_only_enabled
+    from core.tenancy import READ_ONLY_DETAIL
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1, "dunning_restricted": 1,
+                                                       "dunning_read_only": 1})
+    if not barn:
+        return
+    if (barn.get("status") or "").strip().lower() == "disabled":
+        raise HTTPException(403, "Facility unavailable")
+    if (actor.get("role") or "").strip().lower() == "horse_owner":
+        return
+    if read_only_enabled():
+        if barn.get("dunning_read_only") or barn.get("dunning_restricted"):
+            raise HTTPException(403, READ_ONLY_DETAIL)
+    elif barn.get("dunning_restricted"):   # the gate's words when read-only is off: the older day-60 block
+        raise HTTPException(403, "Account access restricted — subscription payment required")
+
+
 def require_order_writer(actor: Dict[str, Any]) -> None:
     """Care entries are the barn staff's to write (audit finding 13); a provider writes visit notes instead."""
     if is_provider_user(actor):
@@ -84,7 +184,7 @@ def _checked_source(source: Optional[Dict[str, Any]]) -> Optional[Dict[str, str]
     if kind not in SOURCE_KINDS or not isinstance(source_id, str) or not source_id \
             or not isinstance(provider, str) or not provider:
         raise ValueError("medication order source needs a known kind, an id and a provider_user_id")
-    return {"kind": kind, "id": source_id, "provider_user_id": provider}
+    return {"kind": kind, "id": source_id}   # never the provider's account id: these rows are read whole
 
 
 async def ensure_source_index(db) -> None:
@@ -112,32 +212,54 @@ async def _existing_for(db, source: Dict[str, str], horse_id: str, barn_id: str)
     return strip_snapshot(clean(row))
 
 
+async def _authorize_order(db, actor: Dict[str, Any], horse_id: Any):
+    """Whether ``actor`` may enter an order for this horse: (the horse, C55's basis or None), else the refusal the write
+    answers. The one decision for the write and for the quick-entry probe, which asks it without writing."""
+    basis = None
+    if authors_enabled():
+        # C55: who may enter an order is decided against this horse, wherever the person's own barn is.
+        found = await db.horses.find_one({"id": horse_id}, {"_id": 0}) if isinstance(horse_id, str) and horse_id else None
+        basis = await order_author_basis(db, actor, found) if found else None
+        if not basis:
+            seen = await db.horses.find_one(horse_read_filter(actor, {"id": horse_id}), {"_id": 0, "id": 1}) \
+                if found and barn_scope.is_barn_staff(actor) else None
+            if seen:   # barn staff who can see the horse but may not order for it
+                raise HTTPException(403, NOT_AN_AUTHOR)
+            raise HTTPException(404, "Horse not found")
+        await _require_open_barn(db, actor, found["barn_id"])
+    else:
+        require_order_writer(actor)
+        found = await db.horses.find_one(horse_read_filter(actor, {"id": horse_id}), {"_id": 0, "id": 1, "barn_id": 1}) \
+            if isinstance(horse_id, str) and horse_id else None
+        if not found:
+            raise HTTPException(404, "Horse not found")
+    return found, basis
+
+
 async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str, Any], fields: Dict[str, Any],
                                   source: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Create one medication order as ``actor`` and return it as POST /api/medications does.
 
     ``horse`` is read only for its id: the horse is found again under the actor's own barn scope and removed-custodian
-    fence. ``fields`` are MedicationIn's names without horse_id. With ``source``, a second call for the same source
+    fence; with CARE_ORDER_AUTHORS_ENABLED, by its id, and the actor must be an author for it (order_author_basis), and
+    the order belongs to the horse's barn. ``fields`` are MedicationIn's names without horse_id. With ``source``, a second call for the same source
     returns the first order and writes nothing. No dose and no medication log is written here.
     """
-    require_order_writer(actor)
     checked_source = _checked_source(source)
     horse_id = (horse or {}).get("id")
-    found = await db.horses.find_one(horse_read_filter(actor, {"id": horse_id}), {"_id": 0, "id": 1, "barn_id": 1}) \
-        if isinstance(horse_id, str) and horse_id else None
-    if not found:
-        raise HTTPException(404, "Horse not found")
+    found, basis = await _authorize_order(db, actor, horse_id)
+    order_barn = found.get("barn_id") if basis else resolve_barn_id(actor)
     doc = _order_body(horse_id, fields).model_dump()
     doc["dosage"] = validate_dosage(doc.get("dosage"))
     doc["route"] = (doc.get("route") or "").strip() or None   # a blank route is no route, not an empty word
     if checked_source:
         await ensure_source_index(db)
-        existing = await _existing_for(db, checked_source, horse_id, resolve_barn_id(actor))
+        existing = await _existing_for(db, checked_source, horse_id, order_barn)
         if existing is not None:
             return existing
         doc["source"] = checked_source
     doc.update({"id": new_id(), "created_at": datetime.now(timezone.utc).isoformat()})
-    doc["barn_id"] = resolve_barn_id(actor)
+    doc["barn_id"] = order_barn   # the horse's barn (C55), else the actor's as before
     doc.update(await author_snapshot(db, actor, barn_id=doc["barn_id"]))
     try:
         await db.medications.insert_one(doc)
@@ -150,7 +272,7 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
         return existing
     await audit.record(action="medication.order_created", user=actor, barn_id=doc["barn_id"],
                        resource_type="medication", resource_id=doc["id"],
-                       metadata={"horse_id": horse_id,
+                       metadata={"horse_id": horse_id, **({"author_basis": basis} if basis else {}),
                                  **({"source_kind": checked_source["kind"], "source_id": checked_source["id"]}
                                     if checked_source else {})}, _db=db)
     return strip_snapshot(clean(doc))   # 14d: stored for the owner's history, not returned

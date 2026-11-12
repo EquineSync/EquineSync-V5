@@ -35,6 +35,7 @@ import {
 
 import { api, fmtDate as fmtDateShared } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
+import { useRefreshWhenPaid } from "../components/PaymentGate";
 import { isMinorAccount } from "../lib/billingAccess";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import AddOnCatalogCard from "../components/AddOnCatalogCard";
@@ -76,6 +77,7 @@ function SubscriptionBillingWorkspace() {
   const [busyAction, setBusyAction] = useState(""); // "portal" | "checkout:<tier>:<cycle>" | "store:<tier>" | "restore" | "store-manage"
   const [params, setParams] = useSearchParams();
   const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setUsage(null); setPlans([]); });
+  useRefreshWhenPaid(me?.subscription?.status);
 
   const load = useCallback(async () => {
     const current = capture();

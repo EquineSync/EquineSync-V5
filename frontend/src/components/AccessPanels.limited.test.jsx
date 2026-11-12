@@ -26,7 +26,7 @@ test("the ledger access list shows the access, not who holds it, and offers no a
     items: [{ id: "g1", category: "provider", category_label: "Provider", status: "active", in_effect: true,
               created_at: "2026-10-01", redacted_fields: ["owner_identity"], grantee_withheld: true }],
     viewer_role: "owner", owner_controls: false, people_shown: false, listing: { state: "not_listed" },
-    no_hide_rule: "x", categories: [], redactions: [], active_viewer_user_ids: [], removed_custodian_user_ids: [],
+    no_hide_rule: "x", categories: [], redactions: [], removed_custodian_user_ids: [],
     custodian_removals: [{ id: "r1", status: "approved", target_role: "trainer", created_at: "2026-07-01" },
                          // An open request: a limited reader is still offered no cancel.
                          { id: "r2", status: "pending_owner_approval", target_role: "trainer", created_at: "2026-11-01",
@@ -65,7 +65,7 @@ test("the lease list shows each lease's state, not who holds it, and offers no a
 test("the draft editor is on for someone who can issue, on both lists", async () => {
   api.get.mockResolvedValue({ data: {
     items: [], viewer_role: "owner", owner_controls: true, people_shown: true, listing: { state: "not_listed" }, no_hide_rule: "x",
-    categories: [], redactions: [], active_viewer_user_ids: [], removed_custodian_user_ids: [], custodian_removals: [],
+    categories: [], redactions: [], removed_custodian_user_ids: [], custodian_removals: [],
     custodian_candidates: null, active_lessee_user_ids: [], record_only_notice: "Record only.", permitted_use_options: [] } });
   for (const Panel of [HorseLedgerAccessPanel, LeaseeGrantsPanel]) {
     mockEnabled.length = 0;
@@ -78,7 +78,7 @@ test("the draft editor is on for someone who can issue, on both lists", async ()
 test("someone with the owner's controls is told about this horse, since a guardian can be one", async () => {
   api.get.mockResolvedValue({ data: {
     items: [], viewer_role: "owner", owner_controls: true, people_shown: true, listing: { state: "not_listed" }, no_hide_rule: "x",
-    categories: [], redactions: [], active_viewer_user_ids: [], removed_custodian_user_ids: [], custodian_removals: [],
+    categories: [], redactions: [], removed_custodian_user_ids: [], custodian_removals: [],
     custodian_candidates: null } });
   render(<HorseLedgerAccessPanel horseId="h1" />);
   expect(await screen.findByText(/You see everything about this horse/)).toBeInTheDocument();

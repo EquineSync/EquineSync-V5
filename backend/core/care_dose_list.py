@@ -244,6 +244,11 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, days: int =
             if row["medication"] is None:
                 row["medication"] = _text((event.get("payload_snapshot") or {}).get("title"))
         row["outcome"] = completion.get("outcome")
+        if row["kind"] == "medication":
+            from core import care_dose_outcomes   # C58: the founder's word for it, where the switch is on
+            said = care_dose_outcomes.word(row["outcome"]) if care_dose_outcomes.enabled() else None
+            if said:
+                row["outcome_word"] = said
         row["corrected"] = bool(completion.get("corrected_at"))
         row["given_at"] = event.get("happened_at")
         row["recorded_at"] = event.get("entered_at")

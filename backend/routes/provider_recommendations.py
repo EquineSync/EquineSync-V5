@@ -18,6 +18,10 @@ class DecisionIn(BaseModel):
     explanation: Optional[str] = Field(None, max_length=pr.EXPLANATION_LIMIT)
 
 
+class OrderIn(BaseModel):
+    route: Optional[str] = Field(None, max_length=200)
+
+
 class RecommendationIn(BaseModel):
     horse_id: str = Field(..., min_length=1, max_length=120)
     kind: str = Field(..., max_length=40)
@@ -73,5 +77,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      "decision": body.decision, "status": row.get("status")})
         await pr.tell_decided(db, row, body.side, user, body.decision)
         return pr.decider_view(row, body.side, user.get("id"), row.get("_horse"))
+
+    @router.post("/provider-recommendations/{recommendation_id}/order", dependencies=gated)
+    async def create_order(recommendation_id: str, request: Request, body: Optional[OrderIn] = None,
+                           user=Depends(get_current_user)):
+        """4c: management turns an accepted medication recommendation into Care's medication order."""
+        made = await pr.create_order(db, user, recommendation_id, route=(body.route if body else None))
+        row, horse = made["recommendation"], made["horse"]
+        await audit.record(action="provider.recommendation.ordered", user=user, request=request, barn_id=horse.get("barn_id"),
+                           resource_type="provider_recommendation", resource_id=row["id"],
+                           metadata={"horse_id": row.get("horse_id"), "medication_id": (made["order"] or {}).get("id")})
+        await pr.tell_ordered(db, row, horse)
+        # Only the order's id: the decider reads the order in Care's own list, not here.
+        return {"recommendation": pr.decider_view(row, pr.MANAGEMENT_SIDE, user.get("id"), horse),
+                "order": {"id": (made["order"] or {}).get("id")}}
 
     return router

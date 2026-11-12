@@ -283,7 +283,7 @@ async def barn_setup_progress(db, barn_id: str, step_ids, *, as_of: Optional[dat
 
 def _report_metrics_on() -> bool:
     from core import comms_features
-    return comms_features.enabled("report_metrics")
+    return comms_features.enabled(comms_features.REPORT_METRICS)
 
 
 async def _serve_barn_setup_progress(db, user):

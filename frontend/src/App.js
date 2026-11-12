@@ -44,6 +44,7 @@ import OwnerDocuments from "./pages/OwnerDocuments";
 import Incidents from "./pages/Incidents";
 import Inventory from "./pages/Inventory";
 import Settings from "./pages/Settings";
+import RiderHealth from "./pages/RiderHealth";
 import MyProfile from "./pages/MyProfile";
 import Account from "./pages/Account";
 import PrivateDrafts from "./pages/PrivateDrafts";
@@ -162,6 +163,7 @@ import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents"
 import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
 import AddPeople from "./pages/AddPeople";
 import PurchaseOrders from "./pages/PurchaseOrders";
+import PaymentGate from "./components/PaymentGate";
 
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
@@ -393,7 +395,7 @@ function App() {
                 a loop. */}
             <Route path="/admin/portal/login" element={<AdminLogin />} />
 
-            <Route element={<Protected><AppShell /></Protected>}>
+            <Route element={<Protected><PaymentGate><AppShell /></PaymentGate></Protected>}>
               <Route path="/dashboard" element={<DashboardResolver />} />
               <Route path="/dashboard/facility" element={permit(<FacilityDashboard />, ROLE_DASHBOARD_ROLES.facility)} />
               <Route path="/dashboard/manager" element={permit(<ManagerDashboard />, ROLE_DASHBOARD_ROLES.manager)} />
@@ -541,6 +543,7 @@ function App() {
               <Route path="/account" element={permit(<Account />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/account/private-drafts" element={permit(<PrivateDrafts />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              <Route path="/rider-health" element={permit(<RiderHealth />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/settings/inbox/gmail" element={permit(<InboxGmail />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />
               {/* Not role-gated: the page must always mount to clear the sign-in code from the address; the API checks the role. */}

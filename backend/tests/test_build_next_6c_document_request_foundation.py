@@ -162,6 +162,12 @@ def test_bn6c_frontend_exposes_local_foundation_without_live_send_action():
     assert 'endpoint="/document-signatures/requests"' in FRONTEND_SRC
     assert "No signing link is generated" in FRONTEND_SRC
     assert "send-envelope" not in FRONTEND_SRC
+    # FF-30-R006 (11 Nov 2026): sending is built now, behind COMMS_FEATURES=docusign_send. The page offers it only
+    # when the send route reports a sandbox or live mode (it is 404 while the switch is off), and only through
+    # DocuSign's own email: EquineSync generates no signing link.
+    assert 'api.get("/document-signatures/docusign-send/mode")' in FRONTEND_SRC
+    assert 'export const SENDABLE_MODES = ["sandbox", "live"];' in _read("frontend/src/components/DocuSignSendAction.jsx")
+    assert "EquineSync never creates one" in FRONTEND_SRC
 
 
 def test_bn6c_source_has_no_live_signing_or_provider_receiver_implementation():

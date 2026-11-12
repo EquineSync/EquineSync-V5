@@ -71,7 +71,8 @@ test("no new date, nothing to review or send", async () => {
   render(<HorseLedgerAccessPanel horseId="h1" />);
   await userEvent.click(await screen.findByTestId("ledger-grant-extend-g1"));
   await userEvent.click(screen.getByTestId("ledger-extend-review"));
-  expect(api.get).toHaveBeenCalledTimes(1);   // only the panel's own read
+  // the panel's own reads only (with 5b, its providers' open requests too): never the extension's review
+  expect(api.get.mock.calls.filter(([url]) => url.endsWith("/extension"))).toEqual([]);
   expect(mockExecute).not.toHaveBeenCalled();
 });
 

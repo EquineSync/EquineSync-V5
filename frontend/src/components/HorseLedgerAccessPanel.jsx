@@ -98,6 +98,10 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   // The lead (11 Nov 2026): the person extending confirms what the review showed for this grant, with the new end.
   const [extendReview, setExtendReview] = useState(null);
   const [openHistory, setOpenHistory] = useState(null);
+  // Providers 5b: a provider's open request for more time. Approving is the extension above; declining may say why.
+  const [asks, setAsks] = useState([]);
+  const [declineFor, setDeclineFor] = useState(null);
+  const [declineWords, setDeclineWords] = useState("");
   const [showRemoval, setShowRemoval] = useState(false);
   const [removal, setRemoval] = useState({ target_user_id: "", reason: "", successor_user_id: "" });
   const [approveFor, setApproveFor] = useState(null);
@@ -136,6 +140,16 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   }, [horseId, read, showUnavailable]);
 
   useEffect(() => { load(); }, [load]);
+  // Only where the server offers extending (the owner side, switch on): the requests route says 404 to anyone else.
+  const mayExtend = Boolean(data?.items?.some((g) => g.can_extend));
+  useEffect(() => {
+    if (!mayExtend) { setAsks([]); return undefined; }
+    let active = true;   // a read that finishes after a newer one never overwrites it
+    read(`/horses/${horseId}/access-requests`)
+      .then((r) => { if (active) setAsks(r.data?.items || []); })
+      .catch(() => { if (active) setAsks([]); });
+    return () => { active = false; };
+  }, [data, mayExtend, horseId, read]);
 
   if (failed && showUnavailable && !data) {
     return (
@@ -164,7 +178,8 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   // FF-07-R001 (C27): a reader who does not act sees what access exists, not who holds it, and acts on nothing.
   const peopleShown = data.people_shown !== false;
   const canSetListing = isOwner || viewerRole === "admin" || viewerRole === "barn_manager";
-  const canRevoke = (grant) => peopleShown && (OVERSIGHT_ROLES.has(viewerRole) || grant.granted_by_user_id === user?.id);
+  // The server says whether this reader gave the grant (granted_by_me); the list carries no account ids (lead, 11 Nov).
+  const canRevoke = (grant) => peopleShown && (OVERSIGHT_ROLES.has(viewerRole) || grant.granted_by_me === true);
   const items = data.items || [];
   const live = items.filter((g) => g.status === "active" || g.status === "pending");
   // The lead, 10 Nov 2026: access held after the horse changed owners, and why it waits.
@@ -268,6 +283,16 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   };
   // The day after the current end date, as a date input wants it: the new end must be later.
   // In the owner's own day, as the end was chosen (endOfDayIso) and as fmtDate shows it: never UTC's day.
+  // Providers 5b: reviewing a request opens the extension above with the date asked for, in the owner's own day.
+  const dayOf = (iso) => { const d = new Date(iso);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+  const reviewAsk = (grant, ask) => { setDeclineFor(null); setExtendFor(grant.id); setExtendTo(dayOf(ask.ends_at)); setExtendReview(null); };
+  const submitDecline = async (ask) => {
+    const words = declineWords.trim();
+    const ok = await run(async () => { await api.post(`/access-requests/${encodeURIComponent(ask.id)}/decline`, words ? { explanation: words } : {}, editor.requestConfig); return true; },
+      "Declined. The provider is told, without your name.");
+    if (ok) { setDeclineFor(null); setDeclineWords(""); }
+  };
   const dayAfter = (iso) => { const d = new Date(iso); d.setDate(d.getDate() + 1);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 
@@ -312,7 +337,9 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   }));
 
   // FF-07-R001 (C27): a reader who does not act sees the access, not who holds it.
-  const who = (grant) => (grant.grantee_withheld ? "Not shown" : grant.grantee?.full_name || grant.grantee_email || grant.grantee_user_id || "—");
+  // No account id is sent (lead, 11 Nov 2026): a grantee with no name and no email reads by role where there is one.
+  const unnamed = (grantee) => (grantee?.role ? `Not named (${nice(grantee.role)})` : "Not named");
+  const who = (grant) => (grant.grantee_withheld ? "Not shown" : grant.grantee?.full_name || grant.grantee_email || unnamed(grant.grantee));
   const named = (n, id) => (n?.full_name ? `${n.full_name}${n.role ? ` (${nice(n.role)})` : ""}` : id || "—");
 
   const GrantRow = ({ grant, showActions }) => (
@@ -356,6 +383,27 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
           ))}
         </ul>
       )}
+      {showActions && asks.filter((a) => a.grant_id === grant.id).map((ask) => (
+        <div key={ask.id} className="mt-3 space-y-2 text-[12.5px]" data-testid={`ledger-access-ask-${ask.id}`}>
+          <div className={text}>{ask.provider?.full_name || "The provider"} asked for this access to last until {fmtDate(ask.ends_at)}.</div>
+          {ask.note && <div className={`${muted} break-words`} data-testid={`ledger-access-ask-note-${ask.id}`}>They said: {ask.note}</div>}
+          <div className={muted}>Nothing changes until you extend it.</div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={saving || editor.disabled} onClick={() => reviewAsk(grant, ask)} className={`${button} ${text}`} data-testid={`ledger-access-ask-review-${ask.id}`}>Review the extension</button>
+            <button type="button" disabled={saving || editor.disabled} onClick={() => { setDeclineFor(ask.id); setDeclineWords(""); }} className={`${button} ${muted}`} data-testid={`ledger-access-ask-decline-${ask.id}`}>Decline</button>
+          </div>
+          {declineFor === ask.id && (
+            <div className="space-y-2" data-testid={`ledger-access-decline-form-${ask.id}`}>
+              <label className={`block ${muted}`} htmlFor={`ledger-access-decline-words-${ask.id}`}>Why (optional). This is sent to the provider; it doesn&apos;t say who declined.</label>
+              <textarea id={`ledger-access-decline-words-${ask.id}`} maxLength={500} rows={2} value={declineWords} onChange={(e) => setDeclineWords(e.target.value)} className={input} data-testid="ledger-access-decline-words" />
+              <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={saving || editor.disabled} onClick={() => submitDecline(ask)} className={`${button} ${text}`} data-testid="ledger-access-decline-confirm">Decline the request</button>
+                <button type="button" onClick={() => setDeclineFor(null)} className={`${button} ${muted}`}>Cancel</button>
+              </div>
+            </div>
+          )}
+        </div>
+      ))}
       {extendFor === grant.id && (
         <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2" data-testid={`ledger-extend-form-${grant.id}`}>
           <label className={`text-[12px] ${muted}`} htmlFor={`ledger-extend-to-${grant.id}`}>New end date (now {fmtDate(grant.ends_at)})</label>
@@ -440,7 +488,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
                   {impact.issued_grants.map((g) => (
                     <label key={g.id} className="flex items-center gap-2 py-1 min-h-11">
                       <input type="checkbox" checked={endGrants.includes(g.id)} onChange={() => setEndGrants((ids) => (ids.includes(g.id) ? ids.filter((i) => i !== g.id) : [...ids, g.id]))} data-testid={`custodian-removal-end-${g.id}`} />
-                      End {nice(g.category || g.grant_type)} access for {named(g.grantee, g.grantee_email || g.grantee_user_id)}
+                      End {nice(g.category || g.grant_type)} access for {named(g.grantee, g.grantee_email || unnamed(g.grantee))}
                     </label>
                   ))}
                 </fieldset>
@@ -607,15 +655,88 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   );
 }
 
-// The grantee's side: the horses this person may read under an FD-27 grant.
-export function MyLedgerAccessCard({ className = "" }) {
+// Providers 5b: what a provider's request for more time says, in their own words, and never who decided.
+const askLine = (r) => {
+  if (!r) return null;
+  if (r.status === "open") return `You asked for access until ${fmtDate(r.ends_at)}. The owner decides; nothing changes until they extend it.`;
+  if (r.status === "extended") return `The owner extended your access to ${fmtDate(r.extended_to)}.`;
+  if (r.status === "declined") return `The owner side declined more time on ${fmtDate(r.decided_at)}. ${r.explanation ? `They said: ${r.explanation}` : "No explanation was given."}`;
+  if (r.status === "lapsed") return "Your request for more time no longer applies.";
+  return null;   // withdrawn: nothing to say
+};
+
+function AskForTime({ grantId, offer, onChanged }) {
+  const [open, setOpen] = useState(false);
+  const [to, setTo] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const request = offer.request;
+  const line = askLine(request);
+  const minDay = (() => { const d = new Date(offer.ends_at); d.setDate(d.getDate() + 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; })();
+  const act = async (fn, ok) => {
+    setBusy(true);
+    try { await fn(); toast.success(ok); setOpen(false); setTo(""); setNote(""); onChanged(); }
+    catch (error) { toast.error(detailText(error?.response?.data?.detail, "That didn't work. Try again.")); onChanged(); }
+    finally { setBusy(false); }
+  };
+  const send = () => {
+    if (!to) { toast.error("Choose the date you'd like access until."); return; }
+    act(() => api.post("/service-provider/access-requests", { grant_id: grantId, ends_at: endOfDayIso(to), ...(note.trim() ? { note: note.trim() } : {}) }),
+      "Asked. The owner is told.");
+  };
+  return (
+    <div className="mt-2 space-y-2 text-[12.5px]" data-testid={`my-ledger-ask-${grantId}`}>
+      <div className="text-equine-inkMuted">Access until {fmtDate(offer.ends_at)}.</div>
+      {line && <div className="text-equine-ink break-words" role="status" data-testid={`my-ledger-ask-status-${grantId}`}>{line}</div>}
+      {request?.status === "open" && (
+        <button type="button" disabled={busy} className="text-[12px] text-equine-inkMuted underline min-h-11" data-testid={`my-ledger-ask-withdraw-${grantId}`}
+          onClick={() => act(() => api.post(`/service-provider/access-requests/${encodeURIComponent(request.id)}/withdraw`), "Request withdrawn.")}>
+          Withdraw the request
+        </button>
+      )}
+      {offer.ask_after_visit && <div className="text-equine-inkMuted" data-testid={`my-ledger-ask-after-visit-${grantId}`}>You can ask again after your next completed visit with this horse.</div>}
+      {offer.can_ask && !open && (
+        <button type="button" className="text-[12px] text-equine-inkMuted underline min-h-11" onClick={() => setOpen(true)} data-testid={`my-ledger-ask-open-${grantId}`}>Ask for more time</button>
+      )}
+      {offer.can_ask && open && (
+        <div className="space-y-2" data-testid={`my-ledger-ask-form-${grantId}`}>
+          <label className="block text-equine-inkMuted" htmlFor={`my-ledger-ask-to-${grantId}`}>Access until</label>
+          <input id={`my-ledger-ask-to-${grantId}`} type="date" min={minDay} value={to} onChange={(e) => setTo(e.target.value)} className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac" data-testid="my-ledger-ask-to" />
+          <label className="block text-equine-inkMuted" htmlFor={`my-ledger-ask-note-${grantId}`}>Why (optional). The owner reads this.</label>
+          <textarea id={`my-ledger-ask-note-${grantId}`} rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac" data-testid="my-ledger-ask-note" />
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={busy} onClick={send} className="btn-secondary min-h-11" data-testid="my-ledger-ask-send">Send the request</button>
+            <button type="button" onClick={() => setOpen(false)} className="text-[12px] text-equine-inkMuted underline min-h-11">Cancel</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// The grantee's side: the horses this person may read under an FD-27 grant. ``askForTime`` (the provider's horses page):
+// a provider may ask the owner side for more time on access with an end date (Providers 5b; 404 while it is off).
+export function MyLedgerAccessCard({ className = "", askForTime = false }) {
   const [items, setItems] = useState(null);
+  const [offers, setOffers] = useState({});
+  // With askForTime (the provider's horses page) the card shows only once asking is on: switched off, the page is as
+  // it was (Providers 5b is dormant until both of its switches are on).
+  const [asking, setAsking] = useState(null);
+  const loadOffers = useCallback(() => {
+    if (!askForTime) return;
+    api.get("/service-provider/access-requests")
+      .then((r) => { setOffers(Object.fromEntries((r.data?.items || []).map((o) => [o.grant_id, o]))); setAsking(true); })
+      // Only "switched off" (404) hides the card; any other failure keeps what it showed, so a blip hides nothing.
+      .catch((error) => { if (error?.response?.status === 404) { setOffers({}); setAsking(false); } });
+  }, [askForTime]);
   useEffect(() => {
     api.get("/me/ledger-access")
       .then((r) => setItems(r.data?.items || []))
       .catch(() => setItems([]));
-  }, []);
-  if (!items || items.length === 0) return null;
+    loadOffers();
+  }, [loadOffers]);
+  if (!items || items.length === 0 || (askForTime && asking !== true)) return null;
   return (
     <div className={className} data-testid="my-ledger-access-card">
       <div className="label-eyebrow mb-2">Ledger access</div>
@@ -624,11 +745,14 @@ export function MyLedgerAccessCard({ className = "" }) {
       </div>
       <ul className="space-y-2">
         {items.map((g) => (
-          <li key={g.id} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-[13px]" data-testid={`my-ledger-grant-${g.id}`}>
-            <span className="text-equine-ink">{g.horse?.name || g.horse_id} · {g.category_label}</span>
-            {g.held_note
-              ? <span className="text-equine-inkMuted" role="status" data-testid={`my-ledger-grant-held-${g.id}`}>{g.held_note}</span>
-              : <InAppLink to={`/horses/${encodeURIComponent(g.horse_id)}/ledger-view?grant_id=${encodeURIComponent(g.id)}`} className="text-equine-inkMuted underline">open ledger view</InAppLink>}
+          <li key={g.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-[13px]" data-testid={`my-ledger-grant-${g.id}`}>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <span className="text-equine-ink">{g.horse?.name || g.horse_id} · {g.category_label}</span>
+              {g.held_note
+                ? <span className="text-equine-inkMuted" role="status" data-testid={`my-ledger-grant-held-${g.id}`}>{g.held_note}</span>
+                : <InAppLink to={`/horses/${encodeURIComponent(g.horse_id)}/ledger-view?grant_id=${encodeURIComponent(g.id)}`} className="text-equine-inkMuted underline">open ledger view</InAppLink>}
+            </div>
+            {offers[g.id] && <AskForTime grantId={g.id} offer={offers[g.id]} onChanged={loadOffers} />}
           </li>
         ))}
       </ul>

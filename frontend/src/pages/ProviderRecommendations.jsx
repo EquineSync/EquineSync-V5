@@ -139,6 +139,7 @@ export default function ProviderRecommendations() {
                           <div className="text-equine-ink break-words">{item.horse_name} · {item.kind_label}</div>
                           {item.medication && <div className="text-[13px] text-equine-inkMuted break-words">{[item.medication.name, item.medication.dosage, item.medication.frequency].filter(Boolean).join(" · ")}</div>}
                           {item.text && <p className="text-[13px] text-equine-ink whitespace-pre-wrap break-words mt-1">{item.text}</p>}
+                          {item.on_medication_list && <p className="text-[13px] text-equine-inkMuted mt-1" data-testid={`recommendation-on-list-${item.id}`}>The barn added it to its medication list.</p>}
                           {item.decline_explanation && <p className="text-[13px] text-equine-ink mt-1" data-testid={`recommendation-why-${item.id}`}>Their reason: {item.decline_explanation}</p>}
                         </div>
                         <StatusPill tone={tone}>{label}</StatusPill>

@@ -29,6 +29,7 @@ scoping and the ``archived_at`` rule are applied by the route, not here.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import re
@@ -58,6 +59,73 @@ CONTENT_TYPES = {
 SECRET_KEY_PATTERN = re.compile(r"(password|secret|token|api_key|apikey|_hash$|^hash$|private_key|client_secret)", re.I)
 # Keys that are internal plumbing rather than business-record columns.
 INTERNAL_KEYS = frozenset({"_id", "tenant_id"})
+# Lead ruling 4b (11 Nov 2026): owners and staff never read a provider's account id. A provider is named by name and
+# role; their account id stays out of every report, at any depth (an assignment, a provider row, an invoice, a
+# medication order's source), whatever the collection or path.
+PROVIDER_ACCOUNT_KEYS = frozenset({"provider_user_id", "provider_user_ids"})
+
+
+def _withheld(key: str) -> bool:
+    return key in INTERNAL_KEYS or key in PROVIDER_ACCOUNT_KEYS or bool(SECRET_KEY_PATTERN.search(key))
+
+
+_STAMPS = ("id", "created_at", "updated_at")
+# FF-37 export fences (lead, 11 Nov 2026): a report of health or financial records releases only the fields the
+# people who may read them already see on their screens, never "every stored field". Rows are free-form (a module
+# record's ``data`` takes any key a client sends), so a field that is not named here never leaves, and new fields
+# stay out until someone adds them on purpose. Shared by the family exports, the custom-builder file and the legacy
+# manifest (routes/report_exports.py, routes/backlog.py). Account ids (``created_by``, ``recorded_by``, a
+# correction's ``by_user_id``) are not on those screens, so they are not here.
+ALLOWED_FIELDS: Dict[str, Tuple[str, ...]] = {
+    # Finance. Owner and provider invoices have their own projection (core/financial_report_projection.py).
+    # A refund or dispute can leave ``status`` as it was, so their own fields stay, or a refunded payment would read
+    # as paid in full: Stripe's webhooks (routes/subscriptions_webhook_handlers.py) and an admin refund
+    # (routes/admin_billing_actions.py) each record it under their own names.
+    "payments": ("id", "subscription_id", "amount_cents", "currency", "status", "processed_at",
+                 "stripe_payment_intent_id", "failure_message", "stripe_amount_refunded_cents", "stripe_refunded_at",
+                 "refunded_amount_cents", "last_refunded_at", "stripe_dispute_status", "stripe_disputed_at"),
+    "expenses": _STAMPS + ("vendor", "category", "amount", "currency", "spent_at", "expense_date", "receipt_url",
+                           "notes", "status",
+                           # FF-36-R005 (Finance, 11 Nov): what the Expenses screen and the financial dashboard show
+                           # for a corrected expense: its original amount and currency and which version that is
+                           # (ORIGINAL_SHOWN), how many corrections, and whether it was reviewed. Server-written
+                           # fields only (see SERVER_FIELDS). The corrections themselves are not on a screen.
+                           "original", "correction_count", "review_status"),
+    "payment_profiles": _STAMPS + ("owner_name", "provider", "autopay_status", "customer_ref", "notes"),
+    "recurring_billing_rules": _STAMPS + ("name", "owner_name", "horse_name", "amount", "frequency",
+                                          "next_run_date", "status"),
+    # Health.
+    "health_reminders": _STAMPS + ("horse_name", "reminder_type", "due_date", "provider", "status", "notes"),
+    "health_documents": _STAMPS + ("horse_name", "document_type", "document_url", "shared_with", "expires_at",
+                                   "notes"),
+    # Module records and the care engine's farrier visits share the collection.
+    "farrier_history": _STAMPS + ("horse_id", "horse_name", "farrier_name", "service_type", "scheduled_at",
+                                  "completed_at", "status", "notes", "date", "shoes_on", "cost", "next_visit_due",
+                                  "trim_notes"),
+    "medication_administration_logs": _STAMPS + ("horse_name", "medication_name", "dosage", "administered_at",
+                                                 "administered_by", "status", "notes", "corrections"),
+    "injury_lameness_cases": _STAMPS + ("horse_name", "case_title", "severity", "observed_at", "status",
+                                        "care_plan", "notes"),
+    "weight_condition_entries": _STAMPS + ("horse_name", "recorded_at", "weight_lbs", "body_condition", "notes"),
+    # Providers: named by name and role (category), never by account (PROVIDER_ACCOUNT_KEYS).
+    "service_providers": ("id", "name", "company", "category", "provider_type", "email", "phone", "address", "notes",
+                          "is_primary_for_barn", "status", "created_at"),
+    "horse_provider_assignments": ("id", "horse_id", "provider_id", "provider_name", "category", "status",
+                                   "interval_days", "is_primary_for_horse", "last_service_date", "next_due_date",
+                                   "notes", "created_at"),
+    # FF-37-R011: these drafts come from fixed rules, so the number they carry is not a confidence; it is not exported.
+    "automation_suggestions": _STAMPS + ("suggestion_type", "subject", "summary", "status"),
+}
+# What a dose correction shows on screen: when, what, why, and the values before and after; not who (an account id).
+CORRECTION_FIELDS = ("at", "action", "reason", "before", "after")
+# Fields only the server writes, kept beside a record's ``data``. A same-named key a client typed into ``data`` never
+# stands in for them in a report: it is dropped, and the record's own field (when there is one) is used.
+SERVER_FIELDS: Dict[str, Tuple[str, ...]] = {
+    "expenses": ("original", "correction_count", "review_status"),   # FF-36-R005
+}
+# An expense's kept original shows only what its screens show: the amount, its currency and which version it is
+# (FF-36-R005). Anything else kept in it, such as the account that saved it, never leaves.
+ORIGINAL_SHOWN = ("amount", "currency", "basis")
 
 MAX_ROWS_PER_SOURCE = 2000
 MAX_CELL_CHARS = 2000
@@ -102,7 +170,7 @@ FAMILIES: Dict[str, Family] = {
             Source("payments", "Payments", "payments", "financial:read",
                    ("id", "subscription_id", "amount_cents", "status", "processed_at", "stripe_payment_intent_id")),
             Source("expenses", "Expenses", "expenses", "financial:read",
-                   ("id", "vendor", "category", "amount", "expense_date", "status", "notes", "created_at")),
+                   ("id", "vendor", "category", "amount", "spent_at", "expense_date", "status", "notes", "created_at")),
             Source("provider_invoices", "Provider invoices", "provider_invoices", "financial:read",
                    ("id", "billed_by", "provider_name", "horse_name", "owner_id", "status", "total",
                     "platform_fee_cents", "paid_at", "created_at")),
@@ -113,9 +181,9 @@ FAMILIES: Dict[str, Family] = {
         "Service providers, their horse assignments, service requests, and the invoices they issued.",
         [
             Source("service_providers", "Service providers", "service_providers", "operations:read",
-                   ("id", "name", "provider_type", "email", "phone", "status", "created_at")),
+                   ("id", "name", "category", "provider_type", "email", "phone", "status", "created_at")),
             Source("horse_provider_assignments", "Horse assignments", "horse_provider_assignments",
-                   "operations:read", ("id", "horse_id", "provider_user_id", "provider_id", "category", "status",
+                   "operations:read", ("id", "horse_id", "provider_id", "provider_name", "category", "status",
                                        "created_at")),
             Source("service_requests", "Service requests", "service_requests", "operations:read",
                    ("id", "horse_id", "provider_id", "category", "status", "requested_for", "created_at")),
@@ -133,11 +201,13 @@ FAMILIES: Dict[str, Family] = {
             Source("health_reminders", "Vaccines & Coggins", "health_reminders", "health:read",
                    ("id", "horse_name", "reminder_type", "due_date", "provider", "status", "notes")),
             Source("farrier_history", "Farrier history", "farrier_history", "health:read",
-                   ("id", "horse_name", "farrier_name", "scheduled_at", "completed_at", "service_type", "status")),
+                   ("id", "horse_name", "farrier_name", "scheduled_at", "completed_at", "service_type", "status",
+                    "notes")),
             Source("medication_logs", "Medication logs", "medication_administration_logs", "health:read",
-                   ("id", "horse_name", "medication_name", "dosage", "administered_at", "administered_by", "status")),
+                   ("id", "horse_name", "medication_name", "dosage", "administered_at", "administered_by", "status",
+                    "notes")),
             Source("injury_cases", "Injury & lameness", "injury_lameness_cases", "health:read",
-                   ("id", "horse_name", "case_title", "severity", "status", "created_at")),
+                   ("id", "horse_name", "case_title", "severity", "observed_at", "status", "care_plan", "created_at")),
         ],
     ),
     "task": Family(
@@ -192,8 +262,7 @@ def family_view(fam: Family) -> Dict[str, Any]:
 
 def sanitize_value(value: Any) -> Any:
     if isinstance(value, dict):
-        return {str(k): sanitize_value(v) for k, v in value.items()
-                if str(k) not in INTERNAL_KEYS and not SECRET_KEY_PATTERN.search(str(k))}
+        return {str(k): sanitize_value(v) for k, v in value.items() if not _withheld(str(k))}
     if isinstance(value, (list, tuple)):
         return [sanitize_value(v) for v in value]
     return value
@@ -222,15 +291,61 @@ def flatten_record(record: Dict[str, Any]) -> Dict[str, Any]:
     name only when the top-level one is empty."""
     out: Dict[str, Any] = {}
     for key, value in (record or {}).items():
-        if key in INTERNAL_KEYS or SECRET_KEY_PATTERN.search(key) or key == "data":
+        if key == "data" or _withheld(key):
             continue
         out[key] = value
-    for key, value in ((record or {}).get("data") or {}).items():
-        if key in INTERNAL_KEYS or SECRET_KEY_PATTERN.search(key):
+    data = (record or {}).get("data")
+    for key, value in (data if isinstance(data, dict) else {}).items():
+        if _withheld(key):
             continue
         if key not in out or out[key] in (None, ""):
             out[key] = value
     return out
+
+
+def fence_fields(collection: Optional[str], fields: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep only a fenced collection's allowed fields (``ALLOWED_FIELDS``); any other collection's fields pass."""
+    allowed = ALLOWED_FIELDS.get(collection or "")
+    if allowed is None:
+        return fields
+    out = {key: fields[key] for key in allowed if key in fields}
+    if isinstance(out.get("original"), dict):
+        out["original"] = {k: out["original"][k] for k in ORIGINAL_SHOWN if k in out["original"]}
+    if isinstance(out.get("corrections"), list):
+        # A correction's before and after hold whichever record fields changed; only allowed ones are shown here.
+        out["corrections"] = [{k: ({f: v for f, v in c[k].items() if f in allowed} if isinstance(c[k], dict) else c[k])
+                               for k in CORRECTION_FIELDS if k in c}
+                              for c in out["corrections"] if isinstance(c, dict)]
+    return out
+
+
+def _issuer_named_by_kind(fields: Dict[str, Any]) -> Dict[str, Any]:
+    # A provider invoice's projection names its issuer by account (core/billing_projection.py: issuer_id is the
+    # provider's user id). The report keeps the kind and the provider's name, not the account (ruling 4b).
+    if fields.get("issuer_kind") == "provider":
+        return {k: v for k, v in fields.items() if k != "issuer_id"}
+    return fields
+
+
+def with_server_fields(collection: Optional[str], record: Dict[str, Any], fields: Dict[str, Any]) -> Dict[str, Any]:
+    """``fields`` with the collection's server-only fields taken from the record itself, never from typed data."""
+    names = SERVER_FIELDS.get(collection or "", ())
+    if not names:
+        return fields
+    out = {k: v for k, v in fields.items() if k not in names}
+    out.update({k: (record or {})[k] for k in names if k in (record or {})})
+    return out
+
+
+def report_view(collection: Optional[str], record: Dict[str, Any]) -> Dict[str, Any]:
+    """One record as a report may show it: flattened (secrets, internals and provider account ids dropped), then
+    held to the collection's allowed fields when it has them. Report filters match this view too, so a filter on a
+    field the report withholds matches nothing rather than telling which rows hold a guessed value."""
+    return fence_fields(collection, _issuer_named_by_kind(with_server_fields(collection, record, flatten_record(record))))
+
+
+def fenced_records(collection: Optional[str], records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [report_view(collection, r) for r in records]
 
 
 def sheet_from_records(title: str, records: Iterable[Dict[str, Any]], preferred: Sequence[str] = (),
@@ -245,6 +360,20 @@ def sheet_from_records(title: str, records: Iterable[Dict[str, Any]], preferred:
     return Sheet(title=title, columns=columns, rows=rows, source_key=source_key, collection=collection)
 
 
+def rows_digest(sheets: Sequence[Sheet]) -> str:
+    """FF-37-R011 (``report_release_integrity``): one digest of what a report released, whatever its format: each
+    sheet's title, columns and cells in order, as canonical JSON. The same rows give the same digest in an Excel file,
+    a PDF and a manifest, so a file someone holds can be checked against the audit entry of its release."""
+    payload = [{"title": s.title, "columns": list(s.columns), "rows": s.rows} for s in sheets if not s.is_context]
+    text = json.dumps(payload, sort_keys=True, ensure_ascii=True, separators=(",", ":"), default=str)
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def bytes_digest(content: bytes) -> str:
+    """The sha256 of the exact bytes released."""
+    return "sha256:" + hashlib.sha256(content).hexdigest()
+
+
 def context_lines(context: Dict[str, Any]) -> List[str]:
     lines = ["Report selection and coverage (" + context["version"] + ")",
              "Effective criteria: " + json.dumps(context["criteria"], sort_keys=True, ensure_ascii=True),
@@ -255,6 +384,8 @@ def context_lines(context: Dict[str, Any]) -> List[str]:
              "Coverage: " + context["coverage_state"], "Totals: " + context["totals_basis"],
              "Skipped sources: " + (", ".join(context["skipped_sources"]) or "None"),
              context["pdf_cell_text"]]
+    if context.get("rows_digest"):
+        lines.append("Rows digest: " + context["rows_digest"])
     lines.extend(json.dumps(source, sort_keys=True, ensure_ascii=True) for source in context["sources"])
     return lines
 

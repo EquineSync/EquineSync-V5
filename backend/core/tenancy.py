@@ -120,6 +120,13 @@ def make_require_active_facility(db, get_current_user):
         # "") falls through to the facility gate.
         if _platform_role(user) in PLATFORM_ROLES and _privileged_ok(user):
             return user  # P01-D (D-03): the bypass needs a privileged session
+        # Founder, 10 Nov 2026 ("we need to collect payment info before access is granted"): a self-serve horse owner
+        # whose own workspace has no paid plan in force is refused here, before the ghost-barn and dunning paths below
+        # (their workspace often has no barns row yet, and the horse-owner dunning carve-out is for paying customers).
+        # Pure check first, so only that account pays the reads. PAYWALL_GATE_DISABLED=1 turns it off (core/paywall_gate).
+        from core import paywall_gate
+        if paywall_gate.applies_to(user) and not await paywall_gate.has_paid(db, user):
+            raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
         barn_id = user.get("barn_id") or resolve_barn_id(user)
         if not barn_id:
             return user
