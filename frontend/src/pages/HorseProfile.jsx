@@ -32,6 +32,7 @@ import HorseHelp from "../components/HorseHelp";
 import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
+import MedicationOrderEntry from "../components/MedicationOrderEntry";
 
 const TAB_SLUGS = { "Care Ledger": "care", "Leasee access": "leasee", "Ledger access": "ledger" };
 const tabSlug = (t) => TAB_SLUGS[t] || t.toLowerCase();
@@ -214,6 +215,9 @@ function HorseProfileBody({id,user}) {
           </Card>
         </div>
       )}
+      {/* C54 quick entry: offered only where the server says this person may order for this horse. */}
+      {tab === "Medications" && <MedicationOrderEntry key={id} horseId={horse.id || id} requestConfig={requestConfig}
+        onCreated={(order) => setMeds((m) => [order, ...(m || [])])} />}
       {tab === "Medications" && <List items={meds} failed={failedLists.meds} onRetry={retry} render={(m) => <Row title={m.name} sub={[m.dosage, m.frequency, m.route].filter(Boolean).join(" · ")} right={m.prescribing_vet} />} />}
       {tab === "Care Ledger" && <Card><CareLedgerTab key={id} horseId={id} /></Card>}
       {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} /></Card>}

@@ -124,6 +124,59 @@ def check_correction(task: Mapping[str, Any], before: Optional[str], after: str)
                                              "recorded too."})
 
 
+# ---------------- the words where a dose is read (slice 3) ----------------
+
+_EVENT_OUTCOME = {"task.completed": "outcome", "task.skipped": "outcome", "task.partial_recorded": "outcome",
+                  "task.outcome_corrected": "after"}
+
+
+def word_for_event(event: Mapping[str, Any]) -> Optional[str]:
+    """The C58 word for a medication task's event, where the switch is on; None for anything else."""
+    if not (enabled() and event.get("category") == CATEGORY):
+        return None
+    key = _EVENT_OUTCOME.get(event.get("event_type"))
+    if not key:
+        return None
+    value = (event.get("payload_snapshot") or {}).get(key)
+    if value is None and event.get("event_type") == "task.completed":
+        value = "done"   # a completion recorded before outcomes were explicit was a done
+    return WORDS.get(value) if value is not None else None
+
+
+def decorate_events(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Adds outcome_word to medication events (in place) where the switch is on; a dormant read is shaped as before."""
+    if enabled():
+        for item in items:
+            said = word_for_event(item)
+            if said:
+                item["outcome_word"] = said
+    return items
+
+
+async def decorate_tasks(db, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Adds dose_word to each medication task a live completion closed or progressed, where the switch is on."""
+    if not enabled():
+        return items
+    ids = [t["id"] for t in items if t.get("category") == CATEGORY and t.get("status") in
+           ("completed", "skipped", "in_progress") and t.get("id")]
+    if not ids:
+        return items
+    from core.care_task_outcomes import PROGRESS_FIELD
+    closing: Dict[str, str] = {}
+    progress: Dict[str, str] = {}
+    async for row in db.task_completions.find({"task_id": {"$in": ids}, "voided": {"$ne": True}},
+                                              {"_id": 0, "task_id": 1, "outcome": 1, "server_received_at": 1,
+                                               PROGRESS_FIELD: 1}).sort("server_received_at", 1):
+        # The record that closed the task says what happened; while it is open, the latest progress record does.
+        (progress if row.get(PROGRESS_FIELD) else closing)[row["task_id"]] = row.get("outcome") or "done"
+    for t in items:
+        said = closing.get(t.get("id")) if t.get("status") != "in_progress" else progress.get(t.get("id"))
+        said = said or closing.get(t.get("id")) or progress.get(t.get("id"))
+        if said:
+            t["dose_word"] = word(said)
+    return items
+
+
 # ---------------- an error tells the people C58 names ----------------
 
 async def _vets_with_a_grant(db, horse: Mapping[str, Any]) -> List[str]:

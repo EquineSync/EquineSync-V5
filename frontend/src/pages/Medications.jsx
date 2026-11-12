@@ -100,7 +100,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
   // The old buttons show only where the switch was said to be off: ask again before recording without an amount.
   const whenOff = (record) => async () => { if (await confirmOff()) record(); };
   const [recording, setRecording] = useState(false);
-  // The word this person just saved, for this visit: task rows carry a status, not the word (slice 3 reads it back).
+  // The word this person just saved, until the list's own word (dose_word, from the server) arrives.
   const [recorded, setRecorded] = useState(null);
   const done = task.status === "completed" || task.status === "skipped";
   const payload = task.payload || {};
@@ -148,8 +148,10 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
         </span>
       )}
       {done ? (
-        <StatusPill tone={recorded ? (recorded.outcome === "done" ? "success" : "warning") : refusedBefore ? "warning" : "success"} dot>
-          {recorded?.word || (refusedBefore ? "skipped" : "given")}
+        <StatusPill tone={task.dose_word ? (task.dose_word === "administered" ? "success" : "warning")
+          : recorded ? (recorded.outcome === "done" ? "success" : "warning")
+          : refusedBefore ? "warning" : "success"} dot>
+          {task.dose_word || recorded?.word || (refusedBefore ? "skipped" : "given")}
         </StatusPill>
       ) : rules ? (
         !recording && (

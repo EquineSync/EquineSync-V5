@@ -10,16 +10,19 @@ import { api, fmtDate, activeBarn } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import useRegisteredEditor from "../hooks/useRegisteredEditor";
 import usePrivateAttachments from "../hooks/usePrivateAttachments";
+import { DOCUMENT_UPLOAD, documentFileProblem, documentUploadHint } from "../lib/uploadLimits";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
 import { CERTIFICATE_DOCUMENT_KIND } from "./CertificateVetName";
 import DocumentRemovalConfirm from "./DocumentRemovalConfirm";
 import { removedToast } from "../lib/documentRemoval";
 
-const ACCEPT = "application/pdf,image/jpeg,image/png";
 
 // FF-10-R007 slice 3 (CARE_DOCUMENT_REVIEW_ENABLED): where a document stands, as the API reports it. A document from
 // before the lane has no review and reads "Not reviewed". Accepting means it was received and its dates recorded.
+// FF-31-R012: each row's buttons name the document they act on.
+const docName = (d) => d.title || d.kind_label || d.filename || "document";
+
 const reviewText = (d) => {
   if (d.review?.state === "accepted") return `Reviewed by ${d.review.reviewed_by_name || "barn staff"}${d.review.reviewed_at ? ` on ${fmtDate(d.review.reviewed_at)}` : ""}`;
   if (d.review?.state === "awaiting") return "Awaiting review";
@@ -258,9 +261,10 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
           </label>
           {data?.review_required && <label className="text-[11px] text-equine-inkMuted flex items-center gap-1.5 min-h-9"><input type="checkbox" checked={form.expiry === "unknown"} onChange={(e) => setForm({ ...form, expiry: e.target.checked ? "unknown" : "", expires_at: e.target.checked ? "" : form.expires_at })} data-testid={`${testid}-expiry-unknown`} /> Expiry unknown</label>}
           <div className="flex items-end gap-2">
-            <input type="file" accept={ACCEPT} disabled={!files.ready || files.busy} onChange={async e=>{const chosen=e.target.files?.[0];e.target.value="";if(chosen){try{setFile(await files.preserve(chosen));}catch(err){toast.error(err.message);}}}} className="text-[12px]" data-testid={`${testid}-file`} />
+            <input type="file" accept={DOCUMENT_UPLOAD.accept} aria-label={`Document file (${documentUploadHint})`} aria-describedby={`${testid}-file-hint`} disabled={!files.ready || files.busy} onChange={async e=>{const chosen=e.target.files?.[0];e.target.value="";const problem=documentFileProblem(chosen);if(problem){toast.error(problem);return;}if(chosen){try{setFile(await files.preserve(chosen));}catch(err){toast.error(err.message);}}}} className="text-[12px]" data-testid={`${testid}-file`} />
             <button type="submit" disabled={busy || uploadEditor.disabled || files.busy} className="btn-primary text-[12px] disabled:opacity-50" data-testid={`${testid}-upload`}>{busy ? "Adding" : "Add"}</button>
           </div>
+          <p id={`${testid}-file-hint`} className="md:col-span-3 text-[11px] text-equine-inkMuted" data-testid={`${testid}-file-hint`}>{documentUploadHint}</p>
         </form></fieldset>
       )}
 
@@ -293,24 +297,24 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
               <div className="flex gap-2 shrink-0">
                 {d.status === "uploaded" && (
                   <>
-                    <button type="button" onClick={() => open(d)} data-testid={`${testid}-open-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1"><Download className="w-3 h-3" />Open</button>
-                    {data?.viewer !== "minor_owner" && <button type="button" onClick={() => share(d)} data-testid={`${testid}-share-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1"><LinkIcon className="w-3 h-3" />Share link</button>}
+                    <button type="button" onClick={() => open(d)} aria-label={`Open ${docName(d)}`} data-testid={`${testid}-open-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1"><Download className="w-3 h-3" />Open</button>
+                    {data?.viewer !== "minor_owner" && <button type="button" onClick={() => share(d)} aria-label={`Share link to ${docName(d)}`} data-testid={`${testid}-share-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1"><LinkIcon className="w-3 h-3" />Share link</button>}
                   </>
                 )}
                 {data?.can_review && d.status === "uploaded" && d.review?.state !== "accepted" && !d.filed_by_viewer && (
-                  <button type="button" disabled={Boolean(accepting)} onClick={() => accept(d)} data-testid={`${testid}-accept-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-ink border border-equine-sage/30 rounded disabled:opacity-40">Accept</button>
+                  <button type="button" disabled={Boolean(accepting)} onClick={() => accept(d)} aria-label={`Accept ${docName(d)}`} data-testid={`${testid}-accept-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-ink border border-equine-sage/30 rounded disabled:opacity-40">Accept</button>
                 )}
                 {data?.can_decline && d.status === "uploaded" && !d.filed_by_viewer && (
-                  <button type="button" onClick={() => { setReasonFor({ id: d.id, action: "decline" }); setReason(""); }} data-testid={`${testid}-decline-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-clay border border-equine-silver/15 rounded">Decline</button>
+                  <button type="button" onClick={() => { setReasonFor({ id: d.id, action: "decline" }); setReason(""); }} aria-label={`Decline ${docName(d)}`} data-testid={`${testid}-decline-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-clay border border-equine-silver/15 rounded">Decline</button>
                 )}
                 {data?.can_revoke && (d.status === "uploaded" || d.status === "declined") && (
-                  <button type="button" onClick={() => { setReasonFor({ id: d.id, action: "revoke" }); setReason(""); }} data-testid={`${testid}-revoke-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-inkMuted border border-equine-silver/15 rounded">Revoke</button>
+                  <button type="button" onClick={() => { setReasonFor({ id: d.id, action: "revoke" }); setReason(""); }} aria-label={`Revoke ${docName(d)}`} data-testid={`${testid}-revoke-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-inkMuted border border-equine-silver/15 rounded">Revoke</button>
                 )}
                 {data?.can_correct && (d.status === "uploaded" || d.status === "declined") && (!data.can_correct_staff_filed_only || d.staff_may_correct) && (
-                  <button type="button" onClick={() => { setCorrecting(d); setCorrectionReason(""); }} data-testid={`${testid}-correct-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded">Correct</button>
+                  <button type="button" onClick={() => { setCorrecting(d); setCorrectionReason(""); }} aria-label={`Correct ${docName(d)}`} data-testid={`${testid}-correct-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded">Correct</button>
                 )}
                 {data?.can_archive && (
-                  <button type="button" onClick={() => setRemoving(d)} data-testid={`${testid}-archive-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-inkMuted border border-equine-silver/10 rounded inline-flex items-center gap-1"><Trash2 className="w-3 h-3" />Remove</button>
+                  <button type="button" onClick={() => setRemoving(d)} aria-label={`Remove ${docName(d)}`} data-testid={`${testid}-archive-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-inkMuted border border-equine-silver/10 rounded inline-flex items-center gap-1"><Trash2 className="w-3 h-3" />Remove</button>
                 )}
               </div>
             </li>

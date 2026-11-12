@@ -130,6 +130,17 @@ def _projection(doc: Dict[str, Any]) -> Dict[str, Any]:
     return project_document_record(doc, include_provider_refs=False)
 
 
+def _manager_request_row(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Barn management's list row. FF-30-R006 (behind COMMS_FEATURES=docusign_send): a request sent to each
+    guardian also says how many copies went and how many did not (counts, never who), so the rest can be sent."""
+    from core import docusign_envelopes, guardian_envelopes  # call time: harnesses stub core modules
+    projected = _projection(doc)
+    summary = guardian_envelopes.copy_summary(doc) if docusign_envelopes.enabled() else None
+    if summary:
+        projected["guardian_copies"] = summary
+    return projected
+
+
 def _owner_document_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
     projected = _projection(doc)
     return {
@@ -504,7 +515,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             barn_filter(user, {"guardian_envelope_of": {"$exists": False}}),
             {"_id": 0},
         ).sort("created_at", -1).to_list(500)
-        return {"requests": [_projection(row) for row in rows]}
+        return {"requests": [_manager_request_row(row) for row in rows]}
 
     @router.post("/document-signatures/requests")
     async def create_document_request(

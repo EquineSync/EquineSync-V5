@@ -296,7 +296,10 @@ def test_owner_ends_any_access_and_revocation_is_not_retroactive(_quiet_audit):
     r = _client(db, OWNER).post(f"/api/horses/h-bella/ledger-access/{gid}/revoke", json={"reason": "Changed vets"})
     assert r.status_code == 200, r.text
     g = r.json()["grant"]
-    assert g["status"] == "revoked" and g["revoked_by_user_id"] == "owner-1" and g["revoke_reason"] == "Changed vets"
+    assert g["status"] == "revoked" and g["revoke_reason"] == "Changed vets"
+    # who revoked stays on the record; the answer carries no account ids (the lead, 11 Nov 2026)
+    assert "revoked_by_user_id" not in g
+    assert next(x for x in db.horse_access_grants.rows if x["id"] == gid)["revoked_by_user_id"] == "owner-1"
     assert g["history"][-1]["event"] == "revoked" and g["history"][-1]["retained"]["authored_records"] is True
     assert _horse(db)["ledger_viewer_user_ids"] == []
     # Forward access ends; what the vet holds stays exactly as it was.

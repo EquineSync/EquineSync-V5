@@ -15,6 +15,11 @@ export const authorizationSummary = (a) => {
   return `Authorized up to ${a.currency || "USD"} ${Number(a.max_amount || 0).toLocaleString()}${a.call_owner_first ? ", try the owner first" : ", no need to reach the owner first"}${a.conditions ? ` · ${a.conditions}` : ""}`;
 };
 
+// FF-10-R008, where CARE_EMERGENCY_AUTHORITY_ENABLED is on (the read then carries `state`): who set it and in what
+// capacity, and that it predates the horse's latest change of owner. Whether it still holds then is founder C5.
+const SET_AS = { owner: " as the owner", guardian: " as the owner's guardian" };
+export const setByLine = (a) => `Set ${fmtDate(a.updated_at)} by ${a.updated_by_name || "someone no longer named"}${SET_AS[a.set_as] || ""}`;
+
 export default function EmergencyVetAuthorizationCard({ horseId, className = "" }) {
   const [data, setData] = useState(null);
   const [editing, setEditing] = useState(false);
@@ -29,6 +34,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   const load = useCallback(() => read(`/horses/${horseId}/emergency-authorization`).then((r) => setData(r.data)).catch(() => setData(null)), [horseId, read]);
   useEffect(() => { load(); }, [load]);
   if (!data) return null;
+  const stale = data.state === "set_before_owner_change";
   // "ready" means nothing is held. A saved authorization keeps its private copy, and saying so straight after the save would
   // read as if it hadn't happened; any other time a closed card can hold a draft someone kept on purpose, which is theirs to see.
   const status = editor.recovery?.status;
@@ -53,8 +59,13 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
           <div className="text-equine-ivory" data-testid="emergency-authorization-summary">{authorizationSummary(data)}</div>
           {data.preferred_vet && <div className="text-equine-inkMuted mt-1">Preferred vet: {data.preferred_vet}{data.preferred_vet_phone ? ` · ${data.preferred_vet_phone}` : ""}</div>}
           {data.notes && <div className="text-equine-inkMuted mt-1">{data.notes}</div>}
-          {data.updated_at && <div className="text-[12px] text-equine-inkMuted mt-1">Set {fmtDate(data.updated_at)} by {data.updated_by_name}</div>}
-          {data.can_edit && <button type="button" onClick={begin} data-testid="emergency-authorization-edit" className="btn-secondary text-[12px] !py-2 !px-3 mt-3">{data.set ? "Update" : "Set authorization"}</button>}
+          {data.updated_at && <div className="text-[12px] text-equine-inkMuted mt-1" data-testid="emergency-authorization-set-by">{data.state ? setByLine(data) : `Set ${fmtDate(data.updated_at)} by ${data.updated_by_name}`}</div>}
+          {stale && (
+            <p className="text-[12.5px] text-equine-clay mt-2" data-testid="emergency-authorization-stale">
+              Set before this horse changed owners on {fmtDate(data.owner_changed_at)}. The current owner hasn't confirmed it.
+            </p>
+          )}
+          {data.can_edit && <button type="button" onClick={begin} data-testid="emergency-authorization-edit" className="btn-secondary text-[12px] !py-2 !px-3 mt-3">{stale ? "Review and confirm" : data.set ? "Update" : "Set authorization"}</button>}
         </div>
       ) : (
         <form onSubmit={save} className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="emergency-authorization-form">

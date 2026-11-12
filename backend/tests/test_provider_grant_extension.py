@@ -61,7 +61,8 @@ def test_the_owner_extends_a_providers_access_in_place(_quiet_audit):
     assert hlg.parse_iso(after["ends_at"]) == LATER and after["redactions"] == grant["redactions"]
     last = after["history"][-1]
     assert last["event"] == "extended" and hlg.parse_iso(last["previous_ends_at"]) == END
-    assert hlg.parse_iso(last["ends_at"]) == LATER and last["actor_user_id"] == OWNER["id"]
+    assert hlg.parse_iso(last["ends_at"]) == LATER and "actor_user_id" not in last   # no account ids in the answer
+    assert _row(db, grant["id"])["history"][-1]["actor_user_id"] == OWNER["id"]      # the record keeps who did it
     [audited] = [a for a in _quiet_audit if a["action"] == "ledger_grant.extended"]
     assert audited["resource_id"] == grant["id"] and hlg.parse_iso(audited["metadata"]["ends_at"]) == LATER
     told = [n for n in db.notifications.rows if n.get("event_type") == "ledger_grant.extended"]
