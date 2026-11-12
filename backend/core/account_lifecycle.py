@@ -35,6 +35,8 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from fastapi import HTTPException
+
 from core.minor_safety import (
     GUARDIAN_LINK_ACTIVE,
     MINOR_STATUS_ADULT,
@@ -459,8 +461,9 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
                   shape=lambda r: _without(r, _RIDER_WITHHELD))
     # Bills the person pays, not the ones they raised for others, and only the ones the app shows them as payer: never a
     # draft (the barn's unsent work), nor a bill whose payer assignment no longer resolves to them
-    # (core.billing_responsibility.can_read_personal); a trainer-program bill is theirs when it is addressed to them
-    # and sent, as its owner view reads it (core/trainer_invoice_operations.py).
+    # (core.billing_responsibility.can_read_personal). A trainer-program bill addressed to them and sent is exported as
+    # theirs: they were charged it. This is wider than its in-app owner view (core/trainer_invoice_operations.py), which
+    # also re-checks the agreement and, for a minor, the guardian link; only the payer's own fields are exported.
     from core import billing_responsibility as br
     from core.trainer_billing_authority import program_bound
 
@@ -471,8 +474,8 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
             return True
         try:
             return await br.can_read_personal(db, user, row)
-        except Exception:   # a minor account pays no bills (billing_access.require_not_minor)
-            return False
+        except HTTPException:   # a minor account pays no bills (billing_access.require_not_minor); any other error
+            return False        # fails the export rather than silently dropping a bill
 
     # owner_id is the payer on every bill a writer makes (nothing writes a bill_to_user_id).
     bills = await db.invoices.find({**in_barn, "owner_id": uid}, {"_id": 0}).to_list(EXPORT_CAP + 1) if uid else []
