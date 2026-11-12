@@ -125,6 +125,13 @@ export default function Settings() {
         </div>
       </Card>
 
+      <Card className="mt-6" data-testid="settings-your-data">
+        <h3 className="font-display text-2xl text-equine-ivory">Account</h3>
+        <div className="flex gap-4 flex-wrap mt-3">
+          <Link to="/settings/delete-account" className="underline" data-testid="settings-delete-account">Delete account</Link>
+        </div>
+      </Card>
+
       <Card className="mt-6">
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex-1 min-w-[260px]">

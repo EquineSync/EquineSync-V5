@@ -68,6 +68,7 @@ export default function SubscriptionBilling() {
 }
 
 function SubscriptionBillingWorkspace() {
+  const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [me, setMe] = useState(null);          // { barn_id, subscription }
@@ -312,6 +313,13 @@ function SubscriptionBillingWorkspace() {
           </button>
         }
       />
+
+      {user?.payment_required === true && (
+        <p className="mb-6 text-[13.5px] text-equine-inkMuted" data-testid="subscription-leave-note">
+          Not ready to choose a plan? You can{" "}
+          <Link to="/settings/delete-account" className="underline">delete your account</Link>.
+        </p>
+      )}
 
       {err && (
         <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">

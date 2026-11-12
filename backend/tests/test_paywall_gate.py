@@ -503,3 +503,42 @@ def test_every_signed_in_page_sits_behind_the_payment_gate():
     assert len(blocks) >= 4
     ungated = [b[:60] for b in blocks if not (b.startswith("<PaymentGate>") and b.endswith("</PaymentGate>"))]
     assert not ungated, ungated
+
+
+# --- leaving without paying (lead, 12 Nov 2026) -------------------------------------------------------------------
+# Someone who signs up and decides not to pay must be able to sign out, take their records and delete their account.
+# Each call is made by an owner the gate refuses, and the product stays refused, so the 200 is the route's, not a
+# gate that let them in.
+
+def _gated(client, monkeypatch):
+    monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
+    r = _signup_response(client)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    headers = {"Authorization": f"Bearer {body['token']}"}
+    assert client.get(PRODUCT, headers=headers).status_code == 402
+    return body, headers
+
+
+def test_a_gated_owner_can_sign_out(client, isolated_app_database, monkeypatch):
+    body, headers = _gated(client, monkeypatch)
+    r = client.post("/api/auth/logout", headers=headers, json={"refresh_token": body["refresh_token"]})
+    assert r.status_code == 200, r.text
+    assert client.post("/api/auth/refresh", json={"refresh_token": body["refresh_token"]}).status_code == 401
+
+
+def test_a_gated_owner_can_export_their_records(client, isolated_app_database, monkeypatch):
+    body, headers = _gated(client, monkeypatch)
+    r = client.get("/api/account/export", headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["account"]["email"] == body["user"]["email"]
+    assert client.get(PRODUCT, headers=headers).status_code == 402
+
+
+def test_a_gated_owner_can_delete_their_account(client, isolated_app_database, monkeypatch):
+    body, headers = _gated(client, monkeypatch)
+    r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["user_id"] == body["user"]["id"]
+    again = client.post("/api/auth/login", json={"email": body["user"]["email"], "password": "securepass1"})
+    assert again.status_code in (401, 403), again.text
