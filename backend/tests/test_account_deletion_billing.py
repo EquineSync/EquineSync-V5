@@ -18,6 +18,11 @@ from _signup_fixtures import signup_fields
 from core.billing_workspace import personal_workspace_id
 
 
+class _Missing(Exception):
+    """Stripe's definite "No such customer/subscription" (InvalidRequestError, code resource_missing, HTTP 404)."""
+    code, http_status = "resource_missing", 404
+
+
 class _Stripe:
     """Stripe's subscriptions as Stripe holds them. ``outcomes`` answers each cancel in turn: "ok" (cancelled), "raise"
     (the call fails and nothing changed), "lost" (Stripe cancelled it but the reply was lost) or "not_cancelled"."""
@@ -27,12 +32,15 @@ class _Stripe:
         self.cancels, self.retrieves, self.lists = [], [], []
         self.read_fails = self.retrieve_fails = False
         self.page_size = 100
+        self.missing_customers = set()
         self.v1 = type("V1", (), {"subscriptions": self})()
 
     def list(self, params=None, options=None):
         self.lists.append(params)
         if self.read_fails:
             raise RuntimeError("Stripe unreachable")
+        if params["customer"] in self.missing_customers:
+            raise _Missing("No such customer")
         mine = [dict(s) for s in sorted(self.subs.values(), key=lambda s: s["id"]) if s["customer"] == params["customer"]]
         after = params.get("starting_after")
         if after:
@@ -41,8 +49,10 @@ class _Stripe:
 
     def retrieve(self, sid, params=None, options=None):
         self.retrieves.append(sid)
-        if self.read_fails or self.retrieve_fails or sid not in self.subs:
+        if self.read_fails or self.retrieve_fails:
             raise RuntimeError("Stripe unreachable")
+        if sid not in self.subs:
+            raise _Missing("No such subscription")
         return dict(self.subs[sid])
 
     def cancel(self, sid, params=None, options=None):
@@ -439,9 +449,16 @@ def test_the_check_tells_the_page_what_deleting_would_do(client, isolated_app_da
 
 
 def test_every_page_of_the_customers_plans_is_read(client, isolated_app_database, stripe):
+    """Plans that only Stripe knows about, three pages of one: reading the first page alone would miss two."""
     db = isolated_app_database
     user, headers = _owner(client)
-    plans = [_plan(db, stripe, user) for _ in range(3)]
+    db.barns.update_one({"id": personal_workspace_id(user)}, {"$set": {"stripe_customer_id": "cus_personal"}},
+                        upsert=True)
+    plans = [f"sub_page_{n}" for n in range(3)]
+    for sid in plans:
+        stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "active", "cancel_at": None,
+                            "cancel_at_period_end": False, "current_period_end": _ts(20), "canceled_at": None,
+                            "ended_at": None}
     stripe.page_size = 1
     assert _delete(client, headers).status_code == 200
     assert sorted(c["id"] for c in stripe.cancels) == sorted(plans)
@@ -482,3 +499,58 @@ def test_an_admin_deletion_waits_when_stripe_cannot_be_read(client, isolated_app
     r = client.post(f"/api/account/{member['id']}/delete", headers=people["admin"]["headers"], json={"confirm": True})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unconfirmed"
     assert not _deleted(db, member)
+
+
+# --- a definite "no such" from Stripe, and the key's mode (lead, 12 Nov 2026) ----------------------------------------
+
+def test_a_customer_stripe_no_longer_has_does_not_block_an_account_with_no_plan(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    db.barns.update_one({"id": personal_workspace_id(user)}, {"$set": {"stripe_customer_id": "cus_gone"}}, upsert=True)
+    stripe.missing_customers.add("cus_gone")
+    assert _check(client, headers)["decision"] == "allow"
+    assert _delete(client, headers).status_code == 200 and _deleted(db, user)
+
+
+def test_a_plan_stripe_has_no_record_of_in_this_keys_own_mode_cannot_charge(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    sid = _plan(db, stripe, user, local={"provider_livemode": False})   # a test-mode row, read with a test key
+    del stripe.subs[sid]
+    assert _delete(client, headers).status_code == 200
+    assert stripe.cancels == [] and _deleted(db, user)
+
+
+def test_a_missing_plan_whose_mode_is_not_recorded_is_not_guessed(client, isolated_app_database, stripe):
+    """A live subscription read with a test key also answers "no such": without the row's mode, support decides."""
+    db = isolated_app_database
+    user, headers = _owner(client)
+    sid = _plan(db, stripe, user)
+    del stripe.subs[sid]
+    check = _check(client, headers)
+    assert check["decision"] == "block" and check["reason_code"] == "subscription_state_unresolved"
+    assert "Email support@equine-sync.com" in check["message"] and "try again" not in check["message"]
+    r = _delete(client, headers)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unresolved"
+    assert r.json()["detail"]["message"] == ("We could not match your plan with our payment provider, so your account "
+                                             "was not deleted. Email support@equine-sync.com to delete your account.")
+    assert not _deleted(db, user)
+
+
+def test_a_row_recorded_in_the_other_mode_is_not_read_with_this_key(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    sid = _plan(db, stripe, user, customer="cus_live_elsewhere", local={"provider_livemode": True})
+    del stripe.subs[sid]
+    assert _delete(client, headers).status_code == 200
+    assert sid not in stripe.retrieves and stripe.cancels == []
+
+
+def test_a_stripe_outage_on_a_single_plan_read_says_try_again(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    sid = _plan(db, stripe, user, barn_id="acct_elsewhere", customer="cus_elsewhere")   # read by id, not by customer
+    stripe.retrieve_fails = True
+    r = _delete(client, headers)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unconfirmed"
+    assert sid in stripe.retrieves and not _deleted(db, user)

@@ -41,7 +41,7 @@ from core.account_lifecycle import (
     find_linked_minor_profile,
 )
 from core.permissions import require
-from core.stripe_client import stripe_client, stripe_live_session_enabled, stripe_value
+from core.stripe_client import stripe_client, stripe_key_mode, stripe_live_session_enabled, stripe_value
 from core.tenancy import resolve_barn_id
 
 logger = logging.getLogger("equinesync.account")
@@ -94,13 +94,34 @@ STRIPE_UNREAD_CHECK_MESSAGE = ("We could not check your plan with our payment pr
                                "deleted yet. Please try again in a few minutes.")
 STRIPE_UNREAD_OTHER_MESSAGE = ("We could not check this account's plan with our payment provider, so it was not deleted. "
                                "Please try again in a few minutes.")
+STRIPE_UNRESOLVED_OTHER_MESSAGE = ("We could not match this account's plan with our payment provider, so it was not "
+                                   "deleted. Email support@equine-sync.com to delete it.")
 REASON_DELETION_INCOMPLETE = "account_deletion_incomplete"
 DELETION_INCOMPLETE_MESSAGE = ("Your plan was cancelled, with no refund, but your account was not deleted. Try again, or "
                                "email support@equine-sync.com.")
 
 
 class StripeReadFailed(Exception):
-    """Stripe could not be read, so whether a plan can still charge is unknown."""
+    """Stripe could not answer now (timeout, rate limit, authentication), so whether a plan can still charge is unknown;
+    the person may try again later."""
+
+
+class StripeUnresolved(Exception):
+    """Stripe answered that a subscription does not exist, and the row does not record which mode (live or test) it
+    belongs to, so it may be a plan this key cannot see. Not guessed: support resolves it (lead, 12 Nov 2026)."""
+
+
+REASON_STRIPE_UNRESOLVED = "subscription_state_unresolved"
+STRIPE_UNRESOLVED_MESSAGE = ("We could not match your plan with our payment provider, so your account was not deleted. "
+                             "Email support@equine-sync.com to delete your account.")
+STRIPE_UNRESOLVED_CHECK_MESSAGE = ("We could not match your plan with our payment provider, so your account can't be "
+                                   "deleted here. Email support@equine-sync.com to delete your account.")
+_LIVE_KEY_MODES = ("restricted_live", "secret_live")
+
+
+def _stripe_says_missing(exc: Exception) -> bool:
+    """A definite "no such customer/subscription" from Stripe, as opposed to an answer it could not give now."""
+    return getattr(exc, "code", None) == "resource_missing" or getattr(exc, "http_status", None) == 404
 
 
 def _ts_iso(value: Any) -> Optional[str]:
@@ -167,7 +188,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows makes no call."""
         local = await deletion_billing_state(db, user)
         personal = local["personal_workspace"]
-        rows = {r["stripe_subscription_id"]: r for r in local["stripe_rows"]}
+        key_live = stripe_key_mode(os.environ.get("STRIPE_API_KEY")) in _LIVE_KEY_MODES
+        # A row recorded in the other mode (provider_livemode, written by the webhook since P01-F) is not this
+        # environment's plan: this key can neither see nor cancel it.
+        rows = {r["stripe_subscription_id"]: r for r in local["stripe_rows"]
+                if not isinstance(r.get("provider_livemode"), bool) or r["provider_livemode"] == key_live}
         barn = await db.barns.find_one({"id": personal}, {"_id": 0, "stripe_customer_id": 1}) if personal else None
         customers = {c for c in [(barn or {}).get("stripe_customer_id")]
                      + [r.get("stripe_customer_id") for r in rows.values() if r.get("barn_id") == personal] if c}
@@ -177,10 +202,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         on_personal_customer = set()
         try:
             client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-            for customer in sorted(customers):
-                after = None
+        except Exception as exc:
+            logger.exception("account deletion: no Stripe client for %s", user.get("id"))
+            raise StripeReadFailed(str(exc)) from exc
+        for customer in sorted(customers):
+            after = None
+            try:
                 for _page in range(20):
-                    params = {"customer": customer, "status": "all", "limit": 100, **({"starting_after": after} if after else {})}
+                    params = {"customer": customer, "status": "all", "limit": 100,
+                              **({"starting_after": after} if after else {})}
                     page = client.v1.subscriptions.list(params=params)
                     data = stripe_value(page, "data", []) or []
                     for obj in data:
@@ -192,11 +222,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     after = _judged(data[-1])["stripe_subscription_id"]
                 else:
                     raise StripeReadFailed("too many subscriptions to read")
-            for sid in sorted(set(rows) - set(seen)):
+            except StripeReadFailed:
+                raise
+            except Exception as exc:
+                if _stripe_says_missing(exc):
+                    # A customer Stripe no longer has holds no plan that can charge; its subscriptions named by rows
+                    # are still read one by one below.
+                    logger.info("account deletion: Stripe has no customer %s for %s", customer, user.get("id"))
+                    continue
+                logger.exception("account deletion: Stripe could not be read for %s", user.get("id"))
+                raise StripeReadFailed(str(exc)) from exc
+        for sid in sorted(set(rows) - set(seen)):
+            try:
                 seen[sid] = _judged(client.v1.subscriptions.retrieve(sid))
-        except Exception as exc:
-            logger.exception("account deletion: Stripe could not be read for %s", user.get("id"))
-            raise StripeReadFailed(str(exc)) from exc
+            except Exception as exc:
+                if not _stripe_says_missing(exc):
+                    logger.exception("account deletion: Stripe could not be read for %s", user.get("id"))
+                    raise StripeReadFailed(str(exc)) from exc
+                if rows[sid].get("provider_livemode") == key_live:
+                    continue   # read with a key of the row's own mode: Stripe has no such plan, so nothing can charge
+                raise StripeUnresolved(sid) from exc
         personal_rows, facility_rows = [], []
         for sid, judged in sorted(seen.items()):
             if not can_still_charge(judged):
@@ -305,9 +350,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         gate = await deletion_gate(db, user)
         try:
             billing = await _billing_from_stripe(user)
-        except StripeReadFailed:
+        except (StripeReadFailed, StripeUnresolved) as exc:
             local = await deletion_billing_state(db, user)
-            return {"decision": "block", "reason_code": REASON_STRIPE_UNREAD, "message": STRIPE_UNREAD_CHECK_MESSAGE,
+            unresolved = isinstance(exc, StripeUnresolved)
+            return {"decision": "block", "reason_code": REASON_STRIPE_UNRESOLVED if unresolved else REASON_STRIPE_UNREAD,
+                    "message": STRIPE_UNRESOLVED_CHECK_MESSAGE if unresolved else STRIPE_UNREAD_CHECK_MESSAGE,
                     **local["summary"]}
         if gate["decision"] == "allow" and billing["facility"]:
             return {"decision": "block", "reason_code": REASON_FACILITY_PLAN_PAYER, "message": FACILITY_PLAN_CHECK_MESSAGE,
@@ -351,12 +398,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         try:
             billing = await _billing_from_stripe(user)
-        except StripeReadFailed:
+        except (StripeReadFailed, StripeUnresolved) as exc:
+            unresolved = isinstance(exc, StripeUnresolved)
+            code = REASON_STRIPE_UNRESOLVED if unresolved else REASON_STRIPE_UNREAD
             await audit.record(
                 action="account.deletion_blocked", user=user, request=request, resource_type="user",
-                resource_id=user["id"], outcome="denied", metadata={"reason_code": REASON_STRIPE_UNREAD},
+                resource_id=user["id"], outcome="denied", metadata={"reason_code": code},
             )
-            raise HTTPException(409, {"code": REASON_STRIPE_UNREAD, "message": STRIPE_UNREAD_MESSAGE})
+            raise HTTPException(409, {"code": code,
+                                      "message": STRIPE_UNRESOLVED_MESSAGE if unresolved else STRIPE_UNREAD_MESSAGE})
         if billing["facility"]:
             await audit.record(
                 action="account.deletion_blocked", user=user, request=request, resource_type="user",
@@ -424,13 +474,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # delete an account Stripe can still bill.
         try:
             target_billing = await _billing_from_stripe(target)
-        except StripeReadFailed:
+        except (StripeReadFailed, StripeUnresolved) as exc:
+            code = REASON_STRIPE_UNRESOLVED if isinstance(exc, StripeUnresolved) else REASON_STRIPE_UNREAD
             await audit.record(
                 action="account.deletion_blocked", user=user, request=request, resource_type="user",
-                resource_id=target_user_id, outcome="denied",
-                metadata={"reason_code": REASON_STRIPE_UNREAD, "initiated_by": user["id"]},
+                resource_id=target_user_id, outcome="denied", metadata={"reason_code": code, "initiated_by": user["id"]},
             )
-            raise HTTPException(409, {"code": REASON_STRIPE_UNREAD, "message": STRIPE_UNREAD_OTHER_MESSAGE})
+            raise HTTPException(409, {"code": code, "message": STRIPE_UNREAD_OTHER_MESSAGE if code == REASON_STRIPE_UNREAD
+                                      else STRIPE_UNRESOLVED_OTHER_MESSAGE})
         for rows, code, message in ((target_billing["stripe"] + target_billing["facility"], REASON_SUBSCRIPTION_IN_FORCE,
                                      IN_FORCE_MESSAGE),
                                     (target_billing["store"], REASON_STORE_SUBSCRIPTION_IN_FORCE, STORE_IN_FORCE_MESSAGE)):
