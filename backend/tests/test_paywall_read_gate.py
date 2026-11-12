@@ -4,40 +4,59 @@ paid gets 402 payment_required on their horses, dashboard, pulse, horse moves, o
 provider and trainer bills and packages. Auth, billing and subscriptions, account export, barn search and join
 requests stay open. Nobody else changes: a paid-once owner in dunning, invited owners, limited trials, barn staff,
 trainers and providers read as before, anonymous webhooks are untouched, and PAYWALL_GATE_DISABLED=1 opens everything.
-The real app over a real MongoDB; synthetic people only.
+Sharing a horse stays open through its editor, and an account the route itself refuses keeps the route's answer.
+Every "not refused" case asserts the status the route answers, so a 500 cannot pass. The real app over a real MongoDB;
+synthetic people only.
 """
 from __future__ import annotations
 
 import uuid
+from uuid import uuid4
 
 import pytest
 
 from _signup_fixtures import signup_fields
 from core import paywall_gate as gate
-from core.auth import create_token, hash_pwd
+from core.auth import PENDING_REFUSAL, create_token, hash_pwd
 from core.billing_workspace import personal_workspace_id
+from test_input_recovery import encrypted
 
-GATED = [
-    "/api/horses",
-    "/api/horses/h_probe",
-    "/api/horses/h_probe/timeline",
-    "/api/dashboard/summary",
-    "/api/pulse/today",
-    "/api/horse-moves",
-    "/api/owner-intake/profile",
-    "/api/provider-invoices",
-    "/api/trainer-packages",
-    "/api/trainer-package-purchases",
-    "/api/tasks",
-]
-# Sharing a horse stays open, so an owner can always revoke access they gave (review, 12 Nov 2026).
+# The status each gated call answers once the gate lets a horse owner through (measured on this branch): an owner has
+# no task list of their own (403), the probe ids do not exist (404), and an empty purchase body is invalid (422).
+OWNER = {
+    "/api/horses": 200,
+    "/api/horses/h_probe": 404,
+    "/api/horses/h_probe/timeline": 404,
+    "/api/dashboard/summary": 200,
+    "/api/pulse/today": 200,
+    "/api/horse-moves": 200,
+    "/api/owner-intake/profile": 200,
+    "/api/provider-invoices": 200,
+    "/api/trainer-packages": 200,
+    "/api/trainer-package-purchases": 200,
+    "/api/tasks": 403,
+}
+GATED = list(OWNER)
+# Paying a provider's bill and buying a trainer package (the lead confirmed both are gated; founder item 21h).
+WRITES = {
+    "/api/provider-invoices/pi_probe/checkout": 404,
+    "/api/trainer-packages/tp_probe/purchase": 422,
+}
+OWNER_ALL = {**OWNER, **WRITES}
+STAFF = {
+    "barn_manager": {**OWNER_ALL, "/api/horses/h_probe/timeline": 200, "/api/owner-intake/profile": 403, "/api/tasks": 200},
+    "trainer": {**OWNER_ALL, "/api/horses/h_probe/timeline": 200, "/api/owner-intake/profile": 403, "/api/tasks": 200},
+    "service_provider": {**OWNER_ALL, "/api/owner-intake/profile": 403},
+}
+# Sharing a horse stays open, so an owner can always revoke access they gave (review, 12 Nov 2026). The probe horse
+# does not exist, so the routes answer it themselves.
 SHARING = [
-    ("get", "/api/horses/member-sharing", None),
-    ("get", "/api/horses/h_probe/member-sharing", None),
-    ("put", "/api/horses/h_probe/member-sharing", {"groups": {}}),
-    ("get", "/api/editor-sources/care_editor_access_sharing?subject_id=h_probe", None),
-    ("post", "/api/editor-commands/care_editor_access_sharing/save", {}),
-    ("get", "/api/editor-commands/care_editor_access_sharing/save/req_probe", None),
+    ("get", "/api/horses/member-sharing", None, 200),
+    ("get", "/api/horses/h_probe/member-sharing", None, 404),
+    ("put", "/api/horses/h_probe/member-sharing", {"groups": {}}, 404),
+    ("get", "/api/editor-sources/care_editor_access_sharing?subject_id=h_probe", None, 404),
+    ("post", "/api/editor-commands/care_editor_access_sharing/save", {}, 422),
+    ("get", "/api/editor-commands/care_editor_access_sharing/save/req_probe", None, 404),
 ]
 OPEN = [
     "/api/auth/me",
@@ -46,6 +65,20 @@ OPEN = [
     "/api/account/context",
     "/api/barn-access",
 ]
+FACILITY = {"/api/horses": 200, "/api/dashboard/summary": 200, "/api/pulse/today": 200, "/api/tasks": 403}
+WEBHOOK_STATUS = 200   # no webhook secret in tests: the handlers acknowledge and do nothing
+SHARING_ADAPTER = "care_editor_access_sharing"
+SOURCE_VERSION = "everyday-editor:v1"   # useRegisteredEditor's default, which the sharing card uses
+
+
+def _call(client, path, headers):
+    if path in WRITES:
+        return client.post(path, headers=headers, json={})
+    return client.get(path, headers=headers)
+
+
+def _statuses(client, headers, paths=OWNER_ALL):
+    return {path: _call(client, path, headers).status_code for path in paths}
 
 
 def _signup(client, *, tier="individual_owner", **extra):
@@ -73,10 +106,18 @@ def gate_on(monkeypatch):
     monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
 
 
+def _pay(db, user, status="trialing"):
+    workspace = personal_workspace_id(user)
+    sid = f"sub_{uuid.uuid4().hex[:8]}"
+    db.subscriptions.insert_one({"id": sid, "barn_id": workspace, "status": status,
+                                 "plan_tier_code": "individual_owner", "stripe_subscription_id": f"sub_stripe_{sid}"})
+    db.barns.update_one({"id": workspace}, {"$set": {"id": workspace, "subscription_id": sid}}, upsert=True)
+
+
 def test_an_owner_who_has_not_paid_is_refused_their_product_reads(client, isolated_app_database, gate_on):
     _, headers = _signup(client)
-    for path in GATED:
-        r = client.get(path, headers=headers)
+    for path in OWNER_ALL:
+        r = _call(client, path, headers)
         assert r.status_code == 402, (path, r.status_code, r.text)
         assert r.json()["detail"]["code"] == "payment_required", path
 
@@ -85,7 +126,7 @@ def test_auth_billing_export_and_barn_search_stay_open(client, isolated_app_data
     _, headers = _signup(client)
     for path in OPEN:
         assert client.get(path, headers=headers).status_code == 200, path
-    assert client.get("/api/subscriptions/me", headers=headers).status_code != 402
+    assert client.get("/api/subscriptions/me", headers=headers).status_code == 200
 
 
 def test_a_paid_once_owner_in_dunning_still_reads(client, isolated_app_database, gate_on):
@@ -102,20 +143,13 @@ def test_a_paid_once_owner_in_dunning_still_reads(client, isolated_app_database,
     db.payments.insert_one({"id": invoice, "stripe_payment_intent_id": f"pi_{invoice}", "barn_id": workspace,
                             "status": "succeeded", "amount_cents": 1500, "subscription_id": "sub_stripe_old",
                             "stripe_invoice_id": invoice})
-    for path in ("/api/horses", "/api/dashboard/summary", "/api/pulse/today"):
-        assert client.get(path, headers=headers).status_code != 402, path
+    assert _statuses(client, headers) == OWNER_ALL
 
 
 def test_an_owner_with_a_plan_in_force_reads(client, isolated_app_database, gate_on):
-    db = isolated_app_database
     user, headers = _signup(client)
-    workspace = personal_workspace_id(user)
-    sid = f"sub_{uuid.uuid4().hex[:8]}"
-    db.subscriptions.insert_one({"id": sid, "barn_id": workspace, "status": "trialing",
-                                 "plan_tier_code": "individual_owner", "stripe_subscription_id": f"sub_stripe_{sid}"})
-    db.barns.update_one({"id": workspace}, {"$set": {"id": workspace, "subscription_id": sid}}, upsert=True)
-    for path in GATED:
-        assert client.get(path, headers=headers).status_code != 402, path
+    _pay(isolated_app_database, user)
+    assert _statuses(client, headers) == OWNER_ALL
 
 
 @pytest.mark.parametrize("who", ["limited_trial", "barn_manager", "trainer", "service_provider"])
@@ -128,42 +162,148 @@ def test_nobody_else_is_refused(client, isolated_app_database, gate_on, who):
             "profile_type": "prospective_horse_owner", "profile": {"ownership_interest": "A schoolmaster"}})
         assert r.status_code == 200, r.text
         headers = {"Authorization": f"Bearer {r.json()['token']}"}
+        expected = OWNER_ALL   # a limited trial is a horse owner the gate does not cover
     else:
         headers = _staff(db, who)
-    for path in GATED:
-        assert client.get(path, headers=headers).status_code != 402, (who, path)
+        expected = STAFF[who]
+    assert _statuses(client, headers) == expected, who
 
 
-def test_an_invited_owner_on_the_free_plan_is_not_refused(client, isolated_app_database, gate_on):
-    """Only a self-serve owner on a paid owner plan is gated; an owner a barn invites is on the free plan."""
+def test_an_owner_on_the_free_plan_is_not_refused(client, isolated_app_database, gate_on):
+    """Everything else about the account still makes it a covered self-serve owner; only the plan is free."""
     db = isolated_app_database
     user, headers = _signup(client)
-    db.users.update_one({"id": user["id"]}, {"$set": {"signup_source": "invite", "subscription_plan_code": "free",
-                                                      "membership_tier": "free"}})
-    for path in GATED:
-        assert client.get(path, headers=headers).status_code != 402, path
+    db.users.update_one({"id": user["id"]}, {"$set": {"subscription_plan_code": "free", "membership_tier": "free"}})
+    doc = db.users.find_one({"id": user["id"]}, {"_id": 0})
+    assert not gate.applies_to(doc)
+    assert gate.applies_to({**doc, "subscription_plan_code": "individual_owner"})   # the plan is the only reason
+    assert _statuses(client, headers) == OWNER_ALL
+
+
+def test_an_invited_owner_is_not_refused(client, isolated_app_database, gate_on):
+    """An owner a barn invites is not a self-serve sign-up, whatever plan the record names."""
+    db = isolated_app_database
+    user, headers = _signup(client)
+    db.users.update_one({"id": user["id"]}, {"$set": {"signup_source": "invite"}})
+    doc = db.users.find_one({"id": user["id"]}, {"_id": 0})
+    assert not gate.applies_to(doc)
+    assert gate.applies_to({**doc, "signup_source": "marketplace"})   # the source is the only reason
+    assert _statuses(client, headers) == OWNER_ALL
 
 
 def test_the_off_switch_opens_everything(client, isolated_app_database, monkeypatch):
     _, headers = _signup(client)
     monkeypatch.setenv(gate.DISABLE_ENV, "1")
-    for path in GATED:
-        assert client.get(path, headers=headers).status_code != 402, path
+    assert _statuses(client, headers) == OWNER_ALL
 
 
 @pytest.mark.parametrize("path", ["/api/webhook/stripe-provider-payments", "/api/webhook/stripe-trainer-packages"])
 def test_anonymous_webhooks_on_the_gated_routers_are_untouched(client, isolated_app_database, gate_on, path):
     r = client.post(path, content=b"{}", headers={"Content-Type": "application/json"})
-    assert r.status_code != 402, r.text
+    assert r.status_code == WEBHOOK_STATUS, r.text
 
 
 def test_sharing_a_horse_stays_open_so_access_can_always_be_revoked(client, isolated_app_database, gate_on):
     _, headers = _signup(client)
-    for method, path, body in SHARING:
+    for method, path, body, status in SHARING:
         r = getattr(client, method)(path, headers=headers, **({"json": body} if body is not None else {}))
-        assert r.status_code != 402, (method, path, r.status_code, r.text)
+        assert r.status_code == status, (method, path, r.status_code, r.text)
     # The same owner is still refused a product read, so the gate is on for this account.
     assert client.get("/api/horses", headers=headers).status_code == 402
+
+
+def test_an_unpaid_owner_revokes_sharing_through_the_editor(client, isolated_app_database, gate_on):
+    """The card's whole path, as useCareEditor makes it: the private draft (open, save, read back, discard, behind the
+    facility gate) and the editor's source, command and receipt. The horse's sharing changes."""
+    db = isolated_app_database
+    user, headers = _signup(client)
+    horse_id = f"h_{uuid.uuid4().hex[:8]}"
+    db.horses.insert_one({"id": horse_id, "barn_id": personal_workspace_id(user), "owner_id": user["id"],
+                          "name": "Synthetic Horse", "status": "active", "member_sharing": {"owner": True}})
+    descriptor = {"adapter": SHARING_ADAPTER, "subject_id": horse_id, "record_id": None, "source_version": SOURCE_VERSION}
+    opened = client.post("/api/recovery-drafts/open", headers=headers, json=descriptor)
+    assert opened.status_code == 200, opened.text
+    draft = opened.json()
+    form = {"form": {"groups": {"owner": False}}, "baseVersion": "", "pendingCreate": None, "acknowledged": None,
+            "submittedAction": None}
+    saved = client.put(f"/api/recovery-drafts/{draft['draft_id']}", headers=headers, json=encrypted(draft, form))
+    assert saved.status_code == 200, saved.text
+    assert client.get(f"/api/recovery-drafts/{draft['draft_id']}", headers=headers).status_code == 200
+    source = client.get(f"/api/editor-sources/{SHARING_ADAPTER}", headers=headers, params={"subject_id": horse_id})
+    assert source.status_code == 200, source.text
+    command = {"request_id": f"req_{uuid.uuid4().hex[:8]}", "base_version": source.json()["source_version"],
+               "context": {"subject_id": horse_id, "record_id": None, "source_version": SOURCE_VERSION},
+               "data": {"owner": False}}
+    done = client.post(f"/api/editor-commands/{SHARING_ADAPTER}/save", headers=headers, json=command)
+    assert done.status_code == 200, done.text
+    assert done.json()["state"] == "completed"
+    receipt = client.get(f"/api/editor-commands/{SHARING_ADAPTER}/save/{command['request_id']}", headers=headers)
+    assert receipt.status_code == 200 and receipt.json() == done.json()
+    assert db.horses.find_one({"id": horse_id})["member_sharing"]["owner"] is False
+    discarded = client.delete(f"/api/recovery-drafts/{draft['draft_id']}", headers=headers,
+                              params={"expected_revision": saved.json()["revision"]})
+    assert discarded.status_code == 200, discarded.text
+    # The same owner is still refused a product read.
+    assert client.get("/api/horses", headers=headers).status_code == 402
+
+
+def test_only_the_sharing_editors_own_drafts_are_let_through(client, isolated_app_database, gate_on):
+    """Another editor's draft, or a sharing draft that is not this person's, is still refused before the route."""
+    db = isolated_app_database
+    from core.input_recovery import COLLECTION
+    user, headers = _signup(client)
+    other = {"adapter": "care_editor_access_ledger", "subject_id": "h_probe", "record_id": None,
+             "source_version": SOURCE_VERSION}
+    r = client.post("/api/recovery-drafts/open", headers=headers, json=other)
+    assert r.status_code == 402, r.text
+    theirs, someone_elses = str(uuid4()), str(uuid4())
+    db[COLLECTION].insert_one({"draft_id": theirs, "user_id": user["id"], "adapter": "care_editor_profile"})
+    db[COLLECTION].insert_one({"draft_id": someone_elses, "user_id": "someone_else", "adapter": SHARING_ADAPTER})
+    for draft_id in (theirs, someone_elses):
+        assert client.get(f"/api/recovery-drafts/{draft_id}", headers=headers).status_code == 402, draft_id
+        assert client.put(f"/api/recovery-drafts/{draft_id}", headers=headers, json={}).status_code == 402, draft_id
+        assert client.delete(f"/api/recovery-drafts/{draft_id}", headers=headers,
+                             params={"expected_revision": 0}).status_code == 402, draft_id
+    # Other draft routes stay gated whatever the draft.
+    assert client.get("/api/recovery-drafts/catalogue", headers=headers).status_code == 402
+
+
+PAYMENT = (402, gate.DETAIL)
+
+
+@pytest.mark.parametrize("ended,status,detail,still_gated", [
+    ({"account_status": "suspended"}, 401, "Session unavailable", ()),
+    ({"account_status": "deleted"}, 401, "Session unavailable", ()),
+    ({"account_status": "disabled"}, 401, "Session unavailable", ()),
+    ({"disabled": True}, 401, "Session unavailable", ()),
+    ({"session_version": 1}, 401, "Session ended", ()),   # signed out everywhere after this token was issued
+    # What POST /admin/portal/users/{id}/reject writes. The route lets a rejected account reach intake, so there the
+    # payment gate is the answer.
+    ({"role_status": "rejected"}, 403, PENDING_REFUSAL, ("/api/owner-intake/profile",)),
+])
+def test_the_route_answers_an_account_it_refuses_itself(client, isolated_app_database, gate_on, ended, status, detail,
+                                                        still_gated):
+    """A suspended, deleted, disabled, signed-out-everywhere or rejected account gets the route's own refusal, not
+    "payment required" (Admin-3: the suspended answer stays generic)."""
+    db = isolated_app_database
+    user, headers = _signup(client)
+    db.users.update_one({"id": user["id"]}, {"$set": ended})
+    for path in OWNER_ALL:
+        r = _call(client, path, headers)
+        expected = PAYMENT if path in still_gated else (status, detail)
+        assert (r.status_code, r.json().get("detail")) == expected, (path, r.status_code, r.text)
+
+
+def test_an_unverified_email_gets_the_routes_answer(client, isolated_app_database, gate_on, monkeypatch):
+    db = isolated_app_database
+    user, headers = _signup(client)   # with enforcement on, sign-up issues no token, so it goes on after
+    monkeypatch.setenv("ENFORCE_EMAIL_VERIFICATION", "true")
+    db.users.update_one({"id": user["id"]}, {"$set": {"email_verified": False}})
+    for path in OWNER_ALL:
+        r = _call(client, path, headers)
+        assert (r.status_code, r.json().get("detail")) == (403, "Email not verified"), (path, r.text)
+    db.users.update_one({"id": user["id"]}, {"$set": {"email_verified": True}})
+    assert client.get("/api/horses", headers=headers).status_code == 402   # verified, the gate answers
 
 
 def test_an_owner_working_in_a_facility_they_belong_to_is_judged_there(client, isolated_app_database, gate_on):
@@ -178,8 +318,9 @@ def test_an_owner_working_in_a_facility_they_belong_to_is_judged_there(client, i
                                        "account_id": barn_id, "account_type": "facility", "role": "horse_owner",
                                        "membership_status": "active", "role_status": "active", "source": "invite"})
     there = {**headers, "X-Active-Barn": barn_id}
-    for path in ("/api/horses", "/api/dashboard/summary", "/api/pulse/today", "/api/tasks"):
-        assert client.get(path, headers=there).status_code != 402, path
+    for path, status in FACILITY.items():
+        assert client.get(path, headers=there).status_code == status, path
         assert client.get(path, headers=headers).status_code == 402, path
-    # A barn they do not belong to is not a way round the gate: the route's own check refuses it.
-    assert client.get("/api/horses", headers={**headers, "X-Active-Barn": "barn_elsewhere"}).status_code in (402, 403)
+    # A barn they do not belong to is not a way round the gate: the route's own membership check refuses it.
+    r = client.get("/api/horses", headers={**headers, "X-Active-Barn": "barn_elsewhere"})
+    assert r.status_code == 403, r.text
