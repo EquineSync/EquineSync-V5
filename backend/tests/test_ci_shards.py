@@ -8,6 +8,7 @@ output to the real gate module.
 import importlib.util
 import json
 import re
+import statistics
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -333,7 +334,18 @@ def test_the_shard_that_builds_the_frontend_carries_the_build_in_its_weight():
     files, durations = cs.test_files(), cs.load_durations()
     bins = cs.plan(files, durations, 4)
     holder = next(b for b in bins if cs.FRONTEND_BUILD_FILES[0] in b)
-    tests_only = sum(durations.get(f, 0.0) for f in holder)
-    assert cs.shard_weight(holder, durations) == tests_only + cs.FRONTEND_BUILD_SECONDS
-    others = [sum(durations.get(f, 0.0) for f in b) for b in bins if b is not holder]
+    # Priced as the planner prices them: a file with no measured time weighs the median.
+    default = statistics.median(durations.values())
+    tests_only = sum(durations.get(f, default) for f in holder)
+    assert cs.shard_weight(holder, durations) == pytest.approx(tests_only + cs.FRONTEND_BUILD_SECONDS)
+    others = [sum(durations.get(f, default) for f in b) for b in bins if b is not holder]
     assert tests_only < min(others)   # it is given less test time to make room for the build
+
+
+def test_an_unmeasured_new_test_file_on_the_build_shard_keeps_the_weights_consistent(monkeypatch):
+    """A PR adding a test file does not refresh the times; wherever the file lands, the build test still holds."""
+    durations = cs.load_durations()
+    for name in ("test_aaa_new.py", "test_hhh_new.py", "test_zzz_new.py"):
+        files = cs.test_files() + [f"backend/tests/{name}"]
+        monkeypatch.setattr(cs, "test_files", lambda files=files: files)
+        test_the_shard_that_builds_the_frontend_carries_the_build_in_its_weight()

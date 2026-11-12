@@ -19,7 +19,7 @@ the job result.
 
 Since 31 Oct 2026 the non-live suite runs as four jobs, "Backend tests (shard K of
 4)", each on its own runner with its own MongoDB replica set. The single job took
-about 42 minutes of tests. `backend/scripts/ci_shards.py split` assigns whole test
+about 42 minutes of tests then (about 76 by 12 Nov). `backend/scripts/ci_shards.py split` assigns whole test
 files to shards, longest first by the measured times in `ci_shard_durations.json`;
 a file it has no time for weighs the median. Every test file lands in exactly one
 shard. The files that grade the frontend build (`FRONTEND_BUILD_FILES`) stay
@@ -48,12 +48,10 @@ end to end, against 45–50 minutes for the single job. The four shards took
 11,379 nodes as the unsharded collection of the same tree, with no failures.
 Against the nearest full main run, it dropped no node.
 
-To refresh the timings from a green gate's `backend-test-report` artifact:
-
-```bash
-python backend/scripts/ci_shards.py durations --junit junit-backend.xml > backend/tests/ci_shard_durations.json
-python backend/scripts/ci_shards.py plan --shards 4
-```
+To refresh the timings, follow **Refreshing the times** above. A gate's merged
+`backend-test-report` (`junit-backend.xml`) can stand in for the four shard
+reports, but `durations` leaves out the live-only files (they have no test
+cases there), so add them at 0 before writing the file.
 
 A test that only fails under sharding depends on another file's leftover
 state. Fix it with fixtures that seed what it needs, and never add it to the
