@@ -103,8 +103,11 @@ export default function HealthCareLogs() {
 
   // `quiet` reloads in place: the rows stay mounted, so a reason being typed on one of them is kept.
   const load = useCallback(async (options) => {
-    if (options?.quiet !== true) setLoading(true);
-    setError(null);
+    const quiet = options?.quiet === true;
+    if (!quiet) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const [farrierRes, medsRes, injuryRes] = await Promise.all([
         api.get("/feature-modules/farrier-history"),
@@ -115,7 +118,9 @@ export default function HealthCareLogs() {
       setMeds(medsRes.data.records || []);
       setInjuries(injuryRes.data.records || []);
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load health care logs.");
+      // A quiet reload that fails leaves the rows (and anything typed on them) where they are, and says so.
+      if (quiet) toast.error("Could not reload health care logs. What is shown may be out of date: use Refresh.");
+      else setError(err?.response?.data?.detail || "Could not load health care logs.");
     } finally {
       setLoading(false);
     }

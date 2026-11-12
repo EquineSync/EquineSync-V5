@@ -70,6 +70,21 @@ test("a change saved in between is named on the row, not overwritten, and the re
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
+test("if the reload after a conflict fails, the rows and the typed reason stay and the failure is said", async () => {
+  await show({ "medication-logs": [given] });
+  api.delete.mockRejectedValueOnce({ response: { status: 409, data: { detail: {
+    code: "record_changed", current: { ...given, record_version: "m-v3", data: { ...given.data, dosage: "5 ml" } } } } } });
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  fireEvent.change(screen.getByLabelText("Why is this dose record being archived?"), { target: { value: "entered twice" } });
+  api.get.mockRejectedValue({ response: { status: 503 } });
+  fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    "Could not reload health care logs. What is shown may be out of date: use Refresh."));
+  expect(screen.getByRole("alert")).toHaveTextContent("Changed: Dosage.");
+  expect(screen.getByLabelText("Why is this dose record being archived?")).toHaveValue("entered twice");
+  expect(screen.queryByText("Health care logs unavailable")).toBeNull();
+});
+
 test("the message can be dismissed", async () => {
   await show({ "injury-tracking": [{ id: "i1", record_version: "i-v1", data: { horse_name: "Comet", case_title: "Heat", status: "open" } }] });
   api.patch.mockRejectedValueOnce({ response: { status: 409, data: { detail: {
