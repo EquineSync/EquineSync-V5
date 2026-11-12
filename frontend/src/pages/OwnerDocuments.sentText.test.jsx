@@ -5,8 +5,10 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, fmtDate: value => `dat
 import { api } from "../lib/api";
 import OwnerDocuments from "./OwnerDocuments";
 
-const TEXT = "Boarding agreement\n1. Board is due on the 1st.\n2. Turnout as posted.\n";
-const COPY = { request_id: "r1", title: "Boarding agreement", version: 3, sha256: "ab".repeat(32), sent_at: "2026-11-10T12:00:00Z", text: TEXT };
+// Non-ASCII on purpose (é, an em dash, curly quotes, a CRLF line): the download must keep every byte as UTF-8.
+const TEXT = "Boarding agreement — Café Paddock\r\n1. Board is due on the 1st.\n2. “Turnout” as posted.\n";
+const SHA = require("crypto").createHash("sha256").update(Buffer.from(TEXT, "utf8")).digest("hex");
+const COPY = { request_id: "r1", title: "Boarding agreement", version: 3, sha256: SHA, sent_at: "2026-11-10T12:00:00Z", text: TEXT };
 const doc = (id, extra = {}) => ({ id, kind: "document_request", display_name: `Agreement ${id}`, document_type: "boarding_facility_services_agreement",
   status: "sent", required_signer_count: 1, ...extra });
 
@@ -60,8 +62,10 @@ test("the download is the sent text byte for byte, named for the agreement and i
     fireEvent.click(screen.getByRole("button", { name: "Download a copy (.txt)" }));
     expect(names).toEqual(["Boarding agreement (version 3).txt"]);
     expect(blobs).toHaveLength(1);
-    const body = await new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsText(blobs[0]); });
-    expect(body).toBe(TEXT);
+    const bytes = await new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsArrayBuffer(blobs[0]); });
+    const digest = require("crypto").createHash("sha256").update(Buffer.from(bytes)).digest("hex");
+    expect(digest).toBe(COPY.sha256);                                    // the file's fingerprint is the one shown
+    expect(Buffer.from(bytes).equals(Buffer.from(TEXT, "utf8"))).toBe(true);
     expect(blobs[0].type).toBe("text/plain;charset=utf-8");
     expect(revoked).toHaveBeenCalledWith("blob:fake");
   } finally {
@@ -71,23 +75,35 @@ test("the download is the sent text byte for byte, named for the agreement and i
   }
 });
 
-test("a refusal shows the server's words and no text", async () => {
+test("a refusal shows the server's words and no text, and the toggle stays put", async () => {
   wire([doc("r1", { sent_text_available: true })], () => Promise.reject({ response: { status: 409, data: { detail: {
     code: "agreement_text_integrity_failed", message: "The stored text of the copy you were sent fails its check, so it can't be shown." } } } }));
   await show();
-  await act(async () => { fireEvent.click(openButton()); });
+  const toggle = openButton();
+  await act(async () => { fireEvent.click(toggle); });
+  expect(toggle).toBeInTheDocument();
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
   expect(screen.getByRole("alert")).toHaveTextContent("The stored text of the copy you were sent fails its check, so it can't be shown.");
   expect(screen.queryByLabelText("Agreement text")).toBeNull();
   expect(screen.queryByRole("button", { name: /download/i })).toBeNull();
 });
 
-test("Hide returns focus to the button, and opening again doesn't load it twice", async () => {
+test("one toggle opens and hides it, says which, and doesn't load it twice", async () => {
   wire([doc("r1", { sent_text_available: true })]);
   await show();
-  await act(async () => { fireEvent.click(openButton()); });
-  fireEvent.click(screen.getByRole("button", { name: "Hide" }));
-  expect(openButton()).toHaveFocus();
-  await act(async () => { fireEvent.click(openButton()); });
+  const toggle = openButton();
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  const region = document.getElementById(toggle.getAttribute("aria-controls"));
+  expect(region).not.toBeNull();
+  expect(region).not.toBeVisible();
+  await act(async () => { fireEvent.click(toggle); });
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(toggle).toHaveAccessibleName("Hide the agreement you were sent");
+  expect(region).toBeVisible();
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(region).not.toBeVisible();
+  await act(async () => { fireEvent.click(toggle); });
   expect(sentTextCalls()).toBe(1);
-  expect(screen.getByRole("heading", { name: /Version 3/ })).toHaveFocus();
+  expect(screen.getByRole("heading", { name: /Version 3/ })).toBeVisible();
 });

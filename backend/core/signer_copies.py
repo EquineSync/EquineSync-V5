@@ -5,9 +5,12 @@ Dormant behind ``COMMS_FEATURES=signer_document_copies``: off, nothing here
 is reachable and My Documents is unchanged.
 
 When an agreement goes out through DocuSign, the copy that is sent records
-the stored text version it was made from (``agreement_text_envelope`` on that
-row: version id, number and sha256, written by core/docusign_envelopes.send).
-The copy a person was sent is:
+the stored text version it was made from, twice: in its send record
+(``docusign_send.sent.text``) and in its receipt (``agreement_text_envelope``),
+both written by core/docusign_envelopes.send. Both must name the same version
+and hash.
+The copy a person was sent is one actually sent through DocuSign for them to sign (its send record says sent and
+names them as a signer; a sandbox draft envelope never counts):
 
 * the request itself, for the adult who is its subject; or
 * their own guardian copy (core/guardian_envelopes), for a minor's agreement.
@@ -34,50 +37,83 @@ def enabled() -> bool:
     return comms_features.enabled(FEATURE)
 
 
-def _recorded(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The text reference a sent copy recorded, or None (not sent, or the lookup failed at sending)."""
+SIGNING_ROLES = ("subject", "guardian")
+
+
+def _went_to(row: Dict[str, Any], user_id: str, *, guardian_copy: bool) -> bool:
+    """This copy was actually sent through DocuSign (not a draft) for this person to sign.
+
+    The send record (docusign_envelopes.send) lists the signers it was sent to. A guardian copy is one person's by
+    construction; the request itself needs its signers list to name this person as the subject, or, when an earlier
+    envelope was adopted and the list is unknown, the person to be the request's subject.
+    """
+    from core import docusign_envelopes as envelopes
+    if not user_id or not row.get("provider_envelope_id"):
+        return False
+    send = row.get(envelopes.SEND_FIELD) or {}
+    if send.get("state") != envelopes.SENT:
+        return False
+    signers = (send.get("sent") or {}).get("signers")
+    if signers is not None:
+        return any(str(s.get("user_id") or "") == user_id and s.get("role") in SIGNING_ROLES for s in signers)
+    if guardian_copy:
+        return str(row.get("guardian_user_id") or "") == user_id
+    return str(row.get("subject_user_id") or "") == user_id
+
+
+MISSING, MISMATCH = "missing", "mismatch"
+
+
+def _text_check(row: Dict[str, Any]):
+    """(reference, None) for the stored text version the copy was made from, when the send record and the receipt
+    both name it with its hash and agree; (None, MISSING) when it wasn't recorded; (None, MISMATCH) when they
+    disagree, so neither can be trusted."""
     from core import agreement_text_receipts as receipts
-    if not row.get("provider_envelope_id"):
-        return None
-    reference = row.get(receipts.ENVELOPE_FIELD) or {}
-    if reference.get("state") != receipts.RECORDED or not reference.get("version_id"):
-        return None
-    return reference
+    from core import docusign_envelopes as envelopes
+    text = ((row.get(envelopes.SEND_FIELD) or {}).get("sent") or {}).get("text") or {}
+    receipt = row.get(receipts.ENVELOPE_FIELD) or {}
+    if receipt.get("state") != receipts.RECORDED or not text.get("version_id") or not text.get("sha256"):
+        return None, MISSING
+    if str(receipt.get("version_id")) != str(text["version_id"]) or receipt.get("sha256") != text["sha256"]:
+        return None, MISMATCH
+    return text, None
+
+
+def _text_sent(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    return _text_check(row)[0]
 
 
 async def sent_copy(db, *, request: Dict[str, Any], user_id: str) -> Optional[Dict[str, Any]]:
-    """The row whose envelope this person was sent, or None."""
+    """The row whose envelope this person was sent to sign, or None."""
     from core import guardian_envelopes
     from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
     if not user_id:
         return None
-    if str(request.get("subject_user_id") or "") == user_id and request.get("provider_envelope_id"):
+    if _went_to(request, user_id, guardian_copy=False):
         return request
-    return await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+    copy = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
         {guardian_envelopes.PARENT_FIELD: request["id"], "barn_id": request["barn_id"],
          "guardian_user_id": user_id, "provider_envelope_id": {"$ne": None}}, {"_id": 0})
+    return copy if copy and _went_to(copy, user_id, guardian_copy=True) else None
 
 
 async def readable_ids(db, *, requests: Iterable[Dict[str, Any]], user_id: str) -> Set[str]:
-    """Which of these requests have a copy this person was sent whose text was recorded."""
-    from core import agreement_text_receipts as receipts
+    """Which of these requests have a copy this person was sent whose text can be read back."""
     from core import guardian_envelopes
     from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
     rows = list(requests)
     if not user_id or not rows:
         return set()
-    readable = {str(r["id"]) for r in rows
-                if str(r.get("subject_user_id") or "") == user_id and _recorded(r)}
+    readable = {str(r["id"]) for r in rows if _went_to(r, user_id, guardian_copy=False) and _text_sent(r)}
     by_barn: Dict[str, list] = {}
     for r in rows:
         by_barn.setdefault(r["barn_id"], []).append(r["id"])
     for barn_id, ids in by_barn.items():
         copies = await db[DOCUMENT_REQUESTS_COLLECTION].find(
             {guardian_envelopes.PARENT_FIELD: {"$in": ids}, "barn_id": barn_id, "guardian_user_id": user_id,
-             "provider_envelope_id": {"$ne": None}, f"{receipts.ENVELOPE_FIELD}.state": receipts.RECORDED},
-            {"_id": 0, guardian_envelopes.PARENT_FIELD: 1, "provider_envelope_id": 1, receipts.ENVELOPE_FIELD: 1},
-        ).to_list(None)
-        readable |= {str(c[guardian_envelopes.PARENT_FIELD]) for c in copies if _recorded(c)}
+             "provider_envelope_id": {"$ne": None}}, {"_id": 0}).to_list(None)
+        readable |= {str(c[guardian_envelopes.PARENT_FIELD]) for c in copies
+                     if _went_to(c, user_id, guardian_copy=True) and _text_sent(c)}
     return readable
 
 
@@ -88,12 +124,14 @@ async def read(db, *, request: Dict[str, Any], user_id: str) -> Dict[str, Any]:
     copy = await sent_copy(db, request=request, user_id=user_id)
     if not copy:
         raise SignerCopyError(404, "not_sent_to_you", "This agreement hasn't been sent to you to sign.")
-    reference = _recorded(copy)
+    failed = SignerCopyError(409, "agreement_text_integrity_failed",
+                             "The stored text of the copy you were sent fails its check, so it can't be shown.")
+    reference, problem = _text_check(copy)
+    if problem == MISMATCH:
+        raise failed
     if not reference:
         raise SignerCopyError(409, "no_recorded_text",
                               "The text of the copy you were sent wasn't recorded, so it can't be shown here.")
-    failed = SignerCopyError(409, "agreement_text_integrity_failed",
-                             "The stored text of the copy you were sent fails its check, so it can't be shown.")
     try:
         row = await texts.get(db, barn_id=copy["barn_id"], version_id=str(reference["version_id"]))
     except texts.AgreementTextError:
@@ -101,7 +139,7 @@ async def read(db, *, request: Dict[str, Any], user_id: str) -> Dict[str, Any]:
     if not row:
         raise SignerCopyError(409, "agreement_text_missing",
                               "The stored text of the copy you were sent can't be found, so it can't be shown.")
-    if reference.get("sha256") and reference["sha256"] != row.get("sha256"):
+    if row.get("sha256") != reference["sha256"]:
         raise failed
     return {
         "request_id": request["id"],

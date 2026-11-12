@@ -167,3 +167,81 @@ def test_a_receipt_not_marked_recorded_is_never_trusted_even_if_it_names_a_versi
         assert r.status_code == 409 and r.json()["detail"]["code"] == "no_recorded_text"
         assert listed_flag(await as_person(db, "owner")) is False
     on_mongo(scenario)
+
+
+def test_a_sandbox_draft_envelope_is_not_a_copy_sent_to_anyone(on_mongo, ds, monkeypatch):
+    """The older sandbox route (POST .../sandbox-envelope) leaves an envelope id and a recorded receipt on a draft
+    nobody was emailed, built from a DocuSign template: that is not a copy sent to the subject."""
+    from core.agreement_text_receipts import RECORDED
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        latest = await texts.latest(db, barn_id=BARN, template_id="tpl-1")
+        await db[REQUESTS].insert_one(request_row(
+            provider_envelope_id="env-draft", provider_status="created", status="draft", local_status="draft",
+            **{ENVELOPE_FIELD: {"state": RECORDED, **texts.reference(latest), "provider_template_id": "ds-template"}}))
+        r = await as_person(db, "owner", path=sent_text())
+        assert r.status_code == 404 and r.json()["detail"]["code"] == "not_sent_to_you"
+        assert listed_flag(await as_person(db, "owner")) is False
+    on_mongo(scenario)
+
+
+def test_a_request_in_another_barn_is_not_reached(on_mongo, ds, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        await db[REQUESTS].insert_one(request_row())
+        await send(api)
+        await db.users.update_one({"id": "owner"}, {"$set": {"barn_id": "barn-elsewhere"}})   # their barn is another now
+        r = await as_person(db, "owner", path=sent_text())
+        assert r.status_code == 404 and r.json()["detail"] == "Not found"
+    on_mongo(scenario)
+
+
+def test_two_guardians_each_get_only_their_own_copy(on_mongo, ds, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        assert (await send(api)).json()["docusign_send"]["guardian_copies_sent"] == 2
+        # Dad's copy record no longer agrees with itself; mom's is untouched.
+        await db[REQUESTS].update_one({fanout.PARENT_FIELD: "req-1", "guardian_user_id": "dad"},
+                                      {"$set": {f"{ENVELOPE_FIELD}.sha256": "0" * 64}})
+        dad = await as_person(db, "dad", path=sent_text())
+        assert dad.status_code == 409 and dad.json()["detail"]["code"] == "agreement_text_integrity_failed"
+        mom = await as_person(db, "mom", path=sent_text())
+        assert mom.status_code == 200 and mom.json()["text"] == AGREEMENT
+        assert listed_flag(await as_person(db, "mom")) is True
+        assert listed_flag(await as_person(db, "dad")) is False
+    on_mongo(scenario)
+
+
+def test_a_receipt_without_its_hash_is_refused_not_read_unchecked(on_mongo, ds, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        await db[REQUESTS].insert_one(request_row())
+        await send(api)
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$unset": {f"{ENVELOPE_FIELD}.sha256": ""}})
+        r = await as_person(db, "owner", path=sent_text())
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "agreement_text_integrity_failed"
+        assert listed_flag(await as_person(db, "owner")) is False
+    on_mongo(scenario)
+
+
+def test_an_adopted_envelope_with_unknown_contents_was_sent_but_its_text_is_not_known(on_mongo, ds, monkeypatch):
+    """An earlier attempt's envelope adopted after a lost answer can leave the send record without its contents
+    (docusign_envelopes.send): the subject was sent it, but what text it carried isn't recorded."""
+    from core import docusign_envelopes as envelopes
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        await db[REQUESTS].insert_one(request_row())
+        await send(api)
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {f"{envelopes.SEND_FIELD}.sent": {
+            "text": None, "pdf_sha256": None, "signers": None, "mode": None}}})
+        r = await as_person(db, "owner", path=sent_text())
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "no_recorded_text"
+        r = await as_person(db, "mom", path=sent_text())
+        assert r.status_code == 404
+    on_mongo(scenario)
