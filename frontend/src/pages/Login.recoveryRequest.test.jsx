@@ -103,3 +103,33 @@ test("a deliberate corrected retry clears the generic failure and can be accepte
   expect(screen.getByTestId("forgot-sent")).toHaveTextContent(accepted);
   expect(api.post).toHaveBeenCalledTimes(2);
 });
+
+// FF-03-R007: a limit that names its wait says so, known or unknown address alike; the address stays in the box.
+test.each([
+  ["the server's words", { response: { status: 429, data: { detail: "Too many recovery requests. Try again in 12 minutes." } } },
+   "Too many recovery requests. Try again in 12 minutes."],
+  ["Retry-After alone", { response: { status: 429, headers: { "retry-after": "45" }, data: {} } }, "Too many requests. Try again in 45 seconds."],
+])("a limited request names the wait from %s", async (_how, error, words) => {
+  api.post.mockRejectedValue(error);
+  const form = openRecovery("someone@example.test");
+  await act(async () => { fireEvent.submit(form); });
+  expect(screen.getByRole("alert")).toHaveTextContent(words);
+  expect(screen.getByTestId("forgot-email")).toHaveValue("someone@example.test");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("with the server's link lifetime, the sent words add which email to use and how long a link lasts", async () => {
+  api.post.mockResolvedValue({ status: 200, data: { ok: true, message: "server words", link_lasts_hours: 1 } });
+  const form = openRecovery("anyone@example.test");
+  await act(async () => { fireEvent.submit(form); });
+  expect(screen.getByTestId("forgot-sent").textContent.trim()).toBe(
+    `${accepted} Use the most recent email from us: a reset link lasts 1 hour.`);
+  expect(screen.queryByText(/server words/)).not.toBeInTheDocument();
+});
+
+test("without it (the server's switch off), the sent words are exactly today's", async () => {
+  api.post.mockResolvedValue({ status: 200, data: { ok: true, message: "server words" } });
+  const form = openRecovery("anyone@example.test");
+  await act(async () => { fireEvent.submit(form); });
+  expect(screen.getByTestId("forgot-sent").textContent.trim()).toBe(accepted);
+});
