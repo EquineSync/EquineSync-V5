@@ -877,10 +877,10 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "If one of these steps fails, it is tried again automatically, and support finishes it if it keeps failing.",
     ]},
     {"kind": "ended", "title": "Ended now, kept as history", "items": [
-        "Horse sharing and leases, delegations, trainer access and trainer-client links, whether you gave them or "
-        "were given them.",
-        "Staff access you were given, and lesson cover you gave. Invoice authority and invoice drafting you gave "
-        "stay with the person you gave them to.",
+        "Horse sharing and leases, delegations, trainer access, trainer-client links and trainer-program billing "
+        "permissions, whether you gave them or were given them.",
+        "Staff access you were given, and lesson cover you gave. Invoice authority and invoice-draft preparation "
+        "you gave at a barn stay with the person you gave them to.",
         "Guardian links where you are the guardian, and your barn memberships.",
     ]},
     {"kind": "kept", "title": "Kept", "items": [

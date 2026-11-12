@@ -14,7 +14,7 @@ import pytest
 from _signup_fixtures import signup_fields
 from test_care_editor_recovery import run_db
 from core import account_lifecycle as al
-from core import background_jobs, barn_grants, retention
+from core import background_jobs, barn_grants, retention, trainer_billing_authority
 from core.account_lifecycle import DELETION_PREVIEW
 
 
@@ -76,6 +76,11 @@ def deleted(client, isolated_app_database, monkeypatch):
                        "kind": barn_grants.INVOICE_AUTHORITY, "status": "active"})
     grants.insert_one({"id": "bg_received", "grantor_user_id": "manager_c", "grantee_user_id": uid, "barn_id": barn,
                        "kind": barn_grants.INVOICE_AUTHORITY, "status": "active"})
+    db[trainer_billing_authority.GRANTS].insert_one({"id": "tb_given", "grantor_user_id": uid, "grantee_user_id": "asst_d",
+                                                     "actions": ["draft_invoice"], "status": "active"})
+    db[trainer_billing_authority.GRANTS].insert_one({"id": "tb_received", "grantor_user_id": "trainer_e",
+                                                     "grantee_user_id": uid, "actions": ["read_issuer"],
+                                                     "status": "active"})
     db.horses.insert_one({"id": "h_1", "barn_id": barn, "owner_id": uid, "name": "Bramble"})
     db.owners.insert_one({"id": "own_1", "user_id": uid, "barn_id": "barn_other", "full_name": "Pat Preview",
                           "email": email, "phone": "555-0100"})
@@ -122,12 +127,17 @@ def test_ended_is_what_deletion_ends_and_what_it_leaves(deleted):
     assert db.account_memberships.find_one({"id": "am_1"})["membership_status"] == "ended"
     # "Staff access you were given, and lesson cover you gave. Invoice authority and invoice drafting you gave stay
     # with the person you gave them to."
-    _line("ended", "Staff access you were given, and lesson cover you gave. Invoice authority and invoice drafting "
-                   "you gave stay with the person you gave them to.")
+    _line("ended", "Staff access you were given, and lesson cover you gave. Invoice authority and invoice-draft "
+                   "preparation you gave at a barn stay with the person you gave them to.")
     grants = db[barn_grants.COLLECTION]
     assert grants.find_one({"id": "bg_received"})["status"] not in barn_grants._OPEN
     assert grants.find_one({"id": "bg_cover"})["status"] not in barn_grants._OPEN
     assert grants.find_one({"id": "bg_invoice"})["status"] == "active"
+    # "... trainer-program billing permissions, whether you gave them or were given them."
+    assert "trainer-program billing permissions, whether you gave them or were given them" in \
+        _line("ended", "Horse sharing and leases")
+    for grant in ("tb_given", "tb_received"):
+        assert db[trainer_billing_authority.GRANTS].find_one({"id": grant})["status"] == "revoked", grant
 
 
 def test_kept_is_what_deletion_leaves(deleted):
