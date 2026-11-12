@@ -3320,7 +3320,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     editors.bind(router, db, get_current_user, "visibility_template", "save", put_owner_visibility_template, validator=validate_policy_editor)
     editors.bind(router, db, get_current_user, "visibility_template", "apply", apply_owner_visibility_template, project_result=lambda row: {"ok": row["ok"], "applied_count": row["applied_count"]})
     editors.bind(router, db, get_current_user, "alert_close", "close", patch_alert, arguments={"horse_id": "subject_id", "alert_id": "record_id"})
-    editors.bind(router, db, get_current_user, "owner_status", "update", patch_owner_request, arguments={"horse_id": "subject_id", "rid": lambda body, ctx: body.get("request_id")}, body_transform=lambda body, ctx: {k: body[k] for k in ("status", "staff_note") if k in body})   # the note the screen sends is kept
+    editors.bind(router, db, get_current_user, "owner_status", "update", patch_owner_request, arguments={"horse_id": "subject_id", "rid": lambda body, ctx: body.get("request_id")}, body_transform=lambda body, ctx: {k: body[k] for k in ("status", "staff_note") if k in body})   # a note sent with the status is kept, as the route keeps it
 
     from core.service_editor_commands import register_owner as register_owner_portal_editor
     register_owner_portal_editor(router,db,get_current_user,create_owner_request,owner_request_receipt)

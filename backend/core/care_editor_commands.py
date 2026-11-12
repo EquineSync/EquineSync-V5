@@ -366,6 +366,11 @@ async def validate_registered(db, name, action, parsed, user, context):
         required('request_id')
         status = data.get('status')
         if not isinstance(status, str) or status not in {'new', 'in_progress', 'resolved'}: raise HTTPException(422, 'Choose a request status.')
+        # The note the binding now passes on is checked here too, with the route's words and limit (_STAFF_NOTE_MAX in
+        # routes/horse_ledger.py), so a bad one is refused before the receipt is claimed, not after it.
+        note = data.get('staff_note')
+        if note is not None and not isinstance(note, str): raise HTTPException(422, 'staff_note must be string.')
+        if isinstance(note, str) and len(note) > 500: raise HTTPException(422, 'staff_note too long (max 500).')
         if not await db.service_requests.find_one({'id': data['request_id'], 'horse_id': context['subject_id'], 'barn_id': resolve_barn_id(user), 'source': 'owner_care_ledger'}): raise HTTPException(404, 'Owner request unavailable.')
     if name == 'community_review':
         required('record_id')

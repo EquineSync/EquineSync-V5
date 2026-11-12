@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from core.auth import create_token
+from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
 from core.recovery_care_editors import SOURCE_VERSION
 
 BARN = "barn_lows"
@@ -60,6 +61,7 @@ def test_a_status_that_is_not_a_word_is_refused_as_invalid_not_a_500(client, iso
     assert edited.status_code == 422, edited.text
     assert "Choose a request status." in edited.text
     assert _row(db, rid) == before
+    assert db[COMMAND_RECEIPTS].count_documents({}) == 0   # refused before the claim, so a retry is answered afresh
 
 
 def test_the_editor_command_keeps_the_managers_note(client, isolated_app_database):
@@ -75,11 +77,13 @@ def test_the_editor_command_keeps_the_managers_note(client, isolated_app_databas
     assert "The farrier comes Friday." in shown.text            # the owner reads it as the barn team's note
 
 
-def test_the_editor_command_refuses_a_note_the_route_would_refuse(client, isolated_app_database):
+@pytest.mark.parametrize("note, words", [(["not", "a", "note"], "staff_note must be string."),
+                                         ("x" * 501, "staff_note too long (max 500).")], ids=["list", "too_long"])
+def test_the_editor_command_refuses_a_note_the_route_would_refuse(client, isolated_app_database, note, words):
     db = isolated_app_database
     rid = _world(client, db)
     before = _row(db, rid)
-    got = _editor(client, {"request_id": rid, "status": "in_progress", "staff_note": ["not", "a", "note"]},
-                  "lows-editor-note-0002")
-    assert got.status_code == 422 and "staff_note must be string." in got.text, got.text
+    got = _editor(client, {"request_id": rid, "status": "in_progress", "staff_note": note}, "lows-editor-note-0002")
+    assert got.status_code == 422 and words in got.text, got.text
     assert _row(db, rid) == before
+    assert db[COMMAND_RECEIPTS].count_documents({}) == 0   # refused before the claim: no receipt left pending
