@@ -262,6 +262,58 @@ class SvgContrastTests(unittest.TestCase):
                 with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
                     self.assertEqual(main(["file", str(path), "#FFFFFF"]), 2)
 
+    GRADIENT = ('<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">'
+                '<stop offset="0" stop-color="#000000"{a}/><stop offset="1" stop-color="#FFFFFF"{a}/>'
+                '</linearGradient></defs><rect x="0" y="0" width="100" height="100" fill="url(#g)" data-field="tile"/>')
+
+    def test_a_gradient_tile_judges_each_ink_on_the_colours_beneath_it(self):
+        # Black at the top to white at the bottom: white ink near the top passes, the same
+        # ink near the bottom fails, though both sit on "the tile".
+        top = '<rect x="10" y="5" width="80" height="10" fill="#FFFFFF"/>'
+        bottom = '<rect x="10" y="85" width="80" height="10" fill="#FFFFFF"/>'
+        with tempfile.TemporaryDirectory() as folder:
+            high = self.write_svg(folder, self.GRADIENT.format(a="") + top, "top.svg")
+            low = self.write_svg(folder, self.GRADIENT.format(a="") + bottom, "bottom.svg")
+            inks = measure_svg(high, parse_hex("#000000"))
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["file", str(high), "#000000"]), 0)
+                self.assertEqual(main(["file", str(low), "#000000"]), 1)
+        self.assertEqual([g["colour"] for g in inks], ["#FFFFFF"])
+        # The lowest ratio is on the lightest tile pixel under the ink, not on either end.
+        lightest = parse_hex(inks[0]["on"])
+        self.assertEqual(inks[0]["on"], inks[0]["tile_range"][0])
+        self.assertAlmostEqual(inks[0]["ratio"], contrast_ratio((255, 255, 255), lightest), places=6)
+        self.assertGreater(lightest[0], 0)
+        self.assertLess(inks[0]["ratio"], 21.0)
+
+    def test_the_brand_gradient_bounds_the_end_colours(self):
+        # On the Sidebar gradient, the 65% circuits lie between their ratios on its two ends.
+        body = ('<defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#232734"/>'
+                '<stop offset="1" stop-color="#2E3550"/></linearGradient></defs>'
+                '<rect x="0" y="0" width="100" height="100" fill="url(#s)" data-field="tile"/>'
+                '<rect x="5" y="5" width="90" height="90" fill="#B8AECF" fill-opacity="0.65"/>')
+        with tempfile.TemporaryDirectory() as folder:
+            inks = measure_svg(self.write_svg(folder, body), parse_hex("#232734"))
+        on_navy = contrast_ratio(blend((0xB8, 0xAE, 0xCF), (0x2E, 0x35, 0x50), 166 / 255), (0x2E, 0x35, 0x50))
+        on_graphite = contrast_ratio(blend((0xB8, 0xAE, 0xCF), (0x23, 0x27, 0x34), 166 / 255), (0x23, 0x27, 0x34))
+        self.assertEqual(len(inks), 1)
+        self.assertGreaterEqual(inks[0]["ratio"], on_navy - 0.01)
+        self.assertLess(inks[0]["ratio"], on_graphite)
+
+    def test_a_see_through_or_missing_gradient_tile_is_refused(self):
+        ink = '<rect x="30" y="30" width="40" height="40" fill="#FFFFFF"/>'
+        cases = {
+            "see-through stops": self.GRADIENT.format(a=' stop-opacity="0.5"') + ink,
+            "no such gradient": '<rect x="0" y="0" width="100" height="100" fill="url(#none)" data-field="tile"/>' + ink,
+            "gradient faded by the rect": self.GRADIENT.format(a="").replace(
+                'data-field="tile"', 'opacity="0.5" data-field="tile"') + ink,
+        }
+        for name, body in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                path = self.write_svg(folder, body)
+                with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(["file", str(path), "#000000"]), 2)
+
     def test_edges_are_not_smoothed(self):
         # A circle has curved edges; rendered crisp it is exactly one colour.
         with tempfile.TemporaryDirectory() as folder:

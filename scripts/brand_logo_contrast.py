@@ -17,7 +17,10 @@ Modes:
         colour and opacity. Every ink is measured, even one that matches the
         background (it fails at 1.00:1). A file that draws its own tile behind
         the mark marks that <rect> data-field="tile": the tile is taken out and
-        every ink is judged against the tile's colour, and must lie on it.
+        every ink is judged against the tile's colour, and must lie on it. A
+        tile may also be a gradient (fill="url(#id)"): then every ink pixel is
+        judged against the gradient's own pixel beneath it, and the lowest
+        ratio counts.
         This is exact and is what contrast.json gates on. Limits: a shape
         thinner than one pixel of the 1024px render can vanish; SVG blend
         modes (mix-blend-mode) are not modelled, since the file is rendered on
@@ -197,8 +200,10 @@ def split_tile(text: str):
     """(artwork without its tile, tile colour, tile-only document) of an SVG, or (text, None, None).
 
     A file that draws its own tile behind the mark (an app icon's field, the
-    lilac square) marks that one <rect> with data-field="tile" and a solid
-    #RRGGBB fill."""
+    lilac square, a banner's gradient) marks that one <rect> with
+    data-field="tile" and either a solid #RRGGBB fill or a gradient,
+    fill="url(#id)". For a gradient the tile colour is None and the tile-only
+    document keeps the file's <defs>, so the gradient renders."""
     tiles = TILE.findall(text)
     if len(tiles) != text.count("data-field="):
         raise ValueError('data-field is allowed only as data-field="tile" on one self-closing <rect>')
@@ -207,27 +212,33 @@ def split_tile(text: str):
     if len(tiles) > 1:
         raise ValueError("more than one tile")
     tile = tiles[0]
-    fill = re.search(r'\bfill="(#[0-9A-Fa-f]{6})"', tile)
+    fill = re.search(r'\bfill="(#[0-9A-Fa-f]{6}|url\(#[\w.-]+\))"', tile)
     if not fill or re.search(r"opacity|style=|filter|mask|clip", tile):
-        raise ValueError("the tile needs a solid #RRGGBB fill and no opacity, style, filter, mask or clip")
+        raise ValueError("the tile needs a solid #RRGGBB or url(#gradient) fill and no opacity, style, "
+                         "filter, mask or clip")
     root = re.search(r"<svg\b[^>]*>", text).group(0)
-    return text.replace(tile, "", 1), parse_hex(fill.group(1)), root + tile + "</svg>"
+    if fill.group(1).startswith("#"):
+        return text.replace(tile, "", 1), parse_hex(fill.group(1)), root + tile + "</svg>"
+    defs = "".join(re.findall(r"<defs\b.*?</defs>", text, re.S))
+    return text.replace(tile, "", 1), None, root + defs + tile + "</svg>"
 
 
 def _check_tile(text, art_image, tile_image, tile):
     """Refuse a tile marker that does not describe what the file shows.
 
-    The tile drawn alone must be one solid colour, its declared fill, and must
-    lie under every ink; and the artwork laid over the tile must reproduce the
-    whole file (within rounding). That catches a tile hidden in <defs>, drawn
-    over the ink, recoloured by CSS, stroked, faded or moved by a group."""
+    A solid tile drawn alone must be one colour, its declared fill. Any tile,
+    solid or gradient, must be opaque under every ink; and the artwork laid
+    over the tile must reproduce the whole file (within rounding). That
+    catches a tile hidden in <defs>, drawn over the ink, recoloured by CSS,
+    stroked, faded or moved by a group, and a see-through gradient."""
     from PIL import Image, ImageChops
 
-    colours = {c for _, c in tile_image.getcolors(maxcolors=1 << 24) if c[3]}
-    if colours != {tile + (255,)}:
-        raise ValueError("the tile does not render as its own solid fill")
+    if tile is not None:
+        colours = {c for _, c in tile_image.getcolors(maxcolors=1 << 24) if c[3]}
+        if colours != {tile + (255,)}:
+            raise ValueError("the tile does not render as its own solid fill")
     if any(a and t != 255 for a, t in zip(art_image.tobytes()[3::4], tile_image.tobytes()[3::4])):
-        raise ValueError("ink outside its tile; it would be judged against the wrong colour")
+        raise ValueError("ink where the tile is missing or see-through; it would be judged against the wrong colour")
     composite = Image.alpha_composite(tile_image, art_image)
     if max(high for _, high in ImageChops.difference(composite, _crisp_rgba(text)).getextrema()) > 2:
         raise ValueError("the artwork over its tile does not reproduce the file; the tile is not what lies under the ink")
@@ -239,15 +250,21 @@ def measure_svg(path: Path, background: tuple[int, int, int]):
     Inks are judged against the background, or, in a file that draws its own
     tile, against that tile, with the tile itself taken out of the artwork
     (so an ink in the tile's colour fails at 1:1). Every ink must then lie on
-    the tile."""
+    the tile. On a gradient tile each ink pixel is judged against the tile
+    pixel beneath it; an ink's ratio is its lowest, "on" is the tile colour
+    where that happens and "tile_range" the lightest and darkest tile colours
+    under any of its pixels."""
     text = Path(path).read_text()
     try:
         art, tile, tile_doc = split_tile(text)
         art_image = _crisp_rgba(art)
         under = background
-        if tile is not None:
+        if tile_doc is not None:
+            tile_image = _crisp_rgba(tile_doc)
+            _check_tile(text, art_image, tile_image, tile)
+            if tile is None:
+                return _measure_on_gradient(art_image, tile_image)
             under = tile
-            _check_tile(text, art_image, _crisp_rgba(tile_doc), tile)
     except ValueError as error:
         raise ValueError(f"{path}: {error}") from None
     data = art_image.tobytes()
@@ -259,6 +276,38 @@ def measure_svg(path: Path, background: tuple[int, int, int]):
         shown = blend((r, g, b), under, a / 255)
         inks.append({"colour": to_hex((r, g, b)), "opacity": round(a / 255, 2), "shown": to_hex(shown),
                      "count": count, "ratio": contrast_ratio(shown, under), "thin": False, "on": to_hex(under)})
+    total = sum(i["count"] for i in inks)
+    for ink in inks:
+        ink["share"] = round(ink.pop("count") / total, 3) if total else 0
+    return sorted(inks, key=lambda i: -i["share"])
+
+
+def _measure_on_gradient(art_image, tile_image):
+    """measure_svg for a gradient tile: every ink pixel against the tile pixel beneath it."""
+    art = art_image.tobytes()
+    under = tile_image.convert("RGB").tobytes()
+    pairs: Counter = Counter()
+    for i in range(len(art) // 4):
+        if art[4 * i + 3]:
+            pairs[(art[4 * i:4 * i + 4], under[3 * i:3 * i + 3])] += 1
+    by_ink: dict = {}
+    for (ink, tile_rgb), count in pairs.items():
+        r, g, b, a = ink
+        tile = tuple(tile_rgb)
+        shown = blend((r, g, b), tile, a / 255)
+        ratio = contrast_ratio(shown, tile)
+        entry = by_ink.setdefault(bytes(ink), {"count": 0, "ratio": float("inf"), "tiles": set()})
+        entry["count"] += count
+        entry["tiles"].add(tile)
+        if ratio < entry["ratio"]:
+            entry.update(ratio=ratio, on=tile, shown=shown)
+    inks = []
+    for ink, entry in by_ink.items():
+        r, g, b, a = ink
+        tiles = sorted(entry["tiles"], key=relative_luminance)
+        inks.append({"colour": to_hex((r, g, b)), "opacity": round(a / 255, 2), "shown": to_hex(entry["shown"]),
+                     "count": entry["count"], "ratio": entry["ratio"], "thin": False, "on": to_hex(entry["on"]),
+                     "tile_range": (to_hex(tiles[-1]), to_hex(tiles[0]))})
     total = sum(i["count"] for i in inks)
     for ink in inks:
         ink["share"] = round(ink.pop("count") / total, 3) if total else 0
@@ -304,10 +353,14 @@ def _cmd_png(args) -> int:
         print("|---|---|---|---|")
     for path, bg_hex in rows:
         inks = measure_file(path, parse_hex(bg_hex), args)
-        on = inks[0].get("on", to_hex(parse_hex(bg_hex))) if inks else bg_hex
-        where = f"`{bg_hex}`" if on == to_hex(parse_hex(bg_hex)) else f"`{bg_hex}`, its tile `{on}`"
         if not inks:
             raise ValueError(f"{path}: no ink found")
+        on = inks[0].get("on", to_hex(parse_hex(bg_hex)))
+        where = f"`{bg_hex}`" if on == to_hex(parse_hex(bg_hex)) else f"`{bg_hex}`, its tile `{on}`"
+        if "tile_range" in inks[0]:
+            lightest = max((c for g in inks for c in g["tile_range"]), key=lambda c: relative_luminance(parse_hex(c)))
+            darkest = min((c for g in inks for c in g["tile_range"]), key=lambda c: relative_luminance(parse_hex(c)))
+            where = f"`{bg_hex}`, its gradient tile `{darkest}`–`{lightest}` under the ink"
         lowest = min(g["ratio"] for g in inks)
         failed |= lowest < args.min
         verdict = "" if lowest >= args.min else ", fails"
@@ -326,7 +379,9 @@ def _cmd_png(args) -> int:
             for g in inks:
                 print(f"{g['colour']} at {g['opacity']:.2f}{' (thin)' if g['thin'] else ''} shows {g['shown']} "
                       f"({g['share']:.1%} of ink): {shown_ratio(g['ratio'])}:1")
-            print(f"lowest: {shown_ratio(lowest)}:1 on {where.replace('`', '')}{verdict}")
+            worst = min(inks, key=lambda g: g["ratio"])
+            at = f" (at the tile colour {worst['on']})" if "tile_range" in worst else ""
+            print(f"lowest: {shown_ratio(lowest)}:1 on {where.replace('`', '')}{at}{verdict}")
     return 1 if failed else 0
 
 

@@ -7,7 +7,9 @@ can link them by absolute URL. File paths in this README are relative to that fo
 they start at the repository root or the heading above them names another folder.
 
 > **Status.** Every version is in the logo folder: on-light, on-dark, mono-dark, mono-white and on-lilac.
-> Nothing in the app points at the logo folder yet.
+> Nothing in the app points at the logo folder yet. The brand kit built from it (colour tokens,
+> gradient backgrounds, social images, the email signature and a one-page usage sheet) is
+> described under "Brand kit".
 
 The rules for using the brand are in `docs/BRAND_AND_LOGO_GUIDE.md`. This README says which
 file to pick. It lives in `docs/brand/` with the other working files (the vector master and
@@ -37,9 +39,9 @@ component look the same side by side.
 
 | Version | Suffix | Intended background | Horse outline / "Equine" | Circuit lines / "Sync" | Tagline |
 |---|---|---|---|---|---|
-| On light | `-on-light` | White, Frost White `#F7F8FA`, the app canvas `#F7F5FA` | Midnight Graphite `#232734` / ink `#2A2A32` | Deep lilac `#6E5A99`, solid | Muted Slate `#667085` |
+| On light | `-on-light` | White, Frost White `#F7F8FA`, the app canvas `#F7F5FA`, the Frost gradient (`#F7F8FA` to `#ECEFF4`) | Midnight Graphite `#232734` / ink `#2A2A32` | Deep lilac `#6E5A99`, solid | Muted Slate `#667085` |
 | On dark | `-on-dark` | Midnight Graphite `#232734`, Slate Navy `#2E3550` and the brand guide's Sidebar gradient between them (launch screen B), and the app sidebar's navy `#2E3448` | Frost White `#F7F8FA` | Smoky Lilac `#B8AECF` (circuits at 65% opacity, "Sync" solid) | Glacier Silver Blue `#BCC9D6` |
-| Mono dark | `-mono-dark` | White, Frost White `#F7F8FA`, any light background; one-colour print | `#232734` | `#232734`, solid | `#232734` |
+| Mono dark | `-mono-dark` | White, Frost White `#F7F8FA`, the Frost and Lilac Atmosphere gradients (`#D8D2E3` to `#E8E3EF`), any light background; one-colour print | `#232734` | `#232734`, solid | `#232734` |
 | Mono white | `-mono-white` | Graphite, Navy, any dark background, dark areas of photos; reversed one-colour print | `#FFFFFF` | `#FFFFFF`, solid | `#FFFFFF` |
 | On lilac (mark only) | `mark-on-lilac` | Carries its own Smoky Lilac `#B8AECF` square | `#232734` | `#232734`, solid | — |
 
@@ -47,6 +49,11 @@ The on-light colours are the ones the app's `Logo` component already uses on lig
 surfaces. On light backgrounds the circuit lines are the deep lilac `#6E5A99`, solid: the
 founder approved darkening them on 11 Nov 2026, because the app's earlier Smoky Lilac at
 65% opacity measured 1.58:1 on white.
+
+On the Lilac Atmosphere gradient use mono dark, not on light: the on-light circuit lines are
+3.97:1 on its darker end as vectors, but only 2.67:1 there at screen sizes, where thin lines
+are smoothed. Each gradient runs between two colours whose red, green and blue all move the
+same way, so measuring on both ends covers every colour between them.
 
 Don't put a dark-background version on a light background or the other way round, and
 don't recolour a file by hand. If none of these fits a background, make a new variation
@@ -152,6 +159,45 @@ edge, photo detail or other logo inside that space. The PNG files in `png/` alre
 this space; the two `email/` files and the SVG files are cropped tight, so give them that
 space where they are placed.
 
+## Brand kit
+
+Pieces built from the logo files for use outside the app. They live in `docs/brand/kit/` (paths
+in this section are relative to it unless they start at the repository root), not in the logo
+folder, because nothing in the app uses them and everything in `frontend/public/` ships in
+every native build. The one exception is the signature image, which an email has to load by
+URL. `scripts/build_brand_kit.py` draws them all from the same master, fonts and colours.
+
+| Piece | Files | Notes |
+|---|---|---|
+| Colour tokens | `docs/brand/brand-colors.json` | Every approved colour and gradient: the guide's palette, gradients and status labels, the logo colours, and the app's text colours (inkMuted on light, lavender on navy, clay for warnings). `scripts/tests/test_brand_colors.py` checks it against the guide, the logo build and `frontend/tailwind.config.js` |
+| Gradient backgrounds | `backgrounds/sidebar-gradient.svg`, `frost-gradient.svg`, `lilac-atmosphere-gradient.svg`, each also as PNG at 1920×1080, 1080×1080 and 1080×1920 | Top to bottom, as the guide lists them. Which logo goes on each: under "Colour versions" above (Sidebar: on dark or mono white; Frost: on light or mono dark; Lilac Atmosphere: mono dark only). In code, use CSS gradients from the tokens rather than these images |
+| Profile pictures | `social/avatar-medallion.svg` and `-1080.png`, `-400.png`; `social/avatar-lilac.svg` and `-1080.png`, `-400.png` | Square, for LinkedIn, Instagram, Facebook and X. Both stay whole inside a circular crop: the medallion's ring reaches 42% of the side from the centre, and the corners of the lilac picture's horse reach 38% |
+| Cover banners | `social/linkedin-cover-1584x396`, `social/linkedin-company-cover-1128x191`, `social/x-header-1500x500`, `social/facebook-cover-1640x624`, each `.svg` and `.png` | The on-dark lockup and the tagline on the Sidebar gradient, with clear space, inside the part of the banner each platform leaves uncovered. The covered parts (the profile picture over the lower left; sides or top and bottom cropped on phones) are approximate, as the platforms showed them in November 2026: check before uploading. The horse is at least 42px tall at each file's own size |
+| Email signature | `email/signature.html`; its logo `frontend/public/brand/email/signature-lockup-512.png` (2× of 256px wide), source `email/signature-lockup.svg` | Copy the table in the HTML into a mail app's signature settings and replace the bracketed text. The logo is the on-light lockup on a white tile with a quarter-height margin, so it stays readable when a mail app paints the message dark; with images off, its alt text "EquineSync" shows. It loads from `https://www.equine-sync.com/brand/email/…`, so it works once a production deploy includes this file. The horse is about 29.8px tall at 256px wide, above the on-light minimum of 27px |
+| Logo usage sheet | `logo-usage-sheet.svg` (vector), `.png` (300 dpi) and `.pdf` | One US Letter page, landscape, summarising this README: the pieces, colour versions, the gradients, clear space, minimum sizes and what not to do. Every logo on it is at or above its minimum size, except the "Don't" examples, which are wrong on purpose. Its text is ink, inkMuted or clay on white, and Frost White or lavender on the Sidebar gradient: 5.36:1 or better, checked by the build. The PDF holds the 300 dpi image; print from the SVG for vector output |
+
+**Contrast.** `docs/brand/kit/contrast.json` lists every kit SVG with a logo on it, on the
+background it carries; the gate is the same tool and the same command, and CI runs it next to
+the logo folder's:
+
+```bash
+python scripts/brand_logo_contrast.py file --manifest docs/brand/kit/contrast.json
+```
+
+| File | Background | Inks (ratio) | Lowest |
+|---|---|---|---|
+| `social/avatar-medallion.svg` | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88), #C5BDD6 (8.23), #9286B3 (4.45), #C4BCD5 (8.14), #9387B4 (4.51), #C3BBD5 (8.07), #9488B4 (4.56), #C2BAD4 (7.98), #9589B5 (4.62), 126 more under 1% each (lowest 4.49) | **3.88:1** |
+| `social/avatar-lilac.svg` | `#B8AECF` | #232734 (7.08) | **7.08:1** |
+| `social/linkedin-cover-1584x396.svg` | `#232734`, its gradient tile `#272B3D`–`#2A3147` under the ink | #F7F8FA (12.49), #B8AECF (6.31), #BCC9D6 (7.65), #B8AECF@65% (3.65) | **3.65:1** |
+| `social/linkedin-company-cover-1128x191.svg` | `#232734`, its gradient tile `#252A3A`–`#2C324A` under the ink | #F7F8FA (12.47), #B8AECF (6.30), #BCC9D6 (7.49), #B8AECF@65% (3.66) | **3.66:1** |
+| `social/x-header-1500x500.svg` | `#232734`, its gradient tile `#272C3E`–`#2A3046` under the ink | #F7F8FA (12.61), #B8AECF (6.38), #BCC9D6 (7.74), #B8AECF@65% (3.62) | **3.62:1** |
+| `social/facebook-cover-1640x624.svg` | `#232734`, its gradient tile `#262B3D`–`#292F43` under the ink | #F7F8FA (12.81), #B8AECF (6.48), #BCC9D6 (7.87), #B8AECF@65% (3.66) | **3.66:1** |
+| `email/signature-lockup.svg` | `#FFFFFF` | #2A2A32 (14.23), #6E5A99 (5.85), #232734 (14.88) | **5.85:1** |
+
+The banners carry a gradient tile, so their inks are judged against the gradient pixels
+beneath them (the range under the ink is in the Background column). The medallion picture's
+ring is a gradient of many inks, as in the logo folder's medallion.
+
 ## Source
 
 Every logo file is generated from one vector master, `docs/brand/source/mark-layers.svg`, by
@@ -185,6 +231,7 @@ python scripts/build_brand_logo_set.py trace        # only to re-create the mast
 python scripts/build_brand_logo_set.py check-trace  # prints the match figures above
 python scripts/build_brand_logo_set.py build        # every logo file and docs/brand/contrast.json
 python scripts/build_brand_logo_set.py check-sizes  # the minimum sizes above
+python scripts/build_brand_kit.py build              # the brand kit and docs/brand/kit/contrast.json
 ```
 
 ## Contrast
@@ -192,10 +239,10 @@ python scripts/build_brand_logo_set.py check-sizes  # the minimum sizes above
 Every colour version must reach **3:1** against its intended background (WCAG 1.4.11,
 graphical objects). All of them do. The lowest is the on-dark circuit lines on Slate Navy,
 at 3.37:1. These figures are the vectors. Rendered at screen sizes, smoothed thin lines read
-lighter: at their worst sub-pixel position the on-light circuits measure 3.21 to 3.28:1 on
-the app canvas `#F7F5FA` (3.39 to 3.43:1 on white) at every height from 27 to 64px except
-60px (5.40:1 on the canvas). The horse floors under "Minimum sizes" are where every ink
-still holds 3:1.
+lighter: at their worst sub-pixel position the on-light circuits measure 3.10 to 3.15:1 on
+the Frost gradient's darker end `#ECEFF4`, 3.21 to 3.28:1 on the app canvas `#F7F5FA` and
+3.39 to 3.43:1 on white, at every height from 27 to 64px except 60px (5.08:1 on `#ECEFF4`).
+The horse floors under "Minimum sizes" are where every ink still holds 3:1.
 
 **Method.** `scripts/brand_logo_contrast.py` measures the vector files, because every PNG
 here is rendered from the same paths and colours:
@@ -210,6 +257,9 @@ here is rendered from the same paths and colours:
   and judges every remaining ink against the tile's colour, so an ink in the tile's colour
   fails at 1.00:1. The tile must render as its own solid fill, lie under every ink, and,
   with the artwork laid over it, reproduce the whole file; otherwise the file is refused.
+  A tile can also be a gradient (`fill="url(#id)"`, the kit's banners): then every ink
+  pixel is judged against the gradient's own pixel beneath it, the lowest ratio counts, and
+  the tile must still be opaque under every ink and reproduce the file with the artwork.
 - **Limits:** a shape thinner than one pixel of the 1024px render can vanish; SVG blend
   modes are not modelled; and live `<text>` keeps smoothed edges (so it fails, never passes,
   falsely: outline text first). Only a marked tile counts as an underlay: an ink drawn over
@@ -236,15 +286,19 @@ any of its backgrounds fails the build.
 | `mark-on-light.svg` | `#FFFFFF` | #232734 (14.88), #6E5A99 (5.85) | **5.85:1** |
 | `mark-on-light.svg` | `#F7F8FA` | #232734 (14.00), #6E5A99 (5.51) | **5.51:1** |
 | `mark-on-light.svg` | `#F7F5FA` | #232734 (13.74), #6E5A99 (5.40) | **5.40:1** |
+| `mark-on-light.svg` | `#ECEFF4` | #232734 (12.91), #6E5A99 (5.08) | **5.08:1** |
 | `lockup-horizontal-on-light.svg` | `#FFFFFF` | #2A2A32 (14.23), #6E5A99 (5.85), #232734 (14.88) | **5.85:1** |
 | `lockup-horizontal-on-light.svg` | `#F7F8FA` | #2A2A32 (13.39), #6E5A99 (5.51), #232734 (14.00) | **5.51:1** |
 | `lockup-horizontal-on-light.svg` | `#F7F5FA` | #2A2A32 (13.14), #6E5A99 (5.40), #232734 (13.74) | **5.40:1** |
+| `lockup-horizontal-on-light.svg` | `#ECEFF4` | #2A2A32 (12.34), #6E5A99 (5.08), #232734 (12.91) | **5.08:1** |
 | `lockup-stacked-on-light.svg` | `#FFFFFF` | #232734 (14.88), #6E5A99 (5.85), #2A2A32 (14.23), #667085 (4.97) | **4.97:1** |
 | `lockup-stacked-on-light.svg` | `#F7F8FA` | #232734 (14.00), #6E5A99 (5.51), #2A2A32 (13.39), #667085 (4.68) | **4.68:1** |
 | `lockup-stacked-on-light.svg` | `#F7F5FA` | #232734 (13.74), #6E5A99 (5.40), #2A2A32 (13.14), #667085 (4.59) | **4.59:1** |
+| `lockup-stacked-on-light.svg` | `#ECEFF4` | #232734 (12.91), #6E5A99 (5.08), #2A2A32 (12.34), #667085 (4.31) | **4.31:1** |
 | `wordmark-on-light.svg` | `#FFFFFF` | #2A2A32 (14.23), #6E5A99 (5.85) | **5.85:1** |
 | `wordmark-on-light.svg` | `#F7F8FA` | #2A2A32 (13.39), #6E5A99 (5.51) | **5.51:1** |
 | `wordmark-on-light.svg` | `#F7F5FA` | #2A2A32 (13.14), #6E5A99 (5.40) | **5.40:1** |
+| `wordmark-on-light.svg` | `#ECEFF4` | #2A2A32 (12.34), #6E5A99 (5.08) | **5.08:1** |
 | `mark-on-dark.svg` | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88) | **3.88:1** |
 | `mark-on-dark.svg` | `#2E3550` | #F7F8FA (11.34), #B8AECF@65% (3.37) | **3.37:1** |
 | `mark-on-dark.svg` | `#2E3448` | #F7F8FA (11.61), #B8AECF@65% (3.41) | **3.41:1** |
@@ -259,12 +313,24 @@ any of its backgrounds fails the build.
 | `wordmark-on-dark.svg` | `#2E3448` | #F7F8FA (11.61), #B8AECF (5.87) | **5.87:1** |
 | `mark-mono-dark.svg` | `#FFFFFF` | #232734 (14.88) | **14.88:1** |
 | `mark-mono-dark.svg` | `#F7F8FA` | #232734 (14.00) | **14.00:1** |
+| `mark-mono-dark.svg` | `#ECEFF4` | #232734 (12.91) | **12.91:1** |
+| `mark-mono-dark.svg` | `#D8D2E3` | #232734 (10.09) | **10.09:1** |
+| `mark-mono-dark.svg` | `#E8E3EF` | #232734 (11.80) | **11.80:1** |
 | `lockup-horizontal-mono-dark.svg` | `#FFFFFF` | #232734 (14.88) | **14.88:1** |
 | `lockup-horizontal-mono-dark.svg` | `#F7F8FA` | #232734 (14.00) | **14.00:1** |
+| `lockup-horizontal-mono-dark.svg` | `#ECEFF4` | #232734 (12.91) | **12.91:1** |
+| `lockup-horizontal-mono-dark.svg` | `#D8D2E3` | #232734 (10.09) | **10.09:1** |
+| `lockup-horizontal-mono-dark.svg` | `#E8E3EF` | #232734 (11.80) | **11.80:1** |
 | `lockup-stacked-mono-dark.svg` | `#FFFFFF` | #232734 (14.88) | **14.88:1** |
 | `lockup-stacked-mono-dark.svg` | `#F7F8FA` | #232734 (14.00) | **14.00:1** |
+| `lockup-stacked-mono-dark.svg` | `#ECEFF4` | #232734 (12.91) | **12.91:1** |
+| `lockup-stacked-mono-dark.svg` | `#D8D2E3` | #232734 (10.09) | **10.09:1** |
+| `lockup-stacked-mono-dark.svg` | `#E8E3EF` | #232734 (11.80) | **11.80:1** |
 | `wordmark-mono-dark.svg` | `#FFFFFF` | #232734 (14.88) | **14.88:1** |
 | `wordmark-mono-dark.svg` | `#F7F8FA` | #232734 (14.00) | **14.00:1** |
+| `wordmark-mono-dark.svg` | `#ECEFF4` | #232734 (12.91) | **12.91:1** |
+| `wordmark-mono-dark.svg` | `#D8D2E3` | #232734 (10.09) | **10.09:1** |
+| `wordmark-mono-dark.svg` | `#E8E3EF` | #232734 (11.80) | **11.80:1** |
 | `mark-mono-white.svg` | `#232734` | #FFFFFF (14.88) | **14.88:1** |
 | `mark-mono-white.svg` | `#2E3550` | #FFFFFF (12.06) | **12.06:1** |
 | `lockup-horizontal-mono-white.svg` | `#232734` | #FFFFFF (14.88) | **14.88:1** |
