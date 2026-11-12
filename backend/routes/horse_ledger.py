@@ -3213,11 +3213,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # New decisions require current horse authority. Retained authored
         # history does not let a removed custodian change an owner's request.
         horse = await _load_horse_for_owner_or_404(horse_id, user)
-        await _refuse_merged(horse, user)
         existing = await db.service_requests.find_one(
             {"id": rid, "horse_id": horse_id, "barn_id": horse["barn_id"],
              "source": "owner_care_ledger"}, {"_id": 0},
         )
+        # FF-06-R005: a merged profile takes one decision, an open request resolved (lead, 12 Nov 2026: with the move
+        # switch off a merge leaves it here, and nowhere else could decide it). Everything else, a request it doesn't
+        # hold included, is refused as merged: never a silent success.
+        if not care_editor_commands.merged_ending("owner_status", "update", body if isinstance(body, dict) else {},
+                                                  (existing or {}).get("status")):
+            await _refuse_merged(horse, user)
         if not existing:
             raise HTTPException(404, "Not found.")
         if not isinstance(body, dict) or not body:
