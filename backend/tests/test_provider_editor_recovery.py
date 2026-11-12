@@ -63,6 +63,8 @@ def test_client_request_mail_result_recovered_without_send_replay(monkeypatch):
         await world(c,db,actor,monkeypatch)
         response=await command(c,'provider_client_editor','create',{'email':'new-owner@example.com','message':'Please review this request.'})
         assert response.status_code==200,response.text
+        assert set(response.json()['result'])=={'id','status'}   # P2: no mail result for a client request
+        await provider_client_requests.drain_deliveries()   # the mail goes after the answer
         sent=provider_client_requests.mailer_send.await_count
         assert sent==1
         recovered=await lose_receipt(c,db,actor,'provider_client_editor','create');assert recovered.status_code==200,recovered.text
@@ -70,6 +72,28 @@ def test_client_request_mail_result_recovered_without_send_replay(monkeypatch):
         assert await db.provider_client_requests.count_documents({})==1
         duplicate=await command(c,'provider_client_editor','create',{'email':'new-owner@example.com'},'duplicate-request')
         assert duplicate.status_code==409 and await db.registered_editor_command_receipts.count_documents({'request_id':'duplicate-request'})==0
+    scenario(run)
+
+def test_client_request_editor_source_reads_the_same_for_every_address(monkeypatch):
+    """P2: the review list and the source version come from the provider's view, so they show no account, name or
+    delivery result, the duplicate refusal is the same, and an address signing up later changes neither."""
+    async def run(c,db,actor):
+        await world(c,db,actor,monkeypatch)
+        source=lambda:c.get('/api/editor-sources/provider_client_editor',params={'subject_id':'provider-dashboard','review':True})
+        for n,email in enumerate(('owner@example.com','later@example.com')):
+            assert (await command(c,'provider_client_editor','create',{'email':email},f'client-request-{n}')).status_code==200
+        await provider_client_requests.drain_deliveries()
+        before=(await source()).json()
+        values=[item['values'] for item in before['review']]
+        assert all(set(v)<={'id','owner_email','status','created_at','expires_at'} for v in values),values
+        assert [v['status'] for v in values]==['pending','pending']
+        refused=[await command(c,'provider_client_editor','create',{'email':e},f'duplicate-request-{n}') for n,e in enumerate(('owner@example.com','later@example.com'))]
+        assert [r.status_code for r in refused]==[409,409] and refused[0].json()==refused[1].json()
+        later={'id':'later','email':'later@example.com','full_name':'Lee Later','role':'horse_owner','email_verified':True}
+        await db.users.insert_one(dict(later))
+        from core import provider_client_requests as pcr
+        assert await pcr.attach_pending_requests(db,later)==1
+        assert (await source()).json()==before
     scenario(run)
 
 def test_provider_message_current_recipient_and_original_inbox_only(monkeypatch):
