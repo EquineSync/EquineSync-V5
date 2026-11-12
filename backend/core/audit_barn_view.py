@@ -1,17 +1,24 @@
-"""What a barn reader of the audit log sees (the lead, 12 Nov 2026, ruling on #1405's review).
+"""What a barn reader of the audit log sees (the lead, 12 Nov 2026, ruling on #1405's review and on #1428's).
 
 ``GET /api/audit-logs`` returns a barn's audit rows to its admins and managers. Rows are never rewritten (audit is
 append-only): what changes is what a barn reader is shown. A platform reader (any platform role, support included)
 still sees the full record.
 
+For a barn reader:
+
 - ``MASKED_REASONS`` read "Removed". A guardian ending a dormant provider's access for a minor owner records
-  ``guardian_revoked_dormant_provider``, which would tell barn staff the horse has a minor owner; the adult owner's
+  ``guardian_revoked_dormant_provider`` as the reason on ``ledger_grant.revoked``; the adult owner's
   ``owner_revoked_dormant_provider`` is masked alongside it, or "Removed" alone would mark the minor's horse (as the
   ledger views do since #1405).
-- ``MINOR_ID_KEYS`` are dropped: ``on_behalf_of`` maps each horse to the minor a guardian acted for.
-- ``REVIEWED_REASONS`` are guardian-named codes a barn reader keeps, each with why. A source scan
-  (tests/test_audit_barn_view.py) requires every guardian-named reason code in the backend to be masked here or
-  reviewed here, and every minor-id key in audit metadata to be dropped here, so a new one can't slip in unnoticed.
+- ``MINOR_ID_KEYS`` are dropped: ``on_behalf_of`` on ``provider_dormancy.owner_revoked`` maps each horse to the minor
+  a guardian acted for.
+
+That is the whole claim: the guardian's stated reason and the minor's id. A barn's own managers may still learn from
+other fields that a horse's owner is a minor and that a guardian acted (the actor fields on a guardian's rows,
+``acting_for_minor`` on ``provider_visit.words_shared``, the ``asker_no_longer_speaks`` reason on a guardian's closed
+visit request). The barn already holds that: its staff set riders' minor status, and its shared-words views show
+``acting_for_minor`` by design (the lead, 12 Nov 2026). tests/test_audit_barn_view.py drives the guardian flows and
+pins exactly what a barn reader is served, those known limits included.
 """
 from __future__ import annotations
 
@@ -24,24 +31,6 @@ REMOVED = "Removed"
 MASKED_REASONS = frozenset({"guardian_revoked_dormant_provider", "owner_revoked_dormant_provider"})
 
 MINOR_ID_KEYS = frozenset({"on_behalf_of"})
-
-# Guardian-named reason codes about the minor's or the guardian's own account, link or messages: the row concerns a
-# person the barn already administers as a minor or a guardian, not a horse's owners, so it tells a barn reader
-# nothing it doesn't hold.
-_OWN_ACCOUNT = "about the minor's or guardian's own account, which the barn administers"
-REVIEWED_REASONS: Dict[str, str] = {
-    "minor_requires_guardian_action": _OWN_ACCOUNT + " (account deletion refused for a minor)",
-    "sole_active_guardian": _OWN_ACCOUNT + " (a guardian's deletion refused while they are a minor's only guardian)",
-    "guardian_account_deleted": _OWN_ACCOUNT + " (a guardian link ended with the guardian's account)",
-    "minor_without_guardian": _OWN_ACCOUNT + " (who an invoice notice to a minor account holder reached)",
-    "minor_guardian_only": _OWN_ACCOUNT + " (who an invoice notice to a minor account holder reached)",
-    "guardian_asks": _OWN_ACCOUNT + " (a minor rider's lesson preparation)",
-    "active_guardian_included": _OWN_ACCOUNT + " (a message to a minor reaching their guardian)",
-    "active_guardian_required": _OWN_ACCOUNT + " (a message to a minor refused without a guardian)",
-    "last_guardian_removal_blocked": _OWN_ACCOUNT + " (a minor's last guardian link kept)",
-    "guardian_contact_restriction": _OWN_ACCOUNT + " (a contact restriction a guardian set on a minor)",
-    "guardian_managed": _OWN_ACCOUNT + " (a guardian-managed minor's sign-in, link or invite refused)",
-}
 
 
 def _shown(value: Any) -> Any:
