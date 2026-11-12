@@ -821,6 +821,35 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
     return counts
 
 
+# What deleting an account does, shown on /settings/your-data before the person types DELETE (FF-43-R002: preview
+# what is deleted, what is kept and what is held, with reasons; lead, 12 Nov 2026). Written from this module's
+# anonymize_and_deactivate_user and core/retention.py, not from the legal page; tests/test_deletion_preview.py pins
+# each line to the code it describes. Periods appear only where the code guarantees them: the retention job removes
+# nothing unless it is switched to apply, so no line promises a removal date, and "at least seven years" holds because
+# no pass removes a legal record sooner (core.retention.LEGAL_RECORD_RETENTION_DAYS).
+DELETION_PREVIEW: List[Dict[str, Any]] = [
+    {"kind": "removed", "title": "Removed now", "items": [
+        "Your name, email address, phone number and photo, from your account. You can no longer sign in.",
+        "Your rider health records, your tack list and your recurring orders.",
+        "Your Gmail connection, if you connected one.",
+    ]},
+    {"kind": "ended", "title": "Ended now, kept as history", "items": [
+        "Access you gave or were given: horse sharing, leases, staff and trainer access, delegations, guardian links "
+        "and barn memberships.",
+    ]},
+    {"kind": "kept", "title": "Kept", "items": [
+        "Horse records, including care you logged: they belong to the horse's owner or barn and stay with them.",
+        "Bills, payments and your plan's history: they are financial records.",
+        "Messages you sent and reports you filed: they stay with the people they were sent to, and where they name "
+        "you, your name stays as it was written.",
+        "The record of who did what and when (the audit trail): kept for at least seven years.",
+    ]},
+    {"kind": "held", "title": "Held", "items": [
+        "Anything under a legal hold is kept until the hold is lifted.",
+    ]},
+]
+
+
 async def anonymize_and_deactivate_user(
     db,
     user: Dict[str, Any],
