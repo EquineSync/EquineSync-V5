@@ -34,3 +34,23 @@ export function documentFileProblem(file, type = file?.type) {
   }
   return null;
 }
+
+// FF-31-R004: what was stored, shown as stored. The filename, type and size
+// are the upload's own record, not anything read from the file's contents.
+const TYPE_LABEL = { "application/pdf": "PDF", "image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WebP", "image/heic": "HEIC" };
+
+export function fileTypeLabel(mime) {
+  const clean = String(mime || "").split(";")[0].trim().toLowerCase();
+  return TYPE_LABEL[clean] || clean || null;
+}
+
+export function formatFileSize(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  if (n >= 1024 * 1024) return `${Math.round((n * 10) / (1024 * 1024)) / 10} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} bytes`;
+}
+
+export const storedFileFacts = (doc) =>
+  [doc?.filename, fileTypeLabel(doc?.mime_type), formatFileSize(doc?.byte_size)].filter(Boolean).join(" · ");
