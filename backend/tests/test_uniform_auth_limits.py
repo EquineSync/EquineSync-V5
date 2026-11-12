@@ -1,15 +1,19 @@
 """FF-03-R007 behind IDENTITY_FEATURES=uniform_auth_limits: abuse limits read the same for a known and an unknown address,
-say how long to wait, can't be reset by changing screens, can't be spent or read by another caller, and never keep what
-was typed for an address with no account.
+say how long to wait, can't be reset by changing screens, can't be used to lock an address out or leave it without a
+link, and never keep what was typed for an address with no account.
 
 Real application, test DB. The IP limiter is off in tests (RATE_LIMIT_ENABLED), so the recovery limits are tested on
 their own; the IP limiter's retry information is tested on a small app of its own. A client is chosen with
-X-Forwarded-For (its last entry is the trusted one)."""
+X-Forwarded-For (its last entry is the trusted one). The recovery limits' clock is auth_abuse._now, moved by hand."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
+import logging
+import os
 import re
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -20,31 +24,42 @@ KNOWN = "uniform-known@example.com"
 UNKNOWN = "uniform-nobody@example.com"
 PASSWORD = "Correct-horse-1"
 A, B, C, D = "198.51.100.1", "198.51.100.2", "198.51.100.3", "198.51.100.4"
+T0 = datetime(2026, 11, 12, 9, 0, tzinfo=timezone.utc)
+RESET_LIFE = timedelta(hours=1)          # PASSWORD_RESET_TTL_HOURS default
+UNIFORM_RESET = {"ok": True, "link_lasts_hours": 1,
+                 "message": "If an account exists for that email, we have sent a reset link. Use the most recent email "
+                            "from us: a reset link lasts 1 hour."}
 
 
 @pytest.fixture
-def switched_on(monkeypatch):
+def clock(monkeypatch):
+    now = [T0]
+    monkeypatch.setattr(auth_abuse, "_now", lambda: now[0])
+    return now
+
+
+@pytest.fixture
+def switched_on(monkeypatch, clock):
     monkeypatch.setenv("IDENTITY_FEATURES", auth_abuse.FEATURE)
     monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
-    monkeypatch.setenv("AUTH_RECOVERY_IDENTIFIER_LIMIT", "2/hour")
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "2/hour")
     monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", "3/hour")
-    auth_abuse.reset_for_tests()
-    yield
-    auth_abuse.reset_for_tests()
+    monkeypatch.delenv("PASSWORD_RESET_TTL_HOURS", raising=False)
+    return clock
 
 
 @pytest.fixture
 def mail(monkeypatch):
+    """Every recovery mail, with the limits' clock at the moment it went out."""
     from routes import auth as auth_routes
     sent = []
 
-    async def capture(kind):
+    def capture(kind):
         async def send(user, raw, ttl):
-            sent.append((kind, user["email"]))
+            sent.append((kind, user["email"], auth_abuse._now()))
         return send
-    import asyncio
-    monkeypatch.setattr(auth_routes, "_send_reset_email", asyncio.run(capture("reset")))
-    monkeypatch.setattr(auth_routes, "_send_verification_email", asyncio.run(capture("verify")))
+    monkeypatch.setattr(auth_routes, "_send_reset_email", capture("reset"))
+    monkeypatch.setattr(auth_routes, "_send_verification_email", capture("verify"))
     return sent
 
 
@@ -62,40 +77,99 @@ def _resend(client, address, ip=A):
     return client.post("/api/auth/resend-verification", json={"email": address}, headers={"X-Forwarded-For": ip})
 
 
+def _public(response):
+    """What any caller reads. Outside production a sent request also carries a test token (production never does:
+    test_in_production_the_token_and_the_mail_come_after_the_answer)."""
+    body = dict(response.json())
+    body.pop("dev_token", None)
+    return response.status_code, body
+
+
 def _assert_limited(response):
     assert response.status_code == 429, response.text
     wait = int(response.headers["Retry-After"])
     assert 1 <= wait <= 3600
-    assert re.fullmatch(r"Too many recovery requests for this address\. Try again in \d+ (minutes?|seconds?)\.",
+    assert re.fullmatch(r"Too many recovery requests\. Try again in \d+ (minutes?|seconds?)\.",
                         response.json()["detail"]), response.json()
 
 
-@pytest.mark.parametrize("address", [KNOWN, UNKNOWN], ids=["known", "unknown"])
-def test_recovery_is_limited_per_address_from_one_client_the_same_for_a_known_and_an_unknown_one(
-        client, isolated_app_database, switched_on, mail, address):
-    _seed(isolated_app_database, verified=False)
-    first, second = _forgot(client, address), _resend(client, address.upper())   # another screen, another spelling
-    assert (first.status_code, second.status_code) == (200, 200)
-    assert first.json()["message"] == "If an account exists for that email, a reset link has been sent."
-    _assert_limited(_forgot(client, address))                 # the third, from either screen
-    _assert_limited(_resend(client, address))
-    assert _forgot(client, "someone-else@example.com").status_code == 200   # another address keeps its own limit
-    assert _forgot(client, address, ip=B).status_code == 200                 # another client isn't locked out by A
-    assert mail == ([("reset", KNOWN), ("verify", KNOWN), ("reset", KNOWN)] if address == KNOWN else [])
+def _ips():
+    n = 0
+    while True:
+        n += 1
+        yield f"203.0.113.{n % 250 + 1}" if n < 250 else f"10.{n // 65536 % 256}.{n // 256 % 256}.{n % 256}"
 
+
+# ---- per client: visible, whatever the address -----------------------------------------------------------------------
+
+def test_a_client_is_limited_across_both_screens_and_every_address_and_nobody_else_is(
+        client, isolated_app_database, switched_on, mail):
+    _seed(isolated_app_database, verified=False)
+    first, second = _forgot(client, KNOWN), _resend(client, UNKNOWN.upper())   # another screen, another address
+    assert (first.status_code, second.status_code) == (200, 200)
+    on_known, on_unknown = _forgot(client, KNOWN), _resend(client, UNKNOWN)     # the third, from either screen
+    _assert_limited(on_known)
+    _assert_limited(on_unknown)
+    # it never depends on, or names, the address
+    assert on_known.json() == on_unknown.json() and on_known.headers["Retry-After"] == on_unknown.headers["Retry-After"]
+    assert KNOWN not in on_known.text and UNKNOWN not in on_unknown.text
+    # another client asking for the same address is not locked out by A: no address can be locked out openly
+    assert _public(_forgot(client, KNOWN, ip=B)) == (200, UNIFORM_RESET)
+    switched_on[0] += timedelta(hours=1, seconds=1)                             # A's window has passed
+    assert _forgot(client, KNOWN).status_code == 200
+
+
+def test_a_known_and_an_unknown_address_answer_the_same_below_at_and_past_the_client_limit(
+        client, isolated_app_database, switched_on, mail):
+    _seed(isolated_app_database)
+    answers = {}
+    for who, ip in ((KNOWN, A), (UNKNOWN, B)):          # each address from its own client, the same steps
+        answers[who] = [_forgot(client, who, ip=ip) for _ in range(4)]   # limit 2: below, at, past, past
+    for k, u in zip(answers[KNOWN], answers[UNKNOWN]):
+        assert (k.status_code, k.headers.get("Retry-After")) == (u.status_code, u.headers.get("Retry-After"))
+        assert _public(k) == _public(u)
+    assert [r.status_code for r in answers[KNOWN]] == [200, 200, 429, 429]
+    assert answers[KNOWN][2].headers["Retry-After"].isdigit()           # a whole number of seconds
+    assert answers[KNOWN][2].headers["Retry-After"] == "3600"           # both hits at T0: the whole window
+
+
+def test_with_the_switch_on_the_recovery_routes_meet_one_limit_not_two(monkeypatch):
+    """auth_abuse's per-client limit replaces the per-IP-and-path one on these two routes, so a person never meets two
+    limits with different numbers and words; switched off, today's limiter applies."""
+    import asyncio as aio
+    from routes import auth as auth_routes
+    called = []
+
+    async def ip_limiter(request):
+        called.append(request)
+    monkeypatch.setattr(auth_routes, "auth_rate_limiter", ip_limiter)
+    monkeypatch.setenv("IDENTITY_FEATURES", auth_abuse.FEATURE)
+    aio.run(auth_routes.recovery_rate_limiter("request"))
+    assert called == []
+    monkeypatch.delenv("IDENTITY_FEATURES")
+    aio.run(auth_routes.recovery_rate_limiter("request"))
+    assert called == ["request"]
+    src = inspect.getsource(auth_routes)
+    for path in ("/auth/forgot-password", "/auth/resend-verification"):
+        assert f'@router.post("{path}", dependencies=[Depends(recovery_rate_limiter)])' in src
+
+
+# ---- per address: silent, and never without a link -------------------------------------------------------------------
 
 @pytest.mark.parametrize("address", [KNOWN, UNKNOWN], ids=["known", "unknown"])
 def test_past_the_address_cap_a_request_is_answered_as_usual_and_nothing_is_sent(
         client, isolated_app_database, switched_on, mail, monkeypatch, address):
-    monkeypatch.setenv("AUTH_RECOVERY_IDENTIFIER_LIMIT", "10/hour")
     monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", "2/hour")
     db = isolated_app_database
     _seed(db, verified=False)
-    answers = [_forgot(client, address, ip=ip) for ip in (A, B, C)] + [_resend(client, address, ip=D)]
-    assert [r.status_code for r in answers] == [200] * 4
-    # nothing tells (outside production a sent request also carries a test token; a held one makes none)
-    assert answers[2].json() == {"ok": True, "message": answers[0].json()["message"]}
-    assert mail == ([("reset", KNOWN), ("reset", KNOWN)] if address == KNOWN else [])
+    answers = [_forgot(client, address, ip=ip) for ip in (A, B, C)] + [_resend(client, address, ip=ip) for ip in (D, A)]
+    assert [_public(r) for r in answers[:3]] == [(200, UNIFORM_RESET)] * 3     # the same words, sent or held
+    assert answers[2].json() == UNIFORM_RESET                                  # held: no token made
+    # past the cap, but no verification link has gone to this address yet, so one goes now; the next is held
+    uniform_verify = {"ok": True, "link_lasts_hours": 48, "message": auth_abuse.sent_message("verify", 48)}
+    assert [_public(r) for r in answers[3:]] == [(200, uniform_verify)] * 2
+    assert ("dev_token" in answers[3].json()) == (address == KNOWN) and answers[4].json() == uniform_verify
+    assert [m[:2] for m in mail] == ([("reset", KNOWN), ("reset", KNOWN), ("verify", KNOWN)] if address == KNOWN else [])
     rows = list(db.audit_log.find({"action": "auth.password_reset.requested"}, {"_id": 0}).sort("_id", 1))
     assert [r["metadata"].get("held") for r in rows] == [None, None, True]
     held = db.audit_log.find_one({"action": "auth.verification_resend.held"}, {"_id": 0})
@@ -104,16 +178,137 @@ def test_past_the_address_cap_a_request_is_answered_as_usual_and_nothing_is_sent
         assert UNKNOWN not in repr(rows) + repr(held) and held["actor_email"] is None
 
 
+def test_known_and_unknown_addresses_read_the_same_whether_sent_held_or_sent_past_the_cap(
+        client, isolated_app_database, switched_on, mail):
+    _seed(isolated_app_database)
+    ip = _ips()
+    for _ in range(4):                     # sent, sent, held, held
+        known, unknown = _forgot(client, KNOWN, ip=next(ip)), _forgot(client, UNKNOWN, ip=next(ip))
+        assert _public(known) == _public(unknown) == (200, UNIFORM_RESET)
+    switched_on[0] += RESET_LIFE / 2       # past the cap, but the last link is half-way through its life: sent
+    known, unknown = _forgot(client, KNOWN, ip=next(ip)), _forgot(client, UNKNOWN, ip=next(ip))
+    assert _public(known) == _public(unknown) == (200, UNIFORM_RESET)
+    assert [m[0] for m in mail] == ["reset"] * 4 and {m[1] for m in mail} == {KNOWN}
+
+
+def test_under_a_burst_the_cap_holds_and_a_held_request_leaves_the_earlier_link_valid(
+        client, isolated_app_database, switched_on, mail):
+    _seed(isolated_app_database)
+    ip = _ips()
+    answers = [_forgot(client, KNOWN, ip=next(ip)) for _ in range(40)]          # one instant, forty callers
+    tokens = [r.json().get("dev_token") for r in answers if r.json().get("dev_token")]
+    assert len(tokens) == 3 and len(mail) == 3                                  # the cap, then nothing
+    assert all(_public(r) == (200, UNIFORM_RESET) for r in answers)
+    # the held requests issued nothing, so the first link still works
+    done = client.post("/api/auth/reset-password", json={"token": tokens[0], "new_password": "Another-horse-2"})
+    assert done.status_code == 200, done.text
+    # half-way through that link's life, the next burst sends exactly one more, then holds again
+    switched_on[0] += RESET_LIFE / 2
+    again = [_forgot(client, KNOWN, ip=next(ip)) for _ in range(40)]
+    assert len(mail) == 4 and sum(1 for r in again if r.json().get("dev_token")) == 1
+
+
+def test_a_concurrent_burst_sends_one_past_the_cap_not_one_each(isolated_app_database, switched_on):
+    """The send decision is one atomic update, so callers racing past the cap can't all win the half-life rule."""
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    async def burst(n):
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        db = motor[isolated_app_database.name]
+        try:
+            return await asyncio.gather(*[auth_abuse.check_recovery(db, KNOWN, f"192.0.2.{i % 250}", "reset", 1)
+                                          for i in range(n)])
+        finally:
+            motor.close()
+    assert sum(asyncio.run(burst(30))) == 3                     # the cap
+    switched_on[0] += RESET_LIFE / 2
+    assert sum(asyncio.run(burst(30))) == 1                     # exactly one past it
+
+
+def test_under_a_steady_flood_the_address_always_holds_a_link_with_half_its_life_left(
+        client, isolated_app_database, switched_on, mail, monkeypatch):
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "1000/hour")
+    _seed(isolated_app_database)
+    ip = _ips()
+    for _ in range(180):                                        # one request a minute for three hours, each answered
+        now = auth_abuse._now()
+        assert _public(_forgot(client, KNOWN, ip=next(ip))) == (200, UNIFORM_RESET)
+        last = mail[-1][2]
+        assert now - last <= RESET_LIFE / 2, (now, last)        # the newest link has at least half its life left
+        switched_on[0] += timedelta(minutes=1)
+    assert len(mail) <= 3 + 2 * 3 + 3                           # bounded: the cap, plus one per half-life
+
+
+def test_reset_and_verification_keep_their_own_last_link(client, isolated_app_database, switched_on, mail, monkeypatch):
+    """A flood on one screen fills the shared cap; the other screen's link still goes out."""
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "1000/hour")
+    _seed(isolated_app_database, verified=False)
+    ip = _ips()
+    for _ in range(10):
+        _resend(client, KNOWN, ip=next(ip))
+    assert [m[0] for m in mail] == ["verify"] * 3
+    assert _forgot(client, KNOWN, ip=next(ip)).json().get("dev_token")    # no reset link yet: it goes, past the cap
+    assert [m[0] for m in mail] == ["verify"] * 3 + ["reset"]
+
+
+def test_if_the_limit_store_fails_the_mail_goes_and_it_is_logged(
+        client, isolated_app_database, switched_on, mail, monkeypatch, caplog):
+    _seed(isolated_app_database)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("store unavailable")
+    monkeypatch.setattr(auth_abuse, "_spend_client", broken)
+    monkeypatch.setattr(auth_abuse, "_spend_address", broken)
+    with caplog.at_level(logging.WARNING, logger="core.auth_abuse"):
+        answers = [_forgot(client, KNOWN) for _ in range(5)]
+    assert [_public(r) for r in answers] == [(200, UNIFORM_RESET)] * 5
+    assert len(mail) == 5
+    assert "recovery client limit unavailable" in caplog.text and "recovery address cap unavailable" in caplog.text
+
+
+@pytest.mark.parametrize("client_limit, cap", [("0/hour", "0/hour"), ("five an hour", "lots")], ids=["zero", "unreadable"])
+def test_a_limit_of_nothing_or_an_unreadable_one_falls_back_with_a_warning(
+        client, isolated_app_database, switched_on, mail, monkeypatch, caplog, client_limit, cap):
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", client_limit)
+    monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", cap)
+    _seed(isolated_app_database)
+    with caplog.at_level(logging.WARNING, logger="core.auth_abuse"):
+        answers = [_forgot(client, KNOWN) for _ in range(5)]
+    assert [r.status_code for r in answers] == [200] * 5         # never a 500
+    assert len(mail) == 5                                        # a cap of nothing would have held every one
+    assert auth_abuse._parsed(client_limit, auth_abuse.DEFAULT_CLIENT_LIMIT)[0] == 300
+    assert auth_abuse._parsed(cap, auth_abuse.DEFAULT_ADDRESS_CAP)[0] == 20
+    assert f"unreadable limit {client_limit!r}" in caplog.text and f"unreadable limit {cap!r}" in caplog.text
+
+
+def test_the_limits_keep_only_keyed_tags_and_expire_on_their_own(client, isolated_app_database, switched_on, mail):
+    db = isolated_app_database
+    typed = "Secret-Typed-In-The-Email-Box@example.com"
+    _forgot(client, typed)
+    rows = list(db[auth_abuse.COLLECTION].find({}))
+    assert sorted(r["_id"] for r in rows) == sorted([f"client:{auth_abuse.identifier_tag(A)}",
+                                                     f"address:{auth_abuse.identifier_tag(typed)}"])
+    assert typed.lower() not in repr(rows).lower() and A not in repr(rows)
+    assert all(r["expires_at"].replace(tzinfo=timezone.utc) == T0 + timedelta(hours=1) for r in rows)
+    ttl = db[auth_abuse.COLLECTION].index_information()      # made at start-up
+    assert any(i["key"] == [("expires_at", 1)] and i.get("expireAfterSeconds") == 0 for i in ttl.values()), ttl
+
+
 def test_switched_off_recovery_keeps_todays_behaviour(client, isolated_app_database, monkeypatch, mail):
     monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
     monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
-    monkeypatch.setenv("AUTH_RECOVERY_IDENTIFIER_LIMIT", "1/hour")
-    auth_abuse.reset_for_tests()
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "1/hour")
+    monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", "1/hour")
     db = isolated_app_database
     _seed(db)
-    assert [_forgot(client, UNKNOWN).status_code for _ in range(3)] == [200, 200, 200]   # no per-address limit
-    row = db.audit_log.find_one({"action": "auth.password_reset.requested"}, {"_id": 0})
-    assert row["actor_email"] == UNKNOWN                                                  # as typed, as before
+    answers = [_forgot(client, KNOWN) for _ in range(3)]
+    assert [_public(r) for r in answers] == [(200, {"ok": True, "message": "If an account exists for that email, a reset "
+                                                                          "link has been sent."})] * 3
+    assert len(mail) == 3                                                                 # no limit, no cap
+    assert db[auth_abuse.COLLECTION].count_documents({}) == 0
+    _forgot(client, UNKNOWN)
+    row = db.audit_log.find_one({"action": "auth.password_reset.requested", "actor_email": UNKNOWN}, {"_id": 0})
+    assert row is not None                                                                # as typed, as before
 
 
 def test_every_sign_in_makes_exactly_one_password_check_and_an_unknown_address_is_never_kept(
@@ -182,24 +377,7 @@ def test_in_production_the_token_and_the_mail_come_after_the_answer(client, isol
     assert [r.status_code for r in answers] == [200, 200]
     assert all("dev_token" not in r.json() for r in answers)
     assert issued == [False, False]                         # neither token was made while the request was answered
-    assert mail == [("reset", KNOWN), ("verify", KNOWN)]
-
-
-def test_an_unreadable_limit_setting_falls_back_rather_than_failing(client, isolated_app_database, switched_on,
-                                                                   monkeypatch, mail):
-    monkeypatch.setenv("AUTH_RECOVERY_IDENTIFIER_LIMIT", "five an hour")
-    monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", "lots")
-    assert [_forgot(client, UNKNOWN).status_code for _ in range(5)] == [200] * 5
-    _assert_limited(_forgot(client, UNKNOWN))               # the default, 5/hour
-
-
-def test_the_recovery_window_keeps_a_bounded_number_of_keys():
-    w = auth_abuse._Window(max_keys=3)
-    assert w.hit("a", 1, 10, now=0) is None and w.hit("a", 1, 10, now=4) == 6     # the wait until it leaves
-    assert w.hit("b", 1, 10, now=20) is None and len(w) == 1                     # a's hits left the window: gone
-    for i, key in enumerate("cdefg"):
-        w.hit(key, 1, 100, now=21 + i)
-    assert len(w) == 3                                                           # never past the bound
+    assert [m[:2] for m in mail] == [("reset", KNOWN), ("verify", KNOWN)]
 
 
 def test_the_tag_is_keyed_and_the_dummy_hash_costs_what_a_real_one_does(monkeypatch):

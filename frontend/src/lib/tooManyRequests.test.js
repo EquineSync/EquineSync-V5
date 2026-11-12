@@ -1,4 +1,4 @@
-import { tooManyMessage } from "./tooManyRequests";
+import { recentLinkSentence, tooManyMessage } from "./tooManyRequests";
 
 const limited = (detail, headers = {}) => ({ response: { status: 429, data: { detail }, headers } });
 
@@ -26,4 +26,16 @@ test("other 429 text that happens to name a wait is never echoed", () => {
   expect(tooManyMessage(limited("Upstream says: try again in 5 minutes, call 555-0100"), null)).toBeNull();
   expect(tooManyMessage(limited("Too many requests. Try again in 5 minutes. Contact attacker@example.com"))).toBe(
     "Too many requests. Wait a moment, then try again.");
+});
+
+test("after a recovery request everyone reads which email to use and how long a link lasts", () => {
+  expect(recentLinkSentence({ link_lasts_hours: 1 }, "reset")).toBe(" Use the most recent email from us: a reset link lasts 1 hour.");
+  expect(recentLinkSentence({ link_lasts_hours: 48 }, "verification")).toBe(
+    " Use the most recent email from us: a verification link lasts 48 hours.");
+});
+
+test.each([undefined, null, {}, { link_lasts_hours: 0 }, { link_lasts_hours: -1 }, { link_lasts_hours: 1.5 },
+  { link_lasts_hours: "1 hour; call 555-0100" }, { message: "Use attacker.example" }])(
+  "without a whole number of hours (%p) nothing is added, so the screen keeps today's words", (data) => {
+  expect(recentLinkSentence(data, "reset")).toBe("");
 });

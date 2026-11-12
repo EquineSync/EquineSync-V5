@@ -142,3 +142,19 @@ test.each([
   expect(screen.getByTestId("verify-resend-email")).toHaveValue("someone@example.test");
   expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+test("with the server's link lifetime, the sent words add which email to use and how long a link lasts", async () => {
+  api.post.mockResolvedValue({ status: 200, data: { ok: true, message: "server words", link_lasts_hours: 48 } });
+  const form = openResend("anyone@example.test");
+  await act(async () => { fireEvent.submit(form); });
+  expect(screen.getByTestId("verify-resent").textContent.trim()).toBe(
+    `${accepted} Use the most recent email from us: a verification link lasts 48 hours.`);
+  expect(screen.queryByText(/server words/)).not.toBeInTheDocument();
+});
+
+test("without it (the server's switch off), the sent words are exactly today's", async () => {
+  api.post.mockResolvedValue({ status: 200, data: { ok: true, message: "server words" } });
+  const form = openResend("anyone@example.test");
+  await act(async () => { fireEvent.submit(form); });
+  expect(screen.getByTestId("verify-resent").textContent.trim()).toBe(accepted);
+});

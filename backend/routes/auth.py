@@ -430,6 +430,15 @@ class MarketplaceSignupBody(BaseModel):
 
 # ---------------- transactional email helpers ----------------
 
+async def recovery_rate_limiter(request: Request) -> None:
+    """The two recovery routes' visible limit. With IDENTITY_FEATURES=uniform_auth_limits it is auth_abuse's per-client
+    limit, shared by both screens and decided before the address is read, so a person meets one limit with one set of
+    words; otherwise today's per-IP-and-path limit."""
+    if auth_abuse.enabled():
+        return
+    await auth_rate_limiter(request)
+
+
 async def _send_verification_email(user: dict, raw: str, ttl_hours: int):
     base = app_base_url()
     verify_url = f"{base}/verify-email?token={raw}" if base else f"/verify-email?token={raw}"
@@ -1308,20 +1317,23 @@ def build_router(db) -> APIRouter:
 
     # ---------------- password reset ----------------
 
-    @router.post("/auth/forgot-password", dependencies=[Depends(auth_rate_limiter)])
+    @router.post("/auth/forgot-password", dependencies=[Depends(recovery_rate_limiter)])
     async def forgot_password(request: Request, body: ForgotPasswordBody, background: BackgroundTasks):
         uniform = auth_abuse.enabled()
-        # FF-03-R007: per address, known or not, shared with resend; past the silent cap nothing is sent.
-        send = auth_abuse.check_recovery(body.email, client_ip(request)) if uniform else True
+        ttl = password_reset_ttl_hours()
+        # FF-03-R007: per client (visible) and per address (silent, never leaving the address without a valid link),
+        # known or not, shared with resend.
+        send = await auth_abuse.check_recovery(db, body.email, client_ip(request), "reset", ttl) if uniform else True
         user = await db.users.find_one({"email": body.email.lower()})
         # Always return the same response to avoid leaking which emails exist.
         resp = {
             "ok": True,
             "message": "If an account exists for that email, a reset link has been sent.",
         }
+        if uniform:   # the same words whether mail went out now or a recent link still holds
+            resp.update(message=auth_abuse.sent_message("reset", ttl), link_lasts_hours=ttl)
         email_dispatched = False
         if user and send:
-            ttl = password_reset_ttl_hours()
             try:
                 source_epoch = user_epoch(user)
             except ValueError:
@@ -1392,23 +1404,25 @@ def build_router(db) -> APIRouter:
         )
         return {"ok": True, "message": "Email verified."}
 
-    @router.post("/auth/resend-verification", dependencies=[Depends(auth_rate_limiter)])
+    @router.post("/auth/resend-verification", dependencies=[Depends(recovery_rate_limiter)])
     async def resend_verification(request: Request, body: ResendVerificationBody, background: BackgroundTasks):
         uniform = auth_abuse.enabled()
-        # FF-03-R007: the same limits as a password reset; past the silent cap nothing is sent.
-        send = auth_abuse.check_recovery(body.email, client_ip(request)) if uniform else True
+        ttl = email_verify_ttl_hours()
+        # FF-03-R007: the same limits as a password reset, with this link's own lifetime.
+        send = await auth_abuse.check_recovery(db, body.email, client_ip(request), "verify", ttl) if uniform else True
         user = await db.users.find_one({"email": body.email.lower()})
         resp = {
             "ok": True,
             "message": "If an account exists and is unverified, a new link has been sent.",
         }
+        if uniform:
+            resp.update(message=auth_abuse.sent_message("verify", ttl), link_lasts_hours=ttl)
         if not send:
             who = _attempt_identity(body.email.lower(), user)
             background.add_task(audit.record, action="auth.verification_resend.held", request=request, user=(user or None),
                                 actor_email=who["actor_email"], resource_type="user", outcome="denied",
                                 metadata={"held": True, **who["metadata"]})
         elif user and not user.get("email_verified", True):
-            ttl = email_verify_ttl_hours()
             if uniform and is_production():
                 background.add_task(_issue_and_send, "verify", user, ttl)
             else:

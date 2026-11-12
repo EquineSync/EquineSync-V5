@@ -7,31 +7,48 @@ Behind ``IDENTITY_FEATURES=uniform_auth_limits``. While it is off nothing here c
 
 - **The same work for an unknown address.** Login makes exactly one bcrypt check whatever is stored: a real hash, or a
   fixed hash of the same cost when there is no account, no password or a value that isn't a bcrypt hash.
-- **Recovery limits per address.** Password reset and verification resend share them, keyed by a keyed hash of the
-  normalised address and never by the screen that sent it, so changing screens doesn't reset them. From one client the
-  limit is visible (429); across every client a higher cap is silent (answered as usual, nothing sent), so one caller
-  can't learn of or use up another's requests. An unknown address is limited exactly like a known one.
+- **Recovery limits that can't be dodged by changing screens.** Password reset and verification resend share them:
+  - **Per client, visible.** One client's recovery requests, whatever address they name, answer 429 with
+    ``Retry-After`` once spent. It never names or depends on the address, so nobody can lock a known address out openly.
+  - **Per address, silent.** Past a cap on the mail one address is sent, a request is answered exactly as usual and
+    nothing goes out, with one rule above the count: **an address is never left without a valid link.** A request
+    always sends when the last mail of that kind to the address is older than half the link's lifetime, so during any
+    flood the inbox already holds an unexpired link or the next request sends one. A held request issues nothing, so it
+    never ends a link already sent (``auth_tokens.issue_token`` only inserts).
+  - An unknown address is limited exactly like a known one.
 - **Safe retry information.** A limited request answers 429 with ``Retry-After`` (seconds) and says how long to wait.
 - **Sanitised events.** An audit row or a failed-sign-in count for an address with no account never stores what was
   typed: only a short keyed hash of it, enough to group repeated attempts. (The address field may hold a password typed
   in the wrong box.)
 
-The recovery limits live in this process's memory, like ``core.rate_limit``, with a bounded number of keys: one uvicorn
-process today.
+The recovery counters live in Mongo (``auth_recovery_limits``), keyed by the keyed hash, one atomic update per
+request, with a TTL index: nothing in process memory, so they hold across restarts and instances. If the store can't be
+read or written, the request is allowed and logged: a database blip must not block recovery.
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import math
 import os
 import time
-from collections import OrderedDict, deque
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Mapping, Optional
 
+logger = logging.getLogger(__name__)
+
 FEATURE = "uniform_auth_limits"
 ENV_VAR = "IDENTITY_FEATURES"
+COLLECTION = "auth_recovery_limits"
+# Generous on purpose: a barn office or a carrier NAT is many people on one client, and this throttles all of them. It
+# is abuse control only (the address is protected by the silent cap and its link rule) and it replaces the per-IP
+# limit on these two routes (5/minute per path in production), keeping roughly its hourly rate but shared by both screens.
+DEFAULT_CLIENT_LIMIT = "300/hour"
+DEFAULT_ADDRESS_CAP = "20/hour"
+# A request past the address cap still sends once the last link of its kind is this far through its life.
+SEND_AFTER_FRACTION = 0.5
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -48,17 +65,17 @@ def _limit_setting(name: str, production: str, development: str, env: Optional[M
     return production if is_production(e) else development
 
 
-def recovery_limit(env: Optional[Mapping[str, str]] = None) -> str:
-    """Recovery requests per address from one client, answered with a visible 429 once spent.
-    ``AUTH_RECOVERY_IDENTIFIER_LIMIT`` overrides; production keeps it tight, development generous."""
-    return _limit_setting("AUTH_RECOVERY_IDENTIFIER_LIMIT", "5/hour", "1000/hour", env)
+def recovery_client_limit(env: Optional[Mapping[str, str]] = None) -> str:
+    """Recovery requests from one client, whatever address they name, answered with a visible 429 once spent.
+    ``AUTH_RECOVERY_CLIENT_LIMIT`` overrides; production keeps it tight, development generous."""
+    return _limit_setting("AUTH_RECOVERY_CLIENT_LIMIT", DEFAULT_CLIENT_LIMIT, "1000/hour", env)
 
 
 def recovery_address_cap(env: Optional[Mapping[str, str]] = None) -> str:
     """Recovery mail per address from every client together. Once spent, a request is answered exactly as usual and no
-    mail goes out, so the cap neither tells a caller anything nor lets one caller lock another out of their own limit.
-    ``AUTH_RECOVERY_ADDRESS_CAP`` overrides."""
-    return _limit_setting("AUTH_RECOVERY_ADDRESS_CAP", "20/hour", "4000/hour", env)
+    mail goes out (unless the last link is half-way through its life: ``check_recovery``), so the cap tells a caller
+    nothing. ``AUTH_RECOVERY_ADDRESS_CAP`` overrides."""
+    return _limit_setting("AUTH_RECOVERY_ADDRESS_CAP", DEFAULT_ADDRESS_CAP, "4000/hour", env)
 
 
 def _key() -> bytes:
@@ -101,70 +118,118 @@ def lockout_key(address: str, has_account: bool) -> str:
 
 # ---- recovery limits -------------------------------------------------------------------------------------------------
 
-class _Window:
-    """A moving-window counter with a bounded number of keys. The keys are addresses an attacker chooses, so they can
-    never be allowed to grow without limit (the ``limits`` memory store keeps every key it has seen): keys whose hits
-    have all left the window are dropped as they come up, and past ``max_keys`` the least recently used key goes."""
-
-    def __init__(self, max_keys: int = 50_000):
-        self.max_keys = max_keys
-        self._hits: "OrderedDict[str, deque]" = OrderedDict()
-
-    def __len__(self) -> int:
-        return len(self._hits)
-
-    def hit(self, key: str, amount: int, seconds: int, now: Optional[float] = None) -> Optional[int]:
-        """Spend one hit. None when allowed; otherwise the seconds until the oldest hit leaves the window."""
-        now = time.monotonic() if now is None else now
-        hits = self._hits.get(key)
-        if hits is None:
-            hits = self._hits[key] = deque()
-        else:
-            self._hits.move_to_end(key)
-        while hits and hits[0] <= now - seconds:
-            hits.popleft()
-        self._prune(now, seconds, keep=key)
-        if len(hits) >= amount:
-            return max(1, math.ceil(hits[0] + seconds - now))
-        hits.append(now)
-        return None
-
-    def _prune(self, now: float, seconds: int, keep: str) -> None:
-        while self._hits:
-            oldest_key, oldest = next(iter(self._hits.items()))
-            if oldest_key == keep:
-                break
-            if len(self._hits) > self.max_keys or not oldest or oldest[-1] <= now - seconds:
-                self._hits.popitem(last=False)
-                continue
-            break
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
-_visible: Optional[_Window] = None
-_silent: Optional[_Window] = None
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def _windows():
-    global _visible, _silent
-    if _visible is None:
-        _visible, _silent = _Window(), _Window()
-    return _visible, _silent
-
-
-def reset_for_tests() -> None:
-    global _visible, _silent
-    _visible = _silent = None
+async def ensure_indexes(db) -> None:
+    """Rows expire on their own once nothing in them can matter any more."""
+    await db[COLLECTION].create_index([("expires_at", 1)], expireAfterSeconds=0)
 
 
 def _parsed(setting: str, default: str):
+    """(amount, window seconds). A setting that can't be read, or allows nothing (0/hour), falls back to the default
+    with a warning: a limit of nothing would refuse every recovery, and a bad value must never become a 500."""
     from limits import parse
     try:
         item = parse(setting)
-    except ValueError:
-        import logging
-        logging.getLogger(__name__).warning("auth_abuse: unreadable limit %r, using %s", setting, default)
+        if item.amount < 1:
+            raise ValueError("a limit must allow at least one request")
+    except Exception:  # noqa: BLE001 - any unreadable value falls back
+        logger.warning("auth_abuse: unreadable limit %r, using %s", setting, default)
         item = parse(default)
     return item.amount, item.get_expiry()
+
+
+def _window(now: datetime, seconds: int) -> dict:
+    """The stored hits still inside the window."""
+    return {"$filter": {"input": {"$ifNull": ["$hits", []]}, "cond": {"$gt": ["$$this", now - timedelta(seconds=seconds)]}}}
+
+
+async def _spend_client(db, key: str, amount: int, seconds: int, now: datetime) -> Optional[int]:
+    """One atomic update: drop hits older than the window, then add one if fewer than ``amount`` remain.
+    None when allowed; otherwise the seconds until the oldest hit leaves the window."""
+    from pymongo import ReturnDocument
+    doc = await db[COLLECTION].find_one_and_update(
+        {"_id": key},
+        [{"$set": {"hits": _window(now, seconds)}},
+         {"$set": {"allowed": {"$lt": [{"$size": "$hits"}, amount]}}},
+         {"$set": {"hits": {"$cond": ["$allowed", {"$concatArrays": ["$hits", [now]]}, "$hits"]},
+                   "expires_at": now + timedelta(seconds=seconds)}}],
+        upsert=True, return_document=ReturnDocument.AFTER)
+    if doc.get("allowed"):
+        return None
+    oldest = _aware(min(doc["hits"]))
+    return max(1, math.ceil((oldest + timedelta(seconds=seconds) - now).total_seconds()))
+
+
+async def _spend_address(db, key: str, kind: str, cap: int, seconds: int, link_hours: float, now: datetime) -> bool:
+    """One atomic update: send if the address is under its cap, or if the last mail of this kind is older than
+    ``SEND_AFTER_FRACTION`` of the link's lifetime, whatever the count says. A send records itself; a held request
+    changes nothing but the row's expiry."""
+    from pymongo import ReturnDocument
+    last = f"$last_sent.{kind}"
+    stale_before = now - timedelta(hours=link_hours * SEND_AFTER_FRACTION)
+    doc = await db[COLLECTION].find_one_and_update(
+        {"_id": key},
+        [{"$set": {"hits": _window(now, seconds)}},
+         {"$set": {"send": {"$or": [{"$lt": [{"$size": "$hits"}, cap]},
+                                    {"$lte": [{"$ifNull": [last, datetime(1970, 1, 1, tzinfo=timezone.utc)]},
+                                              stale_before]}]}}},
+         {"$set": {"hits": {"$cond": ["$send", {"$slice": [{"$concatArrays": ["$hits", [now]]}, -cap]}, "$hits"]},
+                   f"last_sent.{kind}": {"$cond": ["$send", now, last]},
+                   # Kept while any hit can still count; once the row lapses the address is under its cap again,
+                   # so losing last_sent then can only allow a send, never hold one.
+                   "expires_at": now + timedelta(seconds=seconds)}}],
+        upsert=True, return_document=ReturnDocument.AFTER)
+    return bool(doc.get("send"))
+
+
+async def check_recovery(db, address: str, client: Optional[str], kind: str, link_hours: float) -> bool:
+    """Spend one recovery request (``kind`` "reset" or "verify", whose link lasts ``link_hours``) for this address,
+    known or not, from either screen.
+
+    - Per client, visible: 429 with Retry-After once spent, whatever address is named.
+    - Per address, silent: returns False (answer as usual, send nothing) past the cap, unless the last mail of this
+      kind is older than half the link's lifetime: then it returns True, so the address always holds a valid link.
+
+    If the store fails, the request is allowed and logged. Off wherever ``RATE_LIMIT_ENABLED`` turns the IP limits off
+    (returns True)."""
+    from core.config import rate_limit_enabled
+    if not rate_limit_enabled():
+        return True
+    now = _now()
+    amount, seconds = _parsed(recovery_client_limit(), DEFAULT_CLIENT_LIMIT)
+    try:
+        wait = await _spend_client(db, f"client:{identifier_tag(client or 'unknown')}", amount, seconds, now)
+    except Exception:  # noqa: BLE001 - a database blip must not block recovery
+        logger.warning("auth_abuse: recovery client limit unavailable; allowing the request", exc_info=True)
+        wait = None
+    if wait is not None:
+        raise too_many(wait, "recovery requests")
+    cap, cap_seconds = _parsed(recovery_address_cap(), DEFAULT_ADDRESS_CAP)
+    try:
+        return await _spend_address(db, f"address:{identifier_tag(address)}", kind, cap, cap_seconds, link_hours, now)
+    except Exception:  # noqa: BLE001 - send the mail rather than leave the address without a link
+        logger.warning("auth_abuse: recovery address cap unavailable; sending", exc_info=True)
+        return True
+
+
+def link_words(hours: int) -> str:
+    return "1 hour" if hours == 1 else f"{hours} hours"
+
+
+def sent_message(kind: str, link_hours: int) -> str:
+    """The same words after every recovery request, whether the address has an account, whether mail went out now."""
+    if kind == "reset":
+        return (f"If an account exists for that email, we have sent a reset link. Use the most recent email from us: "
+                f"a reset link lasts {link_words(link_hours)}.")
+    return (f"If an account exists and is unverified, we have sent a verification link. Use the most recent email "
+            f"from us: a verification link lasts {link_words(link_hours)}.")
 
 
 def retry_after_seconds(limiter, limit, *keys) -> int:
@@ -185,25 +250,3 @@ def too_many(seconds: int, what: str = "requests"):
     from fastapi import HTTPException
     return HTTPException(429, f"Too many {what}. Try again in {wait_words(seconds)}.",
                          headers={"Retry-After": str(seconds)})
-
-
-def check_recovery(address: str, client: Optional[str]) -> bool:
-    """Spend one recovery request for this address, known or not, from either screen.
-
-    - From one client the limit is visible: 429 with Retry-After once spent. It counts only that client's own
-      requests, so it says nothing about anyone else's and nobody else can spend it.
-    - Across every client the address has a higher, silent cap: past it the request is answered as usual and this
-      returns False, meaning send nothing.
-
-    Off wherever ``RATE_LIMIT_ENABLED`` turns the IP limits off (returns True)."""
-    from core.config import rate_limit_enabled
-    if not rate_limit_enabled():
-        return True
-    visible, silent = _windows()
-    tag = identifier_tag(address)
-    amount, seconds = _parsed(recovery_limit(), "5/hour")
-    wait = visible.hit(f"{tag}|{client or 'unknown'}", amount, seconds)
-    if wait is not None:
-        raise too_many(wait, "recovery requests for this address")
-    cap_amount, cap_seconds = _parsed(recovery_address_cap(), "20/hour")
-    return silent.hit(tag, cap_amount, cap_seconds) is None

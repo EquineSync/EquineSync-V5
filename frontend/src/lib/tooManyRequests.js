@@ -4,6 +4,14 @@
 // Only the server's own wording is shown word for word; any other 429 text (a proxy's, a provider's) is never echoed.
 const SERVER_WAIT = /^Too many [a-z ]+\. Try again in \d+ (seconds?|minutes?)\.$/i;
 
+// FF-03-R007: after a recovery request the server (with its switch on) says how long a link lasts; every caller gets the
+// same sentence, whether the address has an account and whether mail went out now. Without it: "" (today's words).
+export function recentLinkSentence(data, kind) {
+  const hours = Number(data?.link_lasts_hours);
+  if (!Number.isInteger(hours) || hours < 1) return "";
+  return ` Use the most recent email from us: a ${kind} link lasts ${hours === 1 ? "1 hour" : `${hours} hours`}.`;
+}
+
 export function tooManyMessage(err, fallback = "Too many requests. Wait a moment, then try again.") {
   const response = err?.response;
   if (response?.status !== 429) return null;
