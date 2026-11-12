@@ -938,3 +938,35 @@ def test_the_export_names_an_abandoned_upload_only_to_its_uploader():
     row = {"status": "upload_abandoned", "uploaded_by_user_id": "u-owner"}
     assert _listable_omission({"id": "u-owner"}, row) is True
     assert _listable_omission({"id": "u-buyer"}, row) is False
+
+
+def test_a_claim_younger_than_the_lease_is_left_to_the_run_that_holds_it(monkeypatch, storage):
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    _capture_audit(monkeypatch)
+    db = _DB()
+    fresh_claim = (NOW - timedelta(minutes=retention.ABANDONED_CLAIM_LEASE_MINUTES - 5)).isoformat()
+    db.seed("provider_documents", [{**_pending("pd-held-by-a"), "status": "upload_abandoned", "abandoned_at": fresh_claim}])
+    run = _run(db, apply=True, actor=SUPER)
+    assert _swept(run, "provider_documents")["candidates"] == 0 and storage.deleted == []
+    assert _ids(db, "provider_documents") == ["pd-held-by-a"]
+
+
+def test_a_second_run_cannot_claim_a_row_another_run_just_claimed(monkeypatch, storage):
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    _capture_audit(monkeypatch)
+    db = _abandoned_world()
+    coll = db["provider_documents"]
+    real = coll.update_one
+
+    async def other_run_first(query, update, **kw):
+        if update.get("$set", {}).get("status") == "upload_abandoned":   # run A claims between B's read and claim
+            await real({"id": "pd-old"}, {"$set": {"status": "upload_abandoned", "abandoned_at": NOW.isoformat(),
+                                                   "retention_run_id": "run-a"}})
+        return await real(query, update, **kw)
+    monkeypatch.setattr(coll, "update_one", other_run_first)
+    run = _run(db, apply=True, actor=SUPER)
+    assert _swept(run, "provider_documents")["purged"] == 0 and "barn-1/up/pd-old.pdf" not in storage.deleted
+    row = next(r for r in coll.rows if r["id"] == "pd-old")
+    assert row["retention_run_id"] == "run-a"

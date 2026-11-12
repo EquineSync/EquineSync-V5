@@ -579,6 +579,9 @@ async def _purge_deleted_accounts(
 # (the intent's link lives 15 minutes) the row and its object go. Only rows whose bytes went to the object store:
 # a protected (private recovery) row has no object here, and AI draft sources have their own workflow cleanup.
 ABANDONED_UPLOAD_DAYS = 7
+# A claimed row is retaken only once its claim is this old, so two overlapping runs (instances booting together, an
+# admin run during the loop) cannot both claim it: the first claim renews abandoned_at.
+ABANDONED_CLAIM_LEASE_MINUTES = 60
 STATUS_UPLOAD_PENDING = "upload_pending"
 STATUS_UPLOAD_ABANDONED = "upload_abandoned"
 ABANDONED_UPLOAD_COLLECTIONS: Dict[str, Dict[str, Any]] = {
@@ -589,10 +592,12 @@ ABANDONED_UPLOAD_COLLECTIONS: Dict[str, Dict[str, Any]] = {
 }
 
 
-def _abandoned_query(cutoff: str, extra: Dict[str, Any]) -> Dict[str, Any]:
+def _abandoned_query(cutoff: str, extra: Dict[str, Any], lease_cutoff: str) -> Dict[str, Any]:
     # An ``upload_abandoned`` row is one an earlier run claimed and then stopped on (a restart, a store or database
-    # error): no confirm route accepts it, so this run finishes it.
-    return {"status": {"$in": [STATUS_UPLOAD_PENDING, STATUS_UPLOAD_ABANDONED]}, "created_at": {"$lte": cutoff},
+    # error): no confirm route accepts it, so a run finishes it once that claim's lease has run out.
+    return {"$or": [{"status": STATUS_UPLOAD_PENDING},
+                    {"status": STATUS_UPLOAD_ABANDONED, "abandoned_at": {"$lte": lease_cutoff}}],
+            "created_at": {"$lte": cutoff},
             "storage_key": {"$exists": True, "$nin": [None, ""]},
             "storage_provider": {"$ne": "protected_recovery"}, **extra}
 
@@ -711,7 +716,8 @@ async def run_retention_job(
         uploads["counted_only"] = apply and not sweep_deletes
         for name, extra in ABANDONED_UPLOAD_COLLECTIONS.items():
             uploads["collections"][name] = await _sweep_abandoned(
-                db, name, _abandoned_query(upload_cutoff, extra), holds=holds, delete=sweep_deletes,
+                db, name, _abandoned_query(upload_cutoff, extra, iso(current - timedelta(minutes=ABANDONED_CLAIM_LEASE_MINUTES))),
+                holds=holds, delete=sweep_deletes,
                 limit=per_collection, run_id=run_id, actor=actor, stamp=iso(current),
             )
 
