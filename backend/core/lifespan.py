@@ -303,14 +303,6 @@ def register_lifecycle(app, *, send_nudges):
             if not task_engine_indexed:
                 runtime_state.mark_index_block("task_engine", False)
 
-        # FF-03-R007: the recovery-limit rows expire on their own. Housekeeping only (every decision filters by time),
-        # so a failure is logged and never blocks start-up or readiness.
-        try:
-            from core import auth_abuse
-            await auth_abuse.ensure_indexes(db)
-        except Exception:
-            logger.exception("FF-03-R007 recovery-limit TTL index creation failed")
-
         # Phase 9B-2 — partial unique index preventing duplicate recurring
         # invoices. Isolated from the Task Engine bootstrap above (matching
         # the Phase 15.B / HorseOps-1A shape below) so a failure here can't

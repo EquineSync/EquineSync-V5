@@ -24,7 +24,9 @@ KNOWN = "uniform-known@example.com"
 UNKNOWN = "uniform-nobody@example.com"
 PASSWORD = "Correct-horse-1"
 A, B, C, D = "198.51.100.1", "198.51.100.2", "198.51.100.3", "198.51.100.4"
-T0 = datetime(2026, 11, 12, 9, 0, tzinfo=timezone.utc)
+# Tomorrow, so every row the tests write expires in real time's future: the TTL index is real, and its monitor would
+# delete a row whose expires_at is already past in the middle of a test.
+T0 = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=1)
 RESET_LIFE = timedelta(hours=1)          # PASSWORD_RESET_TTL_HOURS default
 UNIFORM_RESET = {"ok": True, "link_lasts_hours": 1,
                  "message": "If an account exists for that email, we have sent a reset link. Use the most recent email "
@@ -35,6 +37,7 @@ UNIFORM_RESET = {"ok": True, "link_lasts_hours": 1,
 def clock(monkeypatch):
     now = [T0]
     monkeypatch.setattr(auth_abuse, "_now", lambda: now[0])
+    monkeypatch.setattr(auth_abuse, "_indexed", set())
     return now
 
 
@@ -171,11 +174,13 @@ def test_past_the_address_cap_a_request_is_answered_as_usual_and_nothing_is_sent
     assert ("dev_token" in answers[3].json()) == (address == KNOWN) and answers[4].json() == uniform_verify
     assert [m[:2] for m in mail] == ([("reset", KNOWN), ("reset", KNOWN), ("verify", KNOWN)] if address == KNOWN else [])
     rows = list(db.audit_log.find({"action": "auth.password_reset.requested"}, {"_id": 0}).sort("_id", 1))
-    assert [r["metadata"].get("held") for r in rows] == [None, None, True]
     held = db.audit_log.find_one({"action": "auth.verification_resend.held"}, {"_id": 0})
-    assert held and held["metadata"]["held"] is True
-    if address == UNKNOWN:
-        assert UNKNOWN not in repr(rows) + repr(held) and held["actor_email"] is None
+    if address == KNOWN:
+        assert [r["metadata"].get("held") for r in rows] == [None, None, True]
+        assert held and held["metadata"]["held"] is True
+    else:   # nothing would be mailed, so nothing is counted against the address and nothing is held
+        assert [r["metadata"].get("held") for r in rows] == [None, None, None] and held is None
+        assert UNKNOWN not in repr(rows)
 
 
 def test_known_and_unknown_addresses_read_the_same_whether_sent_held_or_sent_past_the_cap(
@@ -216,8 +221,8 @@ def test_a_concurrent_burst_sends_one_past_the_cap_not_one_each(isolated_app_dat
         motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
         db = motor[isolated_app_database.name]
         try:
-            return await asyncio.gather(*[auth_abuse.check_recovery(db, KNOWN, f"192.0.2.{i % 250}", "reset", 1)
-                                          for i in range(n)])
+            return await asyncio.gather(*[auth_abuse.address_allows(db, KNOWN, "reset", 1, mails=True)
+                                          for _ in range(n)])
         finally:
             motor.close()
     assert sum(asyncio.run(burst(30))) == 3                     # the cap
@@ -290,8 +295,93 @@ def test_the_limits_keep_only_keyed_tags_and_expire_on_their_own(client, isolate
                                                      f"address:{auth_abuse.identifier_tag(typed)}"])
     assert typed.lower() not in repr(rows).lower() and A not in repr(rows)
     assert all(r["expires_at"].replace(tzinfo=timezone.utc) == T0 + timedelta(hours=1) for r in rows)
-    ttl = db[auth_abuse.COLLECTION].index_information()      # made at start-up
+    ttl = db[auth_abuse.COLLECTION].index_information()      # made on first use
     assert any(i["key"] == [("expires_at", 1)] and i.get("expireAfterSeconds") == 0 for i in ttl.values()), ttl
+
+
+def test_the_client_limit_is_decided_before_the_address_is_looked_up(client, isolated_app_database, switched_on, mail,
+                                                                     monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    _seed(isolated_app_database)
+    _forgot(client, KNOWN), _forgot(client, KNOWN)                       # client A spends its limit of 2
+    read = []
+    real = AsyncIOMotorCollection.find_one
+
+    def watched(self, *args, **kwargs):
+        read.append(self.name)
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", watched)
+    _assert_limited(_forgot(client, KNOWN))
+    _assert_limited(_resend(client, UNKNOWN))
+    assert "users" not in read, read                                     # refused before anyone was looked for
+
+
+def test_switched_on_but_with_rate_limits_off_nothing_is_limited_or_stored(
+        client, isolated_app_database, switched_on, mail, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "false")
+    _seed(isolated_app_database)
+    answers = [_forgot(client, KNOWN, ip=A) for _ in range(6)]
+    assert [_public(r) for r in answers] == [(200, UNIFORM_RESET)] * 6
+    assert len(mail) == 6
+    assert isolated_app_database[auth_abuse.COLLECTION].count_documents({}) == 0
+
+
+def test_past_the_cap_a_verification_link_goes_again_half_way_through_its_48_hours(
+        client, isolated_app_database, switched_on, mail, monkeypatch):
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "1000/hour")
+    monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", "1/day")
+    _seed(isolated_app_database, verified=False)
+    ip = _ips()
+    _resend(client, KNOWN, ip=next(ip))                                 # sent: the cap is spent for a day
+    switched_on[0] += timedelta(hours=24) - timedelta(minutes=1)
+    _resend(client, KNOWN, ip=next(ip))                                 # still within half of 48 hours: held
+    assert [m[0] for m in mail] == ["verify"]
+    switched_on[0] += timedelta(minutes=1)
+    _resend(client, KNOWN, ip=next(ip))                                 # 24 hours: past the cap, it goes
+    assert [m[0] for m in mail] == ["verify", "verify"]
+
+
+def test_requests_that_mail_nobody_never_fill_the_cap(client, isolated_app_database, switched_on, mail, monkeypatch):
+    """Asking for an address with no account, or a verification for a verified one, mails nobody, so it counts for
+    nothing: it can't hold the link a real request needs (an account made later, a reset after resends)."""
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "1000/hour")
+    _seed(isolated_app_database, verified=True)
+    ip = _ips()
+    for _ in range(10):
+        _resend(client, KNOWN, ip=next(ip))            # verified: nothing to send
+        _forgot(client, "not-yet@example.com", ip=next(ip))
+    assert mail == []
+    for _ in range(3):
+        assert _forgot(client, KNOWN, ip=next(ip)).json().get("dev_token")   # the whole cap is still there
+    isolated_app_database.users.insert_one({"id": "later", "email": "not-yet@example.com", "full_name": "Later",
+                                            "role": "horse_owner", "password_hash": hash_pwd(PASSWORD),
+                                            "email_verified": True, "account_status": "active"})
+    assert _forgot(client, "not-yet@example.com", ip=next(ip)).json().get("dev_token")   # its first link goes
+    assert [m[1] for m in mail] == [KNOWN] * 3 + ["not-yet@example.com"]
+
+
+def test_an_ipv6_client_is_counted_by_its_64(client, isolated_app_database, switched_on, mail):
+    _seed(isolated_app_database)
+    one, two, other = "2001:db8:1:2::10", "2001:db8:1:2:ffff::1", "2001:db8:1:3::10"
+    assert [_forgot(client, KNOWN, ip=ip).status_code for ip in (one, two)] == [200, 200]
+    _assert_limited(_forgot(client, KNOWN, ip="2001:db8:1:2::abcd"))       # same /64: the same client
+    assert _forgot(client, KNOWN, ip=other).status_code == 200              # another /64
+
+
+def test_a_spaced_address_is_locked_with_the_bare_one_known_or_not(client, isolated_app_database, switched_on,
+                                                                    monkeypatch):
+    """Login, its lockout and its tag read one normal form: failures typed as " a@b " lock "a@b" the same way whether it
+    has an account, so when the lockout lands says nothing about which."""
+    monkeypatch.setenv("LOGIN_LOCKOUT_ENABLED", "true")
+    monkeypatch.setenv("LOGIN_MAX_ATTEMPTS", "2")
+    _seed(isolated_app_database)
+    after = {}
+    for who in (KNOWN, UNKNOWN):
+        for _ in range(3):
+            client.post("/api/auth/login", json={"email": f"  {who.upper()}\t", "password": "whatever-1"})
+        after[who] = client.post("/api/auth/login", json={"email": who, "password": "whatever-1"})
+    assert after[KNOWN].status_code == after[UNKNOWN].status_code == 423, {k: v.text for k, v in after.items()}
+    assert after[KNOWN].json() == after[UNKNOWN].json()
 
 
 def test_switched_off_recovery_keeps_todays_behaviour(client, isolated_app_database, monkeypatch, mail):

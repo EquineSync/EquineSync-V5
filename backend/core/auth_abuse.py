@@ -22,16 +22,18 @@ Behind ``IDENTITY_FEATURES=uniform_auth_limits``. While it is off nothing here c
   in the wrong box.)
 
 The recovery counters live in Mongo (``auth_recovery_limits``), keyed by the keyed hash, one atomic update per
-request, with a TTL index: nothing in process memory, so they hold across restarts and instances. If the store can't be
+limit, with a TTL index: nothing in process memory, so they hold across restarts and instances. If the store can't be
 read or written, the request is allowed and logged: a database blip must not block recovery.
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import logging
 import math
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -73,7 +75,7 @@ def recovery_client_limit(env: Optional[Mapping[str, str]] = None) -> str:
 
 def recovery_address_cap(env: Optional[Mapping[str, str]] = None) -> str:
     """Recovery mail per address from every client together. Once spent, a request is answered exactly as usual and no
-    mail goes out (unless the last link is half-way through its life: ``check_recovery``), so the cap tells a caller
+    mail goes out (unless the last link is half-way through its life: ``address_allows``), so the cap tells a caller
     nothing. ``AUTH_RECOVERY_ADDRESS_CAP`` overrides."""
     return _limit_setting("AUTH_RECOVERY_ADDRESS_CAP", DEFAULT_ADDRESS_CAP, "4000/hour", env)
 
@@ -87,6 +89,9 @@ def identifier_tag(address: str) -> str:
     """A short keyed hash of a normalised address: groups attempts without keeping what was typed."""
     normal = (address or "").strip().lower()
     return hmac.new(_key(), normal.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
+
+_BCRYPT = re.compile(r"\$2[aby]?\$\d{2}\$[./A-Za-z0-9]{53}")
 
 
 @lru_cache(maxsize=1)
@@ -104,7 +109,7 @@ def password_matches(password: str, stored) -> bool:
     """Exactly one bcrypt check, whatever is stored: a real bcrypt hash is checked; anything else (no account, no
     password, a tombstone, a damaged value) is checked against the fixed hash and never matches."""
     from core.auth import verify_pwd
-    real = isinstance(stored, str) and stored.startswith("$2")
+    real = isinstance(stored, str) and _BCRYPT.fullmatch(stored) is not None   # a damaged "$2…" would fail fast
     matched = verify_pwd(password or "", stored if real else _dummy_hash())
     return real and matched
 
@@ -126,9 +131,21 @@ def _aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+_indexed: set = set()
+
+
 async def ensure_indexes(db) -> None:
-    """Rows expire on their own once nothing in them can matter any more."""
-    await db[COLLECTION].create_index([("expires_at", 1)], expireAfterSeconds=0)
+    """Rows expire on their own once nothing in them can matter any more. Made on first use (once per database per
+    process) rather than at start-up, so nothing changes while the switch is off. Housekeeping only: every decision
+    filters by time, so a failure is logged and the request goes on."""
+    name = getattr(db, "name", "")
+    if name in _indexed:
+        return
+    try:
+        await db[COLLECTION].create_index([("expires_at", 1)], expireAfterSeconds=0)
+        _indexed.add(name)
+    except Exception:  # noqa: BLE001
+        logger.warning("auth_abuse: recovery-limit TTL index not made", exc_info=True)
 
 
 def _parsed(setting: str, default: str):
@@ -167,10 +184,13 @@ async def _spend_client(db, key: str, amount: int, seconds: int, now: datetime) 
     return max(1, math.ceil((oldest + timedelta(seconds=seconds) - now).total_seconds()))
 
 
-async def _spend_address(db, key: str, kind: str, cap: int, seconds: int, link_hours: float, now: datetime) -> bool:
+async def _spend_address(db, key: str, kind: str, cap: int, seconds: int, link_hours: float, now: datetime,
+                         mails: bool) -> bool:
     """One atomic update: send if the address is under its cap, or if the last mail of this kind is older than
-    ``SEND_AFTER_FRACTION`` of the link's lifetime, whatever the count says. A send records itself; a held request
-    changes nothing but the row's expiry."""
+    ``SEND_AFTER_FRACTION`` of the link's lifetime, whatever the count says. Only a request that will really mail
+    (``mails``: an account that needs this link) records a hit and the time; any other request makes the same one
+    update and changes nothing but the row's expiry, so asking for an address with no account can't fill its cap or
+    hold its first link."""
     from pymongo import ReturnDocument
     last = f"$last_sent.{kind}"
     stale_before = now - timedelta(hours=link_hours * SEND_AFTER_FRACTION)
@@ -180,8 +200,9 @@ async def _spend_address(db, key: str, kind: str, cap: int, seconds: int, link_h
          {"$set": {"send": {"$or": [{"$lt": [{"$size": "$hits"}, cap]},
                                     {"$lte": [{"$ifNull": [last, datetime(1970, 1, 1, tzinfo=timezone.utc)]},
                                               stale_before]}]}}},
-         {"$set": {"hits": {"$cond": ["$send", {"$slice": [{"$concatArrays": ["$hits", [now]]}, -cap]}, "$hits"]},
-                   f"last_sent.{kind}": {"$cond": ["$send", now, last]},
+         {"$set": {"record": {"$and": ["$send", {"$literal": bool(mails)}]}}},
+         {"$set": {"hits": {"$cond": ["$record", {"$slice": [{"$concatArrays": ["$hits", [now]]}, -cap]}, "$hits"]},
+                   f"last_sent.{kind}": {"$cond": ["$record", now, last]},
                    # Kept while any hit can still count; once the row lapses the address is under its cap again,
                    # so losing last_sent then can only allow a send, never hold one.
                    "expires_at": now + timedelta(seconds=seconds)}}],
@@ -189,31 +210,48 @@ async def _spend_address(db, key: str, kind: str, cap: int, seconds: int, link_h
     return bool(doc.get("send"))
 
 
-async def check_recovery(db, address: str, client: Optional[str], kind: str, link_hours: float) -> bool:
-    """Spend one recovery request (``kind`` "reset" or "verify", whose link lasts ``link_hours``) for this address,
-    known or not, from either screen.
+def _client_key(client: Optional[str]) -> str:
+    """An IPv6 client is counted by its /64, which one host commonly holds whole; anything else as given."""
+    value = (client or "unknown").strip()
+    if ":" in value:
+        try:
+            value = str(ipaddress.ip_network(f"{value}/64", strict=False))
+        except ValueError:
+            pass
+    return f"client:{identifier_tag(value)}"
 
-    - Per client, visible: 429 with Retry-After once spent, whatever address is named.
-    - Per address, silent: returns False (answer as usual, send nothing) past the cap, unless the last mail of this
-      kind is older than half the link's lifetime: then it returns True, so the address always holds a valid link.
 
-    If the store fails, the request is allowed and logged. Off wherever ``RATE_LIMIT_ENABLED`` turns the IP limits off
-    (returns True)."""
+async def check_client(db, client: Optional[str]) -> None:
+    """The visible recovery limit, per client and shared by both recovery screens: 429 with Retry-After once spent.
+    Called before the address is read, so the answer can't depend on what was typed. If the store fails, the request
+    is allowed and logged. Off wherever ``RATE_LIMIT_ENABLED`` turns the IP limits off."""
     from core.config import rate_limit_enabled
     if not rate_limit_enabled():
-        return True
-    now = _now()
+        return
+    await ensure_indexes(db)
     amount, seconds = _parsed(recovery_client_limit(), DEFAULT_CLIENT_LIMIT)
     try:
-        wait = await _spend_client(db, f"client:{identifier_tag(client or 'unknown')}", amount, seconds, now)
+        wait = await _spend_client(db, _client_key(client), amount, seconds, _now())
     except Exception:  # noqa: BLE001 - a database blip must not block recovery
         logger.warning("auth_abuse: recovery client limit unavailable; allowing the request", exc_info=True)
         wait = None
     if wait is not None:
         raise too_many(wait, "recovery requests")
-    cap, cap_seconds = _parsed(recovery_address_cap(), DEFAULT_ADDRESS_CAP)
+
+
+async def address_allows(db, address: str, kind: str, link_hours: float, *, mails: bool) -> bool:
+    """The silent per-address cap for ``kind`` ("reset" or "verify", whose link lasts ``link_hours``). False: answer as
+    usual and send nothing. Past the cap it is still True once the last mail of this kind is older than half the link's
+    lifetime, so the address always holds a valid link. ``mails`` says whether this request would mail anyone; only
+    those count. If the store fails, True (send) and logged. Off (True) wherever ``RATE_LIMIT_ENABLED`` is off."""
+    from core.config import rate_limit_enabled
+    if not rate_limit_enabled():
+        return True
+    await ensure_indexes(db)
+    cap, seconds = _parsed(recovery_address_cap(), DEFAULT_ADDRESS_CAP)
+    hours = max(float(link_hours or 0), 1.0)   # a lifetime of 0 or less would make every request "half-way"
     try:
-        return await _spend_address(db, f"address:{identifier_tag(address)}", kind, cap, cap_seconds, link_hours, now)
+        return await _spend_address(db, f"address:{identifier_tag(address)}", kind, cap, seconds, hours, _now(), mails)
     except Exception:  # noqa: BLE001 - send the mail rather than leave the address without a link
         logger.warning("auth_abuse: recovery address cap unavailable; sending", exc_info=True)
         return True

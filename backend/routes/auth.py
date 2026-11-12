@@ -838,7 +838,9 @@ def build_router(db) -> APIRouter:
 
     @router.post("/auth/login", dependencies=[Depends(auth_rate_limiter)])
     async def login(request: Request, body: LoginBody):
-        email = body.email.lower()
+        # FF-03-R007: with the switch on, one normal form for the lookup, the lockout key and the tag, so " a@b" can't
+        # be counted apart from "a@b" (which would tell an account from none by when the lockout lands).
+        email = body.email.strip().lower() if auth_abuse.enabled() else body.email.lower()
         ua, ip = await client_meta(request)
         # FF-03-R007: with uniform_auth_limits on, the account is read first so failures for an address with no account
         # are counted under its keyed tag rather than what was typed.
@@ -1321,10 +1323,12 @@ def build_router(db) -> APIRouter:
     async def forgot_password(request: Request, body: ForgotPasswordBody, background: BackgroundTasks):
         uniform = auth_abuse.enabled()
         ttl = password_reset_ttl_hours()
-        # FF-03-R007: per client (visible) and per address (silent, never leaving the address without a valid link),
-        # known or not, shared with resend.
-        send = await auth_abuse.check_recovery(db, body.email, client_ip(request), "reset", ttl) if uniform else True
+        # FF-03-R007: per client (visible, before the address is read) and per address (silent, never leaving the
+        # address without a valid link), known or not, shared with resend.
+        if uniform:
+            await auth_abuse.check_client(db, client_ip(request))
         user = await db.users.find_one({"email": body.email.lower()})
+        send = (await auth_abuse.address_allows(db, body.email, "reset", ttl, mails=bool(user))) if uniform else True
         # Always return the same response to avoid leaking which emails exist.
         resp = {
             "ok": True,
@@ -1409,8 +1413,11 @@ def build_router(db) -> APIRouter:
         uniform = auth_abuse.enabled()
         ttl = email_verify_ttl_hours()
         # FF-03-R007: the same limits as a password reset, with this link's own lifetime.
-        send = await auth_abuse.check_recovery(db, body.email, client_ip(request), "verify", ttl) if uniform else True
+        if uniform:
+            await auth_abuse.check_client(db, client_ip(request))
         user = await db.users.find_one({"email": body.email.lower()})
+        wanted = bool(user and not user.get("email_verified", True))
+        send = (await auth_abuse.address_allows(db, body.email, "verify", ttl, mails=wanted)) if uniform else True
         resp = {
             "ok": True,
             "message": "If an account exists and is unverified, a new link has been sent.",
