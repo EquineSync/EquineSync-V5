@@ -266,6 +266,9 @@ def test_only_a_period_shaped_mark_becomes_a_field_path(period, path):
     asyncio.run(secondary._release(Db(), "tsg_x", "trn_x", "h1", TODAY, None, period))
     paths = [k for filt, update in sent for k in update.get("$inc", {}) if k.startswith("period_used")]
     assert paths == ([path] if path else [])
+    # and only a period with some used gives one back, so a count never goes below nothing
+    assert [filt for filt, update in sent if path in update.get("$inc", {})] == (
+        [{"id": "tsg_x", path: {"$gt": 0}}] if path else [])
     assert sent[0][1] == {"$unset": {"secondary_grant_id": "", "secondary_grant_period": ""}}
 
 
