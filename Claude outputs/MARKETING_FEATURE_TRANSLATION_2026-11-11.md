@@ -42,9 +42,13 @@ promise too, but it comes from different requirements, named in its row:
 
 | Recorded as | What it means to a person |
 |---|---|
-| Visible entry and safe return (×12) | Every part of the app has an obvious way in, and a way back out that doesn't lose what you were doing. |
+| Visible entry and safe return (×12) | Each of these areas has an obvious way in, and a way back out that doesn't lose what you were doing. |
 | Interruption, concurrency and exact effects (×12) | If you're interrupted halfway, or two people act at the same time, the result is defined. No silent double-booking, no lost entry, no two people giving the same dose. |
 | No invented facts (FF-06, FF-16, FF-24, FF-37 and FF-38; see point 2 under "What this changes about the page") | Where the system doesn't know something, it tells you. It does not fill the gap with a guess. |
+
+The first two repeat in the same twelve families, which sit in three groups: the
+horse's record, care, and facilities. They are promises about those areas, not
+about every screen in the product.
 
 **Not a promise: "Source gaps and release boundaries" (×12).** A third requirement
 also repeats twelve times, and an earlier version of this document translated it
@@ -66,7 +70,7 @@ as written. On 11 Nov none of the three appeared in customer-facing copy.
 | Family | What a person gets |
 |---|---|
 | FF-05 | Setting up doesn't need a free weekend — stop and come back where you left off. Bring records in whatever form you have: spreadsheets, photos, receipts, screenshots. Photograph a tack room and it itemises what's in it. You see exactly what will be created before anything is created. |
-| FF-02 | You're a person, not a role. One account can be an owner at one barn, a trainer at another, and the parent of a rider — without separate logins. Professionals are verified before they're listed. Closing your account doesn't erase obligations you still have. |
+| FF-02 | You're a person, not a role. One account can be an owner at one barn, a trainer at another, and the parent of a rider — without separate logins. A professional's listing is reviewed before it is published, and a credential shows as verified only once it has been checked. Closing your account doesn't erase obligations you still have. |
 | FF-03 | Sign in how you prefer. See every device signed into your account and cut any of them off. High-risk actions ask you to confirm with a second factor. Resetting a password never silently restores access someone had revoked. |
 | FF-04 | Every invitation states exactly what it grants and for how long. A minor has their own profile; a guardian acts for them without becoming them. A coach's conversation with a young rider always includes the guardian — that cannot be switched off. When access ends it ends, including work already queued. When a rider reaches the age of majority that applies to them, their access is reassessed. |
 | FF-43 | Export your own records when you choose. The export lists what it holds and says what was left out and why, because records that also belong to other people, to a horse or to a barn's finances are filtered. Close your account and see exactly what is deleted, what is kept, and why. Photos of you or your child are used only with consent tied to a specific purpose, and you can withdraw it. |
@@ -77,7 +81,7 @@ as written. On 11 Nov none of the three appeared in customer-facing copy.
 | Family | What a person gets |
 |---|---|
 | FF-06 | A record that admits what nobody knows — an unknown birthdate stays unknown instead of being guessed. The horse's passport shows when it was generated and how fresh its sources are. Clinical facts belong to whoever recorded them; anyone else can request a correction, not make one. |
-| FF-07 | Leases, shares and part-ownership are built in, not worked around. You see exactly what you're granting before you grant it, and every grant has an end date. When a horse changes hands, its history goes with it. |
+| FF-07 | Owners, custodians, lessees and providers are recorded as distinct relationships, not worked around. You see exactly what you're sharing, with whom and for how long, before you share it; access can be given an end date or left open until you end it. When a horse changes hands, the approved continuity records go with it. |
 | FF-12 | Moving a horse in or out is a managed process, not a phone call. Everyone involved sees their own part: readiness before arrival, the first days of settling in, and the handover on the way out. |
 
 ### Day-to-day care
@@ -99,13 +103,13 @@ as written. On 11 Nov none of the three appeared in customer-facing copy.
 | FF-14 | Packages, lesson credits and allowances with a ledger the client can see. Credits carry over or pool by rule, not by argument. An existing agreement keeps the pricing mode it was accepted with, fixed or linked. Extra lessons need approval before they're billed. |
 | FF-15 | Publish your openings and let clients book. Groups and waitlists work properly. The horse planned and the horse actually ridden are recorded separately. Cover and arena changes keep everyone informed. |
 | FF-16 | A rider gets a profile, a practice checklist and somewhere to log their own practice. The trainer responds and tracks progress. Guardians control what's shared and which media is allowed. Assessments compare evidence — the system never invents a score. |
-| FF-17 | Shows and clinics end to end: entries, ride times, transport, stabling, documents, and a personal itinerary alongside the group one. Costs itemised per person. For minors, everything routes through the guardian first. |
+| FF-17 | Shows end to end: entries, ride times, transport, stabling, documents, and a personal itinerary alongside the group one. Each adult sees their own estimated costs, itemised. For minors, entries and changes go through the guardian first. |
 
 ### Running a facility
 
 | Family | What a person gets |
 |---|---|
-| FF-18 | Lay out your facility as it actually is — barns, aisles, stalls, paddocks. Occupancy is calculated, not counted by hand. A planned move and a real move are different things. Owners can see where their horse is. |
+| FF-18 | Lay out your facility as it actually is — barns, stalls and paddocks. Occupancy is calculated, not counted by hand. A planned move and a real move are different things. Owners see the approved location details that concern their horse. |
 | FF-19 | Arenas, round pens and shared spaces have a schedule everyone can see. Asking is not the same as having it. Two people can never be given the same slot. |
 | FF-20 | Report a broken latch or a hazard and get a real receipt. It enters a queue with someone responsible, and you hear back when it's done. "Repaired" and "safe to use again" are separate decisions. |
 | FF-22 | Scheduled hours and hours actually worked are recorded separately, so timesheets match reality. Breaks have evidence. Unfinished work hands off at shift change. Only qualified staff are eligible for certain tasks. When someone leaves, the work doesn't leave with them. |
@@ -118,7 +122,7 @@ as written. On 11 Nov none of the three appeared in customer-facing copy.
 | Family | What a person gets |
 |---|---|
 | FF-26 | A provider sees only the horses they've been granted, and where to find them. Visits don't need an exact minute. Preparation is checklisted before they arrive; results and follow-ups are recorded per horse. |
-| FF-27 | Professionals get a public, verified profile people can find and book. Credentials are checked. Reviews must be backed by evidence of real work. A referral doesn't hand over access to records. Disputes have their own channel. |
+| FF-27 | Professionals get a public profile people can find and book, published after review. A credential is shown as verified only when it has been checked; claimed, pending and expired are shown as what they are. Reviews must be backed by evidence of real work. A referral doesn't hand over access to records. Disputes have their own channel. |
 | FF-46 | A service business is separate from the person running it. Define your services, publish openings, take enquiries. Recurring arrangements and one-offs both work. Finishing the work and settling the money are separate closes. Complaints have an accountable path. |
 
 ### Messages, documents and reports
@@ -135,25 +139,25 @@ as written. On 11 Nov none of the three appeared in customer-facing copy.
 
 | Family | What a person gets |
 |---|---|
-| FF-32 | Invoices built from work that was recorded, not retyped from memory. Every line traces back to evidence that something actually happened. |
+| FF-32 | A provider starts an invoice only for a horse they have been granted. Prices and the work they came from are captured when the invoice is made, so an old invoice does not change later. Lesson and event charges need accepted coverage or approval and evidence the service happened. AI can assemble draft lines from recorded work; a person issues the invoice. |
 | FF-33 | You see the full cost before you pay. Where fees apply, the arithmetic is shown. Money allocated, settled and paid out are three separate visible states. Failures are explicit, never silent. |
 | FF-34 | Refunds, credits and adjustments each state what kind they are. An overpayment stays yours. Disputes are categorised and tracked instead of argued over email. |
-| FF-35 | One subscription and one source of truth about what you're entitled to. Trials are real. If a payment fails, you're told what happens to your account and your data — continuity is defined, not improvised. |
+| FF-35 | One subscription and one source of truth about what you're entitled to. A first subscription that qualifies gets a 14-day trial, and the cases with no trial are stated. If a payment fails, you're told what happens to your account and your data — continuity is defined, not improvised. |
 | FF-36 | Estimates before commitments. Shared costs are split between the participating adults by a stated rule. Your budget stays private. Accounting views never overwrite the financial record. |
 
 ### Works in the barn
 
 | Family | What a person gets |
 |---|---|
-| FF-39 | Built for the aisle, not the office. Record work with no signal and it queues, visibly pending, then syncs when you're back. Conflicts resolve by rules specific to what it is. Nothing is recorded twice. A lost phone can't be used to act as you. |
+| FF-39 | Built for the aisle, not the office. Record work with no signal and it queues, visibly pending, then syncs when you're back. Conflicts resolve by rules specific to what it is. Nothing is recorded twice. Report a phone lost and its sessions are revoked, and you're told plainly that a copy on a phone that stays offline may remain until it next connects. |
 | FF-40 | Connect your email, calendar and other tools — and disconnect them. Each connection states which way data flows and which system is authoritative. (Do not write that there is a developer API. `docs/DEVELOPER_API_STATUS.md` says none is offered today, and the plan's own row for one, FF-40-R005, is marked blocked in the audit. The founder should confirm before any such claim.) |
 
 ### AI and devices
 
 | Family | What a person gets |
 |---|---|
-| FF-38 | AI that proposes and never decides. Every suggestion shows its evidence, says how certain it is, and flags when sources contradict each other. You review the exact version before anything is committed. Some decisions are reserved for people by design: it will not diagnose, change a treatment or a dose, or settle a safeguarding, ownership, legal or payment question on its own. |
-| FF-48 | Phone, watch and voice. Dictate a note with your hands full. A watch can acknowledge a task. Ride sessions record where their data came from. Voice capture starts only when you start it: no always-listening and no wake word. |
+| FF-38 | AI that proposes and never decides. Every suggestion shows its evidence, says what is recorded fact and what is inference, and flags when sources contradict each other. You review the exact version before anything is committed. Some decisions are reserved for people by design: it will not diagnose, change a treatment or a dose, or settle a safeguarding, ownership, legal or payment question on its own. |
+| FF-48 | Phone, watch and voice. Dictate a note once you start a capture. A watch can acknowledge a task. Ride sessions record where their data came from. Voice capture starts only when you start it: no always-listening and no wake word. |
 
 ---
 
@@ -162,7 +166,7 @@ as written. On 11 Nov none of the three appeared in customer-facing copy.
 | Family | Why |
 |---|---|
 | FF-47 | The mascot. Deliberately decorative, suppressed in serious contexts, no behavioural effect. Belongs in the brand story, not the feature list. |
-| FF-42 | Platform administration — EquineSync's own admin authorities. Internal. ("Staff" throughout this document means a barn's employees, never ours.) |
+| FF-42 | Platform administration — EquineSync's own admin authorities. Internal. ("Staff" throughout this document means a barn's own people on the platform, never ours.) |
 | FF-44 | Monitoring, backups, restore drills, rollback. Internal — though the restore drill is worth a line on a trust or security page. |
 | FF-45 | **This is the marketing family itself**: audience paths, price publication, claims-and-evidence review, the lead/demo/pilot progression, testimonials and referrals. It governs this work rather than being sold by it. Read it before the landing page is rebuilt. |
 
@@ -181,9 +185,11 @@ Three things fall out of the translation:
    that independently promise it: an unknown stays unknown (FF-06-R001), no health
    score or diagnosis drawn from observations (FF-11-R006), no invented score
    (FF-16-R009), thin evidence said to be thin (FF-24-R007), no made-up confidence
-   score (FF-37-R011), and an AI that asks when sources are missing or disagree and
-   does not diagnose or change a treatment (FF-38-R003, FF-38-R009). Six families,
-   one idea. In a market about to be flooded with AI claims, that's a position.
+   score (FF-37-R011), an AI that asks when sources are missing or disagree and
+   does not diagnose or change a treatment (FF-38-R003, FF-38-R009), and an
+   incident report that records what was seen and leaves clinical conclusions to
+   a qualified person (FF-41-R001). Seven families, one idea. In a market about
+   to be flooded with AI claims, that's a position.
 
 3. **The page's current structure can't hold this.** Five module names cannot carry
    44 sellable families. (The four role cards stay: FF-45-R001 requires four
@@ -229,10 +235,10 @@ requirement text and found these:
   of permitted personal records, with omissions explained, and "export permission
   is not blanket data ownership".
 - **FF-04.** "Turns 18" guessed an age; FF-04-R013 says the applicable threshold.
-- **FF-08, FF-38 and the through-line.** No FF-08 or FF-41 requirement mentions
+- **FF-08, FF-38 and the through-line.** No FF-08 requirement mentions
   diagnosis, and FF-38-R009 keeps a health-score concept for later review. The
   requirement that rules out a health score or diagnosis is FF-11-R006. The list
-  is now six families with the requirement beside each.
+  now has the requirement beside each family.
 - **FF-48.** "Never listening in the background" was wider than FF-48-R002, which
   rejects always-listening and wake words; FF-48-R003 lets a capture you started
   continue in the background.
@@ -241,3 +247,27 @@ requirement text and found these:
 - **Rounded-off rows** in FF-01, FF-06, FF-10, FF-14, FF-25, FF-31, FF-36 and
   FF-37, each brought back to its requirement's words, and "proven" removed from
   the restore drill in FF-44.
+
+A third independent review, of commit 3e63af26, read the rows the first two had
+not sampled and found these:
+
+- **FF-07.** "Every grant has an end date" was false: FF-07-R003 reviews a
+  "resolved duration", and the product allows access with no end date that lasts
+  until the owner ends it. "Part-ownership" was in no requirement, and "its
+  history goes with it" repeated the rounding already corrected in FF-31.
+- **FF-32.** "Every line traces back to evidence" was in no requirement. The
+  evidence rule covers lesson and event charges (FF-32-R003), and source-linked
+  lines are an optional AI draft (FF-32-R004).
+- **FF-41 belongs in the through-line.** The second correction said no FF-41
+  requirement mentions diagnosis. FF-41-R001 is titled "Report and triage without
+  invented diagnosis". It is back in the list, which is seven families again.
+- **FF-02 and FF-27.** "Verified" rounded up "reviewed": a listing is published
+  after review (FF-27-R001), and only a checked credential is shown as verified
+  (FF-02-R003, FF-27-R002).
+- **Part 1's scope.** The two repeated requirements cover twelve families in
+  three groups, not every part of the app.
+- **Rounded-off rows** in FF-17, FF-18, FF-35, FF-38, FF-39 and FF-48, each
+  brought back to its requirement's words.
+
+Between them the three reviews looked at every family, though not at every
+sentence of every row, so the warning near the top still stands.

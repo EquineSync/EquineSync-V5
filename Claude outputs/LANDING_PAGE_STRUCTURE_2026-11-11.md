@@ -25,7 +25,7 @@ decide most of the structure:
 | **R002** | Public comparison uses the approved current catalogue version, exact periods and currency, scoped trial rules. Do not resurrect Free/Premium marketing or invented universal discounts. | Pricing is read from the catalogue, never hardcoded. No "Free tier" framing. No invented discounts. |
 | **R003** | Every material claim records feature/scope, audience, evidence/build/date, exact proposed copy and approver. Documentary intent, prototype, source code, sandbox, pilot and public availability are **different claim categories**. Approval expires when the evidence changes. | The page needs a **claims register** alongside it. See below. |
 | **R004** | A demo uses a labelled synthetic/scoped environment. A demo booking cannot create subscription or production access. | Only offer a "demo" if a labelled synthetic environment exists. Otherwise offer contact. |
-| **R005** | Testimonials require permission for the specific person, media, use and audience, plus approved claim language. | **No testimonials section.** No permission of this kind is on record, so there is nothing that could be published. |
+| **R005** | Testimonials require permission for the specific person, media, use and audience, plus approved claim language. | **No testimonials section.** The product has a consent record for testimonials (`backend/core/testimonial_consents.py`, behind a switch); nothing in the repository shows whether any permission has been given. Until one exists for a specific person, media, use and audience, there is nothing to publish. |
 | **R006** | Pilot records track goals, setup status, issues, observed use, feedback. Scorecards distinguish unmeasured from zero. | Out of scope for the page; relevant once pilots start. |
 
 ### A correction to what I said earlier
@@ -103,7 +103,7 @@ down where the gate document lives.
 | 1 | Header — Primary Logo | keep | Unchanged. |
 | 2 | **Hero** | rewrite | The one-line pitch, not a paragraph of eight clauses. The current hero paragraph is about 75 words and names seven audience groups; that belongs further down. |
 | 3 | **The three promises** | **new** | Replaces the current four-icon band. Stated once: every screen has a way in and a safe way back; interruption and collision have defined outcomes (those two are 24 requirements); gaps are stated, not guessed (sourced from FF-06, FF-16, FF-24, FF-37 and FF-38, as the translation document explains). Architectural; in our view hard to imitate, which is an opinion and not copy. |
-| 4 | **Never invents, never guesses** | **new** | The six families that independently refuse to fabricate: no health score or diagnosis drawn from observations (FF-11), no invented score (FF-16), no diagnosis or treatment change by the AI (FF-38), unknowns and thin evidence stated as such (FF-06, FF-24, FF-37). A position, not a feature, and timely. |
+| 4 | **Never invents, never guesses** | **new** | The seven families that independently refuse to fabricate: no health score or diagnosis drawn from observations (FF-11), no invented score (FF-16), no diagnosis or treatment change by the AI (FF-38), no invented diagnosis in an incident report (FF-41), unknowns and thin evidence stated as such (FF-06, FF-24, FF-37). A position, not a feature, and timely. |
 | 5 | **What you get** | **new — the body of the page** | The ten capability groups from the translation: getting started and your account; the horse's record; day-to-day care; training, lessons and showing; running a facility; vets, farriers and service businesses; messages, documents and reports; money; works in the barn; AI and devices. This is where the 44 families finally live. |
 | 6 | **What you set up** | repurpose | The capability matrix section, reframed per above. |
 | 7 | **Four paths** | keep, upgrade | Required by R001. Each path gains: what you get, which route applies (self-signup / invited / pending review), and a link into the relevant part of section 5. |
@@ -111,8 +111,8 @@ down where the gate document lives.
 | 9 | **Get in touch** | keep | `LeadForm`. Per R004, call it a demo only if a labelled synthetic environment exists; otherwise it is contact. The form's own heading and button already say "Request a demo" (`frontend/src/components/LeadForm.jsx`), the form is dormant behind `EXPERIENCE_FEATURES=lead_form`, and no labelled synthetic demo environment was found in the repository, so that label is in question. |
 | 10 | Footer — Primary Logo | keep | Unchanged. |
 
-**Not included, deliberately:** testimonials or logos (R005 — no permission is on
-record), a free tier (R002), and any invented discount (R002).
+**Not included, deliberately:** testimonials or logos (R005 — each needs a recorded
+permission, and none is assumed), a free tier (R002), and any invented discount (R002).
 
 ---
 
@@ -186,6 +186,16 @@ A second independent review, of commit 25e370c5, found these:
 - Not every provider module is behind `PROVIDER_FEATURES`, and provider access
   grants are mounted with screens, so "behind a switch or without a screen" did
   not fit that row.
-- The "never invents" row cited FF-08 and FF-41, which do not mention diagnosis;
-  the translation document explains the corrected list.
+- The "never invents" row cited FF-08, which does not mention diagnosis, and
+  FF-38 for a health score it keeps for later; the translation document explains
+  the corrected list.
 - A fourth fixed pricing line, "Custom onboarding, API access and migration".
+
+A third independent review, of commit 3e63af26, found these:
+
+- The second correction said no FF-41 requirement mentions diagnosis. FF-41-R001
+  is titled "Report and triage without invented diagnosis", so FF-41 is back in
+  the "never invents" row.
+- "No permission of this kind is on record" was something the repository cannot
+  show either way; the testimonials rows now say what the product has and what
+  is needed.
