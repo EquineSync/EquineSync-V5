@@ -88,7 +88,7 @@ def test_business_source_declares_capability_and_portability_posture():
         # The in-product "What's available" card. Its second line used to say
         # the list was kept in step with what is switched on, which the landing
         # table no longer is.
-        "Some parts need setting up by your barn before you can use them.",
+        "Some parts need setting up before you can use them.",
         # The portability signal names the download that exists and, in the same
         # sentence, its scope. The former pin here was "...is planned", which had
         # gone stale: a person's own records now download from their Account page
@@ -105,19 +105,28 @@ def test_business_source_declares_capability_and_portability_posture():
         # The public matrix states what the reader must set up, not what the
         # team has finished, so both of its statuses are pinned here. The
         # former pin was "Unavailable", a build-state word that had gone stale
-        # against shipped provider grants, own-data export and barn switching.
+        # against provider grants and own-data export that are built, and barn
+        # switching that is live.
         "Ready to use",
         "Needs setup",
     ]:
         assert phrase in text
 
     # The panel built from this file renders inside the native app as well, so
-    # it may not point out to the web, and it may not claim to follow switches.
-    for phrase in [
-        "Kept in step with what is actually switched on",
+    # it may not claim to follow switches, and it may not point out to the web.
+    # The second list repeats LINK_OUT_TERMS from test_native_shell_store_posture.py,
+    # which does not read this file; both are compared without case.
+    lowered = text.lower()
+    assert "kept in step with what is actually switched on" not in lowered
+    for term in [
+        "checkout.stripe",
+        "billing.stripe",
         "on our website",
+        "cheaper on the web",
+        "subscribe on the web",
+        "visit our website",
     ]:
-        assert phrase not in text
+        assert term not in lowered
 
 
 def test_business_readiness_panel_renders_contract_markers():
