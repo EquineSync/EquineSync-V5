@@ -117,9 +117,9 @@ def test_a_one_per_horse_record_moves_only_if_the_kept_horse_has_none(client, is
     db.horse_profile_creators.insert_one({"id": "creator", "barn_id": BARN, "horse_id": "h_dup"})   # outside the unit
     _finish(client, _merge(client).json()["run"]["id"])
     assert db.horse_profile_creators.find_one({"id": "creator"})["horse_id"] == "h_main"   # the kept horse had none
-    # The care plan and its instruction history are one unit: the kept horse holds a head, so the other plan stays too
-    # rather than move alone (the lead, 12 Nov 2026; test_merge_care_plan_unit). Each part decided alone before.
-    assert db.horse_care_profiles.find_one({"id": "kept"})["horse_id"] == "h_dup"
+    # The kept horse has a head but no plan: the plan comes across, the other head and its change stay, and the arrival
+    # is recorded on the kept horse (the lead, 12 Nov 2026, option b; test_merge_care_plan_unit).
+    assert db.horse_care_profiles.find_one({"id": "kept"})["horse_id"] == "h_main"
     assert db.care_instruction_heads.find_one({"id": "h1"})["horse_id"] == "h_dup"
     assert db.care_instruction_changes.find_one({"id": "c1"})["horse_id"] == "h_dup"   # moves whole or not at all
 

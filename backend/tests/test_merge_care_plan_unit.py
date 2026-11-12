@@ -10,6 +10,8 @@ Real application, test DB. The duplicate's instruction history is made through t
 preview, merge and continue routes."""
 from __future__ import annotations
 
+import asyncio
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -60,6 +62,13 @@ def _change(client, horse, amount):
     r = client.patch(f"/api/horse-ledger/{horse}/care-profile", headers=_headers("cpu_mgr", "barn_manager"),
                      json={"feeding": {"amount": amount}})
     assert r.status_code == 200 and r.json()["instruction_review"]["recorded"] is True, r.text
+
+
+def _stall_rest(client, horse):
+    """A head with no plan, the way it really happens: starting stall rest records a change without writing a plan."""
+    r = client.post(f"/api/horses/{horse}/stall-rest", headers=_headers("cpu_mgr", "barn_manager"),
+                    json={"reason": "Lame left fore", "turnout": "none"})
+    assert r.status_code in (200, 201), r.text
 
 
 def _preview(client):
@@ -118,18 +127,121 @@ def test_case_b_both_have_a_plan_and_history_and_nothing_of_either_moves(client,
     assert _where(db) == before
 
 
-def test_the_reverse_the_kept_horse_has_a_history_and_no_plan_so_the_other_plan_does_not_move_alone(
+def test_row_3_this_horse_has_a_history_and_no_plan_so_the_other_plan_comes_across_and_is_recorded(
         client, isolated_app_database):
-    """A head without a plan on the kept horse is what a merge before this change could leave (case C moved the head
-    alone), so it is the state this test starts from."""
+    """A head without a plan is normal (stall rest and turnout requests record changes without writing a plan). The
+    other profile's plan, which has no history of its own here, comes across, and its arrival is recorded on this horse
+    for its staff to review."""
+    db = isolated_app_database
+    _seed(db)
+    _stall_rest(client, "h_main")                                        # this horse: a head, no plan
+    assert db.care_instruction_heads.count_documents({"horse_id": "h_main"}) == 1
+    assert db.horse_care_profiles.count_documents({"horse_id": "h_main"}) == 0
+    preview = _preview(client)
+    assert preview["kept_as_they_are"] == [] and preview["own_care_plan_stays"] is False
+    assert (preview["care_plan_comes_across"], preview["other_history_stays"], preview["staff_asked_to_review"]) == (True, False, True)
+    run = _merge(client, preview["version"])
+    assert run["state"] == "completed", run
+    assert db.horse_care_profiles.find_one({"id": "hcp_dup"})["horse_id"] == "h_main"
+    brought = list(db.care_instruction_changes.find({"horse_id": "h_main", "source": "merge_care_plan"}))
+    assert len(brought) == 1 and brought[0]["paths"] == ["feeding.amount"] and brought[0]["urgent"] is False
+    assert brought[0]["created_by"] == "cpu_admin" and "brought across" in brought[0]["reason"]
+    need = db.care_instruction_reviews.find_one({"horse_id": "h_main", "version": brought[0]["version"]})
+    assert need and (need["worker_id"], need["status"]) == ("cpu_groom", "open")   # the groom on the moved task
+
+
+def test_row_4_this_horse_has_a_history_the_other_a_plan_and_history(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _change(client, "h_dup", "3 qt")
+    _stall_rest(client, "h_main")
+    preview = _preview(client)
+    assert preview["kept_as_they_are"] == ["care_instruction_heads"]
+    assert (preview["care_plan_comes_across"], preview["other_history_stays"]) == (True, True)
+    _merge(client, preview["version"])
+    assert db.horse_care_profiles.find_one({"id": "hcp_dup"})["horse_id"] == "h_main"
+    assert db.care_instruction_heads.count_documents({"horse_id": "h_dup"}) == 1          # its history stays there
+    assert db.care_instruction_changes.count_documents({"horse_id": "h_dup"}) == 1
+    assert db.care_instruction_changes.count_documents({"horse_id": "h_main", "source": "merge_care_plan"}) == 1
+
+
+def test_an_urgent_change_on_the_other_profile_makes_the_brought_across_change_urgent(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _change(client, "h_dup", "3 qt")
+    r = client.post("/api/horse-ledger/h_dup/care-plan-changes", headers=_headers("cpu_mgr", "barn_manager"),
+                    json={"reason": "Colic watch: soak all feed", "sections": {"feeding": {"soaking": True}}, "urgent": True})
+    assert r.status_code == 200, r.text
+    _stall_rest(client, "h_main")
+    _merge(client, _preview(client)["version"])
+    brought = db.care_instruction_changes.find_one({"horse_id": "h_main", "source": "merge_care_plan"})
+    assert brought["urgent"] is True and "feeding.soaking" in brought["paths"]
+
+
+def test_with_reviews_off_the_plan_still_comes_across_and_nobody_is_told_they_will_be_asked(
+        client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     _seed(db)
     db.care_instruction_heads.insert_one({"id": "head_main", "barn_id": BARN, "horse_id": "h_main", "version": 1})
+    monkeypatch.delenv(cir.ENV, raising=False)
     preview = _preview(client)
-    assert preview["kept_as_they_are"] == ["horse_care_profiles"] and preview["own_care_plan_stays"] is True
-    _merge(client, preview["version"])
-    assert db.horse_care_profiles.find_one({"id": "hcp_dup"})["horse_id"] == "h_dup"
-    assert db.horse_care_profiles.count_documents({"horse_id": "h_main"}) == 0
+    assert (preview["care_plan_comes_across"], preview["staff_asked_to_review"]) == (True, False)
+    run = _merge(client, preview["version"])
+    assert run["state"] == "completed", run
+    assert db.horse_care_profiles.find_one({"id": "hcp_dup"})["horse_id"] == "h_main"
+    assert db.care_instruction_changes.count_documents({}) == 0                           # nothing recorded
+
+
+def test_a_run_stopped_between_the_move_and_the_record_records_once_when_resumed(client, isolated_app_database,
+                                                                                 monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    _stall_rest(client, "h_main")
+    real, calls = run_module._record_care_plan_brought_across, []
+
+    async def dies_once(db_, run):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("worker lost after the move committed")
+        return await real(db_, run)
+    monkeypatch.setattr(run_module, "_record_care_plan_brought_across", dies_once)
+    preview = _preview(client)
+    made = client.post("/api/horses/h_main/merge", headers=_headers(),
+                       json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
+    run_id = made.json()["run"]["id"]
+    assert db.horse_care_profiles.find_one({"id": "hcp_dup"})["horse_id"] == "h_main"     # the move committed
+    assert db.care_instruction_changes.count_documents({"source": "merge_care_plan"}) == 0
+    for _ in range(5):
+        run = client.post(f"/api/horses/h_main/merge-runs/{run_id}/continue", headers=_headers()).json()
+        if run["state"] != "running":
+            break
+    assert run["state"] == "completed", run
+    assert db.care_instruction_changes.count_documents({"source": "merge_care_plan"}) == 1   # once, after the resume
+    asyncio.run(_again(db.name, run_id))                                                   # and never twice
+    assert db.care_instruction_changes.count_documents({"source": "merge_care_plan"}) == 1
+
+
+async def _again(db_name, run_id):
+    from motor.motor_asyncio import AsyncIOMotorClient
+    motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+    try:
+        mdb = motor[db_name]
+        run = await mdb.horse_merge_runs.find_one({"id": run_id}, {"_id": 0})
+        await run_module._record_care_plan_brought_across(mdb, run)
+    finally:
+        motor.close()
+
+
+def test_the_database_refuses_a_second_brought_across_change_for_one_merge(client, isolated_app_database):
+    from pymongo.errors import DuplicateKeyError
+    db = isolated_app_database
+    _seed(db)
+    _stall_rest(client, "h_main")                                         # makes the indexes
+    row = {"horse_id": "h_main", "barn_id": BARN, "source": "merge_care_plan", "source_id": "m1"}
+    db.care_instruction_changes.insert_one({**row, "version": 90})
+    with pytest.raises(DuplicateKeyError):
+        db.care_instruction_changes.insert_one({**row, "version": 91})
+    db.care_instruction_changes.insert_one({**row, "source": "care_plan_change", "version": 92})   # other sources: free
 
 
 @pytest.mark.parametrize("pass_size", [1, 50], ids=["a_row_a_pass", "one_pass"])
@@ -188,12 +300,15 @@ def test_a_unit_found_held_while_it_moves_stays_whole_and_says_why(client, isola
     _change(client, "h_dup", "3 qt")
     preview = _preview(client)
     db.care_instruction_heads.insert_one({"id": "head_main", "barn_id": BARN, "horse_id": "h_main", "version": 1})
-    real = horse_merge_preview.kept_horse_holds
+    real = horse_merge_preview.care_plan_decision
 
-    async def stale(db_, barn_id, target_id, moved=None):            # the check made before that write
-        held = await real(db_, barn_id, target_id, moved)
-        return held - {"horse_care_profiles", "care_instruction_heads"}
-    monkeypatch.setattr(run_module.preview, "kept_horse_holds", stale)
+    async def stale(db_, barn_id, source_id, target_id):               # the check made before that write
+        d = await real(db_, barn_id, source_id, target_id)
+        d["kept_head"] = False
+        d["move_head"] = d["dup_head"] and not d["kept_plan"]
+        d["record"] = d["move_plan"] and not d["move_head"]
+        return d
+    monkeypatch.setattr(run_module.preview, "care_plan_decision", stale)
     run = _merge(client, preview["version"])
     assert run["state"] == "completed_with_items_left", run
     assert db.horse_care_profiles.find_one({"id": "hcp_dup"})["horse_id"] == "h_dup"

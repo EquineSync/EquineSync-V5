@@ -296,17 +296,19 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
 
 
 async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[int, int]:
-    """(rows moved, rows left) for one unit: every row of it moves to the kept horse in one transaction, or every row
-    stays, journalled with why. Whether the kept horse holds any part of it is read inside that transaction, so a write
-    to the kept horse can't land between two of its rows, and a row that can't move (a unique key) keeps the rest with
-    it. Rows already journalled for this merge are done."""
+    """(rows moved, rows left) for the care plan and its instruction history, by ``preview.care_plan_decision``: the
+    plan moves when the kept horse has none; the head, with its changes and review needs, moves only when the kept horse
+    has neither. What moves, moves in one transaction that reads the kept horse again, so a plan or head it gains
+    meanwhile keeps everything in place (journalled "left" with why). Then, if the plan came across without its head,
+    the change is recorded on the kept horse (``_record_care_plan_brought_across``): on every pass until it is, so a run
+    stopped after the move and resumed still records it, and only once."""
     source, target, barn_id = run["source_horse_id"], run["target_horse_id"], run["barn_id"]
-    # The head's history (its changes and review needs) moves in the same transaction as the head, so a pass ending
-    # after the unit can't leave the kept horse holding the head with its history still behind.
-    followers = registry.FOLLOWS_HEAD if "care_instruction_heads" in unit else ()
+    decision = await preview.care_plan_decision(db, barn_id, source, target)
+    followers = registry.FOLLOWS_HEAD
     done = {c: {*await _moved_ids(db, run, c), *await _left_ids(db, run, c)} for c in (*unit, *followers)}
     rows: List[Tuple[str, Any]] = []
-    for collection in unit:
+    picked = [c for c, go in (("horse_care_profiles", decision["move_plan"]), ("care_instruction_heads", decision["move_head"])) if go]
+    for collection in picked:
         for row in await db[collection].find(preview.unit_query(collection, barn_id, source), {"_id": 1}).to_list(None):
             if row["_id"] not in done[collection]:
                 rows.append((collection, row["_id"]))
@@ -316,16 +318,17 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
                 if row["_id"] not in done[collection]:
                     rows.append((collection, row["_id"]))
     if not rows:
-        return 0, 0
-    # Kept as they are (the preview's kept_as_they_are), as any one-per-horse record the kept horse holds: not "left".
-    if await preview.kept_horse_holds(db, barn_id, target) & set(unit):
+        await _record_care_plan_brought_across(db, run)
         return 0, 0
     entry = {"merge_id": run["merge_id"], "barn_id": barn_id}
 
     async def apply(session):
-        for collection in unit:
-            if await db[collection].find_one(preview.unit_query(collection, barn_id, target), {"_id": 1}, session=session):
-                raise _Stays("the kept horse gained its own care plan or instruction history while this one moved")
+        def kept_has(collection):
+            return db[collection].find_one(preview.unit_query(collection, barn_id, target), {"_id": 1}, session=session)
+        if decision["move_plan"] and await kept_has("horse_care_profiles"):
+            raise _Stays("the kept horse gained its own care plan while this one moved")
+        if decision["move_head"] and (await kept_has("care_instruction_heads") or await kept_has("horse_care_profiles")):
+            raise _Stays("the kept horse gained its own care plan or instruction history while this one moved")
         for collection, row_id in rows:
             row = await db[collection].find_one({"_id": row_id, "horse_id": source}, {"horse_id": 1}, session=session)
             if not row:
@@ -340,7 +343,6 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
 
     try:
         await _commit(db, apply)
-        return len(rows), 0
     except _Stays as stays:
         reason = stays.reason
     except DuplicateKeyError:
@@ -350,6 +352,9 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
             raise
         logger.exception("horse merge run %s could not move a unit %s", run["id"], unit)
         reason = "the move couldn't be completed on this record"
+    else:
+        await _record_care_plan_brought_across(db, run)
+        return len(rows), 0
     for collection, row_id in rows:
         try:
             await db[ITEMS].insert_one({**entry, "collection": collection, "row_id": row_id, "id": uuid.uuid4().hex,
@@ -357,6 +362,40 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
         except DuplicateKeyError:
             pass   # another worker recorded it first
     return 0, len(rows)
+
+
+async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
+    """When this run brought the other profile's care plan across without its head, record that once on the kept horse
+    as a change for its staff to review (urgent if the other profile's current change was urgent). Only while
+    care-instruction reviews are on. Exactly once: a change with this merge as its source is looked for first, and the
+    database refuses a second (care_instruction_reviews' cic_merge_once index) if two workers get here together.
+    Raising leaves the run running, so the next pass tries again."""
+    from core import care_instruction_reviews as cir
+    if not cir.enabled():
+        return
+    merge_id, source, target = run["merge_id"], run["source_horse_id"], run["target_horse_id"]
+    if not await db[ITEMS].find_one({"merge_id": merge_id, "collection": "horse_care_profiles", "state": "moved"}, {"_id": 1}):
+        return
+    if await db[ITEMS].find_one({"merge_id": merge_id, "collection": "care_instruction_heads", "state": "moved"}, {"_id": 1}):
+        return   # it came with its history: the moved head's current version opens the kept horse's needs
+    kept = await db.horses.find_one({"id": target}, cir._HORSE_FIELDS)
+    if not kept or await db[cir.CHANGES].find_one({"horse_id": target, "barn_id": kept.get("barn_id"),
+                                                   "source": "merge_care_plan", "source_id": merge_id}, {"_id": 1}):
+        return
+    plan = await db.horse_care_profiles.find_one({"horse_id": target}, {"_id": 0}) or {}
+    paths = cir.material_paths({}, plan, [k for k, v in plan.items() if isinstance(v, dict) and not k.startswith("_")])
+    if not paths:
+        return   # only descriptive fields came across: nothing for anyone to carry out
+    other = await db.horses.find_one({"id": source}, cir._HORSE_FIELDS)
+    current = await cir._current_change(db, other) if other else None
+    by = (run.get("started_by") or {}).get("id")
+    person = await db.users.find_one({"id": by}, {"_id": 0, "id": 1, "full_name": 1}) if by else None
+    try:
+        await cir.record_change(db, horse=kept, actor=person or {"id": by}, source="merge_care_plan", source_id=merge_id,
+                                paths=paths, reason=f"Care plan brought across from {(other or {}).get('name') or 'the merged profile'} in a merge",
+                                urgent=bool((current or {}).get("urgent")))
+    except DuplicateKeyError:
+        return   # another worker recorded it first
 
 
 async def _left_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:

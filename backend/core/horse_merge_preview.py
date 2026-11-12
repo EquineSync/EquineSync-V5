@@ -177,6 +177,24 @@ async def kept_horse_holds(db, barn_id: str, target_id: str,
     return held
 
 
+async def care_plan_decision(db, barn_id: str, source_id: str, target_id: str) -> Dict[str, bool]:
+    """What a merge does with the care plan and its instruction history (the lead, 12 Nov 2026, option b). The one
+    decision for the preview and the run:
+    - the plan moves when the other profile has one and this horse has none;
+    - the head, with the changes and review needs that follow it, moves only when this horse has neither a head nor a
+      plan, so a change history never lands under another plan and this horse's own log is never overwritten;
+    - when the plan moves without its head, the move is recorded as one change on this horse, for its staff to review
+      (``record``; horse_merge_run._record_care_plan_brought_across)."""
+    async def has(collection: str, horse_id: str) -> bool:
+        return bool(await db[collection].find_one(unit_query(collection, barn_id, horse_id), {"_id": 1}))
+    kept_plan, kept_head = await has("horse_care_profiles", target_id), await has("care_instruction_heads", target_id)
+    dup_plan, dup_head = await has("horse_care_profiles", source_id), await has("care_instruction_heads", source_id)
+    move_plan = dup_plan and not kept_plan
+    move_head = dup_head and not kept_head and not kept_plan
+    return {"kept_plan": kept_plan, "kept_head": kept_head, "dup_plan": dup_plan, "dup_head": dup_head,
+            "move_plan": move_plan, "move_head": move_head, "record": move_plan and not move_head}
+
+
 def unit_query(collection: str, barn_id: str, horse_id: str, not_ids: Optional[List[Any]] = None) -> Dict[str, Any]:
     """A one-per-horse collection's rows for a horse: in any barn for those that are one per horse wherever written (a
     care plan keeps the barn it was last edited in), else in this barn."""
@@ -198,19 +216,31 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
             moves[group] = moves.get(group, 0) + count
     refused = await refusals(db, target=target, source=source)
     kept_holds = await kept_horse_holds(db, barn_id, target_id)
-    kept_as_they_are = [c for c in registry.ONE_PER_HORSE
-                        if c in kept_holds and await db[c].find_one(unit_query(c, barn_id, source_id), {"_id": 1})]
-    # The other profile's own care plan stays: named on its own, not only in the general line (only when it has a plan).
-    own_care_plan_stays = "horse_care_profiles" in kept_as_they_are
-    # A unit the kept horse holds none of moves whole, with the history that follows its head: counted as care.
-    for unit in registry.ONE_PER_HORSE_UNITS:
-        if not kept_holds & set(unit):
-            whole = sum([await _count_all(db, c, barn_id, source_id) for c in unit])
-            if whole and "care_instruction_heads" in unit and await _count_all(db, "care_instruction_heads", barn_id, source_id):
-                # The head's history moves with it (horse_merge_run._move_unit), and only then.
-                whole += sum([await _count(db, c, barn_id, {"horse_id": source_id}) for c in registry.FOLLOWS_HEAD])
-            if whole:
-                moves["care"] = moves.get("care", 0) + whole
+    in_units = {c for unit in registry.ONE_PER_HORSE_UNITS for c in unit}
+    kept_as_they_are = [c for c in registry.ONE_PER_HORSE if c not in in_units
+                        and c in kept_holds and await db[c].find_one(unit_query(c, barn_id, source_id), {"_id": 1})]
+    # The care plan and its instruction history: the run's own rules (care_plan_decision), never inferred by the screen.
+    plan = await care_plan_decision(db, barn_id, source_id, target_id)
+    if plan["dup_plan"] and not plan["move_plan"]:
+        kept_as_they_are.append("horse_care_profiles")
+    if plan["dup_head"] and not plan["move_head"]:
+        kept_as_they_are.append("care_instruction_heads")
+    kept_as_they_are = [c for c in registry.ONE_PER_HORSE if c in kept_as_they_are]
+    if plan["move_plan"]:
+        moves["care"] = moves.get("care", 0) + await _count_all(db, "horse_care_profiles", barn_id, source_id)
+    if plan["move_head"]:    # the head's history (its changes and needs) moves with it, and only then
+        moves["care"] = moves.get("care", 0) + await _count_all(db, "care_instruction_heads", barn_id, source_id) + sum(
+            [await _count(db, c, barn_id, {"horse_id": source_id}) for c in registry.FOLLOWS_HEAD])
+    from core import care_instruction_reviews
+    care_plan = {
+        # This horse has a plan, so the other's stays (the first sentence).
+        "own_care_plan_stays": plan["dup_plan"] and plan["kept_plan"],
+        # This horse has none, so the other's comes across without its history, recorded as a change here.
+        "care_plan_comes_across": plan["record"],
+        "other_history_stays": plan["record"] and plan["dup_head"],
+        # Only while care-instruction reviews are on is anyone asked to review it.
+        "staff_asked_to_review": plan["record"] and care_instruction_reviews.enabled(),
+    }
     stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}
     running = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.RUNNING_MONEY.items()] if n}
     differences = [f for f in IDENTITY_FIELDS if source.get(f) not in (None, "", []) and source.get(f) != target.get(f)]
@@ -219,7 +249,7 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
     named = {h: {str(m.get("name") or "").strip().lower() for m in medicines if m.get("horse_id") == h} for h in (source_id, target_id)}
     flagged = sorted((named[source_id] & named[target_id]) - {""})
     picture = {"moves": moves, "refused": refused, "kept_as_they_are": kept_as_they_are,
-               "own_care_plan_stays": own_care_plan_stays, "stays": stays, "running_money": running,
+               **care_plan, "stays": stays, "running_money": running,
                "differences": differences, "same_medications": flagged, "owner_comes_across": bool(owners_to_copy(target, source))}
     return {**picture, "name_only_note": "Older records that hold only a typed name stay as they are.",
             "version": hashlib.sha256(json.dumps(picture, sort_keys=True, default=str).encode()).hexdigest()}
