@@ -542,3 +542,19 @@ def test_a_gated_owner_can_delete_their_account(client, isolated_app_database, m
     assert r.json()["user_id"] == body["user"]["id"]
     again = client.post("/api/auth/login", json={"email": body["user"]["email"], "password": "securepass1"})
     assert again.status_code in (401, 403), again.text
+
+
+def test_the_delete_account_page_is_one_an_unpaid_owner_can_reach():
+    """The page App.js mounts for deletion sits under a path the payment gate lets through, and Settings (where the
+    legal page sends people: "Settings, Account, Delete account") and the unpaid owner's subscription page link to it."""
+    import re
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[2] / "frontend" / "src"
+    app = (src / "App.js").read_text()
+    paths = re.findall(r'<Route path="([^"]+)" element=\{permit\(<DeleteAccount />', app)
+    assert len(paths) == 1, paths
+    allowed = re.search(r"PAYMENT_REQUIRED_PATHS = \[([^\]]*)\]", (src / "lib" / "paymentGatePaths.js").read_text())
+    prefixes = re.findall(r'"([^"]+)"', allowed.group(1))
+    assert any(paths[0] == p or paths[0].startswith(p + "/") for p in prefixes), (paths[0], prefixes)
+    for page in ("Settings.jsx", "SubscriptionBilling.jsx"):
+        assert f'to="{paths[0]}"' in (src / "pages" / page).read_text(), page
