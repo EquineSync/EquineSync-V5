@@ -280,15 +280,29 @@ def test_a_barn_the_facility_gate_would_refuse_is_left_out_counted_and_never_nam
         assert "West Stables" not in text and "west" not in text
         assert not await opens_west()
 
+        async def role_in_west(role):
+            await db.account_memberships.update_one({"id": "m-west"}, {"$set": {"role": role}})
+
         await db.barns.update_one({"id": "west"}, {"$set": {"status": "active", "dunning_restricted": True}})
         assert (await listed())[:2] == ([BARN], 1)                       # a rider there: refused
+        assert not await opens_west()
+        await role_in_west("parent")                                     # a parent there: refused, though a
+        assert (await listed())[:2] == ([BARN], 1)                       # horse owner in the barn worked in
         assert not await opens_west()
         monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
         assert (await listed())[:2] == ([BARN, "west"], 0)               # read-only: reads pass
         assert await opens_west()
         monkeypatch.delenv("FINANCE_FEATURES")
-        await db.account_memberships.update_one({"id": "m-west"}, {"$set": {"role": "horse_owner"}})
+        await role_in_west("horse_owner")
         assert (await listed())[:2] == ([BARN, "west"], 0)               # never blocked for a horse owner
+        assert await opens_west()
+
+        # Working in West as a parent: home is judged by the horse-owner role held there, so it is kept.
+        await role_in_west("parent")
+        await db.barns.update_one({"id": "west"}, {"$set": {"dunning_restricted": False}})
+        await db.barns.update_one({"id": BARN}, {"$set": {"dunning_restricted": True}})
+        body = (await call(db, "owner", active="west")).json()
+        assert ([b["barn_id"] for b in body["barns"]], body["withheld_barns"]) == (["west", BARN], 0)
     on_mongo(scenario)
 
 
@@ -311,4 +325,59 @@ def test_another_barn_whose_status_cannot_be_read_is_an_error_not_a_refusal(on_m
         assert r.json()["detail"].startswith("We couldn't read all of your barns")
         r = await call(db, "owner", path=sent_text("west-1", "west"))
         assert r.status_code == 404 and r.json()["detail"] == "Not found"
+    on_mongo(scenario)
+
+
+def record_gate_calls(monkeypatch):
+    """[(barn_id, role)] each time core/tenancy's facility gate is asked about a barn from this module."""
+    import core.tenancy as tenancy
+    real, asked = tenancy.make_require_active_facility, []
+
+    def recording(db, get_current_user):
+        gate = real(db, get_current_user)
+
+        async def asking(user, request=None):
+            asked.append((user.get("barn_id"), user.get("role")))
+            return await gate(user=user, request=request)
+        return asking
+    monkeypatch.setattr(tenancy, "make_require_active_facility", recording)
+    return asked
+
+
+def test_the_active_barn_is_never_put_to_the_gate_again_only_each_other_barn_once(on_mongo, monkeypatch):
+    """The active barn has already passed the real gate with the real request: only other barns are asked, each under
+    the role held there."""
+    monkeypatch.setenv("COMMS_FEATURES", ON + ",signer_document_copies")
+
+    async def scenario(db, api):
+        await other_barns(db)
+        asked = record_gate_calls(monkeypatch)
+        assert (await call(db, "owner")).status_code == 200
+        assert asked == [("west", "rider")]
+        asked.clear()
+        assert (await call(db, "owner", path=sent_text("home-1"))).json()["detail"]["code"] == "not_sent_to_you"
+        assert (await call(db, "owner", path=sent_text("home-1", BARN))).json()["detail"]["code"] == "not_sent_to_you"
+        assert asked == []
+        assert (await call(db, "owner", path=sent_text("west-1", "west"))).json()["detail"]["code"] == "not_sent_to_you"
+        assert asked == [("west", "rider")]
+        asked.clear()
+        await db.account_memberships.delete_one({"id": "m-west"})
+        assert ids(await call(db, "owner")) == ["home-1"]
+        assert asked == []
+    on_mongo(scenario)
+
+
+def test_off_nothing_changes_and_no_other_barn_is_put_to_the_gate(on_mongo, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", "signer_document_copies")
+
+    async def scenario(db, api):
+        await other_barns(db)
+        await db.barns.update_one({"id": "west"}, {"$set": {"status": "disabled"}})
+        asked = record_gate_calls(monkeypatch)
+        r = await call(db, "owner")
+        assert r.status_code == 200 and ids(r) == ["home-1"]
+        assert not {"barns", "contexts", "withheld_barns"} & set(r.json())
+        r = await call(db, "owner", path=sent_text("west-1", "west"))
+        assert r.status_code == 404 and r.json()["detail"] == "Not found"
+        assert asked == []
     on_mongo(scenario)
