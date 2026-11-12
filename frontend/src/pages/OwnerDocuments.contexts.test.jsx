@@ -28,7 +28,10 @@ test("each barn's requests sit under that barn, the active barn first, and a bar
   await show();
   const sections = screen.getAllByRole("region");
   expect(sections.map(section => within(section).getByRole("heading", { level: 2 }).textContent)).toEqual(
-    ["Home FarmThe barn you're working in", "West Stables"]);
+    ["Home Farm", "West Stables"]);
+  expect(within(sections[0]).getByText("The barn you're working in")).toBeInTheDocument();
+  expect(within(sections[1]).queryByText("The barn you're working in")).toBeNull();
+  expect(screen.getByRole("region", { name: "West Stables" })).toBe(sections[1]);
   expect(within(sections[0]).getAllByTestId(/^owner-document-card-/).map(el => el.dataset.testid)).toEqual(
     ["owner-document-card-h1", "owner-document-card-h2"]);
   expect(within(sections[1]).getByTestId("owner-document-card-w1")).toBeInTheDocument();

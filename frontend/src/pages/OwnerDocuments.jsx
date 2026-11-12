@@ -117,10 +117,12 @@ export default function OwnerDocuments() {
         <div className="space-y-8" data-testid="owner-documents-list">
           {groups.map(({ barn, docs }) => (
             <section key={barn.barn_id} aria-labelledby={`owner-documents-barn-${barn.barn_id}`} data-testid={`owner-documents-barn-${barn.barn_id}`}>
-              <h2 id={`owner-documents-barn-${barn.barn_id}`} className="font-display text-2xl text-equine-ink mb-3">
-                {barn.name || "Your barn"}
-                {barn.active && <span className="ml-2 text-[12.5px] font-sans text-equine-inkMuted">The barn you're working in</span>}
-              </h2>
+              <div className="mb-3">
+                <h2 id={`owner-documents-barn-${barn.barn_id}`} className="font-display text-2xl text-equine-ink">
+                  {barn.name || "Your barn"}
+                </h2>
+                {barn.active && <p className="text-[12.5px] text-equine-inkMuted">The barn you're working in</p>}
+              </div>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 {docs.map((doc) => (
                   <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts />

@@ -46,6 +46,21 @@ test("switched on, the form asks for a purpose and a due date that isn't the exp
   expect(due.type).toBe("date");
 });
 
+const drafted = { template_id: "t1", purpose: "Winter board", due_at: "2026-11-20", guardian_user_ids: "" };
+
+test("switched on, the purpose and due date are sent", async () => {
+  wire({ requests: [], owner_contexts_enabled: true });
+  await show();
+  expect(sheets["Create document request"].transform(drafted)).toEqual(
+    { template_id: "t1", purpose: "Winter board", due_at: "2026-11-20", guardian_user_ids: [] });
+});
+
+test("switched off, a purpose or due date restored from a draft is not sent", async () => {
+  wire({ requests: [] });
+  await show();
+  expect(sheets["Create document request"].transform(drafted)).toEqual({ template_id: "t1", guardian_user_ids: [] });
+});
+
 test("a request's row shows its purpose and due date", async () => {
   wire({ requests: [row({ purpose: "Winter board", due_at: "2026-11-20" }), row({ id: "r2", display_name: "Agreement r2" })],
     owner_contexts_enabled: true });

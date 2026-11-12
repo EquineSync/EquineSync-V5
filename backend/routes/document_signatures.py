@@ -593,7 +593,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             raise HTTPException(status_code=422, detail="subject_user_id or subject_student_profile_id is required")
         from core import owner_document_contexts
         try:  # FF-30-R004: checked before any guardian check runs
-            context = owner_document_contexts.clean(purpose=body.purpose, due_at=body.due_at, expires_at=body.expires_at)
+            context = owner_document_contexts.clean(
+                purpose=body.purpose, due_at=body.due_at, expires_at=body.expires_at)
         except owner_document_contexts.ContextError as refused:
             raise HTTPException(status_code=422, detail={"code": refused.code, "message": refused.message})
         template = await _load_template_or_404(database, user, body.template_id)

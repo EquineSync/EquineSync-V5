@@ -384,8 +384,10 @@ export default function FormsSignatures() {
         ]}
         endpoint="/document-signatures/requests"
         initialValues={{ minor_status: "unknown" }}
-        transform={(form) => ({
+        transform={({ purpose, due_at, ...form }) => ({
           ...form,
+          // A purpose or due date restored from a draft is sent only while the form shows those fields.
+          ...(contextsOn ? { purpose, due_at } : {}),
           guardian_user_ids: String(form.guardian_user_ids || "")
             .split(",")
             .map((item) => item.trim())

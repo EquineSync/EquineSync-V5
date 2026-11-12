@@ -13,9 +13,12 @@ from test_docusign_sending import BARN, on_mongo, request_row  # noqa: F401
 ON = "owner_document_contexts"
 
 
-async def call(db, uid, method="get", path="/api/owner-portal/documents", json=None):
+async def call(db, uid, method="get", path="/api/owner-portal/documents", json=None, active=None):
+    """As the person, working in ``active`` (their home barn when None), as core.auth puts the request there."""
+    from core.active_barn import apply_active_barn
     from routes.document_signatures import build_router
     person = await db.users.find_one({"id": uid}, {"_id": 0})
+    await apply_active_barn(db, person, active)
     app = FastAPI()
     app.include_router(build_router(get_current_user=lambda: dict(person), db=db, include_webhook=False), prefix="/api")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
@@ -31,10 +34,10 @@ async def other_barns(db):
     await db.barns.insert_many([{"id": BARN, "name": "Home Farm"}, {"id": "west", "name": "West Stables"},
                                 {"id": "east", "name": "East Arena"}, {"id": "north", "name": "North Barn"}])
     await db.account_memberships.insert_many([
-        {"id": "m-west", "user_id": "owner", "barn_id": "west", "account_type": "facility", "membership_status": "active",
-         "role": "rider"},
-        {"id": "m-east", "user_id": "owner", "barn_id": "east", "account_type": "facility", "membership_status": "active",
-         "role": "groom"},
+        {"id": "m-west", "user_id": "owner", "barn_id": "west", "account_type": "facility",
+         "membership_status": "active", "role": "rider"},
+        {"id": "m-east", "user_id": "owner", "barn_id": "east", "account_type": "facility",
+         "membership_status": "active", "role": "groom"},
         {"id": "m-north", "user_id": "owner", "barn_id": "north", "account_type": "facility",
          "membership_status": "active", "role": "horse_owner", "role_status": "pending"},
     ])
@@ -84,9 +87,11 @@ def test_on_requests_are_grouped_by_the_barn_that_issued_them(on_mongo, monkeypa
         assert sorted(rows) == ["form-west", "home-1", "west-1"]
         home, west, form = rows["home-1"], rows["west-1"], rows["form-west"]
         assert (home["barn_id"], home["barn_name"]) == (BARN, "Home Farm")
-        assert (home["purpose"], home["due_at"], home["requested_by_name"]) == ("Winter board", "2026-11-20", "Mia Manager")
+        assert (home["purpose"], home["due_at"]) == ("Winter board", "2026-11-20")
+        assert home["requested_by_name"] == "Mia Manager"
         assert home["expires_at"] == "2026-12-01T00:00:00Z"
-        assert (west["barn_id"], west["barn_name"], west["requested_by_name"]) == ("west", "West Stables", "Wes Manager")
+        assert (west["barn_id"], west["barn_name"]) == ("west", "West Stables")
+        assert west["requested_by_name"] == "Wes Manager"
         assert (west["purpose"], west["due_at"]) == (None, None)
         assert (form["barn_id"], form["barn_name"]) == ("west", "West Stables")
     on_mongo(scenario)
@@ -101,8 +106,8 @@ def test_on_a_barn_where_the_person_is_not_an_owner_parent_or_rider_adds_nothing
         body = (await call(db, "owner")).json()
         assert [b["barn_id"] for b in body["barns"]] == [BARN]
         assert ids(await call(db, "owner")) == ["home-1"]
-        await db.account_memberships.update_one({"id": "m-west"}, {"$set": {"role": "rider",
-                                                                          "membership_status": "ended"}})
+        await db.account_memberships.update_one(
+            {"id": "m-west"}, {"$set": {"role": "rider", "membership_status": "ended"}})
         assert ids(await call(db, "owner")) == ["home-1"]
     on_mongo(scenario)
 
@@ -189,4 +194,26 @@ def test_opening_a_card_from_another_barn_reads_only_inside_that_barn(on_mongo, 
         monkeypatch.setenv("COMMS_FEATURES", "signer_document_copies")
         assert await answer("west-1", "west") == "Not found"         # contexts off: the active barn only
         assert await answer("home-1") == "not_sent_to_you"
+    on_mongo(scenario)
+
+
+def test_the_home_barn_counts_by_the_role_held_there_not_the_role_in_the_barn_being_worked_in(on_mongo, monkeypatch):
+    """Working in West as a rider: the home barn is read when the person is an owner at home, and never when they
+    manage it (barns_for reads the home barn's own role)."""
+    monkeypatch.setenv("COMMS_FEATURES", ON + ",signer_document_copies")
+
+    async def scenario(db, api):
+        await other_barns(db)
+        body = (await call(db, "owner", active="west")).json()
+        assert [(b["barn_id"], b["active"]) for b in body["barns"]] == [("west", True), (BARN, False)]
+        assert sorted(d["id"] for d in body["documents"]) == ["form-west", "home-1", "west-1"]
+        assert (await call(db, "owner", path=sent_text("home-1", BARN), active="west")).json()["detail"]["code"] \
+            == "not_sent_to_you"
+
+        await db.users.update_one({"id": "owner"}, {"$set": {"role": "barn_manager"}})
+        body = (await call(db, "owner", active="west")).json()
+        assert [b["barn_id"] for b in body["barns"]] == ["west"]
+        assert sorted(d["id"] for d in body["documents"]) == ["form-west", "west-1"]
+        r = await call(db, "owner", path=sent_text("home-1", BARN), active="west")
+        assert r.status_code == 404 and r.json()["detail"] == "Not found"
     on_mongo(scenario)

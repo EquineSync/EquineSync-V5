@@ -16,11 +16,13 @@ On:
 """
 from __future__ import annotations
 
+import re
 from datetime import date
 from typing import Any, Dict, Iterable, List, Optional
 
 FEATURE = "owner_document_contexts"
 PURPOSE_MAX = 200
+_YMD = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 class ContextError(Exception):
@@ -55,7 +57,7 @@ def clean(*, purpose: Optional[str], due_at: Optional[str], expires_at: Optional
     if purpose:
         out["purpose"] = purpose
     if due_at:
-        due = _day(due_at) if len(due_at) == 10 else None
+        due = _day(due_at) if _YMD.fullmatch(due_at) else None
         if not due:
             raise ContextError("due_date_invalid", "Give the due date as a date (YYYY-MM-DD).")
         expiry = _day(expires_at) if expires_at else None
@@ -109,8 +111,8 @@ async def requester_names(db, rows: Iterable[Dict[str, Any]]) -> Dict[str, str]:
     if not ids:
         return {}
     people = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1, "name": 1}).to_list(len(ids))
-    return {p["id"]: str(p.get("full_name") or p.get("name") or "").strip() for p in people
-            if (p.get("full_name") or p.get("name"))}
+    names = {p["id"]: str(p.get("full_name") or "").strip() or str(p.get("name") or "").strip() for p in people}
+    return {uid: name for uid, name in names.items() if name}
 
 
 def annotate(doc: Dict[str, Any], *, barn: Dict[str, Any], row: Optional[Dict[str, Any]] = None,
