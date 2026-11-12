@@ -30,10 +30,12 @@ export const BUSINESS_PROOF_SIGNALS = [
     // This card must not say the list follows what is switched on: the landing
     // table below is written against the build plan and no longer tracks
     // switches. It must not name the website either. The panel renders inside
-    // the native app, where wording that points out to the web is barred
-    // (backend/tests/test_native_shell_store_posture.py, LINK_OUT_TERMS).
+    // the native app, where wording that points out to the web is barred (the
+    // LINK_OUT_TERMS list in backend/tests/test_native_shell_store_posture.py;
+    // test_trust_workflow_tw9.py checks this file against the same terms). It
+    // names no barn, because an owner who signed up alone reads it too.
     proof: "Every part of the platform is marked with whether you can use it yet.",
-    nextStep: "Some parts need setting up by your barn before you can use them.",
+    nextStep: "Some parts need setting up before you can use them.",
   },
   {
     id: "portability",
