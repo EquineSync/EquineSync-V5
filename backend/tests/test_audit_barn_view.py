@@ -7,8 +7,8 @@ unchanged (audit is never rewritten).
 The guardian flows that write audit rows (dormancy, word sharing, visit requests) are driven through their real routes,
 and every row a barn reader is then served is pinned exactly: its action, its metadata keys at any depth and its
 reason. So a new metadata key, a new action or a new reason code in these flows fails here until it is masked or named.
-Over every field of every served row, too: no on_behalf_of, no value naming the minor, and every value under a key
-naming a reason is "Removed" or a named known limit.
+Over every field of every served row, too: no on_behalf_of, no value equal to the minor's user or profile id, no
+masked reason under any key, and every value under a key naming a reason is "Removed" or a named known limit.
 
 Known limits, pinned as they stand (the barn already holds who is a minor through its rider records, and its
 shared-words views show acting_for_minor by design): the actor fields on a guardian's rows (actor_role "parent"),
@@ -84,6 +84,7 @@ def _barn_reader_is_told_no_reason_and_no_minor(rows, minor_ids):
         for key, value in _leaves(row):
             assert key not in view.MINOR_ID_KEYS, (action, key)
             assert value not in minor_ids, (action, key, value)
+            assert value not in view.MASKED_REASONS, (action, key, value)   # whatever key holds it
             if isinstance(key, str) and "reason" in key and key != value:
                 assert value == view.REMOVED or value in KNOWN_LIMIT_REASONS, (action, key, value)
 
