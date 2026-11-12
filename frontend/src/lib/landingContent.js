@@ -71,7 +71,9 @@ export const DIFFERENCES = [
   {
     id: "one_record",
     usual: "The owner hears about it later, in a text, if someone remembers.",
-    here: "The owner and the barn read one record of what was done, as it is recorded.", // FF-09
+    // One entry, two views: the owner's is the owner-safe projection of what
+    // the barn recorded, so it must not read as identical access. FF-11.
+    here: "What the owner sees and what the barn sees are drawn from the same entry, made as the work is recorded.",
   },
   {
     id: "structured_care",

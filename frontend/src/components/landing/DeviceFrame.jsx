@@ -27,11 +27,14 @@ const usePrefersReducedMotion = () => {
   return reduced;
 };
 
-function Capture({ still, stillWebp, clip, alt, eager, className }) {
+// `label` is a few words naming what the capture shows. A page can carry
+// several loops, and the Pause buttons need names that tell them apart.
+function Capture({ still, stillWebp, clip, alt, label, eager, className }) {
   const reduced = usePrefersReducedMotion();
   const [paused, setPaused] = useState(false);
   const loading = eager ? "eager" : "lazy";
   const moving = Boolean(clip) && !reduced;
+  const verb = paused ? "Play" : "Pause";
   return (
     <>
       {moving && !paused ? (
@@ -46,7 +49,7 @@ function Capture({ still, stillWebp, clip, alt, eager, className }) {
         <button
           type="button"
           onClick={() => setPaused((value) => !value)}
-          aria-label={paused ? "Play this animation" : "Pause this animation"}
+          aria-label={label ? `${verb} animation: ${label}` : `${verb} this animation`}
           className="tap-44 absolute bottom-2 right-2 rounded-full border border-white/20 bg-equine-navyDeep px-4 text-[13px] font-medium tracking-wide text-white hover:bg-equine-navy focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-navyDeep"
           data-testid="landing-capture-toggle"
         >
@@ -57,20 +60,20 @@ function Capture({ still, stillWebp, clip, alt, eager, className }) {
   );
 }
 
-export function PhoneFrame({ still, stillWebp, clip, alt, eager = false, className = "" }) {
+export function PhoneFrame({ still, stillWebp, clip, alt, label, eager = false, className = "" }) {
   return (
     <div
       className={`relative mx-auto w-full max-w-[290px] rounded-[2.4rem] border border-white/15 bg-equine-navyDeep p-2.5 shadow-[0_40px_90px_-40px_rgba(0,0,0,0.85)] ${className}`}
       data-testid="landing-phone-frame"
     >
       <div className="relative overflow-hidden rounded-[1.9rem] bg-white aspect-[390/844]">
-        <Capture still={still} stillWebp={stillWebp} clip={clip} alt={alt} eager={eager} className="block h-full w-full object-cover object-top" />
+        <Capture still={still} stillWebp={stillWebp} clip={clip} alt={alt} label={label} eager={eager} className="block h-full w-full object-cover object-top" />
       </div>
     </div>
   );
 }
 
-export function BrowserFrame({ still, stillWebp, clip, alt, aspect = "944 / 590", eager = false, className = "" }) {
+export function BrowserFrame({ still, stillWebp, clip, alt, label, aspect = "944 / 590", eager = false, className = "" }) {
   return (
     <div
       className={`overflow-hidden rounded-xl border border-white/15 bg-equine-navyDeep shadow-[0_40px_90px_-45px_rgba(0,0,0,0.85)] ${className}`}
@@ -82,7 +85,7 @@ export function BrowserFrame({ still, stillWebp, clip, alt, aspect = "944 / 590"
         <span className="h-2 w-2 rounded-full bg-white/25" />
       </div>
       <div className="relative bg-white" style={{ aspectRatio: aspect }}>
-        <Capture still={still} stillWebp={stillWebp} clip={clip} alt={alt} eager={eager} className="block h-full w-full object-cover object-top" />
+        <Capture still={still} stillWebp={stillWebp} clip={clip} alt={alt} label={label} eager={eager} className="block h-full w-full object-cover object-top" />
       </div>
     </div>
   );

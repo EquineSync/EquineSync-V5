@@ -395,6 +395,7 @@ export default function Landing() {
             <figure className="lg:col-span-5">
               <PhoneFrame
                 {...HERO_CAPTURE}
+                label="an owner's view of the day"
                 eager
                 alt="The EquineSync owner portal on a phone, scrolling to today's updates from the barn about two horses, Juniper and Atlas."
               />

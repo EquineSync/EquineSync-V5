@@ -129,11 +129,13 @@ export function LandingShowcase() {
           >
             <figure className="sm:col-span-8">
               <BrowserFrame clip={barnUpdateClip} still={barnUpdateStill} stillWebp={barnUpdateStillWebp}
+                label="a barn publishing an update"
                 alt="A barn manager types an update about a horse named Juniper, saves it as a draft and publishes it to the owner." />
               <Caption>At the barn: the manager publishes an update</Caption>
             </figure>
             <figure className="sm:col-span-4">
               <PhoneFrame clip={ownerUpdatesClip} still={ownerUpdatesStill} stillWebp={ownerUpdatesStillWebp}
+                label="an owner reading updates"
                 alt="The owner's phone, scrolling to a list of updates from the barn about her horses Juniper and Atlas." />
               <Caption>On the owner's phone</Caption>
             </figure>
@@ -156,6 +158,7 @@ export function LandingShowcase() {
             </figure>
             <figure className="sm:col-span-8 sm:order-2">
               <BrowserFrame clip={barnBroadcastClip} still={barnBroadcastStill} stillWebp={barnBroadcastStillWebp} aspect="944 / 780"
+                label="a barn sending a broadcast"
                 alt="A barn manager reviews the two people who will receive a broadcast, types that the outdoor arena is closed on Thursday morning, and sends it." />
               <Caption>At the barn: review the audience, then send</Caption>
             </figure>

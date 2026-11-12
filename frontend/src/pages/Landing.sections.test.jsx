@@ -85,6 +85,20 @@ test("a loop can be paused, which shows the still, and played again", () => {
   expect(screen.getByRole("img")).toHaveAttribute("src", "loop.webp");
 });
 
+test("a labelled loop names its capture in the button, so several loops can be told apart", () => {
+  render(<PhoneFrame clip="loop.webp" still="still.jpg" alt="A capture" label="a barn sending a broadcast" />);
+  fireEvent.click(screen.getByRole("button", { name: "Pause animation: a barn sending a broadcast" }));
+  expect(screen.getByRole("button", { name: "Play animation: a barn sending a broadcast" })).toBeInTheDocument();
+});
+
+test("every loop in the showcase has its own button name", () => {
+  page(<LandingShowcase />);
+  const names = screen.getAllByTestId("landing-capture-toggle").map((button) => button.getAttribute("aria-label"));
+  expect(names).toHaveLength(3);
+  expect(new Set(names).size).toBe(3);
+  names.forEach((name) => expect(name).toMatch(/^Pause animation: /));
+});
+
 test("a capture that is only a still has no pause button", () => {
   render(<PhoneFrame still="still.jpg" alt="A capture" />);
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
