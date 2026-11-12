@@ -167,11 +167,18 @@ def _seconds() -> float:
 
 def _attempt_returned(name: str, attempt: "asyncio.Future") -> None:
     """The driver call has really returned (Motor runs it on a thread a timeout can't stop): only now may another
-    start. One that succeeded after its request stopped waiting still counts as made."""
-    _index_trying.discard(name)
-    if not attempt.cancelled() and attempt.exception() is None:
+    start. Runs before any waiting request resumes, so the window or the made mark is set before the claim is released
+    and no caller ever sees neither. A success after its request stopped waiting still counts as made."""
+    error = None if attempt.cancelled() else attempt.exception()
+    if attempt.cancelled() or error is not None:
+        _index_retry_at[name] = max(_index_retry_at.get(name, 0.0), _seconds() + INDEX_RETRY_SECONDS)
+        if error is not None:
+            logger.warning("auth_abuse: recovery-limit TTL index not made; tried again in %ss", INDEX_RETRY_SECONDS,
+                           exc_info=error)
+    else:
         _indexed.add(name)
         _index_retry_at.pop(name, None)
+    _index_trying.discard(name)
 
 
 async def ensure_indexes(db) -> None:
@@ -181,9 +188,9 @@ async def ensure_indexes(db) -> None:
     it is tried again once ``INDEX_RETRY_SECONDS`` have passed since the failure, so a failing store costs one attempt
     per window.
 
-    One attempt at a time, held until the driver call returns: the client sets no socket timeout, and a timeout here
-    stops only the waiting, so releasing earlier could start a second call beside a stalled one. A request waits at
-    most ``INDEX_ATTEMPT_SECONDS`` for it; past that the attempt counts as failed for the window."""
+    One attempt at a time, held until the driver call returns (``_attempt_returned``): the client sets no socket
+    timeout, and a timeout here stops only the waiting, so releasing earlier could start a second call beside a stalled
+    one. A request waits at most ``INDEX_ATTEMPT_SECONDS`` for it; past that the window starts for everyone."""
     name = getattr(db, "name", "")
     if name in _indexed or name in _index_trying or _seconds() < _index_retry_at.get(name, 0.0):
         return
@@ -192,13 +199,12 @@ async def ensure_indexes(db) -> None:
     attempt.add_done_callback(lambda done: _attempt_returned(name, done))
     try:
         await asyncio.wait_for(asyncio.shield(attempt), INDEX_ATTEMPT_SECONDS)
-    except Exception:  # noqa: BLE001
-        _index_retry_at[name] = _seconds() + INDEX_RETRY_SECONDS   # the window starts when the attempt fails
-        logger.warning("auth_abuse: recovery-limit TTL index not made; tried again in %ss", INDEX_RETRY_SECONDS,
-                       exc_info=True)
-        return
-    _indexed.add(name)
-    _index_retry_at.pop(name, None)
+    except asyncio.TimeoutError:
+        _index_retry_at[name] = max(_index_retry_at.get(name, 0.0), _seconds() + INDEX_RETRY_SECONDS)
+        logger.warning("auth_abuse: recovery-limit TTL index not answered in %ss; tried again %ss after it returns",
+                       INDEX_ATTEMPT_SECONDS, INDEX_RETRY_SECONDS)
+    except Exception:  # noqa: BLE001 - the attempt failed: _attempt_returned has set the window and logged it
+        pass
 
 
 def _parsed(setting: str, default: str):

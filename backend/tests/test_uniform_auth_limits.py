@@ -862,6 +862,70 @@ def test_an_attempt_past_its_bound_frees_the_request_but_holds_the_claim_until_t
     asyncio.run(scenario())
 
 
+def test_concurrent_requests_against_a_fast_failure_make_one_attempt_and_a_late_failure_is_logged(monkeypatch, caplog):
+    """The window is set before the claim is released, so requests arriving together against a store that refuses at
+    once make one attempt between them; and a failure that comes after its request stopped waiting still frees the
+    claim, keeps a whole window from the failure, and logs the driver's own error."""
+    now = [1000.0]
+    monkeypatch.setattr(auth_abuse, "_seconds", lambda: now[0])
+    monkeypatch.setattr(auth_abuse, "_indexed", set())
+    monkeypatch.setattr(auth_abuse, "_index_retry_at", {})
+    released_bare = []
+
+    class Claims(set):
+        """Every release of a claim must find the window or the made mark already set: otherwise a request arriving in
+        between (a loop turn) would start a second attempt."""
+        def discard(self, name):
+            if name not in auth_abuse._indexed and auth_abuse._index_retry_at.get(name, 0.0) <= now[0]:
+                released_bare.append(name)
+            super().discard(name)
+    monkeypatch.setattr(auth_abuse, "_index_trying", Claims())
+    attempts = []
+
+    async def scenario():
+        release = asyncio.Event()
+
+        class Rows:
+            async def create_index(self, *args, **kwargs):
+                attempts.append(now[0])
+                await release.wait()
+                raise RuntimeError("index options conflict")
+
+        class Store:
+            name = "limits_db"
+
+            def __getitem__(self, _):
+                return Rows()
+        store = Store()
+        release.set()                                                       # refuses at once
+        await asyncio.gather(*(asyncio.wait_for(auth_abuse.ensure_indexes(store), 5) for _ in range(5)),
+                             *(asyncio.sleep(0) for _ in range(5)))
+        for _ in range(5):                                                  # and some more arrive after
+            await asyncio.wait_for(auth_abuse.ensure_indexes(store), 5)
+            await asyncio.sleep(0)
+        assert attempts == [1000.0] and "limits_db" not in auth_abuse._index_trying
+        assert released_bare == []                                          # the window was set before the release
+
+        auth_abuse._index_retry_at.clear()                                  # a late failure, past the bound
+        monkeypatch.setattr(auth_abuse, "INDEX_ATTEMPT_SECONDS", 0.05)
+        release.clear()
+        await asyncio.wait_for(auth_abuse.ensure_indexes(store), 5)
+        assert "limits_db" in auth_abuse._index_trying
+        now[0] = 1100.0
+        caplog.clear()
+        release.set()
+        for _ in range(20):
+            if "limits_db" not in auth_abuse._index_trying:
+                break
+            await asyncio.sleep(0)
+        assert "limits_db" not in auth_abuse._index_trying and "limits_db" not in auth_abuse._indexed
+        assert auth_abuse._index_retry_at["limits_db"] == 1100.0 + auth_abuse.INDEX_RETRY_SECONDS
+        assert any("index options conflict" in str(r.exc_info[1]) for r in caplog.records if r.exc_info)
+    with caplog.at_level("WARNING", logger=auth_abuse.logger.name):
+        asyncio.run(scenario())
+    assert released_bare == []                                              # never a moment with neither
+
+
 def test_a_slow_attempt_is_the_only_one_and_its_window_starts_when_it_fails(monkeypatch):
     """However long a store takes to answer, requests meanwhile don't start a second attempt; and a failure that took
     most of a window still waits a whole window before the next."""
