@@ -210,12 +210,16 @@ def _period_key(first_day: str) -> str:
 
 
 def _this_period(row: Dict[str, Any], today: Optional[str]) -> Optional[Dict[str, Any]]:
-    """For a repeating grant, its current period: its days, the allowance and how much of it is used."""
+    """For an active repeating grant, its current period: its days (to its end date at most), the allowance and how
+    much of it is used. None for a grant that has ended, or hasn't started."""
+    if row.get("state") != ACTIVE:
+        return None
     period = period_of(row, today)
     if not period:
         return None
+    last = min(period[1], row["date_to"]) if row.get("date_to") else period[1]
     used = (row.get("period_used") or {}).get(_period_key(period[0])) or 0
-    return {"from": period[0], "to": period[1], "allowed": row["recurring"].get("sessions"), "used": used}
+    return {"from": period[0], "to": last, "allowed": row["recurring"].get("sessions"), "used": used}
 
 
 def _recurring(raw: Any) -> Optional[Dict[str, Any]]:
@@ -227,7 +231,7 @@ def _recurring(raw: Any) -> Optional[Dict[str, Any]]:
     sessions, per = raw["sessions"], raw["per"]
     if type(sessions) is not int or not 1 <= sessions <= SESSION_LIMIT_MAX:
         raise te._bad(f"recurring.sessions must be a whole number from 1 to {SESSION_LIMIT_MAX}.")
-    if per not in PERIOD_MONTHS:
+    if not isinstance(per, str) or per not in PERIOD_MONTHS:
         raise te._bad("recurring.per must be month, quarter or year.")
     return {"sessions": sessions, "per": per}
 

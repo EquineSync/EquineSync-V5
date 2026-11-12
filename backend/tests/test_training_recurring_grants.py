@@ -66,6 +66,22 @@ def test_a_repeating_grant_is_given_and_shows_its_current_period(client, db, lea
     assert made["in_force"] is True and _grant(db, made["id"])["period_used"] == {}
 
 
+def test_the_current_period_stops_at_the_grants_end(client, db, lead):
+    made = ok(_repeat(client, date_to="2099-01-31"))
+    assert made["this_period"] == {"from": TODAY, "to": "2099-01-31", "allowed": 1, "used": 0}
+
+
+def test_an_ended_or_not_yet_started_grant_shows_no_current_period(client, db, lead):
+    later = ok(_repeat(client, date_from="2099-01-12"))
+    assert later["this_period"] is None
+    ended = ok(client.post(f"/api/secondary-trainers/{later['id']}/end", headers=h("owner_tp"), json={"reason": "Done"}))
+    assert ended["state"] == "ended" and ended["this_period"] is None
+    now = ok(_repeat(client, rid="sg-now"))
+    assert now["this_period"]["from"] == TODAY
+    ended = ok(client.post(f"/api/secondary-trainers/{now['id']}/end", headers=h("owner_tp"), json={"reason": "Done"}))
+    assert ended["this_period"] is None
+
+
 def test_a_one_off_grant_shows_no_period(client, db, lead):
     made = ok(_give(client))
     assert (made["recurring"], made["this_period"]) == (None, None)
@@ -76,7 +92,9 @@ def test_a_one_off_grant_shows_no_period(client, db, lead):
     {"recurring": {"sessions": 201, "per": "month"}}, {"recurring": {"sessions": "1", "per": "month"}},
     {"recurring": {"sessions": True, "per": "month"}}, {"recurring": {"sessions": 1}},
     {"recurring": {"sessions": 1, "per": "month", "extra": 1}}, {"recurring": [1, "month"]}, {"recurring": "monthly"},
-], ids=["with-a-count", "week", "zero", "too-many", "text", "bool", "no-per", "extra-key", "list", "text-shape"])
+    {"recurring": {"sessions": 1, "per": []}}, {"recurring": {"sessions": 1, "per": {"month": 1}}},
+], ids=["with-a-count", "week", "zero", "too-many", "text", "bool", "no-per", "extra-key", "list", "text-shape",
+        "list-per", "object-per"])
 def test_what_a_repeating_grant_holds_is_checked(client, db, lead, change):
     body = {"recurring": MONTHLY, **change}
     assert _give(client, session_limit=change.get("session_limit"), recurring=body["recurring"]).status_code == 422
@@ -213,14 +231,39 @@ def test_a_session_moved_off_the_grant_gives_its_period_back(client, db, lead, c
     assert _marked(db, session) is None and _period_used(db, made["id"]) == {"p20990110": 0}
 
 
-def test_a_period_mark_that_isnt_a_period_gives_back_nothing_else(client, db, lead):
-    # The period is read from the session to build a field path: anything not shaped like one is ignored.
+@pytest.mark.parametrize("period, path", [
+    ("p20990110", "period_used.p20990110"), ("state", None), ("p2099011", None), ("p20990110.x", None),
+    ("$where", None), (None, None), (7, None)],
+    ids=["a-period", "a-field", "short", "dotted", "operator", "none", "number"])
+def test_only_a_period_shaped_mark_becomes_a_field_path(period, path):
+    # The period comes from the stored session and is used to build a field path: only "p" and 8 digits is used.
+    import asyncio
+    from types import SimpleNamespace
+    sent = []
+
+    class Store:
+        async def update_one(self, filt, update, session=None):
+            sent.append((filt, update))
+            return SimpleNamespace(modified_count=1)
+
+        async def find_one(self, *args, **kwargs):
+            return None
+    store = Store()
+    asyncio.run(secondary._release({"training": store, secondary.GRANTS: store}, "tsg_x", "trn_x", "h1", TODAY, None,
+                                   period))
+    paths = [k for filt, update in sent for k in update.get("$inc", {}) if k.startswith("period_used")]
+    assert paths == ([path] if path else [])
+    assert sent[0][1] == {"$unset": {"secondary_grant_id": "", "secondary_grant_period": ""}}
+
+
+def test_a_period_mark_that_isnt_a_period_leaves_the_grants_periods_alone(client, db, lead):
     made = ok(_repeat(client))
     session = ok(_log(client))
     db.training.update_one({"id": session["id"]}, {"$set": {"secondary_grant_period": "state"}})
     ok(_cancel(client, session))
     row = _grant(db, made["id"])
     assert (row["state"], row["sessions_used"], row["period_used"]) == ("active", 0, {"p20990110": 1})
+    assert "state" not in row["period_used"]
 
 
 def test_a_retried_mark_of_a_repeating_grant_starts_clean():
