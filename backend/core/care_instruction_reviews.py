@@ -73,8 +73,9 @@ RECORDED_GRACE = timedelta(days=1)
 OPEN, REVIEWED, SUPERSEDED, UNASSIGNED = "open", "reviewed", "superseded", "unassigned"
 # FF-06-R005 on these reviews (the lead, 12 Nov 2026). A merged profile keeps working while a task on it can still be
 # completed (merge moves off): needs open, reopen, carry and hold there as on any horse, and reviewing one is its
-# ending. A need closed there because its worker's tasks left with the merge says so, rather than reading as the
-# worker being taken off; and a review with nothing to review there sends the person to the kept horse.
+# ending. A need closed on a merged profile records closed_reason "profile_merged", whether its worker's tasks left
+# with the merge or were cancelled or reassigned there; no read shows the label yet. A review with nothing to review
+# there sends the person to the kept horse.
 PROFILE_MERGED = "profile_merged"
 MERGED_NOTHING_TO_REVIEW = "there is nothing to review here"
 # Outcomes that say the care was done; a need for an urgent version blocks only these (C65).
@@ -369,8 +370,9 @@ async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = N
         elif row["status"] == UNASSIGNED:
             done = await db[REVIEWS].update_one({"id": row["id"], "status": UNASSIGNED},
                                                 {"$set": {"status": OPEN, "closed_at": None, "reopened_at": at},
-                                                 # keyed on the horse, not the row read earlier, so a label
-                                                 # written meanwhile is dropped too; never on an unmerged horse
+                                                 # keyed on the horse this request read, not the row read
+                                                 # earlier, so a label written meanwhile is dropped too when the
+                                                 # horse was seen merged; never on an unmerged horse
                                                  **({"$unset": {"closed_reason": ""}} if merged else {})})
             reopened += done.modified_count
     ended = {"closed_reason": PROFILE_MERGED} if merged else {}
