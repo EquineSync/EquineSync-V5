@@ -8,6 +8,7 @@ output to the real gate module.
 import importlib.util
 import json
 import re
+import statistics
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -327,3 +328,27 @@ def test_collect_job_publishes_the_inventories_the_gate_reads():
     upload = next(s for s in jobs["steps"] if s.get("uses", "").startswith("actions/upload-artifact"))
     for name in ("/tmp/collect.log", "/tmp/live-collect.txt", "/tmp/not-live-collect.txt"):
         assert name in upload["with"]["path"]
+
+
+def test_the_shard_that_builds_the_frontend_carries_the_build_in_its_weight():
+    files, durations = cs.test_files(), cs.load_durations()
+    bins = cs.plan(files, durations, 4)
+    holder = next(b for b in bins if cs.FRONTEND_BUILD_FILES[0] in b)
+    # Priced as the planner prices them: a file with no measured time weighs the median.
+    default = statistics.median(durations.values())
+    tests_only = sum(durations.get(f, default) for f in holder)
+    assert cs.shard_weight(holder, durations) == pytest.approx(tests_only + cs.FRONTEND_BUILD_SECONDS)
+    others = [sum(durations.get(f, default) for f in b) for b in bins if b is not holder]
+    assert tests_only < min(others)   # it is given less test time to make room for the build
+
+
+def test_an_unmeasured_file_on_the_build_shard_is_priced_as_the_planner_prices_it():
+    """A PR adding a test file does not refresh the times. Put such a file on the build shard directly (whatever
+    shard the plan would give it) and check the build shard's weight still counts it at the median."""
+    durations = cs.load_durations()
+    holder = next(b for b in cs.plan(cs.test_files(), durations, 4) if cs.FRONTEND_BUILD_FILES[0] in b)
+    probe = holder + ["backend/tests/test_unmeasured_probe.py"]
+    assert "backend/tests/test_unmeasured_probe.py" not in durations
+    default = statistics.median(durations.values())
+    expected = sum(durations.get(f, default) for f in probe) + cs.FRONTEND_BUILD_SECONDS
+    assert cs.shard_weight(probe, durations) == pytest.approx(expected)
