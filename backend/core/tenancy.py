@@ -17,6 +17,8 @@ task-engine sub-phase; nothing here touches ``tenant_id``.
 """
 from __future__ import annotations
 
+from fastapi import Request  # module level: annotations are strings here, resolved in this module
+
 from typing import Any, Dict, Optional
 
 PRIMARY_BARN_ID = "primary"
@@ -330,20 +332,38 @@ def make_require_paid_owner_optional_auth(db, security):
     carve-out), and PAYWALL_GATE_DISABLED=1 opens everything. Optional auth, like the facility variant above: no token,
     or one that does not decode, passes through so the route's own get_current_user answers, and anonymous routes (a
     webhook) are untouched.
+
+    Two refinements (review, 12 Nov 2026): sharing a horse stays open (the sharing list, a horse's sharing and the
+    access-sharing editor), so an owner can always revoke access they gave; and the request is judged in the barn it
+    names with ``X-Active-Barn``, as get_current_user does, so an owner working in a facility they belong to is not
+    refused where the facility gate lets them in.
     """
+    import re
     from fastapi import Depends, HTTPException
     import jwt as _jwt
     from core.config import JWT_SECRET, JWT_ALG
     from core import paywall_gate
+    from core.active_barn import HEADER as ACTIVE_BARN_HEADER, apply_active_barn
 
-    async def _gate(creds=Depends(security)):
-        if not creds:
+    always_open = re.compile(r"^/api/(horses/member-sharing|horses/[^/]+/member-sharing"
+                             r"|editor-sources/care_editor_access_sharing"
+                             r"|editor-commands/care_editor_access_sharing/save(/[^/]+)?)$")
+
+    async def _gate(request: Request, creds=Depends(security)):
+        if not creds or always_open.match(request.url.path):
             return None
         try:
             payload = _jwt.decode(creds.credentials, JWT_SECRET, algorithms=[JWT_ALG])
         except Exception:
             return None
         user = await db.users.find_one({"id": payload.get("sub")}, {"_id": 0})
+        requested = (request.headers.get(ACTIVE_BARN_HEADER) or "").strip()
+        if user and requested and requested != user.get("barn_id"):
+            user = dict(user)
+            try:
+                await apply_active_barn(db, user, requested)
+            except HTTPException:
+                return None   # not a member there: the route's own get_current_user refuses it
         # Pure check first, so only a covered account pays the reads.
         if user and paywall_gate.applies_to(user) and not await paywall_gate.has_paid(db, user):
             raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)

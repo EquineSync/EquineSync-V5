@@ -5,8 +5,9 @@ the public sign-up page onto a paid owner plan, in their own private workspace, 
 workspace has an active, trialing or past-due subscription on a paid plan. Stripe Checkout's 14-day trial collects
 the card, so a trialing subscription counts. Until then the routers mounted behind the facility gate (core.tenancy,
 PRODUCT_FACILITY_DEPS) and barn creation (by route and by editor command) answer 402 ``payment_required``, and the app
-sends them to billing. Routers mounted without that gate (horses, tasks, dashboard and others; lead, 12 Nov 2026) still
-answer their reads; whether to gate those is with the lead.
+sends them to billing. Routers mounted without that gate (horses, tasks, dashboard, pulse, horse moves, owner intake,
+the owner's provider and trainer bills) take the payment gate alone (core.tenancy.make_require_paid_owner_optional_auth;
+lead, 12 Nov 2026); sharing a horse stays open there.
 
 Lead's rulings, 10 Nov 2026 (from the founder's words):
 - the horse-owner dunning carve-out (core.tenancy) is for paying customers who fall behind, not accounts that never

@@ -19,8 +19,6 @@ from core.billing_workspace import personal_workspace_id
 
 GATED = [
     "/api/horses",
-    "/api/horses/member-sharing",
-    "/api/horses/h_probe/member-sharing",
     "/api/horses/h_probe",
     "/api/horses/h_probe/timeline",
     "/api/dashboard/summary",
@@ -30,6 +28,16 @@ GATED = [
     "/api/provider-invoices",
     "/api/trainer-packages",
     "/api/trainer-package-purchases",
+    "/api/tasks",
+]
+# Sharing a horse stays open, so an owner can always revoke access they gave (review, 12 Nov 2026).
+SHARING = [
+    ("get", "/api/horses/member-sharing", None),
+    ("get", "/api/horses/h_probe/member-sharing", None),
+    ("put", "/api/horses/h_probe/member-sharing", {"groups": {}}),
+    ("get", "/api/editor-sources/care_editor_access_sharing?subject_id=h_probe", None),
+    ("post", "/api/editor-commands/care_editor_access_sharing/save", {}),
+    ("get", "/api/editor-commands/care_editor_access_sharing/save/req_probe", None),
 ]
 OPEN = [
     "/api/auth/me",
@@ -147,3 +155,31 @@ def test_the_off_switch_opens_everything(client, isolated_app_database, monkeypa
 def test_anonymous_webhooks_on_the_gated_routers_are_untouched(client, isolated_app_database, gate_on, path):
     r = client.post(path, content=b"{}", headers={"Content-Type": "application/json"})
     assert r.status_code != 402, r.text
+
+
+def test_sharing_a_horse_stays_open_so_access_can_always_be_revoked(client, isolated_app_database, gate_on):
+    _, headers = _signup(client)
+    for method, path, body in SHARING:
+        r = getattr(client, method)(path, headers=headers, **({"json": body} if body is not None else {}))
+        assert r.status_code != 402, (method, path, r.status_code, r.text)
+    # The same owner is still refused a product read, so the gate is on for this account.
+    assert client.get("/api/horses", headers=headers).status_code == 402
+
+
+def test_an_owner_working_in_a_facility_they_belong_to_is_judged_there(client, isolated_app_database, gate_on):
+    """X-Active-Barn puts the request in the named barn, as get_current_user does: an unpaid owner who also belongs to
+    a facility (a transferred horse's new owner, a horse move) reads there; at home they are refused."""
+    db = isolated_app_database
+    user, headers = _signup(client)
+    barn_id = f"barn_{uuid.uuid4().hex[:8]}"
+    db.barns.insert_one({"id": barn_id, "name": "Synthetic Facility", "status": "active",
+                         "subscription_status": "active"})
+    db.account_memberships.insert_one({"id": f"am_{uuid.uuid4().hex[:8]}", "user_id": user["id"], "barn_id": barn_id,
+                                       "account_id": barn_id, "account_type": "facility", "role": "horse_owner",
+                                       "membership_status": "active", "role_status": "active", "source": "invite"})
+    there = {**headers, "X-Active-Barn": barn_id}
+    for path in ("/api/horses", "/api/dashboard/summary", "/api/pulse/today", "/api/tasks"):
+        assert client.get(path, headers=there).status_code != 402, path
+        assert client.get(path, headers=headers).status_code == 402, path
+    # A barn they do not belong to is not a way round the gate: the route's own check refuses it.
+    assert client.get("/api/horses", headers={**headers, "X-Active-Barn": "barn_elsewhere"}).status_code in (402, 403)
