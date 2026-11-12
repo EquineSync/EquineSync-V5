@@ -19,12 +19,21 @@ What it allows (lead ruling L-B1, 10 Nov 2026): it restricts no one. ``POST /tra
 can read the horse (who may log is founder item 19d). A session its trainer logs on a horse they hold a grant for, dated
 inside the grant, is marked with ``secondary_grant_id`` and uses one of the grant's sessions in the same transaction
 (``mark_session``). Lesson notes (plan item 12c) read that mark. Turnout and care stay with trainer_authority.
+
+A grant may instead repeat (founder 19d, Training plan 19d PR 2): ``recurring: {"sessions": n, "per": "month" |
+"quarter" | "year"}`` in place of a number of sessions, as "once every three months" (1 a quarter) or "5 times a year".
+Its periods roll from its start date (lead ruling Q6, 11 Nov 2026: 5 a year is 5 in each 12 months from the start), and
+each period's allowance is counted on its own, against the session's own day. It never runs out: it ends when either
+side ends it, at its end date if it has one, or stops counting when its trainer or granter no longer stands. A session
+past its period's allowance is logged unmarked, as one past a one-off grant's last session.
 """
 from __future__ import annotations
 
+import calendar
 import logging
-from datetime import date, datetime
-from typing import Any, Dict, List, Optional, Set
+import re
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import HTTPException
 
@@ -36,6 +45,8 @@ ACTIVE, ENDED = "active", "ended"
 AS_OWNER, AS_LEAD = "owner", "lead_trainer"
 SESSIONS_USED, WINDOW_PASSED = "sessions_used", "window_passed"
 LABEL_LIMIT, SESSION_LIMIT_MAX, REASON_LIMIT = 40, 200, 500
+PERIOD_MONTHS = {"month": 1, "quarter": 3, "year": 12}
+_PERIOD_KEY = re.compile(r"p[0-9]{8}")   # fullmatch: no trailing newline, no non-ASCII digits
 
 GRANT_REFUSED = "Only the horse's owner or its current lead trainer can give a trainer this permission."
 END_REFUSED = "Only the trainer it was given to, whoever gave it, the horse's owner or its lead trainer can end this."
@@ -163,10 +174,74 @@ async def _may_end(db, user: Dict[str, Any], row: Dict[str, Any], horse: Dict[st
     return await _owner_side(db, user, horse) or uid in await lead_trainers(db, horse, today)
 
 
-def _view(row: Dict[str, Any], names: Dict[str, str]) -> Dict[str, Any]:
+# ---------------------------------------------------------------- repeating grants
+
+def _add_months(start: date, months: int) -> date:
+    """``start`` moved on by whole months, kept to the last day of a shorter month (31 Jan + 1 month is 28 or 29 Feb)."""
+    years, month0 = divmod(start.month - 1 + months, 12)
+    year, month = start.year + years, month0 + 1
+    return date(year, month, min(start.day, calendar.monthrange(year, month)[1]))
+
+
+def period_of(row: Dict[str, Any], day: Optional[str]) -> Optional[Tuple[str, str]]:
+    """(first day, last day) of a repeating grant's period holding ``day``, or None (not repeating, or before its
+    start). Period k starts k steps of months after the grant's start, always counted from the start itself, so a
+    start on the 31st keeps falling on each month's last day rather than drifting to the 28th."""
+    recurring = row.get("recurring")
+    if not isinstance(recurring, dict) or recurring.get("per") not in PERIOD_MONTHS or not day or not row.get("date_from"):
+        return None
+    try:
+        start, target = date.fromisoformat(row["date_from"]), date.fromisoformat(day)
+    except (TypeError, ValueError):
+        return None
+    if target < start:
+        return None
+    step = PERIOD_MONTHS[recurring["per"]]
+    # Whole steps between the start's month and the day's: never too few (period k + 1 starts in a later month than the
+    # day), and at most one too many: when the day falls in a period's first month but before that period's first day
+    # (the start's day, kept to the month's end). So step back while period k starts after the day.
+    k = ((target.year - start.year) * 12 + target.month - start.month) // step
+    while k > 0 and _add_months(start, k * step) > target:
+        k -= 1
+    return _add_months(start, k * step).isoformat(), (_add_months(start, (k + 1) * step) - timedelta(days=1)).isoformat()
+
+
+def _period_key(first_day: str) -> str:
+    return "p" + first_day.replace("-", "")
+
+
+def _this_period(row: Dict[str, Any], today: Optional[str]) -> Optional[Dict[str, Any]]:
+    """For an active repeating grant, its current period: its days (to its end date at most), the allowance and how
+    much of it is used. None for a grant that has ended, or hasn't started."""
+    if row.get("state") != ACTIVE:
+        return None
+    period = period_of(row, today)
+    if not period:
+        return None
+    last = min(period[1], row["date_to"]) if row.get("date_to") else period[1]
+    used = (row.get("period_used") or {}).get(_period_key(period[0])) or 0
+    return {"from": period[0], "to": last, "allowed": row["recurring"].get("sessions"), "used": used}
+
+
+def _recurring(raw: Any) -> Optional[Dict[str, Any]]:
+    if raw is None:
+        return None
+    te = _te()
+    if not isinstance(raw, dict) or set(raw) != {"sessions", "per"}:
+        raise te._bad('recurring must be {"sessions": a number, "per": "month", "quarter" or "year"}.')
+    sessions, per = raw["sessions"], raw["per"]
+    if type(sessions) is not int or not 1 <= sessions <= SESSION_LIMIT_MAX:
+        raise te._bad(f"recurring.sessions must be a whole number from 1 to {SESSION_LIMIT_MAX}.")
+    if not isinstance(per, str) or per not in PERIOD_MONTHS:
+        raise te._bad("recurring.per must be month, quarter or year.")
+    return {"sessions": sessions, "per": per}
+
+
+def _view(row: Dict[str, Any], names: Dict[str, str], today: Optional[str] = None) -> Dict[str, Any]:
     out = {k: row.get(k) for k in ("id", "horse_id", "trainer_user_id", "kind", "label", "session_limit", "sessions_used",
-                                   "date_from", "date_to", "granted_as", "granted_by_user_id", "granted_at", "state",
-                                   "ended_reason", "ended_at", "ended_by_user_id")}
+                                   "recurring", "date_from", "date_to", "granted_as", "granted_by_user_id", "granted_at",
+                                   "state", "ended_reason", "ended_at", "ended_by_user_id")}
+    out["this_period"] = _this_period(row, today)
     out["trainer_name"] = names.get(row.get("trainer_user_id"))
     return out
 
@@ -204,7 +279,7 @@ async def list_grants(db, user: Dict[str, Any], horse_id: Any) -> Dict[str, Any]
     items = []
     for row in rows:
         in_force = await _in_force(db, row, horse, today)
-        items.append({**_view(row, names), "in_force": in_force,
+        items.append({**_view(row, names, today), "in_force": in_force,
                       "can": {"end": await _may_end(db, user, row, horse, today)}})
     return {"horse_id": horse["id"], "today": today, "can": {"grant": await _grants_as(db, user, horse, today) is not None},
             "items": items}
@@ -226,15 +301,18 @@ def _limit(body: Dict[str, Any], today: str) -> tuple:
     raw = body.get("session_limit")
     if raw is not None and (type(raw) is not int or not 1 <= raw <= SESSION_LIMIT_MAX):
         raise te._bad(f"session_limit must be a whole number from 1 to {SESSION_LIMIT_MAX}.")
+    recurring = _recurring(body.get("recurring"))
+    if raw is not None and recurring is not None:
+        raise te._bad("Give a number of sessions or a repeating allowance, not both.")
     date_from = tp._date(body.get("date_from"), "date_from") or today
     date_to = tp._date(body.get("date_to"), "date_to")
-    if raw is None and not date_to:
-        raise te._bad("Give a number of sessions, an end date, or both.")
+    if raw is None and recurring is None and not date_to:
+        raise te._bad("Give a number of sessions, a repeating allowance or an end date.")
     if date_from < today:
         raise te._bad("A permission can't start before today.")
     if date_to and date_to < date_from:
         raise te._bad("The end date can't be before the start date.")
-    return raw, date_from, date_to
+    return raw, date_from, date_to, recurring
 
 
 async def grant(db, user: Dict[str, Any], horse_id: Any, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -255,7 +333,7 @@ async def grant(db, user: Dict[str, Any], horse_id: Any, body: Dict[str, Any]) -
     if kind not in KINDS:
         raise te._bad("kind must be specialty or clinic.")
     label = te._text(body.get("label"), "label", LABEL_LIMIT, required=True)
-    session_limit, date_from, date_to = _limit(body, today)
+    session_limit, date_from, date_to, recurring = _limit(body, today)
     trainer_id = te._id(body.get("trainer_user_id"), "trainer_user_id")
     if trainer_id == user.get("id"):
         raise te._bad("Choose another trainer.")
@@ -272,7 +350,8 @@ async def grant(db, user: Dict[str, Any], horse_id: Any, body: Dict[str, Any]) -
         if live.get("state") == ACTIVE:  # one that no longer counts (its granter or trainer no longer stands)
             await _retire(db, live, "replaced")
     row = {"id": te._new("tsg"), "barn_id": horse["barn_id"], "horse_id": horse["id"], "trainer_user_id": trainer_id,
-           "kind": kind, "label": label, "session_limit": session_limit, "sessions_used": 0, "date_from": date_from,
+           "kind": kind, "label": label, "session_limit": session_limit, "sessions_used": 0, "recurring": recurring,
+           "period_used": {}, "date_from": date_from,
            "date_to": date_to, "granted_as": granted_as, "granted_by_user_id": user.get("id"), "granted_at": te._now(),
            "state": ACTIVE, "ended_reason": None, "ended_at": None, "ended_by_user_id": None,
            "create_request_id": request_id, "create_body_hash": body_hash}
@@ -292,7 +371,7 @@ async def grant(db, user: Dict[str, Any], horse_id: Any, body: Dict[str, Any]) -
 async def _respond(db, user: Dict[str, Any], horse: Dict[str, Any], grant_id: str, today: str) -> Dict[str, Any]:
     row = await db[GRANTS].find_one({"id": grant_id}, {"_id": 0})
     in_force = await _in_force(db, row, horse, today)
-    return {**_view(row, await _names(db, [row])), "in_force": in_force,
+    return {**_view(row, await _names(db, [row]), today), "in_force": in_force,
             "can": {"end": await _may_end(db, user, row, horse, today)}}
 
 
@@ -363,9 +442,28 @@ async def session_grant(db, user: Dict[str, Any], doc: Dict[str, Any]) -> Option
 
 async def mark_session(db, doc: Dict[str, Any], grant_id: Optional[str], session) -> None:
     """Inside the session log's transaction: use one of the grant's sessions and mark the session, or leave it unmarked
-    when the last one went meanwhile. Clears the mark first, so a retried transaction starts clean."""
+    when the last one went meanwhile. Clears the mark first, so a retried transaction starts clean.
+
+    A repeating grant counts the session against the period its own day falls in (``secondary_grant_period`` on the
+    session, so cancelling it gives that period's session back), and only while that period has some left."""
     doc.pop("secondary_grant_id", None)
+    doc.pop("secondary_grant_period", None)
     if not grant_id:
+        return
+    row = await db[GRANTS].find_one({"id": grant_id}, {"_id": 0, "recurring": 1, "date_from": 1}, session=session)
+    if not row:
+        return
+    if row.get("recurring"):
+        period = await _session_period(db, row, doc)
+        if not period:
+            return
+        key = _period_key(period[0])
+        done = await db[GRANTS].update_one(
+            {"id": grant_id, "state": ACTIVE,
+             "$expr": {"$lt": [{"$ifNull": [f"$period_used.{key}", 0]}, "$recurring.sessions"]}},
+            {"$inc": {f"period_used.{key}": 1, "sessions_used": 1}}, session=session)
+        if done.modified_count == 1:
+            doc["secondary_grant_id"], doc["secondary_grant_period"] = grant_id, key
         return
     done = await db[GRANTS].update_one(
         {"id": grant_id, "state": ACTIVE,
@@ -373,6 +471,18 @@ async def mark_session(db, doc: Dict[str, Any], grant_id: Optional[str], session
         {"$inc": {"sessions_used": 1}}, session=session)
     if done.modified_count == 1:
         doc["secondary_grant_id"] = grant_id
+
+
+async def _session_period(db, row: Dict[str, Any], doc: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """The repeating grant's period holding the session's barn-local day, or None when that can't be read (the session
+    then goes in unmarked, as session_grant leaves it)."""
+    from core import barn_clock
+    try:
+        barn = await _tp()._barn_doc(db, doc.get("barn_id")) or {}
+        return period_of(row, _session_day(doc.get("date"), barn_clock.zone_for(barn.get("timezone"))))
+    except Exception:
+        logger.exception("session %s: its repeating grant's period couldn't be read; logged unmarked", doc.get("id"))
+        return None
 
 
 async def release_session(db, existing: Dict[str, Any], session=None) -> None:
@@ -391,7 +501,8 @@ async def release_session(db, existing: Dict[str, Any], session=None) -> None:
             today = await _tp()._today(db, existing.get("barn_id"))
         except HTTPException:
             today = None
-        await _release(db, grant_id, existing["id"], existing.get("horse_id"), today, session)
+        await _release(db, grant_id, existing["id"], existing.get("horse_id"), today, session,
+                       existing.get("secondary_grant_period"))
         return
     # A cancel: an unread barn date answers 503 before anything is given back, so cancelling again finishes it.
     today = await _tp()._today(db, existing.get("barn_id"))
@@ -399,19 +510,25 @@ async def release_session(db, existing: Dict[str, Any], session=None) -> None:
     from pymongo.write_concern import WriteConcern
 
     async def apply(own):
-        await _release(db, grant_id, existing["id"], existing.get("horse_id"), today, own)
+        await _release(db, grant_id, existing["id"], existing.get("horse_id"), today, own,
+                       existing.get("secondary_grant_period"))
     async with await db.client.start_session() as own_session:
         await own_session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
                                            write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
 
 
-async def _release(db, grant_id: str, session_id: str, horse_id: Optional[str], today: Optional[str], session) -> None:
+async def _release(db, grant_id: str, session_id: str, horse_id: Optional[str], today: Optional[str], session,
+                   period: Optional[str] = None) -> None:
     unmarked = await db.training.update_one({"id": session_id, "secondary_grant_id": grant_id},
-                                            {"$unset": {"secondary_grant_id": ""}}, session=session)
+                                            {"$unset": {"secondary_grant_id": "", "secondary_grant_period": ""}},
+                                            session=session)
     if unmarked.modified_count != 1:
         return
     await db[GRANTS].update_one({"id": grant_id, "sessions_used": {"$gt": 0}}, {"$inc": {"sessions_used": -1}},
                                 session=session)
+    if isinstance(period, str) and _PERIOD_KEY.fullmatch(period):  # a repeating grant: that period gets its session back
+        await db[GRANTS].update_one({"id": grant_id, f"period_used.{period}": {"$gt": 0}},
+                                    {"$inc": {f"period_used.{period}": -1}}, session=session)
     row = await db[GRANTS].find_one({"id": grant_id, "state": ENDED, "ended_reason": SESSIONS_USED}, {"_id": 0},
                                     session=session)
     if not row or today is None or (row.get("date_to") and row["date_to"] < today):
