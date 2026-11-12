@@ -424,8 +424,9 @@ async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
         return
     head_moved = bool(await db[ITEMS].find_one({"merge_id": merge_id, "collection": "care_instruction_heads", "state": "moved"},
                                                {"_id": 1}))
-    if head_moved and not await preview.history_before_arrival(db, run["barn_id"], target, target,
-                                                               await _moved_ids(db, run, cir.CHANGES)):
+    # The changes this run brought across, not the kept horse's own: staff may edit it between passes.
+    moved = await _moved_ids(db, run, cir.CHANGES) if head_moved else []
+    if head_moved and not await preview.history_before_arrival(db, run["barn_id"], target, target, moved):
         return   # it came with its history, and the moved head's current version opens the kept horse's needs
     kept = await db.horses.find_one({"id": target}, cir._HORSE_FIELDS)
     # Looked for in any barn: the kept horse may have moved barns since an earlier pass recorded it.
@@ -438,7 +439,8 @@ async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
         return   # only descriptive fields came across: nothing for anyone to carry out
     other = await db.horses.find_one({"id": source}, cir._HORSE_FIELDS)
     if head_moved:   # the other profile's changes are on the kept horse now; its current one, by its own stay
-        current = (await db[cir.CHANGES].find({"horse_id": target, "barn_id": run["barn_id"], **cir._this_stay(other or {})},
+        current = (await db[cir.CHANGES].find({"_id": {"$in": moved}, "horse_id": target, "barn_id": run["barn_id"],
+                                               **cir._this_stay(other or {})},
                                               {"_id": 0, "urgent": 1}).sort("version", -1).limit(1).to_list(1) or [None])[0]
     else:
         current = await cir._current_change(db, other) if other else None

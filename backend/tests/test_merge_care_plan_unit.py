@@ -299,10 +299,12 @@ def test_an_edit_on_the_kept_horse_between_passes_does_not_stop_the_old_history_
         client, isolated_app_database, monkeypatch):
     """The run decides from the history it brought across, as the preview did, not from the kept horse's own changes:
     staff editing the kept horse after the move (and before the record step runs) make a change of their own that
-    covers only what they changed, so the imported plan is still recorded for review, once."""
+    covers only what they changed, so the imported plan is still recorded for review, once, and urgent as the other
+    profile's own current change was, whatever the staff edit was."""
     db = isolated_app_database
     _seed(db)
     _change(client, "h_dup", "3 qt")
+    db.care_instruction_changes.update_many({"horse_id": "h_dup"}, {"$set": {"urgent": True}})
     _arrived(db, days_ago=1, history_days_ago=3)
     real, calls = run_module._record_care_plan_brought_across, []
 
@@ -324,7 +326,8 @@ def test_an_edit_on_the_kept_horse_between_passes_does_not_stop_the_old_history_
         if run["state"] != "running":
             break
     assert run["state"] == "completed", run
-    assert db.care_instruction_changes.count_documents({"horse_id": "h_main", "source": "merge_care_plan"}) == 1
+    brought = list(db.care_instruction_changes.find({"horse_id": "h_main", "source": "merge_care_plan"}))
+    assert len(brought) == 1 and brought[0]["urgent"] is True           # from the imported change, not the routine edit
 
 
 def test_the_urgency_comes_from_the_other_profiles_own_current_stay(client, isolated_app_database):
