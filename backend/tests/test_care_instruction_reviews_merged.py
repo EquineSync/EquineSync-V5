@@ -233,6 +233,36 @@ def test_a_worker_back_on_the_merged_profile_has_the_need_reopened_without_the_l
     assert reopened["status"] == "open" and "closed_reason" not in reopened and reopened["closed_at"] is None
 
 
+# ---------------- merge moves on, the kept horse has a care plan but no instruction (HLC's case C) ----------------
+
+def test_with_a_care_plan_on_the_kept_horse_the_need_is_reviewed_wherever_the_merge_left_it(client, on, db, monkeypatch):
+    """Where the duplicate's instruction lands is the merge's decision (HLC #1440 keeps a care plan and its
+    instruction history together, so here they stay on the merged profile, as in case B; before it, the instruction
+    moved on its own, as in case A). Either way nothing new is reviewed on the merged profile: a need left there
+    closes as profile_merged once its worker's task has moved, and a moved one is reviewed on the kept horse."""
+    monkeypatch.setenv(hlc_features.ENV_VAR, "merge_moves_records")
+    db.horse_care_profiles.insert_one({"id": "hcp_kept", "horse_id": "h_kept", "barn_id": BARN,
+                                       "feeding": {"grain_feed_type": "Timothy", "amount": "1 qt"}})
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup")
+    merge(client, moves=True)
+    assert db.tasks.find_one({"id": "t_a"})["linked_horse_ids"] == ["h_kept"]   # the task moved
+    stayed = need(db, "h_dup", "groom_a") is not None
+    call(db, "groom_a", "get", "/api/care/instruction-reviews/mine")
+    before = rows(db)
+    status, body = review(db, "groom_a", "h_dup")
+    assert (status, body["detail"]) == (409, {"code": "horse_merged", "message": MERGED})
+    assert rows(db) == before
+    if stayed:
+        closed = need(db, "h_dup", "groom_a")
+        assert (closed["status"], closed["closed_reason"]) == ("unassigned", "profile_merged")
+        assert db[cir.REVIEWS].count_documents({"horse_id": "h_kept"}) == 0   # nothing of the duplicate's moved
+    else:
+        assert need(db, "h_kept", "groom_a")["status"] == "open"
+        status, body = review(db, "groom_a", "h_kept")
+        assert status == 200 and body["review"]["status"] == "reviewed", body
+
+
 # ---------------- who can read the kept horse ----------------
 
 def test_a_person_who_cannot_read_the_kept_horse_is_not_told_its_name(client, on, db, monkeypatch):
