@@ -431,8 +431,10 @@ class MarketplaceSignupBody(BaseModel):
 # ---------------- transactional email helpers ----------------
 
 def _accepted(result) -> bool:
-    """Whether the provider took the mail. Only a refusal ("error", "sandbox") is False; anything else, including no
-    answer, counts as sent. Read by FF-03-R007 to give back a refused mail's claim; other callers ignore it."""
+    """Whether the provider may have taken the mail. Only a definite refusal ("error", "sandbox") is False; anything
+    else counts as sent, including "unknown" (a timeout or a 5xx that may follow acceptance, which the mailer reports when
+    asked to preserve ambiguity) and no answer. Read by FF-03-R007 to give back a refused mail's claim; other callers
+    ignore it."""
     return not (isinstance(result, dict) and result.get("status") in ("error", "sandbox"))
 
 
@@ -440,17 +442,17 @@ def _recovery_rate_limiter(ip_limiter):
     """The two recovery routes' visible limit. With IDENTITY_FEATURES=uniform_auth_limits it is auth_abuse's per-client
     limit, shared by both screens and decided before the address is read, so a person meets one limit with one set of
     words; otherwise today's per-IP-and-path limit, bound here as the decorator bound it before."""
+    import inspect
+    takes_request = bool(inspect.signature(ip_limiter).parameters)   # as FastAPI would resolve it as a dependency
+
     async def recovery_rate_limiter(request: Request) -> None:
         if auth_abuse.enabled():
             return
-        await ip_limiter(request)
+        await (ip_limiter(request) if takes_request else ip_limiter())
     return recovery_rate_limiter
 
 
-recovery_rate_limiter = _recovery_rate_limiter(auth_rate_limiter)
-
-
-async def _send_verification_email(user: dict, raw: str, ttl_hours: int):
+async def _send_verification_email(user: dict, raw: str, ttl_hours: int, preserve_ambiguity: bool = False):
     base = app_base_url()
     verify_url = f"{base}/verify-email?token={raw}" if base else f"/verify-email?token={raw}"
     verify_url_html = html_lib.escape(verify_url, quote=True)
@@ -466,6 +468,7 @@ async def _send_verification_email(user: dict, raw: str, ttl_hours: int):
                 "ttl_label": f"{ttl_hours} hours",
             },
             base="_base_auth",
+            **({"preserve_ambiguity": True} if preserve_ambiguity else {}),
         )
     except Exception:
         logger.exception("verification email send failed")
@@ -501,7 +504,7 @@ def _app_download_url() -> str:
     return base or "https://www.equine-sync.com"
 
 
-async def _send_reset_email(user: dict, raw: str, ttl_hours: int):
+async def _send_reset_email(user: dict, raw: str, ttl_hours: int, preserve_ambiguity: bool = False):
     base = app_base_url()
     reset_url = f"{base}/reset-password?token={raw}" if base else f"/reset-password?token={raw}"
     label = "1 hour" if ttl_hours == 1 else f"{ttl_hours} hours"
@@ -516,6 +519,7 @@ async def _send_reset_email(user: dict, raw: str, ttl_hours: int):
                 "ttl_label": label,
             },
             base="_base_auth",
+            **({"preserve_ambiguity": True} if preserve_ambiguity else {}),
         )
     except Exception:
         logger.exception("reset email send failed")
@@ -529,6 +533,8 @@ def build_router(db) -> APIRouter:
     if auth_abuse.enabled():
         auth_abuse.warm()   # FF-03-R007: the first unknown address must not also pay for making the fixed hash
     router = APIRouter()
+    # Bound here, where the route decorators read auth_rate_limiter before FF-03-R007, so it is the same limiter.
+    recovery_rate_limiter = _recovery_rate_limiter(auth_rate_limiter)
     get_current_user = make_current_user_dependency(db)
 
     @router.post("/auth/register", dependencies=[Depends(auth_rate_limiter)])
@@ -856,7 +862,7 @@ def build_router(db) -> APIRouter:
         """FF-03-R007: send, and if the provider refuses the mail, give back what this request claimed against the
         address, so a refused send never counts as a link the address holds."""
         sender = _send_reset_email if kind == "reset" else _send_verification_email
-        if await sender(user, raw, ttl) is False:
+        if await sender(user, raw, ttl, preserve_ambiguity=True) is False:   # only a definite refusal is given back
             await auth_abuse.release(db, address, kind, claim)
 
     @router.post("/auth/login", dependencies=[Depends(auth_rate_limiter)])

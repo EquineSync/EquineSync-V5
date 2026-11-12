@@ -58,7 +58,7 @@ def mail(monkeypatch):
     sent = []
 
     def capture(kind):
-        async def send(user, raw, ttl):
+        async def send(user, raw, ttl, **_):
             sent.append((kind, user["email"], auth_abuse._now()))
         return send
     monkeypatch.setattr(auth_routes, "_send_reset_email", capture("reset"))
@@ -534,7 +534,7 @@ def test_a_mail_the_provider_refuses_is_given_back(client, isolated_app_database
     _seed(isolated_app_database)
     refusing = [True]
 
-    async def provider(user, raw, ttl):
+    async def provider(user, raw, ttl, **_):
         mail.append(("reset", user["email"], auth_abuse._now()))
         return False if refusing[0] else None
     monkeypatch.setattr(auth_routes, "_send_reset_email", provider)
@@ -591,3 +591,103 @@ def test_a_link_lifetime_under_an_hour_is_an_hour_everywhere(client, isolated_ap
     assert _public(got) == (200, UNIFORM_RESET)                          # "lasts 1 hour", not 0
     done = client.post("/api/auth/reset-password", json={"token": got.json()["dev_token"], "new_password": "Another-horse-2"})
     assert done.status_code == 200, done.text                            # and the link really lasts
+
+
+def _motor_run(db_name, steps):
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    async def go():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await steps(motor[db_name])
+        finally:
+            motor.close()
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("order", ["newest_first", "oldest_first"])
+def test_overlapping_refused_sends_give_back_in_either_order(isolated_app_database, switched_on, monkeypatch, order):
+    monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", "10/hour")
+    key = f"address:{auth_abuse.identifier_tag(KNOWN)}"
+
+    async def steps(db):
+        kept = await auth_abuse.address_allows(db, KNOWN, "reset", 1, mails=True)        # this one was delivered
+        switched_on[0] += timedelta(seconds=1)
+        b = await auth_abuse.address_allows(db, KNOWN, "reset", 1, mails=True)
+        switched_on[0] += timedelta(seconds=1)
+        c = await auth_abuse.address_allows(db, KNOWN, "reset", 1, mails=True)
+        for refused in ([c, b] if order == "newest_first" else [b, c]):
+            await auth_abuse.release(db, KNOWN, "reset", refused.claim)
+        return kept, await db[auth_abuse.COLLECTION].find_one({"_id": key})
+    kept, row = _motor_run(isolated_app_database.name, steps)
+    stamp = lambda d: d.replace(tzinfo=timezone.utc)
+    assert [stamp(h) for h in row["hits"]] == [kept.claim]               # only the delivered one counts
+    assert stamp(row["last_sent"]["reset"]) == kept.claim                # and it is the last link, not a refused one
+
+
+def test_two_sends_in_one_millisecond_each_give_back_their_own(isolated_app_database, switched_on, monkeypatch):
+    monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", "10/hour")
+
+    async def steps(db):
+        first = await auth_abuse.address_allows(db, KNOWN, "reset", 1, mails=True)
+        second = await auth_abuse.address_allows(db, KNOWN, "reset", 1, mails=True)   # the clock stands still
+        assert first.claim == second.claim
+        await auth_abuse.release(db, KNOWN, "reset", second.claim)
+        return await db[auth_abuse.COLLECTION].find_one({"_id": f"address:{auth_abuse.identifier_tag(KNOWN)}"})
+    row = _motor_run(isolated_app_database.name, steps)
+    assert len(row["hits"]) == 1 and len(row["claims"]["reset"]) == 1 and row["last_sent"]["reset"] is not None
+
+
+def test_a_refused_link_rule_send_leaves_the_rule_where_it_was(client, isolated_app_database, switched_on, mail,
+                                                               monkeypatch):
+    """Past the cap, the half-life send is refused: the last link is still the one delivered half a life ago, so the
+    next request sends again rather than wait for one that never arrived."""
+    from routes import auth as auth_routes
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "1000/hour")
+    monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", "1/hour")
+    _seed(isolated_app_database)
+    ip = _ips()
+    assert _forgot(client, KNOWN, ip=next(ip)).json().get("dev_token")          # delivered at T0; the cap is spent
+    switched_on[0] += RESET_LIFE / 2
+    refusing = [True]
+
+    async def provider(user, raw, ttl, **_):
+        mail.append(("reset", user["email"], auth_abuse._now()))
+        return False if refusing[0] else None
+    monkeypatch.setattr(auth_routes, "_send_reset_email", provider)
+    _forgot(client, KNOWN, ip=next(ip))                                         # the link-rule send, refused
+    refusing[0] = False
+    assert _forgot(client, KNOWN, ip=next(ip)).json().get("dev_token")          # so the next one still goes
+    assert len(mail) == 3
+
+
+def test_a_spent_hour_says_how_long_the_hour_is(client, isolated_app_database, switched_on, mail, monkeypatch):
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_BURST", "2/minute")
+    _seed(isolated_app_database)
+    _forgot(client, UNKNOWN), _forgot(client, UNKNOWN)                         # the hour (2) and the minute (2) both spent
+    switched_on[0] += timedelta(minutes=2)                                      # the minute has passed; the hour hasn't
+    limited = _forgot(client, KNOWN)
+    _assert_limited(limited)
+    assert int(limited.headers["Retry-After"]) > 60
+
+
+@pytest.mark.parametrize("status, given_back", [("error", True), ("sandbox", True), ("unknown", False), ("sent", False)])
+def test_only_a_definite_refusal_is_given_back(client, isolated_app_database, switched_on, monkeypatch, status,
+                                               given_back):
+    """The mailer, asked to preserve ambiguity, says "unknown" for a timeout or a 5xx that may follow acceptance: that
+    counts as sent, so a degraded provider can't be used to mail an address past its cap."""
+    from routes import auth as auth_routes
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "1000/hour")
+    monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", "1/hour")
+    _seed(isolated_app_database)
+    calls = []
+
+    async def mailer(**kwargs):
+        calls.append(kwargs.get("preserve_ambiguity"))
+        return {"status": status}
+    monkeypatch.setattr(auth_routes, "send_email", mailer)
+    ip = _ips()
+    _forgot(client, KNOWN, ip=next(ip))
+    second = _forgot(client, KNOWN, ip=next(ip))
+    assert calls[0] is True                                                     # asked to keep "unknown" apart
+    assert bool(second.json().get("dev_token")) is given_back                   # given back: the next one goes

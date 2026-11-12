@@ -54,6 +54,7 @@ DEFAULT_ADDRESS_CAP = "20/hour"
 DEV_CLIENT_LIMIT, DEV_CLIENT_BURST, DEV_ADDRESS_CAP = "1000/hour", "1000/minute", "4000/hour"
 # A request past the address cap still sends once the last link of its kind is this far through its life.
 SEND_AFTER_FRACTION = 0.5
+CLAIMS_KEPT = 50   # the newest sends per kind remembered, enough to give back any that are refused while others go
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -229,7 +230,11 @@ async def _spend_address(db, key: str, kind: str, cap: int, seconds: int, link_h
                                               stale_before]}]}}},
          {"$set": {"record": {"$and": ["$send", {"$literal": bool(mails)}]}}},
          {"$set": {"hits": {"$cond": ["$record", {"$slice": [{"$concatArrays": ["$hits", [now]]}, -cap]}, "$hits"]},
-                   f"prev_sent.{kind}": {"$cond": ["$record", last, f"$prev_sent.{kind}"]},
+                   # Every claimed send of this kind, newest last, so a refused one can be taken out in any order.
+                   f"claims.{kind}": {"$cond": ["$record",
+                                                {"$slice": [{"$concatArrays": [{"$ifNull": [f"$claims.{kind}", []]}, [now]]},
+                                                            -CLAIMS_KEPT]},
+                                                f"$claims.{kind}"]},
                    f"last_sent.{kind}": {"$cond": ["$record", now, last]},
                    # Kept while any hit can still count; once the row lapses the address is under its cap again,
                    # so losing last_sent then can only allow a send, never hold one.
@@ -260,9 +265,10 @@ async def check_client(db, client: Optional[str]) -> None:
         return
     await ensure_indexes(db)
     key, now = _client_key(client), _stamp()
+    # The hour first, so a client whose hour is spent hears how long that is, not the minute's wait.
     for setting, default, suffix in (
-            (recovery_client_burst(), _fallback("AUTH_RECOVERY_CLIENT_BURST", DEFAULT_CLIENT_BURST, DEV_CLIENT_BURST), ":burst"),
-            (recovery_client_limit(), _fallback("AUTH_RECOVERY_CLIENT_LIMIT", DEFAULT_CLIENT_LIMIT, DEV_CLIENT_LIMIT), "")):
+            (recovery_client_limit(), _fallback("AUTH_RECOVERY_CLIENT_LIMIT", DEFAULT_CLIENT_LIMIT, DEV_CLIENT_LIMIT), ""),
+            (recovery_client_burst(), _fallback("AUTH_RECOVERY_CLIENT_BURST", DEFAULT_CLIENT_BURST, DEV_CLIENT_BURST), ":burst")):
         amount, seconds = _parsed(setting, default)
         try:
             wait = await _spend_client(db, key + suffix, amount, seconds, now)
@@ -291,17 +297,26 @@ async def address_allows(db, address: str, kind: str, link_hours: float, *, mail
         return Allowance(True)
 
 
+def _without_one(array: str, value: datetime) -> dict:
+    """``array`` with one occurrence of ``value`` taken out (two sends can share a millisecond; each gives back its own)."""
+    items = {"$ifNull": [array, []]}
+    at = {"$indexOfArray": [items, value]}
+    before = {"$cond": [{"$gt": [at, 0]}, {"$slice": [items, at]}, []]}
+    after = {"$slice": [items, {"$add": [at, 1]}, {"$max": [{"$size": items}, 1]}]}
+    return {"$cond": [{"$lt": [at, 0]}, items, {"$concatArrays": [before, after]}]}
+
+
 async def release(db, address: str, kind: str, claim: Optional[datetime]) -> None:
-    """The provider refused the mail this request claimed: take back its hit and its time, so a refused send (an
-    outage, or a burst the provider throttles) never counts as a link the address holds. Only if nothing newer has
-    claimed the address since; a failure here is logged."""
+    """The provider refused the mail this request claimed: take its hit and its claim back, and set the last link to the
+    newest claim still standing, so a refused send (an outage, or a burst the provider throttles) never counts as a link
+    the address holds, whatever order overlapping sends finish in. A failure here is logged."""
     if claim is None:
         return
     try:
         await db[COLLECTION].update_one(
-            {"_id": f"address:{identifier_tag(address)}", f"last_sent.{kind}": claim},
-            [{"$set": {"hits": {"$filter": {"input": {"$ifNull": ["$hits", []]}, "cond": {"$ne": ["$$this", claim]}}},
-                       f"last_sent.{kind}": f"$prev_sent.{kind}"}}])
+            {"_id": f"address:{identifier_tag(address)}"},
+            [{"$set": {"hits": _without_one("$hits", claim), f"claims.{kind}": _without_one(f"$claims.{kind}", claim)}},
+             {"$set": {f"last_sent.{kind}": {"$max": f"$claims.{kind}"}}}])
     except Exception:  # noqa: BLE001
         logger.warning("auth_abuse: a refused recovery mail could not be given back", exc_info=True)
 
