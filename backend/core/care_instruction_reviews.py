@@ -350,6 +350,7 @@ async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = N
     rows = {r["worker_id"]: r for r in await db[REVIEWS].find(
         {**_scope(horse), "version": version}, {"_id": 0}).to_list(None)}
     opened, reopened, closed, told = 0, 0, 0, []
+    merged = horse.get("lifecycle_state") == "merged"
     for uid in sorted(workers):
         row = rows.get(uid)
         if row is None:
@@ -368,9 +369,11 @@ async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = N
         elif row["status"] == UNASSIGNED:
             done = await db[REVIEWS].update_one({"id": row["id"], "status": UNASSIGNED},
                                                 {"$set": {"status": OPEN, "closed_at": None, "reopened_at": at},
-                                                 **({"$unset": {"closed_reason": ""}} if "closed_reason" in row else {})})
+                                                 # keyed on the horse, not the row read earlier, so a label
+                                                 # written meanwhile is dropped too; never on an unmerged horse
+                                                 **({"$unset": {"closed_reason": ""}} if merged else {})})
             reopened += done.modified_count
-    ended = {"closed_reason": PROFILE_MERGED} if horse.get("lifecycle_state") == "merged" else {}
+    ended = {"closed_reason": PROFILE_MERGED} if merged else {}
     for uid, row in rows.items():
         if uid not in workers and row["status"] == OPEN:
             done = await db[REVIEWS].update_one({"id": row["id"], "status": OPEN, "version": version},

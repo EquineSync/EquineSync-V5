@@ -202,9 +202,12 @@ def test_a_need_left_behind_closes_as_profile_merged_on_the_next_read(client, on
     kept = list(db[cir.REVIEWS].find({"horse_id": "h_kept"}, {"_id": 0}))
     assert sorted((r["worker_id"], r["version"], r["status"]) for r in kept) == [("groom_a", 1, "open"), ("groom_b", 1, "open")]
     assert all(r["change_id"] != dup_change for r in kept)
-    # The review there is refused and sends them on; read again, nothing more is written.
+    # The review there is refused and sends them on, as it is for someone who never had a need there; read again,
+    # nothing more is written.
     before = rows(db)
     status, body = review(db, "groom_a", "h_dup")
+    assert (status, body["detail"]) == (409, {"code": "horse_merged", "message": MERGED})
+    status, body = review(db, "mgr_m", "h_dup")   # the author: no need of their own
     assert (status, body["detail"]) == (409, {"code": "horse_merged", "message": MERGED})
     call(db, "groom_a", "get", "/api/care/instruction-reviews/mine")
     assert rows(db) == before
