@@ -10,6 +10,8 @@ Real application, test DB. The duplicate's instruction history is made through t
 preview, merge and continue routes."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from core import care_instruction_reviews as cir
@@ -45,11 +47,11 @@ def _seed(db, *, kept_plan=False, dup_plan=True):
     if dup_plan:
         db.horse_care_profiles.insert_one({"id": "hcp_dup", "horse_id": "h_dup", "barn_id": BARN,
                                            "feeding": {"amount": "2 qt"}})
+    due = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()   # within the week a review need looks ahead
     db.tasks.insert_one({"id": "t_feed", "tenant_id": "default", "barn_id": BARN, "category": "custom", "title": "Feed",
-                         "linked_horse_ids": ["h_dup"], "assignee_user_id": "cpu_groom",
-                         "scheduled_at": "2099-01-01T08:00:00+00:00", "window_start": "2099-01-01T08:00:00+00:00",
-                         "window_end": "2099-01-01T09:00:00+00:00", "status": "scheduled", "priority": "standard",
-                         "created_at": "2026-11-12T00:00:00+00:00", "updated_at": "2026-11-12T00:00:00+00:00"})
+                         "linked_horse_ids": ["h_dup"], "assignee_user_id": "cpu_groom", "scheduled_at": due,
+                         "window_start": due, "window_end": due, "status": "scheduled", "priority": "standard",
+                         "created_at": due, "updated_at": due})
 
 
 def _change(client, horse, amount):
@@ -87,6 +89,7 @@ def test_case_c_the_kept_horse_has_a_plan_so_the_other_plan_and_its_history_stay
     db = isolated_app_database
     _seed(db, kept_plan=True)
     _change(client, "h_dup", "3 qt")                     # the duplicate: a plan, a head, a change, the groom's need
+    assert db.care_instruction_reviews.find_one({"horse_id": "h_dup", "worker_id": "cpu_groom", "status": "open"})
     before = _where(db)
     preview = _preview(client)
     assert preview["kept_as_they_are"] == ["horse_care_profiles", "care_instruction_heads"]
