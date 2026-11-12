@@ -746,3 +746,29 @@ def test_a_minute_hit_that_cannot_be_given_back_leaves_the_refusal_standing(clie
     monkeypatch.setattr(auth_abuse, "_without_one", broken)
     _assert_limited(_forgot(client, UNKNOWN))                                   # refused by the hour, stands
     monkeypatch.setattr(auth_abuse, "_without_one", real)
+
+
+def test_a_request_that_would_mail_nobody_is_never_audited_as_held(client, isolated_app_database, switched_on, mail,
+                                                                   monkeypatch):
+    """The cap filled by real mail, then the account goes: a reset for the address now mails nobody, so it is answered as
+    usual and isn't recorded as held (held means a mail that would have gone was kept back)."""
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "1000/hour")
+    db = isolated_app_database
+    _seed(db)
+    ip = _ips()
+    for _ in range(3):
+        _forgot(client, KNOWN, ip=next(ip))                                   # the cap (3) spent by real mail
+    db.users.delete_one({"email": KNOWN})
+    assert _public(_forgot(client, KNOWN, ip=next(ip))) == (200, UNIFORM_RESET)
+    rows = list(db.audit_log.find({"action": "auth.password_reset.requested"}, {"_id": 0, "metadata": 1}))
+    assert [r["metadata"].get("held") for r in rows] == [None] * 4
+
+
+def test_the_address_step_makes_the_ttl_index_on_its_own(isolated_app_database, switched_on):
+    isolated_app_database.drop_collection(auth_abuse.COLLECTION)
+
+    async def steps(db):
+        await auth_abuse.address_allows(db, KNOWN, "reset", 1, mails=True)   # without the client step before it
+    _motor_run(isolated_app_database.name, steps)
+    ttl = isolated_app_database[auth_abuse.COLLECTION].index_information()
+    assert any(i["key"] == [("expires_at", 1)] for i in ttl.values()), ttl
