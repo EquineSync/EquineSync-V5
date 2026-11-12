@@ -58,10 +58,12 @@ def _held(role: str):
     from pymongo import MongoClient
     client = MongoClient(os.environ["MONGO_URL"])
     try:
-        client[os.environ.get("DB_NAME") or "test_database"].users.update_one(
+        written = client[os.environ.get("DB_NAME") or "test_database"].users.update_one(
             {"id": out["user"]["id"]}, {"$set": {"role_status": "pending_review"}})
     finally:
         client.close()
+    # A write that matched nothing would leave an active account under every test built on this one.
+    assert written.matched_count == 1, "the signed-up user row was not found, so no hold was written"
     out["user"]["role_status"] = "pending_review"
     return out
 

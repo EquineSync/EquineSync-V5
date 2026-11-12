@@ -93,10 +93,12 @@ def _pending_target(role: str = "trainer") -> dict:
     s = _signup(role)
     c = MongoClient(os.environ["MONGO_URL"])
     try:
-        c[os.environ.get("DB_NAME") or "test_database"].users.update_one(
+        written = c[os.environ.get("DB_NAME") or "test_database"].users.update_one(
             {"id": s["user"]["id"]}, {"$set": {"role_status": "pending_review"}})
     finally:
         c.close()
+    # A write that matched nothing would leave an active account under every test built on this one.
+    assert written.matched_count == 1, "the signed-up user row was not found, so no hold was written"
     s["user"]["role_status"] = "pending_review"
     return s
 

@@ -44,7 +44,17 @@ Recorded for the engineering lead, because the review was the only check in fron
 
 1. **Create a barn at once**, or ask to join an established one (`backend/core/barn_joining.py`). A join request still needs that barn's management to approve it.
 2. **Start payment onboarding** as a trainer or provider, where live payments are switched on (`backend/routes/service_provider_payments.py`, `backend/routes/trainer_billing_packages.py`). The payment provider runs its own identity checks.
-3. **Use its role's powers without a confirmed email**, in a deployment where email verification is not enforced (`backend/core/config.py` defaults it off).
+3. **Use its role's powers without a confirmed email**, in a deployment where email verification is not enforced (`backend/core/config.py` defaults it off). The cutover record says production enforces it (`docs/V5_PRODUCTION_CUTOVER_PLAN.md`); the live value was not re-read for this record. With it on, everything in this list is still open to anyone who has a mailbox.
+
+Added on 12 November after the engineering lead's review of this change, each point read at the line cited:
+
+4. **Ask to join any established barn as a trainer.** `trainer` is one of the roles that may ask (`JOINABLE_ROLES`, `backend/core/barn_joining.py`). That barn's management decides, and is shown the name and email the account gave when it signed up. Neither has been checked by anyone.
+5. **Invite people by email.** A trainer may invite a horse owner, a parent or guardian, or a rider, and a barn owner may invite the roles barn management invites, into the account's own workspace or barn (`backend/routes/invites.py`, `create_invite_with_link`). Each invitation sends an email that carries the name the account chose. Neither that route nor the gate in front of it (`backend/core/tenancy.py`) asks these roles for a plan, and nothing limits how many invitations an account sends; the route refuses only a second pending invitation to the same address.
+6. **Do all of this without paying.** No payment check stands in front of these three roles. Sign-up stores `pending_payment` on the account and nothing reads it as a refusal; the payment gate covers self-serve horse owners only (`backend/core/paywall_gate.py`). Whether these roles should pay before they get access is a question for the Founder (the lead's item 21m).
+
+### Found in review: closed outside this change, and before it merges
+
+The lead's reviewer found that a new provider account could give itself the paid provider plan without paying, and then use that plan's client invitations to send a note of its own wording to any email address and learn from the answer whether that address has an account. The legacy route `POST /membership/start-trial` (`backend/routes/membership.py`) starts a trial with no card, and the plan is then read from the account's own row (`backend/core/provider_entitlements.py`); the invitations are `POST /service-provider/client-requests` (`backend/routes/provider_client_requests.py`). Both routes were refused to an account under review, so the review was the only thing in front of them. The lead has given both fixes to the Providers work. **This change does not merge until they have.**
 
 ### Known gaps left for follow-up
 
@@ -52,4 +62,5 @@ Recorded for the engineering lead, because the review was the only check in fron
 - The two approval paths write different values: the review queue writes `approved`, the admin portal writes `active`, and several membership checks accept only `active`. This predates the decision.
 - Admin dashboards that count accounts under review will count only accounts held before the decision.
 - `frontend/src/pages/Landing.jsx` still says "reviewed trainer intake". The landing page is being replaced in PR #1392 and was left alone here.
-- Historical readiness documents (`docs/RF5_WEB_ENROLLMENT_ACCOUNT_HEALTH.md`, `docs/GATE_2_TRAINER_PROVIDER_PROMISE_PLAN.md`, `docs/G1_COMPLETION_PLAN.md` and the RF9 and RF10 modules) describe the review posture as it was when they were written. They were not rewritten.
+- Historical readiness documents (`docs/GATE_2_TRAINER_PROVIDER_PROMISE_PLAN.md`, `docs/G1_COMPLETION_PLAN.md` and the RF9 and RF10 modules) describe the review posture as it was when they were written. They were not rewritten. The RF5 module and `docs/RF5_WEB_ENROLLMENT_ACCOUNT_HEALTH.md` were brought up to date, because the readiness rubric cites them as evidence for this rule.
+- The refusal shown to a rejected account says it is "awaiting review". It said so before this decision.

@@ -267,3 +267,46 @@ def test_a_new_signup_is_not_held_and_the_guard_still_blocks_rejected_and_old_he
     for held in ("rejected", "pending_review"):
         assert pending_account_blocked({**row, "role_status": held}, "/api/horses") is True
         assert pending_account_blocked({**row, "role_status": held}, "/api/account/export") is False
+
+
+@pytest.mark.parametrize("held", ["rejected", "pending_review"])
+@pytest.mark.parametrize("role", ["trainer", "barn_owner", "service_provider"])
+def test_a_rejected_or_still_held_account_is_refused_on_real_routes(monkeypatch, role, held):
+    """The guard, through a request. The account signs up on the real route and
+    is active; an admin then rejects it (or it is one held before 12 Nov 2026).
+    Its own token is refused on real routes by the real ``get_current_user``,
+    with the guard's words, and nothing is written. The same token, active
+    again, is let through, so the refusal is the guard's and nothing else's."""
+    from core import auth as core_auth
+    from routes.barn_joining import build_router as build_barn_joining_router
+    from routes.membership import build_router as build_membership_router
+
+    client, db = _client()
+    monkeypatch.setattr(core_auth, "db", db)
+    monkeypatch.setenv("ENFORCE_EMAIL_VERIFICATION", "false")
+    for build in (build_barn_joining_router, build_membership_router):
+        client.app.include_router(build(db=db, get_current_user=core_auth.get_current_user), prefix="/api")
+
+    signed = _post(client, role)
+    assert signed.status_code == 200, signed.text
+    headers = {"Authorization": f"Bearer {signed.json()['token']}"}
+    row = db.users.rows[0]
+    assert row["role_status"] == "active"
+    before = dict(row)
+
+    calls = (
+        ("GET", "/api/barn-access", None),
+        ("POST", "/api/barn-access/create", {"name": "Held Barn", "facility_type": "boarding"}),
+        ("POST", "/api/barn-access/requests", {"barn_id": "barn-1"}),
+        ("POST", "/api/membership/start-trial", {"tier": "service_provider_premium", "origin_url": "https://x.test"}),
+    )
+    row["role_status"] = held
+    for method, path, body in calls:
+        r = client.request(method, path, json=body, headers=headers)
+        assert r.status_code == 403 and r.json()["detail"] == core_auth.PENDING_REFUSAL, (path, r.status_code, r.text)
+    assert row == {**before, "role_status": held}            # no trial started, no barn, no workspace change
+    assert not db.barns.rows and not db.barn_join_requests.rows
+
+    row["role_status"] = "active"
+    r = client.get("/api/barn-access", headers=headers)
+    assert r.status_code == 200, r.text
