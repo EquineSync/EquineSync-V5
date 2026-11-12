@@ -191,8 +191,9 @@ work (FF-32).
 
 **Supporting messages, in order.**
 - Fewer "how is my horse?" messages, because the owner can already see the
-  record. And an update is read by someone at the barn before it reaches the
-  owner (FF-09, FF-11).
+  record. An ordinary update goes to the owner from the person who wrote it.
+  A sensitive update is reviewed by a second person at the barn before it
+  reaches the owner (FF-09, FF-11).
 - If someone is interrupted halfway, or two people act at once, nothing is lost
   and nothing is recorded twice (FF-21).
 - You do not need a free weekend to start. Bring records in whatever form you
@@ -270,7 +271,8 @@ Medications and provider orders (FF-10).
   through the pilot, so this message waits until it is switched on.
 
 **What to show.** A provider's order on the sample barn, the barn carrying it
-out, and the record showing the same dose cannot be given twice.
+out, and each dose recorded once: if two people record the same dose at
+once, it is kept as one record.
 
 **How they join.** Most arrive by **invitation** when a barn or owner grants
 them a horse. A provider can also **sign up directly**. A provider's own
@@ -528,7 +530,7 @@ horse's story stays intact, 4 built for real barn life.
 |---|---|---|---|---|
 | 4.1 | Barn | Instagram + Facebook | A short screen recording: a task recorded with no signal, shown as pending, then synced once. | Principle 4; point of difference 5; working with no signal (FF-39) |
 | 4.2 | Barn, trainer | Instagram + Facebook | "Pulled away halfway." Nothing lost, nothing recorded twice. | Principle 4; tasks and recurring work (FF-21) |
-| 4.3 | Owner | Instagram + Facebook | The founder's story, part two: a racehorse and two pieces of paper. | Founder's story, second section; Principle 3 |
+| 4.3 | Owner | Instagram + Facebook | The founder's story, part two: a six-figure racehorse that arrived with a Coggins and a travel approval. | Founder's story, second section; Principle 3 |
 | 4.4 | Everyone on the letter list | Email | Letter 1: "Why EquineSync exists", leading to the story page. | Founder's story; Principles 1 to 4 |
 
 ### Week 5 — Quiet presence (Phase 1). Theme: the horse's record.
@@ -537,7 +539,7 @@ horse's story stays intact, 4 built for real barn life.
 |---|---|---|---|---|
 | 5.1 | Owner | Instagram + Facebook | The horse ledger and horse passport: what is in them, and how the record says so when something is not known. | The horse's record (FF-06); point of difference 6 |
 | 5.2 | Owner, barn | Instagram + Facebook | When a horse moves barns: readiness before arrival, settling in, and the handover on the way out. | Arrivals and departures (FF-12); point of difference 4 |
-| 5.3 | Owner | Instagram + Facebook | The founder's story, part three: starting again from a blank page. | Founder's story, third section; Principle 3 |
+| 5.3 | Owner | Instagram + Facebook | The founder's story, part three: reconstructing what each horse needed. | Founder's story, third and final section; Principle 3 |
 | 5.4 | Barn | Facebook (longer post) | "What a barn manager sets up, and what is there the moment you sign in." | Getting set up (FF-05) |
 | 5.5 | Provider | LinkedIn | Visits prepared before you arrive, results recorded per horse. | Provider visits (FF-26) |
 
@@ -574,9 +576,9 @@ horse's story stays intact, 4 built for real barn life.
 
 | # | Audience | Channel | What it is | Draws on |
 |---|---|---|---|---|
-| 9.1 | Owner | Instagram + Facebook | The founder's story, part four: "None of it should have been lost", and the four things the founder wanted EquineSync to do. | Founder's story, final section; Principles 1 to 4 |
+| 9.1 | Owner | Instagram + Facebook | What EquineSync stands for: the four principles in one piece. This is the company speaking, not the founder. | Principles 1 to 4 |
 | 9.2 | Barn | Instagram + Facebook | Shift change: unfinished work is handed over, not forgotten. | Staff shifts (FF-22); open work (FF-23) |
-| 9.3 | Provider, barn | Instagram + Facebook | Medications given by qualified people. The same dose cannot be given twice by mistake. | Principle 1; medications and provider orders (FF-10) |
+| 9.3 | Provider, barn | Instagram + Facebook | Medications given by qualified people, each dose recorded once. If two people record the same dose at once, it is kept as one record. | Principle 1; medications and provider orders (FF-10) |
 | 9.4 | All four | Website, Instagram + Facebook, email | **Conditional.** A first customer story, only if a signed consent record covers that person, that media, those channels and that audience. Otherwise publish "Messages that keep their context" instead. | Testimonial rule (FF-45-R005); messages (FF-28) |
 | 9.5 | Provider, partners | LinkedIn | **Conditional.** A milestone note that the pilot has closed, only after the founder's decision. The fact and the date, no figures unless measured and in the claims register. | Claims rule (FF-45-R003); measurement rule (FF-45-R006) |
 
@@ -680,16 +682,18 @@ ten barns in active conversation before public launch.
 
 The story is the strongest thing EquineSync has that no competitor can copy. It
 is also the easiest thing to overuse or to bend. The text proposed in PR #1392
-awaits the founder's approval. It already sets the standard: every fact in it
-is the founder's own, and no name, date or detail has been added.
+awaits the founder's approval. It was shortened on 12 November, after a review
+found lines the founder had not said. What remains sets the standard: every
+fact in it is the founder's own, and no name, date or detail has been added.
+It has three sections.
 
 ### Where it is used
 
 | Place | How |
 |---|---|
 | The story page on the website | The full text. This is its home, and every other use points here. |
-| The landing page | The short teaser proposed in PR #1392: three horses arrived with almost none of their history. |
-| Instagram and Facebook | A four-part telling across weeks 3, 4, 5 and 9, one section each, in the founder's words. |
+| The landing page | The short teaser proposed in PR #1392, which leads to the story page. |
+| Instagram and Facebook | A three-part telling across weeks 3, 4 and 5, one section each, in the founder's words. |
 | The first emailed letter | "Why EquineSync exists." |
 | The founder's own conversations | Told in person, at the end of a conversation, as the reason the founder cares. |
 | LinkedIn | One line in the company description. |
@@ -701,7 +705,7 @@ is the founder's own, and no name, date or detail has been added.
 |---|---|
 | As evidence that EquineSync works | It explains why the company exists. It proves nothing about the product. Proof is the product itself, shown working. |
 | To suggest EquineSync protects a buyer in a sale | EquineSync keeps a horse's record with the horse and says plainly what is not known. It does not vouch for a seller, check a horse for sale or prevent a horse being misdescribed. No line such as "never be misled again". |
-| As the opening of a barn conversation | A story about horses "not as described" can sound, to a barn, like distrust of the people who cared for them before. With barns, lead with barn life. The story comes last. |
+| As the opening of a barn conversation | A story about horses that were not the horses described can sound, to a barn, like distrust of the people who cared for them before. With barns, lead with barn life. The story comes last. |
 | As the lead message to vets and farriers | Their concern is their own orders being carried out as written. A story about lost history can read as blame of earlier professionals. |
 | On pricing, sign-up or payment screens | People there are making a practical decision. |
 | In app store feature lists | Those describe what the app does. |
@@ -753,7 +757,7 @@ it is used.
 4. The claims register, wherever it is kept, and your approval of its first
    rows.
 5. Your list of barns for the wider conversations.
-6. Your approval of the story's four social instalments.
+6. Your approval of the story's three social instalments.
 
 ### Things in this plan that cost money
 
@@ -1444,7 +1448,9 @@ agree to cookies, and none was found.
 - The proposed positioning: the landing page and founder's story copy
   (`frontend/src/lib/landingContent.js`, on the branch for PR #1392). That
   pull request was open when this was written. Its wording, including the
-  story, awaits the founder's approval.
+  story, awaits the founder's approval. The plan was last checked against
+  that branch at commit `955a609d` on 12 November. If the copy changes
+  again, the plan's quotations from it need checking again.
 - The landing photography brief of 2 November 2026
   (`Claude outputs/LANDING_PHOTOGRAPHY_BRIEF_2026-11-02.md`), a working note
   that is not in the repository.
