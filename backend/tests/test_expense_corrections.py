@@ -10,8 +10,10 @@ from __future__ import annotations
 import html
 import io
 import json
+import re
 import uuid
 import zipfile
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 import pytest
@@ -347,6 +349,64 @@ def _export_row(response, path, record_id):
     return next(row for s in response.json()["sections"] for row in s["rows"] if row.get("id") == record_id)
 
 
+_XL = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+       "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+       "p": "http://schemas.openxmlformats.org/package/2006/relationships"}
+
+
+def _sheet_rows(body: bytes, name: str):
+    """A worksheet's rows as dicts (header row -> values), read with the standard library: numbers stay numbers."""
+    archive = zipfile.ZipFile(io.BytesIO(body))
+    rid = next(s.get(f"{{{_XL['r']}}}id") for s in ET.fromstring(archive.read("xl/workbook.xml")).iter(f"{{{_XL['m']}}}sheet")
+               if s.get("name") == name)
+    target = next(r.get("Target") for r in ET.fromstring(archive.read("xl/_rels/workbook.xml.rels")).iter(f"{{{_XL['p']}}}Relationship")
+                  if r.get("Id") == rid)
+    table = []
+    for row in ET.fromstring(archive.read("xl/" + target.lstrip("/").removeprefix("xl/"))).iter(f"{{{_XL['m']}}}row"):
+        cells = {}
+        for cell in row.iter(f"{{{_XL['m']}}}c"):
+            column = re.match(r"[A-Z]+", cell.get("r")).group()
+            number = cell.find(f"{{{_XL['m']}}}v")
+            if number is not None:
+                cells[column] = float(number.text) if any(ch in number.text for ch in ".eE") else int(number.text)
+            else:
+                cells[column] = "".join(t.text or "" for t in cell.iter(f"{{{_XL['m']}}}t"))
+        table.append(cells)
+    header, *rows = table
+    return [{header[col]: value for col, value in row.items() if col in header} for row in rows]
+
+
+def _released_row(response, path, record_id):
+    """The record's whole released row in any export format, as parsed values (never the response's text)."""
+    if response.content[:2] == b"PK":
+        return next(row for row in _sheet_rows(response.content, "Expenses") if row.get("id") == record_id)
+    if path == "/api/reports/export":
+        return next(r for r in response.json()["rows"] if r["id"] == record_id)
+    return _export_row(response, path, record_id)
+
+
+def _leaves(value):
+    """Every scalar in a released value; a cell holding JSON text is read as the JSON it holds."""
+    if isinstance(value, str) and value[:1] in "{[":
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from _leaves(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _leaves(item)
+    else:
+        yield value
+
+
+def _carries_amount(row, amount) -> bool:
+    """Whether any field of the released row is exactly this amount (as a number or its text)."""
+    return any(not isinstance(leaf, bool) and (leaf == amount or leaf == str(amount)) for leaf in _leaves(row))
+
+
 def test_the_legacy_report_manifest_shows_what_the_screen_shows(client, barn, on):
     db, people = barn
     plain = _create(client, people["manager"], vendor="Plain")
@@ -373,15 +433,13 @@ def test_the_file_exports_show_what_the_screen_shows(client, barn, on, path, bod
     response = client.post(path, headers=people["manager"], json=body)
     assert response.status_code == 200, response.text
     text = _text(response)
-    assert "Corrected vendor" in text and "as_entered" in text
-    if path == "/api/reports/export/file":
-        assert '"amount": 25' in text      # the manifest's JSON escapes this cell; its row is checked below
+    # Words and account ids: uuid4 ids are hex and hyphens and timestamps are digits, so none of these can collide.
     assert "Receipt said 30" not in text and "Kept original vendor" not in text
     assert "exp_owner" not in text and "exp_manager" not in text and "recorded_by" not in text
-    if path.startswith("/api/reports/families/"):
-        row = _export_row(response, path, made["id"])
-        assert '"amount": 25' in row["original"] and '"basis": "as_entered"' in row["original"]
-        assert row["correction_count"] == 1 and row["review_status"] == "unreviewed"
+    row = _released_row(response, path, made["id"])
+    assert row["vendor"] == "Corrected vendor" and row["amount"] == 30
+    assert json.loads(row["original"]) == {"amount": 25, "currency": None, "basis": "as_entered"}
+    assert row["correction_count"] == 1 and row["review_status"] == "unreviewed"
 
 
 @pytest.mark.parametrize("path,body", EXPORTS)
@@ -394,8 +452,14 @@ def test_an_original_typed_into_data_never_passes_as_the_kept_one(client, barn, 
     response = client.post(path, headers=people["manager"], json=body)
     assert response.status_code == 200, response.text
     text = _text(response)
-    for forgery in ("FORGED-ORIGINAL", "FORGED-COUNT", "FORGED-REVIEWED", "999"):
+    for forgery in ("FORGED-ORIGINAL", "FORGED-COUNT", "FORGED-REVIEWED"):   # words no id or timestamp can contain
         assert forgery not in text, forgery
+    # The forged amount by exact value over the record's own fields, never as a substring of the response:
+    # a random id or a timestamp like 02:07:55.599928 contains "999" (the #1406 gate failure).
+    row = _released_row(response, path, made["id"])
+    assert not _carries_amount(row, 999), row
+    assert row.get("amount", (row.get("data") or {}).get("amount")) == 25
+    assert not {"original", "correction_count", "review_status"} & (set(row) | set(row.get("data") or {}))
 
 
 @pytest.mark.parametrize("path,body", EXPORTS)
@@ -412,9 +476,12 @@ def test_a_copy_typed_in_with_a_correction_never_stands_in_for_the_kept_one(clie
     for forgery in ("FORGED-ORIGINAL", "FORGED-ACCOUNT", "FORGED-REVIEWED", "FORGED-COUNT", "FORGED-REASON"):
         assert forgery not in text, forgery
     assert "real reason" not in text                                   # corrections are not on a screen
-    if path != "/api/reports/export/file":
-        row = _export_row(response, path, made["id"])
-        assert row["correction_count"] == 1 and row["review_status"] == "unreviewed"
+    row = _released_row(response, path, made["id"])
+    fields = row.get("data") or row                                    # the legacy manifest nests them in data
+    assert not _carries_amount(row, 999), row                          # the kept original is the real one
+    original = fields["original"] if isinstance(fields["original"], dict) else json.loads(fields["original"])
+    assert original == {"amount": 25, "currency": None, "basis": "as_entered"}
+    assert fields["correction_count"] == 1 and fields["review_status"] == "unreviewed"
 
 
 def test_a_correction_stores_its_count(client, barn, on):
