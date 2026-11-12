@@ -5,6 +5,7 @@ import { activeBarn, api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import ExpenseCorrectionSheet from "../components/ExpenseCorrectionSheet";
+import ExpenseArchiveSheet from "../components/ExpenseArchiveSheet";
 import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
 import { ROLE_GROUPS } from "../lib/permissions";
@@ -46,6 +47,7 @@ function ScopedExpenses() {
   const [exportingQuickBooks, setExportingQuickBooks] = useState(false);
   const [quickBooksManifest, setQuickBooksManifest] = useState(null);
   const [correctionsEnabled, setCorrectionsEnabled] = useState(false);
+  const [archiving, setArchiving] = useState(null);
   const [correcting, setCorrecting] = useState(null);
 
   const request = useRef(0);
@@ -171,6 +173,16 @@ function ScopedExpenses() {
     } catch {
       if (current()) toast.error("Could not archive expense");
     }
+  };
+
+  // FF-36-R005 slice D (switch on): the Archive sheet sends the optional reason; its errors stay on the sheet.
+  const archiveWithReason = async (record, reason) => {
+    const current = capture();
+    await api.delete(`/feature-modules/expenses/records/${record.id}`, { ...requestConfig, ...(reason ? { data: { reason } } : {}) });
+    if (!current()) return;
+    setArchiving(null);
+    toast.success("Archived");
+    load();
   };
 
   if (!permitted || locked) return <div data-testid="expenses-page"><PageHeader title="Expenses" /><Card hover={false}>Expenses are unavailable in this account or facility context.</Card></div>;
@@ -339,7 +351,8 @@ function ScopedExpenses() {
                         Correct
                       </button>
                     )}
-                    <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink">
+                    <button type="button" onClick={() => (correctionsEnabled ? setArchiving(record) : archiveRecord(record))}
+                      className="text-[12px] text-equine-clay hover:text-equine-ink" data-testid={`expense-archive-${record.id}`}>
                       Archive
                     </button>
                   </div>
@@ -358,6 +371,15 @@ function ScopedExpenses() {
           onSubmit={(payload) => correctRecord(correcting, payload)}
           onClose={() => setCorrecting(null)}
           onReload={() => { setCorrecting(null); load(); }}
+        />
+      )}
+
+      {archiving && (
+        <ExpenseArchiveSheet
+          key={archiving.id}
+          record={archiving}
+          onSubmit={(reason) => archiveWithReason(archiving, reason)}
+          onClose={() => setArchiving(null)}
         />
       )}
 

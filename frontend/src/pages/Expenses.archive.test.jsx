@@ -1,0 +1,114 @@
+import React from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import Expenses from "./Expenses";
+import { useAuth } from "../context/AuthContext";
+import { toast } from "sonner";
+import { activeBarn, api } from "../lib/api";
+
+// FF-36-R005 slice D, behind expense_corrections. Founder, 12 Nov 2026 (item 3f): "Explanation for removing an expense
+// is optional, but it is recommended to support transparency principal".
+jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({}) }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() }, activeBarn: { get: jest.fn() }, fmtDate: (value) => value || "" }));
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../components/QuickAddSheet", () => () => null);
+
+const record = { id: "e1", updated_at: "2026-11-10T09:00:00+00:00", data: { vendor: "Hay store", category: "feed", amount: 25, spent_at: "2026-10-01" } };
+const listing = (extra = {}) => ({ data: { records: [record], expense_report: { status: "ready", groups: [], expense_rows: [] }, ...extra } });
+const URL = "/feature-modules/expenses/records/e1";
+
+beforeEach(() => {
+  jest.clearAllMocks(); activeBarn.get.mockReturnValue("barn-a");
+  useAuth.mockReturnValue({ user: { id: "manager-a", barn_id: "barn-a", role: "barn_manager", minor_status: "adult" } });
+  api.get.mockResolvedValue(listing({ corrections_enabled: true }));
+});
+
+const renderPage = () => render(<MemoryRouter><Expenses /></MemoryRouter>);
+const openSheet = async () => { fireEvent.click(await screen.findByTestId("expense-archive-e1")); return screen.findByTestId("expense-archive-sheet"); };
+const archive = async () => { await act(async () => { fireEvent.click(screen.getByTestId("expense-archive-submit")); }); };
+const deleteBody = () => api.delete.mock.calls[0][1].data;
+
+test("with the switch off Archive stays one tap and sends no reason", async () => {
+  api.get.mockResolvedValue(listing());
+  api.delete.mockResolvedValue({ data: { ok: true } });
+  renderPage();
+  const button = await screen.findByTestId("expense-archive-e1");
+  await act(async () => { fireEvent.click(button); });
+  expect(screen.queryByTestId("expense-archive-sheet")).not.toBeInTheDocument();
+  expect(api.delete).toHaveBeenCalledTimes(1);
+  expect(api.delete.mock.calls[0][0]).toBe(URL);
+  expect(deleteBody()).toBeUndefined();
+  expect(toast.success).toHaveBeenCalledWith("Archived");
+});
+
+test("with the switch on Archive asks for a reason, says it is optional and recommended and why, and sends nothing yet", async () => {
+  renderPage();
+  await openSheet();
+  expect(screen.getByText("Why are you archiving it? (optional)")).toBeInTheDocument();
+  expect(screen.getByTestId("expense-archive-reason-hint").textContent)
+    .toBe("Recommended: a reason keeps the barn's records transparent. It is kept with the expense. 0/500");
+  expect(screen.getByTestId("expense-archive-subject").textContent).toBe("Hay store · feed · 2026-10-01");
+  expect(screen.getByTestId("expense-archive-submit")).toBeEnabled();     // a reason is never required
+  expect(api.delete).not.toHaveBeenCalled();
+});
+
+test("a reason given is sent trimmed with the archive", async () => {
+  api.delete.mockResolvedValue({ data: { ok: true } });
+  renderPage();
+  await openSheet();
+  fireEvent.change(screen.getByTestId("expense-archive-reason"), { target: { value: "  Entered twice  " } });
+  await archive();
+  expect(api.delete).toHaveBeenCalledTimes(1);
+  expect(api.delete.mock.calls[0][0]).toBe(URL);
+  expect(deleteBody()).toEqual({ reason: "Entered twice" });
+  expect(toast.success).toHaveBeenCalledWith("Archived");
+  await waitFor(() => expect(screen.queryByTestId("expense-archive-sheet")).not.toBeInTheDocument());
+  expect(api.get).toHaveBeenCalledTimes(2);
+});
+
+test.each(["", "   "])("with no reason (%p) the expense is archived and no reason is sent", async (typed) => {
+  api.delete.mockResolvedValue({ data: { ok: true } });
+  renderPage();
+  await openSheet();
+  fireEvent.change(screen.getByTestId("expense-archive-reason"), { target: { value: typed } });
+  await archive();
+  expect(api.delete).toHaveBeenCalledTimes(1);
+  expect(deleteBody()).toBeUndefined();
+  expect(toast.success).toHaveBeenCalledWith("Archived");
+});
+
+test("Cancel closes the sheet and archives nothing", async () => {
+  renderPage();
+  await openSheet();
+  fireEvent.change(screen.getByTestId("expense-archive-reason"), { target: { value: "Entered twice" } });
+  fireEvent.click(screen.getByTestId("expense-archive-cancel"));
+  await waitFor(() => expect(screen.queryByTestId("expense-archive-sheet")).not.toBeInTheDocument());
+  expect(api.delete).not.toHaveBeenCalled();
+});
+
+test.each([
+  [{ response: { status: 422, data: { detail: "Keep the reason to 500 characters." } } }, "Keep the reason to 500 characters."],
+  [{ response: { status: 404 } }, "This expense can no longer be archived here. It may already be archived, or your access changed."],
+  [{ message: "Network Error" }, "The expense may not have been archived. Reload before trying again."],
+])("a failed archive keeps the sheet and the typed reason and says what happened", async (failure, words) => {
+  api.delete.mockRejectedValue(failure);
+  renderPage();
+  await openSheet();
+  fireEvent.change(screen.getByTestId("expense-archive-reason"), { target: { value: "Entered twice" } });
+  await archive();
+  expect(screen.getByTestId("expense-archive-error").textContent).toBe(words);
+  expect(screen.getByTestId("expense-archive-reason")).toHaveValue("Entered twice");
+  expect(toast.success).not.toHaveBeenCalled();
+});
+
+test("a double submit sends one archive", async () => {
+  let finish;
+  api.delete.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  renderPage();
+  await openSheet();
+  const form = screen.getByTestId("expense-archive-submit").closest("form");
+  await act(async () => { fireEvent.submit(form); fireEvent.submit(form); });
+  expect(api.delete).toHaveBeenCalledTimes(1);
+  await act(async () => finish({ data: { ok: true } }));
+});
