@@ -39,6 +39,7 @@ def clock(monkeypatch):
     monkeypatch.setattr(auth_abuse, "_now", lambda: now[0])
     monkeypatch.setattr(auth_abuse, "_indexed", set())
     monkeypatch.setattr(auth_abuse, "_index_retry_at", {})
+    monkeypatch.setattr(auth_abuse, "_index_trying", set())
     return now
 
 
@@ -796,6 +797,7 @@ def test_a_failed_ttl_index_is_tried_again_after_its_window_not_on_every_request
     monkeypatch.setattr(auth_abuse, "_seconds", lambda: now[0])
     monkeypatch.setattr(auth_abuse, "_indexed", set())
     monkeypatch.setattr(auth_abuse, "_index_retry_at", {})
+    monkeypatch.setattr(auth_abuse, "_index_trying", set())
     attempts, failing = [], [True]
 
     class Rows:
@@ -818,3 +820,52 @@ def test_a_failed_ttl_index_is_tried_again_after_its_window_not_on_every_request
     asyncio.run(auth_abuse.ensure_indexes(store))                          # the window passed: tried, and made
     asyncio.run(auth_abuse.ensure_indexes(store))                          # made: never tried again
     assert attempts == [1000.0, 1000.0 + auth_abuse.INDEX_RETRY_SECONDS] and "limits_db" in auth_abuse._indexed
+
+
+def test_a_slow_attempt_is_the_only_one_and_its_window_starts_when_it_fails(monkeypatch):
+    """However long a store takes to answer, requests meanwhile don't start a second attempt; and a failure that took
+    most of a window still waits a whole window before the next."""
+    now = [1000.0]
+    monkeypatch.setattr(auth_abuse, "_seconds", lambda: now[0])
+    monkeypatch.setattr(auth_abuse, "_indexed", set())
+    monkeypatch.setattr(auth_abuse, "_index_retry_at", {})
+    monkeypatch.setattr(auth_abuse, "_index_trying", set())
+    attempts = []
+
+    async def scenario():
+        answer = asyncio.Event()
+
+        class Rows:
+            async def create_index(self, *args, **kwargs):
+                attempts.append(now[0])
+                await answer.wait()
+                raise RuntimeError("store unavailable")
+
+        class Store:
+            name = "limits_db"
+
+            def __getitem__(self, _):
+                return Rows()
+        store = Store()
+        first = asyncio.create_task(auth_abuse.ensure_indexes(store))
+        await asyncio.sleep(0)
+        now[0] += auth_abuse.INDEX_RETRY_SECONDS + 100                      # still waiting, past a whole window
+        try:   # bounded: a second attempt would wait on the same slow store
+            await asyncio.wait_for(auth_abuse.ensure_indexes(store), 1)
+        except asyncio.TimeoutError:
+            pass
+        assert attempts == [1000.0]                                         # no second attempt while one is in flight
+        answer.set()
+        await first                                                         # it fails now
+        failed_at = now[0]
+        now[0] = failed_at + auth_abuse.INDEX_RETRY_SECONDS - 1
+        await auth_abuse.ensure_indexes(store)
+        assert attempts == [1000.0]                                         # the window runs from the failure
+        now[0] = failed_at + auth_abuse.INDEX_RETRY_SECONDS
+        answer.clear()
+        second = asyncio.create_task(auth_abuse.ensure_indexes(store))
+        await asyncio.sleep(0)
+        assert attempts == [1000.0, failed_at + auth_abuse.INDEX_RETRY_SECONDS]
+        answer.set()
+        await second
+    asyncio.run(scenario())

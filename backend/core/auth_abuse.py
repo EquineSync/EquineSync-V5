@@ -155,6 +155,7 @@ def _aware(value: datetime) -> datetime:
 
 _indexed: set = set()
 _index_retry_at: dict = {}
+_index_trying: set = set()   # databases with an attempt in flight
 INDEX_RETRY_SECONDS = 300   # after a failed attempt, the next one waits this long: one try per window, not per request
 
 
@@ -166,18 +167,22 @@ async def ensure_indexes(db) -> None:
     """Rows expire on their own once nothing in them can matter any more. Made on first use (once per database per
     process) rather than at start-up, so nothing changes while the switch is off. Housekeeping only: every decision
     filters by time, so a failure is logged and the request goes on. Recorded as made only when it was; after a failure
-    it is tried again once ``INDEX_RETRY_SECONDS`` have passed, so a failing store costs one attempt per window."""
+    it is tried again once ``INDEX_RETRY_SECONDS`` have passed since the failure, so a failing store costs one attempt
+    per window. One attempt at a time: requests that arrive while it waits on a slow store don't try too, however long
+    it takes."""
     name = getattr(db, "name", "")
-    if name in _indexed or _seconds() < _index_retry_at.get(name, 0.0):
+    if name in _indexed or name in _index_trying or _seconds() < _index_retry_at.get(name, 0.0):
         return
-    # Claimed before the attempt, so requests that arrive while it is waiting on a slow store don't each try too.
-    _index_retry_at[name] = _seconds() + INDEX_RETRY_SECONDS
+    _index_trying.add(name)
     try:
         await db[COLLECTION].create_index([("expires_at", 1)], expireAfterSeconds=0)
     except Exception:  # noqa: BLE001
+        _index_retry_at[name] = _seconds() + INDEX_RETRY_SECONDS   # the window starts when the attempt fails
         logger.warning("auth_abuse: recovery-limit TTL index not made; tried again in %ss", INDEX_RETRY_SECONDS,
                        exc_info=True)
         return
+    finally:
+        _index_trying.discard(name)
     _indexed.add(name)
     _index_retry_at.pop(name, None)
 
