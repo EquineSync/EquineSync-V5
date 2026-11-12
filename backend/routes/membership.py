@@ -157,9 +157,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         by the Phase 15 facility-tier subscription billing system. Calls now
         return HTTP 410 Gone with a clear, non-sensitive pointer to the new
         endpoint. The rest of the marketplace membership lifecycle
-        (start-trial, cancel, polling status, webhook) is retained for
-        rolling sessions and the legacy Stripe one-time-checkout webhook
-        path until Phase 16 reconciliation.
+        (cancel, webhook) is retained for rolling sessions and the legacy
+        Stripe one-time-checkout webhook path until Phase 16 reconciliation;
+        start-trial is retired as well (410).
         """
         raise HTTPException(
             status_code=410,
@@ -224,33 +224,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"ok": True, "user": u}
 
     @router.post("/membership/start-trial")
-    async def start_trial(body: CheckoutRequestBody, user=Depends(get_current_user)):
-        """Start the one-time 7-day trial on a paid tier — no card needed.
+    async def start_trial_gone(user=Depends(get_current_user)):
+        """Retired (lead, 12 Nov 2026): answers 410 like /membership/checkout.
 
-        Only available if the user has not already used their trial. Skips
-        Stripe entirely; sets `subscription_status='trialing'` and
-        `trial_expires_at=now+7d`. After expiry the frontend nudges the user
-        into Checkout via /membership/checkout.
+        It set ``subscription_status="trialing"`` on the user row with no card and no Stripe, and nothing ever ended
+        that trial. The tier it wrote was a legacy one, but every reader prefers ``subscription_plan_code``, so the
+        plan the account signed up for read as trialing: a Premium provider sign-up awaiting Checkout became Premium
+        (core/provider_entitlements.py), an owner plan read as paid (core/ai_horse_week.py), and a limited trial was
+        lifted for good (core/limited_trial.py). No screen called it. Paid plans start through
+        /subscriptions/checkout, where Stripe owns the trial. The request body is not read, so every call answers 410.
         """
-        tier_key = (body.tier or "").strip().lower()
-        if tier_key not in TIERS or tier_key == "free":
-            raise HTTPException(400, "Trial requires a paid tier.")
-        if user.get("trial_used"):
-            raise HTTPException(409, "Free trial already used on this account.")
-        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-        expires = (_dt.now(_tz.utc) + _td(days=7)).isoformat()
-        await db.users.update_one(
-            {"id": user["id"]},
-            {"$set": {
-                "membership_tier": tier_key,
-                "subscription_status": "trialing",
-                "trial_expires_at": expires,
-                "trial_used": True,
-                "subscription_updated_at": _now_iso(),
-            }},
+        raise HTTPException(
+            status_code=410,
+            detail={
+                "code": "membership_start_trial_retired",
+                "message": (
+                    "/api/membership/start-trial is no longer available. "
+                    "Start a plan with POST /api/subscriptions/checkout; "
+                    "its trial begins when Stripe Checkout completes."
+                ),
+                "successor": "/api/subscriptions/checkout",
+            },
         )
-        u = await db.users.find_one({"id": user["id"]}, {"_id": 0, "password_hash": 0})
-        return {"ok": True, "user": u, "trial_expires_at": expires}
 
     @router.post("/webhook/stripe")
     async def stripe_webhook(request: Request):
