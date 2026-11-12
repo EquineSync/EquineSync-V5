@@ -321,6 +321,15 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
         await _settle_brought_across(db, run)
         return 0, 0
     entry = {"merge_id": run["merge_id"], "barn_id": barn_id}
+    if len(rows) > UNIT_MAX_ROWS:   # past what one transaction should carry: left whole, for a person
+        for collection, row_id in rows:
+            try:
+                await db[ITEMS].insert_one({**entry, "collection": collection, "row_id": row_id, "id": uuid.uuid4().hex,
+                                            "state": "left", "changes": [], "at": _now().isoformat(),
+                                            "reason": "this care history is too long to move in one step; move it by hand"})
+            except DuplicateKeyError:
+                pass
+        return 0, len(rows)
 
     async def apply(session):
         def kept_has(collection):
@@ -329,17 +338,19 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
             raise _Stays("the kept horse gained its own care plan while this one moved")
         if decision["move_head"] and (await kept_has("care_instruction_heads") or await kept_has("horse_care_profiles")):
             raise _Stays("the kept horse gained its own care plan or instruction history while this one moved")
+        # One update per collection and one journal write, so even a long history is a handful of operations.
+        by_collection: Dict[str, List[Any]] = {}
         for collection, row_id in rows:
-            row = await db[collection].find_one({"_id": row_id, "horse_id": source}, {"horse_id": 1}, session=session)
-            if not row:
+            by_collection.setdefault(collection, []).append(row_id)
+        for collection, ids in by_collection.items():
+            written = await db[collection].update_many({"_id": {"$in": ids}, "horse_id": source}, {"$set": {"horse_id": target}},
+                                                       session=session)
+            if written.matched_count != len(ids):
                 raise _Stays("part of it changed while it was moving")
-            written = await db[collection].update_one({"_id": row_id, "horse_id": source}, {"$set": {"horse_id": target}},
-                                                      session=session)
-            if written.matched_count != 1:
-                raise _Stays("part of it changed while it was moving")
-            await db[ITEMS].insert_one({**entry, "collection": collection, "row_id": row_id, "id": uuid.uuid4().hex,
-                                        "state": "moved", "at": _now().isoformat(),
-                                        "changes": [{"path": "horse_id", "before": source, "after": target}]}, session=session)
+        at = _now().isoformat()
+        await db[ITEMS].insert_many([{**entry, "collection": collection, "row_id": row_id, "id": uuid.uuid4().hex,
+                                      "state": "moved", "at": at, "changes": [{"path": "horse_id", "before": source, "after": target}]}
+                                     for collection, row_id in rows], session=session)
 
     try:
         await _commit(db, apply)
@@ -364,6 +375,7 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
     return 0, len(rows)
 
 
+UNIT_MAX_ROWS = 20_000   # a care plan with its history beyond this is left for a person, not moved in one transaction
 RECORD_TRIES = 3   # passes that may fail to record a brought-across change before the run gives it up as "left"
 
 
@@ -404,8 +416,9 @@ async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
     if await db[ITEMS].find_one({"merge_id": merge_id, "collection": "care_instruction_heads", "state": "moved"}, {"_id": 1}):
         return   # it came with its history: the moved head's current version opens the kept horse's needs
     kept = await db.horses.find_one({"id": target}, cir._HORSE_FIELDS)
-    if not kept or await db[cir.CHANGES].find_one({"horse_id": target, "barn_id": kept.get("barn_id"),
-                                                   "source": "merge_care_plan", "source_id": merge_id}, {"_id": 1}):
+    # Looked for in any barn: the kept horse may have moved barns since an earlier pass recorded it.
+    if not kept or await db[cir.CHANGES].find_one({"horse_id": target, "source": "merge_care_plan", "source_id": merge_id},
+                                                  {"_id": 1}):
         return
     plan = await db.horse_care_profiles.find_one({"horse_id": target}, {"_id": 0}) or {}
     paths = cir.material_paths({}, plan, [k for k, v in plan.items() if isinstance(v, dict) and not k.startswith("_")])

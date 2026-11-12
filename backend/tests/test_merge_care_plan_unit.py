@@ -382,3 +382,59 @@ def test_a_plan_with_only_descriptive_fields_comes_across_and_records_nothing(cl
     assert run["state"] == "completed", run
     assert db.horse_care_profiles.find_one({"id": "hcp_dup"})["horse_id"] == "h_main"
     assert db.care_instruction_changes.count_documents({"source": "merge_care_plan"}) == 0   # nothing anyone carries out
+
+
+def test_row_nothing_and_plan_the_plan_comes_across_and_starts_this_horses_history(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)                                                            # this horse: nothing; the other: a plan
+    preview = _preview(client)
+    assert (preview["care_plan_comes_across"], preview["other_history_stays"]) == (True, False)
+    _merge(client, preview["version"])
+    head = db.care_instruction_heads.find_one({"horse_id": "h_main"})
+    assert head and head["version"] == 1                                 # the brought-across change starts it
+    assert db.care_instruction_changes.find_one({"horse_id": "h_main"})["source"] == "merge_care_plan"
+
+
+def test_a_superseded_urgent_change_does_not_make_the_brought_across_change_urgent(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    r = client.post("/api/horse-ledger/h_dup/care-plan-changes", headers=_headers("cpu_mgr", "barn_manager"),
+                    json={"reason": "Colic watch", "sections": {"feeding": {"soaking": True}}, "urgent": True})
+    assert r.status_code == 200, r.text
+    _change(client, "h_dup", "3 qt")                                     # a later, routine change is the current one
+    _stall_rest(client, "h_main")
+    _merge(client, _preview(client)["version"])
+    assert db.care_instruction_changes.find_one({"horse_id": "h_main", "source": "merge_care_plan"})["urgent"] is False
+
+
+def test_two_workers_recording_at_once_record_one_change(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _stall_rest(client, "h_main")
+    run = _merge(client, _preview(client)["version"])
+    db.care_instruction_changes.delete_many({"source": "merge_care_plan"})  # as if neither worker had recorded it yet
+
+    async def both(db_name):
+        from motor.motor_asyncio import AsyncIOMotorClient
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            mdb = motor[db_name]
+            row = await mdb.horse_merge_runs.find_one({"id": run["id"]}, {"_id": 0})
+            await asyncio.gather(run_module._record_care_plan_brought_across(mdb, row),
+                                 run_module._record_care_plan_brought_across(mdb, row))
+        finally:
+            motor.close()
+    asyncio.run(both(db.name))
+    assert db.care_instruction_changes.count_documents({"source": "merge_care_plan"}) == 1   # the index refused one
+
+
+def test_a_history_too_long_for_one_step_is_left_whole_for_a_person(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    _change(client, "h_dup", "3 qt")
+    monkeypatch.setattr(run_module, "UNIT_MAX_ROWS", 2)                  # plan, head, change and need: four rows
+    run = _merge(client, _preview(client)["version"])
+    assert run["state"] == "completed_with_items_left", run
+    assert _where(db) == {c: ["h_dup"] for c in PAIR}
+    left = list(db.horse_merge_move_items.find({"state": "left"}, {"_id": 0, "reason": 1}))
+    assert len(left) == 4 and all("too long to move in one step" in r["reason"] for r in left)

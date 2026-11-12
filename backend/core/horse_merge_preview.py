@@ -163,18 +163,21 @@ async def _count_all(db, collection: str, barn_id: str, horse_id: str) -> int:
 
 async def kept_horse_holds(db, barn_id: str, target_id: str,
                            moved: Optional[Dict[str, List[Any]]] = None) -> set:
-    """The one-per-horse records the kept horse already holds, a unit (``registry.ONE_PER_HORSE_UNITS``) counted whole:
-    each of these stays on the old profile. The one decision for the preview and the run, so the preview can't say one
+    """The one-per-horse records the kept horse already holds: each of these stays on the old profile. (The care plan and
+    its instruction history follow their own rules: ``care_plan_decision``.) The one decision for the preview and the run, so the preview can't say one
     thing while the run does another. ``moved``: per collection, the rows this merge has already moved across, which are
     the other profile's, not the kept horse's own (a unit can move over two passes)."""
     held = set()
     for collection in registry.ONE_PER_HORSE:
         if await db[collection].find_one(unit_query(collection, barn_id, target_id, (moved or {}).get(collection)), {"_id": 1}):
             held.add(collection)
-    for unit in registry.ONE_PER_HORSE_UNITS:
-        if held & set(unit):
-            held |= set(unit)
     return held
+
+
+async def _instructions_in(db, cir, horse_id: str) -> List[str]:
+    """The paths in a horse's care plan that someone carries out (what a brought-across change would record)."""
+    plan = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
+    return cir.material_paths({}, plan, [k for k, v in plan.items() if isinstance(v, dict) and not k.startswith("_")])
 
 
 async def care_plan_decision(db, barn_id: str, source_id: str, target_id: str) -> Dict[str, bool]:
@@ -238,8 +241,9 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
         # This horse has none, so the other's comes across without its history, recorded as a change here.
         "care_plan_comes_across": plan["record"],
         "other_history_stays": plan["record"] and plan["dup_head"],
-        # Only while care-instruction reviews are on is anyone asked to review it.
-        "staff_asked_to_review": plan["record"] and care_instruction_reviews.enabled(),
+        # Only while care-instruction reviews are on, and only if the plan holds anything someone carries out.
+        "staff_asked_to_review": plan["record"] and care_instruction_reviews.enabled()
+        and bool(await _instructions_in(db, care_instruction_reviews, source_id)),
     }
     stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}
     running = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.RUNNING_MONEY.items()] if n}
