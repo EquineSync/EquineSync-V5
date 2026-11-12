@@ -29,8 +29,9 @@ MANIFEST_VERSION = 1
 CLASS_HORSE_DOCUMENT = "horse_document"
 RULE = ("Includes every document on this horse that you can download today, as the original file, newest first. "
         "Revoked documents, earlier versions kept privately and your own unfinished uploads are listed with the reason "
-        "they are left out. Links expire after %d minutes; export again for fresh ones. A file kept in private recovery "
-        "has a download path instead of a link: open it while signed in to EquineSync, which checks it as it is served."
+        "they are left out. Links expire after %d minutes; export again for fresh ones. A file EquineSync serves itself "
+        "(one kept in private recovery, or one whose filename is not shown to you) has a download path instead of a "
+        "link: open it while signed in to EquineSync, which checks it as it is served."
         % hdocs.READ_TTL_MINUTES)
 # Classes a later release adds; named so the manifest never claims completeness.
 NOT_YET_COVERED = [
