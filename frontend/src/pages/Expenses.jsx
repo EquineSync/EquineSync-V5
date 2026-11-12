@@ -57,7 +57,7 @@ function ScopedExpenses() {
   const exporting = useRef(false);
   const { user, barnId, requestConfig, capture, locked } = useOperationalContext(() => {
     setRecords([]); setExpenseReport(null); setQuickBooksManifest(null); setAddOpen(false); setLoading(false);
-    setCorrectionsEnabled(false); setCorrecting(null);
+    setCorrectionsEnabled(false); setCorrecting(null); setArchiving(null);
   });
   const permitted = Boolean(user?.id && barnId && !isMinorAccount(user) && ROLE_GROUPS.financial.includes(user?.role));
   const load = useCallback(async () => {

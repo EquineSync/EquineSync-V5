@@ -6,9 +6,9 @@ import { MAX_REASON } from "./ExpenseCorrectionSheet";
 // FF-36-R005 slice D. Founder, 12 Nov 2026 (item 3f): "Explanation for removing an expense is optional, but it is
 // recommended to support transparency principal". So this one step asks for a reason, says it is recommended and why,
 // and archives with or without one. It is the confirmation too: one Archive button and a Cancel, nothing more.
-// Radix Dialog keeps keyboard focus inside while it is open and closes on Escape. On close, focus goes back to the Archive
-// control that opened it (passed in, since a mouse click does not focus a button in Safari), or to fallbackFocus when a
-// successful archive has reloaded the list and that control is gone.
+// Radix Dialog keeps keyboard focus inside while it is open and closes on Escape, except while an archive is being
+// sent. On close, focus goes back to the Archive control that opened it (passed in, since a mouse click does not focus
+// a button in Safari), or to fallbackFocus when a successful archive has reloaded the list and that control is gone.
 const inputCls = "w-full bg-equine-soft border border-equine-field rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] transition-colors";
 
 function archiveError(err) {

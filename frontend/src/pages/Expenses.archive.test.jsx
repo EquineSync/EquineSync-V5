@@ -168,7 +168,7 @@ test("Escape while an archive is being sent keeps the sheet open", async () => {
   renderPage();
   await openSheet();
   await act(async () => { fireEvent.click(screen.getByTestId("expense-archive-submit")); });
-  fireEvent.keyDown(screen.getByTestId("expense-archive-reason"), { key: "Escape" });
+  fireEvent.keyDown(screen.getByTestId("expense-archive-sheet"), { key: "Escape" });   // the field is disabled while sending
   expect(screen.getByTestId("expense-archive-sheet")).toBeInTheDocument();
   expect(screen.getByTestId("expense-archive-submit")).toHaveTextContent("Archiving…");
   await act(async () => finish({ data: { ok: true } }));
