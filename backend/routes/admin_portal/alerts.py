@@ -218,7 +218,8 @@ def register(router, ctx) -> None:
         # call), and the alert is critical while Stripe has not confirmed the cancellation.
         if (not scoped) or "deleted_owner_payment" in _BILLING_ADMIN_ALERT_KEYS:
             rows = await db.subscriptions.find(
-                {"owner_deleted_payment_at": {"$exists": True}},
+                {"$or": [{"owner_deleted_payment_at": {"$exists": True}},
+                         {"owner_deleted_cancel_failed_at": {"$exists": True}}]},
                 {"_id": 1, "barn_id": 1, "owner_deleted_payment_at": 1, "owner_deleted_cancel_failed_at": 1},
             ).to_list(length=500)
             for r in rows:
@@ -228,7 +229,7 @@ def register(router, ctx) -> None:
                     "severity": "critical" if r.get("owner_deleted_cancel_failed_at") else "warning",
                     "facility_id": r.get("barn_id"), "facility_name": None,
                     "count": 1,
-                    "oldest_at": r.get("owner_deleted_payment_at"),
+                    "oldest_at": r.get("owner_deleted_payment_at") or r.get("owner_deleted_cancel_failed_at"),
                     "newest_at": r.get("owner_deleted_cancel_failed_at") or r.get("owner_deleted_payment_at"),
                     "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
                 })

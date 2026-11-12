@@ -464,7 +464,8 @@ def test_every_page_of_the_customers_plans_is_read(client, isolated_app_database
     stripe.page_size = 1
     assert _delete(client, headers).status_code == 200
     assert sorted(c["id"] for c in stripe.cancels) == sorted(plans)
-    assert len(stripe.lists) == 3
+    # Read once to decide the refusals, then again after open checkouts are expired: each read pages to the end.
+    assert [p.get("starting_after") for p in stripe.lists] == [None, "sub_page_0", "sub_page_1"] * 2
 
 
 def _member_of_a_barn(db, role="horse_owner"):

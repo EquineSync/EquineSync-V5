@@ -96,6 +96,9 @@ STRIPE_UNREAD_OTHER_MESSAGE = ("We could not check this account's plan with our 
                                "Please try again in a few minutes.")
 STRIPE_UNRESOLVED_OTHER_MESSAGE = ("We could not match this account's plan with our payment provider, so it was not "
                                    "deleted. Email support@equine-sync.com to delete it.")
+STRIPE_UNREAD_AFTER_EXPIRY_MESSAGE = ("We could not check your plan with our payment provider, so your account was not "
+                                      "deleted. Any plan checkout you had open was closed. Please try again in a few "
+                                      "minutes.")
 REASON_DELETION_INCOMPLETE = "account_deletion_incomplete"
 # Another person never changes someone's billing (lead, 12 Nov 2026): an open checkout is the holder's to finish or drop.
 REASON_CHECKOUT_OPEN = "checkout_in_progress"
@@ -311,7 +314,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             still_open.append(sid)
                     if not stripe_value(page, "has_more", False) or not data:
                         break
-                    after = stripe_value(data[-1], "id")
+                    # Expired sessions leave the "open" list, so expiry starts again from the top until none is
+                    # left open; a report pages on with the cursor.
+                    after = None if expire else stripe_value(data[-1], "id")
                 else:
                     raise StripeReadFailed("too many checkout sessions to read")
             except StripeReadFailed:
@@ -461,17 +466,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
             )
             raise HTTPException(409, {"code": gate["reason_code"], "message": gate["message"]})
 
-        try:
-            billing = await _billing_from_stripe(user, checkouts="expire")
-        except (StripeReadFailed, StripeUnresolved) as exc:
-            unresolved = isinstance(exc, StripeUnresolved)
-            code = REASON_STRIPE_UNRESOLVED if unresolved else REASON_STRIPE_UNREAD
-            await audit.record(
-                action="account.deletion_blocked", user=user, request=request, resource_type="user",
-                resource_id=user["id"], outcome="denied", metadata={"reason_code": code},
-            )
-            raise HTTPException(409, {"code": code,
-                                      "message": STRIPE_UNRESOLVED_MESSAGE if unresolved else STRIPE_UNREAD_MESSAGE})
+        async def read(checkouts: str) -> Dict[str, Any]:
+            try:
+                return await _billing_from_stripe(user, checkouts=checkouts)
+            except (StripeReadFailed, StripeUnresolved) as exc:
+                unresolved = isinstance(exc, StripeUnresolved)
+                code = REASON_STRIPE_UNRESOLVED if unresolved else REASON_STRIPE_UNREAD
+                await audit.record(
+                    action="account.deletion_blocked", user=user, request=request, resource_type="user",
+                    resource_id=user["id"], outcome="denied", metadata={"reason_code": code},
+                )
+                message = STRIPE_UNRESOLVED_MESSAGE if unresolved else STRIPE_UNREAD_MESSAGE
+                if checkouts == "expire" and not unresolved:
+                    message = STRIPE_UNREAD_AFTER_EXPIRY_MESSAGE   # open checkouts may already have been closed
+                raise HTTPException(409, {"code": code, "message": message})
+
+        # Refusals that need no change at Stripe come first, from a read that changes nothing; only then are open
+        # checkouts expired and the plans read again, so a refused deletion leaves an open checkout alone.
+        billing = await read("report")
         if billing["facility"]:
             await audit.record(
                 action="account.deletion_blocked", user=user, request=request, resource_type="user",
@@ -481,6 +493,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if billing["store"] and not body.acknowledge_store_subscription:
             raise HTTPException(409, {"code": REASON_STORE_SUBSCRIPTION_ACK, "message": STORE_ACK_MESSAGE,
                                       "store_subscriptions": billing["summary"]["store_subscriptions"]})
+        if billing["stripe_read"]:
+            billing = await read("expire")
+            if billing["facility"]:
+                raise HTTPException(409, {"code": REASON_FACILITY_PLAN_PAYER, "message": FACILITY_PLAN_MESSAGE})
         ours = []
         try:
             # Each confirmed cancel is recorded before the next plan is tried, so a later plan's failure (whose 409

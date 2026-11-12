@@ -27,41 +27,64 @@ class _Missing(Exception):
 
 
 class _Stripe:
+    """Stripe's subscriptions and Checkout sessions as Stripe holds them, with every call logged in order.
+    ``cancel_outcomes`` answers each cancel in turn: "ok"; "raise" (fails, nothing changed); "already" (Stripe had
+    already cancelled it, so the call errors); "not_cancelled" (answers, but the plan is still active)."""
+
     def __init__(self):
         self.subs, self.sessions = {}, {}
-        self.cancels, self.expires, self.retrieves = [], [], []
+        self.calls, self.cancels, self.expires, self.retrieves = [], [], [], []
         self.expire_refuses = self.list_fails = False
-        self.cancel_outcomes = []
+        self.cancel_outcomes, self.missing_customers, self.page_size = [], set(), 100
         stripe = self
+
+        def page(rows, params):
+            rows = sorted(rows, key=lambda r: r["id"])
+            if params.get("starting_after"):
+                rows = rows[[r["id"] for r in rows].index(params["starting_after"]) + 1:]
+            return {"data": rows[:stripe.page_size], "has_more": len(rows) > stripe.page_size}
 
         class _Subs:
             def list(self, params=None, options=None):
-                data = [dict(s) for s in stripe.subs.values() if s["customer"] == params["customer"]]
-                return {"data": data, "has_more": False}
+                stripe.calls.append("subscriptions.list")
+                if params["customer"] in stripe.missing_customers:
+                    raise _Missing("No such customer")
+                return page([dict(s) for s in stripe.subs.values() if s["customer"] == params["customer"]], params)
 
             def retrieve(self, sid, params=None, options=None):
+                stripe.calls.append("subscriptions.retrieve")
                 stripe.retrieves.append(sid)
                 if sid not in stripe.subs:
                     raise _Missing("No such subscription")
                 return dict(stripe.subs[sid])
 
             def cancel(self, sid, params=None, options=None):
+                stripe.calls.append("subscriptions.cancel")
                 stripe.cancels.append({"id": sid, "params": params, "options": options})
                 outcome = stripe.cancel_outcomes.pop(0) if stripe.cancel_outcomes else "ok"
+                sub = stripe.subs.setdefault(sid, {"id": sid, "customer": "cus_x", "status": "active"})
                 if outcome == "raise":
                     raise RuntimeError("connection reset")
-                stripe.subs.setdefault(sid, {"id": sid, "customer": "cus_x"}).update(status="canceled")
-                return dict(stripe.subs[sid])
+                if outcome == "already":
+                    sub.update(status="canceled", canceled_at=int(time.time()) - 600, ended_at=int(time.time()) - 600)
+                    raise RuntimeError("This subscription is already canceled")
+                if outcome == "not_cancelled":
+                    return {"id": sid, "status": "active"}
+                sub.update(status="canceled", canceled_at=int(time.time()))
+                return dict(sub)
 
         class _Sessions:
             def list(self, params=None, options=None):
+                stripe.calls.append("sessions.list")
                 if stripe.list_fails:
                     raise RuntimeError("Stripe unreachable")
-                data = [dict(s) for s in stripe.sessions.values()
-                        if s["customer"] == params["customer"] and s["status"] == params["status"]]
-                return {"data": data, "has_more": False}
+                if params["customer"] in stripe.missing_customers:
+                    raise _Missing("No such customer")
+                return page([dict(s) for s in stripe.sessions.values()
+                             if s["customer"] == params["customer"] and s["status"] == params["status"]], params)
 
             def expire(self, sid, params=None, options=None):
+                stripe.calls.append("sessions.expire")
                 stripe.expires.append({"id": sid, "options": options})
                 if not stripe.expire_refuses:
                     stripe.sessions[sid]["status"] = "expired"
@@ -202,14 +225,15 @@ def test_under_a_live_key_a_missing_plan_with_no_recorded_mode_refuses(
 def _completed(user, sid, amount=4900):
     return {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": "checkout.session.completed", "created": int(time.time()),
             "data": {"object": {"id": f"cs_{uuid.uuid4().hex[:8]}", "mode": "subscription", "subscription": sid,
-                                "customer": "cus_personal", "amount_total": amount,
+                                "customer": "cus_personal", "amount_total": amount, "created": int(time.time()),
                                 "metadata": {"barn_id": personal_workspace_id(user), "owner_user_id": user["id"],
                                              "plan_tier_code": "individual_owner", "billing_cycle": "monthly"}}}}
 
 
-def _deleted_owner(client, db):
+def _deleted_owner(client, db, deleted_at="2026-01-01T00:00:00+00:00"):
+    """Deleted at deleted_at: a session started now was paid after the deletion."""
     user, headers = _owner(client, db)
-    db.users.update_one({"id": user["id"]}, {"$set": {"account_status": "deleted"}})
+    db.users.update_one({"id": user["id"]}, {"$set": {"account_status": "deleted", "deleted_at": deleted_at}})
     return user
 
 
@@ -273,3 +297,102 @@ def test_a_live_owners_checkout_is_untouched(client, isolated_app_database, stri
     assert stripe.cancels == []
     row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0}) or {}
     assert "owner_deleted_payment_at" not in row
+
+
+# --- review round 1 (money review, 12 Nov 2026) ------------------------------------------------------------------------
+
+def test_expiry_comes_before_the_plans_are_read_for_cancelling(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    _open_session(stripe)
+    assert client.post("/api/account/delete", headers=headers, json={"confirm": True}).status_code == 200
+    last_expire = max(i for i, c in enumerate(stripe.calls) if c == "sessions.expire")
+    assert "subscriptions.list" in stripe.calls[last_expire:]      # the plans are read again after the expiry
+
+
+def test_every_page_of_open_checkouts_is_expired(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    sessions = [_open_session(stripe) for _ in range(3)]
+    stripe.page_size = 1
+    assert client.post("/api/account/delete", headers=headers, json={"confirm": True}).status_code == 200
+    assert sorted(e["id"] for e in stripe.expires) == sorted(sessions)
+
+
+def test_a_missing_customer_for_checkouts_follows_the_mode_rule(client, isolated_app_database, stripe, monkeypatch):
+    db = isolated_app_database
+    user, headers = _owner(client, db, customer="cus_gone")
+    stripe.missing_customers.add("cus_gone")
+    r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unresolved"   # test key
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_ready")
+    assert client.post("/api/account/delete", headers=headers, json={"confirm": True}).status_code == 200
+    assert _deleted(db, user)
+
+
+def test_a_refused_deletion_leaves_an_open_checkout_alone(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    sid = _open_session(stripe)
+    db.subscriptions.insert_one({"id": "store_1", "owner_user_id": user["id"], "billing_provider": "apple",
+                                 "store": "app_store", "status": "active", "cancel_at_period_end": False})
+    r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "store_subscription_acknowledgement_required"
+    assert stripe.expires == [] and stripe.sessions[sid]["status"] == "open"
+
+
+def test_a_plan_the_subscription_event_reports_for_a_deleted_owner_is_ended_before_any_row_or_pointer(
+        client, isolated_app_database, stripe):
+    """customer.subscription.created can arrive before checkout.session.completed."""
+    db = isolated_app_database
+    user = _deleted_owner(client, db)
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "active"}
+    event = {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": "customer.subscription.created", "created": int(time.time()),
+             "data": {"object": {"id": sid, "status": "active", "customer": "cus_personal", "created": int(time.time()),
+                                 "metadata": {"barn_id": personal_workspace_id(user), "owner_user_id": user["id"],
+                                              "plan_tier_code": "individual_owner"},
+                                 "items": {"data": [{"price": {"id": "price_x", "unit_amount": 4900}}]}}}}
+    assert client.post("/api/webhook/stripe-subscriptions", json=event).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [sid]
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})["status"] == "canceled"
+    barn = db.barns.find_one({"id": personal_workspace_id(user)}, {"_id": 0, "subscription_id": 1}) or {}
+    assert barn.get("subscription_id") != sid
+
+
+def test_a_cancel_answered_but_not_done_is_read_back(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user = _deleted_owner(client, db)
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "active"}
+    stripe.cancel_outcomes = ["not_cancelled"]
+    assert client.post("/api/webhook/stripe-subscriptions", json=_completed(user, sid)).status_code == 502
+    assert "subscriptions.retrieve" in stripe.calls
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})["owner_deleted_cancel_failed_at"]
+
+
+def test_a_plan_stripe_had_already_cancelled_is_confirmed_not_claimed_and_never_written_active(
+        client, isolated_app_database, stripe):
+    """The deletion's own cancel (or support) got there first; the late event's cancel errors."""
+    db = isolated_app_database
+    user = _deleted_owner(client, db)
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "active"}
+    stripe.cancel_outcomes = ["already"]
+    assert client.post("/api/webhook/stripe-subscriptions", json=_completed(user, sid)).status_code == 200
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["status"] == "canceled" and "canceled_reason" not in row and "owner_deleted_cancel_failed_at" not in row
+    assert db.subscription_payment_ledger.find_one({"_id": f"stripe:cancel:{sid}:deleted"}) is None
+    assert db.audit_log.find_one({"action": "billing.subscription_cancelled_owner_deleted", "resource_id": sid}) is None
+
+
+def test_a_plan_that_started_before_the_deletion_is_ended_without_the_paid_after_deletion_alert(
+        client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user = _deleted_owner(client, db, deleted_at="2099-01-01T00:00:00+00:00")   # the session started before this
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "active"}
+    assert client.post("/api/webhook/stripe-subscriptions", json=_completed(user, sid)).status_code == 200
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["status"] == "canceled" and row["canceled_reason"] == "account_deleted"
+    assert "owner_deleted_payment_at" not in row and "owner_deleted_amount_cents" not in row
