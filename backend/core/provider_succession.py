@@ -229,7 +229,7 @@ def _request_view(row: Dict[str, Any], *, for_owner: bool = False) -> Dict[str, 
                                    else SUCCESSOR_GETS[:1]),   # a provider an owner names reads records only with it
             "successor_does_not_get": list(SUCCESSOR_DOES_NOT_GET),
             # the grant accepting would issue: no end date until the owner revokes it (P3a), these redactions
-            "grant_terms": _terms(row.get("redactions") or [])}
+            "grant_terms": _terms(hlg.provider_hides(row.get("redactions") or []))}
 
 
 def _terms(redactions: List[str]) -> Dict[str, Any]:
@@ -242,8 +242,10 @@ async def _issued_redactions(db, row: Dict[str, Any], horse: Dict[str, Any], suc
     provider sees through the least redacted of their grants, so this keeps accepting from opening anything up, on the
     reads that count a row from a barn the horse left (the ledger view) and on those that don't."""
     grants = await provider_grants(db, successor)
-    return sorted({*(row.get("redactions") or []), *grant_redactions(grants, horse["id"], horse.get("barn_id")),
-                   *grant_redactions(grants, horse["id"])})
+    # A new provider grant: under provider_identity_shown (5c) it never hides the owner, whatever was hidden before.
+    return sorted(hlg.provider_hides({*(row.get("redactions") or []),
+                                      *grant_redactions(grants, horse["id"], horse.get("barn_id")),
+                                      *grant_redactions(grants, horse["id"])}))
 
 
 def request_expiry(now: datetime, handover_on: date) -> datetime:
@@ -613,7 +615,7 @@ async def _held_on_terms(db, row: Dict[str, Any], horse: Dict[str, Any], success
          "grantee_user_id": successor_id, "granted_by_user_id": user_id, "status": hlg.STATUS_ACTIVE},
         {"_id": 0, "id": 1, "status": 1, "ends_at": 1, "redactions": 1, "barn_id": 1})
     if held and hlg.effective_status(held) == hlg.STATUS_ACTIVE and not held.get("ends_at") \
-            and set(row.get("redactions") or []) <= set(held.get("redactions") or []) \
+            and set(hlg.provider_hides(row.get("redactions") or [])) <= set(held.get("redactions") or []) \
             and held.get("barn_id") in (None, "", horse.get("barn_id")):
         return held["id"]
     return None

@@ -314,9 +314,39 @@ async def set_listing(db, *, horse: Dict[str, Any], actor: Dict[str, Any], state
 
 # --- redaction ------------------------------------------------------------------------------
 
-def validate_redactions(redactions: Optional[Iterable[str]]) -> List[str]:
+# Providers 5c (founder 20d and 20g, lead 9 Nov 2026): a provider with access sees the horse's owner by default, and an
+# owner may still hide billing identity or emergency contacts from them, never the owner identity. Only new provider
+# grants: a hide an owner already set stays (no migration), and every other category keeps every hide. Behind
+# PROVIDER_FEATURES=provider_identity_shown.
+IDENTITY_SHOWN_FEATURE = "provider_identity_shown"
+SHOWN_TO_PROVIDERS = ("owner_identity",)
+PROVIDER_IDENTITY_RULE = ("A provider with access to a horse sees who owns it, so owner identity can't be hidden from "
+                          "them. Billing identity and emergency contacts may still be hidden.")
+
+
+def identity_shown_enabled(env=None) -> bool:
+    from core import provider_features
+    return provider_features.enabled(IDENTITY_SHOWN_FEATURE, env)
+
+
+def hideable(category: Optional[str], env=None) -> tuple:
+    """The redactions a grant of this category may carry."""
+    if category == CATEGORY_PROVIDER and identity_shown_enabled(env):
+        return tuple(k for k in REDACTION_KEYS if k not in SHOWN_TO_PROVIDERS)
+    return REDACTION_KEYS
+
+
+def provider_hides(redactions: Iterable[str], env=None) -> List[str]:
+    """Earlier hides carried onto a new provider grant (a handover's successor): those a provider grant may still carry."""
+    keep = hideable(CATEGORY_PROVIDER, env)
+    return [k for k in redactions if k in keep]
+
+
+def validate_redactions(redactions: Optional[Iterable[str]], category: Optional[str] = None) -> List[str]:
     """The identity-only allowlist. Anything else, and any attempt to name a
-    material record, is refused with the no-hide rule."""
+    material record, is refused with the no-hide rule; owner identity on a new
+    provider grant, while provider_identity_shown is on, with its own rule."""
+    allowed = hideable(category)
     out: List[str] = []
     for key in redactions or []:
         key = (key or "").strip()
@@ -324,6 +354,8 @@ def validate_redactions(redactions: Optional[Iterable[str]]) -> List[str]:
             continue
         if key not in REDACTIONS:
             raise ValueError(NO_HIDE_RULE)
+        if key not in allowed:
+            raise ValueError(PROVIDER_IDENTITY_RULE)
         if key not in out:
             out.append(key)
     return out
@@ -452,7 +484,7 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
     doc = new_grant(horse=horse, grantor=grantor, grantor_kind=grantor_kind, category=category,
                     grantee_user_id=(grantee or {}).get("id"),
                     grantee_email=grantee_email or (grantee or {}).get("email"),
-                    redactions=validate_redactions(redactions), ends_at=ends_at, note=note, now=current,
+                    redactions=validate_redactions(redactions, category), ends_at=ends_at, note=note, now=current,
                     review=review)
     staged = await insert_grant_pending(db, COLLECTION, doc)
     if doc["status"] == STATUS_ACTIVE:
@@ -878,7 +910,7 @@ async def check_share(db, *, horse_id: str, user: Dict[str, Any], body: Dict[str
     if not listing_allows(category, listing_state(horse)):
         raise ShareRefused(409, f"This horse is not {listing_requirement(category)}; set the listing first.")
     try:
-        redactions = validate_redactions(body.get("redactions"))
+        redactions = validate_redactions(body.get("redactions"), category)
     except ValueError as exc:
         raise ShareRefused(422, str(exc)) from None
     purpose = body.get("purpose")
