@@ -1,7 +1,12 @@
 # Feature translation for marketing — all 48 families
 
-Written 2026-11-11T07:03Z. Source: `Claude outputs/handoff-2026-11-05/shared-notes/audit/Feature_Audit_20261024_Revision_1_requirements.json`
-(11 groups, 48 families, 472 requirements, audit dated 24 Oct 2026).
+Written 2026-11-11T07:03Z. Corrected 2026-11-12 after an independent review of
+commit 3fa69c3c; the corrections are listed at the end.
+
+Source: `Claude outputs/handoff-2026-11-05/shared-notes/audit/Feature_Audit_20261024_Revision_1_requirements.json`
+(11 groups, 48 families, 472 requirements, audit dated 24 Oct 2026). That file is a
+local working file and is not tracked in this repository, so a reader of this
+document alone cannot open it.
 
 **Operating assumption** (founder, 11 Nov 2026): everything in the build plan is
 treated as live and available. Nothing here is hedged for promotion state.
@@ -11,6 +16,13 @@ and unusable in front of a customer. The right column is what a person gets. Not
 in the right column was invented: every line is a restatement of the requirement
 titles in that family. Where a family is not something to sell, it says so.
 
+**How to read the right column.** It states the design in the build plan, not what
+is switched on today. Several rows describe work that is built behind a switch or
+not finished. Absolute wording ("never", "can't", "cannot be switched off", "every
+time") is design intent: before any such line is used as public copy it needs a
+claims-register entry (FF-45-R003), and it must not be written as a guarantee of
+an outcome.
+
 **The translation rule.** The current names describe *mechanisms* — how the system
 guarantees something. Customers buy the *worry it removes*. "Source-owned order"
 is a mechanism; "the barn can't quietly change your vet's dosage" is the worry.
@@ -19,18 +31,27 @@ is a mechanism; "the barn can't quietly change your vet's dosage" is the worry.
 
 ## Part 1 — The three promises that run through everything
 
-36 of the 472 requirements are these three, enforced 12 times each across twelve
-areas. They should be stated **once**, prominently, and they are probably the
-strongest thing you have:
+24 of the 472 requirements are the first two rows below: each is one requirement
+repeated in twelve feature families. They should be stated **once**, prominently,
+and they are probably the strongest thing you have. The third row is a real
+promise too, but it comes from different requirements, named in its row:
 
 | Recorded as | What it means to a person |
 |---|---|
 | Visible entry and safe return (×12) | Every part of the app has an obvious way in, and a way back out that doesn't lose what you were doing. |
 | Interruption, concurrency and exact effects (×12) | If you're interrupted halfway, or two people act at the same time, the result is defined. No silent double-booking, no lost entry, no two people giving the same dose. |
-| Source gaps and release boundaries (×12) | Where the system doesn't know something, it tells you. It does not fill the gap with a guess. |
+| No invented facts (FF-06, FF-16, FF-24, FF-37 and FF-38; see point 2 under "What this changes about the page") | Where the system doesn't know something, it tells you. It does not fill the gap with a guess. |
 
-Everyone who has used barn software expects the opposite of all three. This is the
-differentiator, and today it appears nowhere in customer-facing copy.
+**Not a promise: "Source gaps and release boundaries" (×12).** A third requirement
+also repeats twelve times, and an earlier version of this document translated it
+as the third promise. That was wrong. Its text requires each area to show which
+actions are unavailable and why, and not to claim a missing design has been
+recovered. It is a build-state disclosure, which is exactly what the 11 Nov
+direction sets aside for marketing, so it is not something to sell.
+
+In our view people who have used barn software expect the opposite of all three.
+That is an opinion for positioning, not a sourced claim, so it is not public copy
+as written. On 11 Nov none of the three appeared in customer-facing copy.
 
 ---
 
@@ -42,7 +63,7 @@ differentiator, and today it appears nowhere in customer-facing copy.
 |---|---|
 | FF-05 | Setting up doesn't need a free weekend — stop and come back where you left off. Bring records in whatever form you have: spreadsheets, photos, receipts, screenshots. Photograph a tack room and it itemises what's in it. You see exactly what will be created before anything is created. |
 | FF-02 | You're a person, not a role. One account can be an owner at one barn, a trainer at another, and the parent of a rider — without separate logins. Professionals are verified before they're listed. Closing your account doesn't erase obligations you still have. |
-| FF-03 | Sign in how you prefer. See every device signed into your account and cut any of them off. Sensitive actions ask for a second factor every time. Resetting a password never silently restores access someone had revoked. |
+| FF-03 | Sign in how you prefer. See every device signed into your account and cut any of them off. High-risk actions ask you to confirm with a second factor. Resetting a password never silently restores access someone had revoked. |
 | FF-04 | Every invitation states exactly what it grants and for how long. A minor has their own profile; a guardian acts for them without becoming them. A coach's conversation with a young rider always includes the guardian — that cannot be switched off. When access ends it ends, including work already queued. When a rider turns 18, their access is reassessed. |
 | FF-43 | Your data is yours: export all of it, any time. Close your account and see exactly what is kept and why. Photos of you or your child are used only with consent tied to a specific purpose, and you can withdraw it. |
 | FF-01 | You land on a home screen built for your role. Search never shows you another barn's information. Switching between barns is instant and complete — never a half-switched state. |
@@ -100,10 +121,10 @@ differentiator, and today it appears nowhere in customer-facing copy.
 
 | Family | What a person gets |
 |---|---|
-| FF-28 | Messaging that keeps its context. A guardian is always present in a thread involving their child. Reply to a broadcast and only the sender sees it. You're told honestly whether a message actually reached someone. |
+| FF-28 | Messaging that keeps its context. A guardian is always present in a thread involving their child. Reply to a broadcast and it goes privately to the people handling that broadcast (and a minor's guardians); other recipients never see it. You're told honestly whether a message actually reached someone. |
 | FF-29 | Notifications distinguish "read this" from "do this". Quiet hours are respected. Only genuinely urgent things become a text message. Formal notices keep proof they were sent. A failed send retries without sending twice. |
 | FF-30 | Agreements and signatures from approved templates. You can refuse, or stop part-way, and that is recorded. A guardian signs for a minor while the minor's own assent is captured separately. Every signed document pins the exact version you saw. |
-| FF-31 | Real privacy for documents and photos. A draft stays private until you share it. Consent for a photo is tied to a purpose and can be withdrawn — and withdrawing it clears previews and search too, not just the main copy. Deleted means deleted. When a horse transfers, its documents go with it. |
+| FF-31 | Real privacy for documents and photos. A draft stays private until you share it. Consent for a photo is tied to a purpose and can be withdrawn — and withdrawing it clears previews and search too, not just the main copy. Removal is described honestly: you're told whether something was unlinked, archived or permanently deleted, and how long backups and legal records are kept. When a horse transfers, its documents go with it. |
 | FF-37 | Reports for every role: feed and care, coaching hours, lessons ridden, turnout intervals, staff, providers, hauling, money. Every number says where it came from and how certain it is. Export with exactly the scope you chose. |
 
 ### Money
@@ -121,7 +142,7 @@ differentiator, and today it appears nowhere in customer-facing copy.
 | Family | What a person gets |
 |---|---|
 | FF-39 | Built for the aisle, not the office. Record work with no signal and it queues, visibly pending, then syncs when you're back. Conflicts resolve by rules specific to what it is. Nothing is recorded twice. A lost phone can't be used to act as you. |
-| FF-40 | Connect your email, calendar and other tools — and disconnect them. Each connection states which way data flows and which system is authoritative. There's a developer API. |
+| FF-40 | Connect your email, calendar and other tools — and disconnect them. Each connection states which way data flows and which system is authoritative. (Do not offer a developer API: none is offered, by founder decision of 27 Oct 2026 recorded in `docs/DEVELOPER_API_STATUS.md`.) |
 
 ### AI and devices
 
@@ -147,9 +168,10 @@ differentiator, and today it appears nowhere in customer-facing copy.
 
 Three things fall out of the translation:
 
-1. **The three promises in Part 1 belong at the top.** They're currently 36 buried
-   engineering constraints. They are the only claims here that a competitor would
-   struggle to copy, because they're architectural.
+1. **The three promises in Part 1 belong at the top.** The first two are 24
+   engineering requirements stated nowhere a customer reads. In our view they are
+   hard to imitate because they are architectural; that is an opinion for
+   positioning, not a claim to publish.
 
 2. **"Never invents, never guesses" is the through-line.** Count the families that
    independently promise it: no diagnosis (FF-08), no invented diagnosis (FF-41), no
@@ -157,11 +179,36 @@ Three things fall out of the translation:
    FF-24, FF-37), proposals not decisions (FF-38). Seven families, one idea. In a
    market about to be flooded with AI claims, that's a position.
 
-3. **The page's current structure can't hold this.** Four role cards and five module
-   names cannot carry 44 sellable families. The organising idea needs to be what a
-   person gets — roughly the nine section headings used above, which came out of the
-   features themselves rather than being imposed on them.
+3. **The page's current structure can't hold this.** Five module names cannot carry
+   44 sellable families. (The four role cards stay: FF-45-R001 requires four
+   audience journeys, as the landing structure document explains.) The organising
+   idea needs to be what a person gets — the ten section headings used above, which
+   came out of the features themselves rather than being imposed on them.
 
 **Caveat.** The audit is dated 24 October. Group and family counts are stable, but
 individual requirements have moved since, and further feature work merged after it.
 Refresh before anything goes public.
+
+---
+
+## Corrections made on 12 Nov 2026
+
+An independent review of commit 3fa69c3c found these, and each was checked against
+the audit file and the code on `main` before it was changed here:
+
+- **Part 1.** "Source gaps and release boundaries" was translated as "it never
+  guesses". Its text is about showing unavailable actions. The promise now cites
+  the families that do carry it, and the count is 24 requirements, not 36.
+- **FF-03.** "A second factor every time" was wider than the requirement
+  (FF-03-R002: high-risk actions request fresh step-up).
+- **FF-28.** "Only the sender sees it" was wrong. A reply reaches the broadcast's
+  handlers, and a minor's guardians (FF-28-R006, FF-28-R007).
+- **FF-31.** "Deleted means deleted" contradicted FF-31-R008 and FF-31-R011 and the
+  product's own privacy page, which describe recovery windows, backups and
+  seven-year legal records.
+- **FF-40.** "There's a developer API" contradicted the founder decision recorded
+  in `docs/DEVELOPER_API_STATUS.md`.
+- **Counts and the role cards.** "Twelve areas" (it is twelve families in eleven
+  groups), "nine section headings" (ten), and the role-card sentence that the
+  landing structure document had already withdrawn.
+- **Opinions marked as opinions.** The two comparisons with other barn software.
