@@ -280,3 +280,33 @@ def test_a_version_rewritten_whole_with_its_own_hashes_is_still_not_the_one_sent
         assert r.status_code == 409 and r.json()["detail"]["code"] == "agreement_text_integrity_failed"
         assert "15th" not in r.text
     on_mongo(scenario)
+
+
+def test_a_send_record_and_receipt_naming_different_versions_are_not_trusted(on_mongo, ds, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        await db[REQUESTS].insert_one(request_row())
+        await send(api)
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {f"{ENVELOPE_FIELD}.version_id": "atv_some_other_version"}})
+        r = await as_person(db, "owner", path=sent_text())
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "agreement_text_integrity_failed"
+        assert listed_flag(await as_person(db, "owner")) is False
+    on_mongo(scenario)
+
+
+def test_a_sandbox_mode_copy_says_it_went_to_the_test_inbox(on_mongo, ds, monkeypatch):
+    from test_docusign_sending import LIVE_HOSTS
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        await db[REQUESTS].insert_one(request_row())
+        await send(api)                                                    # ds: sandbox mode
+        assert (await as_person(db, "owner", path=sent_text())).json()["test_mode"] is True
+        await db[REQUESTS].insert_one(request_row(rid="req-live"))
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send,signer_document_copies")
+        for key, value in {**LIVE_HOSTS, "DOCUSIGN_LIVE_ENVELOPES_ENABLED": "true"}.items():
+            monkeypatch.setenv(key, value)
+        assert (await send(api, rid="req-live")).status_code == 200
+        assert (await as_person(db, "owner", path=sent_text("req-live"))).json()["test_mode"] is False
+    on_mongo(scenario)

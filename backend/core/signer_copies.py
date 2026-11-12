@@ -10,7 +10,8 @@ the stored text version it was made from, twice: in its send record
 both written by core/docusign_envelopes.send. Both must name the same version
 and hash.
 The copy a person was sent is one actually sent through DocuSign for them to sign (its send record says sent and
-names them as a signer; a sandbox draft envelope never counts):
+names them as a signer; a draft from the older sandbox-envelope route never counts; a sandbox-mode send counts, and
+the reply says it went to the test inbox):
 
 * the request itself, for the adult who is its subject; or
 * their own guardian copy (core/guardian_envelopes), for a minor's agreement.
@@ -42,7 +43,9 @@ def _went_to(row: Dict[str, Any], user_id: str, *, guardian_copy: bool) -> bool:
 
     The send record (docusign_envelopes.send) lists the signers it was sent to; it must name this person. When an
     earlier envelope was adopted and the list is unknown, a guardian copy is its guardian's and the request is its
-    subject's. (The barn's countersigner is also on the list, but My Documents never shows them the request.)
+    subject's. (The barn's countersigner is on the list too; a countersigner holds a management role, which the
+    route refuses, unless their role has changed since, and then they were sent it.) A sandbox-mode send counts, and
+    says so: its email went to the test inbox, not to the person.
     """
     from core import docusign_envelopes as envelopes
     if not user_id or not row.get("provider_envelope_id"):
@@ -144,5 +147,7 @@ async def read(db, *, request: Dict[str, Any], user_id: str) -> Dict[str, Any]:
         "version": row["version"],
         "sha256": row["sha256"],
         "sent_at": (copy.get(envelopes.SEND_FIELD) or {}).get("sent_at"),
+        # Sandbox: DocuSign's email went to the test inbox, not to this person (docusign_envelopes.send).
+        "test_mode": ((copy.get(envelopes.SEND_FIELD) or {}).get("sent") or {}).get("mode") == envelopes.MODE_SANDBOX,
         "text": row["text"],
     }

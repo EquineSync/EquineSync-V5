@@ -44,6 +44,27 @@ test("opening it loads that request's own sent text, shows it exactly, and moves
   expect(screen.getByLabelText("Agreement text").textContent).toBe(TEXT);
   expect(screen.getByText(COPY.sha256)).toBeInTheDocument();
   expect(screen.getByRole("region", { name: "The agreement you were sent: Agreement r1" })).toBeInTheDocument();
+  expect(screen.queryByText(/Test mode/)).toBeNull();
+});
+
+test("a test-mode copy says its email went to the test inbox", async () => {
+  wire([doc("r1", { sent_text_available: true })], () => Promise.resolve({ data: { ...COPY, test_mode: true } }));
+  await show();
+  await act(async () => { fireEvent.click(openButton()); });
+  expect(screen.getByText("Test mode: this copy's email went to the test inbox, not to you.")).toBeInTheDocument();
+});
+
+test("text that arrives after it was hidden doesn't take focus on the next open", async () => {
+  let finish;
+  wire([doc("r1", { sent_text_available: true })], () => new Promise(resolve => { finish = resolve; }));
+  await show();
+  const toggle = openButton();
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);                                              // hidden again before the text arrives
+  await act(async () => { finish({ data: COPY }); });
+  toggle.focus();
+  await act(async () => { fireEvent.click(toggle); });
+  expect(toggle).toHaveFocus();
 });
 
 test("the download is the sent text byte for byte, named for the agreement and its version", async () => {

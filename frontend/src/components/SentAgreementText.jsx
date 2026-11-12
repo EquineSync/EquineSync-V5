@@ -23,6 +23,7 @@ export default function SentAgreementText({ doc }) {
   const [copy, setCopy] = useState(null);
   const heading = useRef(null);
   const justLoaded = useRef(false);
+  const isOpen = useRef(false);
   const regionId = `sent-text-${doc.id}`;
 
   // The toggle stays where it is, so focus never drops while the text loads or after a refusal; once the text first
@@ -36,16 +37,19 @@ export default function SentAgreementText({ doc }) {
 
   const toggle = async () => {
     if (open) {
+      isOpen.current = false;
       setOpen(false);
       return;
     }
+    isOpen.current = true;
     setOpen(true);
     if (copy || loading) return;
     setLoading(true);
     setError(null);
     try {
       const { data } = await api.get(`/owner-portal/documents/${encodeURIComponent(doc.id)}/sent-text`);
-      justLoaded.current = true;
+      // Text that arrives after it was hidden again doesn't take focus on the next open.
+      justLoaded.current = isOpen.current;
       setCopy(data);
     } catch (err) {
       setError(refusalText(err));
@@ -82,6 +86,11 @@ export default function SentAgreementText({ doc }) {
             <h3 ref={heading} tabIndex={-1} className="font-medium text-equine-ink text-[14px] focus:outline-none">
               Version {copy.version}, as sent to you{copy.sent_at ? ` on ${fmtDate(copy.sent_at)}` : ""}
             </h3>
+            {copy.test_mode && (
+              <div className="text-[12.5px] text-equine-inkMuted">
+                Test mode: this copy's email went to the test inbox, not to you.
+              </div>
+            )}
             <div tabIndex={0} aria-label="Agreement text"
               className="whitespace-pre-wrap break-words max-h-96 overflow-y-auto rounded-md border border-equine-hairline bg-white p-3 text-[13.5px] leading-relaxed text-equine-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
               {copy.text}
