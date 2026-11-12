@@ -344,8 +344,17 @@ def test_the_shard_that_builds_the_frontend_carries_the_build_in_its_weight():
 
 def test_an_unmeasured_new_test_file_on_the_build_shard_keeps_the_weights_consistent(monkeypatch):
     """A PR adding a test file does not refresh the times; wherever the file lands, the build test still holds."""
-    durations = cs.load_durations()
-    for name in ("test_aaa_new.py", "test_hhh_new.py", "test_zzz_new.py"):
-        files = cs.test_files() + [f"backend/tests/{name}"]
-        monkeypatch.setattr(cs, "test_files", lambda files=files: files)
-        test_the_shard_that_builds_the_frontend_carries_the_build_in_its_weight()
+    durations, base = cs.load_durations(), cs.test_files()
+    # Unmeasured files all weigh the median, so where one lands depends on where its name sorts: try names
+    # across the alphabet until the plan puts one on the build shard.
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    for n in range(len(letters) ** 2):
+        new = f"backend/tests/test_{letters[n // 26]}{letters[n % 26]}_new.py"
+        files = base + [new]
+        bins = cs.plan(files, durations, 4)
+        if any(new in b and cs.FRONTEND_BUILD_FILES[0] in b for b in bins):
+            break
+    else:
+        pytest.fail("no new file name lands on the build shard")
+    monkeypatch.setattr(cs, "test_files", lambda: files)
+    test_the_shard_that_builds_the_frontend_carries_the_build_in_its_weight()
