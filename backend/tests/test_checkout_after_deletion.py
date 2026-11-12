@@ -558,7 +558,9 @@ def test_an_assisted_deletion_never_touches_pending_items(client, isolated_app_d
                         {"$set": {"stripe_customer_id": "cus_member"}}, upsert=True)
     iid = _item(stripe, customer="cus_member")
     admin = {"Authorization": f"Bearer {create_token(ids['admin'], 'admin', barn_id)}"}
-    client.post(f"/api/account/{ids['member']}/delete", headers=admin, json={"confirm": True})
+    r = client.post(f"/api/account/{ids['member']}/delete", headers=admin, json={"confirm": True})
+    assert r.status_code == 200, r.text            # the assisted deletion went through, not a refusal
+    assert db.users.find_one({"id": ids["member"]})["account_status"] == "deleted"
     assert not [c for c in stripe.calls if c.startswith("invoice_items")] and iid in stripe.items
 
 
@@ -616,13 +618,16 @@ def test_a_plan_with_no_payment_is_ended_without_a_payment_alert(client, isolate
     assert "owner_deleted_payment_at" not in row
 
 
-def test_a_checkout_that_took_no_payment_is_ended_without_a_payment_alert(client, isolated_app_database, stripe):
+@pytest.mark.parametrize("payment_status", ["no_payment_required", "paid"])
+def test_a_checkout_that_took_no_payment_is_ended_without_a_payment_alert(client, isolated_app_database, stripe,
+                                                                          payment_status):
+    """A free trial's $0 first invoice can still report "paid" (review, 12 Nov 2026): no money, no payment alert."""
     db = isolated_app_database
     user = _deleted_owner(client, db)
     sid = f"sub_{uuid.uuid4().hex[:10]}"
     stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "trialing"}
     event = _completed(user, sid, amount=0)
-    event["data"]["object"]["payment_status"] = "no_payment_required"
+    event["data"]["object"]["payment_status"] = payment_status
     assert client.post("/api/webhook/stripe-subscriptions", json=event).status_code == 200
     row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
     assert row["status"] == "canceled" and "owner_deleted_payment_at" not in row

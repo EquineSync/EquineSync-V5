@@ -872,7 +872,9 @@ async def _h_checkout_session_completed(db, event):
             db, owner=owner, barn_id=barn_id, stripe_subscription_id=stripe_subscription_id,
             plan_tier_code=plan_tier_code, customer=_ref_id(session.get("customer")),
             amount_cents=session.get("amount_total"), charged_ts=event.get("created"),
-            paid=(session.get("payment_status") or "paid") == "paid")
+            # A $0 first invoice (a free trial) can report "paid": money taken needs a positive amount too.
+            paid=(session.get("payment_status") or "paid") == "paid" and (session.get("amount_total") is None
+                                                                        or session.get("amount_total") > 0))
 
     # Idempotent path — if a subscription row already exists, ensure barn
     # pointer is repaired (same contract as the 15.A handler).
