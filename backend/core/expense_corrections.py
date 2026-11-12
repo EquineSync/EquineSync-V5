@@ -8,7 +8,8 @@ On:
 * a new expense records who entered it (``entered_by``), how it arrived
   (``entry_source``: ``entered``) and that nobody has reviewed it yet
   (``review_status``: ``unreviewed``);
-* any change to an expense needs a reason. The change is appended to
+* any change to an expense needs a reason and names the version it was made
+  from (``seen_updated_at``); a newer stored version refuses it. The change is appended to
   ``corrections`` (when, who, why, and each changed field before and after)
   and the expense's first-recorded values are kept once in ``original``.
   Neither is ever rewritten or shortened, so a correction cannot erase what
@@ -88,12 +89,25 @@ def correction_fields(existing: Dict[str, Any], data: Dict[str, Any], user: Dict
     return fields
 
 
-def require_seen_version(existing: Dict[str, Any], seen_updated_at: Any) -> None:
-    """A review names the version the reviewer looked at; a newer version is not reviewed by it."""
+_SEEN_REFUSALS = {
+    "review": ("Say which version you reviewed (seen_updated_at).",
+               "This expense changed since you looked at it. Review the current version."),
+    "correction": ("Say which version you are correcting (seen_updated_at).",
+                   "This expense changed since you opened it. Reload and correct the current version."),
+}
+
+
+def require_seen_version(existing: Dict[str, Any], seen_updated_at: Any, action: str = "review") -> None:
+    """A review or correction names the version the person looked at; a newer version is refused.
+
+    A correction made from an older version would stack on a change the person never saw, so two
+    people correcting the same expense cannot silently overwrite each other's reasons.
+    """
+    missing, stale = _SEEN_REFUSALS[action]
     if not isinstance(seen_updated_at, str) or not seen_updated_at:
-        raise HTTPException(422, "Say which version you reviewed (seen_updated_at).")
+        raise HTTPException(422, missing)
     if seen_updated_at != existing.get("updated_at"):
-        raise HTTPException(409, "This expense changed since you looked at it. Review the current version.")
+        raise HTTPException(409, stale)
 
 
 def review_fields(existing: Dict[str, Any], user: Dict[str, Any], *, now: str) -> Dict[str, Any]:

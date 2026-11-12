@@ -56,9 +56,18 @@ def _create(client, who, **data):
     return made.json()
 
 
-def _patch(client, who, record_id, data, reason=None):
+_CURRENT = object()
+
+
+def _patch(client, who, record_id, data, reason=None, seen=_CURRENT):
+    """Correct the version the page shows now, as the page would, unless ``seen`` names another (``None``: none)."""
+    if seen is _CURRENT:
+        listed = client.get("/api/feature-modules/expenses", headers=who)
+        rows = listed.json().get("records", []) if listed.status_code == 200 else []
+        seen = next((row.get("updated_at") for row in rows if row.get("id") == record_id), None)
     return client.patch(f"{RECORDS}/{record_id}", headers=who,
-                        json={"data": data, **({"reason": reason} if reason is not None else {})})
+                        json={"data": data, **({"reason": reason} if reason is not None else {}),
+                              **({"seen_updated_at": seen} if seen is not None else {})})
 
 
 def _stored(db, record_id):
@@ -516,3 +525,73 @@ def test_an_original_amount_at_the_report_limit_still_reads():
     assert original_amount_cents({"original": {"amount": "90071992547409.91"}}) == MAX_CENTS
     assert original_amount_cents({"original": {"amount": "90071992547409.92"}}) is None
     assert original_amount_cents({"original": {"amount": "-90071992547409.91"}}) == -MAX_CENTS
+
+
+# ---------------- slice C: a correction names the version it was made from ----------------
+
+def test_a_correction_from_an_older_version_is_refused_and_writes_nothing(client, barn, on):
+    db, people = barn
+    made = _create(client, people["manager"])
+    opened = _stored(db, made["id"])["updated_at"]          # both people open the same version
+    assert _patch(client, people["manager"], made["id"], {"amount": 30}, "typo", seen=opened).status_code == 200
+    before = _stored(db, made["id"])
+    stale = _patch(client, people["owner"], made["id"], {"amount": 31}, "receipt says 31", seen=opened)
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == "This expense changed since you opened it. Reload and correct the current version."
+    assert _stored(db, made["id"]) == before                # no second correction stacked on the first
+    assert len(before["corrections"]) == 1 and before["data"]["amount"] == 30
+
+
+@pytest.mark.parametrize("seen", [None, "", 7])
+def test_a_correction_must_name_the_version_it_was_made_from(client, barn, on, seen):
+    db, people = barn
+    made = _create(client, people["manager"])
+    before = _stored(db, made["id"])
+    body = {"data": {"amount": 30}, "reason": "typo", **({} if seen is None else {"seen_updated_at": seen})}
+    refused = client.patch(f"{RECORDS}/{made['id']}", headers=people["manager"], json=body)
+    assert refused.status_code == 422
+    assert _stored(db, made["id"]) == before
+
+
+def test_an_expense_carrying_corrections_keeps_the_version_rule_with_the_switch_off(client, barn, on, monkeypatch):
+    db, people = barn
+    made = _create(client, people["manager"])
+    opened = _stored(db, made["id"])["updated_at"]
+    assert _patch(client, people["manager"], made["id"], {"amount": 30}, "typo", seen=opened).status_code == 200
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    before = _stored(db, made["id"])
+    assert _patch(client, people["owner"], made["id"], {"amount": 31}, "again", seen=opened).status_code == 409
+    assert _patch(client, people["owner"], made["id"], {"amount": 31}, "again", seen=None).status_code == 422
+    assert _stored(db, made["id"]) == before
+    assert _patch(client, people["owner"], made["id"], {"amount": 31}, "receipt says 31").status_code == 200
+
+
+def test_switch_off_an_uncorrected_expense_ignores_the_version(client, barn, monkeypatch):
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    db, people = barn
+    made = _create(client, people["manager"])
+    assert _patch(client, people["manager"], made["id"], {"amount": 30}, seen="an older version").status_code == 200
+    stored = _stored(db, made["id"])
+    assert stored["data"]["amount"] == 30 and "seen_updated_at" not in stored and "corrections" not in stored
+
+
+def test_other_modules_ignore_the_version_field(client, barn, on):
+    db, people = barn
+    made = client.post("/api/feature-modules/competitions/records", headers=people["manager"],
+                       json={"data": {"show_name": "Autumn Classic", "entry_status": "planning"}})
+    assert made.status_code == 200, made.text
+    changed = client.patch(f"/api/feature-modules/competitions/records/{made.json()['id']}", headers=people["manager"],
+                           json={"data": {"entry_status": "submitted"}, "seen_updated_at": "an older version"})
+    assert changed.status_code == 200, changed.text
+    stored = db.show_entries.find_one({"id": made.json()["id"]}, {"_id": 0})
+    assert stored["data"]["entry_status"] == "submitted"
+    assert not {"seen_updated_at", "corrections", "original", "review_status"} & set(stored)
+
+
+def test_the_expense_list_says_corrections_are_on_only_when_they_are(client, barn, monkeypatch):
+    db, people = barn
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    off = client.get("/api/feature-modules/expenses", headers=people["manager"]).json()
+    assert "corrections_enabled" not in off
+    monkeypatch.setenv("FINANCE_FEATURES", "expense_corrections")
+    assert client.get("/api/feature-modules/expenses", headers=people["manager"]).json()["corrections_enabled"] is True
