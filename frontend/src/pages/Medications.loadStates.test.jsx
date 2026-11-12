@@ -46,6 +46,7 @@ test("a refusal of the prescriptions is said in neutral words, with nothing to t
     : Promise.reject({ response: { status: 404 } })));
   await act(async () => { render(<Medications />); });
   expect(screen.getByTestId("med-prescriptions-refused")).toHaveTextContent(/^Active prescriptions aren't available to you\.$/);
+  expect(screen.queryByText("No active medication templates.")).toBeNull();
   expect(screen.queryByText(/connection/)).toBeNull();
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 });
