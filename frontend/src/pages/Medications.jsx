@@ -5,6 +5,7 @@ import { Pill, Check, CheckCircle2, AlertTriangle, Clock } from "lucide-react";
 import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
 import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
 import { amountMatcher, localNow, plannedAmount, useDoseOutcomes, withZone } from "../lib/doseOutcomes";
+import { failureKind } from "../lib/readFailure";
 
 const capitalised = (word) => word.charAt(0).toUpperCase() + word.slice(1);
 // The queue's states in words, as Today's badges say them (components/today/SyncBadges.jsx). Held and failed records
@@ -201,7 +202,7 @@ export default function Medications() {
       .get("/task-templates?category=medication&active=true")
       .then((r) => { if (live) setActiveTemplates(r.data.items || []); })
       // FF-10-R009: a failed read says so; it is never "No active medication templates."
-      .catch(() => { if (live) setTemplatesFailed(true); });
+      .catch((err) => { if (live) setTemplatesFailed(failureKind(err)); });
     return () => { live = false; };
   }, [templatesAttempt]);
 
@@ -255,7 +256,11 @@ export default function Medications() {
 
         <Card data-testid="med-prescriptions-card">
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Active prescriptions</h2>
-          {templatesFailed ? (
+          {templatesFailed === "refused" ? (
+            <div role="status" className="text-equine-inkMuted text-[13px] py-4" data-testid="med-prescriptions-refused">
+              Active prescriptions aren't available to you.
+            </div>
+          ) : templatesFailed ? (
             <div role="alert" className="text-equine-clay text-[13px] py-4 flex items-center gap-3 flex-wrap" data-testid="med-prescriptions-failed">
               Active prescriptions could not be loaded. Check your connection before assuming there are none.
               <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setTemplatesAttempt((n) => n + 1)}>Try again</button>

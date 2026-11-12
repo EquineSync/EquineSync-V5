@@ -76,3 +76,27 @@ test("an answer from before Try again never replaces the newer one", async () =>
   await act(async () => { stale({ data: [{ id: "i-old", horse_name: "Comet", title: "Old cut", status: "active" }] }); });
   expect(screen.queryByText(/Old cut/)).toBeNull();
 });
+
+test("a refusal is said in neutral words: no connection hint, no reason, nothing to try again", async () => {
+  const refused = () => Promise.reject({ response: { status: 403, data: { detail: "Health records are for barn staff" } } });
+  serve({ "/vet-records": refused, "/tasks": refused, "/horses": refused });
+  await mount();
+  expect(screen.getByTestId("health-refused-vet-records")).toHaveTextContent(/^These vet records aren't available to you\.$/);
+  expect(screen.getByTestId("health-refused-visits")).toBeInTheDocument();
+  expect(screen.getByText("Not available")).toBeInTheDocument();
+  expect(screen.getByTestId("health-refused-horses")).toHaveTextContent("Horse names aren't available to you");
+  expect(screen.queryByText(/connection/)).toBeNull();
+  expect(screen.queryByText(/barn staff/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.queryByText("No vet records yet.")).toBeNull();
+});
+
+test("each section says its own: one refused, another failed", async () => {
+  serve({ "/vet-records": () => Promise.reject({ response: { status: 403 } }), "/injuries": down });
+  await mount();
+  expect(screen.getByTestId("health-refused-vet-records")).toBeInTheDocument();
+  expect(screen.queryByTestId("health-failed-vet-records")).toBeNull();
+  expect(screen.getByTestId("health-failed-injuries")).toHaveTextContent("Check your connection");
+  expect(screen.queryByTestId("health-refused-injuries")).toBeNull();
+  expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);   // only the failed read offers one
+});
