@@ -118,3 +118,14 @@ def test_a_change_the_route_would_refuse_is_refused_before_the_claim(client, iso
     assert db[COMMAND_RECEIPTS].count_documents({}) == 0
     reopened = _editor(client, {"request_id": rid, "status": "in_progress"}, "lows-editor-reopen-0001")
     assert reopened.status_code == 200, reopened.text                     # a real transition still goes through
+
+
+@pytest.mark.parametrize("note", ["Seen by the vet.", None], ids=["note", "null_clears"])
+def test_a_note_at_the_current_status_is_a_change(client, isolated_app_database, note):
+    """Saving a note without moving the status is a change (the route takes it), not "No editable changes"."""
+    db = isolated_app_database
+    rid = _world(client, db)
+    db.service_requests.update_one({"id": rid}, {"$set": {"staff_note": "An earlier note."}})
+    got = _editor(client, {"request_id": rid, "status": "new", "staff_note": note}, "lows-editor-same-note-0001")
+    assert got.status_code == 200, got.text
+    assert (_row(db, rid)["status"], _row(db, rid)["staff_note"]) == ("new", note)
