@@ -13,7 +13,6 @@ import pytest
 
 from _signup_fixtures import signup_fields
 from core.billing_workspace import personal_workspace_id
-from routes.account import cancel_idempotency_key
 
 
 class _FakeSubscriptions:
@@ -94,7 +93,8 @@ def test_a_plan_that_can_still_charge_is_cancelled_at_stripe_then_the_account_is
     [call] = stripe_fake["subs"].cancels
     assert call["id"] == sid
     assert call["params"]["invoice_now"] is False and call["params"]["prorate"] is False      # no refund, no proration
-    assert call["options"] == {"idempotency_key": cancel_idempotency_key(user["id"], sid)}
+    # The key is built from the user and the subscription (lead, 12 Nov 2026), so a retry never cancels twice.
+    assert call["options"] == {"idempotency_key": f"account-delete-cancel:{user['id']}:{sid}"}
     assert _deleted(db, user)
     row = db.subscriptions.find_one({"id": sid}, {"_id": 0})
     assert row["status"] == "canceled" and row["canceled_reason"] == "account_deleted"
