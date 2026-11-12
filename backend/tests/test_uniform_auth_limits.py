@@ -822,6 +822,33 @@ def test_a_failed_ttl_index_is_tried_again_after_its_window_not_on_every_request
     assert attempts == [1000.0, 1000.0 + auth_abuse.INDEX_RETRY_SECONDS] and "limits_db" in auth_abuse._indexed
 
 
+def test_an_attempt_that_never_answers_counts_as_failed_and_frees_the_next(monkeypatch):
+    """A store that stalls without answering (no socket timeout is set) can't hold the claim for good: past
+    INDEX_ATTEMPT_SECONDS the attempt counts as failed, and the next comes a window later."""
+    now = [1000.0]
+    monkeypatch.setattr(auth_abuse, "_seconds", lambda: now[0])
+    monkeypatch.setattr(auth_abuse, "_indexed", set())
+    monkeypatch.setattr(auth_abuse, "_index_retry_at", {})
+    monkeypatch.setattr(auth_abuse, "_index_trying", set())
+    monkeypatch.setattr(auth_abuse, "INDEX_ATTEMPT_SECONDS", 0.05)
+    attempts = []
+
+    class Rows:
+        async def create_index(self, *args, **kwargs):
+            attempts.append(now[0])
+            await asyncio.Event().wait()                                    # never answers
+
+    class Store:
+        name = "limits_db"
+
+        def __getitem__(self, _):
+            return Rows()
+    store = Store()
+    asyncio.run(asyncio.wait_for(auth_abuse.ensure_indexes(store), 5))    # returns: the stalled attempt gave up
+    assert "limits_db" not in auth_abuse._index_trying and "limits_db" not in auth_abuse._indexed
+    assert auth_abuse._index_retry_at["limits_db"] == 1000.0 + auth_abuse.INDEX_RETRY_SECONDS
+
+
 def test_a_slow_attempt_is_the_only_one_and_its_window_starts_when_it_fails(monkeypatch):
     """However long a store takes to answer, requests meanwhile don't start a second attempt; and a failure that took
     most of a window still waits a whole window before the next."""
@@ -847,8 +874,13 @@ def test_a_slow_attempt_is_the_only_one_and_its_window_starts_when_it_fails(monk
             def __getitem__(self, _):
                 return Rows()
         store = Store()
+        async def started(count):   # the attempt runs in wait_for's own task, a turn or two later
+            for _ in range(20):
+                if len(attempts) >= count:
+                    return
+                await asyncio.sleep(0)
         first = asyncio.create_task(auth_abuse.ensure_indexes(store))
-        await asyncio.sleep(0)
+        await started(1)
         now[0] += auth_abuse.INDEX_RETRY_SECONDS + 100                      # still waiting, past a whole window
         try:   # bounded: a second attempt would wait on the same slow store
             await asyncio.wait_for(auth_abuse.ensure_indexes(store), 1)
@@ -864,7 +896,7 @@ def test_a_slow_attempt_is_the_only_one_and_its_window_starts_when_it_fails(monk
         now[0] = failed_at + auth_abuse.INDEX_RETRY_SECONDS
         answer.clear()
         second = asyncio.create_task(auth_abuse.ensure_indexes(store))
-        await asyncio.sleep(0)
+        await started(2)
         assert attempts == [1000.0, failed_at + auth_abuse.INDEX_RETRY_SECONDS]
         answer.set()
         await second

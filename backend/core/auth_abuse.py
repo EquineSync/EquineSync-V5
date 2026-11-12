@@ -27,6 +27,7 @@ read or written, the request is allowed and logged: a database blip must not blo
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import ipaddress
@@ -156,6 +157,7 @@ def _aware(value: datetime) -> datetime:
 _indexed: set = set()
 _index_retry_at: dict = {}
 _index_trying: set = set()   # databases with an attempt in flight
+INDEX_ATTEMPT_SECONDS = 60   # an attempt that hasn't answered by then counts as failed, so a stalled one can't hold the claim
 INDEX_RETRY_SECONDS = 300   # after a failed attempt, the next one waits this long: one try per window, not per request
 
 
@@ -175,7 +177,7 @@ async def ensure_indexes(db) -> None:
         return
     _index_trying.add(name)
     try:
-        await db[COLLECTION].create_index([("expires_at", 1)], expireAfterSeconds=0)
+        await asyncio.wait_for(db[COLLECTION].create_index([("expires_at", 1)], expireAfterSeconds=0), INDEX_ATTEMPT_SECONDS)
     except Exception:  # noqa: BLE001
         _index_retry_at[name] = _seconds() + INDEX_RETRY_SECONDS   # the window starts when the attempt fails
         logger.warning("auth_abuse: recovery-limit TTL index not made; tried again in %ss", INDEX_RETRY_SECONDS,
