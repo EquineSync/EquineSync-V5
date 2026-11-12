@@ -108,6 +108,13 @@ MODERN_STRIPE_PLAN_TIERS = {
     "trainer_lesson_15",
     "trainer_lesson_50",
 }
+FREE_SIGNUP_TIERS = {"free", "service_provider_free"}
+# P1 (lead, 12 Nov 2026): a sign-up is never stored in an entitlement-active status without Stripe. Every paid tier
+# Stripe Checkout does not sell (today the Phase 14 marketplace tiers owner_rider, trainer_provider, barn_facility,
+# whose local seven-day no-card trial nothing ended and whose checkout is 410) is refused, for every role and path.
+RETIRED_SIGNUP_TIERS = frozenset(MARKETPLACE_TIERS - MODERN_STRIPE_PLAN_TIERS - FREE_SIGNUP_TIERS)
+RETIRED_TIER_DETAIL = {"code": "plan_retired",
+                       "message": "That plan is no longer offered. Choose a current plan to create your account."}
 
 
 # ---------------- helpers ----------------
@@ -700,20 +707,13 @@ def build_router(db) -> APIRouter:
             raise HTTPException(422, paywall_gate.SIGNUP_DETAIL)
         chosen_tier = body.tier or paywall_gate.default_signup_tier(role, enrollment_path)
         is_modern_stripe_plan = chosen_tier in MODERN_STRIPE_PLAN_TIERS
-        is_paid = chosen_tier not in {"free", "service_provider_free"}
-        # Legacy Phase 14 marketplace tiers used a local 7-day no-card trial.
-        # Modern subscription plans must complete Stripe Checkout first; Stripe
-        # owns the 14-day trial/payment state after checkout.session.completed.
-        if is_modern_stripe_plan:
-            sub_status = "pending_payment"
-            trial_expires_at = None
-        elif is_paid:
-            sub_status = "trialing"
-            from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-            trial_expires_at = (_dt.now(_tz.utc) + _td(days=7)).isoformat()
-        else:
-            sub_status = "free"
-            trial_expires_at = None
+        # A paid plan is a Stripe Checkout plan: the account waits at "pending_payment" and Stripe owns the trial and
+        # payment state after checkout.session.completed. Any other paid tier is refused (RETIRED_SIGNUP_TIERS); the
+        # limited-trial paths included, which the paywall gate's own refusal spares.
+        if chosen_tier not in FREE_SIGNUP_TIERS and not is_modern_stripe_plan:
+            raise HTTPException(422, RETIRED_TIER_DETAIL)
+        sub_status = "pending_payment" if is_modern_stripe_plan else "free"
+        trial_expires_at = None
         user = {
             "id": new_id(),
             "email": body.email.lower(),
@@ -755,7 +755,7 @@ def build_router(db) -> APIRouter:
             ),
             "subscription_status": sub_status,
             "trial_expires_at": trial_expires_at,
-            "trial_used": is_paid and not is_modern_stripe_plan,
+            "trial_used": False,
             "signup_source": "marketplace",
             "created_at": now_iso(),
         }

@@ -145,7 +145,7 @@ def test_checkout_paid_returns_stripe_url():
     """Phase 15.G: legacy /api/membership/checkout returns 410 Gone.
     Paid checkout now flows through /api/subscriptions/checkout.
     """
-    p = _payload("horse_owner", tier="owner_rider")
+    p = _payload("horse_owner")
     r = requests.post(f"{API}/auth/signup", json=p, timeout=15)
     assert r.status_code == 200
     token = r.json()["token"]

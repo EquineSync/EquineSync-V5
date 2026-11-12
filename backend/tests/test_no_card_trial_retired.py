@@ -3,7 +3,10 @@
 POST /membership/start-trial set the user row to "trialing" with no card, and nothing ended it. Every reader prefers
 ``subscription_plan_code``, so the plan the account signed up for read as trialing: a Premium provider awaiting
 Checkout became Premium, an owner plan read as paid, a limited trial was lifted for good. The route now answers 410
-for everyone and writes nothing. The real application over a real MongoDB; synthetic people only.
+for everyone and writes nothing. Sign-up likewise refuses every paid tier Stripe Checkout does not sell (the legacy
+marketplace tiers, whose local no-card trial nothing ended), for every role and path, the limited trial included.
+The start-trial tests run the real application over a real MongoDB; the sign-up tests the in-process auth harness
+(tests/test_signup_profile_types.py). Synthetic people only.
 """
 from __future__ import annotations
 
@@ -14,8 +17,11 @@ import pytest
 from _signup_fixtures import signup_fields
 from core import limited_trial
 from core import provider_entitlements as pe
+from core import paywall_gate
+from core import signup_profile_types as pt
 from core.entitlements import is_entitlement_active_status
-from test_signup_profile_types import DECIDED, _age_birthdate
+from routes.auth import FREE_SIGNUP_TIERS, MODERN_STRIPE_PLAN_TIERS, RETIRED_SIGNUP_TIERS
+from test_signup_profile_types import DECIDED, _age_birthdate, _client as _harness, _post
 
 LEGACY_TIERS = ("owner_rider", "trainer_provider", "barn_facility")
 
@@ -96,3 +102,62 @@ def test_a_limited_trial_stays_limited(client, isolated_app_database):
 def test_start_trial_still_needs_a_signed_in_account(client, isolated_app_database):
     r = client.post("/api/membership/start-trial", json={"tier": "owner_rider", "origin_url": "http://localhost:3000"})
     assert r.status_code == 401, r.text
+
+
+# --- sign-up never stores a paid tier without Stripe ----------------------------------------------------------------
+
+def test_the_retired_tiers_are_the_three_legacy_ones():
+    assert RETIRED_SIGNUP_TIERS == frozenset(LEGACY_TIERS)
+
+
+@pytest.mark.parametrize("tier", LEGACY_TIERS)
+@pytest.mark.parametrize("profile_type", pt.PROFILE_TYPE_IDS)
+def test_every_profile_type_is_refused_a_legacy_tier_and_nothing_is_stored(monkeypatch, profile_type, tier):
+    monkeypatch.delenv(paywall_gate.DISABLE_ENV, raising=False)
+    client, db = _harness()
+    r = _post(client, profile_type, tier=tier)
+    assert r.status_code == 422, r.text
+    # A public horse-owner sign-up meets the paywall gate's own refusal first; every other path, the limited
+    # trials included, meets this one.
+    ptype = pt.get(profile_type)
+    gated_owner = ptype.role == "horse_owner" and ptype.posture != pt.POSTURE_LIMITED_TRIAL
+    retired = {"code": "plan_retired",
+               "message": "That plan is no longer offered. Choose a current plan to create your account."}
+    assert r.json()["detail"] == (paywall_gate.SIGNUP_DETAIL if gated_owner else retired)
+    assert db.users.rows == []
+
+
+@pytest.mark.parametrize("tier", LEGACY_TIERS)
+def test_with_the_paywall_gate_off_a_horse_owner_is_still_refused(monkeypatch, tier):
+    monkeypatch.setenv(paywall_gate.DISABLE_ENV, "1")
+    client, db = _harness()
+    r = _post(client, "horse_owner", tier=tier)
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "plan_retired", r.text
+    assert db.users.rows == []
+
+
+PLAN_FOR_TYPE = {"horse_owner": "individual_owner", "horse_trainer": "trainer_no_lesson",
+                 "equine_facility_owner": "starter_barn", "farrier": "service_provider_premium"}
+
+
+@pytest.mark.parametrize("profile_type,tier", sorted(PLAN_FOR_TYPE.items()))
+def test_a_stripe_checkout_plan_still_signs_up_awaiting_payment(monkeypatch, profile_type, tier):
+    monkeypatch.delenv(paywall_gate.DISABLE_ENV, raising=False)
+    assert tier in MODERN_STRIPE_PLAN_TIERS
+    client, db = _harness()
+    r = _post(client, profile_type, tier=tier)
+    assert r.status_code == 200, r.text
+    row = db.users.rows[-1]
+    assert (row["subscription_status"], row["trial_expires_at"], row["trial_used"]) == ("pending_payment", None, False)
+
+
+@pytest.mark.parametrize("profile_type,tier", [("farrier", "service_provider_free"),
+                                               ("prospective_horse_owner", None), ("rider_lesson_participant", None)])
+def test_a_free_sign_up_stays_free(monkeypatch, profile_type, tier):
+    monkeypatch.delenv(paywall_gate.DISABLE_ENV, raising=False)
+    client, db = _harness()
+    r = _post(client, profile_type, **({"tier": tier} if tier else {}))
+    assert r.status_code == 200, r.text
+    row = db.users.rows[-1]
+    assert row["membership_tier"] in FREE_SIGNUP_TIERS
+    assert (row["subscription_status"], row["trial_expires_at"], row["trial_used"]) == ("free", None, False)
