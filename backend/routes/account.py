@@ -76,6 +76,12 @@ FACILITY_PLAN_MESSAGE = ("You pay for your barn's EquineSync plan, so your accou
 CANCEL_UNAVAILABLE_MESSAGE = ("Your plan can't be cancelled in the app right now, so your account was not deleted. Email "
                               "support@equine-sync.com to cancel your plan and delete your account.")
 REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE = "subscription_cancel_unavailable"
+# The same two refusals as read on the page before the person has tried anything (money review, 12 Nov 2026).
+FACILITY_PLAN_CHECK_MESSAGE = ("You pay for your barn's EquineSync plan, so your account can't be deleted yet. Email "
+                               "support@equine-sync.com to move the barn's billing or end its plan, then delete your "
+                               "account.")
+CANCEL_UNAVAILABLE_CHECK_MESSAGE = ("Your plan can't be cancelled in the app right now, so your account can't be deleted "
+                                    "here yet. Email support@equine-sync.com to cancel your plan and delete your account.")
 STORE_ACK_MESSAGE = ("Your App Store or Google Play subscription keeps charging until you cancel it there. "
                      "Confirm that you have read this to delete your account.")
 
@@ -188,12 +194,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         gate = await deletion_gate(db, user)
         billing = await deletion_billing_state(db, user)
         if gate["decision"] == "allow" and billing["facility"]:
-            return {"decision": "block", "reason_code": REASON_FACILITY_PLAN_PAYER, "message": FACILITY_PLAN_MESSAGE,
+            return {"decision": "block", "reason_code": REASON_FACILITY_PLAN_PAYER, "message": FACILITY_PLAN_CHECK_MESSAGE,
                     **billing["summary"]}
         cancel_available = stripe_live_session_enabled("portal")
         if gate["decision"] == "allow" and billing["stripe"] and not cancel_available:
             return {"decision": "block", "reason_code": REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE,
-                    "message": CANCEL_UNAVAILABLE_MESSAGE, **billing["summary"]}
+                    "message": CANCEL_UNAVAILABLE_CHECK_MESSAGE, **billing["summary"]}
         return {"decision": gate["decision"], "reason_code": gate["reason_code"], "message": gate["message"],
                 **billing["summary"]}
 

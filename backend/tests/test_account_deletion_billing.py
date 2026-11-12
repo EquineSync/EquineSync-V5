@@ -181,6 +181,7 @@ def test_a_live_key_without_the_self_service_switch_cancels_nothing_and_deletes_
     monkeypatch.delenv("STRIPE_LIVE_PORTAL_ENABLED", raising=False)
     check = client.get("/api/account/deletion-check", headers=headers).json()
     assert check["decision"] == "block" and check["reason_code"] == "subscription_cancel_unavailable"
+    assert check["message"].startswith("Your plan can't be cancelled in the app right now, so your account can't be deleted")
     r = _delete(client, headers)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_cancel_unavailable"
     # Nobody can cancel in the app here, so the words send the person to support, not to Billing.
@@ -301,6 +302,7 @@ def test_a_barn_plan_the_person_paid_for_is_never_cancelled_and_stops_the_deleti
     assert check["decision"] == "block" and check["reason_code"] == "facility_plan_payer"
     assert check["facility_plans"] == [{"plan_tier_code": "individual_owner", "status": "active"}]
     assert check["plans_to_cancel"] == []                    # never offered for cancellation as the person's own
+    assert check["message"].startswith("You pay for your barn's EquineSync plan, so your account can't be deleted yet.")
     r = _delete(client, headers)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "facility_plan_payer"
     assert stripe_fake["subs"].cancels == [] and not _deleted(db, user)
