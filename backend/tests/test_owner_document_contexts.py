@@ -381,3 +381,29 @@ def test_off_nothing_changes_and_no_other_barn_is_put_to_the_gate(on_mongo, monk
         assert r.status_code == 404 and r.json()["detail"] == "Not found"
         assert asked == []
     on_mongo(scenario)
+
+
+def test_working_in_another_barn_an_unpaid_private_home_is_judged_as_home_and_left_out(on_mongo, monkeypatch):
+    """A switch home puts the person back in their private workspace, where an unpaid owner plan meets the paywall
+    (402). Probed from West, home is judged the same way (its own role and workspace), not as a barn workspace."""
+    monkeypatch.setenv("COMMS_FEATURES", ON + ",signer_document_copies")
+    monkeypatch.delenv("PAYWALL_GATE_DISABLED", raising=False)
+
+    async def scenario(db, api):
+        from core.billing_workspace import personal_workspace_id
+        await other_barns(db)
+        home = personal_workspace_id({"id": "owner"})
+        await db.users.update_one({"id": "owner"}, {"$set": {
+            "barn_id": home, "workspace": "private", "signup_source": "marketplace",
+            "subscription_plan_code": "individual_owner"}})
+        await db[REQUESTS].insert_one(request_row("own-1", barn_id=home))
+
+        async def from_west():
+            body = (await call(db, "owner", active="west")).json()
+            card = (await call(db, "owner", path=sent_text("own-1", home), active="west")).json()["detail"]
+            return ([b["barn_id"] for b in body["barns"]], body["withheld_barns"],
+                    "own-1" in [d["id"] for d in body["documents"]], card["code"] if isinstance(card, dict) else card)
+        assert await from_west() == (["west"], 1, False, "Not found")
+        monkeypatch.setenv("PAYWALL_GATE_DISABLED", "1")                # the paywall is what refused it
+        assert await from_west() == (["west", home], 0, True, "not_sent_to_you")
+    on_mongo(scenario)

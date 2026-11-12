@@ -88,7 +88,7 @@ export default function OwnerDocuments() {
           <ShieldCheck className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
           <div className="text-[13px] text-equine-inkMuted leading-relaxed">
             {barns
-              ? "These are the documents each of your barns has shared with you, grouped by the barn that asked."
+              ? "These are the documents your barns have shared with you, grouped by the barn that asked."
               : "These are the documents your barn has shared with you."} Sending a document for signature isn't available here yet.
           </div>
         </div>

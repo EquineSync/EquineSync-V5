@@ -72,23 +72,48 @@ def clean(*, purpose: Optional[str], due_at: Optional[str], expires_at: Optional
     return out
 
 
+def _as_switched_to(user: Dict[str, Any], barn_id: str, role: Optional[str]) -> Dict[str, Any]:
+    """The person as core/active_barn.apply_active_barn leaves them after a switch into ``barn_id``: home is home again
+    (its own role and workspace, so a private workspace still meets its paywall), any other barn is that barn's id,
+    the role held there and workspace "barn"."""
+    probe = dict(user)
+    probe.pop("active_membership_id", None)
+    home = user.get("home_barn_id") or user.get("barn_id")
+    if barn_id == home:
+        probe.update(barn_id=home, role=user.get("home_role") or role or user.get("role"),
+                     workspace=user["home_workspace"] if "home_workspace" in user else user.get("workspace"))
+    else:
+        probe.update(barn_id=barn_id, role=role or user.get("role"), workspace="barn")
+    return probe
+
+
 async def _gate_refuses(db, user: Dict[str, Any], barn_id: str, role: Optional[str]) -> bool:
     """Whether the facility gate would refuse this person a read in ``barn_id``, as it would after a switch into it
-    (core/active_barn.apply_active_barn: that barn's id, their role there). No request: the gate's answer for a read.
-    Only a refusal counts; any other error (a barn that cannot be read) is raised."""
+    (:func:`_as_switched_to`). No request: the gate's answer for a read. Only the gate's own refusal counts; any other
+    error (a barn that cannot be read) is raised."""
     from fastapi import HTTPException
     from core.tenancy import make_require_active_facility
     gate = make_require_active_facility(db, lambda: None)
     try:
-        await gate(user={**user, "barn_id": barn_id, "role": role or user.get("role")}, request=None)
+        await gate(user=_as_switched_to(user, barn_id, role), request=None)
     except HTTPException:
         return True
     return False
 
 
-async def owner_barns(db, user: Dict[str, Any], roles: Iterable[str]) -> List[Dict[str, Any]]:
-    """The barns of :func:`owner_barn_list` that may be read."""
-    return (await owner_barn_list(db, user, roles))[0]
+async def _other_entries(db, user: Dict[str, Any], roles: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    """{barn_id: barns_for entry} for each barn other than the active one where this person holds one of ``roles``.
+    A failed membership read is raised."""
+    from core.active_barn import barns_for
+    from core.tenancy import resolve_barn_id
+    roles = set(roles)
+    active = resolve_barn_id(user)
+    out: Dict[str, Dict[str, Any]] = {}
+    for entry in await barns_for(db, user, strict=True):
+        barn_id = entry.get("barn_id")
+        if barn_id and barn_id != active and entry.get("role") in roles:
+            out.setdefault(barn_id, entry)
+    return out
 
 
 async def owner_barn_list(db, user: Dict[str, Any], roles: Iterable[str]) -> Tuple[List[Dict[str, Any]], int]:
@@ -97,26 +122,20 @@ async def owner_barn_list(db, user: Dict[str, Any], roles: Iterable[str]) -> Tup
 
     The active barn is always included: the route and its gate have already checked it. A failed read of the other
     memberships, or of another barn's status, is raised, not narrowed: each caller decides what a failure means."""
-    from core.active_barn import barns_for
     from core.tenancy import find_barn_doc, resolve_barn_id
-    roles = set(roles)
     active = resolve_barn_id(user)
-    entries = await barns_for(db, user, strict=True)
-    out: Dict[str, Dict[str, Any]] = {}
+    out: List[Dict[str, Any]] = []
     withheld = 0
-    for entry in entries:
-        barn_id = entry.get("barn_id")
-        if not barn_id or barn_id == active or entry.get("role") not in roles or barn_id in out:
-            continue
+    for barn_id, entry in (await _other_entries(db, user, roles)).items():
         if await _gate_refuses(db, user, barn_id, entry.get("role")):
             withheld += 1
             continue
-        out[barn_id] = {"barn_id": barn_id, "name": entry.get("name"), "active": False}
+        out.append({"barn_id": barn_id, "name": entry.get("name"), "active": False})
     try:
         active_name = (await find_barn_doc(db, active, {"_id": 0, "name": 1}) or {}).get("name")
     except Exception:
         active_name = None
-    return [{"barn_id": active, "name": active_name, "active": True}, *out.values()], withheld
+    return [{"barn_id": active, "name": active_name, "active": True}, *out], withheld
 
 
 async def read_barn(db, user: Dict[str, Any], requested: Optional[str], roles: Iterable[str]) -> Optional[str]:
@@ -131,10 +150,12 @@ async def read_barn(db, user: Dict[str, Any], requested: Optional[str], roles: I
     if not enabled():
         return None
     try:
-        barns = await owner_barns(db, user, roles)
+        entry = (await _other_entries(db, user, roles)).get(requested)
+        if not entry or await _gate_refuses(db, user, requested, entry.get("role")):
+            return None
     except Exception:
-        return None  # a membership check that cannot be read refuses
-    return requested if any(b["barn_id"] == requested for b in barns) else None
+        return None  # a membership or barn check that cannot be read refuses
+    return requested
 
 
 async def requester_names(db, rows: Iterable[Dict[str, Any]]) -> Dict[str, str]:
