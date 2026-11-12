@@ -14,7 +14,7 @@ treated as live and available. Nothing here is hedged for promotion state.
 **What this document is.** The left column is how a feature is named today — precise,
 and unusable in front of a customer. The right column is what a person gets. Nothing
 in the right column was meant to be invented: each line paraphrases the requirement
-titles in that family. A paraphrase rounds things off, and two independent reviews
+titles in that family. A paraphrase rounds things off, and independent reviews
 found rows that said more than their requirement does. Those rows are corrected
 and listed at the end. Rows not listed there have not all been compared with the
 requirement text, so compare a row with its requirement before it becomes public
@@ -43,12 +43,12 @@ promise too, but it comes from different requirements, named in its row:
 | Recorded as | What it means to a person |
 |---|---|
 | Visible entry and safe return (×12) | Each of these areas has an obvious way in, and a way back out that doesn't lose what you were doing. |
-| Interruption, concurrency and exact effects (×12) | If you're interrupted halfway, or two people act at the same time, the result is defined. No silent double-booking, no lost entry, no two people giving the same dose. |
-| No invented facts (FF-06, FF-16, FF-24, FF-37 and FF-38; see point 2 under "What this changes about the page") | Where the system doesn't know something, it tells you. It does not fill the gap with a guess. |
+| Interruption, concurrency and exact effects (×12) | If you're interrupted halfway, or two people act at the same time, the result is defined. No silent double-booking, no lost entry, no dose recorded twice. |
+| No invented facts (the seven families listed in point 2 under "What this changes about the page") | Where the system doesn't know something, it tells you. It does not fill the gap with a guess. |
 
-The first two repeat in the same twelve families, which sit in three groups: the
-horse's record, care, and facilities. They are promises about those areas, not
-about every screen in the product.
+The first two repeat in the same twelve families: twelve of the seventeen in three
+of the plan's groups, which the audit calls HLC, Care and Facilities. They are
+promises about those twelve families, not about every screen in the product.
 
 **Not a promise: "Source gaps and release boundaries" (×12).** A third requirement
 also repeats twelve times, and an earlier version of this document translated it
@@ -90,7 +90,7 @@ as written. On 11 Nov none of the three appeared in customer-facing copy.
 |---|---|
 | FF-08 | Care instructions are structured, not a note in a group chat. Only authorised people can change a plan, every change is dated, and staff acknowledge they've seen it. A care plan can link a vet's order but cannot change a dose or prescribe. |
 | FF-09 | Daily care is recorded once and read two ways, by round or location and by horse, so the two views always agree. Turnout and gear are decided in advance. Weather is advice; a person still decides. |
-| FF-10 | A vet's or farrier's order stays theirs. The barn carries it out; it cannot quietly rewrite it. Only qualified people administer, and the same dose can't be given twice by mistake. In an emergency the record shows who holds authority to consent, and for what. |
+| FF-10 | A vet's medication or treatment order stays theirs. The barn carries it out; it cannot quietly rewrite it. Only qualified people administer. A dose is recorded as given once, and an overlapping entry is held for review. In an emergency the record shows who holds authority to consent, and for what. |
 | FF-11 | Ask for something about your horse and it reaches the right person in the right form. Updates you receive have been read by a human first. Wellness observations stay observations — never a diagnosis, never a score. |
 | FF-21 | Recurring work shows you what it will create before you commit. Staff claim tasks so two people don't do the same one. Corrections are added, never overwritten. Times are correct across timezones, and work recorded with no signal is marked pending until it syncs. |
 | FF-41 | Injuries, incidents and safety concerns have a real channel. A report can interrupt normal care. Some reports reach only safeguarding leads. Biosecurity and evacuation have their own handoffs, and evidence cannot be quietly deleted. |
@@ -110,11 +110,11 @@ as written. On 11 Nov none of the three appeared in customer-facing copy.
 | Family | What a person gets |
 |---|---|
 | FF-18 | Lay out your facility as it actually is — barns, stalls and paddocks. Occupancy is calculated, not counted by hand. A planned move and a real move are different things. Owners see the approved location details that concern their horse. |
-| FF-19 | Arenas, round pens and shared spaces have a schedule everyone can see. Asking is not the same as having it. Two people can never be given the same slot. |
+| FF-19 | Arenas and shared spaces have a schedule everyone can see. Each space says whether it is shared or exclusive and how many it holds. Asking is not the same as having it. A space is not booked past its capacity, even when two approvals land at once. |
 | FF-20 | Report a broken latch or a hazard and get a real receipt. It enters a queue with someone responsible, and you hear back when it's done. "Repaired" and "safe to use again" are separate decisions. |
 | FF-22 | Scheduled hours and hours actually worked are recorded separately, so timesheets match reality. Breaks have evidence. Unfinished work hands off at shift change. Only qualified staff are eligible for certain tasks. When someone leaves, the work doesn't leave with them. |
 | FF-23 | Open work can be offered out and claimed — one claim per task. Whoever did it attests to what they did; whoever is responsible reviews it and can ask for clarification. Issues escalate instead of sitting. |
-| FF-24 | Feed, bedding and medication tracked by item and unit, with lots and expiry dates. What was ordered and what actually arrived are compared. Usage ties to real evidence. Forecasts say how confident they are. Waste is recorded, not hidden. |
+| FF-24 | Feed and medication tracked by item and unit, with lots and expiry dates. What was ordered and what actually arrived are compared. Usage ties to real evidence. Forecasts say how confident they are. Waste is recorded, not hidden. |
 | FF-25 | Tack and equipment, where it's stored, and who currently has it. Lending is permissioned and only one person holds an item at a time. Returning it is its own recorded event. A student can be shown the instructions and locations for specific items. |
 
 ### Vets, farriers and service businesses
@@ -132,7 +132,7 @@ as written. On 11 Nov none of the three appeared in customer-facing copy.
 | FF-28 | Messaging that keeps its context. A guardian is always present in a thread involving their child. Reply to a broadcast and it goes privately to the people handling that broadcast (and a minor's guardians); other recipients never see it. You're told honestly whether a message actually reached someone. |
 | FF-29 | Notifications distinguish "read this" from "do this". Quiet hours are respected. Only genuinely urgent things become a text message. Formal notices keep proof they were sent. A failed send retries without sending twice. |
 | FF-30 | Agreements and signatures from approved templates. You can refuse, or stop part-way, and that is recorded. A guardian signs for a minor while the minor's own assent is captured separately. Every signed document pins the exact version you saw. |
-| FF-31 | Real privacy for documents and photos. A draft stays private until you share it. Consent for a photo is tied to a purpose and can be withdrawn — and withdrawing it clears previews and search too, not just the main copy. Removal is described honestly: you're told whether something was unlinked, archived or permanently deleted, and how long backups and legal records are kept. When a horse transfers, the approved continuity records go with it. |
+| FF-31 | Real privacy for documents and photos. A draft stays private until you share it. Consent for a photo is tied to a purpose and can be withdrawn — and withdrawing it stops further use and reaches previews and search too, while records that must be kept remain. Removal is described honestly: you're told whether something was unlinked, archived or permanently deleted, and how long backups and legal records are kept. When a horse transfers, the approved continuity records go with it. |
 | FF-37 | Reports for every role: feed and care, coaching hours, lessons ridden, turnout intervals, staff, providers, hauling, money. Every number says where it came from, and no confidence score is made up. Export with exactly the scope you chose. |
 
 ### Money
@@ -271,3 +271,20 @@ not sampled and found these:
 
 Between them the three reviews looked at every family, though not at every
 sentence of every row, so the warning near the top still stands.
+
+A fourth independent review, of commit d970c8f4, passed the document and asked
+for these to be tidied:
+
+- **FF-19.** "Two people can never be given the same slot" is wrong for a shared
+  arena, which holds several riders. FF-19-R004's promise is never over capacity.
+- **FF-10 and Part 1.** "The same dose can't be given twice" stated a physical
+  outcome. FF-10-R002 prevents a duplicate record and holds an overlapping entry
+  for review. "Farrier" was not in FF-10, which covers medication and treatment
+  orders.
+- **FF-31.** "Clears previews and search" rounded up "restricts"; governed
+  records remain.
+- **FF-24.** "Bedding" was in no requirement.
+- **Part 1.** The twelve families are named as the audit names their groups, and
+  the third promise points at the seven families in point 2, not at five of them.
+- **FF-42.** The third correction also changed "a barn's employees" to "a barn's
+  own people on the platform" and did not list it.

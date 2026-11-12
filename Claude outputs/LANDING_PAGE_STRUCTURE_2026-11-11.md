@@ -102,7 +102,7 @@ down where the gate document lives.
 |---|---|---|---|
 | 1 | Header — Primary Logo | keep | Unchanged. |
 | 2 | **Hero** | rewrite | The one-line pitch, not a paragraph of eight clauses. The current hero paragraph is about 75 words and names seven audience groups; that belongs further down. |
-| 3 | **The three promises** | **new** | Replaces the current four-icon band. Stated once: every screen has a way in and a safe way back; interruption and collision have defined outcomes (those two are 24 requirements); gaps are stated, not guessed (sourced from FF-06, FF-16, FF-24, FF-37 and FF-38, as the translation document explains). Architectural; in our view hard to imitate, which is an opinion and not copy. |
+| 3 | **The three promises** | **new** | Replaces the current four-icon band. Stated once: in the horse's record, care and facilities families that carry them, each area has a way in and a safe way back, and interruption and collision have defined outcomes (those two are 24 requirements in twelve families, not every screen); gaps are stated, not guessed (the translation document's point 2 lists the seven families that carry this). Architectural; in our view hard to imitate, which is an opinion and not copy. |
 | 4 | **Never invents, never guesses** | **new** | The seven families that independently refuse to fabricate: no health score or diagnosis drawn from observations (FF-11), no invented score (FF-16), no diagnosis or treatment change by the AI (FF-38), no invented diagnosis in an incident report (FF-41), unknowns and thin evidence stated as such (FF-06, FF-24, FF-37). A position, not a feature, and timely. |
 | 5 | **What you get** | **new — the body of the page** | The ten capability groups from the translation: getting started and your account; the horse's record; day-to-day care; training, lessons and showing; running a facility; vets, farriers and service businesses; messages, documents and reports; money; works in the barn; AI and devices. This is where the 44 families finally live. |
 | 6 | **What you set up** | repurpose | The capability matrix section, reframed per above. |
@@ -199,3 +199,8 @@ A third independent review, of commit 3e63af26, found these:
 - "No permission of this kind is on record" was something the repository cannot
   show either way; the testimonials rows now say what the product has and what
   is needed.
+
+A fourth independent review, of commit d970c8f4, passed the document and found
+that row 3 of the proposed structure still said "every screen has a way in and a
+safe way back". The two repeated requirements cover twelve families, which the
+translation document had already corrected; the row now says so.
