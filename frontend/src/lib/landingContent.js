@@ -47,7 +47,7 @@ export const PRINCIPLES = [
     id: "same_record",
     title: "Owners and barns read the same record.",
     // FF-09, FF-11, FF-28
-    body: "One entry, two views. When the barn records what was fed, given, ridden or changed, the owner reads that same entry, not a retelling of it. Questions reach the right person, and an update is read by someone at the barn before it reaches you.",
+    body: "One entry, two views. When the barn records what was fed, given, ridden or changed, the owner reads that same entry, not a retelling of it. Questions reach the right person, and a sensitive update is reviewed at the barn before it reaches you.",
   },
   {
     id: "story_intact",
@@ -78,7 +78,7 @@ export const DIFFERENCES = [
   {
     id: "orders_stay",
     usual: "A dose or a shoeing note gets retyped, and drifts.",
-    here: "A vet's or farrier's order stays in their words. The same dose cannot be given twice by mistake.", // FF-10
+    here: "A vet's or farrier's order stays in their words. If two people record the same dose at once, it is kept as one record.", // FF-10
   },
   {
     id: "history_travels",
@@ -113,7 +113,7 @@ export const FEATURE_GROUPS = [
     title: "Day-to-day care",
     points: [
       "Feeding, turnout and care plans staff acknowledge",
-      "Medications given by qualified people, never doubled",
+      "Medications given by qualified people, each dose recorded once",
       "Owner requests, wellness notes and incident reports",
     ],
   },
@@ -195,52 +195,51 @@ export const FEATURE_GROUPS = [
 // (FF-45-R004: a demonstration says plainly that its data is synthetic).
 export const SHOWCASE_NOTE = "Every screen here is EquineSync itself, showing a sample barn. The people and horses are not real.";
 
+// The founder's story (told to us 11 Nov 2026). Every fact here is the
+// founder's. Nothing is added: no name, date, number or scene, no "first", and
+// nothing about other owners or about what the horses' previous keepers knew.
+// The only words that are ours join one fact to the next. An independent
+// review of 571868ed found earlier wording that went further than that, and it
+// was removed. The text is still the founder's to approve.
 export const FOUNDER_TEASER = {
-  eyebrow: "Why EquineSync exists",
-  title: "Three horses arrived with almost none of their history.",
-  body: "Two were bought sight unseen and were not the horses described. The third, a Thoroughbred who earned six figures on the track, arrived with a Coggins and a travel approval, and nothing else. Rebuilding what each of them needed is where EquineSync began.",
+  // No brand name here: the eyebrow style is uppercase, and the name is never
+  // set in capitals.
+  eyebrow: "Why we built it",
+  title: "Three horses, and what each of them needed.",
+  body: "Two were bought sight unseen and were not the horses described. The third, an off-the-track Thoroughbred who had earned six figures racing, arrived with a Coggins and a travel approval, and nothing else. Reconstructing what each of them needed is where EquineSync began.",
   link: "Read the founder's story",
 };
 
-// The founder's story (told to us 11 Nov 2026). Every fact is the founder's:
-// no name, date or detail is added. The connecting sentences are ours, and the
-// whole text is the founder's to approve before it is promoted.
 export const FOUNDER_STORY = {
   eyebrow: "Our story",
-  title: ["Three horses, and ", "almost no history", "."],
-  intro: "EquineSync started with three horses and a list of questions nobody could answer.",
+  title: ["Three horses, and ", "what each of them needed", "."],
+  intro: "EquineSync started with three horses, and with the work of reconstructing what each of them needed.",
   sections: [
     {
       heading: "Two horses, bought sight unseen",
       paragraphs: [
-        "We bought our first two horses sight unseen. Neither turned out to be the horse that had been described to us.",
-        "It is not an unusual story. Plenty of horse owners have their own version of it. A horse changes hands, and what the last person knew about that horse stays behind.",
+        "We bought two horses sight unseen. Neither turned out to be the horse that had been described to us.",
       ],
     },
     {
-      heading: "A six-figure racehorse, and two pieces of paper",
+      heading: "A six-figure racehorse, a Coggins and a travel approval",
       paragraphs: [
-        "Then we bought a third: an off-the-track Thoroughbred who had earned six figures racing. A horse does not have a career like that without years of careful feeding, shoeing and training behind it.",
-        "That horse arrived with a Coggins and a travel approval. Nothing else. No feed chart, no shoeing record, no training notes.",
+        "Then we bought a third: an off-the-track Thoroughbred who had earned six figures racing.",
+        "Despite that record, the horse arrived with a Coggins and a travel approval. Nothing else.",
       ],
     },
     {
-      heading: "Starting again from a blank page",
+      heading: "Reconstructing what each horse needed",
       paragraphs: [
-        "So we started again, three times over. We reconstructed their training. We worked out what each one needed from a farrier and what each one needed in a feed bucket. We learned what they wanted, what they liked, and what kind of living situation suited each of them best.",
-        "It took time, and it worked. Today all three are ridden daily, by me, by my daughter or by our trainer.",
-      ],
-    },
-    {
-      heading: "None of it should have been lost",
-      paragraphs: [
-        "Every one of those horses had a history before they reached us. Somebody knew what they ate, how they were shod and how they went under saddle. That knowledge existed. It simply did not travel with the horse.",
+        "We reconstructed their training. We reconstructed what each of them needed for shoeing and for diet. We learned what they wanted, what they liked, and what kind of living situation suited each of them best.",
+        "Today all three are ridden daily, by me, by my daughter or by our trainer.",
         "That experience is why I built EquineSync.",
       ],
     },
   ],
-  beliefsHeading: "What I wanted it to do",
-  beliefsIntro: "Four things, and the product is built around them.",
-  closing: "If you have ever stood in a barn aisle trying to work out what a horse was fed last month, EquineSync was built for you, and for the horse.",
+  // The band under the story is the company speaking, not the founder: its
+  // cards are product copy. The intro restates the aims the founder gave.
+  beliefsHeading: "What EquineSync stands for",
+  beliefsIntro: "More openness and better communication between a horse's owner and the barn, trainer and care providers who look after it. The horse first. The horse's story and record kept intact. A product that holds up in real barn life.",
   signature: "Founder, EquineSync",
 };

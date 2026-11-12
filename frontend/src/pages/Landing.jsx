@@ -213,7 +213,7 @@ export default function Landing() {
   // page has rendered.
   useEffect(() => {
     const id = window.location.hash.slice(1);
-    if (id) document.getElementById(id)?.scrollIntoView();
+    if (id) document.getElementById(id)?.scrollIntoView?.();
   }, []);
 
   // Fetch the unauthenticated public plan catalog.

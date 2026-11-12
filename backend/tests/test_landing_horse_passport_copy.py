@@ -101,6 +101,22 @@ def test_founder_story_has_its_own_page_and_keeps_to_the_facts_given():
     ]:
         assert phrase in story
 
+    # The independent review of 571868ed found wording that went past what the
+    # founder said. None of it may come back: no "first", no claim about other
+    # owners, no span of years, no invented scene or document count.
+    for invented in [
+        "our first two horses",
+        "Plenty of horse owners",
+        "not an unusual story",
+        "years of careful",
+        "two pieces of paper",
+        "No feed chart",
+        "That knowledge existed",
+        "barn aisle",
+        "questions nobody could answer",
+    ]:
+        assert invented not in story
+
 
 def test_landing_keeps_the_signup_boundary():
     text = _rendered(LANDING)
@@ -132,5 +148,7 @@ def test_public_copy_makes_no_liveness_or_compliance_claim():
         "HIPAA",
         "guarantee",
     ]
+    # Compared without case, so "Certified" or "Guaranteed" cannot slip through.
+    lowered = text.lower()
     for phrase in forbidden_claims:
-        assert phrase not in text
+        assert phrase.lower() not in lowered

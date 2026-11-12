@@ -2,16 +2,23 @@
 // window. Pure CSS, so there is no device artwork to license or keep current.
 //
 // A capture is a still, or a short silent loop (an animated WebP built from
-// real screenshots of the app). A loop always comes with its still: that is
-// what a reader who asks for reduced motion sees, since an animated image
-// cannot be paused the way a video can.
+// real screenshots of the app). A loop always comes with its still, because
+// an animated image cannot be paused the way a video can: the still is what a
+// reader who asks for reduced motion sees, and what the Pause button shows.
+// The loops repeat without end, so the button is what lets any reader stop
+// one (WCAG 2.2.2).
 import React, { useEffect, useState } from "react";
 
+const REDUCED_MOTION = "(prefers-reduced-motion: reduce)";
+const readsReducedMotion = () => typeof window !== "undefined" && !!window.matchMedia && window.matchMedia(REDUCED_MOTION).matches;
+
+// Read on the first render, not in an effect: the app renders in the browser
+// only, and waiting for an effect would request the loop before swapping it.
 const usePrefersReducedMotion = () => {
-  const [reduced, setReduced] = useState(false);
+  const [reduced, setReduced] = useState(readsReducedMotion);
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return undefined;
-    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const query = window.matchMedia(REDUCED_MOTION);
     const sync = () => setReduced(query.matches);
     sync();
     query.addEventListener?.("change", sync);
@@ -22,15 +29,31 @@ const usePrefersReducedMotion = () => {
 
 function Capture({ still, stillWebp, clip, alt, eager, className }) {
   const reduced = usePrefersReducedMotion();
+  const [paused, setPaused] = useState(false);
   const loading = eager ? "eager" : "lazy";
-  if (clip && !reduced) {
-    return <img src={clip} alt={alt} loading={loading} decoding="async" className={className} data-capture="loop" />;
-  }
+  const moving = Boolean(clip) && !reduced;
   return (
-    <picture className="contents">
-      {stillWebp && <source srcSet={stillWebp} type="image/webp" />}
-      <img src={still} alt={alt} loading={loading} decoding="async" className={className} data-capture="still" />
-    </picture>
+    <>
+      {moving && !paused ? (
+        <img src={clip} alt={alt} loading={loading} decoding="async" className={className} data-capture="loop" />
+      ) : (
+        <picture className="contents">
+          {stillWebp && <source srcSet={stillWebp} type="image/webp" />}
+          <img src={still} alt={alt} loading={loading} decoding="async" className={className} data-capture="still" />
+        </picture>
+      )}
+      {moving && (
+        <button
+          type="button"
+          onClick={() => setPaused((value) => !value)}
+          aria-label={paused ? "Play this animation" : "Pause this animation"}
+          className="tap-44 absolute bottom-2 right-2 rounded-full border border-white/20 bg-equine-navyDeep px-4 text-[13px] font-medium tracking-wide text-white hover:bg-equine-navy focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-navyDeep"
+          data-testid="landing-capture-toggle"
+        >
+          {paused ? "Play" : "Pause"}
+        </button>
+      )}
+    </>
   );
 }
 
@@ -40,7 +63,7 @@ export function PhoneFrame({ still, stillWebp, clip, alt, eager = false, classNa
       className={`relative mx-auto w-full max-w-[290px] rounded-[2.4rem] border border-white/15 bg-equine-navyDeep p-2.5 shadow-[0_40px_90px_-40px_rgba(0,0,0,0.85)] ${className}`}
       data-testid="landing-phone-frame"
     >
-      <div className="overflow-hidden rounded-[1.9rem] bg-white aspect-[390/844]">
+      <div className="relative overflow-hidden rounded-[1.9rem] bg-white aspect-[390/844]">
         <Capture still={still} stillWebp={stillWebp} clip={clip} alt={alt} eager={eager} className="block h-full w-full object-cover object-top" />
       </div>
     </div>
@@ -58,7 +81,7 @@ export function BrowserFrame({ still, stillWebp, clip, alt, aspect = "944 / 590"
         <span className="h-2 w-2 rounded-full bg-white/25" />
         <span className="h-2 w-2 rounded-full bg-white/25" />
       </div>
-      <div className="bg-white" style={{ aspectRatio: aspect }}>
+      <div className="relative bg-white" style={{ aspectRatio: aspect }}>
         <Capture still={still} stillWebp={stillWebp} clip={clip} alt={alt} eager={eager} className="block h-full w-full object-cover object-top" />
       </div>
     </div>

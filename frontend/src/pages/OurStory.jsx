@@ -67,6 +67,7 @@ export default function OurStory() {
                 ))}
               </section>
             ))}
+            <p className="mt-12 text-[15px] tracking-wide text-equine-inkMuted" data-testid="story-signature">{FOUNDER_STORY.signature}</p>
           </article>
         </section>
 
@@ -83,8 +84,6 @@ export default function OurStory() {
                 </li>
               ))}
             </ol>
-            <p className="mt-12 max-w-3xl text-lg md:text-xl leading-relaxed text-white/85">{FOUNDER_STORY.closing}</p>
-            <p className="mt-6 text-[15px] tracking-wide text-equine-lavenderSoft" data-testid="story-signature">{FOUNDER_STORY.signature}</p>
             <div className="mt-10 flex flex-wrap items-center gap-4">
               <Link
                 to="/enroll"

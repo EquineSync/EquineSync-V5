@@ -210,7 +210,7 @@ export function LandingDifferences() {
         <div className="overflow-hidden rounded-2xl border border-white/10 bg-white/[0.04]">
           <div className="hidden md:grid grid-cols-2 border-b border-white/10 text-[11px] tracking-[0.2em] uppercase text-white/65">
             <div className="p-5">What usually happens</div>
-            <div className="p-5 border-l border-white/10 text-equine-lavenderSoft">With EquineSync</div>
+            <div className="p-5 border-l border-white/10 text-equine-lavenderSoft">With <span className="normal-case">EquineSync</span></div>
           </div>
           {DIFFERENCES.map((row) => (
             <div key={row.id} className="grid grid-cols-1 md:grid-cols-2 border-b border-white/10 last:border-b-0" data-testid={`landing-difference-${row.id}`}>

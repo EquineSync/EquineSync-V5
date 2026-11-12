@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import {
   LandingDifferences, LandingFeatures, LandingFounderNote, LandingPrinciples, LandingShowcase,
@@ -65,9 +65,29 @@ test("a reader who asks for reduced motion gets the still, not the loop", () => 
   expect(img).toHaveAttribute("src", "still.jpg");
 });
 
+test("a reader who asks for reduced motion is not offered a loop to play", () => {
+  motion(true);
+  render(<PhoneFrame clip="loop.webp" still="still.jpg" alt="A capture" />);
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+
 test("without that preference the loop plays", () => {
   render(<PhoneFrame clip="loop.webp" still="still.jpg" alt="A capture" />);
   expect(screen.getByRole("img")).toHaveAttribute("src", "loop.webp");
+});
+
+test("a loop can be paused, which shows the still, and played again", () => {
+  render(<PhoneFrame clip="loop.webp" still="still.jpg" alt="A capture" />);
+  fireEvent.click(screen.getByRole("button", { name: "Pause this animation" }));
+  expect(screen.getByRole("img")).toHaveAttribute("src", "still.jpg");
+  expect(screen.getByRole("img")).toHaveAttribute("alt", "A capture");
+  fireEvent.click(screen.getByRole("button", { name: "Play this animation" }));
+  expect(screen.getByRole("img")).toHaveAttribute("src", "loop.webp");
+});
+
+test("a capture that is only a still has no pause button", () => {
+  render(<PhoneFrame still="still.jpg" alt="A capture" />);
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
 
 test("the founder note links to the story page", () => {
@@ -77,13 +97,15 @@ test("the founder note links to the story page", () => {
 
 test("the story page tells the story, restates the principles and signs off", () => {
   page(<OurStory />);
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Three horses, and almost no history.");
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Three horses, and what each of them needed.");
   FOUNDER_STORY.sections.forEach((section) => {
     expect(screen.getByRole("heading", { level: 2, name: section.heading })).toBeInTheDocument();
     section.paragraphs.forEach((paragraph) => expect(screen.getByText(paragraph)).toBeInTheDocument());
   });
   PRINCIPLES.forEach((principle) => expect(screen.getByTestId(`story-principle-${principle.id}`)).toHaveTextContent(principle.title));
   expect(screen.getByTestId("story-signature")).toHaveTextContent("Founder, EquineSync");
+  // The signature closes the founder's own words; the band below is the company's.
+  expect(screen.getByRole("article")).toContainElement(screen.getByTestId("story-signature"));
   expect(screen.getByTestId("story-join-cta")).toHaveAttribute("href", "/enroll");
   expect(document.title).toBe("Our story | EquineSync");
 });
