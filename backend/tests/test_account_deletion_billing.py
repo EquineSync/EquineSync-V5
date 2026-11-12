@@ -300,6 +300,7 @@ def test_a_barn_plan_the_person_paid_for_is_never_cancelled_and_stops_the_deleti
     check = client.get("/api/account/deletion-check", headers=headers).json()
     assert check["decision"] == "block" and check["reason_code"] == "facility_plan_payer"
     assert check["facility_plans"] == [{"plan_tier_code": "individual_owner", "status": "active"}]
+    assert check["plans_to_cancel"] == []                    # never offered for cancellation as the person's own
     r = _delete(client, headers)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "facility_plan_payer"
     assert stripe_fake["subs"].cancels == [] and not _deleted(db, user)
