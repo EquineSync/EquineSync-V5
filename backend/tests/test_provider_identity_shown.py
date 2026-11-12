@@ -86,7 +86,7 @@ def test_a_hide_an_owner_already_set_stays_when_the_switch_goes_on(monkeypatch):
     assert "primary_owner_id" not in asyncio.run(provider_sees())                    # and it still applies
 
 
-def test_a_successors_new_grant_keeps_the_other_hides_but_never_the_owners(client, isolated_app_database, monkeypatch):
+def test_a_successors_new_grant_drops_the_departing_providers_owner_hide_and_keeps_the_others(client, isolated_app_database, monkeypatch):
     monkeypatch.setenv("PROVIDER_FEATURES", "succession," + ON)
     db = su.seed(isolated_app_database)
     db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"redactions": ["emergency_contacts", "owner_identity"]}})
@@ -153,3 +153,21 @@ def test_an_owners_own_grant_without_the_owner_hide_counts_as_already_given(clie
     assert su.decide(client, su.OWNER, su._bella(client)["id"]).status_code == 200
     assert [g["id"] for g in db.horse_access_grants.find({"grantee_user_id": su.NEXT, "horse_id": "su-h1"})] == [
         "su-g-mine"]                                                             # held on the terms: nothing new issued
+
+
+def test_naming_a_successor_keeps_a_hide_on_them_now_and_drops_the_departing_owner_hide(client, isolated_app_database,
+                                                                                       monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "succession,succession_naming," + ON)
+    db = su.seed(isolated_app_database)
+    db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"redactions": ["emergency_contacts", "owner_identity"]}})
+    assert su.unnamed(client).status_code == 201
+    rid = su.requests_for(client, su.OWNER)[0]["id"]
+    found = su.lookup(client, su.OWNER, rid, su.NEXT + "@example.invalid")
+    assert found.json()["grant_terms"]["redactions"] == ["emergency_contacts"]     # the departing owner hide dropped
+    _next_grant(db, "su-g-other", su.OWNER2, ["owner_identity"])                    # now a hide is on the successor
+    found = su.lookup(client, su.OWNER, rid, su.NEXT + "@example.invalid")
+    assert found.json()["grant_terms"]["redactions"] == ["emergency_contacts", "owner_identity"]
+    assert su.name_one(client, su.OWNER, rid).status_code == 200
+    made = db.horse_access_grants.find_one({"grantee_user_id": su.NEXT, "horse_id": "su-h1",
+                                            "granted_by_user_id": su.OWNER})
+    assert sorted(made["redactions"]) == ["emergency_contacts", "owner_identity"]   # kept: issued through carried

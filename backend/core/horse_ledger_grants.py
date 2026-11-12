@@ -484,8 +484,9 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
                 ends_at: Optional[str], note: Optional[str], request=None,
                 now: Optional[datetime] = None, review: Optional[Dict[str, Any]] = None,
                 carried: bool = False) -> Dict[str, Any]:
-    """``carried``: the hides keep what is hidden from the grantee now (a handover's successor), so they are checked
-    against the allowlist only, not against what a new provider grant may choose (5c): a hide that exists stays."""
+    """``carried``: for a caller that passes only hides already in force on the grantee (a handover's successor), so
+    they are checked against the allowlist only, not against what a new provider grant may choose (5c): a hide that
+    exists stays. grant() does not check that they are in force; the caller does."""
     current = now or now_utc()
     doc = new_grant(horse=horse, grantor=grantor, grantor_kind=grantor_kind, category=category,
                     grantee_user_id=(grantee or {}).get("id"),
