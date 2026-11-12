@@ -443,3 +443,35 @@ def test_a_history_too_long_for_one_step_is_left_whole_for_a_person(client, isol
     assert _where(db) == {c: ["h_dup"] for c in PAIR}
     left = list(db.horse_merge_move_items.find({"state": "left"}, {"_id": 0, "reason": 1}))
     assert len(left) == 4 and all("too long to move in one step" in r["reason"] for r in left)
+
+
+def test_a_database_blip_while_recording_does_not_count_towards_giving_up(client, isolated_app_database, monkeypatch):
+    from pymongo.errors import OperationFailure
+    db = isolated_app_database
+    _seed(db)
+    _stall_rest(client, "h_main")
+    real, calls = run_module._record_care_plan_brought_across, []
+
+    async def blips_twice(db_, run):
+        calls.append(1)
+        if len(calls) <= RECORD_BLIPS:
+            raise OperationFailure("a moment's failover", code=50)
+        return await real(db_, run)
+    monkeypatch.setattr(run_module, "_record_care_plan_brought_across", blips_twice)
+    preview = _preview(client)
+    made = client.post("/api/horses/h_main/merge", headers=_headers(),
+                       json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
+    run_id = made.json()["run"]["id"]
+    for _ in range(RECORD_BLIPS + 2):
+        if db.horse_merge_runs.find_one({"id": run_id})["state"] != "running":
+            break
+        try:
+            client.post(f"/api/horses/h_main/merge-runs/{run_id}/continue", headers=_headers())
+        except OperationFailure:
+            pass
+    run = db.horse_merge_runs.find_one({"id": run_id}, {"_id": 0})
+    assert run["state"] == "completed" and not run.get("record_tries"), run      # blips never counted as failures
+    assert db.care_instruction_changes.count_documents({"source": "merge_care_plan"}) == 1
+
+
+RECORD_BLIPS = run_module.RECORD_TRIES   # as many blips as failures it takes to give up: still recorded
