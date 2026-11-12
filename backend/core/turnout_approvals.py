@@ -572,8 +572,11 @@ async def decide(db, barn_id: str, user: Dict[str, Any], request_id: str, body: 
     if not await spec["apply"](db, barn_id, horse, row["field"], row["base"], row["value"]):
         await db[REQUESTS].update_one({"id": row["id"], "state": APPROVED, "version": out["version"]}, {"$set": {
             "state": PENDING, "decided_by_user_id": None, "decided_at": None, "version": out["version"] + 1}})
-        # merged since the check above: the write matched nothing, and the answer says why
-        await refuse_merged(db, user, await _horse(db, barn_id, horse["id"]), then="decline this request and ask again there")
+        # merged since the check above: the write matched nothing, and the answer says why. Read by id alone, so a
+        # horse archived or moved meanwhile still gets turnout_changed below, not a 404.
+        fresh = await db.horses.find_one({"id": horse["id"]}, {"_id": 0})
+        if fresh:
+            await refuse_merged(db, user, fresh, then="decline this request and ask again there")
         raise HTTPException(409, {"code": "turnout_changed",
                                   "message": "The horse's turnout changed since this was asked. Decline it, or ask again."})
     await _notify(db, [row["requested_by_user_id"]], barn_id=horse.get("barn_id"), event_id=row["id"], event_type="turnout.request_approved",

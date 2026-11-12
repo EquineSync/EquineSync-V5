@@ -242,4 +242,7 @@ def test_a_merge_between_the_check_and_the_horse_write_leaves_the_horse_unchange
     assert approve.json()["detail"] == {"code": "horse_merged", "message": TO_KEPT_DECIDE}
     assert len(calls) == 2
     assert "turnout_schedule" not in turnout.horses.find_one({"id": "h_ace"})
-    assert turnout.turnout_change_requests.find_one({"id": req["id"]})["state"] == "pending"
+    row = turnout.turnout_change_requests.find_one({"id": req["id"]})
+    assert row["state"] == "pending" and row["version"] == req["version"] + 2   # claimed, then reopened
+    assert turnout.notifications.count_documents({"event_type": {"$in": [
+        "turnout.request_approved", "turnout.changed_by_facility"]}}) == 0   # nobody is told it was approved
