@@ -481,12 +481,17 @@ async def shown_reasons(db, user: Dict[str, Any], horse: Dict[str, Any], rows: L
     staff, a share holder, a co-owner for the guardian's code) reads the neutral "Removed" the granted view shows, for
     both codes alike: were only the guardian's masked, "Removed" itself would single out the horse a minor owns.
     ``field`` is the row's reason (``revoked_reason`` on an assignment, ``revoke_reason`` on a grant); ``history`` also
-    masks the reason on each history step. Rows are copied, never changed in place; the stored records keep what was
+    masks the reason on each history step, judged by that step's own actor. If the owner side can't be read, every
+    reader but whoever ended it reads "Removed": it fails closed, never failing the read. Rows are copied, never changed in place; the stored records keep what was
     written."""
     if not any(_dormancy_coded(r, field, history) for r in rows):
         return rows
     uid = user.get("id")
-    deciders = await _deciders(db, horse)
+    try:
+        deciders = await _deciders(db, horse)
+    except Exception:  # noqa: BLE001 - never fail the read: shown to whoever ended it, "Removed" to everyone else
+        logging.getLogger(__name__).exception("Owner side not read for %s; dormancy reasons masked", horse.get("id"))
+        deciders = {}
     sees = {GUARDIAN_REVOKE_REASON: {gid for gid, minor in deciders.items() if minor},
             OWNER_REVOKE_REASON: set(deciders)}
 
@@ -505,7 +510,7 @@ async def shown_reasons(db, user: Dict[str, Any], horse: Dict[str, Any], rows: L
         if field in shown:
             shown[field] = shown_as(shown.get(field), ended_by)
         if history:
-            shown["history"] = [{**h, "reason": shown_as(h.get("reason"), ended_by)}
+            shown["history"] = [{**h, "reason": shown_as(h.get("reason"), h.get("actor_user_id"))}
                                 if isinstance(h, dict) and h.get("reason") in DORMANCY_REASONS else h
                                 for h in row.get("history") or []]
         out.append(shown)

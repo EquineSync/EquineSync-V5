@@ -649,7 +649,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             ).sort("next_due_date", 1)
         ]
         # The lead, 11 Nov 2026: a guardian's dormancy reason tells whoever reads it that the horse has a minor owner,
-        # so only the guardian who ended it and the minor's other guardians read it as written (core/provider_dormancy).
+        # so it reads "Removed" outside whoever ended it and the minor owner's guardians, and so does the adult owner's
+        # outside the owner side, or "Removed" alone would mark the minor's horse (core/provider_dormancy.shown_reasons).
         # Before the account ids are stripped below: it reads who ended each one.
         from core import provider_dormancy
         provider_rows = await provider_dormancy.shown_reasons(db, user, horse, provider_rows, field="revoked_reason")

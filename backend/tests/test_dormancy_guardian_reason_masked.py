@@ -1,4 +1,5 @@
-"""A guardian's dormancy reason is masked for every other reader (the lead, 11 Nov 2026).
+"""A guardian's dormancy reason is masked for every other reader (the lead, 11 Nov 2026), and so is the adult owner's
+outside the owner side, so that "Removed" can't mark the horse a minor owns.
 
 When a minor owner's verified guardian ends a dormant provider's access, the provider's grants and assignments on that
 horse are recorded with ``guardian_revoked_dormant_provider``, which tells whoever reads it that the horse has a minor
@@ -15,7 +16,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from core import provider_dormancy
 from core.auth import create_token
 from core.provider_dormancy import GUARDIAN_REVOKE_REASON
-from test_provider_dormancy import BARN, GUARD, MINE, OWNER, VET, enabled, guardianship, run, seed  # noqa: F401
+from test_provider_dormancy import BARN, GUARD, MINE, OWNER, STRANGER, VET, enabled, guardianship, run, seed  # noqa: F401
 from test_provider_dormancy import h as dormancy_h
 
 GUARD2, STAFF, MANAGER = "do-guard2", "do-staff", "do-manager"
@@ -145,6 +146,8 @@ def test_an_adult_owners_dormancy_reason_reads_removed_for_staff_too_so_removed_
     db = isolated_app_database
     seed(db)
     _manager(db)
+    # an adult co-owner of the owner's horse: on the owner side, though not the one who ended it
+    db.horses.update_one({"id": "do-h1"}, {"$set": {"secondary_owner_ids": [STRANGER]}})
     assert run(client)["owners_told"] >= 1
     ended = client.post(f"{MINE}/{VET}/revoke", headers=h(OWNER))   # the adult owner ends the vet on their horses
     assert ended.status_code == 200, ended.text
@@ -155,8 +158,9 @@ def test_an_adult_owners_dormancy_reason_reads_removed_for_staff_too_so_removed_
         grant = next(i for i in got.json()["items"] if i["id"] == "do-g1")
         assert grant["revoke_reason"] == REMOVED, uid
         assert {s.get("reason") for s in grant["history"] if s.get("event") == "revoked"} == {REMOVED}, uid
-    mine = client.get("/api/horses/do-h1/ledger-access", headers=h(OWNER)).json()
-    assert next(i for i in mine["items"] if i["id"] == "do-g1")["revoke_reason"] == "owner_revoked_dormant_provider"
+    for uid in (OWNER, STRANGER):   # who ended it, and a co-owner on the owner side who didn't
+        got = client.get("/api/horses/do-h1/ledger-access", headers=h(uid)).json()
+        assert next(i for i in got["items"] if i["id"] == "do-g1")["revoke_reason"] == "owner_revoked_dormant_provider", uid
 
 
 def test_a_plain_barn_manager_reads_removed_for_the_guardians_reason(client, isolated_app_database, enabled):

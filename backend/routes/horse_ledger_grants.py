@@ -163,8 +163,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         here = horse.get("barn_id") == user.get("barn_id")
         full = owner or bool(here and hlg.grantor_role(user, horse, owner=False))
         items = []
-        # The lead, 11 Nov 2026: a guardian's dormancy reason, on the grant and in its history, as this reader may see it
-        # (core/provider_dormancy.shown_reasons), before the account ids are stripped.
+        # The lead, 11 Nov 2026: a dormancy reason (the guardian's or the adult owner's), on the grant and in its history,
+        # as this reader may see it (core/provider_dormancy.shown_reasons), before the account ids are stripped.
         from core import provider_dormancy
         for row in await provider_dormancy.shown_reasons(db, user, horse, await _grants_for_horse(horse_id),
                                                          field="revoke_reason", history=True):
