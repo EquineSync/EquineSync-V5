@@ -507,6 +507,7 @@ def test_a_pending_item_stripe_will_not_delete_stops_the_deletion(client, isolat
     stripe.item_delete_refuses = True
     r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unconfirmed"
+    assert len(stripe.item_deletes) == 1, "refused at the first delete Stripe does not confirm"
     assert not _deleted(db, user)
 
 
