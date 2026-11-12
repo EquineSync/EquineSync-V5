@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api, fmtDate, fmtTime, money } from "../lib/api";
 import { withMergedHorses } from "../lib/ownerNeeded";
+import { failureKind } from "../lib/readFailure";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Stethoscope, Hammer, Calendar, Activity } from "lucide-react";
 
@@ -33,6 +34,11 @@ const UpcomingRow = ({ task, horseLookup, icon: Icon }) => {
 // FF-10-R009: loading, a failed read and an empty list each say so; only a read that succeeded and found nothing says
 // there is nothing. A failed read is never shown as "No vet records yet."
 const Listed = ({ items, failed, what, empty, onRetry, children }) => {
+  if (failed === "refused") return (
+    <div role="status" className="text-equine-inkMuted text-[13px] py-4" data-testid={`health-refused-${what.replace(/ /g, "-")}`}>
+      These {what} aren't available to you.
+    </div>
+  );
   if (failed) return (
     <div role="alert" className="text-equine-clay text-[13px] py-4 flex items-center gap-3 flex-wrap" data-testid={`health-failed-${what.replace(/ /g, "-")}`}>
       These {what} could not be loaded. Check your connection before assuming there are none.
@@ -57,7 +63,7 @@ export default function Health() {
   useEffect(() => {
     let live = true;
     setFailed({});   // a retry shows "Loading…" until each read answers again
-    const fail = (name) => () => { if (live) setFailed((f) => ({ ...f, [name]: true })); };
+    const fail = (name) => (err) => { if (live) setFailed((f) => ({ ...f, [name]: failureKind(err) })); };
     const got = (name, assign) => (r) => { if (!live) return; assign(Array.isArray(r?.data) ? r.data : []); setFailed((f) => ({ ...f, [name]: false })); };
     api.get("/vet-records").then(got("vet", setVet)).catch(fail("vet"));
     api.get("/farrier-history").then(got("farrier", setFarrier)).catch(fail("farrier"));
@@ -101,11 +107,17 @@ export default function Health() {
             <Calendar strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
             <h2 className="font-display text-2xl text-equine-ink">Upcoming visits</h2>
           </div>
-          <StatusPill tone={failed.upcoming ? "warning" : "info"}>
-            {failed.upcoming ? "Not loaded" : upcoming === undefined ? "Loading" : `${upcoming.length} scheduled`}
+          <StatusPill tone={failed.upcoming === "failed" ? "warning" : "info"}>
+            {failed.upcoming === "refused" ? "Not available" : failed.upcoming ? "Not loaded"
+              : upcoming === undefined ? "Loading" : `${upcoming.length} scheduled`}
           </StatusPill>
         </div>
-        {failed.horses && (
+        {failed.horses === "refused" && (
+          <p role="status" className="text-[12.5px] text-equine-inkMuted mb-2" data-testid="health-refused-horses">
+            Horse names aren't available to you, so records below may say "Horse".
+          </p>
+        )}
+        {failed.horses === "failed" && (
           <p role="status" className="text-[12.5px] text-equine-clay mb-2" data-testid="health-failed-horses">
             Horse names could not be loaded, so records below may say "Horse".
             <button type="button" className="btn-secondary min-h-[44px] ml-3" onClick={retry}>Try again</button>

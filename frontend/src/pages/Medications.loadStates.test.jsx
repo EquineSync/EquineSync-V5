@@ -40,3 +40,12 @@ test("an empty read still says there are none", async () => {
   await act(async () => { render(<Medications />); });
   expect(screen.getByText("No active medication templates.")).toBeInTheDocument();
 });
+
+test("a refusal of the prescriptions is said in neutral words, with nothing to try again", async () => {
+  api.get.mockImplementation((path) => (path === TEMPLATES ? Promise.reject({ response: { status: 403 } })
+    : Promise.reject({ response: { status: 404 } })));
+  await act(async () => { render(<Medications />); });
+  expect(screen.getByTestId("med-prescriptions-refused")).toHaveTextContent(/^Active prescriptions aren't available to you\.$/);
+  expect(screen.queryByText(/connection/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
