@@ -641,3 +641,23 @@ def test_an_unconfirmed_cancel_is_alerted_even_beyond_the_cap(client, isolated_a
     alerts = client.get("/api/admin/portal/alerts", headers={"Authorization": f"Bearer {token}"}).json()
     items = alerts.get("items", alerts) if isinstance(alerts, dict) else alerts
     assert "critical" in {a["severity"] for a in items if a["key"] == "deleted_owner_payment"}
+
+
+def test_a_checkout_arriving_after_its_subscription_event_adds_the_amount_once(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user = _deleted_owner(client, db)
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "active"}
+    created = {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": "customer.subscription.created", "created": int(time.time()),
+               "data": {"object": {"id": sid, "status": "active", "customer": "cus_personal", "created": int(time.time()),
+                                   "metadata": {"barn_id": personal_workspace_id(user), "owner_user_id": user["id"],
+                                                "plan_tier_code": "individual_owner"},
+                                   "items": {"data": [{"price": {"id": "price_x", "unit_amount": 4900}}]}}}}
+    assert client.post("/api/webhook/stripe-subscriptions", json=created).status_code == 200
+    assert "owner_deleted_amount_cents" not in db.subscriptions.find_one({"stripe_subscription_id": sid})
+    assert client.post("/api/webhook/stripe-subscriptions", json=_completed(user, sid, amount=4900)).status_code == 200
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["owner_deleted_amount_cents"] == 4900 and row["canceled_reason"] == "owner_deleted_before_payment"
+    assert row["owner_deleted_payment_at"] and len(stripe.cancels) == 1
+    assert db.audit_log.count_documents({"action": "billing.subscription_cancelled_owner_deleted",
+                                         "resource_id": sid}) == 1

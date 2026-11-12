@@ -774,17 +774,24 @@ async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_sub
       cancelled.
     """
     now = _now_iso()
-    # Already ended by us (an earlier event for the same plan; Stripe does not order them): nothing more to do, so a
-    # later event never rewrites the amount taken or audits the cancellation twice (money review, 12 Nov 2026).
-    local = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id},
-                                            {"_id": 0, "status": 1, "canceled_reason": 1})
-    if (local or {}).get("status") == "canceled" and \
-            (local or {}).get("canceled_reason") in ("owner_deleted_before_payment", "account_deleted"):
-        return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
     deleted_at = _iso_to_dt(owner.get("deleted_at"))
     # A payment after the deletion needs evidence of a payment: a paid checkout, or an active subscription. A trialing,
     # incomplete or past-due plan is ended all the same, but support is not told a payment was taken.
     paid_after = paid and (deleted_at is None or not charged_ts or _began_after_deletion(owner, charged_ts))
+    # Already ended by us (an earlier event for the same plan; Stripe does not order them): no second cancel, rewrite
+    # or audit row (money review, 12 Nov 2026). Only what the earlier event could not know is added: the amount, which
+    # only the checkout event carries, when a subscription event arrived first.
+    local = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id},
+                                            {"_id": 0, "status": 1, "canceled_reason": 1, "owner_deleted_amount_cents": 1})
+    if (local or {}).get("status") == "canceled" and \
+            (local or {}).get("canceled_reason") in ("owner_deleted_before_payment", "account_deleted"):
+        if paid_after and amount_cents is not None and local.get("owner_deleted_amount_cents") is None:
+            await db.subscriptions.update_one(
+                {"stripe_subscription_id": stripe_subscription_id},
+                {"$set": {"owner_deleted_amount_cents": amount_cents, "canceled_reason": "owner_deleted_before_payment",
+                          "updated_at": now},
+                 "$min": {"owner_deleted_payment_at": now}})
+        return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
     base = {"id": stripe_subscription_id, "stripe_subscription_id": stripe_subscription_id, "barn_id": barn_id,
             "owner_user_id": owner["id"], "plan_tier_code": plan_tier_code, "stripe_customer_id": customer,
             "updated_at": now}
