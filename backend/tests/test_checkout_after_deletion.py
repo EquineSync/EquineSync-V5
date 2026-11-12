@@ -29,13 +29,14 @@ class _Missing(Exception):
 
 class _Stripe:
     """Stripe's subscriptions and Checkout sessions as Stripe holds them, with every call logged in order.
-    ``cancel_outcomes`` answers each cancel in turn: "ok"; "raise" (fails, nothing changed); "already" (Stripe had
-    already cancelled it, so the call errors); "not_cancelled" (answers, but the plan is still active)."""
+    ``cancel_outcomes`` answers each cancel in turn: "ok"; "raise" (fails, nothing changed); "lost" (cancelled with the
+    call's comment, but the reply was lost); "already" (someone else had already cancelled it, so the call errors);
+    "not_cancelled" (answers, but the plan is still active). ``items`` are pending invoice items by id."""
 
     def __init__(self):
-        self.subs, self.sessions = {}, {}
-        self.calls, self.cancels, self.expires, self.retrieves = [], [], [], []
-        self.expire_refuses = self.list_fails = False
+        self.subs, self.sessions, self.items = {}, {}, {}
+        self.calls, self.cancels, self.expires, self.retrieves, self.item_deletes = [], [], [], [], []
+        self.expire_refuses = self.list_fails = self.item_delete_refuses = False
         self.cancel_outcomes, self.missing_customers, self.page_size = [], set(), 100
         stripe = self
 
@@ -66,12 +67,17 @@ class _Stripe:
                 sub = stripe.subs.setdefault(sid, {"id": sid, "customer": "cus_x", "status": "active"})
                 if outcome == "raise":
                     raise RuntimeError("connection reset")
+                if outcome == "lost":
+                    sub.update(status="canceled", canceled_at=int(time.time()),
+                               cancellation_details=dict((params or {}).get("cancellation_details") or {}))
+                    raise RuntimeError("connection reset after the cancel")
                 if outcome == "already":
                     sub.update(status="canceled", canceled_at=int(time.time()) - 600, ended_at=int(time.time()) - 600)
                     raise RuntimeError("This subscription is already canceled")
                 if outcome == "not_cancelled":
                     return {"id": sid, "status": "active"}
-                sub.update(status="canceled", canceled_at=int(time.time()))
+                sub.update(status="canceled", canceled_at=int(time.time()),
+                           cancellation_details=dict((params or {}).get("cancellation_details") or {}))
                 return dict(sub)
 
         class _Sessions:
@@ -91,7 +97,25 @@ class _Stripe:
                     stripe.sessions[sid]["status"] = "expired"
                 return dict(stripe.sessions[sid])
 
-        self.v1 = type("V1", (), {"subscriptions": _Subs(), "checkout": type("C", (), {"sessions": _Sessions()})()})()
+        class _Items:
+            def list(self, params=None, options=None):
+                stripe.calls.append("invoice_items.list")
+                if params["customer"] in stripe.missing_customers:
+                    raise _Missing("No such customer")
+                return {"data": [dict(i) for i in stripe.items.values()
+                                 if i["customer"] == params["customer"] and params.get("pending")][:params["limit"]],
+                        "has_more": False}
+
+            def delete(self, iid, params=None, options=None):
+                stripe.calls.append("invoice_items.delete")
+                stripe.item_deletes.append(iid)
+                if stripe.item_delete_refuses:
+                    return {"id": iid, "deleted": False}
+                stripe.items.pop(iid, None)
+                return {"id": iid, "deleted": True}
+
+        self.v1 = type("V1", (), {"subscriptions": _Subs(), "checkout": type("C", (), {"sessions": _Sessions()})(),
+                                  "invoice_items": _Items()})()
 
 
 @pytest.fixture
@@ -248,7 +272,8 @@ def test_a_plan_paid_after_its_owner_was_deleted_is_cancelled_recorded_and_alert
     assert r.status_code == 200, r.text
     [call] = stripe.cancels
     assert call["params"]["invoice_now"] is False and call["params"]["prorate"] is False
-    assert call["options"] == {"idempotency_key": f"webhook-deleted-owner-cancel:{sid}"}
+    assert call["options"] is None        # a cancel is a DELETE: Stripe ignores idempotency keys there
+    assert call["params"]["cancellation_details"] == {"comment": "The owner's account was deleted"}
     row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
     assert row["status"] == "canceled" and row["canceled_reason"] == "owner_deleted_before_payment"
     assert row["owner_deleted_amount_cents"] == 4900 and row["owner_deleted_payment_at"]
@@ -286,7 +311,7 @@ def test_a_cancel_stripe_does_not_confirm_is_retried_and_marked_for_support(clie
     assert client.post("/api/webhook/stripe-subscriptions", json=event).status_code == 200
     row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
     assert row["status"] == "canceled" and "owner_deleted_cancel_failed_at" not in row
-    assert [c["options"]["idempotency_key"] for c in stripe.cancels] == [f"webhook-deleted-owner-cancel:{sid}"] * 2
+    assert [c["id"] for c in stripe.cancels] == [sid, sid]
     assert db.subscription_payment_ledger.count_documents({"refs.stripe_subscription_id": sid}) == 1
 
 
@@ -435,3 +460,63 @@ def test_a_plan_that_began_before_the_deletion_is_left_to_its_renewal(client, is
     assert stripe.cancels == []
     row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0}) or {}
     assert "owner_deleted_payment_at" not in row and row.get("status") != "canceled"
+
+
+def test_a_webhook_cancel_whose_reply_was_lost_is_recorded_as_ours(client, isolated_app_database, stripe):
+    """The read-back finds the plan cancelled with this handler's own comment: ours, so reason, ledger fact and audit
+    row are written (lead, 12 Nov 2026), and support is still alerted to the payment."""
+    db = isolated_app_database
+    user = _deleted_owner(client, db)
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "active"}
+    stripe.cancel_outcomes = ["lost"]
+    assert client.post("/api/webhook/stripe-subscriptions", json=_completed(user, sid)).status_code == 200
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["status"] == "canceled" and row["canceled_reason"] == "owner_deleted_before_payment"
+    assert row["owner_deleted_payment_at"] and "owner_deleted_cancel_failed_at" not in row
+    assert db.subscription_payment_ledger.find_one({"_id": f"stripe:cancel:{sid}:deleted"})
+    assert db.audit_log.find_one({"action": "billing.subscription_cancelled_owner_deleted", "resource_id": sid})
+
+
+def _item(stripe, customer="cus_personal"):
+    iid = f"ii_{uuid.uuid4().hex[:10]}"
+    stripe.items[iid] = {"id": iid, "customer": customer, "amount": 5000, "description": "Reinstatement fee"}
+    return iid
+
+
+def test_the_persons_own_deletion_deletes_pending_invoice_items_before_the_plans_are_read_again(
+        client, isolated_app_database, stripe):
+    """Stripe adds a customer's pending invoice items (the dunning reinstatement fee) to the next invoice it creates
+    for that customer, so a Checkout paid late would collect them (lead, 12 Nov 2026)."""
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    first, second = _item(stripe), _item(stripe)
+    other = _item(stripe, customer="cus_someone_else")
+    assert client.post("/api/account/delete", headers=headers, json={"confirm": True}).status_code == 200
+    assert sorted(stripe.item_deletes) == sorted([first, second]) and other in stripe.items
+    deletes = [i for i, c in enumerate(stripe.calls) if c == "invoice_items.delete"]
+    second_read = [i for i, c in enumerate(stripe.calls) if c == "subscriptions.list"][-1]
+    assert deletes and max(deletes) < second_read
+    assert _deleted(db, user)
+
+
+def test_a_pending_item_stripe_will_not_delete_stops_the_deletion(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    _item(stripe)
+    stripe.item_delete_refuses = True
+    r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unconfirmed"
+    assert not _deleted(db, user)
+
+
+def test_the_check_and_a_refused_deletion_leave_pending_items_alone(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    iid = _item(stripe)
+    assert client.get("/api/account/deletion-check", headers=headers).status_code == 200
+    db.subscriptions.insert_one({"id": "store_2", "owner_user_id": user["id"], "billing_provider": "apple",
+                                 "store": "app_store", "status": "active", "cancel_at_period_end": False})
+    r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "store_subscription_acknowledgement_required"
+    assert stripe.item_deletes == [] and iid in stripe.items

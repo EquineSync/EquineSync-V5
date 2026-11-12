@@ -25,7 +25,8 @@ class _Missing(Exception):
 
 class _Stripe:
     """Stripe's subscriptions as Stripe holds them. ``outcomes`` answers each cancel in turn: "ok" (cancelled), "raise"
-    (the call fails and nothing changed), "lost" (Stripe cancelled it but the reply was lost) or "not_cancelled"."""
+    (the call fails and nothing changed), "lost" (Stripe cancelled it, keeping the call's comment, but the reply was
+    lost), "others" (someone else had already cancelled it, so the call errors) or "not_cancelled"."""
 
     def __init__(self):
         self.subs, self.outcomes = {}, []
@@ -35,7 +36,9 @@ class _Stripe:
         self.missing_customers = set()
         # No open Checkout sessions here (tests/test_checkout_after_deletion.py covers them).
         no_sessions = type("S", (), {"list": lambda _s, params=None, options=None: {"data": [], "has_more": False}})()
-        self.v1 = type("V1", (), {"subscriptions": self, "checkout": type("C", (), {"sessions": no_sessions})()})()
+        no_items = type("I", (), {"list": lambda _s, params=None, options=None: {"data": [], "has_more": False}})()
+        self.v1 = type("V1", (), {"subscriptions": self, "checkout": type("C", (), {"sessions": no_sessions})(),
+                                  "invoice_items": no_items})()
 
     def list(self, params=None, options=None):
         self.lists.append(params)
@@ -61,8 +64,12 @@ class _Stripe:
         self.cancels.append({"id": sid, "params": params, "options": options})
         outcome = self.outcomes.pop(0) if self.outcomes else "ok"
         if outcome in ("ok", "lost"):
-            self.subs[sid].update(status="canceled", canceled_at=int(time.time()) - 5, ended_at=int(time.time()) - 5)
-        if outcome in ("raise", "lost"):
+            self.subs[sid].update(status="canceled", canceled_at=int(time.time()) - 5, ended_at=int(time.time()) - 5,
+                                  cancellation_details=dict((params or {}).get("cancellation_details") or {}))
+        if outcome == "others":
+            self.subs[sid].update(status="canceled", canceled_at=int(time.time()) - 600,
+                                  ended_at=int(time.time()) - 600, cancellation_details={"comment": None})
+        if outcome in ("raise", "lost", "others"):
             raise RuntimeError("connection reset")
         if outcome == "not_cancelled":
             return {"id": sid, "status": "active"}
@@ -137,8 +144,9 @@ def test_a_plan_that_can_still_charge_is_cancelled_at_stripe_then_the_account_is
     [call] = stripe.cancels
     assert call["id"] == sid
     assert call["params"]["invoice_now"] is False and call["params"]["prorate"] is False      # no refund, no proration
-    # The key is built from the user and the subscription (lead, 12 Nov 2026), so a retry never cancels twice.
-    assert call["options"] == {"idempotency_key": f"account-delete-cancel:{user['id']}:{sid}"}
+    # No idempotency key: a cancel is a DELETE, where Stripe ignores one (lead, 12 Nov 2026). Our comment marks it.
+    assert call["options"] is None
+    assert call["params"]["cancellation_details"] == {"comment": "Account deleted by its owner"}
     assert _deleted(db, user)
     row = db.subscriptions.find_one({"id": sid}, {"_id": 0})
     assert row["status"] == "canceled" and row["canceled_reason"] == "account_deleted"
@@ -264,14 +272,31 @@ def test_nothing_is_deleted_unless_stripe_confirms_the_cancellation(
     assert client.get("/api/auth/me", headers=headers).status_code == 200
 
 
-def test_a_cancellation_stripe_reports_but_we_cannot_claim_is_synced_not_recorded_as_ours(
-        client, isolated_app_database, stripe):
-    """The call errored and Stripe, read back, says cancelled: keep Stripe's own dates, and write no deletion reason,
-    ledger fact or "cancelled for deletion" audit row (lead, 12 Nov 2026)."""
+def test_our_cancel_whose_reply_was_lost_is_recorded_as_ours(client, isolated_app_database, stripe):
+    """Stripe ignores idempotency keys on a cancel (a DELETE), so the read-back recognises our own cancel by its
+    comment and records it as ours: reason, ledger fact and audit row (Finance and lead, 12 Nov 2026)."""
     db = isolated_app_database
     user, headers = _owner(client)
     sid = _plan(db, stripe, user)
     stripe.outcomes = ["lost"]
+    r = _delete(client, headers)
+    assert r.status_code == 200 and r.json()["plans_cancelled"] == 1
+    row = db.subscriptions.find_one({"id": sid}, {"_id": 0})
+    assert row["status"] == "canceled" and row["canceled_reason"] == "account_deleted"
+    assert db.subscription_payment_ledger.find_one({"_id": f"stripe:cancel:{sid}:deleted"})["refs"]["reason"] == \
+        "account_deleted"
+    audit = db.audit_log.find_one({"action": "account.subscription_cancelled_for_deletion", "resource_id": sid})
+    assert audit["metadata"]["confirmed_by"] == "read_back" and "idempotency_key" not in audit["metadata"]
+
+
+def test_a_cancellation_stripe_reports_but_we_cannot_claim_is_synced_not_recorded_as_ours(
+        client, isolated_app_database, stripe):
+    """The call errored and Stripe, read back, says someone else cancelled it: keep Stripe's own dates, and write no
+    deletion reason, ledger fact or "cancelled for deletion" audit row (lead, 12 Nov 2026)."""
+    db = isolated_app_database
+    user, headers = _owner(client)
+    sid = _plan(db, stripe, user)
+    stripe.outcomes = ["others"]
     r = _delete(client, headers)
     assert r.status_code == 200 and r.json()["plans_cancelled"] == 0
     row = db.subscriptions.find_one({"id": sid}, {"_id": 0})
@@ -352,7 +377,7 @@ def test_a_second_plan_that_fails_leaves_the_account_and_says_the_first_was_canc
     assert db.audit_log.find_one({"action": "account.subscription_cancelled_for_deletion", "resource_id": first})
 
 
-def test_a_retry_after_an_unknown_outcome_sends_the_same_key(client, isolated_app_database, stripe):
+def test_a_retry_after_an_unknown_outcome_cancels_once_and_finishes(client, isolated_app_database, stripe):
     db = isolated_app_database
     user, headers = _owner(client)
     sid = _plan(db, stripe, user)
@@ -360,8 +385,7 @@ def test_a_retry_after_an_unknown_outcome_sends_the_same_key(client, isolated_ap
     assert _delete(client, headers).status_code == 409
     stripe.retrieve_fails = False
     assert _delete(client, headers).status_code == 200
-    keys = [c["options"]["idempotency_key"] for c in stripe.cancels]
-    assert keys == [f"account-delete-cancel:{user['id']}:{sid}"] * 2
+    assert [c["id"] for c in stripe.cancels] == [sid, sid] and all(c["options"] is None for c in stripe.cancels)
     assert _deleted(db, user)
 
 

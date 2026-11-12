@@ -748,6 +748,11 @@ def _as_dict(obj: Any) -> dict:
     return obj.to_dict() if hasattr(obj, "to_dict") else dict(obj)
 
 
+# The words this handler's cancel leaves on the plan at Stripe. A cancel is a DELETE, where Stripe ignores
+# idempotency keys, so a read-back after a lost reply recognises our own cancel by them (lead, 12 Nov 2026).
+DELETED_OWNER_CANCEL_COMMENT = "The owner's account was deleted"
+
+
 async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_subscription_id: str,
                                     plan_tier_code: Optional[str], customer: Optional[str],
                                     amount_cents: Optional[int], charged_ts: Optional[int]):
@@ -755,10 +760,10 @@ async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_sub
     checkout.session.completed, customer.subscription.created and .updated, before any of them writes an active row or
     moves a barn's plan pointer.
 
-    - Cancelled at Stripe at once (invoice_now and prorate false; idempotency key from the subscription, so a
-      replayed event never cancels twice). If the call errors or answers anything but "canceled", Stripe is read back:
-      a plan Stripe already reports cancelled (by the account deletion's own cancel, by support, or a lost reply) is
-      confirmed, but not recorded as a cancellation of ours.
+    - Cancelled at Stripe at once (invoice_now and prorate false; no idempotency key, since Stripe ignores one on a
+      DELETE: a replayed event's repeat cancel errors on the cancelled plan). If the call errors or answers anything
+      but "canceled", Stripe is read back: a plan cancelled with this handler's comment is ours (a lost reply); one
+      cancelled otherwise (the account deletion's own cancel, support) is confirmed, but not recorded as ours.
     - "Paid after deletion" is decided by when the plan began charging (``charged_ts``): for a checkout, the completion
       event (the payment; a session opened before the deletion and paid after it counts), for a subscription event,
       the subscription's creation. Only a payment after the account's deleted_at stamps the row for a support alert
@@ -782,8 +787,7 @@ async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_sub
         result = _as_dict(client.v1.subscriptions.cancel(
             stripe_subscription_id,
             params={"invoice_now": False, "prorate": False,
-                    "cancellation_details": {"comment": "The owner's account was deleted"}},
-            options={"idempotency_key": f"webhook-deleted-owner-cancel:{stripe_subscription_id}"}))
+                    "cancellation_details": {"comment": DELETED_OWNER_CANCEL_COMMENT}}))
         status = result.get("status")
         ours = status == "canceled"
         seen = result
@@ -793,6 +797,8 @@ async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_sub
         try:
             seen = _as_dict(client.v1.subscriptions.retrieve(stripe_subscription_id))
             status = seen.get("status")
+            ours = status == "canceled" and \
+                ((seen.get("cancellation_details") or {}).get("comment") or "") == DELETED_OWNER_CANCEL_COMMENT
         except Exception:
             logger.exception("deleted-owner plan: could not read back %s", stripe_subscription_id)
     if status != "canceled":

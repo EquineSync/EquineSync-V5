@@ -144,8 +144,15 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def cancel_idempotency_key(user_id: str, stripe_subscription_id: str) -> str:
-    return f"account-delete-cancel:{user_id}:{stripe_subscription_id}"
+# The words this deletion's cancel leaves on the plan at Stripe (cancellation_details.comment). A cancel is an HTTP
+# DELETE, and Stripe ignores idempotency keys on DELETE (Finance and lead, 12 Nov 2026), so when the reply to our own
+# cancel is lost, the read-back recognises the plan as ours by these words.
+DELETION_CANCEL_COMMENT = "Account deleted by its owner"
+
+
+def _cancelled_by_us(obj: Any, comment: str) -> bool:
+    details = stripe_value(obj, "cancellation_details") or {}
+    return (stripe_value(details, "comment") or "") == comment
 
 
 def _require_confirm(body: AccountDeleteBody) -> None:
@@ -231,6 +238,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise StripeUnresolved(str(exc)) from exc
         open_checkouts = await _open_checkouts(client, sorted(customers), key_live, user,
                                                expire=checkouts == "expire")
+        if checkouts == "expire":
+            await _delete_pending_items(client, sorted(customers), key_live, user)
         for customer in sorted(customers):
             after = None
             try:
@@ -330,13 +339,44 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise StripeReadFailed(str(exc)) from exc
         return still_open
 
+    async def _delete_pending_items(client, customers, key_live: bool, user: Dict[str, Any]) -> None:
+        """Delete the pending invoice items of these customers (the dunning reinstatement fee is one): Stripe adds a
+        customer's pending items to the next invoice it creates for that customer, so a Checkout paid late, after the
+        deletion, would collect them (lead, 12 Nov 2026). Deleted ones leave the pending list, so it is read again
+        from the top until none is left. A delete Stripe does not confirm, or a list it cannot answer, raises
+        StripeReadFailed; a customer Stripe reports missing follows the same mode rule as its subscriptions."""
+        for customer in customers:
+            try:
+                for _page in range(20):
+                    page = client.v1.invoice_items.list(params={"customer": customer, "pending": True, "limit": 100})
+                    data = stripe_value(page, "data", []) or []
+                    for item in data:
+                        iid = stripe_value(item, "id")
+                        done = client.v1.invoice_items.delete(iid)
+                        if not stripe_value(done, "deleted", False):
+                            raise StripeReadFailed(f"pending invoice item {iid} was not deleted")
+                    if not data:
+                        break
+                else:
+                    raise StripeReadFailed("too many pending invoice items to delete")
+            except StripeReadFailed:
+                raise
+            except Exception as exc:
+                if _stripe_says_missing(exc) and key_live:
+                    continue
+                if _stripe_says_missing(exc):
+                    raise StripeUnresolved(customer) from exc
+                logger.exception("account deletion: pending invoice items could not be removed for %s",
+                                 user.get("id"))
+                raise StripeReadFailed(str(exc)) from exc
+
     async def _cancel_at_stripe(sub: Dict[str, Any], user: Dict[str, Any], request: Request,
                                 already_cancelled: int = 0) -> Dict[str, Any]:
-        """Cancel one plan at Stripe now (no refund, no proration). Returns {"ours": True} when this call cancelled it,
-        or {"ours": False, "stripe": ...} when the call failed and Stripe, read back, says it is already cancelled.
-        Raises 409 unless Stripe says the plan is cancelled. Writes nothing locally."""
+        """Cancel one plan at Stripe now (no refund, no proration). Returns {"ours": True} when this call cancelled it
+        (its reply says so, or a read-back after a lost reply finds our own cancellation comment), or {"ours": False,
+        "stripe": ...} when Stripe, read back, says someone else cancelled it. Raises 409 unless Stripe says the plan
+        is cancelled. Writes nothing locally."""
         sid = sub["stripe_subscription_id"]
-        key = cancel_idempotency_key(user["id"], sid)
         if not stripe_live_session_enabled("portal"):
             await audit.record(
                 action="account.deletion_blocked", user=user, request=request, resource_type="user",
@@ -350,12 +390,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             client = stripe_client(os.environ.get("STRIPE_API_KEY"))
             # invoice_now and prorate false: nothing is billed or credited for the time left (founder, 12 Nov 2026).
             # Stripe also stops collecting the plan's open invoices once it is cancelled.
+            # No idempotency key: a cancel is a DELETE, where Stripe ignores one. A repeat on a cancelled plan errors,
+            # and the read-back below decides.
             result = client.v1.subscriptions.cancel(
                 sid, params={"invoice_now": False, "prorate": False,
-                             "cancellation_details": {"comment": "Account deleted by its owner"}},
-                options={"idempotency_key": key})
+                             "cancellation_details": {"comment": DELETION_CANCEL_COMMENT}})
             if (stripe_value(result, "status") or "").strip().lower() == "canceled":
-                return {"ours": True, "key": key}
+                return {"ours": True, "confirmed_by": "reply"}
             read_back = None
         except Exception:
             logger.exception("account deletion: Stripe cancel of %s for %s failed or its outcome is unknown",
@@ -363,7 +404,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             read_back = None
             if client is not None:
                 try:
-                    read_back = _judged(client.v1.subscriptions.retrieve(sid))
+                    raw = client.v1.subscriptions.retrieve(sid)
+                    read_back = _judged(raw)
+                    if (read_back.get("status") or "").strip().lower() == "canceled" and \
+                            _cancelled_by_us(raw, DELETION_CANCEL_COMMENT):
+                        return {"ours": True, "confirmed_by": "read_back"}   # our cancel, its reply lost
                 except Exception:
                     logger.exception("account deletion: could not read back Stripe subscription %s", sid)
             if read_back and (read_back.get("status") or "").strip().lower() == "canceled":
@@ -410,7 +455,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             resource_type="subscription", resource_id=sid, outcome="success",
             metadata={"stripe_subscription_id": sid, "plan_tier_code": sub.get("plan_tier_code"),
                       "previous_status": sub.get("status"), "refund": False, "prorate": False,
-                      "idempotency_key": outcome["key"]},
+                      "confirmed_by": outcome["confirmed_by"]},
         )
 
     @router.get("/account/deletion-check")

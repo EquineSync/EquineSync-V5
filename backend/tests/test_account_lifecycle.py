@@ -548,7 +548,9 @@ class _StripeFromRows:
     def __init__(self, db):
         self.db = db
         no_sessions = type("S", (), {"list": lambda _s, params=None, options=None: {"data": [], "has_more": False}})()
-        self.v1 = type("V1", (), {"subscriptions": self, "checkout": type("C", (), {"sessions": no_sessions})()})()
+        no_items = type("I", (), {"list": lambda _s, params=None, options=None: {"data": [], "has_more": False}})()
+        self.v1 = type("V1", (), {"subscriptions": self, "checkout": type("C", (), {"sessions": no_sessions})(),
+                                  "invoice_items": no_items})()
 
     def list(self, params=None, options=None):
         return {"data": [], "has_more": False}
