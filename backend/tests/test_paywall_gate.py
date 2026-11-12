@@ -46,6 +46,9 @@ def _paid(db, user, status="trialing", plan="individual_owner", pointer=True):
                                  "stripe_subscription_id": f"sub_stripe_{sub_id}"})
     fields = {"id": workspace, "subscription_id": sub_id} if pointer else {
         "id": workspace, "subscription_id": None, "last_inactive_subscription_id": sub_id}
+    # The workspace row as checkout writes it (routes/subscriptions._personal_row_fields), so billing reads work.
+    fields.update({"account_type": "individual_owner", "billing_scope": "standalone_individual_owner",
+                   "owner_user_id": user["id"]})
     db.barns.update_one({"id": workspace}, {"$set": fields}, upsert=True)
 
 
@@ -381,3 +384,122 @@ def test_past_due_is_judged_by_the_same_kept_payments(client, isolated_app_datab
     _paid(isolated_app_database, user, status="past_due")
     _payment(isolated_app_database, personal_workspace_id(user), f"in_{uuid.uuid4().hex[:6]}", **state)
     assert (client.get(PRODUCT, headers=headers).status_code != 402) is allowed
+
+
+# --- follow-ups after the gate merged (lead, 12 Nov 2026) ---------------------------------------------------------
+
+def _barn_manager(db):
+    barn_id = f"barn_{uuid.uuid4().hex[:8]}"
+    db.barns.insert_one({"id": barn_id, "name": "Joinable Barn", "status": "active"})
+    manager_id = f"u_{uuid.uuid4().hex[:10]}"
+    db.users.insert_one({"id": manager_id, "email": f"{manager_id}@example.com", "full_name": "Barn Manager",
+                         "role": "barn_manager", "barn_id": barn_id, "password_hash": hash_pwd("securepass1"),
+                         "email_verified": True})
+    return barn_id, {"Authorization": f"Bearer {create_token(manager_id, 'barn_manager', barn_id)}"}
+
+
+def test_the_editor_barn_create_is_refused_and_leaves_no_pending_receipt(client, isolated_app_database, monkeypatch):
+    """The editor's create-a-facility command reaches the same refusal as /barn-access/create, before a receipt is
+    written, so nothing is left pending for a facility that was never made."""
+    monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
+    db = isolated_app_database
+    user, headers = _signup(client)
+    source = client.get("/api/editor-sources/care_editor_barn_create", params={"subject_id": user["id"]}, headers=headers)
+    assert source.status_code == 200, source.text
+    body = {"request_id": "create-1", "context": {"subject_id": user["id"], "record_id": None,
+                                                  "source_version": "everyday-editor:v1"},
+            "base_version": source.json()["source_version"],
+            "data": {"name": "Escape Stables", "facility_type": "boarding"}}
+    made = client.post("/api/editor-commands/care_editor_barn_create/create", json=body, headers=headers)
+    # The editor framework names every refusal before a receipt "editor_command_rejected" and keeps the status and
+    # message; the editor is not reachable in the app while payment is required (PaymentGate).
+    assert made.status_code == 402, made.text
+    assert made.json()["detail"] == {"code": "editor_command_rejected", "message": gate.DETAIL["message"]}
+    assert db.registered_editor_command_receipts.count_documents({"actor_id": user["id"]}) == 0
+    assert db.barns.count_documents({"created_by": user["id"]}) == 0
+    listed = client.get("/api/barn-access/creation-receipts", headers=headers)
+    assert listed.status_code == 200 and listed.json()["receipts"] == [], listed.text
+    assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is True
+
+
+def test_an_approved_join_request_takes_the_owner_out_of_the_gate(client, isolated_app_database, monkeypatch):
+    """Asking to join a barn stays open to an unpaid owner; once the barn approves, they are that barn's owner and
+    the barn's own billing applies, not this gate."""
+    monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
+    db = isolated_app_database
+    barn_id, manager = _barn_manager(db)
+    user, headers = _signup(client)
+    asked = client.post("/api/barn-access/requests", json={"barn_id": barn_id}, headers=headers)
+    assert asked.status_code == 201, asked.text
+    assert client.get(PRODUCT, headers=headers).status_code == 402      # still gated while the request waits
+    approved = client.post(f"/api/barn-join-requests/{asked.json()['id']}/approve", headers=manager)
+    assert approved.status_code == 200 and approved.json()["status"] == "approved", approved.text
+    row = db.users.find_one({"id": user["id"]})
+    assert row["barn_id"] == barn_id and row["workspace"] == "barn"
+    assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is False
+    assert client.get(PRODUCT, headers=headers).status_code == 200
+
+
+def test_the_gate_refuses_rather_than_admits_when_the_paid_read_fails(client, isolated_app_database, monkeypatch):
+    """A failed subscription read never lets an unpaid owner through: the request errors (500), it is not served."""
+    monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
+    user, headers = _signup(client)
+
+    async def broken(db, user):
+        raise RuntimeError("subscription read failed")
+
+    monkeypatch.setattr(gate, "has_paid", broken)
+    with pytest.raises(RuntimeError, match="subscription read failed"):
+        client.get(PRODUCT, headers=headers)
+    # An account the gate does not apply to never reads it, so it is served: platform staff (a 200 on this route).
+    staff, staff_headers = _signup(client)
+    isolated_app_database.users.update_one({"id": staff["id"]}, {"$set": {"platform_role": "billing_admin"}})
+    assert client.get(PRODUCT, headers=staff_headers).status_code == 200
+
+
+def test_auth_me_keeps_sign_in_working_and_logs_when_the_paid_read_fails(client, isolated_app_database, monkeypatch,
+                                                                       caplog):
+    """/auth/me answers (payment_required false, the server gate still refuses) and the failure is logged, not
+    swallowed."""
+    monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
+    user, headers = _signup(client)
+
+    async def broken(db, user):
+        raise RuntimeError("subscription read failed")
+
+    monkeypatch.setattr(gate, "payment_required", broken)
+    with caplog.at_level("ERROR", logger="routes.auth"):
+        me = client.get("/api/auth/me", headers=headers)
+    assert me.status_code == 200 and me.json()["payment_required"] is False, me.text
+    logged = [r for r in caplog.records if r.name == "routes.auth" and r.levelname == "ERROR"]
+    assert len(logged) == 1 and logged[0].exc_info and "subscription read failed" in str(logged[0].exc_info[1])
+    assert user["id"] in logged[0].getMessage()
+    # The server gate reads has_paid, not payment_required, so it still refuses.
+    assert client.get(PRODUCT, headers=headers).status_code == 402
+
+
+def test_platform_staff_may_finalize_the_free_plan(client, isolated_app_database, monkeypatch):
+    """Platform staff are never gated, so the free-plan refusal (which exists to keep a gated owner from leaving the
+    gate) does not apply to them: checkout finalizes "free" on their own workspace."""
+    monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
+    user, headers = _signup(client)
+    isolated_app_database.users.update_one({"id": user["id"]}, {"$set": {"platform_role": "billing_admin"}})
+    free = client.post("/api/subscriptions/checkout", headers=headers,
+                       json={"billing_cycle": "monthly", "origin_url": "http://localhost:3000", "plan_tier_code": "free"})
+    assert free.status_code == 200, free.text
+    row = isolated_app_database.subscriptions.find_one({"barn_id": personal_workspace_id(user), "plan_tier_code": "free"})
+    assert row and row["status"] == "active"
+    assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is False
+
+
+def test_every_signed_in_page_sits_behind_the_payment_gate():
+    """Every page App.js wraps in <Protected> also sits inside <PaymentGate>: the shell, and the pages mounted outside
+    it (the owner's horse page, a shared ledger, horse transfers), whose APIs answer an unpaid owner 402 anyway."""
+    import re
+    from pathlib import Path
+    app = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.js").read_text()
+    blocks = [re.sub(r"\{/\*[\s\S]*?\*/\}", "", b).strip()          # JSX comments do not count
+              for b in re.findall(r"<Protected(?:\s[^>]*)?>([\s\S]*?)</Protected>", app)]
+    assert len(blocks) >= 4
+    ungated = [b[:60] for b in blocks if not (b.startswith("<PaymentGate>") and b.endswith("</PaymentGate>"))]
+    assert not ungated, ungated

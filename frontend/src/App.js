@@ -335,7 +335,7 @@ function App() {
               path="/owner/horses/:horseId"
               element={
                 <Protected>
-                  {permit(<OwnerCareLedger />, ["horse_owner", "parent", "rider", "admin", "barn_manager"])}
+                  <PaymentGate>{permit(<OwnerCareLedger />, ["horse_owner", "parent", "rider", "admin", "barn_manager"])}</PaymentGate>
                 </Protected>
               }
             />
@@ -344,7 +344,7 @@ function App() {
               element={
                 <Protected>
                   {/* FF-07-R009: whoever holds a ledger share, or previews one; the server decides what each sees. */}
-                  {permit(<GrantedLedgerView />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}
+                  <PaymentGate>{permit(<GrantedLedgerView />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}</PaymentGate>
                 </Protected>
               }
             />
@@ -353,7 +353,7 @@ function App() {
               element={
                 <Protected>
                   {/* A guardian's link can sit on anyone's account: the page shows each person only what's theirs. */}
-                  {permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}
+                  <PaymentGate>{permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}</PaymentGate>
                 </Protected>
               }
             />
