@@ -873,7 +873,9 @@ def test_a_barn_plan_the_webhook_never_recorded_is_ended_and_alerted_from_a_subs
     assert barn.get("subscription_id") != sid
 
 
-def test_a_recorded_barn_plan_renewing_after_its_buyer_was_deleted_keeps_mains_path(client, isolated_app_database, stripe):
+@pytest.mark.parametrize("kind", ["customer.subscription.created", "customer.subscription.updated"])
+def test_a_recorded_barn_plan_renewing_after_its_buyer_was_deleted_keeps_mains_path(client, isolated_app_database, stripe,
+                                                                                      kind):
     db = isolated_app_database
     now = int(time.time())
     user = _deleted_owner(client, db, deleted_at=datetime.fromtimestamp(now - 3600, timezone.utc).isoformat())
@@ -882,7 +884,7 @@ def test_a_recorded_barn_plan_renewing_after_its_buyer_was_deleted_keeps_mains_p
     db.subscriptions.insert_one({"id": sid, "stripe_subscription_id": sid, "owner_user_id": user["id"],
                                  "barn_id": "barn_fac", "status": "active", "billing_provider": "stripe",
                                  "plan_tier_code": "barn_basic"})
-    event = {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": "customer.subscription.updated", "created": now,
+    event = {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": kind, "created": now,
              "data": {"object": {"id": sid, "status": "active", "customer": "cus_barn", "created": now - 90 * 86400,
                                  "metadata": {"barn_id": "barn_fac", "owner_user_id": user["id"],
                                               "plan_tier_code": "barn_basic"},
