@@ -249,3 +249,66 @@ def test_on_a_membership_read_that_fails_shows_nothing_rather_than_one_barn_as_e
         assert r.status_code == 404 and r.json()["detail"] == "Not found"
         assert (await call(db, "owner", path=sent_text("home-1"))).json()["detail"]["code"] == "not_sent_to_you"
     on_mongo(scenario)
+
+
+def test_a_barn_the_facility_gate_would_refuse_is_left_out_counted_and_never_named(on_mongo, monkeypatch):
+    """Another barn is listed only where a switch into it would be let in (core/tenancy's facility gate, asked, not
+    copied): disabled is refused for everyone; dunning-restricted is refused for a rider unless read-only is on (reads
+    pass) and never for a horse owner. A refused barn is counted, never named, and its cards cannot be opened."""
+    monkeypatch.setenv("COMMS_FEATURES", ON + ",signer_document_copies")
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+
+    async def scenario(db, api):
+        await other_barns(db)
+
+        async def listed():
+            r = await call(db, "owner")
+            assert r.status_code == 200, r.text
+            body = r.json()
+            return [b["barn_id"] for b in body["barns"]], body["withheld_barns"], ids(r), r.text
+
+        async def opens_west():
+            detail = (await call(db, "owner", path=sent_text("west-1", "west"))).json()["detail"]
+            return (detail["code"] if isinstance(detail, dict) else detail) == "not_sent_to_you"
+
+        assert (await listed())[:3] == ([BARN, "west"], 0, ["form-west", "home-1", "west-1"])
+        assert await opens_west()
+
+        await db.barns.update_one({"id": "west"}, {"$set": {"status": "disabled"}})
+        barns, withheld, rows, text = await listed()
+        assert (barns, withheld, rows) == ([BARN], 1, ["home-1"])
+        assert "West Stables" not in text and "west" not in text
+        assert not await opens_west()
+
+        await db.barns.update_one({"id": "west"}, {"$set": {"status": "active", "dunning_restricted": True}})
+        assert (await listed())[:2] == ([BARN], 1)                       # a rider there: refused
+        assert not await opens_west()
+        monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+        assert (await listed())[:2] == ([BARN, "west"], 0)               # read-only: reads pass
+        assert await opens_west()
+        monkeypatch.delenv("FINANCE_FEATURES")
+        await db.account_memberships.update_one({"id": "m-west"}, {"$set": {"role": "horse_owner"}})
+        assert (await listed())[:2] == ([BARN, "west"], 0)               # never blocked for a horse owner
+    on_mongo(scenario)
+
+
+def test_another_barn_whose_status_cannot_be_read_is_an_error_not_a_refusal(on_mongo, monkeypatch):
+    """The gate's own read failing is not a decision about the barn: the list answers 503, and the card refuses."""
+    monkeypatch.setenv("COMMS_FEATURES", ON + ",signer_document_copies")
+
+    async def scenario(db, api):
+        await other_barns(db)
+        collection = type(db.barns)
+        real_find_one = collection.find_one
+
+        def unreadable(self, flt=None, projection=None, *args, **kwargs):
+            if self.name == "barns" and "dunning_restricted" in (projection or {}):   # the facility gate's read only
+                raise RuntimeError("barn status unreadable")
+            return real_find_one(self, flt, projection, *args, **kwargs)
+        monkeypatch.setattr(collection, "find_one", unreadable)
+        r = await call(db, "owner")
+        assert r.status_code == 503
+        assert r.json()["detail"].startswith("We couldn't read all of your barns")
+        r = await call(db, "owner", path=sent_text("west-1", "west"))
+        assert r.status_code == 404 and r.json()["detail"] == "Not found"
+    on_mongo(scenario)

@@ -466,7 +466,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         else:
             # FF-30-R004: every barn where this person is an owner, parent or rider, each read on its own.
             try:
-                barns = await owner_document_contexts.owner_barns(database, user, OWNER_DOCUMENT_ROLES)
+                # A barn the facility gate would refuse is left out and counted, never named (FF-30-R004).
+                barns, withheld = await owner_document_contexts.owner_barn_list(database, user, OWNER_DOCUMENT_ROLES)
             except Exception:
                 # Never a partial list that the page would describe as every barn's.
                 raise HTTPException(status_code=503, detail=UNREAD_BARNS)
@@ -494,6 +495,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             return {
                 "documents": documents,
                 "barns": barns,
+                "withheld_barns": withheld,
                 "contexts": True,
                 "live_signing_enabled": False,
                 "provider_live_activation": "disabled",

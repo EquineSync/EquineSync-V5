@@ -28,6 +28,8 @@ export default function OwnerDocuments() {
   const [liveSigningEnabled, setLiveSigningEnabled] = useState(false);
   // FF-30-R004 (COMMS_FEATURES=owner_document_contexts): the barns the list was read from, active first.
   const [barns, setBarns] = useState(null);
+  // How many of the person's other barns were left out because that barn isn't open to them now (never named).
+  const [withheld, setWithheld] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -39,6 +41,7 @@ export default function OwnerDocuments() {
       setDocuments(response.data.documents || []);
       setLiveSigningEnabled(Boolean(response.data.live_signing_enabled));
       setBarns(response.data.contexts === true ? response.data.barns || [] : null);
+      setWithheld(response.data.contexts === true ? Number(response.data.withheld_barns) || 0 : 0);
     } catch (err) {
       setError(err?.response?.data?.detail || "Could not load documents.");
     } finally {
@@ -97,6 +100,13 @@ export default function OwnerDocuments() {
         <Metric label="Expired" value={counts.expired} tone="critical" />
       </div>
 
+      {!loading && !error && withheld > 0 && (
+        <p className="mb-4 text-[13px] text-equine-inkMuted" data-testid="owner-documents-withheld">
+          {withheld === 1
+            ? "One of your barns isn't available to you right now, so its documents aren't shown."
+            : `${withheld} of your barns aren't available to you right now, so their documents aren't shown.`}
+        </p>
+      )}
       {loading ? (
         <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading documents...</div></Card>
       ) : error ? (
