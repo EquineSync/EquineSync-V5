@@ -277,6 +277,32 @@ def test_an_absurd_original_amount_reads_unavailable_and_breaks_nothing(client, 
     assert client.post("/api/integrations/quickbooks/export", headers=people["manager"], json={}).status_code == 200
 
 
+# Stored outside the API (the API's finite check reads these as infinity and refuses them): Decimal(...) * 100 passes
+# the context's largest exponent and raises decimal.Overflow, which is not an InvalidOperation.
+@pytest.mark.parametrize("raw", ["1e999998", "1e999999", "-1e999999"])
+def test_a_current_amount_past_the_decimal_range_is_held_and_breaks_nothing(client, barn, monkeypatch, raw):
+    db, people = barn
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)   # report reads are not switched
+    record_id = f"exp_{uuid.uuid4().hex}"
+    db.expenses.insert_one({"id": record_id, "barn_id": BARN, "data": {**EXPENSE, "amount": raw}, "created_at": _iso()})
+    listing = client.get("/api/feature-modules/expenses", headers=people["manager"])
+    assert listing.status_code == 200, listing.text
+    row = next(r for r in listing.json()["expense_report"]["expense_rows"] if r["id"] == record_id)
+    assert row["amount_cents"] is None and row["collection_hold"] == "Expense amount or currency needs review."
+    assert listing.json()["expense_report"]["status"] == "review_required"
+    dashboard = client.get("/api/reports/backlog-dashboard", headers=people["manager"])
+    assert dashboard.status_code == 200, dashboard.text
+    financial = dashboard.json()["financial"]
+    assert financial["status"] == "review_required"
+    dash_row = next(r for r in financial["expense_rows"] if r["id"] == record_id)
+    assert dash_row["amount_cents"] is None and dash_row["collection_hold"] == "Expense amount or currency needs review."
+    held = client.post("/api/integrations/quickbooks/export", headers=people["manager"], json={})
+    assert held.status_code == 409, held.text                               # a held expense blocks the export, as any hold does
+    assert held.json()["detail"] == "Expense amounts need review before export."
+    for path, body in EXPORTS:
+        assert client.post(path, headers=people["manager"], json=body).status_code == 200, path
+
+
 def test_an_unreadable_original_amount_is_unavailable_never_zero(client, barn, on):
     db, people = barn
     record_id = f"exp_{uuid.uuid4().hex}"
@@ -617,7 +643,8 @@ def test_the_cents_reader_holds_what_the_report_holds_and_never_raises(raw):
 
 
 _PARITY = [25, "25.99", -4.5, 0, "1e-9", "90071992547409.91", "90071992547409.92", "25.999", 25.999, "1e20", "1e4400",
-           float("nan"), "NaN", "sNaN", float("inf"), "-Infinity", True, False, None, "", " ", "$30", "30,00", "abc", [], {}]
+           "1e999998", "-1e999999", float("nan"), "NaN", "sNaN", float("inf"), "-Infinity", True, False, None, "", " ",
+           "$30", "30,00", "abc", [], {}]
 
 
 @pytest.mark.parametrize("raw", _PARITY, ids=repr)

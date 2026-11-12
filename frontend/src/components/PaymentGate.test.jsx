@@ -57,3 +57,9 @@ test("an account that need not pay is not re-read", () => {
   renderHook(() => useRefreshWhenPaid("active"));
   expect(refreshMe).not.toHaveBeenCalled();
 });
+
+test("the page to delete your account stays reachable while payment is required", () => {
+  useAuth.mockReturnValue({ user: { id: "o", role: "horse_owner", payment_required: true } });
+  at("/settings/your-data");
+  expect(screen.getByText("Dashboard")).toBeInTheDocument();
+});

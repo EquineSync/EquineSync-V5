@@ -77,7 +77,7 @@ Not implemented in TW-9:
 
 - No payment provider activation or new checkout behavior.
 - No invoice collection expansion.
-- No live data export or account portability workflow.
+- No live data export or account portability workflow. Superseded on 2026-11-12 by the founder: "Yes, downloads and account cancelation should be functional". A person downloads their own account data, and deletes their account, at Settings, Your data (`frontend/src/pages/YourData.jsx`). A barn-wide export of everyone's records is still not offered.
 - No document signature activation.
 - No provider lifecycle activation.
 - No external SMS, push, email, or broad messaging delivery.
