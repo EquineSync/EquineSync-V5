@@ -221,7 +221,8 @@ def register(router, ctx) -> None:
                 {"$or": [{"owner_deleted_payment_at": {"$exists": True}},
                          {"owner_deleted_cancel_failed_at": {"$exists": True}}]},
                 {"_id": 1, "barn_id": 1, "owner_deleted_payment_at": 1, "owner_deleted_cancel_failed_at": 1},
-            ).to_list(length=500)
+            # Unconfirmed cancels first, so the cap never drops a plan Stripe may still bill (newest first).
+            ).sort([("owner_deleted_cancel_failed_at", -1), ("owner_deleted_payment_at", -1)]).to_list(length=500)
             for r in rows:
                 alerts.append({
                     "alert_ref": _alert_ref("deleted_owner_payment", [str(r["_id"])]),

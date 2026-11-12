@@ -26,6 +26,12 @@ const formatTs = (iso) => {
   catch { return iso; }
 };
 
+// A group's badge shows its most severe row, and rows of mixed severity each show their own (a deleted account's
+// plan can be a warning or critical in the same group).
+const SEVERITY_ORDER = ["critical", "warning", "info"];
+export const mostSevere = (rows) =>
+  SEVERITY_ORDER.find((level) => rows.some((r) => r.severity === level)) || "info";
+
 export default function AdminAlerts() {
   const [items, setItems] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -105,7 +111,7 @@ export default function AdminAlerts() {
                   <span className="font-medium">{ALERT_LABEL[key] || key}</span>
                   <span className="text-equinesync-graphite/55 text-[11.5px]">· {rows.length}</span>
                 </div>
-                <UserStatusBadge value={rows[0]?.severity || "info"} />
+                <UserStatusBadge value={mostSevere(rows)} />
               </header>
               <ul>
                 {rows.map((a) => (
@@ -116,6 +122,7 @@ export default function AdminAlerts() {
                       <span className="text-equinesync-graphite">
                         {a.facility_name || a.facility_id || a.actor_email || "—"}
                       </span>
+                      {new Set(rows.map((r) => r.severity)).size > 1 && <UserStatusBadge value={a.severity || "info"} />}
                       <span className="text-equinesync-graphite/55 text-[11.5px]">
                         {a.count} item{a.count === 1 ? "" : "s"} · oldest {formatTs(a.oldest_at)}
                       </span>

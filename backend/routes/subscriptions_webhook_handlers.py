@@ -755,7 +755,7 @@ DELETED_OWNER_CANCEL_COMMENT = "The owner's account was deleted"
 
 async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_subscription_id: str,
                                     plan_tier_code: Optional[str], customer: Optional[str],
-                                    amount_cents: Optional[int], charged_ts: Optional[int]):
+                                    amount_cents: Optional[int], charged_ts: Optional[int], paid: bool = True):
     """End a plan whose owner's account is deleted (lead, 12 Nov 2026): a deleted account is never billed. Called by
     checkout.session.completed, customer.subscription.created and .updated, before any of them writes an active row or
     moves a barn's plan pointer.
@@ -774,12 +774,21 @@ async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_sub
       cancelled.
     """
     now = _now_iso()
+    # Already ended by us (an earlier event for the same plan; Stripe does not order them): nothing more to do, so a
+    # later event never rewrites the amount taken or audits the cancellation twice (money review, 12 Nov 2026).
+    local = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id},
+                                            {"_id": 0, "status": 1, "canceled_reason": 1})
+    if (local or {}).get("status") == "canceled" and \
+            (local or {}).get("canceled_reason") in ("owner_deleted_before_payment", "account_deleted"):
+        return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
     deleted_at = _iso_to_dt(owner.get("deleted_at"))
-    paid_after = deleted_at is None or not charged_ts or _began_after_deletion(owner, charged_ts)
+    # A payment after the deletion needs evidence of a payment: a paid checkout, or an active subscription. A trialing,
+    # incomplete or past-due plan is ended all the same, but support is not told a payment was taken.
+    paid_after = paid and (deleted_at is None or not charged_ts or _began_after_deletion(owner, charged_ts))
     base = {"id": stripe_subscription_id, "stripe_subscription_id": stripe_subscription_id, "barn_id": barn_id,
             "owner_user_id": owner["id"], "plan_tier_code": plan_tier_code, "stripe_customer_id": customer,
             "updated_at": now}
-    if paid_after:
+    if paid_after and amount_cents is not None:
         base["owner_deleted_amount_cents"] = amount_cents
     status, ours, seen, client = None, False, {}, None
     try:
@@ -855,7 +864,8 @@ async def _h_checkout_session_completed(db, event):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=barn_id, stripe_subscription_id=stripe_subscription_id,
             plan_tier_code=plan_tier_code, customer=_ref_id(session.get("customer")),
-            amount_cents=session.get("amount_total"), charged_ts=event.get("created"))
+            amount_cents=session.get("amount_total"), charged_ts=event.get("created"),
+            paid=(session.get("payment_status") or "paid") == "paid")
 
     # Idempotent path — if a subscription row already exists, ensure barn
     # pointer is repaired (same contract as the 15.A handler).
@@ -957,7 +967,8 @@ async def _h_subscription_created(db, event):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=barn_id, stripe_subscription_id=stripe_subscription_id,
             plan_tier_code=normalize_plan_code(metadata.get("plan_tier_code")) or (existing or {}).get("plan_tier_code"),
-            customer=_ref_id(obj.get("customer")), amount_cents=None, charged_ts=obj.get("created"))
+            customer=_ref_id(obj.get("customer")), amount_cents=None, charged_ts=obj.get("created"),
+            paid=(obj.get("status") or "").strip().lower() == "active")
     # Same upsert contract as checkout — idempotent.
     plan_tier_code = normalize_plan_code(
         metadata.get("plan_tier_code")
@@ -1044,7 +1055,8 @@ async def _h_subscription_updated(db, event):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=barn_id, stripe_subscription_id=stripe_subscription_id,
             plan_tier_code=normalize_plan_code(metadata.get("plan_tier_code")) or (local or {}).get("plan_tier_code"),
-            customer=_ref_id(obj.get("customer")), amount_cents=None, charged_ts=obj.get("created"))
+            customer=_ref_id(obj.get("customer")), amount_cents=None, charged_ts=obj.get("created"),
+            paid=(obj.get("status") or "").strip().lower() == "active")
     items = (obj.get("items") or {}).get("data") or [{}]
     new_price_id = (items[0].get("price") or {}).get("id")
 
