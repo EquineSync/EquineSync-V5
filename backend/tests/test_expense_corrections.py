@@ -616,6 +616,21 @@ def test_the_cents_reader_holds_what_the_report_holds_and_never_raises(raw):
     assert amount_cents(raw) is None
 
 
+_PARITY = [25, "25.99", -4.5, 0, "1e-9", "90071992547409.91", "90071992547409.92", "25.999", 25.999, "1e20", "1e4400",
+           float("nan"), "NaN", "sNaN", float("inf"), "-Infinity", True, False, None, "", " ", "$30", "30,00", "abc", [], {}]
+
+
+@pytest.mark.parametrize("raw", _PARITY, ids=repr)
+def test_the_correction_check_and_the_expense_report_read_amounts_by_one_rule(raw):
+    # Two copies of the rule (the report's inline reader and amount_cents): if either changes alone, this fails,
+    # before a correction can save an amount that puts the whole barn's totals on review.
+    from core.expense_corrections import amount_cents
+    from routes.backlog import _expense_report_rows
+    row = _expense_report_rows([{"id": "e1", "data": {"amount": raw, "currency": "USD"}}])[0]
+    assert row["amount_cents"] == amount_cents(raw)
+    assert (row["collection_hold"] is None) == (amount_cents(raw) is not None)
+
+
 @pytest.mark.parametrize("raw,cents", [(25, 2500), ("25.99", 2599), (-4.5, -450), ("90071992547409.91", 9007199254740991)])
 def test_the_cents_reader_reads_whole_cents_up_to_the_limit(raw, cents):
     from core.expense_corrections import amount_cents

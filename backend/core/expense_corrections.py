@@ -89,7 +89,7 @@ def correction_fields(existing: Dict[str, Any], data: Dict[str, Any], user: Dict
         return {}
     if "amount" in changed and amount_cents(data.get("amount")) is None:
         # A corrected amount the reports cannot read would hold every total and the accounting export.
-        raise HTTPException(422, "Amount must be a number in whole cents (no more than 2 decimal places).")
+        raise HTTPException(422, "Amount must be a number in whole cents (no more than 2 decimal places), within the supported range.")
     why = (reason or "").strip()
     if not why:
         raise HTTPException(422, "Say why this expense is being corrected.")
