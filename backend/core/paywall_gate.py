@@ -3,8 +3,10 @@
 Founder, 10 Nov 2026: "we need to collect payment info before access is granted". A horse owner who signed up on
 the public sign-up page onto a paid owner plan, in their own private workspace, reaches the product only once that
 workspace has an active, trialing or past-due subscription on a paid plan. Stripe Checkout's 14-day trial collects
-the card, so a trialing subscription counts. Until then the product API answers 402 ``payment_required`` and the app
-sends them to billing.
+the card, so a trialing subscription counts. Until then the routers mounted behind the facility gate (core.tenancy,
+PRODUCT_FACILITY_DEPS) and barn creation (by route and by editor command) answer 402 ``payment_required``, and the app
+sends them to billing. Routers mounted without that gate (horses, tasks, dashboard and others; lead, 12 Nov 2026) still
+answer their reads; whether to gate those is with the lead.
 
 Lead's rulings, 10 Nov 2026 (from the founder's words):
 - the horse-owner dunning carve-out (core.tenancy) is for paying customers who fall behind, not accounts that never
@@ -24,8 +26,10 @@ Never gated: platform roles (with or without a privileged session), barn staff, 
 is no longer their own workspace, parents and guardians, limited trials, riders, providers, trainers and facility
 owners, and legacy accounts with no sign-up source.
 
-Emergency off switch: ``PAYWALL_GATE_DISABLED=1`` returns to the behaviour before this gate (no 402, and
-/auth/me reports ``payment_required: false``), so a wrong refusal never needs a code change to undo.
+Emergency off switch: ``PAYWALL_GATE_DISABLED=1`` stops every refusal this gate makes (no 402, /auth/me reports
+``payment_required: false``, a "free" sign-up and checkout are allowed again), so a wrong refusal never needs a code
+change to undo. It does not bring back the app's old redirect of a ``pending_payment`` user row to billing: that row is
+never updated after checkout, so the redirect sent paying owners to billing at every sign-in, and it stays removed.
 """
 from __future__ import annotations
 

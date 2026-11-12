@@ -52,3 +52,12 @@ test("each row button names the document it acts on", async () => {
     expect(screen.getByRole("button", { name })).toBeInTheDocument();
   }
 });
+
+test("FF-31-R004: a row shows what was stored and when, and the issue date as entered", async () => {
+  api.get.mockResolvedValue(listing({ items: [{ ...doc, filename: "coggins-2026.pdf", mime_type: "image/jpeg", byte_size: 2048,
+                                               uploaded_at: "2026-08-02T10:00:00Z" }] }));
+  render(<HorseDocumentsSection horseId="h1" />);
+  const row = await screen.findByTestId("horse-documents-row-hdoc_1");
+  expect(screen.getByTestId("horse-documents-stored-hdoc_1")).toHaveTextContent("coggins-2026.pdf · JPEG · 2 KB · received 2026-08-02T10:00:00Z");
+  expect(row).toHaveTextContent("issued 2026-08-01 (as entered)");
+});

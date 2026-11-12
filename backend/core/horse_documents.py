@@ -34,6 +34,7 @@ Access:
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
@@ -272,9 +273,29 @@ async def view(db, horse: Dict[str, Any], row: Dict[str, Any], ctx: Optional[Dic
                                         and await _earlier(db, horse, row, ctx, "revoked", "revoked_by_user_id"))
     if out["filed_by_previous_owner"] and await _name_withheld(db, horse, row, "filed", "uploaded_by_user_id", ctx):
         out["uploaded_by_name"] = None
+        # The filename is typed text too ("Emma_coggins.pdf"): withheld with the name it may carry.
+        out["filename"] = None
     if out["revoked_by_previous_owner"] and await _name_withheld(db, horse, row, "revoked", "revoked_by_user_id", ctx):
         out["revoked_by_name"] = None
     return out
+
+
+_EXTENSIONS = {"application/pdf": ".pdf", "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
+               "image/heic": ".heic"}
+
+
+def neutral_filename(row: Dict[str, Any]) -> str:
+    """A download name that says what the document is and when it arrived, from nothing anyone typed."""
+    label = re.sub(r"[^A-Za-z0-9]+", "-", str(KIND_LABELS.get(row.get("kind")) or "document")).strip("-") or "document"
+    day = next((str(row[f])[:10] for f in ("uploaded_at", "created_at") if row.get(f)), "")
+    mime = str(row.get("mime_type") or "").split(";")[0].strip().lower()
+    return f"{label}{'-' + day if day else ''}{_EXTENSIONS.get(mime, '')}"
+
+
+async def download_name(db, horse: Dict[str, Any], row: Dict[str, Any], stored_name: str) -> str:
+    """The name a downloaded copy is saved under: the stored one, unless ``view`` withholds the filename from this
+    horse's readers (a previous owner who was, or acted for, a minor), when it is ``neutral_filename``."""
+    return stored_name if (await view(db, horse, row)).get("filename") else neutral_filename(row)
 
 
 async def read_url_view(db, horse: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:

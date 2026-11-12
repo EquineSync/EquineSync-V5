@@ -10,7 +10,7 @@ import { api, fmtDate, activeBarn } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import useRegisteredEditor from "../hooks/useRegisteredEditor";
 import usePrivateAttachments from "../hooks/usePrivateAttachments";
-import { DOCUMENT_UPLOAD, documentFileProblem, documentUploadHint } from "../lib/uploadLimits";
+import { DOCUMENT_UPLOAD, documentFileProblem, documentUploadHint, storedFileFacts } from "../lib/uploadLimits";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
 import { CERTIFICATE_DOCUMENT_KIND } from "./CertificateVetName";
@@ -285,13 +285,14 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
                 {d.status === "declined" && <div className="text-[11.5px] text-equine-clay" data-testid={`${testid}-decline-reason-${d.id}`}>Declined{d.declined_by_name ? ` by ${d.declined_by_name}` : ""}: {d.decline_reason}</div>}
                 {d.correction_reason && <div className="text-[11.5px] text-equine-inkMuted">Correction: {d.correction_reason}</div>}
                 <div className="text-[11.5px] text-equine-inkMuted">
-                  {d.kind_label}{d.issuer ? ` · ${d.issuer}${d.issuer_entry === "typed" ? " (as typed)" : ""}` : ""}{d.issued_at ? ` · issued ${fmtDate(d.issued_at)}` : ""}
+                  {d.kind_label}{d.issuer ? ` · ${d.issuer}${d.issuer_entry === "typed" ? " (as typed)" : ""}` : ""}{d.issued_at ? ` · issued ${fmtDate(d.issued_at)} (as entered)` : ""}
                   {d.expires_at ? <span className={expired(d) ? "text-equine-clay" : ""}>{` · ${expired(d) ? "expired" : "expires"} ${fmtDate(d.expires_at)}`}</span> : null}
                   {data?.review_required && !d.issued_at ? " · issue date not given" : ""}
                   {data?.review_required && !d.expires_at ? (d.expiry === "unknown" ? " · expiry unknown" : " · expiry not given") : ""}
                   {d.status !== "uploaded" ? " · upload not finished" : ""}
                   {addedBy(d)}
                 </div>
+                {(storedFileFacts(d) || d.uploaded_at) && <div className="text-[11.5px] text-equine-inkMuted" data-testid={`${testid}-stored-${d.id}`}>{storedFileFacts(d)}{storedFileFacts(d) && d.uploaded_at ? " · " : ""}{d.uploaded_at ? `received ${fmtDate(d.uploaded_at)}` : ""}</div>}
                 {data?.review_required && d.status === "uploaded" && <div className="text-[11.5px] text-equine-ink" data-testid={`${testid}-review-${d.id}`}>{reviewText(d)}</div>}
               </div>
               <div className="flex gap-2 shrink-0">
