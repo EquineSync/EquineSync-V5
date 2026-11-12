@@ -338,6 +338,8 @@ _OWNER_FIELDS = ("id", "barn_id", "full_name", "email", "phone", "horses", "phot
 _RIDER_FIELDS = ("id", "barn_id", "full_name", "age", "birthdate", "minor_status", "student_profile_id", "skill_level",
                  "goals", "trainer_id", "emergency_contact", "photo_url", "adult_since", "created_at", "updated_at")
 # The person's own activity: what they did and when, not the details other people's records hold (metadata).
+# A saved report setting (routes/report_exports.py): its name and definition; not the store key or the lowered name.
+_REPORT_SETTING_FIELDS = ("id", "barn_id", "name", "definition", "created_at", "updated_at")
 _AUDIT_FIELDS = ("id", "ts", "action", "resource_type", "resource_id", "outcome", "status_code", "ip", "user_agent")
 
 
@@ -518,7 +520,7 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     # subscription_history reads at most 2000 of each; reaching that is said, not hidden.
     cut_off["subscription_history"] = any(len(out["subscription_history"].get(k) or []) >= 2000
                                           for k in ("subscriptions", "store_billing_events"))
-    cut_off["owner_tack"] = cut_off["recurring_orders"] = False
+    cut_off["owner_tack"] = cut_off["recurring_orders"] = cut_off["report_settings"] = False
     if uid:
         # FF-48-R005: present only when the person has rider-health records.
         from core.rider_health import export_for_account
@@ -541,13 +543,22 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         cut_off["recurring_orders"] = len(orders) > EXPORT_CAP
         if orders:
             out["recurring_orders"] = orders[:EXPORT_CAP]
+        # FF-37-R002: the report settings the person saved, in every barn (each holds a name they typed and a report
+        # definition, never rows); present only when they saved any. Read whether or not the switch is on today: a
+        # setting saved while it was on is still theirs.
+        saved = await db.report_settings.find({"owner_user_id": uid}, {"_id": 0}).to_list(EXPORT_CAP + 1)
+        cut_off["report_settings"] = len(saved) > EXPORT_CAP
+        if saved:
+            saved = sorted(saved[:EXPORT_CAP],
+                           key=lambda r: (str(r.get("barn_id") or ""), str(r.get("name_key") or "")))
+            out["report_settings"] = [_only(r, _REPORT_SETTING_FIELDS) for r in saved]
     out["note"] = (
         "This export holds your account details; the records about you in your current barn: your own rider profile and "
         "records, your guardian links, the incidents you reported, and your own activity log (what you did and when); "
-        "and, wherever they are kept, the bills you pay, your subscription history, rider health records, tack and "
-        "recurring orders. Records you created about other people are not included, and neither are messages. Horses are listed "
-        "by reference only, not exported in full - a horse's record is not your personal data. A section marked in "
-        "cut_off reached the limit of 2000 records."
+        "and, wherever they are kept, the bills you pay, your subscription history, rider health records, tack, "
+        "recurring orders and saved report settings. Records you created about other people are not included, and "
+        "neither are messages. Horses are listed by reference only, not exported in full - a horse's record is not "
+        "your personal data. A section marked in cut_off reached the limit of 2000 records."
     )
     return out
 
@@ -823,13 +834,16 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
 
 OWNER_TACK_STEP = "owner_tack"
 RECURRING_ORDERS_STEP = "recurring_orders"
-_PERSONAL_LIST_STEPS = {OWNER_TACK_STEP: "owner_tack_items", RECURRING_ORDERS_STEP: "recurring_orders"}
+REPORT_SETTINGS_STEP = "report_settings"
+_PERSONAL_LIST_STEPS = {OWNER_TACK_STEP: "owner_tack_items", RECURRING_ORDERS_STEP: "recurring_orders",
+                        REPORT_SETTINGS_STEP: "report_settings"}
 
 
 async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
-    """Finish the removals a deletion could not complete: the tack list and recurring orders (B7 phases 1 and 4, both
-    personal data with no ledger role) and the Gmail connection (revoke_gmail_of_deleted_accounts). Selected: any
-    deleted account that still owns tack items or recurring orders, whether or not its deletion recorded the step,
+    """Finish the removals a deletion could not complete: the tack list and recurring orders (B7 phases 1 and 4), saved
+    report settings (FF-37-R002), all personal data with no ledger role, and the Gmail connection
+    (revoke_gmail_of_deleted_accounts). Selected: any deleted account that still owns tack items, recurring orders or
+    report settings, whether or not its deletion recorded the step,
     so rows written by a request racing the deletion go too. A success clears the step from
     deletion_cleanup_incomplete; a failure is logged, counted and left for the next pass. Dry run with
     ``apply=False``."""
@@ -872,7 +886,7 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
     {"kind": "removed", "title": "Removed when you delete", "items": [
         "Your name, email address, phone number and photo on your account, and your password: you can no longer "
         "sign in.",
-        "Your rider health records, your tack list and your recurring orders.",
+        "Your rider health records, your tack list, your recurring orders and the report settings you saved.",
         "Your Gmail connection, if you connected one.",
         "If one of these steps fails, it is tried again automatically, and support finishes it if it keeps failing.",
     ]},
@@ -1034,6 +1048,12 @@ async def anonymize_and_deactivate_user(
         # B7 phase 4: a person's own Recurring orders are their personal data, with no ledger role: they go with them.
         await db.recurring_orders.delete_many({"owner_user_id": uid})
     await _step(RECURRING_ORDERS_STEP, _recurring_orders)  # finish_removals_of_deleted_accounts finishes it
+
+    async def _report_settings():
+        # FF-37-R002: a saved report setting holds a name the person typed and a report definition, never rows: their
+        # personal data with no ledger role, in every barn, so it goes with them (whether or not the switch is on).
+        await db.report_settings.delete_many({"owner_user_id": uid})
+    await _step(REPORT_SETTINGS_STEP, _report_settings)  # finish_removals_of_deleted_accounts finishes it
 
     async def _gmail():
         # FF-05-R009: a Gmail grant given for inbox import is revoked at

@@ -17,6 +17,7 @@ Nothing here reads the database; routes/report_exports.py does, and it applies n
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -244,7 +245,7 @@ def shape_rows(records: List[Dict[str, Any]], defn: Definition, source_key: str,
                permitted: Sequence[str]) -> List[Dict[str, Any]]:
     """Detail rows held to the chosen columns and ordered by the group-by (stable, so ties keep newest first)."""
     if defn.group_by and defn.group_by in permitted:  # before the columns are cut, which may leave it out
-        records = sorted(records, key=lambda r: _group_value(r.get(defn.group_by)))
+        records = sorted(records, key=lambda r: _group_order(r.get(defn.group_by)))
     chosen = defn.columns.get(source_key)
     if chosen:
         records = [{c: r.get(c) for c in chosen if c in r} for r in records]
@@ -257,15 +258,26 @@ def _group_value(value: Any) -> str:
     return NOT_RECORDED if value in (None, "") else str(rx._cell(value))
 
 
+def _group_order(value: Any) -> Tuple[int, float, str]:
+    """Numbers first, in number order (2 before 10), then every other label in text order. Sorting labels as text alone
+    put 10 before 2."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        return (0, float(value), "")
+    return (1, 0.0, _group_value(value))
+
+
 def summary_sheet(title: str, records: List[Dict[str, Any]], defn: Definition, permitted: Sequence[str], *,
                   source_key: str, collection: str) -> rx.Sheet:
     """Records counted by the group-by column, or one total when this source cannot be grouped by it."""
     if defn.group_by in permitted:
         counts: Dict[str, int] = {}
+        order: Dict[str, Tuple[int, float, str]] = {}
         for r in records:
-            g = _group_value(r.get(defn.group_by))
+            value = r.get(defn.group_by)
+            g = _group_value(value)
             counts[g] = counts.get(g, 0) + 1
-        rows = [[g, n] for g, n in sorted(counts.items())]
+            order[g] = min(order.get(g, _group_order(value)), _group_order(value))
+        rows = [[g, counts[g]] for g in sorted(counts, key=lambda g: (order[g], g))]
         columns = [defn.group_by, "records"]
     else:
         rows = [["All records", len(records)]]

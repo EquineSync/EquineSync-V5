@@ -64,6 +64,8 @@ def deleted(client, isolated_app_database, monkeypatch):
                                                "location": "Synthetic Town", "profile.display_name": "Coach Pat"}})
     db.owner_tack_items.insert_one({"id": "tack_1", "owner_user_id": uid})
     db.recurring_orders.insert_one({"id": "ro_1", "owner_user_id": uid})
+    db.report_settings.insert_one({"id": "rset_1", "owner_user_id": uid, "barn_id": barn, "name": "Mine",
+                                   "definition": {"family": "horse"}})
     db.guardian_links.insert_one({"id": "gl_1", "guardian_user_id": uid, "status": "active", "barn_id": barn})
     # Pat is the rider here: a guardian kept on past Pat's adulthood (FF-04-R013). Not Pat's link to end.
     db.guardian_links.insert_one({"id": "gl_2", "guardian_user_id": "guardian_other", "student_user_id": uid,
@@ -107,11 +109,13 @@ def test_removed_is_what_deletion_removes(client, deleted):
     assert row["full_name"] == "Deleted User" and row["email"] != email and row["email"].startswith("deleted-")
     assert row["phone"] is None and row["photo_url"] is None and row["password_hash"].startswith("!")
     assert client.post("/api/auth/login", json={"email": email, "password": "securepass1"}).status_code in (401, 403)
-    # "Your rider health records, your tack list and your recurring orders."
-    _line("removed", "Your rider health records, your tack list and your recurring orders")
+    # "Your rider health records, your tack list, your recurring orders and the report settings you saved."
+    _line("removed", "Your rider health records, your tack list, your recurring orders and the report settings you "
+                     "saved")
     assert calls["rider_health"] == uid
     assert db.owner_tack_items.count_documents({"owner_user_id": uid}) == 0
     assert db.recurring_orders.count_documents({"owner_user_id": uid}) == 0
+    assert db.report_settings.count_documents({"owner_user_id": uid}) == 0
     # "Your Gmail connection, if you connected one."
     _line("removed", "Your Gmail connection")
     assert calls["gmail"] == uid

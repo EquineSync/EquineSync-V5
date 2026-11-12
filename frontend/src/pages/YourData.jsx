@@ -56,8 +56,8 @@ function DownloadCard() {
       <p className="mt-2 text-sm text-equine-inkMuted" data-testid="your-data-download-contents">
         A JSON file of your account details; the records about you in your current barn: your profile, your guardian
         links, incidents you reported, and your own activity log; and, wherever they are kept, your bills, subscription
-        history, rider health records, tack and recurring orders. Messages are not included. We record
-        that you asked for it.
+        history, rider health records, tack, recurring orders and saved report settings. Messages are not included. We
+        record that you asked for it.
       </p>
       {native ? (
         <p className="mt-4 text-sm text-equine-inkMuted" data-testid="your-data-download-native">
