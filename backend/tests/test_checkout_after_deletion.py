@@ -784,3 +784,27 @@ def test_a_token_revoke_failing_after_the_account_is_deleted_still_reports_it_de
     done = db.audit_log.find_one({"action": "account.deletion_completed", "resource_id": user["id"]})
     assert done["metadata"]["sessions_ended"] is False and len(done["metadata"]["pending_invoice_items_waived"]) == 1
     assert not db.audit_log.find_one({"action": "account.deletion_blocked", "resource_id": user["id"]})
+
+
+def test_a_failure_after_the_account_is_deleted_is_never_reported_as_not_deleted(
+        client, isolated_app_database, stripe, monkeypatch):
+    """With a fee waived, a failure writing the completed row (after the account is anonymised) surfaces as an error,
+    never as a 409 "not deleted" or a "blocked" row (review, 12 Nov 2026)."""
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    _item(stripe)
+    import routes.account as account_routes
+    real = account_routes.audit.record
+
+    async def completed_fails(*args, **kwargs):
+        if kwargs.get("action") == "account.deletion_completed":
+            raise RuntimeError("audit store down")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(account_routes.audit, "record", completed_fails)
+    try:
+        r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
+        assert r.status_code == 500, r.text
+    except RuntimeError:
+        pass   # the test client re-raises the server error
+    assert _deleted(db, user)
+    assert not db.audit_log.find_one({"action": "account.deletion_blocked", "resource_id": user["id"]})
