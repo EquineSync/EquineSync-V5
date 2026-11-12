@@ -17,7 +17,6 @@ Nothing here reads the database; routes/report_exports.py does, and it applies n
 """
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -260,17 +259,17 @@ def _group_value(value: Any) -> str:
     return NOT_RECORDED if value in (None, "") else str(rx._cell(value))
 
 
-def _group_order(value: Any) -> Tuple[int, float, str]:
+def _group_order(value: Any) -> Tuple[int, Decimal, str]:
     """Numbers first, in number order (2 before 10), then every other label in text order. Sorting labels as text alone
     put 10 before 2. A number stored as text ("10") or as a Decimal sorts as a number too, so Summary and Detail agree;
-    a yes/no, NaN or infinity is text."""
+    a yes/no, NaN or infinity is text. Compared exactly, as Decimals: a float key would make 2**53 + 1 equal 2**53."""
     number = _as_number(value)
     if number is not None:
         return (0, number, _group_value(value))
-    return (1, 0.0, _group_value(value))
+    return (1, Decimal(0), _group_value(value))
 
 
-def _as_number(value: Any) -> Optional[float]:
+def _as_number(value: Any) -> Optional[Decimal]:
     if isinstance(value, bool):
         return None
     if isinstance(value, str):
@@ -282,10 +281,10 @@ def _as_number(value: Any) -> Optional[float]:
     elif not isinstance(value, (int, float, Decimal)):
         return None
     try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
+        number = value if isinstance(value, Decimal) else Decimal(value)  # exact for int, float and number text
+    except (TypeError, ValueError, ArithmeticError):
         return None
-    return number if math.isfinite(number) else None
+    return number if number.is_finite() else None
 
 
 def summary_sheet(title: str, records: List[Dict[str, Any]], defn: Definition, permitted: Sequence[str], *,
@@ -293,7 +292,7 @@ def summary_sheet(title: str, records: List[Dict[str, Any]], defn: Definition, p
     """Records counted by the group-by column, or one total when this source cannot be grouped by it."""
     if defn.group_by in permitted:
         counts: Dict[str, int] = {}
-        order: Dict[str, Tuple[int, float, str]] = {}
+        order: Dict[str, Tuple[int, Decimal, str]] = {}
         for r in records:
             value = r.get(defn.group_by)
             g = _group_value(value)

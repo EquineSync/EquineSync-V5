@@ -239,3 +239,10 @@ def test_summary_groups_order_numbers_as_numbers_then_text():
         Decimal("2"), " 3 ", "10", Decimal128("12")]
     sheet = rs.summary_sheet("T", mixed, defn, ["n"], source_key="s", collection="c")
     assert [g for g, _ in sheet.rows][:4] == ["2", " 3 ", "10", "12"]
+    # Exact, not through a float: past 2**53 a float makes neighbours equal, and a huge Decimal would read as infinity.
+    big = [{"n": "-9007199254740992"}, {"n": "-9007199254740993"}, {"n": 2**53 + 1}, {"n": 2**53},
+           {"n": Decimal("1e400")}, {"n": Decimal("sNaN")}]
+    assert [r["n"] for r in rs.shape_rows(big, rs.Definition(view="detail", group_by="n"), "s", ["n"])][:5] == [
+        "-9007199254740993", "-9007199254740992", 2**53, 2**53 + 1, Decimal("1e400")]
+    labels = [g for g, _ in rs.summary_sheet("T", big[:4], defn, ["n"], source_key="s", collection="c").rows]
+    assert labels == ["-9007199254740993", "-9007199254740992", str(2**53), str(2**53 + 1)]
