@@ -300,6 +300,12 @@ async def _left_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
     return [row["row_id"] for row in rows]
 
 
+async def _moved_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
+    rows = await db[ITEMS].find({"merge_id": run["merge_id"], "collection": collection, "state": "moved"},
+                                {"_id": 0, "row_id": 1}).to_list(None)
+    return [row["row_id"] for row in rows]
+
+
 async def _head_moved(db, run: Dict[str, Any]) -> bool:
     """Across passes: a head can move at the end of one and its history at the start of the next."""
     return bool(await db[ITEMS].find_one({"merge_id": run["merge_id"], "collection": "care_instruction_heads", "state": "moved"}, {"_id": 1}))
@@ -310,8 +316,10 @@ async def _one_pass(db, run: Dict[str, Any], user: Dict[str, Any], budget: int, 
     moved = left = 0
     source, barn_id = run["source_horse_id"], run["barn_id"]
     work = [(c, registry.MOVES[c][1], registry.MOVE_SCOPES.get(c, {})) for c in _order()]
+    moved_here = {c: await _moved_ids(db, run, c) for c in registry.ONE_PER_HORSE}
+    held = await preview.kept_horse_holds(db, barn_id, run["target_horse_id"], moved_here)
     for collection in registry.ONE_PER_HORSE:
-        if not await db[collection].find_one({"barn_id": barn_id, "horse_id": run["target_horse_id"]}, {"_id": 1}):
+        if collection not in held:      # a unit the kept horse holds any part of stays whole (the preview's own rule)
             work.append((collection, ("horse_id",), {}))
     work.extend((c, ("horse_id",), {"with_head": True}) for c in registry.FOLLOWS_HEAD)
     for collection, fields, scope in work:

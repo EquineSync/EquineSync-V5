@@ -157,6 +157,25 @@ async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Lis
     return refused
 
 
+async def kept_horse_holds(db, barn_id: str, target_id: str,
+                           moved: Optional[Dict[str, List[Any]]] = None) -> set:
+    """The one-per-horse records the kept horse already holds, a unit (``registry.ONE_PER_HORSE_UNITS``) counted whole:
+    each of these stays on the old profile. The one decision for the preview and the run, so the preview can't say one
+    thing while the run does another. ``moved``: per collection, the rows this merge has already moved across, which are
+    the other profile's, not the kept horse's own (a unit can move over two passes)."""
+    held = set()
+    for collection in registry.ONE_PER_HORSE:
+        query: Dict[str, Any] = {"barn_id": barn_id, "horse_id": target_id}
+        if (moved or {}).get(collection):
+            query["_id"] = {"$nin": moved[collection]}
+        if await db[collection].find_one(query, {"_id": 1}):
+            held.add(collection)
+    for unit in registry.ONE_PER_HORSE_UNITS:
+        if held & set(unit):
+            held |= set(unit)
+    return held
+
+
 async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, Any]:
     from core.horse_owner_needed import owners_to_copy
     barn_id, source_id, target_id = target.get("barn_id"), source["id"], target["id"]
@@ -166,8 +185,10 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
         if count:
             moves[group] = moves.get(group, 0) + count
     refused = await refusals(db, target=target, source=source)
-    kept_as_they_are = [c for c in registry.ONE_PER_HORSE
-                        if await _count(db, c, barn_id, {"horse_id": source_id}) and await _count(db, c, barn_id, {"horse_id": target_id})]
+    held = await kept_horse_holds(db, barn_id, target_id)
+    kept_as_they_are = [c for c in registry.ONE_PER_HORSE if c in held and await _count(db, c, barn_id, {"horse_id": source_id})]
+    # The other profile's own care plan (or its instruction history) stays: named on its own, not only in the general line.
+    own_care_plan_stays = any(c in kept_as_they_are for c in registry.CARE_PLAN_UNIT)
     stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}
     running = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.RUNNING_MONEY.items()] if n}
     differences = [f for f in IDENTITY_FIELDS if source.get(f) not in (None, "", []) and source.get(f) != target.get(f)]
@@ -175,7 +196,8 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
                                           {"_id": 0, "horse_id": 1, "name": 1}).to_list(200)
     held = {h: {str(m.get("name") or "").strip().lower() for m in medicines if m.get("horse_id") == h} for h in (source_id, target_id)}
     flagged = sorted((held[source_id] & held[target_id]) - {""})
-    picture = {"moves": moves, "refused": refused, "kept_as_they_are": kept_as_they_are, "stays": stays, "running_money": running,
+    picture = {"moves": moves, "refused": refused, "kept_as_they_are": kept_as_they_are,
+               "own_care_plan_stays": own_care_plan_stays, "stays": stays, "running_money": running,
                "differences": differences, "same_medications": flagged, "owner_comes_across": bool(owners_to_copy(target, source))}
     return {**picture, "name_only_note": "Older records that hold only a typed name stay as they are.",
             "version": hashlib.sha256(json.dumps(picture, sort_keys=True, default=str).encode()).hexdigest()}

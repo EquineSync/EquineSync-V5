@@ -92,6 +92,11 @@ KEYED_BY_HORSE: Dict[str, Dict] = {
 ONE_PER_HORSE: Tuple[str, ...] = ("horse_care_profiles", "horse_owner_visibility_policy", "horse_facility_care_authority",
                                   "horse_profile_creators",
                                   "care_instruction_heads")
+# Records that describe one another move as one unit or stay as one: if the kept horse holds any part of a unit, the whole
+# unit stays on the old profile. A care plan and its versioned instruction history are one (the lead, 12 Nov 2026: a head
+# moving without its plan asked the kept horse's staff to review a change to a plan that wasn't theirs).
+ONE_PER_HORSE_UNITS: Tuple[Tuple[str, ...], ...] = (("horse_care_profiles", "care_instruction_heads"),)
+CARE_PLAN_UNIT: Tuple[str, ...] = ONE_PER_HORSE_UNITS[0]
 # A versioned care instruction moves whole, with its head.
 FOLLOWS_HEAD: Tuple[str, ...] = ("care_instruction_changes", "care_instruction_reviews")
 # collection: the message, the filter that means it's open, and where it isn't the usual barn_id and horse_id.
