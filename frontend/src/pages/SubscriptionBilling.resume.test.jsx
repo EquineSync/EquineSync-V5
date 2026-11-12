@@ -22,11 +22,11 @@ const SOLD = { tier_code: "individual_owner", name: "Individual Horse Owner", ha
   has_annual: true, annual_price_cents: 14999 };
 const NOT_SOLD = { tier_code: "individual_owner", name: "Individual Horse Owner", monthly_price_cents: 1499 };
 
-function serve(plan, status) {
-  api.get.mockImplementation((path) => Promise.resolve({ data: path === "/billing/plans" ? [plan]
+function serve(plan, status, tier = "individual_owner") {
+  api.get.mockImplementation((path) => Promise.resolve({ data: path === "/billing/plans" ? (plan ? [plan] : [])
     : path === "/subscriptions/me"
-      ? { subscription: { plan_tier_code: "individual_owner", status, billing_provider: "stripe", billing_cycle: "monthly" } }
-      : { plan_tier_code: "individual_owner", usage: {}, limits: {} } }));
+      ? { subscription: { plan_tier_code: tier, status, billing_provider: "stripe", billing_cycle: "monthly" } }
+      : { plan_tier_code: tier, usage: {}, limits: {} } }));
 }
 
 const view = () => <MemoryRouter initialEntries={["/billing/subscription"]}><SubscriptionBilling /></MemoryRouter>;
@@ -37,8 +37,10 @@ beforeEach(() => {
 });
 
 // Every status the page treats as resumable, read from the page's own list, so a status added later is rendered too.
-test("the page's resumable list is not empty, so the renders below run", () => {
-  expect(RESUMABLE_STATUSES.size).toBeGreaterThan(0);
+// Pinned, so removing a status is a reviewed change; the renders below read the list itself, so an added one is
+// rendered too.
+test("the resumable statuses are the four the webhook lifecycle takes off paid access", () => {
+  expect([...RESUMABLE_STATUSES].sort()).toEqual(["canceled", "incomplete_expired", "past_due", "unpaid"]);
 });
 
 test.each([...RESUMABLE_STATUSES])(
@@ -75,4 +77,20 @@ test("a plan that sells one of its priced cycles resumes on that cycle, and the 
   expect(await screen.findByTestId("subscription-resume-individual_owner-monthly")).toBeEnabled();
   expect(screen.getByTestId("subscription-resume-individual_owner-annual")).toBeDisabled();
   expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
+});
+
+test("a plan sold only on the six-month cycle resumes on it", async () => {
+  serve({ tier_code: "advanced_barn", name: "Advanced", has_six_month: true, six_month_price_cents: 99900 }, "canceled",
+    "advanced_barn");
+  render(view());
+  expect(await screen.findByTestId("subscription-resume-advanced_barn-six_month")).toBeEnabled();
+  expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
+});
+
+test("a plan missing from the catalog says billing setup is pending", async () => {
+  serve(null, "past_due");
+  render(view());
+  expect((await screen.findByTestId("subscription-resume-billing-setup-pending")).textContent)
+    .toBe(" Billing setup pending — contact support to resume");
+  expect(screen.queryByTestId("subscription-resume-individual_owner-monthly")).not.toBeInTheDocument();
 });
