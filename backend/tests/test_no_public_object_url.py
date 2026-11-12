@@ -19,77 +19,90 @@ BACKEND = ROOT / "backend"
 ALLOWED = {"backend/storage.py", "backend/scripts/storage_proof.py"}
 PUBLIC_ATTRIBUTES = {"public_url_for", "public_url", "public_base_url"}
 PUBLIC_NAMES = {"STORAGE_PUBLIC_BASE_URL"}
-WHOLE_OBJECT_DUMPS = {"asdict", "vars"}
+# What a route may take from an upload intent: the signed PUT and its bookkeeping, never ``public_url``.
+INTENT_FIELDS = {"upload_url", "upload_method", "expires_at", "storage_key", "media_id"}
+SKIP_PARTS = {"tests", ".venv", "venv", "node_modules", "__pycache__"}
 
 
 def _production_modules():
     for path in sorted(BACKEND.rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
-        if rel.startswith("backend/tests/") or rel in ALLOWED:
+        if SKIP_PARTS & set(path.relative_to(BACKEND).parts[:-1]) or rel in ALLOWED:
             continue
         yield rel, ast.parse(path.read_text(encoding="utf-8"), filename=rel)
 
 
-def _intent_names(tree: ast.AST) -> set:
-    """Names bound to the result of ``prepare_upload(...)`` (an UploadIntent, which carries ``public_url``)."""
-    names = set()
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
-            func = node.value.func
-            called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-            if called == "prepare_upload":
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                names |= {t.id for t in targets if isinstance(t, ast.Name)}
-    return names
+def _is_prepare_upload(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    return (func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)) == "prepare_upload"
 
 
-def _violations():
+def _module_violations(rel: str, tree: ast.AST):
+    """An UploadIntent carries ``public_url``, and FastAPI serialises a dataclass with all its fields, so an intent
+    may only be bound to a plain name and only read field by field: ``intent.upload_url`` is fine, while
+    ``return intent``, ``{"upload": intent}``, ``asdict(intent)`` or ``intent.__dict__`` hand ``public_url`` on."""
     found = []
-    for rel, tree in _production_modules():
-        intents = _intent_names(tree)
-        for node in ast.walk(tree):
-            line = getattr(node, "lineno", "?")
-            if isinstance(node, ast.Attribute) and node.attr in PUBLIC_ATTRIBUTES:
-                found.append(f"{rel}:{line} reads .{node.attr}")
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in PUBLIC_NAMES | PUBLIC_ATTRIBUTES:
-                found.append(f"{rel}:{line} names {node.value!r}")
-            elif isinstance(node, ast.Name) and node.id in PUBLIC_NAMES:
-                found.append(f"{rel}:{line} names {node.id}")
-            elif isinstance(node, ast.Call) and getattr(node.func, "id", None) in WHOLE_OBJECT_DUMPS and node.args \
-                    and isinstance(node.args[0], ast.Name) and node.args[0].id in intents:
-                found.append(f"{rel}:{line} dumps the upload intent {node.args[0].id} whole")
-            elif isinstance(node, ast.Attribute) and node.attr == "__dict__" and isinstance(node.value, ast.Name) \
-                    and node.value.id in intents:
-                found.append(f"{rel}:{line} dumps the upload intent {node.value.id} whole")
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    intents = set()
+    for node in ast.walk(tree):
+        if _is_prepare_upload(node):
+            holder = parents.get(node)
+            target = (holder.targets[0] if isinstance(holder, ast.Assign) and len(holder.targets) == 1
+                      else holder.target if isinstance(holder, ast.AnnAssign) else None)
+            if isinstance(target, ast.Name) and holder.value is node:
+                intents.add(target.id)
+            else:
+                found.append(f"{rel}:{node.lineno} uses an upload intent without binding it to a name")
+    for node in ast.walk(tree):
+        line = getattr(node, "lineno", "?")
+        if isinstance(node, ast.Attribute) and node.attr in PUBLIC_ATTRIBUTES:
+            found.append(f"{rel}:{line} reads .{node.attr}")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in PUBLIC_NAMES | PUBLIC_ATTRIBUTES:
+            found.append(f"{rel}:{line} names {node.value!r}")
+        elif isinstance(node, ast.Name) and node.id in PUBLIC_NAMES:
+            found.append(f"{rel}:{line} names {node.id}")
+        elif isinstance(node, ast.Name) and node.id in intents and isinstance(node.ctx, ast.Load):
+            holder = parents.get(node)
+            if not (isinstance(holder, ast.Attribute) and holder.value is node and holder.attr in INTENT_FIELDS):
+                found.append(f"{rel}:{line} passes the upload intent {node.id} on whole")
     return found
+
+
+def _violations(modules=None):
+    return [v for rel, tree in (modules if modules is not None else _production_modules())
+            for v in _module_violations(rel, tree)]
 
 
 def test_no_production_module_builds_or_passes_on_a_public_object_url():
     assert _violations() == []
 
 
-def test_the_scan_sees_each_kind_of_leak(tmp_path, monkeypatch):
+def test_the_scan_sees_each_kind_of_leak(tmp_path):
     """The scan is only worth something if it fires: each pattern it guards against, in a throwaway module."""
-    probe = BACKEND / "routes" / "_public_url_probe_for_test.py"
-    probe.write_text(
+    source = (
+        "import dataclasses\n"
         "from dataclasses import asdict\n"
         "def leak(provider, key):\n"
         "    intent = provider.prepare_upload(key=key, mime='application/pdf', byte_size=1)\n"
+        "    ok = {'upload_url': intent.upload_url, 'expires_at': intent.expires_at}\n"
         "    a = provider.public_url_for(key)\n"
         "    b = intent.public_url\n"
         "    c = {'public_url': a}\n"
         "    d = asdict(intent)\n"
-        "    e = intent.__dict__\n"
-        "    return STORAGE_PUBLIC_BASE_URL\n",
-        encoding="utf-8")
-    try:
-        hits = [v for v in _violations() if "_public_url_probe_for_test.py" in v]
-    finally:
-        probe.unlink()
-    kinds = {h.split(" ", 1)[1] for h in hits}
-    assert {"reads .public_url_for", "reads .public_url", "names 'public_url'", "names STORAGE_PUBLIC_BASE_URL",
-            "dumps the upload intent intent whole"} <= kinds, kinds
-    assert sum("dumps the upload intent" in h for h in hits) == 2
+        "    e = dataclasses.asdict(intent)\n"
+        "    f = {'upload': intent}\n"
+        "    g = asdict(provider.prepare_upload(key=key, mime='image/png', byte_size=1))\n"
+        "    return STORAGE_PUBLIC_BASE_URL\n")
+    probe = tmp_path / "probe.py"
+    probe.write_text(source, encoding="utf-8")
+    hits = _violations([("probe.py", ast.parse(probe.read_text(encoding="utf-8")))])
+    lines = {int(h.split(":")[1].split(" ")[0]) for h in hits}
+    # Every leaking line (6-13) is found, and the safe field-by-field read on line 5 is not.
+    assert lines == {6, 7, 8, 9, 10, 11, 12, 13}, hits
+    assert any("passes the upload intent intent on whole" in h for h in hits)
+    assert any("without binding it to a name" in h for h in hits)
 
 
 def test_an_upload_intents_response_never_carries_the_stores_public_url(client, isolated_app_database, monkeypatch):
