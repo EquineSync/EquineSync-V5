@@ -40,7 +40,7 @@ beforeEach(() => { jest.clearAllMocks(); isNativeShell.mockReturnValue(false); }
 test("the page offers download, sign out everywhere and delete", async () => {
   show();
   expect(screen.getByTestId("your-data-download-contents")).toHaveTextContent(
-    "the records about you in your current barn: your bills, your profile, your guardian links, incidents you reported, and your own activity log. Messages are not included. We record that you asked for it.");
+    "the records about you in your current barn: your bills, your profile, your guardian links, incidents you reported, and your own activity log; and, wherever they are kept, your subscription history, rider health records, tack and recurring orders. Messages are not included. We record that you asked for it.");
   expect(screen.getByRole("button", { name: /Download your data/ })).toBeInTheDocument();
   expect(screen.getByTestId("sessions-card")).toBeInTheDocument();
   expect(await confirmBox()).toBeInTheDocument();

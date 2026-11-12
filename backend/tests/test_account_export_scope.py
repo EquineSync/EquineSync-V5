@@ -84,7 +84,9 @@ def barn(isolated_app_database):
          "items": [{"description": "Farrier", "amount": 100}], "subtotal": 100, "discount": 10, "tax_rate": 0.05,
          "tax_amount": 4.5, "total": 94.5, "status": "paid", "paid_at": "2026-04-05T00:00:00Z",
          "settlement_status": "settled", "refunded_amount_cents": 500, "last_refunded_at": "2026-04-06T00:00:00Z",
-         "horse_id": "h1", "notes": "Thank you", "created_by_user_id": b, "last_delivery": {"held": {}}},
+         "horse_id": "h1", "notes": "Thank you", "created_by_user_id": b, "last_delivery": {"held": {}},
+         "amount_charged_cents": 9450, "platform_service_fee_cents": 250, "returned_payment_fee_due_cents": 0,
+         "voided_at": None},
         # The barn's unsent draft for the owner: the payer never sees it.
         {"id": "inv_draft", "barn_id": barn_id, "owner_id": o, "status": "draft", "total": 999},
         # A trainer-program draft: program bills skip the facility payer check, so the draft rule alone keeps it out.
@@ -183,7 +185,8 @@ def test_an_owner_gets_the_bills_they_pay_without_who_raised_or_delivered_them(c
         "items": [{"description": "Farrier", "amount": 100}], "subtotal": 100, "discount": 10, "tax_rate": 0.05,
         "tax_amount": 4.5, "total": 94.5, "status": "paid", "paid_at": "2026-04-05T00:00:00Z",
         "settlement_status": "settled", "refunded_amount_cents": 500, "last_refunded_at": "2026-04-06T00:00:00Z",
-        "horse_id": "h1", "notes": "Thank you"}
+        "horse_id": "h1", "notes": "Thank you", "amount_charged_cents": 9450, "platform_service_fee_cents": 250,
+        "returned_payment_fee_due_cents": 0, "voided_at": None}
     # The linked record only, without proofs: not the same-email record nobody linked, nor the other barn's.
     assert body["owners"] == [{"id": "own_1", "barn_id": barn["barn_id"], "linked_user_id": barn["owner"]["id"],
                                "full_name": "Synthetic owner", "emergency_contact": "Partner 555-0101"}]

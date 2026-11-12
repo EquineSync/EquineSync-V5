@@ -323,7 +323,10 @@ _INVOICE_FIELDS = ("id", "invoice_number", "issue_date", "owner_id", "currency",
                    "trainer_program_id", "service_from", "service_through", "discount", "tax_rate", "tax_amount",
                    "paid_at", "settlement_status", "payment_returned_at", "refunded_amount", "refunded_amount_cents",
                    "last_refunded_at", "horse_id", "rider_id", "student_profile_id", "attachments", "viewed_at",
-                   "notes")
+                   "notes",
+                   # What the person was charged (lead, 12 Nov 2026), including the service fee their own bill card
+                   # shows them (components/OwnerBillingCard.jsx).
+                   "amount_charged_cents", "platform_service_fee_cents", "returned_payment_fee_due_cents", "voided_at")
 _RIDER_WITHHELD = ("_id", "created_by", "editor_proofs")
 _OWNER_WITHHELD = ("_id", "editor_proofs")
 # The person's own activity: what they did and when, not the details other people's records hold (metadata).
@@ -532,10 +535,10 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         if orders:
             out["recurring_orders"] = orders[:EXPORT_CAP]
     out["note"] = (
-        "This export holds your account details and the records about you in your current barn: the bills you pay, "
-        "your own rider profile and records, your guardian links, the incidents you reported, and your own activity "
-        "log (what you did and when). Records you created about other people are not included, and neither are "
-        "messages. Horses are listed "
+        "This export holds your account details; the records about you in your current barn: the bills you pay, your own "
+        "rider profile and records, your guardian links, the incidents you reported, and your own activity log (what you "
+        "did and when); and, wherever they are kept, your subscription history, rider health records, tack and recurring "
+        "orders. Records you created about other people are not included, and neither are messages. Horses are listed "
         "by reference only, not exported in full - a horse's record is not your personal data. A section marked in "
         "cut_off reached the limit of 2000 records."
     )

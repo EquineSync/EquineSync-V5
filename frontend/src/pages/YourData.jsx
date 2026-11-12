@@ -54,9 +54,10 @@ function DownloadCard() {
     <Card data-testid="your-data-download">
       <h2 className="font-display text-2xl">Download your data</h2>
       <p className="mt-2 text-sm text-equine-inkMuted" data-testid="your-data-download-contents">
-        A JSON file of your account details, your subscription history, and the records about you in your current
-        barn: your bills, your profile, your guardian links, incidents you reported, and your own activity log.
-        Messages are not included. We record that you asked for it.
+        A JSON file of your account details; the records about you in your current barn: your bills, your profile,
+        your guardian links, incidents you reported, and your own activity log; and, wherever they are kept, your
+        subscription history, rider health records, tack and recurring orders. Messages are not included. We record
+        that you asked for it.
       </p>
       {native ? (
         <p className="mt-4 text-sm text-equine-inkMuted" data-testid="your-data-download-native">
