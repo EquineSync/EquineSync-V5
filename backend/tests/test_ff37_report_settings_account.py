@@ -246,3 +246,7 @@ def test_summary_groups_order_numbers_as_numbers_then_text():
         "-9007199254740993", "-9007199254740992", 2**53, 2**53 + 1, Decimal("1e400")]
     labels = [g for g, _ in rs.summary_sheet("T", big[:4], defn, ["n"], source_key="s", collection="c").rows]
     assert labels == ["-9007199254740993", "-9007199254740992", str(2**53), str(2**53 + 1)]
+    # A huge Decimal is still a number in Summary: after 2**53 (as text "1E+400" would come first), before any text.
+    huge = [{"n": "zz"}, {"n": Decimal("1e400")}, {"n": Decimal("sNaN")}, {"n": 2**53}]
+    labels = [g for g, _ in rs.summary_sheet("T", huge, defn, ["n"], source_key="s", collection="c").rows]
+    assert labels == [str(2**53), "1E+400", "sNaN", "zz"]
