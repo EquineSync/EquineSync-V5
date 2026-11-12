@@ -28,6 +28,7 @@ from auth_security import revoke_all_user_refresh_tokens
 from core import audit
 from core import subscription_payment_ledger as ledger
 from core.account_lifecycle import (
+    DELETION_PREVIEW,
     can_still_charge,
     REASON_FACILITY_PLAN_PAYER,
     REASON_STORE_SUBSCRIPTION_ACK,
@@ -378,6 +379,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     "message": CANCEL_UNAVAILABLE_CHECK_MESSAGE, **billing["summary"]}
         return {"decision": gate["decision"], "reason_code": gate["reason_code"], "message": gate["message"],
                 **billing["summary"]}
+
+    @router.get("/account/deletion-preview")
+    async def deletion_preview(user=Depends(get_current_user)):
+        """What deleting an account removes, ends, keeps and holds (core.account_lifecycle.DELETION_PREVIEW)."""
+        return {"sections": DELETION_PREVIEW}
 
     @router.get("/account/export")
     async def export_my_data(request: Request, user=Depends(get_current_user)):

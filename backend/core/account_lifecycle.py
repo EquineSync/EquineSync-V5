@@ -821,6 +821,87 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
     return counts
 
 
+OWNER_TACK_STEP = "owner_tack"
+RECURRING_ORDERS_STEP = "recurring_orders"
+_PERSONAL_LIST_STEPS = {OWNER_TACK_STEP: "owner_tack_items", RECURRING_ORDERS_STEP: "recurring_orders"}
+
+
+async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
+    """Finish the removals a deletion could not complete: the tack list and recurring orders (B7 phases 1 and 4, both
+    personal data with no ledger role) and the Gmail connection (revoke_gmail_of_deleted_accounts). Selected: any
+    deleted account that still owns tack items or recurring orders, whether or not its deletion recorded the step,
+    so rows written by a request racing the deletion go too. A success clears the step from
+    deletion_cleanup_incomplete; a failure is logged, counted and left for the next pass. Dry run with
+    ``apply=False``."""
+    deleted = [u["id"] async for u in db.users.find({"account_status": "deleted"}, {"_id": 0, "id": 1})]
+    counts = {"accounts": 0, "removed": 0, "failed": 0}
+    due = {}
+    for step, collection in _PERSONAL_LIST_STEPS.items():
+        for start in range(0, len(deleted), 500):
+            for uid in await db[collection].distinct("owner_user_id", {"owner_user_id": {"$in": deleted[start:start + 500]}}):
+                due.setdefault(uid, set()).add(step)
+    async for user in db.users.find({"account_status": "deleted",
+                                     "deletion_cleanup_incomplete": {"$in": list(_PERSONAL_LIST_STEPS)}},
+                                    {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1}):
+        due.setdefault(user["id"], set()).update(set(user["deletion_cleanup_incomplete"]) & set(_PERSONAL_LIST_STEPS))
+    counts["accounts"] = len(due)
+    if apply:
+        for uid in sorted(due):
+            for step in sorted(due[uid]):
+                try:
+                    result = await db[_PERSONAL_LIST_STEPS[step]].delete_many({"owner_user_id": uid})
+                    counts["removed"] += int(getattr(result, "deleted_count", 0) or 0)
+                    await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": step}})
+                except Exception:
+                    logger.exception("account deletion: %s for %s not finished", step, uid)
+                    counts["failed"] += 1
+    gmail = await revoke_gmail_of_deleted_accounts(db, apply=apply)
+    counts["gmail_open"], counts["gmail_revoked"] = gmail["open_connections"], gmail["revoked"]
+    counts["failed"] += gmail["failed"]
+    return counts
+
+
+# What deleting an account does, shown on /settings/your-data before the person types DELETE (FF-43-R002: preview
+# what is deleted, what is kept and what is held, with reasons; lead, 12 Nov 2026). Written from this module's
+# anonymize_and_deactivate_user and core/retention.py, not from the legal page; tests/test_deletion_preview.py pins
+# each line to the code it describes. Periods appear only where the code guarantees them: the retention job removes
+# nothing until it is switched to apply or a super_admin runs it with apply, so no line promises a removal date, and
+# "at least seven years" holds because no pass removes a legal record sooner (LEGAL_RECORD_RETENTION_DAYS). Nothing on
+# the deletion path reads a legal hold: a hold only stops the retention job, so the held line says exactly that.
+DELETION_PREVIEW: List[Dict[str, Any]] = [
+    {"kind": "removed", "title": "Removed when you delete", "items": [
+        "Your name, email address, phone number and photo on your account, and your password: you can no longer "
+        "sign in.",
+        "Your rider health records, your tack list and your recurring orders.",
+        "Your Gmail connection, if you connected one.",
+        "If one of these steps fails, it is tried again automatically, and support finishes it if it keeps failing.",
+    ]},
+    {"kind": "ended", "title": "Ended now, kept as history", "items": [
+        "Horse sharing and leases, delegations, trainer access, trainer-client links and trainer-program billing "
+        "permissions, whether you gave them or were given them.",
+        "Staff access you were given, and lesson cover you gave. Invoice authority and invoice-draft preparation "
+        "you gave at a barn stay with the person you gave them to.",
+        "Guardian links where you are the guardian, and your barn memberships.",
+    ]},
+    {"kind": "kept", "title": "Kept", "items": [
+        "Horse records, including care you logged: a horse's history stays with the horse, including horses you "
+        "owned.",
+        "Your account record without the details removed above: your date of birth, location and sign-up profile "
+        "stay on it.",
+        "A barn's client and rider records about you, which belong to the barn.",
+        "Bills, payments and your plan's history: they are financial records.",
+        "Messages you sent and reports you filed: they stay with the people they were sent to, and where they name "
+        "you, your name stays as it was written.",
+        "The record of who did what and when (the audit trail), which shows your email address as it was, billing "
+        "set-up records and your rider health consent choices: kept for at least seven years.",
+    ]},
+    {"kind": "held", "title": "Held", "items": [
+        "A legal hold stops the later clean-up of the records it covers until it is lifted. It does not stop what "
+        "is removed when you delete.",
+    ]},
+]
+
+
 async def anonymize_and_deactivate_user(
     db,
     user: Dict[str, Any],
@@ -947,18 +1028,19 @@ async def anonymize_and_deactivate_user(
     async def _owner_tack():
         # B7 phase 1: a person's own tack list is their personal data, with no ledger role: it goes with them.
         await db.owner_tack_items.delete_many({"owner_user_id": uid})
-    await _step("owner_tack", _owner_tack)
+    await _step(OWNER_TACK_STEP, _owner_tack)  # finish_removals_of_deleted_accounts finishes it
 
     async def _recurring_orders():
         # B7 phase 4: a person's own Recurring orders are their personal data, with no ledger role: they go with them.
         await db.recurring_orders.delete_many({"owner_user_id": uid})
-    await _step("recurring_orders", _recurring_orders)
+    await _step(RECURRING_ORDERS_STEP, _recurring_orders)  # finish_removals_of_deleted_accounts finishes it
 
     async def _gmail():
         # FF-05-R009: a Gmail grant given for inbox import is revoked at
         # Google and its sealed token deleted now, not at the 90-day purge.
         # Google failures are logged inside; a database error lands here and
-        # revoke_gmail_of_deleted_accounts finishes it.
+        # revoke_gmail_of_deleted_accounts finishes it (hourly, through
+        # finish_removals_of_deleted_accounts).
         from core.inbox_gmail import revoke_for_user
         await revoke_for_user(db, uid)
     await _step(GMAIL_STEP, _gmail)
