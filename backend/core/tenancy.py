@@ -319,6 +319,39 @@ def make_require_active_facility_optional_auth(db, security):
     return _gate
 
 
+def make_require_paid_owner_optional_auth(db, security):
+    """The payment gate alone, for routers mounted without the facility gate whose reads still serve an owner's product
+    data (horses, the dashboard, pulse, horse moves, owner intake, the owner's provider and trainer bills and packages;
+    lead, 12 Nov 2026). Founder, 10 Nov 2026: "we need to collect payment info before access is granted".
+
+    It changes no one but the accounts core.paywall_gate.applies_to covers (a self-serve horse owner on a paid owner
+    plan in their own workspace) whose workspace has no paid plan in force and was never paid for: those get 402
+    ``payment_required``, and the app sends them to billing. A paid-once owner in dunning still reads (has_paid's
+    carve-out), and PAYWALL_GATE_DISABLED=1 opens everything. Optional auth, like the facility variant above: no token,
+    or one that does not decode, passes through so the route's own get_current_user answers, and anonymous routes (a
+    webhook) are untouched.
+    """
+    from fastapi import Depends, HTTPException
+    import jwt as _jwt
+    from core.config import JWT_SECRET, JWT_ALG
+    from core import paywall_gate
+
+    async def _gate(creds=Depends(security)):
+        if not creds:
+            return None
+        try:
+            payload = _jwt.decode(creds.credentials, JWT_SECRET, algorithms=[JWT_ALG])
+        except Exception:
+            return None
+        user = await db.users.find_one({"id": payload.get("sub")}, {"_id": 0})
+        # Pure check first, so only a covered account pays the reads.
+        if user and paywall_gate.applies_to(user) and not await paywall_gate.has_paid(db, user):
+            raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
+        return None
+
+    return _gate
+
+
 async def facility_status_for(db, user: Optional[Dict[str, Any]]) -> str:
     """Return `"active"` or `"disabled"` for the caller's barn.
 
