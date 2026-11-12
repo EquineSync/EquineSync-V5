@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit settings for EquineSync V5.
+#
+# Before this file V5 ran on CodeRabbit's defaults (the review of PR #1427 on
+# 12 Nov 2026 reports "Layers: defaults", profile CHILL). Everything not set
+# here stays at those defaults. The only thing this file adds is where the
+# platform governance canon and the PIAs are, and that they are reference only.
+
+# Anything not set here comes from organization-level settings, if any are
+# ever added. None exist today, so this changes nothing now.
+inheritance: true
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    # These add to the guideline files CodeRabbit already reads on its own
+    # (CLAUDE.md and the like); they do not replace them.
+    filePatterns:
+      # In this repository: where the V4 archive is and how to cite it.
+      - "docs/governance/V4_ARCHIVE_POINTER.md"
+      # REFERENCE ONLY, see reviews.path_instructions below. Two maps, read at
+      # the V4 repository's default branch: the canon index (each canon
+      # document, its path and status) and the PIA register. CodeRabbit can
+      # read them only if its GitHub App is installed on that account; if it
+      # cannot, it skips them and the review carries on.
+      - "rianray2012-coder/EquineSync-V4:docs/canon/CANON_INDEX.md"
+      - "rianray2012-coder/EquineSync-V4:governance/pia_portfolio/ES-PIA-PORTFOLIO-REALIGNMENT-V1.0.0/PIA_PORTFOLIO_REALIGNMENT_REGISTER.md"
+
+reviews:
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Where the platform governance documents are. The platform governance
+        canon and the PIAs are not in this repository. They are in the
+        repository rianray2012-coder/EquineSync-V4, on its default branch:
+        the canon under docs/canon (its map is docs/canon/CANON_INDEX.md) and
+        the PIAs under governance/pia and governance/pia_portfolio (the
+        register is PIA_PORTFOLIO_REALIGNMENT_REGISTER.md).
+
+        What they are for V5: reference only. Many entries in the canon index
+        say the document carries no implementation authority, and the PIA
+        register says "Implementation authority: FALSE". The founder decided
+        on 27 October 2026 that V5 does not adopt the canon or the PIAs as a
+        whole: a statement in them is a V5 requirement only where the founder
+        has adopted it for V5. V5's own rules are the founder decisions
+        recorded in this repository (docs/FOUNDER_DECISIONS_*.md and
+        docs/admin_portal/decisions/), together with V5's code and tests.
+
+        So, when reviewing:
+        - Do not raise a finding only because a change differs from, or does
+          not implement, something in the canon or a PIA.
+        - Where a change touches an area the canon or a PIA covers, you may
+          name the relevant document and its path as background, and say that
+          it is reference only.
+        - Never describe the canon or a PIA as a V5 rule or a V5 coding
+          standard.
+        - Do not suggest copying canon or PIA documents into this repository.
