@@ -104,3 +104,20 @@ def test_the_neutral_name_comes_from_nothing_anyone_typed():
     assert neutral_filename(row) == "Coggins-EIA-result-2026-08-02.jpg"
     assert neutral_filename({"kind": "unknown_kind", "created_at": "2026-08-01T09:00:00+00:00"}) == "document-2026-08-01"
     assert neutral_filename({}) == "document"
+
+
+def test_the_export_manifest_names_no_withheld_file_whether_it_is_served_or_left_out(client, sale, monkeypatch):
+    db, hid = sale["db"], sale["hid"]
+    served = _upload(client, sale["owner"], hid)
+    revoked = _upload(client, sale["owner"], hid, kind="cvi")
+    assert client.post(f"/api/horses/{hid}/documents/{revoked['id']}/revoke", json={"reason": "Wrong horse"},
+                       headers=sale["owner"]).status_code == 200
+    db.users.update_one({"id": sale["owner_id"]}, {"$set": {"minor_status": "minor_13_to_17"}})
+    _sell(db, hid, sale["buyer_id"])
+    monkeypatch.setattr("core.media_export.enabled", lambda: True)
+    manifest = client.get(f"/api/horses/{hid}/documents/export-manifest", headers=sale["buyer"])
+    assert manifest.status_code == 200, manifest.text
+    body = manifest.json()
+    by_id = {e["id"]: e for e in body["included"] + body["omitted"]}
+    assert served["id"] in by_id and revoked["id"] in by_id
+    assert by_id[served["id"]].get("filename") is None and by_id[revoked["id"]]["filename"] is None
