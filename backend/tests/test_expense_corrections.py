@@ -290,9 +290,15 @@ def test_a_current_amount_past_the_decimal_range_is_held_and_breaks_nothing(clie
     row = next(r for r in listing.json()["expense_report"]["expense_rows"] if r["id"] == record_id)
     assert row["amount_cents"] is None and row["collection_hold"] == "Expense amount or currency needs review."
     assert listing.json()["expense_report"]["status"] == "review_required"
-    assert client.get("/api/reports/backlog-dashboard", headers=people["manager"]).status_code == 200
+    dashboard = client.get("/api/reports/backlog-dashboard", headers=people["manager"])
+    assert dashboard.status_code == 200, dashboard.text
+    financial = dashboard.json()["financial"]
+    assert financial["status"] == "review_required"
+    dash_row = next(r for r in financial["expense_rows"] if r["id"] == record_id)
+    assert dash_row["amount_cents"] is None and dash_row["collection_hold"] == "Expense amount or currency needs review."
     held = client.post("/api/integrations/quickbooks/export", headers=people["manager"], json={})
     assert held.status_code == 409, held.text                               # a held expense blocks the export, as any hold does
+    assert held.json()["detail"] == "Expense amounts need review before export."
     for path, body in EXPORTS:
         assert client.post(path, headers=people["manager"], json=body).status_code == 200, path
 
