@@ -341,15 +341,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise StripeReadFailed(str(exc)) from exc
         return still_open
 
-    async def _delete_pending_items(customers, key_live: bool, user: Dict[str, Any]) -> list:
+    async def _delete_pending_items(customers, key_live: bool, user: Dict[str, Any], removed: list) -> list:
         """Delete the pending invoice items of these customers (the dunning reinstatement fee is one) and return what
-        was removed (id, amount, currency, description). Stripe adds a customer's pending items to the next invoice it
+        was removed (id, amount, currency, description), appended to ``removed`` as each is deleted so a later
+        failure can still name them. Stripe adds a customer's pending items to the next invoice it
         creates for that customer, so a Checkout paid late, after the deletion, would collect them. Run by the
         person's own deletion after every cancel is confirmed and before the account is deleted, so a refused deletion
         never waives a fee (lead and Finance, 12 Nov 2026). Deleted ones leave the pending list, so it is read again
         from the top until none is left. A delete Stripe does not confirm, or a list it cannot answer, raises
         StripeReadFailed; a customer Stripe reports missing follows the same mode rule as its subscriptions."""
-        removed = []
         if not customers:
             return removed
         try:
@@ -363,7 +363,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     data = stripe_value(page, "data", []) or []
                     for item in data:
                         iid = stripe_value(item, "id")
-                        done = client.v1.invoice_items.delete(iid)
+                        try:
+                            done = client.v1.invoice_items.delete(iid)
+                        except Exception as exc:
+                            if _stripe_says_missing(exc):
+                                continue   # this item is already gone; the list is read again until it is empty
+                            logger.exception("account deletion: pending invoice item %s could not be deleted", iid)
+                            raise StripeReadFailed(str(exc)) from exc
                         if not stripe_value(done, "deleted", False):
                             raise StripeReadFailed(f"pending invoice item {iid} was not deleted")
                         removed.append({"id": iid, "amount": stripe_value(item, "amount"),
@@ -557,7 +563,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             billing = await read("expire")
             if billing["facility"]:
                 raise HTTPException(409, {"code": REASON_FACILITY_PLAN_PAYER, "message": FACILITY_PLAN_MESSAGE})
-        ours = []
+        ours, waived = [], []
+
+        def _waived_record():
+            return [{k: w[k] for k in ("amount", "currency", "description")} for w in waived]
+
         try:
             # Each confirmed cancel is recorded before the next plan is tried, so a later plan's failure (whose 409
             # names the plans already cancelled) never leaves a cancellation of ours unrecorded.
@@ -568,16 +578,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 await _record_cancel(sub, outcome, user, request)
             # Then the pending invoice items, so no later invoice on the customer collects them; what is removed is
             # waived, not refunded, and named in the deletion's audit row (lead, 12 Nov 2026).
-            waived = []
             if billing["stripe_read"]:
                 try:
-                    waived = await _delete_pending_items(billing["customers"], billing["key_live"], user)
+                    await _delete_pending_items(billing["customers"], billing["key_live"], user, waived)
                 except (StripeReadFailed, StripeUnresolved):
                     await audit.record(
                         action="account.deletion_blocked", user=user, request=request, resource_type="user",
                         resource_id=user["id"], outcome="denied",
                         metadata={"reason_code": REASON_DELETION_INCOMPLETE, "step": "pending_invoice_items",
-                                  "plans_cancelled": len(ours)},
+                                  "plans_cancelled": len(ours), "pending_invoice_items_waived": _waived_record()},
                     )
                     raise HTTPException(409, {"code": REASON_DELETION_INCOMPLETE,
                                               "message": DELETION_INCOMPLETE_MESSAGE if ours
@@ -593,18 +602,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 resource_id=user["id"],
                 metadata={"initiated_by": "self", "reason": body.reason, "cancelled_stripe_subscriptions": ours,
                           "store_subscription_acknowledged": bool(billing["store"]),
-                          "pending_invoice_items_waived": [{k: w[k] for k in ("amount", "currency", "description")}
-                                                           for w in waived]},
+                          "pending_invoice_items_waived": _waived_record()},
             )
         except HTTPException:
             raise   # a cancel's own refusal, which already says which plans were cancelled
         except Exception:
-            if not ours:
+            if not ours and not waived:
                 raise
-            # The plan is cancelled at Stripe and cannot be un-cancelled; say so, and let a retry finish (Stripe, read
-            # again, no longer lists it as able to charge).
-            logger.exception("account deletion: %s's plan was cancelled but the deletion did not finish", user.get("id"))
-            raise HTTPException(409, {"code": REASON_DELETION_INCOMPLETE, "message": DELETION_INCOMPLETE_MESSAGE,
+            # A plan cancelled or a fee waived at Stripe cannot be undone; say so, record what was waived, and let a
+            # retry finish (Stripe, read again, no longer lists either).
+            logger.exception("account deletion: %s's Stripe changes were made but the deletion did not finish",
+                             user.get("id"))
+            if waived:
+                await audit.record(
+                    action="account.deletion_blocked", user=user, request=request, resource_type="user",
+                    resource_id=user["id"], outcome="denied",
+                    metadata={"reason_code": REASON_DELETION_INCOMPLETE, "step": "account",
+                              "plans_cancelled": len(ours), "pending_invoice_items_waived": _waived_record()},
+                )
+            raise HTTPException(409, {"code": REASON_DELETION_INCOMPLETE,
+                                      "message": DELETION_INCOMPLETE_MESSAGE if ours else DELETION_NOT_FINISHED_MESSAGE,
                                       "plans_cancelled": len(ours)})
         return {"ok": True, **result, "plans_cancelled": len(ours)}
 

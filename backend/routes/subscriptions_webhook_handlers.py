@@ -966,6 +966,11 @@ async def _h_subscription_created(db, event):
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
     owner = await _deleted_owner(db, (existing or {}).get("owner_user_id") or metadata.get("owner_user_id"))
+    # A deleted owner's plan already cancelled here (by the deletion itself or this handler) stays cancelled: a
+    # cancelled Stripe subscription cannot become active again, so a later "active" event is a stale snapshot (Stripe
+    # does not order events) and must never rewrite the row or repoint a barn (review, 12 Nov 2026).
+    if owner and ((existing or {}).get("status") or "").strip().lower() == "canceled":
+        return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
     # Only a plan that began after the deletion (a checkout paid after it): an older plan of a deleted owner, such as
     # a facility's plan bought before 12 Nov by a manager since deleted, is never ended by a renewal event (money
     # review, 12 Nov 2026: another person never changes someone's billing).
@@ -1054,6 +1059,11 @@ async def _h_subscription_updated(db, event):
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
     owner = await _deleted_owner(db, (local or {}).get("owner_user_id") or metadata.get("owner_user_id"))
+    # A deleted owner's plan already cancelled here (by the deletion itself or this handler) stays cancelled: a
+    # cancelled Stripe subscription cannot become active again, so a later "active" event is a stale snapshot (Stripe
+    # does not order events) and must never rewrite the row or repoint a barn (review, 12 Nov 2026).
+    if owner and ((local or {}).get("status") or "").strip().lower() == "canceled":
+        return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
     # Only a plan that began after the deletion (a checkout paid after it): an older plan of a deleted owner, such as
     # a facility's plan bought before 12 Nov by a manager since deleted, is never ended by a renewal event (money
     # review, 12 Nov 2026: another person never changes someone's billing).
