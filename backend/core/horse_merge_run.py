@@ -30,7 +30,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from pymongo import ReturnDocument
-from pymongo.errors import DuplicateKeyError, OperationFailure
+from pymongo.errors import BulkWriteError, DuplicateKeyError, OperationFailure
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
@@ -322,13 +322,7 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
         return 0, 0
     entry = {"merge_id": run["merge_id"], "barn_id": barn_id}
     if len(rows) > UNIT_MAX_ROWS:   # past what one transaction should carry: left whole, for a person
-        for collection, row_id in rows:
-            try:
-                await db[ITEMS].insert_one({**entry, "collection": collection, "row_id": row_id, "id": uuid.uuid4().hex,
-                                            "state": "left", "changes": [], "at": _now().isoformat(),
-                                            "reason": "this care history is too long to move in one step; move it by hand"})
-            except DuplicateKeyError:
-                pass
+        await _journal_left(db, entry, rows, "this care history is too long to move in one step; move it by hand")
         return 0, len(rows)
 
     async def apply(session):
@@ -358,6 +352,12 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
         reason = stays.reason
     except DuplicateKeyError:
         reason = "a record like it already exists on the kept horse, so this one stays whole"
+    except BulkWriteError as error:   # the journal's insert_many: another worker journalled these rows first
+        if any(e.get("code") != 11000 for e in error.details.get("writeErrors", [])):
+            logger.exception("horse merge run %s could not move a unit %s", run["id"], unit)
+            reason = "the move couldn't be completed on this record"
+        else:
+            reason = "another worker journalled these rows first"
     except (OperationFailure, TypeError, ValueError) as error:
         if _passing(error):
             raise
@@ -366,13 +366,19 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
     else:
         await _settle_brought_across(db, run)
         return len(rows), 0
-    for collection, row_id in rows:
-        try:
-            await db[ITEMS].insert_one({**entry, "collection": collection, "row_id": row_id, "id": uuid.uuid4().hex,
-                                        "state": "left", "reason": reason, "changes": [], "at": _now().isoformat()})
-        except DuplicateKeyError:
-            pass   # another worker recorded it first
+    await _journal_left(db, entry, rows, reason)
     return 0, len(rows)
+
+
+async def _journal_left(db, entry: Dict[str, Any], rows: List[Tuple[str, Any]], reason: str) -> None:
+    """Every row of a unit that stays, in one write; a row another worker journalled first is skipped."""
+    at = _now().isoformat()
+    try:
+        await db[ITEMS].insert_many([{**entry, "collection": c, "row_id": r, "id": uuid.uuid4().hex, "state": "left",
+                                      "reason": reason, "changes": [], "at": at} for c, r in rows], ordered=False)
+    except BulkWriteError as error:
+        if any(e.get("code") != 11000 for e in error.details.get("writeErrors", [])):
+            raise
 
 
 UNIT_MAX_ROWS = 20_000   # a care plan with its history beyond this is left for a person, not moved in one transaction
@@ -387,7 +393,9 @@ async def _settle_brought_across(db, run: Dict[str, Any]) -> None:
         return   # given up already
     try:
         await _record_care_plan_brought_across(db, run)
-    except Exception:
+    except Exception as error:
+        if isinstance(error, OperationFailure) and _passing(error):
+            raise   # the database having a bad moment: tried again, and it doesn't count as a failure
         tries = await db[COLLECTION].find_one_and_update({"id": run["id"]}, {"$inc": {"record_tries": 1}},
                                                          return_document=ReturnDocument.AFTER, projection={"record_tries": 1})
         if (tries or {}).get("record_tries", 0) < RECORD_TRIES:

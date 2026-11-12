@@ -185,7 +185,7 @@ const CARE_PLAN_STAYS = "The other profile has its own care plan. It stays on th
 test.each([
   ["case B (both have a plan and history)", ["horse_care_profiles", "care_instruction_heads"]],
   ["case C (this horse has a plan, the other a plan and history)", ["horse_care_profiles", "care_instruction_heads"]],
-  ["both have a plan and a history (case B)", ["horse_care_profiles", "care_instruction_heads"]],
+  ["both have a plan only", ["horse_care_profiles"]],
 ])("the preview names the other profile's care plan when it stays: %s", async (_case, kept) => {
   mockLoads(identity());
   const real = api.get.getMockImplementation();

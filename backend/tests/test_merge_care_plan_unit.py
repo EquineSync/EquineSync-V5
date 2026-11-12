@@ -1,13 +1,13 @@
-"""A horse's care plan and its versioned instruction history merge as one unit (the lead, 12 Nov 2026, case C).
+"""A horse's care plan and its versioned instruction history in a merge (the lead, 12 Nov 2026: case C, then option b).
 
-Behind HLC_FEATURES=merge_moves_records, like the rest of the moving merge. If the kept horse holds any part of the unit
-(a care plan or an instruction head), the whole unit stays on the old profile, with its changes and review needs;
-otherwise it all moves. The preview and the run read one decision (horse_merge_preview.kept_horse_holds), and the preview
-names the other profile's care plan when it stays.
+Behind HLC_FEATURES=merge_moves_records, like the rest of the moving merge. The plan moves when the kept horse has none;
+the head, with its changes and review needs, moves only when the kept horse has neither; when the plan comes across
+without its head, the arrival is recorded once on the kept horse for its staff to review. The preview and the run read
+one decision (horse_merge_preview.care_plan_decision), and the preview says which way it went, from its own fields.
 
-Real application, test DB. The duplicate's instruction history is made through the care-profile route with reviews on
-(CARE_INSTRUCTION_REVIEWS_ENABLED), so a groom with a task on it has a real review need; the merge runs through its
-preview, merge and continue routes."""
+Real application, test DB. Instruction histories are made through the care-profile, care-plan-change and stall-rest
+routes with reviews on (CARE_INSTRUCTION_REVIEWS_ENABLED), so a groom with a task has a real review need; the merge runs
+through its preview, merge and continue routes."""
 from __future__ import annotations
 
 import asyncio
@@ -378,7 +378,9 @@ def test_a_plan_with_only_descriptive_fields_comes_across_and_records_nothing(cl
     db.horse_care_profiles.insert_one({"id": "hcp_dup", "horse_id": "h_dup", "barn_id": BARN,
                                        "riding_training": {"goals_short_term": "Hack out"}})
     _stall_rest(client, "h_main")
-    run = _merge(client, _preview(client)["version"])
+    preview = _preview(client)
+    assert preview["care_plan_comes_across"] is True and preview["staff_asked_to_review"] is False   # nobody to ask
+    run = _merge(client, preview["version"])
     assert run["state"] == "completed", run
     assert db.horse_care_profiles.find_one({"id": "hcp_dup"})["horse_id"] == "h_main"
     assert db.care_instruction_changes.count_documents({"source": "merge_care_plan"}) == 0   # nothing anyone carries out
@@ -424,8 +426,11 @@ def test_two_workers_recording_at_once_record_one_change(client, isolated_app_da
                                  run_module._record_care_plan_brought_across(mdb, row))
         finally:
             motor.close()
+    before = db.care_instruction_heads.find_one({"horse_id": "h_main"})["version"]
     asyncio.run(both(db.name))
     assert db.care_instruction_changes.count_documents({"source": "merge_care_plan"}) == 1   # the index refused one
+    # Both took a version, so both really inserted and one was refused (not just found the other's and stopped).
+    assert db.care_instruction_heads.find_one({"horse_id": "h_main"})["version"] == before + 2
 
 
 def test_a_history_too_long_for_one_step_is_left_whole_for_a_person(client, isolated_app_database, monkeypatch):
