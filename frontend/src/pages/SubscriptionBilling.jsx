@@ -317,7 +317,7 @@ function SubscriptionBillingWorkspace() {
       {user?.payment_required === true && (
         <p className="mb-6 text-[13.5px] text-equine-inkMuted" data-testid="subscription-leave-note">
           Not ready to choose a plan? You can{" "}
-          <Link to="/settings/delete-account" className="underline">delete your account</Link>.
+          <Link to="/settings/your-data" className="underline">download your data or delete your account</Link>.
         </p>
       )}
 

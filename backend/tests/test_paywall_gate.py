@@ -544,14 +544,14 @@ def test_a_gated_owner_can_delete_their_account(client, isolated_app_database, m
     assert again.status_code in (401, 403), again.text
 
 
-def test_the_delete_account_page_is_one_an_unpaid_owner_can_reach():
+def test_the_your_data_page_is_one_an_unpaid_owner_can_reach():
     """The page App.js mounts for deletion sits under a path the payment gate lets through, and Settings (where the
     legal page sends people: "Settings, Account, Delete account") and the unpaid owner's subscription page link to it."""
     import re
     from pathlib import Path
     src = Path(__file__).resolve().parents[2] / "frontend" / "src"
     app = (src / "App.js").read_text()
-    paths = re.findall(r'<Route path="([^"]+)" element=\{permit\(<DeleteAccount />', app)
+    paths = re.findall(r'<Route path="([^"]+)" element=\{permit\(<YourData />', app)
     assert len(paths) == 1, paths
     allowed = re.search(r"PAYMENT_REQUIRED_PATHS = \[([^\]]*)\]", (src / "lib" / "paymentGatePaths.js").read_text())
     prefixes = re.findall(r'"([^"]+)"', allowed.group(1))
