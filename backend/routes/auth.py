@@ -438,11 +438,12 @@ def _accepted(result) -> bool:
     return not (isinstance(result, dict) and result.get("status") in ("error", "sandbox"))
 
 
-def _recovery_rate_limiter(ip_limiter, db=None):
+def _recovery_rate_limiter(ip_limiter, db):
     """The two recovery routes' visible limit. With IDENTITY_FEATURES=uniform_auth_limits it is auth_abuse's per-client
     limit, shared by both screens, so a person meets one limit with one set of words; otherwise today's per-IP-and-path
-    limit, bound here as the decorator bound it before. As a dependency it runs before the body is read, so a request
-    with a malformed body is counted too, as the IP limit counted it, and nothing about it depends on the address."""
+    limit, bound here as the decorator bound it before. As a dependency it runs before the body is validated, so a
+    request whose body doesn't fit the schema is counted too, as the IP limit counts it (a body that isn't JSON at all
+    is refused before either runs), and nothing about it depends on the address."""
     import inspect
     if not inspect.iscoroutinefunction(ip_limiter):   # the IP limiters are async; anything else is a wiring mistake
         raise TypeError("the recovery routes' IP limiter must be an async function")
@@ -450,8 +451,7 @@ def _recovery_rate_limiter(ip_limiter, db=None):
 
     async def recovery_rate_limiter(request: Request) -> None:
         if auth_abuse.enabled():
-            if db is not None:
-                await auth_abuse.check_client(db, client_ip(request))
+            await auth_abuse.check_client(db, client_ip(request))
             return
         await (ip_limiter(request) if takes_request else ip_limiter())
     return recovery_rate_limiter

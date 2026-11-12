@@ -170,10 +170,11 @@ async def ensure_indexes(db) -> None:
     name = getattr(db, "name", "")
     if name in _indexed or _seconds() < _index_retry_at.get(name, 0.0):
         return
+    # Claimed before the attempt, so requests that arrive while it is waiting on a slow store don't each try too.
+    _index_retry_at[name] = _seconds() + INDEX_RETRY_SECONDS
     try:
         await db[COLLECTION].create_index([("expires_at", 1)], expireAfterSeconds=0)
     except Exception:  # noqa: BLE001
-        _index_retry_at[name] = _seconds() + INDEX_RETRY_SECONDS
         logger.warning("auth_abuse: recovery-limit TTL index not made; tried again in %ss", INDEX_RETRY_SECONDS,
                        exc_info=True)
         return

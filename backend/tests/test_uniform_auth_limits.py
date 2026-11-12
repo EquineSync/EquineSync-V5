@@ -38,6 +38,7 @@ def clock(monkeypatch):
     now = [T0]
     monkeypatch.setattr(auth_abuse, "_now", lambda: now[0])
     monkeypatch.setattr(auth_abuse, "_indexed", set())
+    monkeypatch.setattr(auth_abuse, "_index_retry_at", {})
     return now
 
 
@@ -144,16 +145,22 @@ def test_with_the_switch_on_the_recovery_routes_meet_one_limit_not_two(monkeypat
     called = []
 
     async def ip_limiter(request):
-        called.append(request)
-    limiter = auth_routes._recovery_rate_limiter(ip_limiter)
+        called.append(("ip", request))
+
+    async def client_limit(db, client):
+        called.append(("client", db))
+    monkeypatch.setattr(auth_abuse, "check_client", client_limit)
+    monkeypatch.setattr(auth_routes, "client_ip", lambda request: "198.51.100.9")
+    limiter = auth_routes._recovery_rate_limiter(ip_limiter, "the db")
     with pytest.raises(TypeError):
-        auth_routes._recovery_rate_limiter(lambda request: None)                # a sync limiter is a wiring mistake
+        auth_routes._recovery_rate_limiter(lambda request: None, "the db")     # a sync limiter is a wiring mistake
     monkeypatch.setenv("IDENTITY_FEATURES", auth_abuse.FEATURE)
     aio.run(limiter("request"))
-    assert called == []
+    assert called == [("client", "the db")]                                    # the client's limit, not the IP's
+    called.clear()
     monkeypatch.delenv("IDENTITY_FEATURES")
     aio.run(limiter("request"))
-    assert called == ["request"]
+    assert called == [("ip", "request")]
     src = inspect.getsource(auth_routes)
     for path in ("/auth/forgot-password", "/auth/resend-verification"):
         assert f'@router.post("{path}", dependencies=[Depends(recovery_rate_limiter)])' in src
