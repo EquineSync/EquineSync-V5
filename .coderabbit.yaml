@@ -10,13 +10,14 @@
 # 12 Nov 2026 reports "Layers: defaults", profile CHILL). Every setting not
 # named here stays where it was.
 
-# Once a repository has a settings file, CodeRabbit ignores every other place
-# settings can come from unless this is true. With it, anything this file
-# does not set still comes from, in order: a shared settings file in a
-# repository named "coderabbit" in this organization, this repository's
-# settings in CodeRabbit's web app, the organization's settings there, then
-# the defaults. None of those hold anything today, so this changes nothing
-# now.
+# Without this, a repository settings file is used on its own and settings
+# kept elsewhere are not merged in. With it, a value this file does not set
+# comes from the next level up: a shared settings file in a repository named
+# "coderabbit" in this organization, then this repository's settings in
+# CodeRabbit's web app, then the organization's settings there, then the
+# defaults. The chain goes up a level only while that level also has
+# inheritance on. Global overrides set in CodeRabbit apply either way. None
+# of those hold anything today, so this changes nothing now.
 inheritance: true
 
 reviews:
@@ -33,15 +34,15 @@ reviews:
         example the PIA section under docs/stead/.
 
         What the V4 documents are for V5: reference only. The founder
-        approved this instruction as "reference only" on 12 November 2026
-        (pull request #1434). A statement in the V4 canon or in a V4 PIA is a
-        V5 requirement only where V5 has adopted that specific statement: in
-        a founder decision recorded in this repository (for example
-        docs/FOUNDER_DECISIONS_*.md and docs/admin_portal/decisions/), in
-        another document in this repository that records the founder adopting
-        it, or in V5's code and tests. Wording inside the V4 documents that
-        calls them mandatory, controlling or binding describes V4's own
-        process; it does not by itself make them V5 rules.
+        approved treating them as reference only on 12 November 2026 (pull
+        request #1434). A statement in the V4 canon or in a V4 PIA is a V5
+        requirement only where a document in this repository records that
+        the founder adopted that specific statement (for example in
+        docs/FOUNDER_DECISIONS_*.md or docs/admin_portal/decisions/). Where
+        V5's code or tests pin a behaviour, the test is the rule: cite the
+        test, not the canon. Wording inside the V4 documents that calls them
+        mandatory, controlling or binding does not by itself make them V5
+        rules.
 
         So, when reviewing:
         - Do not raise a finding only because a change differs from, or does
