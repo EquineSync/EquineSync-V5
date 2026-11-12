@@ -395,9 +395,9 @@ def make_require_paid_owner_optional_auth(db, security):
     - an account the route itself refuses (suspended, deleted or disabled, signed out everywhere, email not verified,
       awaiting review) is let through to the route, so it gets the route's own answer, not "payment required".
 
-    Cost: every request with a bearer token on these routers pays one users read here (plus a membership check when
-    ``X-Active-Barn`` names another barn), on top of the route's own get_current_user. applies_to is pure, so only an
-    account it covers goes on to has_paid's reads.
+    Cost: every request on these routers whose bearer token decodes, other than the sharing routes, pays one users read
+    here (plus a membership check when ``X-Active-Barn`` names another barn), on top of the route's own
+    get_current_user. applies_to is pure, so only an account it covers goes on to has_paid's reads.
     """
     from fastapi import Depends, HTTPException
     import jwt as _jwt
