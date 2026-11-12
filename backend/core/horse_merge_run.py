@@ -301,12 +301,20 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
     to the kept horse can't land between two of its rows, and a row that can't move (a unique key) keeps the rest with
     it. Rows already journalled for this merge are done."""
     source, target, barn_id = run["source_horse_id"], run["target_horse_id"], run["barn_id"]
-    done = {c: {*await _moved_ids(db, run, c), *await _left_ids(db, run, c)} for c in unit}
+    # The head's history (its changes and review needs) moves in the same transaction as the head, so a pass ending
+    # after the unit can't leave the kept horse holding the head with its history still behind.
+    followers = registry.FOLLOWS_HEAD if "care_instruction_heads" in unit else ()
+    done = {c: {*await _moved_ids(db, run, c), *await _left_ids(db, run, c)} for c in (*unit, *followers)}
     rows: List[Tuple[str, Any]] = []
     for collection in unit:
         for row in await db[collection].find(preview.unit_query(collection, barn_id, source), {"_id": 1}).to_list(None):
             if row["_id"] not in done[collection]:
                 rows.append((collection, row["_id"]))
+    if any(c == "care_instruction_heads" for c, _ in rows):
+        for collection in followers:
+            for row in await db[collection].find({"horse_id": source, "barn_id": barn_id}, {"_id": 1}).to_list(None):
+                if row["_id"] not in done[collection]:
+                    rows.append((collection, row["_id"]))
     if not rows:
         return 0, 0
     # Kept as they are (the preview's kept_as_they_are), as any one-per-horse record the kept horse holds: not "left".

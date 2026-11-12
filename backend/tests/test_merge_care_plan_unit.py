@@ -199,7 +199,7 @@ def test_a_unit_found_held_while_it_moves_stays_whole_and_says_why(client, isola
     assert db.horse_care_profiles.find_one({"id": "hcp_dup"})["horse_id"] == "h_dup"
     assert db.care_instruction_heads.count_documents({"horse_id": "h_dup"}) == 1
     left = list(db.horse_merge_move_items.find({"state": "left"}, {"_id": 0, "collection": 1, "reason": 1}))
-    assert sorted(r["collection"] for r in left) == ["care_instruction_heads", "horse_care_profiles"]
+    assert sorted(r["collection"] for r in left) == sorted(PAIR)                  # the head's history stays with it
     assert all("gained its own care plan" in r["reason"] for r in left)
 
 
@@ -209,3 +209,23 @@ def test_when_only_the_history_stays_the_screen_is_not_told_of_a_plan(client, is
     db.care_instruction_heads.insert_one({"id": "head_dup", "barn_id": BARN, "horse_id": "h_dup", "version": 1})
     preview = _preview(client)
     assert preview["kept_as_they_are"] == ["care_instruction_heads"] and preview["own_care_plan_stays"] is False
+
+
+def test_the_head_and_its_history_are_never_on_two_horses_between_passes(client, isolated_app_database, monkeypatch):
+    """One row a pass: after any pass, the head and every change and need that follows it are on the same horse."""
+    db = isolated_app_database
+    _seed(db)
+    _change(client, "h_dup", "3 qt")
+    monkeypatch.setattr(run_module, "PASS_SIZE", 1)
+    preview = _preview(client)
+    made = client.post("/api/horses/h_main/merge", headers=_headers(),
+                       json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
+    run = made.json()["run"]
+    for _ in range(40):
+        where = _where(db)
+        head = where["care_instruction_heads"]
+        assert where["care_instruction_changes"] == head and where["care_instruction_reviews"] == head, where
+        if run["state"] != "running":
+            break
+        run = client.post(f"/api/horses/h_main/merge-runs/{run['id']}/continue", headers=_headers()).json()
+    assert _where(db) == {c: ["h_main"] for c in PAIR}

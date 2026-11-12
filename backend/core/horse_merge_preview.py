@@ -1,7 +1,7 @@
 """core/horse_merge_preview.py — what merging a duplicate into this horse would do (founder C81). Read only.
 
 The manager sees what moves, what stays on the old profile, what a person has to settle, and anything that refuses the
-merge, before anything happens. Counts are this barn's: rows at another barn stay where they are. ``version`` changes when
+merge, before anything happens. Counts are this barn's (but a care plan, one per horse, is found wherever it was last edited): rows at another barn stay where they are. ``version`` changes when
 the picture does, so the run can refuse a preview that no longer holds.
 
 Behind ``HLC_FEATURES=merge_moves_records``.
@@ -206,8 +206,10 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
     for unit in registry.ONE_PER_HORSE_UNITS:
         if not kept_holds & set(unit):
             whole = sum([await _count_all(db, c, barn_id, source_id) for c in unit])
-            if whole:
+            if whole and "care_instruction_heads" in unit and await _count_all(db, "care_instruction_heads", barn_id, source_id):
+                # The head's history moves with it (horse_merge_run._move_unit), and only then.
                 whole += sum([await _count(db, c, barn_id, {"horse_id": source_id}) for c in registry.FOLLOWS_HEAD])
+            if whole:
                 moves["care"] = moves.get("care", 0) + whole
     stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}
     running = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.RUNNING_MONEY.items()] if n}
