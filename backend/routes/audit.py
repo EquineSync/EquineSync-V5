@@ -105,6 +105,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # No counts (C48 lead review): a count of rows hidden from some viewers would reveal they changed.
             metadata={"filters": echoed},
         )
+        # The lead, 12 Nov 2026: a barn reader reads a guardian's dormancy reason as "Removed" and never the minor a
+        # guardian acted for; a platform reader sees the full record; the stored rows are unchanged.
+        from core import audit_barn_view
+        items = [audit_barn_view.shown(i, user) for i in items]
         return {"items": items, "total": total, "limit": limit, "offset": offset}
 
     return router
