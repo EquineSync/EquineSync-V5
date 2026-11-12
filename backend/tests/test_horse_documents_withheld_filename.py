@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from urllib.parse import quote
 
+from storage import LocalDevStorage
+
 import pytest
 
 TESTS = Path(__file__).resolve().parent
@@ -63,8 +65,7 @@ def test_a_minor_sellers_filename_never_reaches_the_buyer(client, sale, protecte
     doc = next(d for d in listed.json()["items"] if d["id"] == filed["id"])
     assert doc["uploaded_by_name"] is None and doc["filename"] is None
     assert PDF["filename"] not in listed.text
-    stored = client.get(f"/api/horses/{hid}/documents/{filed['id']}/download", headers=sale["buyer"])
-    assert stored.status_code == 200 and stored.json()["document"]["filename"] is None
+    # (A storage-backed copy is served by the API itself: see the proxy tests below.)
     # A protected copy downloads, or is read through a share link, under a neutral name.
     _protect(db, filed["id"])
     neutral = f"attachment; filename*=UTF-8''{quote(_neutral(db, filed['id']))}"
@@ -121,3 +122,88 @@ def test_the_export_manifest_names_no_withheld_file_whether_it_is_served_or_left
     by_id = {e["id"]: e for e in body["included"] + body["omitted"]}
     assert served["id"] in by_id and revoked["id"] in by_id
     assert by_id[served["id"]].get("filename") is None and by_id[revoked["id"]]["filename"] is None
+
+
+# Lead ruling (12 Nov): a storage-backed row's key, and so any signed link, ends in its filename. Where the filename is
+# withheld, the API serves the bytes itself (download and share link), and the export points at that route.
+
+class _ReadingStore(LocalDevStorage):
+    """A store that can hand the API an object's bytes; signed links name the key, as R2's do."""
+    def __init__(self, content=b"%PDF-1.4 stored", fail=False):
+        super().__init__()
+        self.content, self.fail, self.fetched = content, fail, []
+
+    def name(self):
+        return "fake"
+
+    def prepare_read(self, *, key, ttl_minutes=15):
+        return f"https://bucket.invalid/{key}?sig=1"
+
+    async def fetch(self, key):
+        self.fetched.append(key)
+        if self.fail:
+            raise RuntimeError("bucket unreachable")
+        return self.content
+
+
+@pytest.fixture
+def reading_store(monkeypatch):
+    store = _ReadingStore()
+    monkeypatch.setattr("core.horse_documents.get_provider", lambda: store)
+    monkeypatch.setattr("core.media_export.get_provider", lambda: store)
+    return store
+
+
+def _storage_backed(db, doc_id):
+    db.horse_documents.update_one({"id": doc_id}, {"$set": {"storage_key": f"barn/doc/abc123-{PDF['filename']}"}})
+
+
+def test_a_withheld_storage_document_is_served_by_the_api_under_a_neutral_name(client, sale, reading_store):
+    db, hid = sale["db"], sale["hid"]
+    filed = _upload(client, sale["owner"], hid)
+    _storage_backed(db, filed["id"])
+    db.users.update_one({"id": sale["owner_id"]}, {"$set": {"minor_status": "minor_13_to_17"}})
+    _sell(db, hid, sale["buyer_id"])
+    neutral = f"attachment; filename*=UTF-8''{quote(_neutral(db, filed['id']))}"
+    got = client.get(f"/api/horses/{hid}/documents/{filed['id']}/download", headers=sale["buyer"])
+    assert _saved_as(got) == neutral and got.content == b"%PDF-1.4 stored"
+    assert PDF["filename"] not in got.text and "bucket.invalid" not in got.text
+    made = client.post(f"/api/horses/{hid}/documents/{filed['id']}/share", headers=sale["buyer"])
+    assert made.status_code == 200 and "/api/shared-horse-document/" in made.json()["url"]
+    assert PDF["filename"] not in made.text and "bucket.invalid" not in made.text
+    shared = client.get("/api/shared-horse-document/" + made.json()["url"].rsplit("/", 1)[-1], headers=sale["mgr"])
+    assert _saved_as(shared) == neutral and shared.content == b"%PDF-1.4 stored"
+
+
+def test_an_adult_previous_owners_storage_document_keeps_its_signed_link(client, sale, reading_store):
+    db, hid = sale["db"], sale["hid"]
+    filed = _upload(client, sale["owner"], hid)
+    _storage_backed(db, filed["id"])
+    _sell(db, hid, sale["buyer_id"])
+    got = client.get(f"/api/horses/{hid}/documents/{filed['id']}/download", headers=sale["buyer"])
+    assert got.status_code == 200 and got.json()["url"].startswith("https://bucket.invalid/") and reading_store.fetched == []
+
+
+def test_the_export_points_a_withheld_storage_document_at_the_api(client, sale, reading_store, monkeypatch):
+    db, hid = sale["db"], sale["hid"]
+    filed = _upload(client, sale["owner"], hid)
+    _storage_backed(db, filed["id"])
+    db.users.update_one({"id": sale["owner_id"]}, {"$set": {"minor_status": "minor_13_to_17"}})
+    _sell(db, hid, sale["buyer_id"])
+    monkeypatch.setattr("core.media_export.enabled", lambda: True)
+    manifest = client.get(f"/api/horses/{hid}/documents/export-manifest", headers=sale["buyer"])
+    assert manifest.status_code == 200, manifest.text
+    entry = next(e for e in manifest.json()["included"] if e["id"] == filed["id"])
+    assert entry["download_path"] == f"/horses/{hid}/documents/{filed['id']}/download" and "url" not in entry
+    assert PDF["filename"] not in manifest.text and "bucket.invalid" not in manifest.text
+
+
+def test_a_store_that_cannot_read_says_try_again(client, sale, reading_store):
+    db, hid = sale["db"], sale["hid"]
+    filed = _upload(client, sale["owner"], hid)
+    _storage_backed(db, filed["id"])
+    db.users.update_one({"id": sale["owner_id"]}, {"$set": {"minor_status": "minor_13_to_17"}})
+    _sell(db, hid, sale["buyer_id"])
+    reading_store.fail = True
+    got = client.get(f"/api/horses/{hid}/documents/{filed['id']}/download", headers=sale["buyer"])
+    assert got.status_code == 503 and PDF["filename"] not in got.text
