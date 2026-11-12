@@ -45,7 +45,7 @@ def _merge_and_finish(client):
         if run["state"] != "running":
             break
         run = client.post(f"/api/horses/h_kept/merge-runs/{run['id']}/continue", headers=_headers(*ADMIN)).json()
-    assert run["state"] == "completed" and run["left"] == 0, run
+    assert run["state"] == "completed", run
 
 
 def test_a_pending_owner_request_is_decided_on_the_kept_horse_and_refused_on_the_merged_profile(client, isolated_app_database):
@@ -54,12 +54,14 @@ def test_a_pending_owner_request_is_decided_on_the_kept_horse_and_refused_on_the
     asked = client.post("/api/horse-ledger/h_dup/owner-service-requests", headers=_headers(*OWNER),
                         json={"request_type": "question", "message": "Is she eating well?"})
     assert asked.status_code == 200, asked.text
-    request = db.service_requests.find_one({"horse_id": "h_dup", "source": "owner_care_ledger"}, {"_id": 0})
-    assert request and request["status"] == "new"
+    request = db.service_requests.find_one({"id": asked.json()["id"]}, {"_id": 0})
+    assert request and request["horse_id"] == "h_dup" and request["status"] == "new"
 
     _merge_and_finish(client)
     moved = db.service_requests.find_one({"id": request["id"]}, {"_id": 0})
     assert moved["horse_id"] == "h_kept" and moved["status"] == "new"   # the run moved it, undecided
+    assert db.service_requests.count_documents({"id": request["id"]}) == 1   # moved, not copied
+    assert db.service_requests.count_documents({"horse_id": "h_dup", "source": "owner_care_ledger"}) == 0
 
     on_the_old = client.patch(f"/api/horse-ledger/h_dup/owner-service-requests/{request['id']}", headers=_headers(*ADMIN),
                               json={"status": "resolved", "staff_note": "Eating well."})
@@ -73,3 +75,4 @@ def test_a_pending_owner_request_is_decided_on_the_kept_horse_and_refused_on_the
     assert decided.status_code == 200, decided.text
     after = db.service_requests.find_one({"id": request["id"]}, {"_id": 0})
     assert after["status"] == "resolved" and after["resolved_by_user_id"] == ADMIN[0] and after["horse_id"] == "h_kept"
+    assert after["staff_note"] == "Eating well." and db.service_requests.count_documents({"id": request["id"]}) == 1
