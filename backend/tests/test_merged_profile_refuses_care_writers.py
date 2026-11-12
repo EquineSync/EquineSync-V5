@@ -3,7 +3,8 @@ new instruction fact, only an ending. Each writer, classified:
 
 - Starting stall rest (route and the care editor's stall_start): new, refused.
 - Ending stall rest (route and stall_end): an ending, let through, with either outcome; on a merged profile
-  to_rehab keeps its true outcome but does not set the profile's status to rehab (a new phase, for the kept horse).
+  to_rehab keeps its true outcome but does not set the profile's status to rehab (a new phase; staff start it
+  on the kept horse).
 - Revising stall-rest restrictions (CARE_REHAB_LIMITS_ENABLED): a new version, refused.
 - A turnout request (C72): asking is new, refused; approving writes the ledger's paddock or the horse's turnout
   fields, so it is new and refused before the request is claimed; declining is an ending, let through.
@@ -66,7 +67,7 @@ def test_ending_stall_rest_on_a_merged_profile_is_an_ending_and_goes_through(cli
     order = db.stall_rest_orders.find_one({"horse_id": MERGED})
     assert order["ended_at"] and order["outcome"] == outcome   # the true outcome is kept
     horse = db.horses.find_one({"id": MERGED})
-    assert horse["status"] != "rehab" and "stall_rest" not in horse   # rehab, a new phase, starts on the kept horse
+    assert horse["status"] != "rehab" and "stall_rest" not in horse   # rehab is a new phase, left to staff on the kept horse
 
 
 def test_ending_to_rehab_on_a_horse_that_is_not_merged_still_starts_rehab(client, isolated_app_database):
