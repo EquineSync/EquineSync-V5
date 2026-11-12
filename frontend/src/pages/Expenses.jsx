@@ -388,6 +388,7 @@ function ScopedExpenses() {
           fallbackFocus={refreshButton}
           onSubmit={(reason) => archiveWithReason(archiving, reason)}
           onClose={() => setArchiving(null)}
+          onReload={() => { setArchiving(null); load(); }}
         />
       )}
 

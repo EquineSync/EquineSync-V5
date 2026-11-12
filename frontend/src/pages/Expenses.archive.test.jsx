@@ -88,30 +88,55 @@ test("Cancel closes the sheet and archives nothing", async () => {
   expect(api.delete).not.toHaveBeenCalled();
 });
 
-// The server's real refusals: the request model's 422 is a list naming the field; the archive route's 409s are words.
+// The server's real refusals: the request model's 422 is a list naming the field; a reason the server can't keep is a
+// coded 409; every other 409 (an older version, or a change landing during the save) means the expense changed.
 const STALE = "This expense changed since you opened it. Reload and archive the current version.";
 const NOT_KEPT = "A reason can't be kept with this expense right now, so it was not archived. Reload, then archive it again.";
 test.each([
   ["a reason over the limit", { response: { status: 422, data: { detail: [{ type: "string_too_long", loc: ["body", "reason"], msg: "String should have at most 500 characters" }] } } },
-    "Keep the reason to 500 characters."],
+    "Keep the reason to 500 characters.", false],
   ["another refused field", { response: { status: 422, data: { detail: [{ type: "string_too_long", loc: ["body", "seen_updated_at"], msg: "String should have at most 64 characters" }] } } },
-    "The expense was not archived. Reload before trying again."],
-  ["a version someone has since changed", { response: { status: 409, data: { detail: STALE } } }, STALE],
-  ["a reason the server can't keep", { response: { status: 409, data: { detail: NOT_KEPT } } }, NOT_KEPT],
-  ["a 409 without words", { response: { status: 409, data: {} } }, STALE],
+    "The expense was not archived. Reload before trying again.", false],
+  ["a version someone has since changed", { response: { status: 409, data: { detail: STALE } } }, STALE, true],
+  ["a change landing during the save", { response: { status: 409, data: { detail: "The setup source changed while saving." } } }, STALE, true],
+  ["a reason the server can't keep", { response: { status: 409, data: { detail: { code: "reason_not_kept", message: NOT_KEPT } } } }, NOT_KEPT, true],
+  ["a 409 without words", { response: { status: 409, data: {} } }, STALE, true],
   ["no expense write", { response: { status: 403, data: { detail: "Permission denied" } } },
-    "This expense can no longer be archived here. It may already be archived, or your access changed."],
-  ["already archived", { response: { status: 404 } }, "This expense can no longer be archived here. It may already be archived, or your access changed."],
-  ["a network error", { message: "Network Error" }, "The expense may not have been archived. Reload before trying again."],
-])("a failed archive (%s) keeps the sheet and the typed reason and says what happened", async (_name, failure, words) => {
+    "This expense can no longer be archived here. It may already be archived, or your access changed.", false],
+  ["already archived", { response: { status: 404 } }, "This expense can no longer be archived here. It may already be archived, or your access changed.", false],
+  ["a network error", { message: "Network Error" }, "The expense may not have been archived. Reload before trying again.", false],
+])("a failed archive (%s) keeps the sheet and the typed reason and says what happened", async (_name, failure, words, reload) => {
   api.delete.mockRejectedValue(failure);
   renderPage();
   await openSheet();
   fireEvent.change(screen.getByTestId("expense-archive-reason"), { target: { value: "Entered twice" } });
   await archive();
-  expect(screen.getByTestId("expense-archive-error").textContent).toBe(words);
+  expect(screen.getByTestId("expense-archive-error").textContent).toBe(words + (reload ? "Reload" : ""));
+  expect(Boolean(screen.queryByTestId("expense-archive-reload"))).toBe(reload);
   expect(screen.getByTestId("expense-archive-reason")).toHaveValue("Entered twice");
   expect(toast.success).not.toHaveBeenCalled();
+});
+
+test("Reload after a 409 closes the sheet, reloads the list and puts focus on Refresh", async () => {
+  api.delete.mockRejectedValue({ response: { status: 409, data: { detail: STALE } } });
+  renderPage();
+  await openSheet();
+  await archive();
+  expect(api.get).toHaveBeenCalledTimes(1);
+  await act(async () => { fireEvent.click(screen.getByTestId("expense-archive-reload")); });
+  await waitFor(() => expect(screen.queryByTestId("expense-archive-sheet")).not.toBeInTheDocument());
+  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(api.delete).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(screen.getByTestId("expenses-refresh")).toHaveFocus());
+});
+
+test("the reason field is named by its question alone and described by the recommendation, not the counter", async () => {
+  renderPage();
+  await openSheet();
+  fireEvent.change(screen.getByTestId("expense-archive-reason"), { target: { value: "Entered twice" } });
+  const field = screen.getByRole("textbox", { name: "Why are you archiving it? (optional)" });
+  expect(field).toBe(screen.getByTestId("expense-archive-reason"));
+  expect(field).toHaveAccessibleDescription("Recommended: a reason keeps the barn's records transparent. It is kept with the expense.");
 });
 
 test("a double submit sends one archive", async () => {

@@ -761,8 +761,9 @@ def test_with_the_switch_off_a_reason_is_refused_rather_than_dropped_and_one_tap
     made = _create(client, people["manager"])
     refused = _remove(client, people["manager"], made["id"], {"reason": "Entered twice"})
     assert refused.status_code == 409, refused.text
-    assert refused.json()["detail"] == ("A reason can't be kept with this expense right now, so it was not archived. "
-                                        "Reload, then archive it again.")
+    assert refused.json()["detail"] == {"code": "reason_not_kept",
+                                        "message": "A reason can't be kept with this expense right now, so it was not "
+                                                   "archived. Reload, then archive it again."}
     _nothing_removed(db, made["id"])
     removed = _remove(client, people["manager"], made["id"], seen=None)   # the one-tap Archive sends nothing
     assert removed.status_code == 200, removed.text

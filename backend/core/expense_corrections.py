@@ -82,7 +82,9 @@ def removal_reason(reason: Optional[str]) -> Optional[str]:
 
 
 # FF-36-R005 slice D2: with the switch off a removal reason has nowhere to go, so it is refused rather than dropped.
-REASON_NOT_KEPT = "A reason can't be kept with this expense right now, so it was not archived. Reload, then archive it again."
+# A code, so the screen tells this refusal apart from every other 409 (which all mean the expense changed).
+REASON_NOT_KEPT = {"code": "reason_not_kept",
+                   "message": "A reason can't be kept with this expense right now, so it was not archived. Reload, then archive it again."}
 
 
 def carries_state(record: Dict[str, Any]) -> bool:
