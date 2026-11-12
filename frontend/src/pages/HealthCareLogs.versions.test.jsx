@@ -87,7 +87,40 @@ test("a list loaded before versions were required is refreshed, in words", async
   fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
     "This list was out of date and has been refreshed. Check the entry and try again."));
+  // With no version from the server, the call is exactly as it always was: two arguments, no header.
+  expect(api.patch.mock.calls[0]).toEqual(["/feature-modules/farrier-history/records/f1", { data: { status: "complete" } }]);
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6));
+});
+
+test("a second tap while the first is on its way sends nothing", async () => {
+  await show({ "farrier-history": [shoeing] });
+  let finish;
+  api.patch.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  const complete = within(farrierCard()).getByRole("button", { name: "Complete" });
+  fireEvent.click(complete);
+  fireEvent.click(complete);
+  expect(api.patch).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(within(farrierCard()).getByRole("button", { name: "Complete" })).toBeDisabled());
+  finish({ data: {} });
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Health log updated"));
+  expect(api.patch).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a dose record changed while its archive reason was typed keeps the reason, and the retry uses the new version", async () => {
+  await show({ "medication-logs": [given] });
+  const current = { ...given, record_version: "m-v3", data: { ...given.data, dosage: "5 ml" } };
+  api.delete.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "record_changed", current } } } });
+  lists = { "medication-logs": [current] };
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  fireEvent.change(screen.getByLabelText("Why is this dose record being archived?"), { target: { value: "entered twice" } });
+  fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Changed: Dosage.");
+  await screen.findByText("Comet - 5 ml"); // reloaded in place
+  expect(screen.getByLabelText("Why is this dose record being archived?")).toHaveValue("entered twice");
+  fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
+  await waitFor(() => expect(api.delete).toHaveBeenLastCalledWith("/feature-modules/medication-logs/records/m2",
+    { headers: { "If-Match": "m-v3" }, data: { reason: "entered twice" } }));
 });
 
 test("other refusals are shown in the server's words, as before", async () => {

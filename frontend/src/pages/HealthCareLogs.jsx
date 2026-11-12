@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CalendarClock, HeartPulse, Pill, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
@@ -98,9 +98,12 @@ export default function HealthCareLogs() {
   const [sheet, setSheet] = useState(null);
   const [pending, setPending] = useState(null); // the id of a dose record whose archive waits for its reason
   const [conflicts, setConflicts] = useState({}); // record id -> the fields changed since the person opened it
+  const inFlight = useRef(new Set()); // record ids with a write on its way: a second tap sends nothing
+  const [busyIds, setBusyIds] = useState(() => new Set());
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  // `quiet` reloads in place: the rows stay mounted, so a reason being typed on one of them is kept.
+  const load = useCallback(async (options) => {
+    if (options?.quiet !== true) setLoading(true);
     setError(null);
     try {
       const [farrierRes, medsRes, injuryRes] = await Promise.all([
@@ -139,18 +142,32 @@ export default function HealthCareLogs() {
     const detail = err?.response?.data?.detail;
     if (err?.response?.status === 409 && detail?.code === "record_changed" && detail.current) {
       setConflicts((prev) => ({ ...prev, [record.id]: changedFieldLabels(moduleKey, record.data, detail.current.data) }));
-      load();
+      load({ quiet: true });
       return;
     }
     if (err?.response?.status === 428 && detail?.code === "record_version_required") {
       toast.error("This list was out of date and has been refreshed. Check the entry and try again.");
-      load();
+      load({ quiet: true });
       return;
     }
     toast.error(refusalText(err, fallback));
   };
 
-  const updateStatus = async (moduleKey, record, status) => {
+  // FF-10-R010: with versions on, a second tap would carry the version the first one replaced and read as someone
+  // else's change. One write per entry at a time.
+  const once = async (recordId, run) => {
+    if (inFlight.current.has(recordId)) return;
+    inFlight.current.add(recordId);
+    setBusyIds(new Set(inFlight.current));
+    try {
+      await run();
+    } finally {
+      inFlight.current.delete(recordId);
+      setBusyIds(new Set(inFlight.current));
+    }
+  };
+
+  const updateStatus = (moduleKey, record, status) => once(record.id, async () => {
     try {
       const url = `/feature-modules/${moduleKey}/records/${record.id}`;
       const config = versionConfig(record); // none while the server sends no version: the call is as it always was
@@ -162,9 +179,9 @@ export default function HealthCareLogs() {
     } catch (err) {
       refused(moduleKey, record, err, "Could not update health log");
     }
-  };
+  });
 
-  const archiveRecord = async (moduleKey, record, reason) => {
+  const archiveRecord = (moduleKey, record, reason) => once(record.id, async () => {
     const config = { ...(versionConfig(record) || {}), ...(reason ? { data: { reason } } : {}) };
     try {
       await api.delete(`/feature-modules/${moduleKey}/records/${record.id}`, Object.keys(config).length ? config : undefined);
@@ -175,7 +192,7 @@ export default function HealthCareLogs() {
     } catch (err) {
       refused(moduleKey, record, err, "Could not archive health log");
     }
-  };
+  });
 
   const conflictFor = (record) => (record.id in conflicts
     ? { fields: conflicts[record.id], onDismiss: () => settle(record.id) } : undefined);
@@ -262,6 +279,7 @@ export default function HealthCareLogs() {
                   primaryLabel="Complete"
                   onArchive={() => archiveRecord("farrier-history", record)}
                   conflict={conflictFor(record)}
+                  busy={busyIds.has(record.id)}
                 />
               );
             }}
@@ -293,6 +311,7 @@ export default function HealthCareLogs() {
                     ? setPending(record.id)
                     : archiveRecord("medication-logs", record))}
                   conflict={conflictFor(record)}
+                  busy={busyIds.has(record.id)}
                   extra={(
                     <>
                       <DoseCorrections record={record} />
@@ -331,6 +350,7 @@ export default function HealthCareLogs() {
                   primaryLabel="Resolve"
                   onArchive={() => archiveRecord("injury-tracking", record)}
                   conflict={conflictFor(record)}
+                  busy={busyIds.has(record.id)}
                 />
               );
             }}
@@ -386,7 +406,7 @@ const LogColumn = ({ title, icon: Icon, records, emptyText, onAdd, render }) => 
 );
 
 // `tone` overrides the shared status map for one column; `urgent` adds a solid label for an urgent, unresolved case.
-const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary, primaryLabel, onArchive, extra, conflict }) => (
+const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary, primaryLabel, onArchive, extra, conflict, busy }) => (
   <div className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4">
     <div className="flex items-start justify-between gap-3 mb-2">
       <div className="min-w-0">
@@ -403,8 +423,8 @@ const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary
     {extra}
     {conflict && <ChangedSinceOpened {...conflict} />}
     <div className="hairline mt-3 pt-3 flex items-center gap-2">
-      {onPrimary && <button type="button" onClick={onPrimary} className="btn-primary text-[12px] py-2 px-4">{primaryLabel}</button>}
-      <button type="button" onClick={onArchive} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">Archive</button>
+      {onPrimary && <button type="button" onClick={onPrimary} disabled={busy} className="btn-primary text-[12px] py-2 px-4 disabled:opacity-50">{primaryLabel}</button>}
+      <button type="button" onClick={onArchive} disabled={busy} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink disabled:opacity-50">Archive</button>
     </div>
   </div>
 );
