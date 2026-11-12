@@ -5,9 +5,9 @@ commit 3fa69c3c; the corrections are listed at the end. Companion to
 `MARKETING_FEATURE_TRANSLATION_2026-11-11.md` (PR #1372), which holds the
 plain-language version of all 48 families.
 
-This is a record of the page as it stood on 11 Nov and of what was proposed. The
-capability matrix has since been reworked in PR #1374 and the page rebuilt in
-PR #1392.
+This is a record of the page as it stood on 11 Nov and of what was proposed.
+Since then PR #1374 proposes a reworked capability matrix and PR #1392 a rebuilt
+page. Neither had merged when this was corrected.
 
 Current page: `frontend/src/pages/Landing.jsx`, 776 lines, 7 sections.
 
@@ -23,7 +23,7 @@ decide most of the structure:
 |---|---|---|
 | **R001** | Offer distinct Horse Owner, Trainer/lesson program, facility and professional-provider journeys, each with its current eligible signup or contact route. Self-signup, invited access and pending review must be explicit. Personas grant no private capability. | Four audience paths are **required**. Each must state which route applies. |
 | **R002** | Public comparison uses the approved current catalogue version, exact periods and currency, scoped trial rules. Do not resurrect Free/Premium marketing or invented universal discounts. | Pricing is read from the catalogue, never hardcoded. No "Free tier" framing. No invented discounts. |
-| **R003** | Every material claim records feature/scope, audience, evidence/build/date, exact proposed copy and approver. Documentary intent, prototype, sandbox, pilot and public availability are **different claim categories**. Approval expires when the evidence changes. | The page needs a **claims register** alongside it. See below. |
+| **R003** | Every material claim records feature/scope, audience, evidence/build/date, exact proposed copy and approver. Documentary intent, prototype, source code, sandbox, pilot and public availability are **different claim categories**. Approval expires when the evidence changes. | The page needs a **claims register** alongside it. See below. |
 | **R004** | A demo uses a labelled synthetic/scoped environment. A demo booking cannot create subscription or production access. | Only offer a "demo" if a labelled synthetic environment exists. Otherwise offer contact. |
 | **R005** | Testimonials require permission for the specific person, media, use and audience, plus approved claim language. | **No testimonials section.** No permission of this kind is on record, so there is nothing that could be published. |
 | **R006** | Pilot records track goals, setup status, issues, observed use, feedback. Scorecards distinguish unmeasured from zero. | Out of scope for the page; relevant once pilots start. |
@@ -51,18 +51,20 @@ setting up."* Five of its eight rows say some form of "not yet":
 |---|---|---|
 | Multi-Facility | "Unavailable — moving between two barns in one account is not available yet" | **Live.** Multi-barn sign-in went live at promotion 64 (`docs/V5_PRODUCTION_CUTOVER_PLAN.md`); `active_barn` logic is in `backend/core/auth.py` and `backend/routes/auth.py` |
 | Data Export & Portability | "Not yet available — downloading your own records is planned" | **Built, no screen on 11 Nov.** The plan's FF-43 covers own-data export; the route is `GET /account/export` in `backend/routes/account.py`. No screen called it on 11 Nov (an Account page download is proposed in PR #1381) |
-| Provider Access | "Not yet available — inviting a provider, and ending that access, are not switched on yet" | **Built.** Granting and ending a provider's access to a horse is `backend/routes/horse_ledger_grants.py`. The wider provider modules (credentials, visits, dormancy, service closure; about 20 route files) are each behind a `PROVIDER_FEATURES` switch |
+| Provider Access | "Not yet available — inviting a provider, and ending that access, are not switched on yet" | **Built.** Granting and ending a provider's access to a horse is `backend/routes/horse_ledger_grants.py`. Of the wider provider modules (about 20 route files), credentials, visits, dormancy and service closure are behind a `PROVIDER_FEATURES` switch, and others are behind their own switches or a plan capability |
 | Documents & Signatures | "Signing them in EquineSync is not switched on yet" | **Built behind a switch.** `backend/routes/document_signatures.py` holds templates and requests; `docusign_sending.py` is dormant behind `COMMS_FEATURES=docusign_send` |
 | Owner Requests | "Pilot — longer request history is still being finished" | **Built behind a switch.** `backend/routes/care_owner_requests.py` is mounted when `CARE_OWNER_REQUESTS_ENABLED` is on |
 
 **This section was built to be honest and has quietly become the opposite.** It is
 now the single most damaging thing on the page: a visitor reads it and concludes
-five capabilities don't exist. One is live in production, and the other four are
-built and are either behind a switch or without a screen. That is worse than the
-page being thin.
+five capabilities don't exist. One is live in production. Of the other four,
+granting and ending a provider's access is mounted and has screens, and the rest
+are built behind a switch or have no screen. That is worse than the page being
+thin.
 
 A route file existing does not make a capability "shipped". FF-45-R003 treats
-prototype, sandbox, pilot and public availability as different kinds of claim.
+prototype, source code, sandbox, pilot and public availability as different kinds
+of claim.
 What lets the page describe all five as available is the 11 Nov direction (they
 are in the build plan), not their state in production today.
 
@@ -101,16 +103,16 @@ down where the gate document lives.
 | 1 | Header — Primary Logo | keep | Unchanged. |
 | 2 | **Hero** | rewrite | The one-line pitch, not a paragraph of eight clauses. The current hero paragraph is about 75 words and names seven audience groups; that belongs further down. |
 | 3 | **The three promises** | **new** | Replaces the current four-icon band. Stated once: every screen has a way in and a safe way back; interruption and collision have defined outcomes (those two are 24 requirements); gaps are stated, not guessed (sourced from FF-06, FF-16, FF-24, FF-37 and FF-38, as the translation document explains). Architectural; in our view hard to imitate, which is an opinion and not copy. |
-| 4 | **Never invents, never guesses** | **new** | The seven families that independently refuse to fabricate: no diagnosis (FF-08, FF-41), no invented score (FF-16), no health score (FF-38), uncertainty stated (FF-06, FF-24, FF-37). A position, not a feature, and timely. |
+| 4 | **Never invents, never guesses** | **new** | The six families that independently refuse to fabricate: no health score or diagnosis drawn from observations (FF-11), no invented score (FF-16), no diagnosis or treatment change by the AI (FF-38), unknowns and thin evidence stated as such (FF-06, FF-24, FF-37). A position, not a feature, and timely. |
 | 5 | **What you get** | **new — the body of the page** | The ten capability groups from the translation: getting started and your account; the horse's record; day-to-day care; training, lessons and showing; running a facility; vets, farriers and service businesses; messages, documents and reports; money; works in the barn; AI and devices. This is where the 44 families finally live. |
 | 6 | **What you set up** | repurpose | The capability matrix section, reframed per above. |
 | 7 | **Four paths** | keep, upgrade | Required by R001. Each path gains: what you get, which route applies (self-signup / invited / pending review), and a link into the relevant part of section 5. |
-| 8 | **Pricing** | keep | Already reads the catalogue through `subscriptionBilling` and the API, which is what R002 requires. Verify no Free/Premium language survives. The section also carries fixed lines a writer must check against the catalogue: "14-day free trial", "Start free" and "30-50% discount or custom quote" (the last traces to `backend/core/billing_provisioning.py`). |
+| 8 | **Pricing** | keep | Already reads the catalogue through `subscriptionBilling` and the API, which is what R002 requires. Verify no Free/Premium language survives. The section also carries fixed lines a writer must check against the catalogue: "14-day free trial", "Start free", "30-50% discount or custom quote" (which traces to `backend/core/billing_provisioning.py`) and "Custom onboarding, API access and migration" (which sits badly with `docs/DEVELOPER_API_STATUS.md`: no developer API is offered today). |
 | 9 | **Get in touch** | keep | `LeadForm`. Per R004, call it a demo only if a labelled synthetic environment exists; otherwise it is contact. The form's own heading and button already say "Request a demo" (`frontend/src/components/LeadForm.jsx`), the form is dormant behind `EXPERIENCE_FEATURES=lead_form`, and no labelled synthetic demo environment was found in the repository, so that label is in question. |
 | 10 | Footer — Primary Logo | keep | Unchanged. |
 
-**Not included, deliberately:** testimonials or logos (R005 — no permissions can
-exist yet), a free tier (R002), and any invented discount (R002).
+**Not included, deliberately:** testimonials or logos (R005 — no permission is on
+record), a free tier (R002), and any invented discount (R002).
 
 ---
 
@@ -174,3 +176,16 @@ the code on `main` before it was changed here:
 - **Small facts:** the hero's length and audience count, what `test_legal_pages.py`
   reads and forbids, and "no customers yet", which nothing in the repository
   shows either way.
+
+A second independent review, of commit 25e370c5, found these:
+
+- The first correction said PR #1374 and PR #1392 had already changed the page.
+  They were open, not merged.
+- "Source code" was missing from the FF-45-R003 claim categories, and it is the
+  category the route-file argument turns on.
+- Not every provider module is behind `PROVIDER_FEATURES`, and provider access
+  grants are mounted with screens, so "behind a switch or without a screen" did
+  not fit that row.
+- The "never invents" row cited FF-08 and FF-41, which do not mention diagnosis;
+  the translation document explains the corrected list.
+- A fourth fixed pricing line, "Custom onboarding, API access and migration".
