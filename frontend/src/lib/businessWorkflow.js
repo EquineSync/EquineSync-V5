@@ -27,8 +27,11 @@ export const BUSINESS_PROOF_SIGNALS = [
     id: "capability_matrix",
     label: "What's available",
     status: "visible_now",
-    proof: "Every part of the platform is marked with whether you can use it yet.",
-    nextStep: "Kept in step with what is actually switched on.",
+    // Describes the landing page table below, which lists what the reader sets
+    // up and no longer tracks which switches are on. So this card must not say
+    // the table follows what is switched on; it points at the setup card instead.
+    proof: "The main parts of the platform are listed on our website with what you set up before using each one.",
+    nextStep: "How far your own setup has got is under Getting set up.",
   },
   {
     id: "portability",
@@ -53,17 +56,21 @@ export const BUSINESS_STATUS = {
   planned: "Planned",
 };
 
-// Shown on the public landing page, so every row is written for a prospective
-// customer rather than for the team. The restraint is deliberate and governed
-// by TW9: say plainly what is not switched on yet, and never claim a gated
-// capability is live. backend/tests/test_landing_horse_passport_copy.py holds
-// the list of claims this copy may not make.
-// The landing page's only use of this file. It answers "what do I have to do
-// before this works", not "what has the team finished" - the older build-state
-// wording had gone stale in the misleading direction, denying capabilities that
-// ship (provider grants, own-data export, barn switching). Keep every note about
-// the reader's own setup, so a row never needs revisiting when a switch moves.
-// BUSINESS_PROOF_SIGNALS and BUSINESS_STATUS above are in-product and unaffected.
+// Shown on the public landing page, and the landing page's only use of this
+// file, so every row is written for a prospective customer rather than for the
+// team. It answers "what do I have to do before this works", not "what has the
+// team finished": the older build-state wording had gone stale in the
+// misleading direction, denying capabilities that ship (provider grants,
+// own-data export, barn switching). Marketing copy is written against the full
+// build plan (founder, 11 Nov 2026), so keep every note about the reader's own
+// setup and a row never needs revisiting when a switch moves. This replaces the
+// earlier instruction here to mark what is not switched on yet; the TW9 gate
+// document still records that older posture.
+// backend/tests/test_landing_horse_passport_copy.py and test_trust_workflow_tw9.py
+// hold the claims this copy may not make.
+// BUSINESS_PROOF_SIGNALS above is in-product and must stay true of today's
+// code; its "What's available" card describes this table, so change the two
+// together.
 export const PUBLIC_CAPABILITY_MATRIX = [
   ["Horse Ledger & Passport", "Ready to use", "Your horse's care history, ledger and passport are there from the first horse you add."],
   ["Barn Operations", "Needs setup", "Add your horses, stalls and paddocks and invite your people; daily care and facility records follow from that."],

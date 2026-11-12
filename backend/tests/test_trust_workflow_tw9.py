@@ -85,6 +85,10 @@ def test_business_source_declares_capability_and_portability_posture():
         "What each plan includes, so you can see which one fits your barn.",
         "Your billing details, payment method and subscription are kept separate from one another.",
         "How far your setup has got, and who has accepted their invitation.",
+        # The in-product card that describes the landing table. It must not
+        # say the table follows what is switched on, because it no longer does.
+        "The main parts of the platform are listed on our website with what you set up before using each one.",
+        "How far your own setup has got is under Getting set up.",
         "Downloading your horse records, account data and reports is planned.",
         "Anything we show publicly reflects what the platform actually does.",
         "Horse Ledger & Passport",
