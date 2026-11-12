@@ -1,0 +1,86 @@
+"""A guardian's dormancy reason is masked for every other reader (the lead, 11 Nov 2026).
+
+When a minor owner's verified guardian ends a dormant provider's access, the provider's grants and assignments on that
+horse are recorded with ``guardian_revoked_dormant_provider``, which tells whoever reads it that the horse has a minor
+owner. Only the guardian who ended it and the minor's other guardians read it as written; every other reader (barn
+staff, a co-owner, a share holder) reads "Removed", as the granted view already shows it. The stored records keep what
+was written.
+
+Real application, normal JWT, test DB; the provider dormancy world, ended through its real route."""
+from core.auth import create_token
+from core.provider_dormancy import GUARDIAN_REVOKE_REASON
+from test_provider_dormancy import BARN, GUARD, MINE, VET, enabled, guardianship, run, seed  # noqa: F401
+from test_provider_dormancy import h as dormancy_h
+
+GUARD2, STAFF = "do-guard2", "do-staff"
+REMOVED = "Removed"
+
+
+def h(uid):
+    """The dormancy world's headers, and the second guardian's (kept here: its role map is shared by its own tests)."""
+    if uid == GUARD2:
+        return {"Authorization": "Bearer " + create_token(GUARD2, "parent", BARN), "X-Active-Barn": BARN}
+    return dormancy_h(uid)
+
+
+def _world(db, client):
+    seed(db)
+    guardianship(db)
+    # a second verified guardian of the same minor, as the first
+    db.users.insert_one({"id": GUARD2, "barn_id": BARN, "role": "parent", "full_name": "Do-Guard2",
+                         "email": "do-guard2@example.invalid", "email_verified": True, "account_status": "active",
+                         "role_status": "active"})
+    db.account_memberships.insert_one({"id": f"m-{GUARD2}", "user_id": GUARD2, "account_id": BARN, "barn_id": BARN,
+                                       "account_type": "facility", "role": "parent", "role_status": "active",
+                                       "membership_status": "active"})
+    db.guardian_links.insert_one({"id": "gl_do2", "barn_id": BARN, "guardian_user_id": GUARD2,
+                                  "student_profile_id": "s_do", "status": "active",
+                                  "authority_scopes": ["RELATIONSHIP_ADMINISTRATION"]})
+    # the dormant vet's own assignment on the minor's horse, which the guardian's revoke ends too
+    db.horse_provider_assignments.insert_one({"id": "do-a3", "horse_id": "do-h3", "barn_id": BARN,
+                                              "provider_user_id": VET, "status": "active", "category": "vet"})
+    assert run(client)["owners_told"] >= 1
+    ended = client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD))
+    assert ended.status_code == 200, ended.text
+    assert db.horse_access_grants.find_one({"id": "do-g3"})["revoke_reason"] == GUARDIAN_REVOKE_REASON
+    assert db.horse_provider_assignments.find_one({"id": "do-a3"})["revoked_reason"] == GUARDIAN_REVOKE_REASON
+
+
+def _grant_reasons(client, uid):
+    got = client.get("/api/horses/do-h3/ledger-access", headers=h(uid))
+    if got.status_code != 200:
+        return None
+    grant = next(i for i in got.json()["items"] if i["id"] == "do-g3")
+    return grant.get("revoke_reason"), [s.get("reason") for s in grant.get("history") or [] if s.get("event") == "revoked"]
+
+
+def _assignment_reason(client, uid):
+    got = client.get("/api/horse-ledger/do-h3", headers=h(uid))
+    if got.status_code != 200:
+        return None
+    return next(r for r in got.json()["service_providers"] if r["id"] == "do-a3").get("revoked_reason")
+
+
+def test_barn_staff_read_removed_where_a_guardian_ended_a_dormant_providers_access(client, isolated_app_database,
+                                                                                      enabled):
+    db = isolated_app_database
+    _world(db, client)
+    assert _grant_reasons(client, STAFF) == (REMOVED, [REMOVED])
+    assert _assignment_reason(client, STAFF) == REMOVED
+    # ending it again answers as the list shows it: the repeat is a no-op that names no minor
+    again = client.post("/api/horses/do-h3/ledger-access/do-g3/revoke", headers=h(STAFF), json={"reason": "Tidy up"})
+    assert again.status_code == 200 and again.json()["noop"] is True, again.text
+    assert again.json()["grant"]["revoke_reason"] == REMOVED
+    assert {s.get("reason") for s in again.json()["grant"]["history"] if s.get("event") == "revoked"} == {REMOVED}
+    # the records keep what was written
+    assert db.horse_access_grants.find_one({"id": "do-g3"})["revoke_reason"] == GUARDIAN_REVOKE_REASON
+
+
+def test_the_guardian_who_ended_it_and_the_minors_other_guardian_read_it_as_written(client, isolated_app_database,
+                                                                                       enabled):
+    db = isolated_app_database
+    _world(db, client)
+    # the access list is theirs to read; the barn's care ledger isn't (404), so nothing there to mask or show
+    for uid in (GUARD, GUARD2):
+        assert _grant_reasons(client, uid) == (GUARDIAN_REVOKE_REASON, [GUARDIAN_REVOKE_REASON]), uid
+        assert _assignment_reason(client, uid) is None, uid

@@ -462,6 +462,40 @@ async def owner_view(db, user: Dict[str, Any], horse_id: Optional[str] = None) -
     return out
 
 
+def _guardian_coded(row: Dict[str, Any], field: str, history: bool) -> bool:
+    return row.get(field) == GUARDIAN_REVOKE_REASON or (history and any(
+        (h or {}).get("reason") == GUARDIAN_REVOKE_REASON for h in row.get("history") or []))
+
+
+async def shown_reasons(db, user: Dict[str, Any], horse: Dict[str, Any], rows: List[Dict[str, Any]], *,
+                        field: str, history: bool = False) -> List[Dict[str, Any]]:
+    """The reason a dormant provider's access was ended, as this reader may see it (the lead, 11 Nov 2026).
+
+    ``guardian_revoked_dormant_provider`` says a guardian ended it for a minor owner, so it tells whoever reads it that
+    the horse has a minor owner. It stays as written only for the guardian who ended it (``revoked_by_user_id``) and
+    the minor's other guardians (those deciding for a minor on this horse now, ``_deciders``). Every other reader (a
+    co-owner, barn staff, a share holder) reads the neutral "Removed" the granted view already shows. ``field`` is the
+    row's reason (``revoked_reason`` on an assignment, ``revoke_reason`` on a grant); ``history`` also masks the
+    reason on each history step. Rows are copied, never changed in place; the stored records keep what was written."""
+    if not any(_guardian_coded(r, field, history) for r in rows):
+        return rows
+    uid = user.get("id")
+    guardians = {gid for gid, minor in (await _deciders(db, horse)).items() if minor}
+    out = []
+    for row in rows:
+        if not _guardian_coded(row, field, history) or (uid and (uid == row.get("revoked_by_user_id") or uid in guardians)):
+            out.append(row)
+            continue
+        shown = dict(row)
+        if shown.get(field) == GUARDIAN_REVOKE_REASON:
+            shown[field] = hlg.REMOVED
+        if history:
+            shown["history"] = [{**h, "reason": hlg.REMOVED} if (h or {}).get("reason") == GUARDIAN_REVOKE_REASON else h
+                                for h in row.get("history") or []]
+        out.append(shown)
+    return out
+
+
 async def revoke_for_owner(db, user: Dict[str, Any], provider_user_id: str, request=None) -> Dict[str, Any]:
     """End a dormant provider's own grants on the horses this user decides for now (as their adult owner, or
     as a minor owner's verified guardian). Non-retroactive."""
