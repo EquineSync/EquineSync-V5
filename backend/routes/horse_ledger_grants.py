@@ -210,8 +210,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 {"key": c, "label": hlg.CATEGORY_LABELS[c], "requires": hlg.listing_requirement(c),
                  "allowed_now": hlg.listing_allows(c, state), "grantee_roles": sorted(hlg.GRANTEE_ROLES[c])}
                 for c in hlg.CATEGORIES],
-            "redactions": [{"key": k, "label": v["label"], "fields": list(v["fields"])}
+            "redactions": [{"key": k, "label": v["label"], "fields": list(v["fields"]),
+                            "hideable_from_providers": k in hlg.hideable(hlg.CATEGORY_PROVIDER)}
                            for k, v in hlg.REDACTIONS.items()],
+            "provider_identity_rule": None if hlg.hideable(hlg.CATEGORY_PROVIDER) == hlg.REDACTION_KEYS
+            else hlg.PROVIDER_IDENTITY_RULE,
             "material_records": list(hlg.MATERIAL_RECORDS),
             "no_hide_rule": hlg.NO_HIDE_RULE,
             "items": items,

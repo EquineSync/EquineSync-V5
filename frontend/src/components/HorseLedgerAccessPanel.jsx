@@ -222,9 +222,16 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     }
   };
 
+  // Providers 5c: with provider_identity_shown on, a provider grant can't hide the owner (the server says which hides it
+  // may carry), so a box ticked under another category is never sent for a provider.
+  const hideOptions = (data?.redactions || []).filter(
+    (r) => form.category !== "provider" || r.hideable_from_providers !== false);
+  const hideKeys = hideOptions.map((r) => r.key);
+
   const grantBody = () => {
     const target = form.target.trim();
-    const body = { category: form.category, redactions: form.redactions, note: form.note || null,
+    const body = { category: form.category, redactions: form.redactions.filter((k) => hideKeys.includes(k)),
+                   note: form.note || null,
                    ends_at: endOfDayIso(form.ends_at), purpose: form.purpose.trim() };
     if (target.includes("@")) body.email = target; else body.user_id = target;
     return body;
@@ -557,12 +564,15 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
           <input disabled={editor.busy || editor.pending || editor.locked} value={form.target} onChange={(e) => setForm({ ...form, target: e.target.value })} placeholder="Their email or user id" className={input} data-testid="ledger-grant-target" />
           <fieldset className={`text-[12px] ${muted}`} data-testid="ledger-grant-redactions">
             <legend className="mb-1">Redact (optional — identity only)</legend>
-            {(data.redactions || []).map((r) => (
+            {hideOptions.map((r) => (
               <label key={r.key} className="flex items-center gap-2 py-1">
                 <input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={form.redactions.includes(r.key)} onChange={() => toggleRedaction(r.key)} data-testid={`ledger-grant-redact-${r.key}`} />
                 {r.label}
               </label>
             ))}
+            {form.category === "provider" && data.provider_identity_rule && (
+              <div className="mt-1" data-testid="ledger-provider-identity-rule">{data.provider_identity_rule}</div>
+            )}
             <div className="mt-1" data-testid="ledger-no-hide-rule">{data.no_hide_rule}</div>
           </fieldset>
           <label className={`text-[12px] ${muted} block`}>
