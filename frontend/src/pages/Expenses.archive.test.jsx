@@ -112,3 +112,36 @@ test("a double submit sends one archive", async () => {
   expect(api.delete).toHaveBeenCalledTimes(1);
   await act(async () => finish({ data: { ok: true } }));
 });
+
+// A modal keeps keyboard focus inside while open and gives it back to the Archive control when it closes.
+test("Tab and Shift+Tab stay inside the archive sheet", async () => {
+  renderPage();
+  await openSheet();
+  const close = screen.getByTestId("expense-archive-close");
+  const submit = screen.getByTestId("expense-archive-submit");
+  await waitFor(() => expect(screen.getByTestId("expense-archive-reason")).toHaveFocus());
+  submit.focus();
+  fireEvent.keyDown(submit, { key: "Tab" });
+  expect(close).toHaveFocus();
+  fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+  expect(submit).toHaveFocus();
+});
+
+test("closing the sheet gives focus back to the Archive control that opened it", async () => {
+  renderPage();
+  const opener = await screen.findByTestId("expense-archive-e1");
+  opener.focus();
+  fireEvent.click(opener);
+  await screen.findByTestId("expense-archive-sheet");
+  fireEvent.click(screen.getByTestId("expense-archive-cancel"));
+  await waitFor(() => expect(screen.queryByTestId("expense-archive-sheet")).not.toBeInTheDocument());
+  await waitFor(() => expect(opener).toHaveFocus());
+});
+
+test("Escape closes the sheet and archives nothing", async () => {
+  renderPage();
+  await openSheet();
+  fireEvent.keyDown(screen.getByTestId("expense-archive-reason"), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByTestId("expense-archive-sheet")).not.toBeInTheDocument());
+  expect(api.delete).not.toHaveBeenCalled();
+});

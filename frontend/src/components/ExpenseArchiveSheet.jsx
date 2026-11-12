@@ -1,10 +1,13 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import { AlertCircle, X } from "lucide-react";
 import { MAX_REASON } from "./ExpenseCorrectionSheet";
 
 // FF-36-R005 slice D. Founder, 12 Nov 2026 (item 3f): "Explanation for removing an expense is optional, but it is
 // recommended to support transparency principal". So this one step asks for a reason, says it is recommended and why,
 // and archives with or without one. It is the confirmation too: one Archive button and a Cancel, nothing more.
+// Radix Dialog keeps keyboard focus inside while it is open, closes on Escape and gives focus back to the control that
+// opened it.
 const inputCls = "w-full bg-equine-soft border border-equine-field rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] transition-colors";
 
 function archiveError(err) {
@@ -20,9 +23,9 @@ export default function ExpenseArchiveSheet({ record, onSubmit, onClose }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const field = useRef(null);
+  // Radix gives focus back to its own Trigger; this sheet is opened by the row's Archive control, so it keeps that.
+  const [opener] = useState(() => (typeof document !== "undefined" ? document.activeElement : null));
   const sending = useRef(false);
-
-  useEffect(() => { field.current?.focus(); }, []);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -42,15 +45,17 @@ export default function ExpenseArchiveSheet({ record, onSubmit, onClose }) {
 
   const data = record?.data || {};
   return (
-    <div className="fixed inset-0 z-[60] flex justify-end" data-testid="expense-archive-sheet"
-      onKeyDown={(e) => { if (e.key === "Escape" && !saving) onClose(); }}>
-      <div className="absolute inset-0 bg-equine-black/70 backdrop-blur-sm" onClick={() => { if (!saving) onClose(); }} />
-      <div role="dialog" aria-modal="true" aria-labelledby="expense-archive-title"
-        className="relative h-full w-full max-w-md bg-equine-card border-l border-equine-hairline shadow-2xl overflow-y-auto scrollbar-luxe">
+    <Dialog.Root open onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
+      <Dialog.Portal>
+      <Dialog.Overlay className="fixed inset-0 z-[60] bg-equine-black/70 backdrop-blur-sm" />
+      <Dialog.Content data-testid="expense-archive-sheet"
+        onOpenAutoFocus={(e) => { e.preventDefault(); field.current?.focus(); }}
+        onCloseAutoFocus={(e) => { e.preventDefault(); if (opener?.isConnected && typeof opener.focus === "function") opener.focus(); }}
+        className="fixed inset-y-0 right-0 z-[60] h-full w-full max-w-md bg-equine-card border-l border-equine-hairline shadow-2xl overflow-y-auto scrollbar-luxe focus:outline-none">
         <div className="sticky top-0 z-10 bg-equine-card/95 backdrop-blur-md border-b border-equine-hairline px-6 py-5 flex items-start justify-between gap-3">
           <div>
             <div className="label-eyebrow mb-1">Financial</div>
-            <h2 id="expense-archive-title" className="font-display text-2xl text-equine-ink">Archive expense</h2>
+            <Dialog.Title className="font-display text-2xl text-equine-ink">Archive expense</Dialog.Title>
           </div>
           <button type="button" onClick={onClose} disabled={saving} aria-label="Close" data-testid="expense-archive-close"
             className="text-equine-inkMuted hover:text-equine-ink p-1.5 rounded-md tap-44">
@@ -61,9 +66,9 @@ export default function ExpenseArchiveSheet({ record, onSubmit, onClose }) {
           <p className="text-[13px] text-equine-ink" data-testid="expense-archive-subject">
             {[data.vendor, data.category, data.spent_at].filter(Boolean).join(" · ") || "This expense"}
           </p>
-          <p className="text-[12.5px] text-equine-inkMuted">
+          <Dialog.Description className="text-[12.5px] text-equine-inkMuted">
             Archiving takes this expense off the list, the financial report and the accounting export.
-          </p>
+          </Dialog.Description>
           <label className="block">
             <div className="label-eyebrow mb-1.5">Why are you archiving it? (optional)</div>
             <textarea ref={field} rows={3} value={reason} maxLength={MAX_REASON} disabled={saving}
@@ -88,7 +93,8 @@ export default function ExpenseArchiveSheet({ record, onSubmit, onClose }) {
             </button>
           </div>
         </form>
-      </div>
-    </div>
+      </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
