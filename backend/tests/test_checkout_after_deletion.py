@@ -1,0 +1,275 @@
+"""A Checkout session opened before an account is deleted and paid after it must never bill a deleted owner (lead,
+12 Nov 2026; a promotion 78 prerequisite).
+- The person's own deletion expires every open Checkout session on their personal customer before it reads their
+  plans; a session that will not expire, or that Stripe cannot list, refuses the deletion.
+- Another person's deletion refuses while a session is open: another person never changes someone's billing.
+- If one is paid anyway, the checkout-completed webhook cancels the plan at once (no proration, no invoice), records
+  why, and raises a support alert; the payment is left for support (refunding is the founder's call). A cancel Stripe
+  does not confirm marks the row for support and the event is retried.
+- Without a usable Stripe key the refusal sends the person to support, since retrying cannot fix it.
+The real app over a real MongoDB; Stripe is a fake that keeps its own state.
+"""
+from __future__ import annotations
+
+import time
+import uuid
+
+import pytest
+
+from _signup_fixtures import signup_fields
+from core.auth import create_token, hash_pwd
+from core.billing_workspace import personal_workspace_id
+from privileged_session_support import establish_privileged_session
+
+
+class _Missing(Exception):
+    code, http_status = "resource_missing", 404
+
+
+class _Stripe:
+    def __init__(self):
+        self.subs, self.sessions = {}, {}
+        self.cancels, self.expires, self.retrieves = [], [], []
+        self.expire_refuses = self.list_fails = False
+        self.cancel_outcomes = []
+        stripe = self
+
+        class _Subs:
+            def list(self, params=None, options=None):
+                data = [dict(s) for s in stripe.subs.values() if s["customer"] == params["customer"]]
+                return {"data": data, "has_more": False}
+
+            def retrieve(self, sid, params=None, options=None):
+                stripe.retrieves.append(sid)
+                if sid not in stripe.subs:
+                    raise _Missing("No such subscription")
+                return dict(stripe.subs[sid])
+
+            def cancel(self, sid, params=None, options=None):
+                stripe.cancels.append({"id": sid, "params": params, "options": options})
+                outcome = stripe.cancel_outcomes.pop(0) if stripe.cancel_outcomes else "ok"
+                if outcome == "raise":
+                    raise RuntimeError("connection reset")
+                stripe.subs.setdefault(sid, {"id": sid, "customer": "cus_x"}).update(status="canceled")
+                return dict(stripe.subs[sid])
+
+        class _Sessions:
+            def list(self, params=None, options=None):
+                if stripe.list_fails:
+                    raise RuntimeError("Stripe unreachable")
+                data = [dict(s) for s in stripe.sessions.values()
+                        if s["customer"] == params["customer"] and s["status"] == params["status"]]
+                return {"data": data, "has_more": False}
+
+            def expire(self, sid, params=None, options=None):
+                stripe.expires.append({"id": sid, "options": options})
+                if not stripe.expire_refuses:
+                    stripe.sessions[sid]["status"] = "expired"
+                return dict(stripe.sessions[sid])
+
+        self.v1 = type("V1", (), {"subscriptions": _Subs(), "checkout": type("C", (), {"sessions": _Sessions()})()})()
+
+
+@pytest.fixture
+def stripe(monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_checkout_after_deletion")
+    monkeypatch.delenv("STRIPE_WEBHOOK_SECRET", raising=False)
+    fake = _Stripe()
+    monkeypatch.setattr("routes.account.stripe_client", lambda *a, **k: fake)
+    monkeypatch.setattr("routes.subscriptions_webhook_handlers.stripe_client", lambda *a, **k: fake)
+    return fake
+
+
+def _owner(client, db, customer="cus_personal"):
+    r = client.post("/api/auth/signup", json={"email": f"co_{uuid.uuid4().hex[:10]}@example.com",
+                                              "password": "securepass1", "full_name": "Cal Checkout",
+                                              "role": "horse_owner", "tier": "individual_owner",
+                                              **signup_fields("horse_owner")})
+    assert r.status_code == 200, r.text
+    user = r.json()["user"]
+    if customer:
+        db.barns.update_one({"id": personal_workspace_id(user)}, {"$set": {"stripe_customer_id": customer}},
+                            upsert=True)
+    return user, {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+def _open_session(stripe, customer="cus_personal"):
+    sid = f"cs_{uuid.uuid4().hex[:10]}"
+    stripe.sessions[sid] = {"id": sid, "customer": customer, "status": "open"}
+    return sid
+
+
+def _deleted(db, user):
+    return db.users.find_one({"id": user["id"]}, {"_id": 0, "account_status": 1}).get("account_status") == "deleted"
+
+
+# --- at deletion -----------------------------------------------------------------------------------------------------
+
+def test_the_persons_own_deletion_expires_every_open_checkout_first(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    sessions = [_open_session(stripe), _open_session(stripe)]
+    r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
+    assert r.status_code == 200, r.text
+    assert sorted(e["id"] for e in stripe.expires) == sorted(sessions)
+    assert all(e["options"] == {"idempotency_key": f"account-delete-expire:{user['id']}:{e['id']}"}
+               for e in stripe.expires)
+    assert {stripe.sessions[s]["status"] for s in sessions} == {"expired"} and _deleted(db, user)
+
+
+def test_a_checkout_that_will_not_expire_stops_the_deletion(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    _open_session(stripe)
+    stripe.expire_refuses = True
+    r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unconfirmed"
+    assert not _deleted(db, user)
+
+
+def test_checkouts_stripe_cannot_list_stop_the_deletion(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    stripe.list_fails = True
+    r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unconfirmed"
+    assert not _deleted(db, user)
+
+
+def test_the_page_check_reports_but_never_expires(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    _open_session(stripe)
+    assert client.get("/api/account/deletion-check", headers=headers).json()["decision"] == "allow"
+    assert stripe.expires == []
+
+
+def test_another_persons_deletion_refuses_while_a_checkout_is_open(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    barn_id = f"barn_{uuid.uuid4().hex[:8]}"
+    ids = {}
+    for key, role in (("admin", "admin"), ("member", "horse_owner")):
+        uid = f"{key}_{uuid.uuid4().hex[:8]}"
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.com", "full_name": key, "role": role,
+                             "barn_id": barn_id, "password_hash": hash_pwd("securepass1"), "email_verified": True,
+                             "account_status": "active"})
+        ids[key] = uid
+    db.barns.update_one({"id": personal_workspace_id({"id": ids["member"]})},
+                        {"$set": {"stripe_customer_id": "cus_member"}}, upsert=True)
+    _open_session(stripe, customer="cus_member")
+    admin = {"Authorization": f"Bearer {create_token(ids['admin'], 'admin', barn_id)}"}
+    r = client.post(f"/api/account/{ids['member']}/delete", headers=admin, json={"confirm": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "checkout_in_progress"
+    assert "The account holder must finish or abandon it first" in r.json()["detail"]["message"]
+    assert stripe.expires == []
+
+
+# --- the two refusals the lead asked to pin -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("key", [None, "pk_live_only", "not-a-key"])
+def test_without_a_usable_key_a_customer_on_the_workspace_sends_the_person_to_support(
+        client, isolated_app_database, stripe, monkeypatch, key):
+    db = isolated_app_database
+    user, headers = _owner(client, db)               # only a customer id, no subscription rows
+    if key is None:
+        monkeypatch.delenv("STRIPE_API_KEY", raising=False)
+    else:
+        monkeypatch.setenv("STRIPE_API_KEY", key)
+    r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unresolved"
+    assert "Email support@equine-sync.com" in r.json()["detail"]["message"]
+    assert "try again" not in r.json()["detail"]["message"].lower()
+    assert not _deleted(db, user)
+
+
+def test_under_a_live_key_a_missing_plan_with_no_recorded_mode_refuses(
+        client, isolated_app_database, stripe, monkeypatch):
+    db = isolated_app_database
+    user, headers = _owner(client, db, customer=None)
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    db.subscriptions.insert_one({"id": sid, "stripe_subscription_id": sid, "stripe_customer_id": "cus_old",
+                                 "owner_user_id": user["id"], "barn_id": personal_workspace_id(user),
+                                 "status": "active", "cancel_at_period_end": False})   # no provider_livemode
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_ready")
+    db.barns.update_one({"id": personal_workspace_id(user)}, {"$set": {"stripe_customer_id": "cus_old"}}, upsert=True)
+    r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unresolved"
+    assert sid in stripe.retrieves and not _deleted(db, user)
+
+
+# --- paid after deletion ------------------------------------------------------------------------------------------------
+
+def _completed(user, sid, amount=4900):
+    return {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": "checkout.session.completed", "created": int(time.time()),
+            "data": {"object": {"id": f"cs_{uuid.uuid4().hex[:8]}", "mode": "subscription", "subscription": sid,
+                                "customer": "cus_personal", "amount_total": amount,
+                                "metadata": {"barn_id": personal_workspace_id(user), "owner_user_id": user["id"],
+                                             "plan_tier_code": "individual_owner", "billing_cycle": "monthly"}}}}
+
+
+def _deleted_owner(client, db):
+    user, headers = _owner(client, db)
+    db.users.update_one({"id": user["id"]}, {"$set": {"account_status": "deleted"}})
+    return user
+
+
+def test_a_plan_paid_after_its_owner_was_deleted_is_cancelled_recorded_and_alerted(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user = _deleted_owner(client, db)
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "active"}
+    r = client.post("/api/webhook/stripe-subscriptions", json=_completed(user, sid))
+    assert r.status_code == 200, r.text
+    [call] = stripe.cancels
+    assert call["params"]["invoice_now"] is False and call["params"]["prorate"] is False
+    assert call["options"] == {"idempotency_key": f"webhook-deleted-owner-cancel:{sid}"}
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["status"] == "canceled" and row["canceled_reason"] == "owner_deleted_before_payment"
+    assert row["owner_deleted_amount_cents"] == 4900 and row["owner_deleted_payment_at"]
+    assert "owner_deleted_cancel_failed_at" not in row
+    assert db.subscription_payment_ledger.find_one({"_id": f"stripe:cancel:{sid}:deleted"})["refs"]["reason"] == \
+        "owner_deleted_before_payment"
+    assert db.audit_log.find_one({"action": "billing.subscription_cancelled_owner_deleted", "resource_id": sid})
+    # The barn's plan pointer is never moved to it.
+    barn = db.barns.find_one({"id": personal_workspace_id(user)}, {"_id": 0, "subscription_id": 1}) or {}
+    assert barn.get("subscription_id") != sid
+    # Support sees it (billing scope).
+    admin_id = f"plat_{uuid.uuid4().hex[:8]}"
+    db.users.insert_one({"id": admin_id, "email": f"{admin_id}@example.com", "full_name": "Platform", "role": "admin",
+                         "platform_role": "billing_admin", "barn_id": None, "password_hash": hash_pwd("securepass1"),
+                         "email_verified": True})
+    token = establish_privileged_session(db, admin_id)
+    alerts = client.get("/api/admin/portal/alerts", headers={"Authorization": f"Bearer {token}"}).json()
+    items = alerts.get("items", alerts) if isinstance(alerts, dict) else alerts
+    mine = [a for a in items if a["key"] == "deleted_owner_payment"]
+    assert len(mine) >= 1 and {a["severity"] for a in mine} == {"warning"}
+
+
+def test_a_cancel_stripe_does_not_confirm_is_retried_and_marked_for_support(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user = _deleted_owner(client, db)
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "active"}
+    stripe.cancel_outcomes = ["raise"]
+    event = _completed(user, sid)
+    assert client.post("/api/webhook/stripe-subscriptions", json=event).status_code == 502
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["owner_deleted_cancel_failed_at"] and row["status"] == "active"
+    assert db.subscription_payment_ledger.find_one({"_id": f"stripe:cancel:{sid}:deleted"}) is None
+    # Stripe retries the same event; this time the cancel goes through and the mark clears.
+    assert client.post("/api/webhook/stripe-subscriptions", json=event).status_code == 200
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["status"] == "canceled" and "owner_deleted_cancel_failed_at" not in row
+    assert [c["options"]["idempotency_key"] for c in stripe.cancels] == [f"webhook-deleted-owner-cancel:{sid}"] * 2
+    assert db.subscription_payment_ledger.count_documents({"refs.stripe_subscription_id": sid}) == 1
+
+
+def test_a_live_owners_checkout_is_untouched(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    user, _ = _owner(client, db)
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "active"}
+    client.post("/api/webhook/stripe-subscriptions", json=_completed(user, sid))
+    assert stripe.cancels == []
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0}) or {}
+    assert "owner_deleted_payment_at" not in row

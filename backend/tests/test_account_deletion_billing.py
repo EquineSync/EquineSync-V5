@@ -33,7 +33,9 @@ class _Stripe:
         self.read_fails = self.retrieve_fails = False
         self.page_size = 100
         self.missing_customers = set()
-        self.v1 = type("V1", (), {"subscriptions": self})()
+        # No open Checkout sessions here (tests/test_checkout_after_deletion.py covers them).
+        no_sessions = type("S", (), {"list": lambda _s, params=None, options=None: {"data": [], "has_more": False}})()
+        self.v1 = type("V1", (), {"subscriptions": self, "checkout": type("C", (), {"sessions": no_sessions})()})()
 
     def list(self, params=None, options=None):
         self.lists.append(params)
@@ -598,5 +600,7 @@ def test_without_a_usable_stripe_key_a_person_with_a_plan_is_not_deleted(
     else:
         monkeypatch.setenv("STRIPE_API_KEY", key)
     r = _delete(client, headers)
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unconfirmed"
+    # Retrying cannot fix a missing key, so the words send the person to support (lead, 12 Nov 2026).
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unresolved"
+    assert "Email support@equine-sync.com" in r.json()["detail"]["message"]
     assert not _deleted(db, user)

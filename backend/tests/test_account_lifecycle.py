@@ -547,7 +547,8 @@ class _StripeFromRows:
     """Stripe as the fake DB's rows describe it: the assisted path now reads Stripe itself (lead, 12 Nov 2026)."""
     def __init__(self, db):
         self.db = db
-        self.v1 = type("V1", (), {"subscriptions": self})()
+        no_sessions = type("S", (), {"list": lambda _s, params=None, options=None: {"data": [], "has_more": False}})()
+        self.v1 = type("V1", (), {"subscriptions": self, "checkout": type("C", (), {"sessions": no_sessions})()})()
 
     def list(self, params=None, options=None):
         return {"data": [], "has_more": False}

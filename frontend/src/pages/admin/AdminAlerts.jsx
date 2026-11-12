@@ -17,6 +17,7 @@ const ALERT_LABEL = {
   pending_user_approval_stale: "Pending user approval > 48h",
   denied_admin_access_pattern: "Denied admin access spike",
   rider_health_purge_failed: "Rider health purge failed (deleted account)",
+  deleted_owner_payment: "Plan paid after the owner's account was deleted",
 };
 
 const formatTs = (iso) => {

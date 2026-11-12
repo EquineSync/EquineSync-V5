@@ -97,6 +97,10 @@ STRIPE_UNREAD_OTHER_MESSAGE = ("We could not check this account's plan with our 
 STRIPE_UNRESOLVED_OTHER_MESSAGE = ("We could not match this account's plan with our payment provider, so it was not "
                                    "deleted. Email support@equine-sync.com to delete it.")
 REASON_DELETION_INCOMPLETE = "account_deletion_incomplete"
+# Another person never changes someone's billing (lead, 12 Nov 2026): an open checkout is the holder's to finish or drop.
+REASON_CHECKOUT_OPEN = "checkout_in_progress"
+CHECKOUT_OPEN_OTHER_MESSAGE = ("This account has a plan checkout in progress, so it was not deleted. The account holder "
+                               "must finish or abandon it first, or email support@equine-sync.com.")
 DELETION_INCOMPLETE_MESSAGE = ("Your plan was cancelled, with no refund, but your account was not deleted. Try again, or "
                                "email support@equine-sync.com.")
 
@@ -181,20 +185,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "cancel_at": _ts_iso(o.get("cancel_at")), "current_period_end": _ts_iso(period_end),
                 "canceled_at": _ts_iso(o.get("canceled_at")), "ended_at": _ts_iso(o.get("ended_at"))}
 
-    async def _billing_from_stripe(user: Dict[str, Any]) -> Dict[str, Any]:
+    async def _billing_from_stripe(user: Dict[str, Any], checkouts: str = "report") -> Dict[str, Any]:
         """The person's plans as Stripe has them (lead, 12 Nov 2026): a lost or late webhook must never let an account
         be deleted while Stripe can still bill its card. Reads every subscription of the personal workspace's Stripe
         customer and every Stripe subscription the local rows name, and judges each by Stripe's own status and cancel
         fields. Raises StripeReadFailed when Stripe cannot be read; an account with no Stripe customer and no Stripe
-        rows makes no call."""
+        rows makes no call.
+
+        Open Checkout sessions on the personal customer are read first, before any subscription (a session paid after
+        the account is gone would start a plan for a deleted owner): with ``checkouts="expire"`` (the person's own
+        deletion) each is expired, and one that will not expire raises; otherwise they are only reported in
+        ``open_checkouts`` (the page's check, and another person's deletion, which refuses on any)."""
         local = await deletion_billing_state(db, user)
         personal = local["personal_workspace"]
         key_mode = stripe_key_mode(os.environ.get("STRIPE_API_KEY"))
         key_live = key_mode in _LIVE_KEY_MODES
-        if local["stripe_rows"] and key_mode not in _LIVE_KEY_MODES + _TEST_KEY_MODES:
+        barn = await db.barns.find_one({"id": personal}, {"_id": 0, "stripe_customer_id": 1}) if personal else None
+        if (local["stripe_rows"] or (barn or {}).get("stripe_customer_id")) and \
+                key_mode not in _LIVE_KEY_MODES + _TEST_KEY_MODES:
             # Without a live or test secret key the mode rule below cannot be applied: never treat a row as another
-            # mode's because the key is missing or unrecognised (money review, 12 Nov 2026).
-            raise StripeReadFailed(f"no usable Stripe key ({key_mode})")
+            # mode's because the key is missing or unrecognised (money review, 12 Nov 2026). Retrying cannot fix a
+            # missing key, so the words send the person to support.
+            raise StripeUnresolved(f"no usable Stripe key ({key_mode})")
         # A row recorded in the other mode (provider_livemode, written by the webhook since P01-F) cannot be read with
         # this key. Leaving it out is safe only under a LIVE key: a test plan never charges real money. Under a test
         # key a live row may be a plan that still bills a real card, so it is not guessed (lead, 12 Nov 2026).
@@ -203,18 +215,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if other_mode and not key_live:
             raise StripeUnresolved(other_mode[0]["stripe_subscription_id"])
         rows = {r["stripe_subscription_id"]: r for r in local["stripe_rows"] if r not in other_mode}
-        barn = await db.barns.find_one({"id": personal}, {"_id": 0, "stripe_customer_id": 1}) if personal else None
         customers = {c for c in [(barn or {}).get("stripe_customer_id")]
                      + [r.get("stripe_customer_id") for r in rows.values() if r.get("barn_id") == personal] if c}
         if not rows and not customers:
-            return {**local, "stripe": [], "facility": [], "stripe_read": False}
+            return {**local, "stripe": [], "facility": [], "stripe_read": False, "open_checkouts": []}
         seen: Dict[str, Dict[str, Any]] = {}
         on_personal_customer = set()
         try:
             client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         except Exception as exc:
             logger.exception("account deletion: no Stripe client for %s", user.get("id"))
-            raise StripeReadFailed(str(exc)) from exc
+            raise StripeUnresolved(str(exc)) from exc
+        open_checkouts = await _open_checkouts(client, sorted(customers), key_live, user,
+                                               expire=checkouts == "expire")
         for customer in sorted(customers):
             after = None
             try:
@@ -271,7 +284,46 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                         "current_period_end": p["current_period_end"]} for p in personal_rows],
                    "facility_plans": [{"plan_tier_code": p["plan_tier_code"], "status": p["status"]}
                                       for p in facility_rows]}
-        return {**local, "stripe": personal_rows, "facility": facility_rows, "summary": summary, "stripe_read": True}
+        return {**local, "stripe": personal_rows, "facility": facility_rows, "summary": summary, "stripe_read": True,
+                "open_checkouts": open_checkouts}
+
+    async def _open_checkouts(client, customers, key_live: bool, user: Dict[str, Any], *, expire: bool):
+        """The open Checkout sessions of these customers, paged. With ``expire`` each is expired (idempotency key from
+        the user and the session) and an expiry Stripe does not confirm raises StripeReadFailed; what remains open is
+        returned. A customer Stripe reports missing follows the same mode rule as its subscriptions."""
+        still_open = []
+        for customer in customers:
+            after = None
+            try:
+                for _page in range(20):
+                    params = {"customer": customer, "status": "open", "limit": 100,
+                              **({"starting_after": after} if after else {})}
+                    page = client.v1.checkout.sessions.list(params=params)
+                    data = stripe_value(page, "data", []) or []
+                    for session in data:
+                        sid = stripe_value(session, "id")
+                        if expire:
+                            done = client.v1.checkout.sessions.expire(
+                                sid, options={"idempotency_key": f"account-delete-expire:{user['id']}:{sid}"})
+                            if (stripe_value(done, "status") or "") != "expired":
+                                raise StripeReadFailed(f"checkout session {sid} did not expire")
+                        else:
+                            still_open.append(sid)
+                    if not stripe_value(page, "has_more", False) or not data:
+                        break
+                    after = stripe_value(data[-1], "id")
+                else:
+                    raise StripeReadFailed("too many checkout sessions to read")
+            except StripeReadFailed:
+                raise
+            except Exception as exc:
+                if _stripe_says_missing(exc) and key_live:
+                    continue
+                if _stripe_says_missing(exc):
+                    raise StripeUnresolved(customer) from exc
+                logger.exception("account deletion: checkout sessions could not be read for %s", user.get("id"))
+                raise StripeReadFailed(str(exc)) from exc
+        return still_open
 
     async def _cancel_at_stripe(sub: Dict[str, Any], user: Dict[str, Any], request: Request,
                                 already_cancelled: int = 0) -> Dict[str, Any]:
@@ -410,7 +462,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, {"code": gate["reason_code"], "message": gate["message"]})
 
         try:
-            billing = await _billing_from_stripe(user)
+            billing = await _billing_from_stripe(user, checkouts="expire")
         except (StripeReadFailed, StripeUnresolved) as exc:
             unresolved = isinstance(exc, StripeUnresolved)
             code = REASON_STRIPE_UNRESOLVED if unresolved else REASON_STRIPE_UNREAD
@@ -495,7 +547,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             )
             raise HTTPException(409, {"code": code, "message": STRIPE_UNREAD_OTHER_MESSAGE if code == REASON_STRIPE_UNREAD
                                       else STRIPE_UNRESOLVED_OTHER_MESSAGE})
-        for rows, code, message in ((target_billing["stripe"] + target_billing["facility"], REASON_SUBSCRIPTION_IN_FORCE,
+        for rows, code, message in ((target_billing["open_checkouts"], REASON_CHECKOUT_OPEN, CHECKOUT_OPEN_OTHER_MESSAGE),
+                                    (target_billing["stripe"] + target_billing["facility"], REASON_SUBSCRIPTION_IN_FORCE,
                                      IN_FORCE_MESSAGE),
                                     (target_billing["store"], REASON_STORE_SUBSCRIPTION_IN_FORCE, STORE_IN_FORCE_MESSAGE)):
             if rows:

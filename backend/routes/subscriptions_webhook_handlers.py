@@ -716,6 +716,57 @@ def _retrieve_stripe_payment_intent(stripe_payment_intent_id: str):
 # Per-event handlers — each returns (barn_id, summary_parts_tuple)
 # ----------------------------------------------------------------------
 
+async def _cancel_for_deleted_owner(db, session: dict, barn_id: str, stripe_subscription_id: str,
+                                    plan_tier_code: str, owner_id: str):
+    """Cancel a plan paid for after its owner was deleted: at once, no proration, no invoice (founder, 12 Nov 2026),
+    with an idempotency key from the subscription so a replayed event never cancels twice. The row is kept canceled
+    with the reason and the amount taken, which raises a support alert (routes/admin_portal/alerts.py). If Stripe does
+    not confirm the cancellation, the row is marked for support and the event is retried."""
+    now = _now_iso()
+    base = {"id": stripe_subscription_id, "stripe_subscription_id": stripe_subscription_id, "barn_id": barn_id,
+            "owner_user_id": owner_id, "plan_tier_code": plan_tier_code,
+            "stripe_customer_id": _ref_id(session.get("customer")),
+            "owner_deleted_amount_cents": session.get("amount_total"), "updated_at": now}
+    status = None
+    try:
+        client = stripe_client()
+        result = client.v1.subscriptions.cancel(
+            stripe_subscription_id,
+            params={"invoice_now": False, "prorate": False,
+                    "cancellation_details": {"comment": "Paid after the owner's account was deleted"}},
+            options={"idempotency_key": f"webhook-deleted-owner-cancel:{stripe_subscription_id}"})
+        status = (result.get("status") if isinstance(result, dict) else getattr(result, "status", None))
+        if status != "canceled":
+            back = client.v1.subscriptions.retrieve(stripe_subscription_id)
+            status = back.get("status") if isinstance(back, dict) else getattr(back, "status", None)
+    except Exception:
+        logger.exception("deleted-owner checkout: cancel of %s failed or its outcome is unknown", stripe_subscription_id)
+    if status != "canceled":
+        await db.subscriptions.update_one(
+            {"stripe_subscription_id": stripe_subscription_id},
+            {"$set": {**base, "owner_deleted_cancel_failed_at": now},
+             "$setOnInsert": {"status": "active", "owner_deleted_payment_at": now, "created_at": now}},
+            upsert=True)
+        raise _TransientStripeError(f"could not cancel {stripe_subscription_id} for a deleted owner")
+    await db.subscriptions.update_one(
+        {"stripe_subscription_id": stripe_subscription_id},
+        {"$set": {**base, "status": "canceled", "canceled_at": now, "ended_at": now, "cancel_at_period_end": False,
+                  "canceled_reason": "owner_deleted_before_payment"},
+         "$setOnInsert": {"owner_deleted_payment_at": now, "created_at": now},
+         "$unset": {"owner_deleted_cancel_failed_at": ""}},
+        upsert=True)
+    await ledger.record(db, key=f"stripe:cancel:{stripe_subscription_id}:deleted", account_id=barn_id,
+                        source=ledger.SOURCE_STRIPE, kind=ledger.KIND_CANCELED, at=now,
+                        refs={"stripe_subscription_id": stripe_subscription_id, "terminal": True,
+                              "reason": "owner_deleted_before_payment"})
+    from core import audit
+    await audit.record(action="billing.subscription_cancelled_owner_deleted", user=None, request=None, barn_id=barn_id,
+                       resource_type="subscription", resource_id=stripe_subscription_id, outcome="success",
+                       metadata={"owner_user_id": owner_id, "amount_cents": session.get("amount_total"),
+                                 "refund": False}, _db=db)
+    return barn_id, ("checkout_owner_deleted_cancelled", stripe_subscription_id)
+
+
 async def _h_checkout_session_completed(db, event):
     session = (event.get("data") or {}).get("object") or {}
     metadata = session.get("metadata") or {}
@@ -728,6 +779,14 @@ async def _h_checkout_session_completed(db, event):
     if not (barn_id and stripe_subscription_id and plan_tier_code):
         # 15.A contract: this metadata is always present on OUR sessions.
         raise _MetadataMissing(retryable=False, reason="missing required metadata")
+
+    # Lead, 12 Nov 2026: a Checkout session opened before the account was deleted and paid after it must never start a
+    # plan that bills a deleted owner. Cancel it at once, record why, and leave the payment for support (whether it is
+    # refunded is the founder's call).
+    owner_id = metadata.get("owner_user_id")
+    owner = await db.users.find_one({"id": owner_id}, {"_id": 0, "account_status": 1}) if owner_id else None
+    if owner and (owner.get("account_status") or "").strip().lower() == "deleted":
+        return await _cancel_for_deleted_owner(db, session, barn_id, stripe_subscription_id, plan_tier_code, owner_id)
 
     # Idempotent path — if a subscription row already exists, ensure barn
     # pointer is repaired (same contract as the 15.A handler).
