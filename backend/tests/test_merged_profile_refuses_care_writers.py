@@ -195,3 +195,45 @@ def test_a_turnout_permission_refusal_still_comes_first_on_a_merged_profile(clie
     self_decide = client.post(f"{ROOT}/turnout-requests/{req['id']}/decide", headers=th("trainer_t"),
                               json={"decision": "approve", "version": req["version"]})
     assert self_decide.status_code == 403 and "merged" not in self_decide.text, self_decide.text
+
+
+def test_a_retry_of_a_request_made_before_the_merge_answers_with_that_request(client, turnout):
+    first = client.post(f"{ROOT}/horses/h_ace/turnout-requests", headers=th("trainer_t"),
+                        json={"target": "care_ledger", "field": "pasture_paddock_assignment", "value": "East",
+                              "request_id": "retry-before-merge"})
+    assert first.status_code == 200, first.text
+    merge_ace(turnout)
+    again = client.post(f"{ROOT}/horses/h_ace/turnout-requests", headers=th("trainer_t"),
+                        json={"target": "care_ledger", "field": "pasture_paddock_assignment", "value": "East",
+                              "request_id": "retry-before-merge"})
+    assert again.status_code == 200, again.text
+    assert again.json()["id"] == first.json()["id"] and again.json()["replayed"] is True
+    assert turnout.turnout_change_requests.count_documents({}) == 1
+
+
+def test_a_merge_between_the_check_and_the_horse_write_leaves_the_horse_unchanged(client, turnout, monkeypatch):
+    """The horse's own turnout fields: the merge condition is in the write, so a merge committing after decide()'s
+    check still writes nothing; the request is reopened and the answer names the merge."""
+    from core import horse_scope
+    asked = client.post(f"{ROOT}/horses/h_ace/turnout-requests", headers=th("trainer_t"),
+                        json={"field": "turnout_schedule", "value": "night"})   # the owner decides a time change
+    assert asked.status_code == 200, asked.text
+    req = asked.json()
+    real = horse_scope.refuse_merged
+    calls = []
+
+    async def merge_after_the_check(db, user, horse, then):
+        calls.append(horse["id"])
+        if len(calls) == 1:                 # the check passes on the snapshot, then the merge commits
+            await real(db, user, horse, then=then)
+            merge_ace(turnout)
+            return
+        await real(db, user, horse, then=then)
+    monkeypatch.setattr(horse_scope, "refuse_merged", merge_after_the_check)
+    approve = client.post(f"{ROOT}/turnout-requests/{req['id']}/decide", headers=th("owner_o"),
+                          json={"decision": "approve", "version": req["version"]})
+    assert approve.status_code == 409, approve.text
+    assert approve.json()["detail"] == {"code": "horse_merged", "message": TO_KEPT_DECIDE}
+    assert len(calls) == 2
+    assert "turnout_schedule" not in turnout.horses.find_one({"id": "h_ace"})
+    assert turnout.turnout_change_requests.find_one({"id": req["id"]})["state"] == "pending"

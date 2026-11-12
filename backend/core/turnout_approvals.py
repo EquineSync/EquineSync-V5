@@ -344,8 +344,10 @@ async def _read_horse_field(db, barn_id: str, horse: Dict[str, Any], field: str)
 
 
 async def _apply_horse_field(db, barn_id: str, horse: Dict[str, Any], field: str, base: Any, value: Any) -> bool:
-    """Write the value only if the field still holds what the request saw (no lost update)."""
-    query: Dict[str, Any] = {"id": horse["id"], "barn_id": barn_id}
+    """Write the value only if the field still holds what the request saw (no lost update), and never on a profile
+    merged since decide() checked it (FF-06-R005): the condition is in the write, so a merge that commits between the
+    check and this write leaves it matching nothing."""
+    query: Dict[str, Any] = {"id": horse["id"], "barn_id": barn_id, "lifecycle_state": {"$ne": "merged"}}
     query[field] = base if base is not None else None
     done = await db.horses.update_one(query, {"$set": {field: value, "updated_at": _now()}})
     if done.matched_count:
@@ -460,8 +462,6 @@ async def create(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Di
     if not await _asks_for(db, kind, user, barn_id, target, field):
         raise HTTPException(409, {"code": "turnout_change_directly",
                                   "message": "Turnout location is yours to set here: change it directly."})
-    from core.horse_scope import refuse_merged   # FF-06-R005: a new request on a merged profile is a new fact
-    await refuse_merged(db, user, horse, then="ask for the change there")
     # Asked by someone on the owner side (an owner, or a trainer who owns the horse): barn management decides.
     owner_side_request = kind == "owner" or await _speaks(db, user, horse, barn_id)
     value = spec["clean"](field, body.get("value"))
@@ -477,6 +477,10 @@ async def create(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Di
                     horse["id"], target, field, value, user["id"]):
                 raise HTTPException(409, {"code": "request_id_reused", "message": "That request id was used for something else."})
             return {**_view(seen), "replayed": True}
+    # FF-06-R005: a new request on a merged profile is a new fact. Refused after the replay lookup, so a retry of a
+    # request made before the merge still answers with that request.
+    from core.horse_scope import refuse_merged
+    await refuse_merged(db, user, horse, then="ask for the change there")
     base = await spec["read"](db, barn_id, horse, field)
     if value == base:
         raise HTTPException(422, "That is already the horse's turnout.")
@@ -568,6 +572,8 @@ async def decide(db, barn_id: str, user: Dict[str, Any], request_id: str, body: 
     if not await spec["apply"](db, barn_id, horse, row["field"], row["base"], row["value"]):
         await db[REQUESTS].update_one({"id": row["id"], "state": APPROVED, "version": out["version"]}, {"$set": {
             "state": PENDING, "decided_by_user_id": None, "decided_at": None, "version": out["version"] + 1}})
+        # merged since the check above: the write matched nothing, and the answer says why
+        await refuse_merged(db, user, await _horse(db, barn_id, horse["id"]), then="decline this request and ask again there")
         raise HTTPException(409, {"code": "turnout_changed",
                                   "message": "The horse's turnout changed since this was asked. Decline it, or ask again."})
     await _notify(db, [row["requested_by_user_id"]], barn_id=horse.get("barn_id"), event_id=row["id"], event_type="turnout.request_approved",
