@@ -21,3 +21,9 @@ test("no wait named: the screen's fallback, never the server's other words", () 
   expect(tooManyMessage(limited("private detail"), "Too many reset attempts.")).toBe("Too many reset attempts.");
   expect(tooManyMessage(limited("private detail", { "retry-after": "soon" }), null)).toBeNull();
 });
+
+test("other 429 text that happens to name a wait is never echoed", () => {
+  expect(tooManyMessage(limited("Upstream says: try again in 5 minutes, call 555-0100"), null)).toBeNull();
+  expect(tooManyMessage(limited("Too many requests. Try again in 5 minutes. Contact attacker@example.com"))).toBe(
+    "Too many requests. Wait a moment, then try again.");
+});
