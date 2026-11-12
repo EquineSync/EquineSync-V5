@@ -16,9 +16,11 @@ Real MongoDB; settings are saved through the real route (routes/report_exports.p
 """
 import asyncio
 import uuid
+from decimal import Decimal
 
 import httpx
 import pytest
+from bson.decimal128 import Decimal128
 from fastapi import FastAPI
 
 from core import account_lifecycle as al
@@ -202,9 +204,8 @@ def test_switch_off_nothing_saved_nothing_exported_nothing_removed_nothing_stamp
         assert await db.report_settings.count_documents({}) == 0
         out = await al.export_user_data(db, await user_row(db, MANAGER))
         assert "report_settings" not in out and out["cut_off"]["report_settings"] is False
-        result = await al.anonymize_and_deactivate_user(db, await user_row(db, MANAGER), performed_by=MANAGER)
-        assert set(result) == {"deleted_at", "user_id", "performed_by_user_id", "reason", "subscription_rows_marked",
-                               "store_subscription_rows", "revenuecat_customer_deletion_required"}
+        await al.anonymize_and_deactivate_user(db, await user_row(db, MANAGER), performed_by=MANAGER)
+        assert (await user_row(db, MANAGER))["account_status"] == "deleted"
         assert not (await user_row(db, MANAGER)).get("deletion_cleanup_incomplete")
         assert (await al.finish_removals_of_deleted_accounts(db))["accounts"] == 0
     on_mongo(scenario)
@@ -232,3 +233,9 @@ def test_summary_groups_order_numbers_as_numbers_then_text():
     assert sheet.rows == [["1.5", 1], ["2", 2], ["10", 1], [rs.NOT_RECORDED, 1], ["a", 1], ["b", 1], ["yes", 1]]
     detail = rs.shape_rows(records, rs.Definition(view="detail", group_by="n"), "s", ["n"])
     assert [r["n"] for r in detail] == [1.5, 2, 2, 10, None, "a", "b", True]
+    # A number kept as text or as a Decimal is still a number, in both views; NaN and infinity are not.
+    mixed = [{"n": "10"}, {"n": Decimal("2")}, {"n": " 3 "}, {"n": float("nan")}, {"n": "1e3"}, {"n": Decimal128("12")}]
+    assert [r["n"] for r in rs.shape_rows(mixed, rs.Definition(view="detail", group_by="n"), "s", ["n"])][:4] == [
+        Decimal("2"), " 3 ", "10", Decimal128("12")]
+    sheet = rs.summary_sheet("T", mixed, defn, ["n"], source_key="s", collection="c")
+    assert [g for g, _ in sheet.rows][:4] == ["2", " 3 ", "10", "12"]

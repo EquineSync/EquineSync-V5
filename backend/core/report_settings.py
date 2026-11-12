@@ -21,6 +21,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
@@ -41,6 +42,7 @@ NAME_LIMIT = 80
 SETTINGS_PER_PERSON = 50
 NOT_RECORDED = "(not recorded)"
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
 
 # The filters a named setting may keep: the ones a report context describes (core/report_selection.VISIBLE_CRITERIA,
 # less the provider reports' own dates). Any other key is refused when saving, never dropped, so a saved narrowing is
@@ -260,10 +262,30 @@ def _group_value(value: Any) -> str:
 
 def _group_order(value: Any) -> Tuple[int, float, str]:
     """Numbers first, in number order (2 before 10), then every other label in text order. Sorting labels as text alone
-    put 10 before 2."""
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
-        return (0, float(value), "")
+    put 10 before 2. A number stored as text ("10") or as a Decimal sorts as a number too, so Summary and Detail agree;
+    a yes/no, NaN or infinity is text."""
+    number = _as_number(value)
+    if number is not None:
+        return (0, number, _group_value(value))
     return (1, 0.0, _group_value(value))
+
+
+def _as_number(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if not _NUMBER.match(value):
+            return None
+    elif type(value).__name__ == "Decimal128":  # bson, without importing it here
+        value = value.to_decimal()
+    elif not isinstance(value, (int, float, Decimal)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def summary_sheet(title: str, records: List[Dict[str, Any]], defn: Definition, permitted: Sequence[str], *,
