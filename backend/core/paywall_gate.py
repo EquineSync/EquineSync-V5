@@ -15,7 +15,8 @@ Lead's rulings, 10 Nov 2026 (from the founder's words):
   subscription does not count as paid here.
 
 Paid status is read from the workspace's subscriptions only, never the user row: sign-up leaves the user row at
-"pending_payment" and nothing moves it, and the legacy /membership/start-trial can set it to "trialing" with no card.
+"pending_payment" and nothing moves it, and the legacy /membership/start-trial (retired, 410) set it to "trialing"
+with no card.
 
 A workspace with a paid plan in force now (active, trialing or past due) is let in. Once that ends, it is let in only
 if money was actually collected for it at some point (or EquineSync comped it): it then falls through to the dunning
