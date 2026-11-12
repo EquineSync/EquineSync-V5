@@ -2375,6 +2375,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             fields["archive_reason"] = why
             fields["corrections"] = [*(existing.get("corrections") or []), dose_corrections.entry(
                 existing, fields, user, action="archived", reason=why, at=fields["archived_at"], keys=["archived_at"])]
+        if module_key == "expenses" and _expense_corrections_on():
+            # FF-36-R005 (founder 12 Nov 2026): a reason for removing an expense is optional but recommended; a reason
+            # given is kept with the expense and, through the archived record, in the audit entry.
+            from core import expense_corrections
+            why = expense_corrections.removal_reason(body.reason if body else None)
+            if why:
+                fields["archive_reason"] = why
         if module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: an assignment ends with a reason; it stays as history.
             fields["ended_reason"] = (getattr(request.state, "editor_end_reason", None)
