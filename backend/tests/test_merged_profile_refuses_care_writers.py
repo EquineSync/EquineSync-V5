@@ -2,7 +2,8 @@
 new instruction fact, only an ending. Each writer, classified:
 
 - Starting stall rest (route and the care editor's stall_start): new, refused.
-- Ending stall rest (route and stall_end): an ending, let through, with either outcome.
+- Ending stall rest (route and stall_end): an ending, let through, with either outcome; on a merged profile
+  to_rehab keeps its true outcome but does not set the profile's status to rehab (a new phase, for the kept horse).
 - Revising stall-rest restrictions (CARE_REHAB_LIMITS_ENABLED): a new version, refused.
 - A turnout request (C72): asking is new, refused; approving writes the ledger's paddock or the horse's turnout
   fields, so it is new and refused before the request is claimed; declining is an ending, let through.
@@ -63,7 +64,19 @@ def test_ending_stall_rest_on_a_merged_profile_is_an_ending_and_goes_through(cli
                         json={"reason": "Vet cleared", "outcome": outcome})
     assert ended.status_code == 200, ended.text
     order = db.stall_rest_orders.find_one({"horse_id": MERGED})
-    assert order["ended_at"] and order["outcome"] == outcome
+    assert order["ended_at"] and order["outcome"] == outcome   # the true outcome is kept
+    horse = db.horses.find_one({"id": MERGED})
+    assert horse["status"] != "rehab" and "stall_rest" not in horse   # rehab, a new phase, starts on the kept horse
+
+
+def test_ending_to_rehab_on_a_horse_that_is_not_merged_still_starts_rehab(client, isolated_app_database):
+    db = isolated_app_database
+    seed(db)
+    assert start(client, horse=KEPT).status_code == 200
+    ended = client.post(f"/api/horses/{KEPT}/stall-rest/end", headers=h(MANAGER),
+                        json={"reason": "Vet cleared", "outcome": "to_rehab"})
+    assert ended.status_code == 200, ended.text
+    assert db.horses.find_one({"id": KEPT})["status"] == "rehab"
 
 
 def test_the_editor_refuses_starting_and_lets_ending_through_before_either_is_claimed(isolated_app_database):
@@ -166,3 +179,18 @@ def test_a_request_left_on_a_merged_profile_is_declined_not_approved(client, tur
                           json={"decision": "decline", "reason": "Merged: ask on Bolt", "version": req["version"]})
     assert decline.status_code == 200, decline.text
     assert turnout.turnout_change_requests.find_one({"id": req["id"]})["state"] == "declined"
+
+
+def test_a_turnout_permission_refusal_still_comes_first_on_a_merged_profile(client, turnout):
+    asked = ask(client)
+    assert asked.status_code == 200, asked.text
+    req = asked.json()
+    merge_ace(turnout)
+    # An owner asking for a location change: the barn's to set, refused before the merge is mentioned.
+    own = client.post(f"{ROOT}/horses/h_ace/turnout-requests", headers=th("owner_o"),
+                      json={"target": "care_ledger", "field": "pasture_paddock_assignment", "value": "West"})
+    assert own.status_code == 403 and "merged" not in own.text, own.text
+    # The trainer who asked can't decide their own request.
+    self_decide = client.post(f"{ROOT}/turnout-requests/{req['id']}/decide", headers=th("trainer_t"),
+                              json={"decision": "approve", "version": req["version"]})
+    assert self_decide.status_code == 403 and "merged" not in self_decide.text, self_decide.text

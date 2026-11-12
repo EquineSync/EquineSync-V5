@@ -208,5 +208,8 @@ async def end_stall_rest(db, horse: Dict[str, Any], order: Dict[str, Any], user:
         "end_reason": reason[:1000], "outcome": outcome,
     }})
     restored = order.get("previous_status") if order.get("previous_status") not in (None, "stall_rest") else "active"
-    await care_editor_commands.update_one(db, "horses", {"id": horse["id"]}, {"$set": {"status": "rehab" if outcome == "to_rehab" else restored, "updated_at": now}, "$unset": {"stall_rest": ""}})
+    # FF-06-R005: on a merged profile the order ends with its true outcome, but rehab, a new phase, starts on the kept
+    # horse: the merged profile's status is restored as in any ending, never set to rehab.
+    rehab = outcome == "to_rehab" and horse.get("lifecycle_state") != "merged"
+    await care_editor_commands.update_one(db, "horses", {"id": horse["id"]}, {"$set": {"status": "rehab" if rehab else restored, "updated_at": now}, "$unset": {"stall_rest": ""}})
     return await db.stall_rest_orders.find_one({"id": order["id"]}, {"_id": 0})
