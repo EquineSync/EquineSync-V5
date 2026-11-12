@@ -58,6 +58,7 @@ async def apply_active_barn(db, user: Dict[str, Any], requested: Optional[str]) 
     home = user.get("barn_id")
     user["home_barn_id"] = home
     user["home_role"] = user.get("role")
+    user["home_workspace"] = user.get("workspace")
     if not requested or requested == home:
         return
     membership = next((m for m in await _other_memberships(db, user) if m["barn_id"] == requested), None)

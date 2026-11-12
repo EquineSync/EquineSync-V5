@@ -73,3 +73,28 @@ test("opening the sent text on another barn's card names that barn", async () =>
   await act(async () => { fireEvent.click(within(card("w1")).getByRole("button", { name: "Read the agreement you were sent" })); });
   expect(api.get).toHaveBeenCalledWith("/owner-portal/documents/w1/sent-text", { params: { barn_id: "west" } });
 });
+
+test("barns left out because they aren't open to the person are counted, never named", async () => {
+  wire({ contexts: true, barns: BARNS.slice(0, 1), withheld_barns: 1, documents: [doc("h1", "home")] });
+  await show();
+  expect(screen.getByTestId("owner-documents-withheld").textContent).toBe(
+    "One of your barns isn't available to you right now, so its documents aren't shown.");
+});
+
+test("two barns left out read as a number, and none left out says nothing", async () => {
+  wire({ contexts: true, barns: BARNS.slice(0, 1), withheld_barns: 2, documents: [] });
+  await show();
+  expect(screen.getByTestId("owner-documents-withheld").textContent).toBe(
+    "2 of your barns aren't available to you right now, so their documents aren't shown.");
+  jest.clearAllMocks();
+  document.body.innerHTML = "";
+  wire({ contexts: true, barns: BARNS, withheld_barns: 0, documents: [doc("h1", "home")] });
+  await show();
+  expect(screen.queryByTestId("owner-documents-withheld")).toBeNull();
+});
+
+test("switched off, a stray count is not shown", async () => {
+  wire({ withheld_barns: 3, documents: [doc("h1", undefined)] });
+  await show();
+  expect(screen.queryByTestId("owner-documents-withheld")).toBeNull();
+});
