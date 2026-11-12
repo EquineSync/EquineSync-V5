@@ -164,7 +164,8 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   // FF-07-R001 (C27): a reader who does not act sees what access exists, not who holds it, and acts on nothing.
   const peopleShown = data.people_shown !== false;
   const canSetListing = isOwner || viewerRole === "admin" || viewerRole === "barn_manager";
-  const canRevoke = (grant) => peopleShown && (OVERSIGHT_ROLES.has(viewerRole) || grant.granted_by_user_id === user?.id);
+  // The server says whether this reader gave the grant (granted_by_me); the list carries no account ids (lead, 11 Nov).
+  const canRevoke = (grant) => peopleShown && (OVERSIGHT_ROLES.has(viewerRole) || grant.granted_by_me === true);
   const items = data.items || [];
   const live = items.filter((g) => g.status === "active" || g.status === "pending");
   // The lead, 10 Nov 2026: access held after the horse changed owners, and why it waits.
@@ -312,7 +313,9 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   }));
 
   // FF-07-R001 (C27): a reader who does not act sees the access, not who holds it.
-  const who = (grant) => (grant.grantee_withheld ? "Not shown" : grant.grantee?.full_name || grant.grantee_email || grant.grantee_user_id || "—");
+  // No account id is sent (lead, 11 Nov 2026): a grantee with no name and no email reads by role where there is one.
+  const unnamed = (grantee) => (grantee?.role ? `Not named (${nice(grantee.role)})` : "Not named");
+  const who = (grant) => (grant.grantee_withheld ? "Not shown" : grant.grantee?.full_name || grant.grantee_email || unnamed(grant.grantee));
   const named = (n, id) => (n?.full_name ? `${n.full_name}${n.role ? ` (${nice(n.role)})` : ""}` : id || "—");
 
   const GrantRow = ({ grant, showActions }) => (
@@ -440,7 +443,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
                   {impact.issued_grants.map((g) => (
                     <label key={g.id} className="flex items-center gap-2 py-1 min-h-11">
                       <input type="checkbox" checked={endGrants.includes(g.id)} onChange={() => setEndGrants((ids) => (ids.includes(g.id) ? ids.filter((i) => i !== g.id) : [...ids, g.id]))} data-testid={`custodian-removal-end-${g.id}`} />
-                      End {nice(g.category || g.grant_type)} access for {named(g.grantee, g.grantee_email || g.grantee_user_id)}
+                      End {nice(g.category || g.grant_type)} access for {named(g.grantee, g.grantee_email || unnamed(g.grantee))}
                     </label>
                   ))}
                 </fieldset>

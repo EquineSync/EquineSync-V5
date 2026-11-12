@@ -83,6 +83,22 @@ def horse_read_filter(user: Optional[Dict[str, Any]], extra: Optional[Dict[str, 
     return with_fence(barn_filter(user, extra), user)
 
 
+async def refuse_merged(db, user: Dict[str, Any], horse: Optional[Dict[str, Any]], *,
+                        then: str = "make the change there") -> None:
+    """FF-06-R005: a profile merged into another keeps its record as it was, so nothing new is written to it and no
+    provider is granted it (the lead, 11 Nov 2026, from #1371). One rule for the horse ledger's routes and the care
+    editor commands bound to them; an ending (a grant archived, an alert closed) is the caller's to let through, and a
+    permission refusal comes before this. The person is sent to the kept horse, named only when they can read it."""
+    if not horse or horse.get("lifecycle_state") != "merged":
+        return
+    from fastapi import HTTPException
+    kept_id = horse.get("merged_into_horse_id")
+    kept = await db.horses.find_one(horse_read_filter(user, {"id": kept_id}), {"_id": 0, "name": 1}) if kept_id else None
+    name = (kept or {}).get("name")
+    name = name.strip() if isinstance(name, str) and name.strip() else "another horse"
+    raise HTTPException(409, {"code": "horse_merged", "message": f"This profile was merged into {name}; {then}."})
+
+
 async def account_horse_read_filter(
     db, user: Dict[str, Any], *, account_id: Optional[str] = None, extra: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:

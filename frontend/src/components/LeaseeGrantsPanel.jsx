@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import PrivacyNudge from "./PrivacyNudge";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
+import { DOCUMENT_UPLOAD, documentFileProblem, documentFileType, documentUploadHint } from "../lib/uploadLimits";
 import { putToIntent } from "../lib/uploads";
 import { LeaseTermsV2Editor, LeaseTermsV2Summary } from "./LeaseTermsV2";
 import { useAuth } from "../context/AuthContext";
@@ -218,10 +219,13 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   // FF-07-R002: upload the signed paper lease, then confirm it; confirming puts the agreement in effect.
   const uploadSignedCopy = async (grant, file) => {
     if (!file) return;
+    const type = documentFileType(file);
+    const problem = documentFileProblem(file, type);
+    if (problem) { toast.error(problem); return; }
     setSaving(true);
     try {
       const base = `/horses/${horseId}/leasee-grants/${grant.id}/signed-copy`;
-      const { data: intent } = await api.post(base, { filename: file.name, mime_type: file.type || "application/pdf", byte_size: file.size });
+      const { data: intent } = await api.post(base, { filename: file.name, mime_type: type, byte_size: file.size });
       await putToIntent(intent.upload, file);
       const { data: done } = await api.post(`${base}/${intent.copy.id}/confirm`, { byte_size: file.size });
       toast.success(done.grant?.status === "active" ? "Signed lease in effect; the lease has started."
@@ -350,8 +354,8 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
           )}
           {grant.awaiting_agreement && showActions && data.can_mark_agreement && (
             <label className={`text-[12px] ${muted} mt-1 inline-flex items-center gap-2`}>
-              Upload the signed lease (PDF or image)
-              <input type="file" accept="application/pdf,image/jpeg,image/png" disabled={saving}
+              Upload the signed lease ({documentUploadHint})
+              <input type="file" accept={DOCUMENT_UPLOAD.accept} disabled={saving}
                 onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; uploadSignedCopy(grant, file); }}
                 data-testid={`leasee-grant-upload-${grant.id}`} />
             </label>

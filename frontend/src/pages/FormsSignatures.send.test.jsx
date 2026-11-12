@@ -114,18 +114,69 @@ test("the route, not the signer roles, decides a minor's agreement goes to the g
   expect(panel).not.toHaveTextContent("DocuSign emails the signer");
 });
 
-test("guardian copies that couldn't be sent are said beside the request, after the list reloads", async () => {
+test("guardian copies that couldn't be sent are said beside the request, and the rest can be sent", async () => {
   wire({ mode: "live", requests: [request("r1", { minor_status: "under_13", signer_roles: ["guardian"] })] });
   api.post.mockImplementation(async () => {
-    listed = [request("r1", { minor_status: "under_13", signer_roles: ["guardian"], status: "sent" })];
+    listed = [request("r1", { minor_status: "under_13", signer_roles: ["guardian"], status: "sent", guardian_copies: { sent: 1, not_sent: 2 } })];
     return { data: { docusign_send: { state: "sent_to_guardians", mode: "live", guardian_copies_sent: 1, guardian_copies_not_sent: 2 } } };
   });
   await show();
   fireEvent.click(openButton("r1"));
   await sendNow();
-  expect(toast.success).toHaveBeenCalledWith("Sent to 1 guardian");
-  expect(within(row("r1")).getByRole("status")).toHaveTextContent("Sent to 1 guardian. 2 guardians' copies couldn't be sent, so those guardians haven't been sent this agreement.");
-  expect(within(row("r1")).queryByRole("button", { name: /for signature/i })).toBeNull();
+  expect(toast.success).toHaveBeenCalledWith("Sent to 1 guardian; 2 guardians' copies couldn't be sent");
+  expect(within(row("r1")).getByRole("status")).toHaveTextContent("Sent to 1 guardian. 2 guardians' copies couldn't be sent.");
+  expect(within(row("r1")).getByRole("button", { name: "Send the remaining copies: Agreement r1" })).toBeInTheDocument();
+});
+
+test("sending the remaining copies says only the missing ones go, and posts to the same route", async () => {
+  wire({ mode: "live", requests: [request("r1", { minor_status: "minor_13_to_17", signer_roles: ["guardian", "facility_countersigner"],
+    status: "sent", guardian_copies: { sent: 2, not_sent: 1 } })] });
+  api.post.mockImplementation(async () => {
+    listed = [request("r1", { minor_status: "minor_13_to_17", signer_roles: ["guardian", "facility_countersigner"],
+      status: "sent", guardian_copies: { sent: 3, not_sent: 0 } })];
+    return { data: { docusign_send: { state: "sent_to_guardians", mode: "live", guardian_copies_sent: 3, guardian_copies_not_sent: 0 } } };
+  });
+  await show();
+  expect(within(row("r1")).getByRole("status")).toHaveTextContent("Sent to 2 guardians. 1 guardian's copy couldn't be sent.");
+  fireEvent.click(screen.getByRole("button", { name: "Send the remaining copies: Agreement r1" }));
+  const panel = screen.getByRole("group", { name: "Send the remaining copies: Agreement r1" });
+  expect(panel).toHaveTextContent("1 guardian's copy couldn't be sent last time. Sending again sends only the missing copies: a guardian who already has one isn't sent another, and each guardian is checked again first. You countersign each new copy first.");
+  await sendNow();
+  expect(api.post).toHaveBeenCalledWith("/document-signatures/requests/r1/docusign-send", {});
+  expect(toast.success).toHaveBeenCalledWith("Sent to 3 guardians");
+  expect(within(row("r1")).queryByRole("status")).toBeNull();
+  expect(within(row("r1")).queryByRole("button", { name: /send/i })).toBeNull();
+});
+
+test("a copy still missing after a retry can be sent again, but only once the list has reloaded", async () => {
+  const stillMissing = () => request("r1", { minor_status: "under_13", signer_roles: ["guardian"], status: "sent", guardian_copies: { sent: 1, not_sent: 1 } });
+  wire({ mode: "live", requests: [stillMissing()] });
+  api.post.mockResolvedValue({ data: { docusign_send: { state: "sent_to_guardians", mode: "live", guardian_copies_sent: 1, guardian_copies_not_sent: 1 } } });
+  await show();
+  let reloaded;
+  const getOld = api.get.getMockImplementation();
+  api.get.mockImplementation(url => (url === "/document-signatures/requests"
+    ? new Promise(resolve => { reloaded = () => resolve({ data: { requests: [stillMissing()] } }); })
+    : getOld(url)));
+  fireEvent.click(screen.getByRole("button", { name: "Send the remaining copies: Agreement r1" }));
+  await sendNow();
+  expect(toast.success).toHaveBeenCalledWith("Sent to 1 guardian; 1 guardian's copy couldn't be sent");
+  expect(within(row("r1")).queryByRole("button", { name: /send/i })).toBeNull();
+  await act(async () => { reloaded(); });
+  expect(within(row("r1")).getByRole("button", { name: "Send the remaining copies: Agreement r1" })).toBeInTheDocument();
+});
+
+test("nothing is offered or said once every copy went, or the request is no longer sent", async () => {
+  wire({ mode: "live", requests: [
+    request("all", { minor_status: "under_13", status: "sent", guardian_copies: { sent: 2, not_sent: 0 } }),
+    request("done", { minor_status: "under_13", status: "completed", guardian_copies: { sent: 1, not_sent: 1 } }),
+    request("adult", { status: "sent" }),
+  ] });
+  await show();
+  for (const id of ["all", "done", "adult"]) {
+    expect(within(row(id)).queryByRole("button", { name: /send/i })).toBeNull();
+    expect(within(row(id)).queryByRole("status")).toBeNull();
+  }
 });
 
 test("a refusal shows the server's words and keeps the choice open; Cancel clears it and returns focus", async () => {
@@ -191,4 +242,61 @@ test("a send doesn't pull focus back from somewhere the person has moved to", as
   refreshButton.focus();
   await act(async () => { reloaded(); });
   expect(refreshButton).toHaveFocus();
+});
+
+const changed = () => Promise.reject({ response: { status: 403, data: { detail: {
+  code: "AUTHORIZATION_CHANGED_RETRY", message: "Authorization changed. Refresh and try again." } } } });
+
+test("changed guardian details: the remaining copies can't go from this request, and a draft needs a new one", async () => {
+  wire({ mode: "live", requests: [
+    request("rest", { minor_status: "under_13", status: "sent", guardian_copies: { sent: 1, not_sent: 1 } }),
+    request("new", { minor_status: "under_13" }),
+  ] });
+  api.post.mockImplementation(changed);
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: "Send the remaining copies: Agreement rest" }));
+  await sendNow();
+  expect(within(row("rest")).getByRole("alert")).toHaveTextContent("The guardians' details have changed since this agreement was sent, so its missing copies can't be sent from this request. A new request goes to every verified guardian, so those who already received a copy get it again.");
+  fireEvent.click(within(row("rest")).getByRole("button", { name: "Cancel" }));
+  fireEvent.click(openButton("new"));
+  await sendNow();
+  expect(within(row("new")).getByRole("alert")).toHaveTextContent("The guardians' details have changed since this request was made, so it can't be sent. Create a new request.");
+  expect(screen.queryByText(/Refresh and try again/)).toBeNull();
+});
+
+test("after a send whose reload failed, the next good load offers the copies still missing", async () => {
+  const stillMissing = () => request("r1", { minor_status: "under_13", signer_roles: ["guardian"], status: "sent", guardian_copies: { sent: 1, not_sent: 1 } });
+  wire({ mode: "live", requests: [stillMissing()] });
+  api.post.mockResolvedValue({ data: { docusign_send: { state: "sent_to_guardians", mode: "live", guardian_copies_sent: 1, guardian_copies_not_sent: 1 } } });
+  await show();
+  const getOld = api.get.getMockImplementation();
+  api.get.mockImplementation(url => (url === "/document-signatures/requests" ? Promise.reject(new Error("Network Error")) : getOld(url)));
+  fireEvent.click(screen.getByRole("button", { name: "Send the remaining copies: Agreement r1" }));
+  await sendNow();
+  expect(within(row("r1")).queryByRole("button", { name: /send/i })).toBeNull();
+  api.get.mockImplementation(getOld);
+  await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
+  expect(within(row("r1")).getByRole("button", { name: "Send the remaining copies: Agreement r1" })).toBeInTheDocument();
+});
+
+test("a load that started before a send and finishes after it never brings the button back", async () => {
+  wire({ mode: "live", requests: [request("r1")] });
+  api.post.mockResolvedValue({ data: { docusign_send: { state: "sent", mode: "live" } } });
+  await show();
+  const getOld = api.get.getMockImplementation();
+  let older;
+  api.get.mockImplementation(url => (url === "/document-signatures/requests"
+    ? new Promise(resolve => { older = () => resolve({ data: { requests: [request("r1")] } }); })   // the pre-send rows
+    : getOld(url)));
+  await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
+  const finishOlder = older;
+  api.get.mockImplementation(url => (url === "/document-signatures/requests"
+    ? Promise.resolve({ data: { requests: [request("r1", { status: "sent" })] } })
+    : getOld(url)));
+  fireEvent.click(openButton("r1"));
+  await sendNow();
+  expect(within(row("r1")).getByText("sent")).toBeInTheDocument();
+  await act(async () => { finishOlder(); });
+  expect(within(row("r1")).getByText("sent")).toBeInTheDocument();
+  expect(within(row("r1")).queryByRole("button", { name: /send/i })).toBeNull();
 });

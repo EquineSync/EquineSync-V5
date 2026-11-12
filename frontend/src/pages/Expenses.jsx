@@ -129,6 +129,19 @@ function ScopedExpenses() {
     }
   };
 
+  const reviewRecord = async (record) => {
+    if (!permitted || locked) return;
+    const current = capture();
+    try {
+      await api.post(`/feature-modules/expenses/records/${record.id}/review`, { seen_updated_at: record.updated_at }, requestConfig);
+      if (!current()) return;
+      toast.success("Marked reviewed");
+      load();
+    } catch {
+      if (current()) toast.error("Could not mark this expense reviewed. It may have changed: refresh and review the current version.");
+    }
+  };
+
   const archiveRecord = async (record) => {
     if (!permitted || locked) return;
     const current = capture();
@@ -205,6 +218,12 @@ function ScopedExpenses() {
                   {total.transaction_type} · {total.currency}: {expenseMoney(total.amount_cents, total.currency)}
                 </span>)}
                 <span className="block">Invoice and expense totals are separate; no combined profit or payment total.</span>
+                {Array.isArray(quickBooksManifest.unmapped_items) && quickBooksManifest.unmapped_items.length > 0 && (
+                  <span className="block text-equine-clay" data-testid="quickbooks-unmapped">
+                    {quickBooksManifest.unmapped_items.length} row(s) have no category, so no account: review them before importing.
+                  </span>
+                )}
+                {typeof quickBooksManifest.mapping_version === "string" && quickBooksManifest.mapping_version.trim() !== "" && <span className="block">Mapping version {quickBooksManifest.mapping_version}</span>}
               </div>
             </div>
             <StatusPill tone="success">CSV ready</StatusPill>
@@ -278,9 +297,20 @@ function ScopedExpenses() {
                         {fmtDate(data.spent_at)} · {(data.category || "other").replace(/_/g, " ")}
                       </div>
                       {data.notes && <div className="mt-2 text-[13px] text-equine-inkMuted">{data.notes}</div>}
+                      {Number.isSafeInteger(position?.correction_count) && (
+                        <div className="mt-2 text-[12.5px] text-equine-inkMuted" data-testid={`expense-original-${record.id}`}>
+                          Corrected {position.correction_count} time{position.correction_count === 1 ? "" : "s"}. {position.original_basis === "before_first_logged_correction" ? "Before the first logged correction" : "First recorded as"} {expenseMoney(position.original_amount_cents, position.original_currency)}.
+                        </div>
+                      )}
                     </div>
                     <div className="font-display text-3xl text-equine-ink lg:w-32 lg:text-right">{position?.collection_hold ? "Needs review" : expenseMoney(position?.amount_cents, position?.currency)}</div>
                     <StatusPill tone="neutral">{data.category || "other"}</StatusPill>
+                    {record.review_status === "reviewed" && <StatusPill tone="success">Reviewed</StatusPill>}
+                    {record.review_status === "unreviewed" && (
+                      <button type="button" onClick={() => reviewRecord(record)} className="text-[12px] text-equine-navy hover:text-equine-lilac" data-testid={`expense-review-${record.id}`}>
+                        Not reviewed yet · Mark reviewed
+                      </button>
+                    )}
                     {data.receipt_url ? (
                       <a href={data.receipt_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">
                         Receipt <ExternalLink className="w-3 h-3" />

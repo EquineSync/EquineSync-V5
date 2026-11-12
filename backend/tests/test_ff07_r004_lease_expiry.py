@@ -97,7 +97,8 @@ def test_withdrawing_the_listing_ends_prospective_access_at_once():
     assert buyer.get(f"/api/horses/h-bella/ledger-view?grant_id={gid}").status_code == 404
     assert buyer.get("/api/me/ledger-access").json()["items"] == []
     owner_list = fd27._client(db, fd27.OWNER).get("/api/horses/h-bella/ledger-access").json()
-    assert "buyer-1" not in owner_list["active_viewer_user_ids"]
+    # The list carries no account ids (the lead, 11 Nov 2026): the buyer's grant itself says it is not in effect.
+    assert "active_viewer_user_ids" not in owner_list
     assert next(i for i in owner_list["items"] if i["id"] == gid)["in_effect"] is False
     # A lease-only listing does not admit a buyer either.
     assert fd27._listing(db, fd27.OWNER, "for_lease").status_code == 200
