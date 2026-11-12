@@ -233,6 +233,11 @@ def apply_mode_enabled() -> bool:
     return _flag("RETENTION_JOB_APPLY")
 
 
+def upload_sweep_enabled() -> bool:
+    """True when a run looks for abandoned uploads at all (``RETENTION_UPLOAD_SWEEP``, off by default)."""
+    return _flag("RETENTION_UPLOAD_SWEEP")
+
+
 def automation_enabled() -> bool:
     """True when the background loop runs at all (``DISABLE_RETENTION_JOB`` unset)."""
     return not _flag("DISABLE_RETENTION_JOB")
@@ -259,6 +264,9 @@ def policy() -> Dict[str, Any]:
         "deleted_account_collections": list(DELETED_ACCOUNT_COLLECTIONS),
         "automation_enabled": automation_enabled(),
         "apply_mode_enabled": apply_mode_enabled(),
+        "upload_sweep_enabled": upload_sweep_enabled(),
+        "abandoned_upload_days": ABANDONED_UPLOAD_DAYS,
+        "abandoned_upload_collections": list(ABANDONED_UPLOAD_COLLECTIONS),
         "batch_size": batch_size(),
     }
 
@@ -567,6 +575,76 @@ async def _purge_deleted_accounts(
     return stats
 
 
+# FF-31-R011: an upload intent that was never confirmed leaves a row and maybe an object nobody can see. After a week
+# (the intent's link lives 15 minutes) the row and its object go. Only rows whose bytes went to the object store:
+# a protected (private recovery) row has no object here, and AI draft sources have their own workflow cleanup.
+ABANDONED_UPLOAD_DAYS = 7
+STATUS_UPLOAD_PENDING = "upload_pending"
+STATUS_UPLOAD_ABANDONED = "upload_abandoned"
+ABANDONED_UPLOAD_COLLECTIONS: Dict[str, Dict[str, Any]] = {
+    "horse_documents": {},
+    "provider_documents": {},
+    "lease_agreement_copies": {},
+    "message_attachments": {"message_id": None},
+}
+
+
+def _abandoned_query(cutoff: str, extra: Dict[str, Any]) -> Dict[str, Any]:
+    return {"status": STATUS_UPLOAD_PENDING, "created_at": {"$lte": cutoff},
+            "storage_key": {"$exists": True, "$nin": [None, ""]},
+            "storage_provider": {"$ne": "protected_recovery"}, **extra}
+
+
+async def _sweep_abandoned(
+    db, collection: str, query: Dict[str, Any], *, holds: List[Dict[str, Any]],
+    delete: bool, limit: int, run_id: str, actor: Optional[Dict[str, Any]], stamp: str,
+) -> Dict[str, Any]:
+    """Like ``_purge_collection``, but a row is first claimed (still unconfirmed, then marked abandoned), so a
+    confirmation that lands mid-run keeps its file: confirm only accepts an ``upload_pending`` row."""
+    open_query, held_query = _split_by_holds(query, hold_clauses(collection, holds))
+    rows = await db[collection].find(open_query, _CANDIDATE_PROJECTION).to_list(limit)
+    held = await db[collection].count_documents(held_query) if held_query else 0
+    stats = {"candidates": len(rows), "held": held, "purged": 0, "objects_deleted": 0, "object_failures": 0,
+             "confirmed_meanwhile": 0}
+    purged_refs: List[str] = []
+    store_usable = object_store_usable()
+    for row in rows:
+        if hold_for(row, collection, holds):
+            stats["held"] += 1
+            continue
+        if not store_usable:
+            stats["object_failures"] += 1          # no real store to ask: kept, in a dry run as in a delete
+            continue
+        if not delete:
+            stats["purged"] += 1
+            stats["objects_deleted"] += 1
+            continue
+        claimed = await db[collection].update_one(
+            {**_row_filter(row), **query},
+            {"$set": {"status": STATUS_UPLOAD_ABANDONED, "abandoned_at": stamp, "retention_run_id": run_id}})
+        if getattr(claimed, "modified_count", 0) != 1:
+            stats["confirmed_meanwhile"] += 1      # confirmed (or changed) since it was read: left alone
+            continue
+        if not await _delete_object(row["storage_key"]):
+            await db[collection].update_one({**_row_filter(row), "status": STATUS_UPLOAD_ABANDONED},
+                                            {"$set": {"status": STATUS_UPLOAD_PENDING},
+                                             "$unset": {"abandoned_at": "", "retention_run_id": ""}})
+            stats["object_failures"] += 1          # back to pending, so a later run tries again
+            continue
+        stats["objects_deleted"] += 1
+        await db[collection].delete_many({**_row_filter(row), "status": STATUS_UPLOAD_ABANDONED})
+        stats["purged"] += 1
+        purged_refs.append(_row_ref(row))
+    if purged_refs:
+        await audit.record(
+            action="retention.abandoned_uploads_purged", user=actor, actor_role=None if actor else "system",
+            resource_type="collection", resource_id=collection,
+            metadata={"run_id": run_id, "policy_version": RETENTION_POLICY_VERSION, "count": len(purged_refs),
+                      "record_ids": purged_refs, "objects_deleted": stats["objects_deleted"]},
+        )
+    return stats
+
+
 async def run_retention_job(
     db, *, apply: bool = False, now: Optional[datetime] = None,
     trigger: str = "admin", actor: Optional[Dict[str, Any]] = None,
@@ -619,8 +697,22 @@ async def run_retention_job(
             holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
         )
 
+    # Abandoned uploads (RETENTION_UPLOAD_SWEEP): deleted only when this run applies and RETENTION_JOB_APPLY is on,
+    # whoever started the run; otherwise counted as a dry run would.
+    upload_cutoff = iso(current - timedelta(days=ABANDONED_UPLOAD_DAYS))
+    sweep_deletes = apply and apply_mode_enabled()
+    uploads: Dict[str, Any] = {"enabled": upload_sweep_enabled(), "deletes": False, "cutoff": upload_cutoff,
+                               "collections": {}}
+    if uploads["enabled"]:
+        uploads["deletes"] = sweep_deletes
+        for name, extra in ABANDONED_UPLOAD_COLLECTIONS.items():
+            uploads["collections"][name] = await _sweep_abandoned(
+                db, name, _abandoned_query(upload_cutoff, extra), holds=holds, delete=sweep_deletes,
+                limit=per_collection, run_id=run_id, actor=actor, stamp=iso(current),
+            )
+
     totals = {"candidates": 0, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 0}
-    for block in (soft, legal, clinical):
+    for block in (soft, legal, clinical, uploads):
         for stats in block["collections"].values():
             for key in totals:
                 totals[key] += stats.get(key, 0)
@@ -642,6 +734,7 @@ async def run_retention_job(
             "deleted_accounts": accounts,
             "legal_records_expired": legal,
             "clinical_records_expired": clinical,
+            "abandoned_uploads": uploads,
         },
         "totals": totals,
     }
