@@ -78,7 +78,9 @@ def test_the_editor_command_keeps_the_managers_note(client, isolated_app_databas
 
 
 @pytest.mark.parametrize("note, words", [(["not", "a", "note"], "staff_note must be string."),
-                                         ("x" * 501, "staff_note too long (max 500).")], ids=["list", "too_long"])
+                                         (7, "staff_note must be string."), (True, "staff_note must be string."),
+                                         ("x" * 501, "staff_note too long (max 500).")],
+                         ids=["list", "int", "bool", "too_long"])
 def test_the_editor_command_refuses_a_note_the_route_would_refuse(client, isolated_app_database, note, words):
     db = isolated_app_database
     rid = _world(client, db)
@@ -87,3 +89,32 @@ def test_the_editor_command_refuses_a_note_the_route_would_refuse(client, isolat
     assert got.status_code == 422 and words in got.text, got.text
     assert _row(db, rid) == before
     assert db[COMMAND_RECEIPTS].count_documents({}) == 0   # refused before the claim: no receipt left pending
+
+
+@pytest.mark.parametrize("note", ["x" * 500, "", None], ids=["at_the_limit", "empty", "null_clears"])
+def test_the_editor_command_takes_every_note_the_route_takes(client, isolated_app_database, note):
+    db = isolated_app_database
+    rid = _world(client, db)
+    db.service_requests.update_one({"id": rid}, {"$set": {"staff_note": "An earlier note."}})
+    got = _editor(client, {"request_id": rid, "status": "in_progress", "staff_note": note}, "lows-editor-note-0003")
+    assert got.status_code == 200, got.text
+    assert _row(db, rid)["staff_note"] == note
+
+
+def test_a_change_the_route_would_refuse_is_refused_before_the_claim(client, isolated_app_database):
+    """An impossible transition (the screen offers every status on every row) or nothing to change: the route refuses
+    both, and the editor now does so before claiming its receipt, so the row isn't left pending."""
+    db = isolated_app_database
+    rid = _world(client, db)
+    same = _editor(client, {"request_id": rid, "status": "new"}, "lows-editor-same-0001")
+    assert same.status_code == 422 and "No editable changes." in same.text, same.text
+    resolved = client.patch(f"/api/horse-ledger/h_lows/owner-service-requests/{rid}", headers=_headers(*ADMIN),
+                            json={"status": "resolved"})
+    assert resolved.status_code == 200, resolved.text
+    before = _row(db, rid)
+    back = _editor(client, {"request_id": rid, "status": "new"}, "lows-editor-back-0001")
+    assert back.status_code == 422 and "Invalid transition 'resolved' → 'new'." in back.text, back.text
+    assert _row(db, rid) == before
+    assert db[COMMAND_RECEIPTS].count_documents({}) == 0
+    reopened = _editor(client, {"request_id": rid, "status": "in_progress"}, "lows-editor-reopen-0001")
+    assert reopened.status_code == 200, reopened.text                     # a real transition still goes through

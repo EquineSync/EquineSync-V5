@@ -2682,16 +2682,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             "appointment_request", "other"}
     _OWNER_CONTACT       = {"app", "email", "phone"}
     _OWNER_MSG_MAX       = 1000
-    _STAFF_NOTE_MAX      = 500
+    _STAFF_NOTE_MAX      = care_editor_commands.STAFF_NOTE_MAX
     _OWNER_RATE_WINDOW_S = 3600
     _OWNER_RATE_CAP      = 5
     _NOT_A_LESSON        = {"care", "hauling", "show_prep"}
     _OWNER_STATUS        = {"new", "in_progress", "resolved"}
-    _OWNER_VALID_TRANS = {
-        ("new", "in_progress"), ("new", "resolved"),
-        ("in_progress", "resolved"), ("in_progress", "new"),
-        ("resolved", "in_progress"),  # reopen
-    }
+    _OWNER_VALID_TRANS = care_editor_commands.OWNER_REQUEST_TRANSITIONS   # resolved → in_progress reopens
 
     def _rider_owner(user, horse) -> bool:
         """A rider who owns this horse stands as its owner; riding or leasing it doesn't make them one."""
