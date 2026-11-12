@@ -67,6 +67,14 @@ def test_a_minor_sellers_name_never_reaches_the_buyer(client, sale, monkeypatch)
     assert doc["filed_by_previous_owner"] is True and doc["uploaded_by_name"] is None
     gone = next(d for d in listed.json()["history"] if d["id"] == revoked["id"])
     assert gone["revoked_by_previous_owner"] is True and gone["revoked_by_name"] is None
+    # The seller's filename is withheld too, so the API serves the stored bytes itself (lead ruling, 12 Nov):
+    # give the stand-in store something to read.
+    from storage import LocalDevStorage
+
+    class _Readable(LocalDevStorage):
+        async def fetch(self, key):
+            return b"%PDF-1.4 stored"
+    monkeypatch.setattr("core.horse_documents.get_provider", lambda: _Readable())
     download = client.get(f"/api/horses/{hid}/documents/{filed['id']}/download", headers=sale["buyer"])
     monkeypatch.setattr("core.media_export.enabled", lambda: True)
     manifest = client.get(f"/api/horses/{hid}/documents/export-manifest", headers=sale["buyer"])

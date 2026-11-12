@@ -293,7 +293,9 @@ function SubscriptionBillingWorkspace() {
 
   // One resume button per cycle the plan prices (monthly first).
   const resumeCycles = currentPlan ? planCycles(currentPlan) : ["monthly", "annual"];
-  const resumePending = isResumable && SUBSCRIBABLE_TIERS.has(planTier) && !resumeMonthlyOk && !resumeAnnualOk;
+  // Pending when none of the plan's priced cycles can be checked out (the same test each Resume button uses).
+  const resumePending = isResumable && SUBSCRIBABLE_TIERS.has(planTier)
+    && !resumeCycles.some((c) => isPlanCheckoutable(currentPlan, c));
 
   return (
     <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">

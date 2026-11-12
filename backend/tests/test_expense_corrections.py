@@ -277,6 +277,32 @@ def test_an_absurd_original_amount_reads_unavailable_and_breaks_nothing(client, 
     assert client.post("/api/integrations/quickbooks/export", headers=people["manager"], json={}).status_code == 200
 
 
+# Stored outside the API (the API's finite check reads these as infinity and refuses them): Decimal(...) * 100 passes
+# the context's largest exponent and raises decimal.Overflow, which is not an InvalidOperation.
+@pytest.mark.parametrize("raw", ["1e999998", "1e999999", "-1e999999"])
+def test_a_current_amount_past_the_decimal_range_is_held_and_breaks_nothing(client, barn, monkeypatch, raw):
+    db, people = barn
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)   # report reads are not switched
+    record_id = f"exp_{uuid.uuid4().hex}"
+    db.expenses.insert_one({"id": record_id, "barn_id": BARN, "data": {**EXPENSE, "amount": raw}, "created_at": _iso()})
+    listing = client.get("/api/feature-modules/expenses", headers=people["manager"])
+    assert listing.status_code == 200, listing.text
+    row = next(r for r in listing.json()["expense_report"]["expense_rows"] if r["id"] == record_id)
+    assert row["amount_cents"] is None and row["collection_hold"] == "Expense amount or currency needs review."
+    assert listing.json()["expense_report"]["status"] == "review_required"
+    dashboard = client.get("/api/reports/backlog-dashboard", headers=people["manager"])
+    assert dashboard.status_code == 200, dashboard.text
+    financial = dashboard.json()["financial"]
+    assert financial["status"] == "review_required"
+    dash_row = next(r for r in financial["expense_rows"] if r["id"] == record_id)
+    assert dash_row["amount_cents"] is None and dash_row["collection_hold"] == "Expense amount or currency needs review."
+    held = client.post("/api/integrations/quickbooks/export", headers=people["manager"], json={})
+    assert held.status_code == 409, held.text                               # a held expense blocks the export, as any hold does
+    assert held.json()["detail"] == "Expense amounts need review before export."
+    for path, body in EXPORTS:
+        assert client.post(path, headers=people["manager"], json=body).status_code == 200, path
+
+
 def test_an_unreadable_original_amount_is_unavailable_never_zero(client, barn, on):
     db, people = barn
     record_id = f"exp_{uuid.uuid4().hex}"
@@ -617,7 +643,8 @@ def test_the_cents_reader_holds_what_the_report_holds_and_never_raises(raw):
 
 
 _PARITY = [25, "25.99", -4.5, 0, "1e-9", "90071992547409.91", "90071992547409.92", "25.999", 25.999, "1e20", "1e4400",
-           float("nan"), "NaN", "sNaN", float("inf"), "-Infinity", True, False, None, "", " ", "$30", "30,00", "abc", [], {}]
+           "1e999998", "-1e999999", float("nan"), "NaN", "sNaN", float("inf"), "-Infinity", True, False, None, "", " ",
+           "$30", "30,00", "abc", [], {}]
 
 
 @pytest.mark.parametrize("raw", _PARITY, ids=repr)
@@ -644,3 +671,71 @@ def test_a_readable_corrected_amount_is_kept_and_counted(client, barn, on, amoun
     assert _patch(client, people["manager"], made["id"], {"amount": amount}, "receipt").status_code == 200
     row = _report_row(client, people["manager"], made["id"])
     assert row["amount_cents"] == cents and not row["collection_hold"] and row["original_amount_cents"] == 2500
+
+
+# ---------------- removing an expense: a reason is optional, and kept when given (slice D) ----------------
+# Founder, 12 Nov 2026 (shortly before 05:08Z), FF-36-R005 item 3f: "Explanation for removing an expense is optional,
+# but it is recommended to support transparency principal".
+
+def _remove(client, who, record_id, body=None):
+    return client.request("DELETE", f"{RECORDS}/{record_id}", headers=who, **({"json": body} if body is not None else {}))
+
+
+def _removal_audit(db, record_id):
+    rows = list(db.backlog_audit_events.find({"action": "record_archived", "record_id": record_id}, {"_id": 0}))
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+def test_a_reason_given_for_removing_an_expense_is_kept_with_it_and_in_the_audit_entry(client, barn, on):
+    db, people = barn
+    made = _create(client, people["manager"])
+    removed = _remove(client, people["manager"], made["id"], {"reason": "  Entered twice; the March feed bill.  "})
+    assert removed.status_code == 200, removed.text
+    stored = _stored(db, made["id"])
+    assert stored["archived_at"] and stored["archive_reason"] == "Entered twice; the March feed bill."
+    assert _removal_audit(db, made["id"])["after"]["archive_reason"] == "Entered twice; the March feed bill."
+
+
+@pytest.mark.parametrize("body", [None, {}, {"reason": None}, {"reason": ""}, {"reason": "   "}],
+                         ids=["no body", "empty body", "null", "empty", "spaces"])
+def test_an_expense_is_removed_without_a_reason_and_none_is_recorded(client, barn, on, body):
+    db, people = barn
+    made = _create(client, people["manager"])
+    removed = _remove(client, people["manager"], made["id"], body)
+    assert removed.status_code == 200, removed.text
+    stored = _stored(db, made["id"])
+    assert stored["archived_at"] and "archive_reason" not in stored
+    assert "archive_reason" not in _removal_audit(db, made["id"])["after"]
+
+
+def test_with_the_switch_off_removing_an_expense_is_unchanged_and_keeps_no_reason(client, barn, monkeypatch):
+    db, people = barn
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    made = _create(client, people["manager"])
+    removed = _remove(client, people["manager"], made["id"], {"reason": "Entered twice"})
+    assert removed.status_code == 200, removed.text
+    stored = _stored(db, made["id"])
+    assert stored["archived_at"] and "archive_reason" not in stored
+
+
+def test_a_removal_reason_over_500_characters_is_refused_and_nothing_is_removed(client, barn, on):
+    db, people = barn
+    made = _create(client, people["manager"])
+    refused = _remove(client, people["manager"], made["id"], {"reason": "x" * 501})
+    assert refused.status_code == 422, refused.text
+    assert "archived_at" not in _stored(db, made["id"])
+    assert _remove(client, people["manager"], made["id"], {"reason": "x" * 500}).status_code == 200
+    assert _stored(db, made["id"])["archive_reason"] == "x" * 500
+
+
+def test_a_removal_reason_on_another_module_is_not_kept(client, barn, on):
+    db, people = barn
+    made = client.post("/api/feature-modules/competitions/records", headers=people["manager"],
+                       json={"data": {"show_name": "Autumn show"}})
+    assert made.status_code == 200, made.text
+    record_id = made.json()["id"]
+    removed = client.request("DELETE", f"/api/feature-modules/competitions/records/{record_id}",
+                             headers=people["manager"], json={"reason": "Cancelled"})
+    assert removed.status_code == 200, removed.text
+    assert "archive_reason" not in db.show_entries.find_one({"id": record_id}, {"_id": 0})

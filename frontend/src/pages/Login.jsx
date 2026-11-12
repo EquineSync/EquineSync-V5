@@ -7,6 +7,7 @@ import { api } from "../lib/api";
 import { resolveLoginReturnPath } from "../lib/roleLanding";
 import { GUARDIAN_MANAGED_MESSAGE } from "../lib/guardianManaged";
 import { BRAND_FOOTLINE, SIGN_IN_PANEL } from "../lib/landingContent";
+import { recentLinkSentence, tooManyMessage } from "../lib/tooManyRequests";
 
 export default function Login() {
   const { login, verifyMfa, user } = useAuth();
@@ -26,6 +27,7 @@ export default function Login() {
   const [showForgot, setShowForgot] = useState(false);
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotSent, setForgotSent] = useState(false);
+  const [forgotLinkNote, setForgotLinkNote] = useState("");
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotError, setForgotError] = useState("");
   const sendingForgot = useRef(false);
@@ -37,10 +39,11 @@ export default function Login() {
     setForgotError("");
     setForgotLoading(true);
     try {
-      await api.post("/auth/forgot-password", { email: forgotEmail || email });
+      const sent = await api.post("/auth/forgot-password", { email: forgotEmail || email });
+      setForgotLinkNote(recentLinkSentence(sent?.data, "reset"));
       setForgotSent(true);
-    } catch {
-      setForgotError("We couldn't confirm your reset request. Please try again.");
+    } catch (err) {
+      setForgotError(tooManyMessage(err, null) || "We couldn't confirm your reset request. Please try again.");
     } finally {
       sendingForgot.current = false;
       setForgotLoading(false);
@@ -167,7 +170,7 @@ export default function Login() {
             <div className="mt-5 p-4 rounded-xl border border-equine-graphite/40 bg-equine-soft/40" data-testid="forgot-panel">
               {forgotSent ? (
                 <p className="es-body text-equine-silver" data-testid="forgot-sent">
-                  Request accepted. If an account exists for that email, check your inbox for password reset instructions.
+                  Request accepted. If an account exists for that email, check your inbox for password reset instructions.{forgotLinkNote}
                 </p>
               ) : (
                 <form onSubmit={sendForgot} className="space-y-3">

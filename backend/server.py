@@ -1504,7 +1504,7 @@ app.add_middleware(
     # P01-D (R-465-06): the admin shell on its own origin reads the refusal
     # code off this response header; a browser hides non-safelisted response
     # headers unless they are exposed. Origin and credential rules unchanged.
-    expose_headers=["X-Privileged-Session", "X-Request-ID"],
+    expose_headers=["X-Privileged-Session", "X-Request-ID", "Content-Disposition", "Retry-After"],   # FF-03-R007: the wait a 429 names
 )
 app.add_middleware(SecurityHeadersMiddleware)
 # Siri voice actions: refused unless VOICE_FEATURES names siri (core/voice_features.py).

@@ -1705,6 +1705,23 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             outcome="success",status_code=200,metadata={"reason":(body.reason or "")[:500] or None,**restore})
         return clean(result)
 
+    @router.get("/training/loggable-horses", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def loggable_training_horses(date: Optional[str] = None, user=Depends(get_current_user)):
+        """Founder 19d: the horses the caller may log a session on for ``date`` (the barn's today when not given).
+        ``restricted`` False means any horse the caller can read, as before (the switch is off, or they're management)."""
+        from core import training_log_authority as logging_rules
+        from core.tenancy import resolve_barn_id
+        barn_id = resolve_barn_id(user)
+        today = await logging_rules.barn_today(db, barn_id)
+        day = await logging_rules.session_day(db, barn_id, date, today, default_today=True)
+        if not day:
+            raise HTTPException(422, logging_rules.BAD_DATE)
+        ids = await logging_rules.loggable(db, user, barn_id, day, today)
+        if ids is None:
+            return {"restricted": False, "date": day, "horse_ids": None}
+        readable = await db.horses.find(horse_read_filter(user, {"id": {"$in": sorted(ids)}}), {"_id": 0, "id": 1}).to_list(None)
+        return {"restricted": True, "date": day, "horse_ids": sorted(h["id"] for h in readable if h.get("id"))}
+
     @router.get("/training")
     async def list_training(horse_id: Optional[str] = None, user=Depends(get_current_user)):
         extra = {"horse_id": horse_id} if horse_id else {}
@@ -1742,6 +1759,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         horse = await db.horses.find_one(horse_read_filter(user, {"id": body.horse_id}), {"_id": 0})
         if not horse:
             raise HTTPException(404, "Horse not found")
+        from core import training_log_authority  # founder 19d: with the switch on, only a horse this trainer may log on
+        needs_grant = await training_log_authority.require_may_log(db, user, horse, body.date, body.trainer_id)
         doc["horse_name"] = horse["name"] if horse else None
         await _enforce_safety_stop(
             user=user,
@@ -1791,6 +1810,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # transaction, so a lesson booked, substituted or moved, or a stop raised, on them meanwhile is serialised.
             await _fenced_stop_check(user, subjects, [doc["horse_id"]], session)
             await training_secondary_grants.mark_session(db, doc, secondary_grant, session)
+            if needs_grant and not doc.get("secondary_grant_id"):   # 19d: only that grant let them, and it's used up
+                raise HTTPException(403, training_log_authority.GRANT_FULL)
             await db.training.insert_one(doc, session=session)
 
         await _lesson_transaction(user, subjects, apply,

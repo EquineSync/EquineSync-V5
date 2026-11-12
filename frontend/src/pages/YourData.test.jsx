@@ -16,10 +16,17 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 
 const ALLOW = { decision: "allow", reason_code: "ok", message: null, plans_to_cancel: [], store_subscriptions: [] };
 
-const show = ({ check = ALLOW, logout = jest.fn().mockResolvedValue(true) } = {}) => {
+const PREVIEW = [
+  { kind: "removed", title: "Removed when you delete", items: ["Your name, email address, phone number and photo on your account."] },
+  { kind: "kept", title: "Kept", items: ["Bills, payments and your plan's history: they are financial records."] },
+  { kind: "held", title: "Held", items: ["A legal hold stops the later clean-up of the records it covers until it is lifted."] },
+];
+const show = ({ check = ALLOW, preview = PREVIEW, logout = jest.fn().mockResolvedValue(true) } = {}) => {
   api.get.mockImplementation((url) => url === "/account/deletion-check"
     ? (check instanceof Error ? Promise.reject(check) : Promise.resolve({ data: check }))
-    : Promise.resolve({ data: { account: { email: "o@example.test" } } }));
+    : url === "/account/deletion-preview"
+      ? (preview instanceof Error ? Promise.reject(preview) : Promise.resolve({ data: { sections: preview } }))
+      : Promise.resolve({ data: { account: { email: "o@example.test" } } }));
   useAuth.mockReturnValue({ user: { id: "o", role: "horse_owner", payment_required: true }, logout });
   render(
     <MemoryRouter initialEntries={["/settings/your-data"]}>
@@ -188,3 +195,19 @@ test("inside the app the page says a file cannot be saved there and asks for not
   await confirmBox();
   expect(api.get).not.toHaveBeenCalledWith("/account/export");
 });
+
+test("what is removed, kept and held is shown before the person can confirm", async () => {
+  show();
+  await confirmBox();
+  expect(screen.getByTestId("your-data-preview-removed")).toHaveTextContent("Removed when you delete");
+  expect(screen.getByTestId("your-data-preview-kept")).toHaveTextContent("Bills, payments and your plan's history");
+  expect(screen.getByTestId("your-data-preview-held")).toHaveTextContent("A legal hold stops the later clean-up");
+});
+
+test.each([["unreachable", new Error("offline")], ["empty", []], ["missing", null]])(
+  "without the preview (%s) there is no delete button", async (_label, preview) => {
+    show({ preview });
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Delete my account/ })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("your-data-delete-preview")).not.toBeInTheDocument();
+  });

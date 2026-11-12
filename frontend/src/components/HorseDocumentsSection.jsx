@@ -23,6 +23,13 @@ import { removedToast } from "../lib/documentRemoval";
 // FF-31-R012: each row's buttons name the document they act on.
 const docName = (d) => d.title || d.kind_label || d.filename || "document";
 
+// FD11: where a previous owner's filename is withheld, the server names the file (kind and date); use that name.
+const savedName = (response) => {
+  const header = response?.headers?.["content-disposition"] || "";
+  const match = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  try { return match ? decodeURIComponent(match[1]) : null; } catch { return null; }
+};
+
 const reviewText = (d) => {
   if (d.review?.state === "accepted") return `Reviewed by ${d.review.reviewed_by_name || "barn staff"}${d.review.reviewed_at ? ` on ${fmtDate(d.review.reviewed_at)}` : ""}`;
   if (d.review?.state === "awaiting") return "Awaiting review";
@@ -132,9 +139,9 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
     if(!current())return null;
     if(response.data?.url)return {url:response.data.url,temporary:false};
     if(response.data.type?.includes("application/json"))return {url:JSON.parse(await response.data.text()).url,temporary:false};
-    return {url:URL.createObjectURL(response.data),temporary:true};
+    return {url:URL.createObjectURL(response.data),temporary:true,name:savedName(response)};
   };
-  const open=async doc=>{try{const result=await download(doc);if(!result)return;const link=document.createElement("a");link.href=result.url;link.download=doc.filename||"horse-document";link.click();if(result.temporary)URL.revokeObjectURL(result.url);}catch(err){toast.error("Could not open the document.");}};
+  const open=async doc=>{try{const result=await download(doc);if(!result)return;const link=document.createElement("a");link.href=result.url;link.download=doc.filename||result.name||"horse-document";link.click();if(result.temporary)URL.revokeObjectURL(result.url);}catch(err){toast.error("Could not open the document.");}};
   const share=async doc=>{const current=scope.capture();try{const response=await api.post(`/horses/${horseId}/documents/${doc.id}/share`,{},scope.requestConfig);if(!current())return;await navigator.clipboard.writeText(response.data.url);if(current())toast.success("Link copied. It works for 15 minutes.");}catch{if(current())toast.error("Could not create a link.");}};
 
   // FF-31-R010: one file listing every original this reader can download, with

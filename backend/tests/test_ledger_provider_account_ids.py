@@ -91,7 +91,9 @@ def test_an_assignment_an_owner_ended_names_no_one_and_a_nested_account_key_goes
     for reader in (OWNER, MANAGER):
         rows = _ledger(client, reader)
         ended = next(r for r in rows if r["id"] == "pvs-hpa-pvs-h1")
-        assert ended["status"] == "revoked" and ended["revoked_reason"] == OWNER_REVOKE_REASON
+        # the owner side reads its own dormancy reason; barn staff read "Removed", as for a guardian's (#1405)
+        assert ended["status"] == "revoked"
+        assert ended["revoked_reason"] == (OWNER_REVOKE_REASON if reader == OWNER else "Removed"), reader
         assert not _account_keys(ended) and {OWNER, VET}.isdisjoint(v for v in ended.values() if isinstance(v, str))
         mine = next(r for r in rows if r["id"] == assignment_id)
         assert mine["notes"] == {"text": "6-week cycle", "seen": [{}]}, reader

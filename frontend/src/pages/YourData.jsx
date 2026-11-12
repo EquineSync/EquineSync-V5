@@ -78,6 +78,7 @@ function DeleteCard() {
   const { logout } = useAuth();
   const navigate = useNavigate();
   const [check, setCheck] = useState(null);
+  const [preview, setPreview] = useState(null);
   const [checkFailed, setCheckFailed] = useState(false);
   const [typed, setTyped] = useState("");
   const [acknowledged, setAcknowledged] = useState(false);
@@ -88,8 +89,14 @@ function DeleteCard() {
   const load = useCallback(async () => {
     setCheckFailed(false);
     try {
-      const { data } = await api.get("/account/deletion-check");
+      // What is removed, ended, kept and held is shown before the person types DELETE (FF-43-R002): without it, no
+      // button. The words come from the server, beside the code they describe (core/account_lifecycle.py).
+      const [{ data }, { data: shown }] = await Promise.all([
+        api.get("/account/deletion-check"), api.get("/account/deletion-preview")]);
+      // A preview with nothing in it is no preview: the person would delete without being told what happens.
+      if (!Array.isArray(shown?.sections) || !shown.sections.length) throw new Error("empty deletion preview");
       setCheck(data);
+      setPreview(shown.sections);
     } catch {
       setCheckFailed(true);
     }
@@ -131,9 +138,19 @@ function DeleteCard() {
   } else {
     body = <>
       <p className="mt-2 text-sm text-equine-inkMuted">
-        Deleting your account signs you out everywhere and removes your identifying details at once. This cannot be
-        undone. Download your data first if you want a copy.
+        Deleting your account signs you out everywhere. This cannot be undone. Download your data first if you want a
+        copy.
       </p>
+      <div className="mt-3 space-y-3" data-testid="your-data-delete-preview">
+        {(preview || []).map((section) => (
+          <div key={section.kind} data-testid={`your-data-preview-${section.kind}`}>
+            <h3 className="text-sm font-medium">{section.title}</h3>
+            <ul className="mt-1 list-disc pl-5 text-sm text-equine-inkMuted space-y-1">
+              {section.items.map((item) => <li key={item}>{item}</li>)}
+            </ul>
+          </div>
+        ))}
+      </div>
       {plans.length > 0 && (
         <p className="mt-3 text-sm text-equine-inkMuted" data-testid="your-data-plan-cancel">
           Deleting also cancels your EquineSync plan now. You will not be billed again, and there is no refund for the

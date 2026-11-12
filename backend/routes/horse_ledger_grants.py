@@ -163,7 +163,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         here = horse.get("barn_id") == user.get("barn_id")
         full = owner or bool(here and hlg.grantor_role(user, horse, owner=False))
         items = []
-        for row in await _grants_for_horse(horse_id):
+        # The lead, 11 Nov 2026: a dormancy reason (the guardian's or the adult owner's), on the grant and in its history,
+        # as this reader may see it (core/provider_dormancy.shown_reasons), before the account ids are stripped.
+        from core import provider_dormancy
+        for row in await provider_dormancy.shown_reasons(db, user, horse, await _grants_for_horse(horse_id),
+                                                         field="revoke_reason", history=True):
             item = hlg.view(row, now)
             # FF-07-R004: an active prospective grant the listing no longer admits gives nothing.
             item["in_effect"] = hlg.in_effect(row, horse, now)
@@ -206,8 +210,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 {"key": c, "label": hlg.CATEGORY_LABELS[c], "requires": hlg.listing_requirement(c),
                  "allowed_now": hlg.listing_allows(c, state), "grantee_roles": sorted(hlg.GRANTEE_ROLES[c])}
                 for c in hlg.CATEGORIES],
-            "redactions": [{"key": k, "label": v["label"], "fields": list(v["fields"])}
+            "redactions": [{"key": k, "label": v["label"], "fields": list(v["fields"]),
+                            "hideable_from_providers": k in hlg.hideable(hlg.CATEGORY_PROVIDER)}
                            for k, v in hlg.REDACTIONS.items()],
+            "provider_identity_rule": None if hlg.hideable(hlg.CATEGORY_PROVIDER) == hlg.REDACTION_KEYS
+            else hlg.PROVIDER_IDENTITY_RULE,
             "material_records": list(hlg.MATERIAL_RECORDS),
             "no_hide_rule": hlg.NO_HIDE_RULE,
             "items": items,
@@ -310,7 +317,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if uid and uid in (horse.get(hlg.HORSE_FIELD) or []) and not other:
                 raise HTTPException(409,"A previous revocation has an incomplete horse-access projection; keep the action held for review.")
             await acknowledge_noop(db, hlg.COLLECTION, row)
-            return {"ok": True, "noop": True, "grant": _shown(hlg.view(row))}
+            from core import provider_dormancy
+            [shown] = await provider_dormancy.shown_reasons(db, user, horse, [row], field="revoke_reason", history=True)
+            return {"ok": True, "noop": True, "grant": _shown(hlg.view(shown))}
         updated = await hlg.revoke(db, grant_row=row, actor=user, reason=body.reason, request=request)
         if row.get("grantee_user_id"):
             await hlc_notices.notify_grant(

@@ -12,7 +12,7 @@ import re
 import json
 from html import escape
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any, Dict, List, Optional, Set
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -66,7 +66,7 @@ def _expense_report_rows(records):
             if not amount.is_finite() or amount != amount.to_integral_value() or abs(amount) > _REPORT_MAX_CENTS: raise ValueError()
             if not re.fullmatch(r"[A-Z]{3}", row["currency"]): raise ValueError()
             row["amount_cents"] = int(amount)
-        except (InvalidOperation, ValueError, TypeError):
+        except (ArithmeticError, ValueError, TypeError):  # InvalidOperation and Overflow (a stored "1e999999") alike
             row["collection_hold"] = "Expense amount or currency needs review."
         rows.append(row)
     return rows
@@ -2375,6 +2375,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             fields["archive_reason"] = why
             fields["corrections"] = [*(existing.get("corrections") or []), dose_corrections.entry(
                 existing, fields, user, action="archived", reason=why, at=fields["archived_at"], keys=["archived_at"])]
+        if module_key == "expenses" and _expense_corrections_on():
+            # FF-36-R005 (founder 12 Nov 2026): a reason for removing an expense is optional but recommended; a reason
+            # given is kept with the expense and, through the archived record, in the audit entry.
+            from core import expense_corrections
+            why = expense_corrections.removal_reason(body.reason if body else None)
+            if why:
+                fields["archive_reason"] = why
         if module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: an assignment ends with a reason; it stays as history.
             fields["ended_reason"] = (getattr(request.state, "editor_end_reason", None)

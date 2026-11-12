@@ -648,6 +648,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 here, {"_id": 0},
             ).sort("next_due_date", 1)
         ]
+        # The lead, 11 Nov 2026: a guardian's dormancy reason tells whoever reads it that the horse has a minor owner,
+        # so it reads "Removed" outside whoever ended it and the minor owner's guardians, and so does the adult owner's
+        # outside the owner side, or "Removed" alone would mark the minor's horse (core/provider_dormancy.shown_reasons).
+        # Before the account ids are stripped below: it reads who ended each one.
+        from core import provider_dormancy
+        provider_rows = await provider_dormancy.shown_reasons(db, user, horse, provider_rows, field="revoked_reason")
 
         # Existing care/health collections.
         from routes.care import without_author   # FF-06-R008: another barn's authors stay with that barn
@@ -2676,16 +2682,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             "appointment_request", "other"}
     _OWNER_CONTACT       = {"app", "email", "phone"}
     _OWNER_MSG_MAX       = 1000
-    _STAFF_NOTE_MAX      = 500
+    _STAFF_NOTE_MAX      = care_editor_commands.STAFF_NOTE_MAX
     _OWNER_RATE_WINDOW_S = 3600
     _OWNER_RATE_CAP      = 5
     _NOT_A_LESSON        = {"care", "hauling", "show_prep"}
     _OWNER_STATUS        = {"new", "in_progress", "resolved"}
-    _OWNER_VALID_TRANS = {
-        ("new", "in_progress"), ("new", "resolved"),
-        ("in_progress", "resolved"), ("in_progress", "new"),
-        ("resolved", "in_progress"),  # reopen
-    }
+    _OWNER_VALID_TRANS = care_editor_commands.OWNER_REQUEST_TRANSITIONS   # resolved → in_progress reopens
 
     def _rider_owner(user, horse) -> bool:
         """A rider who owns this horse stands as its owner; riding or leasing it doesn't make them one."""
@@ -3232,7 +3234,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if bad:
             raise HTTPException(422, f"Field not editable: {bad[0]!r}")
         new_status = body.get("status")
-        if new_status is not None and new_status not in _OWNER_STATUS:
+        # A list or an object can't be looked up in a set: refused as invalid, never a 500.
+        if new_status is not None and (not isinstance(new_status, str) or new_status not in _OWNER_STATUS):
             raise HTTPException(422, "status invalid.")
         if "staff_note" in body and body["staff_note"] is not None:
             sn = body["staff_note"]
@@ -3313,7 +3316,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     editors.bind(router, db, get_current_user, "visibility_template", "save", put_owner_visibility_template, validator=validate_policy_editor)
     editors.bind(router, db, get_current_user, "visibility_template", "apply", apply_owner_visibility_template, project_result=lambda row: {"ok": row["ok"], "applied_count": row["applied_count"]})
     editors.bind(router, db, get_current_user, "alert_close", "close", patch_alert, arguments={"horse_id": "subject_id", "alert_id": "record_id"})
-    editors.bind(router, db, get_current_user, "owner_status", "update", patch_owner_request, arguments={"horse_id": "subject_id", "rid": lambda body, ctx: body.get("request_id")}, body_transform=lambda body, ctx: {"status": body.get("status")})
+    editors.bind(router, db, get_current_user, "owner_status", "update", patch_owner_request, arguments={"horse_id": "subject_id", "rid": lambda body, ctx: body.get("request_id")}, body_transform=lambda body, ctx: {k: body[k] for k in ("status", "staff_note") if k in body})   # a note sent with the status is kept, as the route keeps it
 
     from core.service_editor_commands import register_owner as register_owner_portal_editor
     register_owner_portal_editor(router,db,get_current_user,create_owner_request,owner_request_receipt)
