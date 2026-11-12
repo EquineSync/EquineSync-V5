@@ -145,12 +145,12 @@ def test_with_the_switch_on_the_recovery_routes_meet_one_limit_not_two(monkeypat
 
     async def ip_limiter(request):
         called.append(request)
-    monkeypatch.setattr(auth_routes, "auth_rate_limiter", ip_limiter)
+    limiter = auth_routes._recovery_rate_limiter(ip_limiter)
     monkeypatch.setenv("IDENTITY_FEATURES", auth_abuse.FEATURE)
-    aio.run(auth_routes.recovery_rate_limiter("request"))
+    aio.run(limiter("request"))
     assert called == []
     monkeypatch.delenv("IDENTITY_FEATURES")
-    aio.run(auth_routes.recovery_rate_limiter("request"))
+    aio.run(limiter("request"))
     assert called == ["request"]
     src = inspect.getsource(auth_routes)
     for path in ("/auth/forgot-password", "/auth/resend-verification"):
@@ -225,9 +225,9 @@ def test_a_concurrent_burst_sends_one_past_the_cap_not_one_each(isolated_app_dat
                                           for _ in range(n)])
         finally:
             motor.close()
-    assert sum(asyncio.run(burst(30))) == 3                     # the cap
+    assert sum(a.send for a in asyncio.run(burst(30))) == 3                     # the cap
     switched_on[0] += RESET_LIFE / 2
-    assert sum(asyncio.run(burst(30))) == 1                     # exactly one past it
+    assert sum(a.send for a in asyncio.run(burst(30))) == 1                     # exactly one past it
 
 
 def test_under_a_steady_flood_the_address_always_holds_a_link_with_half_its_life_left(
@@ -283,18 +283,24 @@ def test_a_limit_of_nothing_or_an_unreadable_one_falls_back_with_a_warning(
     assert len(mail) == 5                                        # a cap of nothing would have held every one
     assert auth_abuse._parsed(client_limit, auth_abuse.DEFAULT_CLIENT_LIMIT)[0] == 300
     assert auth_abuse._parsed(cap, auth_abuse.DEFAULT_ADDRESS_CAP)[0] == 20
+    # the default for this environment (tests run outside production): the generous one
+    assert auth_abuse._fallback("AUTH_RECOVERY_CLIENT_LIMIT", auth_abuse.DEFAULT_CLIENT_LIMIT,
+                                auth_abuse.DEV_CLIENT_LIMIT) == auth_abuse.DEV_CLIENT_LIMIT
     assert f"unreadable limit {client_limit!r}" in caplog.text and f"unreadable limit {cap!r}" in caplog.text
 
 
 def test_the_limits_keep_only_keyed_tags_and_expire_on_their_own(client, isolated_app_database, switched_on, mail):
     db = isolated_app_database
+    db.drop_collection(auth_abuse.COLLECTION)                 # no index left over from an earlier test
     typed = "Secret-Typed-In-The-Email-Box@example.com"
     _forgot(client, typed)
     rows = list(db[auth_abuse.COLLECTION].find({}))
     assert sorted(r["_id"] for r in rows) == sorted([f"client:{auth_abuse.identifier_tag(A)}",
+                                                     f"client:{auth_abuse.identifier_tag(A)}:burst",
                                                      f"address:{auth_abuse.identifier_tag(typed)}"])
     assert typed.lower() not in repr(rows).lower() and A not in repr(rows)
-    assert all(r["expires_at"].replace(tzinfo=timezone.utc) == T0 + timedelta(hours=1) for r in rows)
+    window = {f"client:{auth_abuse.identifier_tag(A)}:burst": timedelta(minutes=1)}
+    assert all(r["expires_at"].replace(tzinfo=timezone.utc) == T0 + window.get(r["_id"], timedelta(hours=1)) for r in rows)
     ttl = db[auth_abuse.COLLECTION].index_information()      # made on first use
     assert any(i["key"] == [("expires_at", 1)] and i.get("expireAfterSeconds") == 0 for i in ttl.values()), ttl
 
@@ -311,6 +317,8 @@ def test_the_client_limit_is_decided_before_the_address_is_looked_up(client, iso
         read.append(self.name)
         return real(self, *args, **kwargs)
     monkeypatch.setattr(AsyncIOMotorCollection, "find_one", watched)
+    assert _forgot(client, KNOWN, ip=B).status_code == 200 and "users" in read   # the watch does see a lookup
+    read.clear()
     _assert_limited(_forgot(client, KNOWN))
     _assert_limited(_resend(client, UNKNOWN))
     assert "users" not in read, read                                     # refused before anyone was looked for
@@ -358,6 +366,9 @@ def test_requests_that_mail_nobody_never_fill_the_cap(client, isolated_app_datab
                                             "email_verified": True, "account_status": "active"})
     assert _forgot(client, "not-yet@example.com", ip=next(ip)).json().get("dev_token")   # its first link goes
     assert [m[1] for m in mail] == [KNOWN] * 3 + ["not-yet@example.com"]
+    db = isolated_app_database
+    assert db.audit_log.count_documents({"action": "auth.verification_resend.held"}) == 0   # nothing would have gone
+    assert db.audit_log.count_documents({"metadata.held": True}) == 0
 
 
 def test_an_ipv6_client_is_counted_by_its_64(client, isolated_app_database, switched_on, mail):
@@ -390,12 +401,13 @@ def test_switched_off_recovery_keeps_todays_behaviour(client, isolated_app_datab
     monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "1/hour")
     monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", "1/hour")
     db = isolated_app_database
+    db.drop_collection(auth_abuse.COLLECTION)
     _seed(db)
     answers = [_forgot(client, KNOWN) for _ in range(3)]
     assert [_public(r) for r in answers] == [(200, {"ok": True, "message": "If an account exists for that email, a reset "
                                                                           "link has been sent."})] * 3
     assert len(mail) == 3                                                                 # no limit, no cap
-    assert db[auth_abuse.COLLECTION].count_documents({}) == 0
+    assert auth_abuse.COLLECTION not in db.list_collection_names()                         # not even made
     _forgot(client, UNKNOWN)
     row = db.audit_log.find_one({"action": "auth.password_reset.requested", "actor_email": UNKNOWN}, {"_id": 0})
     assert row is not None                                                                # as typed, as before
@@ -511,3 +523,71 @@ def test_a_browser_on_another_origin_may_read_the_wait(client):
     got = client.get("/api/health", headers={"Origin": "https://app.example.com"})
     exposed = {h.strip().lower() for h in got.headers.get("access-control-expose-headers", "").split(",")}
     assert "retry-after" in exposed, got.headers
+
+
+def test_a_mail_the_provider_refuses_is_given_back(client, isolated_app_database, switched_on, mail, monkeypatch):
+    """A refused send (an outage, or a burst the provider throttles) never counts as a link the address holds: the next
+    request sends, past the cap and inside the half-life, until the provider takes one."""
+    from routes import auth as auth_routes
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "1000/hour")
+    monkeypatch.setenv("AUTH_RECOVERY_ADDRESS_CAP", "1/hour")
+    _seed(isolated_app_database)
+    refusing = [True]
+
+    async def provider(user, raw, ttl):
+        mail.append(("reset", user["email"], auth_abuse._now()))
+        return False if refusing[0] else None
+    monkeypatch.setattr(auth_routes, "_send_reset_email", provider)
+    ip = _ips()
+    for _ in range(3):
+        _forgot(client, KNOWN, ip=next(ip))
+    assert len(mail) == 3                                   # each refusal gave its claim back, so each went again
+    refusing[0] = False
+    _forgot(client, KNOWN, ip=next(ip))
+    _forgot(client, KNOWN, ip=next(ip))
+    assert len(mail) == 4                                   # taken: now the cap and the half-life hold
+    row = isolated_app_database[auth_abuse.COLLECTION].find_one({"_id": f"address:{auth_abuse.identifier_tag(KNOWN)}"})
+    assert len(row["hits"]) == 1 and row["last_sent"]["reset"] == row["hits"][0]
+
+
+def test_a_burst_from_one_client_is_limited_within_the_minute(client, isolated_app_database, switched_on, mail,
+                                                             monkeypatch):
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_LIMIT", "1000/hour")
+    monkeypatch.setenv("AUTH_RECOVERY_CLIENT_BURST", "2/minute")
+    _seed(isolated_app_database)
+    assert [_forgot(client, UNKNOWN).status_code for _ in range(2)] == [200, 200]
+    limited = _forgot(client, KNOWN)
+    _assert_limited(limited)
+    assert int(limited.headers["Retry-After"]) == 60
+    switched_on[0] += timedelta(minutes=1, seconds=1)
+    assert _forgot(client, KNOWN).status_code == 200
+
+
+def test_an_ipv4_client_seen_through_ipv6_is_still_that_client():
+    mapped, plain, other = "::ffff:198.51.100.7", "198.51.100.7", "::ffff:198.51.100.8"
+    assert auth_abuse._client_key(mapped) == auth_abuse._client_key(plain)
+    assert auth_abuse._client_key(mapped) != auth_abuse._client_key(other)          # not one bucket for all of them
+    assert auth_abuse._client_key("2001:db8::1") == auth_abuse._client_key("2001:db8::ffff")
+    assert auth_abuse._client_key("not an address") == f"client:{auth_abuse.identifier_tag('not an address')}"
+
+
+def test_a_damaged_hash_costs_the_same_check_as_no_account(client, isolated_app_database, switched_on, monkeypatch):
+    import core.auth
+    db = isolated_app_database
+    db.users.insert_one({"id": "uniform-damaged", "email": "uniform-damaged@example.com", "role": "horse_owner",
+                         "password_hash": "$2b$12$short", "account_status": "active"})
+    checked = []
+    real = core.auth.verify_pwd
+    monkeypatch.setattr(core.auth, "verify_pwd", lambda p, h: (checked.append(h), real(p, h))[1])
+    got = client.post("/api/auth/login", json={"email": "uniform-damaged@example.com", "password": "whatever-1"})
+    assert got.status_code == 401 and checked == [auth_abuse._dummy_hash()]
+
+
+def test_a_link_lifetime_under_an_hour_is_an_hour_everywhere(client, isolated_app_database, switched_on, mail,
+                                                            monkeypatch):
+    monkeypatch.setenv("PASSWORD_RESET_TTL_HOURS", "0")
+    _seed(isolated_app_database)
+    got = _forgot(client, KNOWN)
+    assert _public(got) == (200, UNIFORM_RESET)                          # "lasts 1 hour", not 0
+    done = client.post("/api/auth/reset-password", json={"token": got.json()["dev_token"], "new_password": "Another-horse-2"})
+    assert done.status_code == 200, done.text                            # and the link really lasts

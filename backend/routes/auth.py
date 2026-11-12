@@ -430,13 +430,24 @@ class MarketplaceSignupBody(BaseModel):
 
 # ---------------- transactional email helpers ----------------
 
-async def recovery_rate_limiter(request: Request) -> None:
+def _accepted(result) -> bool:
+    """Whether the provider took the mail. Only a refusal ("error", "sandbox") is False; anything else, including no
+    answer, counts as sent. Read by FF-03-R007 to give back a refused mail's claim; other callers ignore it."""
+    return not (isinstance(result, dict) and result.get("status") in ("error", "sandbox"))
+
+
+def _recovery_rate_limiter(ip_limiter):
     """The two recovery routes' visible limit. With IDENTITY_FEATURES=uniform_auth_limits it is auth_abuse's per-client
     limit, shared by both screens and decided before the address is read, so a person meets one limit with one set of
-    words; otherwise today's per-IP-and-path limit."""
-    if auth_abuse.enabled():
-        return
-    await auth_rate_limiter(request)
+    words; otherwise today's per-IP-and-path limit, bound here as the decorator bound it before."""
+    async def recovery_rate_limiter(request: Request) -> None:
+        if auth_abuse.enabled():
+            return
+        await ip_limiter(request)
+    return recovery_rate_limiter
+
+
+recovery_rate_limiter = _recovery_rate_limiter(auth_rate_limiter)
 
 
 async def _send_verification_email(user: dict, raw: str, ttl_hours: int):
@@ -444,7 +455,7 @@ async def _send_verification_email(user: dict, raw: str, ttl_hours: int):
     verify_url = f"{base}/verify-email?token={raw}" if base else f"/verify-email?token={raw}"
     verify_url_html = html_lib.escape(verify_url, quote=True)
     try:
-        await send_email(
+        sent = await send_email(
             to=user["email"],
             subject="Confirm your EquineSync email",
             template="verify_email",
@@ -458,6 +469,8 @@ async def _send_verification_email(user: dict, raw: str, ttl_hours: int):
         )
     except Exception:
         logger.exception("verification email send failed")
+        return False
+    return _accepted(sent)
 
 
 async def _send_email_verified_app_download(user: dict):
@@ -493,7 +506,7 @@ async def _send_reset_email(user: dict, raw: str, ttl_hours: int):
     reset_url = f"{base}/reset-password?token={raw}" if base else f"/reset-password?token={raw}"
     label = "1 hour" if ttl_hours == 1 else f"{ttl_hours} hours"
     try:
-        await send_email(
+        sent = await send_email(
             to=user["email"],
             subject="Reset your EquineSync password",
             template="password_reset",
@@ -506,6 +519,8 @@ async def _send_reset_email(user: dict, raw: str, ttl_hours: int):
         )
     except Exception:
         logger.exception("reset email send failed")
+        return False
+    return _accepted(sent)
 
 
 # ---------------- router factory ----------------
@@ -823,18 +838,26 @@ def build_router(db) -> APIRouter:
             return {"actor_email": email, "metadata": {}}
         return {"actor_email": None, "metadata": {"identifier": auth_abuse.identifier_tag(email)}}
 
-    async def _issue_and_send(kind, user, ttl, epoch=None):
+    async def _issue_and_send(kind, user, ttl, epoch=None, address=None, claim=None):
         """FF-03-R007: the token and the mail, after the answer, so a real account takes no longer to answer than an
         address with no account. (Outside production the token is returned for testing, so it is issued inline.)"""
         try:
             if kind == "reset":
                 raw = await issue_token(db, user["id"], PURPOSE_PASSWORD_RESET, ttl, session_version=epoch)
-                await _send_reset_email(user, raw, ttl)
             else:
                 raw = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, ttl)
-                await _send_verification_email(user, raw, ttl)
         except Exception:  # noqa: BLE001 - after the answer there is nobody to tell; keep it in the log
             logger.exception("FF-03-R007: recovery %s after the answer failed", kind)
+            await auth_abuse.release(db, address or user["email"], kind, claim)
+            return
+        await _send_and_settle(kind, address or user["email"], user, raw, ttl, claim)
+
+    async def _send_and_settle(kind, address, user, raw, ttl, claim):
+        """FF-03-R007: send, and if the provider refuses the mail, give back what this request claimed against the
+        address, so a refused send never counts as a link the address holds."""
+        sender = _send_reset_email if kind == "reset" else _send_verification_email
+        if await sender(user, raw, ttl) is False:
+            await auth_abuse.release(db, address, kind, claim)
 
     @router.post("/auth/login", dependencies=[Depends(auth_rate_limiter)])
     async def login(request: Request, body: LoginBody):
@@ -1322,13 +1345,25 @@ def build_router(db) -> APIRouter:
     @router.post("/auth/forgot-password", dependencies=[Depends(recovery_rate_limiter)])
     async def forgot_password(request: Request, body: ForgotPasswordBody, background: BackgroundTasks):
         uniform = auth_abuse.enabled()
-        ttl = password_reset_ttl_hours()
+        # With the switch on a link lasts at least an hour, so the token, the words and the link rule agree.
+        ttl = max(password_reset_ttl_hours(), 1) if uniform else password_reset_ttl_hours()
         # FF-03-R007: per client (visible, before the address is read) and per address (silent, never leaving the
         # address without a valid link), known or not, shared with resend.
         if uniform:
             await auth_abuse.check_client(db, client_ip(request))
         user = await db.users.find_one({"email": body.email.lower()})
-        send = (await auth_abuse.address_allows(db, body.email, "reset", ttl, mails=bool(user))) if uniform else True
+        source_epoch = None
+        if user:
+            try:
+                source_epoch = user_epoch(user)
+            except ValueError:
+                # Damaged private state cannot create a legacy proof or make
+                # the public recovery response enumerate an existing account.
+                source_epoch = None
+        mails = source_epoch is not None
+        allowance = (await auth_abuse.address_allows(db, body.email, "reset", ttl, mails=mails)) if uniform else None
+        send = allowance.send if uniform else True
+        held = uniform and mails and not send
         # Always return the same response to avoid leaking which emails exist.
         resp = {
             "ok": True,
@@ -1338,19 +1373,13 @@ def build_router(db) -> APIRouter:
             resp.update(message=auth_abuse.sent_message("reset", ttl), link_lasts_hours=ttl)
         email_dispatched = False
         if user and send:
-            try:
-                source_epoch = user_epoch(user)
-            except ValueError:
-                # Damaged private state cannot create a legacy proof or make
-                # the public recovery response enumerate an existing account.
-                source_epoch = None
             if source_epoch is not None:
                 if uniform and is_production():
-                    background.add_task(_issue_and_send, "reset", user, ttl, source_epoch)
+                    background.add_task(_issue_and_send, "reset", user, ttl, source_epoch, body.email, allowance.claim)
                 else:
                     raw = await issue_token(db, user["id"], PURPOSE_PASSWORD_RESET, ttl, session_version=source_epoch)
                     if uniform:
-                        background.add_task(_send_reset_email, user, raw, ttl)
+                        background.add_task(_send_and_settle, "reset", body.email, user, raw, ttl, allowance.claim)
                     else:
                         await _send_reset_email(user, raw, ttl)
                     if not is_production():
@@ -1361,7 +1390,7 @@ def build_router(db) -> APIRouter:
             action="auth.password_reset.requested", request=request,
             user=(user or None), actor_email=who["actor_email"],
             resource_type="user", resource_id=(user["id"] if user else None),
-            metadata={"email_dispatched": email_dispatched, **({} if send else {"held": True}), **who["metadata"]},
+            metadata={"email_dispatched": email_dispatched, **({"held": True} if held else {}), **who["metadata"]},
         )
         return resp
 
@@ -1411,31 +1440,32 @@ def build_router(db) -> APIRouter:
     @router.post("/auth/resend-verification", dependencies=[Depends(recovery_rate_limiter)])
     async def resend_verification(request: Request, body: ResendVerificationBody, background: BackgroundTasks):
         uniform = auth_abuse.enabled()
-        ttl = email_verify_ttl_hours()
+        ttl = max(email_verify_ttl_hours(), 1) if uniform else email_verify_ttl_hours()
         # FF-03-R007: the same limits as a password reset, with this link's own lifetime.
         if uniform:
             await auth_abuse.check_client(db, client_ip(request))
         user = await db.users.find_one({"email": body.email.lower()})
         wanted = bool(user and not user.get("email_verified", True))
-        send = (await auth_abuse.address_allows(db, body.email, "verify", ttl, mails=wanted)) if uniform else True
+        allowance = (await auth_abuse.address_allows(db, body.email, "verify", ttl, mails=wanted)) if uniform else None
+        send = allowance.send if uniform else True
         resp = {
             "ok": True,
             "message": "If an account exists and is unverified, a new link has been sent.",
         }
         if uniform:
             resp.update(message=auth_abuse.sent_message("verify", ttl), link_lasts_hours=ttl)
-        if not send:
+        if wanted and not send:
             who = _attempt_identity(body.email.lower(), user)
             background.add_task(audit.record, action="auth.verification_resend.held", request=request, user=(user or None),
                                 actor_email=who["actor_email"], resource_type="user", outcome="denied",
                                 metadata={"held": True, **who["metadata"]})
         elif user and not user.get("email_verified", True):
             if uniform and is_production():
-                background.add_task(_issue_and_send, "verify", user, ttl)
+                background.add_task(_issue_and_send, "verify", user, ttl, None, body.email, allowance.claim)
             else:
                 raw = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, ttl)
                 if uniform:
-                    background.add_task(_send_verification_email, user, raw, ttl)
+                    background.add_task(_send_and_settle, "verify", body.email, user, raw, ttl, allowance.claim)
                 else:
                     await _send_verification_email(user, raw, ttl)
                 if not is_production():

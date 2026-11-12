@@ -37,7 +37,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
-from typing import Mapping, Optional
+from typing import Mapping, NamedTuple, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,10 @@ COLLECTION = "auth_recovery_limits"
 # is abuse control only (the address is protected by the silent cap and its link rule) and it replaces the per-IP
 # limit on these two routes (5/minute per path in production), keeping roughly its hourly rate but shared by both screens.
 DEFAULT_CLIENT_LIMIT = "300/hour"
+DEFAULT_CLIENT_BURST = "10/minute"
 DEFAULT_ADDRESS_CAP = "20/hour"
+# Outside production (development, tests, staging) generous, so local use and the suites aren't throttled.
+DEV_CLIENT_LIMIT, DEV_CLIENT_BURST, DEV_ADDRESS_CAP = "1000/hour", "1000/minute", "4000/hour"
 # A request past the address cap still sends once the last link of its kind is this far through its life.
 SEND_AFTER_FRACTION = 0.5
 
@@ -67,17 +70,28 @@ def _limit_setting(name: str, production: str, development: str, env: Optional[M
     return production if is_production(e) else development
 
 
+def _fallback(name: str, production: str, development: str) -> str:
+    """What a setting would be if ``name`` weren't set: the default for this environment."""
+    return _limit_setting(name, production, development, {k: v for k, v in os.environ.items() if k != name})
+
+
 def recovery_client_limit(env: Optional[Mapping[str, str]] = None) -> str:
     """Recovery requests from one client, whatever address they name, answered with a visible 429 once spent.
     ``AUTH_RECOVERY_CLIENT_LIMIT`` overrides; production keeps it tight, development generous."""
-    return _limit_setting("AUTH_RECOVERY_CLIENT_LIMIT", DEFAULT_CLIENT_LIMIT, "1000/hour", env)
+    return _limit_setting("AUTH_RECOVERY_CLIENT_LIMIT", DEFAULT_CLIENT_LIMIT, DEV_CLIENT_LIMIT, env)
+
+
+def recovery_client_burst(env: Optional[Mapping[str, str]] = None) -> str:
+    """The same client's recovery requests over a short window, so one client can't fire its whole hour at once (the
+    per-IP limit this replaces on these routes allowed 5 a minute per path). ``AUTH_RECOVERY_CLIENT_BURST`` overrides."""
+    return _limit_setting("AUTH_RECOVERY_CLIENT_BURST", DEFAULT_CLIENT_BURST, DEV_CLIENT_BURST, env)
 
 
 def recovery_address_cap(env: Optional[Mapping[str, str]] = None) -> str:
     """Recovery mail per address from every client together. Once spent, a request is answered exactly as usual and no
     mail goes out (unless the last link is half-way through its life: ``address_allows``), so the cap tells a caller
     nothing. ``AUTH_RECOVERY_ADDRESS_CAP`` overrides."""
-    return _limit_setting("AUTH_RECOVERY_ADDRESS_CAP", DEFAULT_ADDRESS_CAP, "4000/hour", env)
+    return _limit_setting("AUTH_RECOVERY_ADDRESS_CAP", DEFAULT_ADDRESS_CAP, DEV_ADDRESS_CAP, env)
 
 
 def _key() -> bytes:
@@ -127,6 +141,12 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _stamp() -> datetime:
+    """Now, to the millisecond Mongo keeps, so a claim written can be found again by equality."""
+    now = _now()
+    return now.replace(microsecond=now.microsecond // 1000 * 1000)
+
+
 def _aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
@@ -141,9 +161,9 @@ async def ensure_indexes(db) -> None:
     name = getattr(db, "name", "")
     if name in _indexed:
         return
+    _indexed.add(name)   # tried once per process, made or not: a failure must not cost every request a timeout
     try:
         await db[COLLECTION].create_index([("expires_at", 1)], expireAfterSeconds=0)
-        _indexed.add(name)
     except Exception:  # noqa: BLE001
         logger.warning("auth_abuse: recovery-limit TTL index not made", exc_info=True)
 
@@ -184,8 +204,15 @@ async def _spend_client(db, key: str, amount: int, seconds: int, now: datetime) 
     return max(1, math.ceil((oldest + timedelta(seconds=seconds) - now).total_seconds()))
 
 
+class Allowance(NamedTuple):
+    """``send``: mail may go. ``claim``: the time this request recorded against the address, or None when it recorded
+    nothing; a mail the provider refuses gives it back (``release``), so a failure never counts as a link sent."""
+    send: bool
+    claim: Optional[datetime] = None
+
+
 async def _spend_address(db, key: str, kind: str, cap: int, seconds: int, link_hours: float, now: datetime,
-                         mails: bool) -> bool:
+                         mails: bool) -> "Allowance":
     """One atomic update: send if the address is under its cap, or if the last mail of this kind is older than
     ``SEND_AFTER_FRACTION`` of the link's lifetime, whatever the count says. Only a request that will really mail
     (``mails``: an account that needs this link) records a hit and the time; any other request makes the same one
@@ -202,22 +229,25 @@ async def _spend_address(db, key: str, kind: str, cap: int, seconds: int, link_h
                                               stale_before]}]}}},
          {"$set": {"record": {"$and": ["$send", {"$literal": bool(mails)}]}}},
          {"$set": {"hits": {"$cond": ["$record", {"$slice": [{"$concatArrays": ["$hits", [now]]}, -cap]}, "$hits"]},
+                   f"prev_sent.{kind}": {"$cond": ["$record", last, f"$prev_sent.{kind}"]},
                    f"last_sent.{kind}": {"$cond": ["$record", now, last]},
                    # Kept while any hit can still count; once the row lapses the address is under its cap again,
                    # so losing last_sent then can only allow a send, never hold one.
                    "expires_at": now + timedelta(seconds=seconds)}}],
         upsert=True, return_document=ReturnDocument.AFTER)
-    return bool(doc.get("send"))
+    return Allowance(bool(doc.get("send")), now if doc.get("record") else None)
 
 
 def _client_key(client: Optional[str]) -> str:
     """An IPv6 client is counted by its /64, which one host commonly holds whole; anything else as given."""
     value = (client or "unknown").strip()
-    if ":" in value:
-        try:
-            value = str(ipaddress.ip_network(f"{value}/64", strict=False))
-        except ValueError:
-            pass
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        return f"client:{identifier_tag(value)}"
+    if ip.version == 6 and ip.ipv4_mapped:      # a dual-stack socket's view of an IPv4 client: that client
+        ip = ip.ipv4_mapped
+    value = str(ipaddress.ip_network(f"{ip}/64", strict=False)) if ip.version == 6 else str(ip)
     return f"client:{identifier_tag(value)}"
 
 
@@ -229,32 +259,51 @@ async def check_client(db, client: Optional[str]) -> None:
     if not rate_limit_enabled():
         return
     await ensure_indexes(db)
-    amount, seconds = _parsed(recovery_client_limit(), DEFAULT_CLIENT_LIMIT)
-    try:
-        wait = await _spend_client(db, _client_key(client), amount, seconds, _now())
-    except Exception:  # noqa: BLE001 - a database blip must not block recovery
-        logger.warning("auth_abuse: recovery client limit unavailable; allowing the request", exc_info=True)
-        wait = None
-    if wait is not None:
-        raise too_many(wait, "recovery requests")
+    key, now = _client_key(client), _stamp()
+    for setting, default, suffix in (
+            (recovery_client_burst(), _fallback("AUTH_RECOVERY_CLIENT_BURST", DEFAULT_CLIENT_BURST, DEV_CLIENT_BURST), ":burst"),
+            (recovery_client_limit(), _fallback("AUTH_RECOVERY_CLIENT_LIMIT", DEFAULT_CLIENT_LIMIT, DEV_CLIENT_LIMIT), "")):
+        amount, seconds = _parsed(setting, default)
+        try:
+            wait = await _spend_client(db, key + suffix, amount, seconds, now)
+        except Exception:  # noqa: BLE001 - a database blip must not block recovery
+            logger.warning("auth_abuse: recovery client limit unavailable; allowing the request", exc_info=True)
+            wait = None
+        if wait is not None:
+            raise too_many(wait, "recovery requests")
 
 
-async def address_allows(db, address: str, kind: str, link_hours: float, *, mails: bool) -> bool:
+async def address_allows(db, address: str, kind: str, link_hours: float, *, mails: bool) -> Allowance:
     """The silent per-address cap for ``kind`` ("reset" or "verify", whose link lasts ``link_hours``). False: answer as
     usual and send nothing. Past the cap it is still True once the last mail of this kind is older than half the link's
     lifetime, so the address always holds a valid link. ``mails`` says whether this request would mail anyone; only
     those count. If the store fails, True (send) and logged. Off (True) wherever ``RATE_LIMIT_ENABLED`` is off."""
     from core.config import rate_limit_enabled
     if not rate_limit_enabled():
-        return True
+        return Allowance(True)
     await ensure_indexes(db)
-    cap, seconds = _parsed(recovery_address_cap(), DEFAULT_ADDRESS_CAP)
+    cap, seconds = _parsed(recovery_address_cap(), _fallback("AUTH_RECOVERY_ADDRESS_CAP", DEFAULT_ADDRESS_CAP, DEV_ADDRESS_CAP))
     hours = max(float(link_hours or 0), 1.0)   # a lifetime of 0 or less would make every request "half-way"
     try:
-        return await _spend_address(db, f"address:{identifier_tag(address)}", kind, cap, seconds, hours, _now(), mails)
+        return await _spend_address(db, f"address:{identifier_tag(address)}", kind, cap, seconds, hours, _stamp(), mails)
     except Exception:  # noqa: BLE001 - send the mail rather than leave the address without a link
         logger.warning("auth_abuse: recovery address cap unavailable; sending", exc_info=True)
-        return True
+        return Allowance(True)
+
+
+async def release(db, address: str, kind: str, claim: Optional[datetime]) -> None:
+    """The provider refused the mail this request claimed: take back its hit and its time, so a refused send (an
+    outage, or a burst the provider throttles) never counts as a link the address holds. Only if nothing newer has
+    claimed the address since; a failure here is logged."""
+    if claim is None:
+        return
+    try:
+        await db[COLLECTION].update_one(
+            {"_id": f"address:{identifier_tag(address)}", f"last_sent.{kind}": claim},
+            [{"$set": {"hits": {"$filter": {"input": {"$ifNull": ["$hits", []]}, "cond": {"$ne": ["$$this", claim]}}},
+                       f"last_sent.{kind}": f"$prev_sent.{kind}"}}])
+    except Exception:  # noqa: BLE001
+        logger.warning("auth_abuse: a refused recovery mail could not be given back", exc_info=True)
 
 
 def link_words(hours: int) -> str:
