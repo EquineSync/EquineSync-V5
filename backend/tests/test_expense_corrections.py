@@ -12,8 +12,8 @@ import io
 import json
 import re
 import uuid
-import zipfile
 import xml.etree.ElementTree as ET
+import zipfile
 from datetime import datetime, timezone
 
 import pytest
@@ -433,7 +433,7 @@ def test_the_file_exports_show_what_the_screen_shows(client, barn, on, path, bod
     response = client.post(path, headers=people["manager"], json=body)
     assert response.status_code == 200, response.text
     text = _text(response)
-    # Words and account ids: uuid4 ids are hex and hyphens and timestamps are digits, so none of these can collide.
+    # Words and account ids: a uuid4 is hex and hyphens and a timestamp is digits, T, Z, ":", "." and "+", so none collide.
     assert "Receipt said 30" not in text and "Kept original vendor" not in text
     assert "exp_owner" not in text and "exp_manager" not in text and "recorded_by" not in text
     row = _released_row(response, path, made["id"])
