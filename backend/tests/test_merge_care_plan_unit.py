@@ -344,3 +344,41 @@ def test_the_head_and_its_history_are_never_on_two_horses_between_passes(client,
             break
         run = client.post(f"/api/horses/h_main/merge-runs/{run['id']}/continue", headers=_headers()).json()
     assert _where(db) == {c: ["h_main"] for c in PAIR}
+
+
+def test_a_lasting_failure_to_record_is_given_up_as_left_so_the_run_still_ends(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    _stall_rest(client, "h_main")
+
+    async def always_fails(db_, run):
+        raise RuntimeError("a lasting fault")
+    monkeypatch.setattr(run_module, "_record_care_plan_brought_across", always_fails)
+    preview = _preview(client)
+    made = client.post("/api/horses/h_main/merge", headers=_headers(),
+                       json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
+    run_id = made.json()["run"]["id"]
+    for _ in range(run_module.RECORD_TRIES + 2):                     # each failing pass leaves the run running
+        if db.horse_merge_runs.find_one({"id": run_id})["state"] != "running":
+            break
+        try:
+            client.post(f"/api/horses/h_main/merge-runs/{run_id}/continue", headers=_headers())
+        except RuntimeError:
+            pass                                                       # this pass died; the run is tried again
+    run = db.horse_merge_runs.find_one({"id": run_id}, {"_id": 0})
+    assert run["state"] == "completed_with_items_left", run
+    left = db.horse_merge_move_items.find_one({"state": "left", "collection": "care_instruction_changes"})
+    assert left and "couldn't be recorded" in left["reason"]
+    assert db.horse_care_profiles.find_one({"id": "hcp_dup"})["horse_id"] == "h_main"      # the plan still came across
+
+
+def test_a_plan_with_only_descriptive_fields_comes_across_and_records_nothing(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, dup_plan=False)
+    db.horse_care_profiles.insert_one({"id": "hcp_dup", "horse_id": "h_dup", "barn_id": BARN,
+                                       "riding_training": {"goals_short_term": "Hack out"}})
+    _stall_rest(client, "h_main")
+    run = _merge(client, _preview(client)["version"])
+    assert run["state"] == "completed", run
+    assert db.horse_care_profiles.find_one({"id": "hcp_dup"})["horse_id"] == "h_main"
+    assert db.care_instruction_changes.count_documents({"source": "merge_care_plan"}) == 0   # nothing anyone carries out

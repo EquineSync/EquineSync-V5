@@ -318,7 +318,7 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
                 if row["_id"] not in done[collection]:
                     rows.append((collection, row["_id"]))
     if not rows:
-        await _record_care_plan_brought_across(db, run)
+        await _settle_brought_across(db, run)
         return 0, 0
     entry = {"merge_id": run["merge_id"], "barn_id": barn_id}
 
@@ -353,7 +353,7 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
         logger.exception("horse merge run %s could not move a unit %s", run["id"], unit)
         reason = "the move couldn't be completed on this record"
     else:
-        await _record_care_plan_brought_across(db, run)
+        await _settle_brought_across(db, run)
         return len(rows), 0
     for collection, row_id in rows:
         try:
@@ -362,6 +362,31 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
         except DuplicateKeyError:
             pass   # another worker recorded it first
     return 0, len(rows)
+
+
+RECORD_TRIES = 3   # passes that may fail to record a brought-across change before the run gives it up as "left"
+
+
+async def _settle_brought_across(db, run: Dict[str, Any]) -> None:
+    """Record the brought-across change, retrying on later passes (raising leaves the run running); after
+    ``RECORD_TRIES`` failed passes it is journalled "left" with why, so a lasting fault can't keep the run from ending."""
+    row_id = f"brought_across:{run['merge_id']}"
+    if await db[ITEMS].find_one({"merge_id": run["merge_id"], "collection": "care_instruction_changes", "row_id": row_id}, {"_id": 1}):
+        return   # given up already
+    try:
+        await _record_care_plan_brought_across(db, run)
+    except Exception:
+        tries = await db[COLLECTION].find_one_and_update({"id": run["id"]}, {"$inc": {"record_tries": 1}},
+                                                         return_document=ReturnDocument.AFTER, projection={"record_tries": 1})
+        if (tries or {}).get("record_tries", 0) < RECORD_TRIES:
+            raise
+        logger.exception("horse merge run %s gave up recording the care plan brought across", run["id"])
+        try:
+            await db[ITEMS].insert_one({"merge_id": run["merge_id"], "barn_id": run["barn_id"], "collection": "care_instruction_changes",
+                                        "row_id": row_id, "id": uuid.uuid4().hex, "state": "left", "changes": [], "at": _now().isoformat(),
+                                        "reason": "the care plan came across, but its change for staff to review couldn't be recorded"})
+        except DuplicateKeyError:
+            pass
 
 
 async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
