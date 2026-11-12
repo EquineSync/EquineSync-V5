@@ -148,6 +148,15 @@ def test_a_sessions_time_counts_in_the_barns_day(client, db, lead, moment, marke
     assert (_marked(db, ok(_log(client, day=moment))) == made["id"]) is marked
 
 
+def test_the_period_is_read_in_the_barns_own_zone(client, db, lead):
+    # A barn in Tokyo: 16:00Z on 9 Feb is already 10 Feb there, the second period (New York, the default, reads 9 Feb).
+    db.barns.update_one({"id": "barn_tp"}, {"$set": {"timezone": "Asia/Tokyo"}})
+    made = ok(_repeat(client))
+    ok(_log(client))
+    assert _marked(db, ok(_log(client, day="2099-02-09T16:00:00Z"))) == made["id"]
+    assert _period_used(db, made["id"]) == {"p20990110": 1, "p20990210": 1}
+
+
 def test_a_session_before_its_start_or_after_its_end_is_unmarked(client, db, lead):
     made = ok(_repeat(client, date_from="2099-01-12", date_to="2099-03-01"))
     assert _marked(db, ok(_log(client, day="2099-01-11"))) is None
@@ -233,8 +242,9 @@ def test_a_session_moved_off_the_grant_gives_its_period_back(client, db, lead, c
 
 @pytest.mark.parametrize("period, path", [
     ("p20990110", "period_used.p20990110"), ("state", None), ("p2099011", None), ("p20990110.x", None),
-    ("$where", None), (None, None), (7, None), ("p20990110\n", None)],
-    ids=["a-period", "a-field", "short", "dotted", "operator", "none", "number", "trailing-newline"])
+    ("$where", None), (None, None), (7, None), ("p20990110\n", None),
+    ("p２０９９０１１０", None)],
+    ids=["a-period", "a-field", "short", "dotted", "operator", "none", "number", "trailing-newline", "fullwidth-digits"])
 def test_only_a_period_shaped_mark_becomes_a_field_path(period, path):
     # The period comes from the stored session and is used to build a field path: only "p" and 8 digits is used.
     import asyncio

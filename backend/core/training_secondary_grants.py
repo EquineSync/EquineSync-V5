@@ -197,11 +197,11 @@ def period_of(row: Dict[str, Any], day: Optional[str]) -> Optional[Tuple[str, st
     if target < start:
         return None
     step = PERIOD_MONTHS[recurring["per"]]
+    # Whole steps between the start's month and the day's: never too few (period k + 1 starts in a later month than the
+    # day), and one too many when the day comes before the start's day of the month, so step back while k starts later.
     k = ((target.year - start.year) * 12 + target.month - start.month) // step
     while k > 0 and _add_months(start, k * step) > target:
         k -= 1
-    while _add_months(start, (k + 1) * step) <= target:
-        k += 1
     return _add_months(start, k * step).isoformat(), (_add_months(start, (k + 1) * step) - timedelta(days=1)).isoformat()
 
 
