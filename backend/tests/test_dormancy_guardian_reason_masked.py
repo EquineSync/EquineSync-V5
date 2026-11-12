@@ -18,14 +18,15 @@ from core.provider_dormancy import GUARDIAN_REVOKE_REASON
 from test_provider_dormancy import BARN, GUARD, MINE, OWNER, VET, enabled, guardianship, run, seed  # noqa: F401
 from test_provider_dormancy import h as dormancy_h
 
-GUARD2, STAFF = "do-guard2", "do-staff"
+GUARD2, STAFF, MANAGER = "do-guard2", "do-staff", "do-manager"
 REMOVED = "Removed"
 
 
 def h(uid):
     """The dormancy world's headers, and the second guardian's (kept here: its role map is shared by its own tests)."""
-    if uid == GUARD2:
-        return {"Authorization": "Bearer " + create_token(GUARD2, "parent", BARN), "X-Active-Barn": BARN}
+    if uid in (GUARD2, MANAGER):
+        role = "parent" if uid == GUARD2 else "barn_manager"
+        return {"Authorization": "Bearer " + create_token(uid, role, BARN), "X-Active-Barn": BARN}
     return dormancy_h(uid)
 
 
@@ -125,3 +126,42 @@ def test_the_guardian_who_ended_it_keeps_reading_it_after_their_link_ends(client
     assert _shown(db, GUARD) == GUARDIAN_REVOKE_REASON          # they ended it
     assert _shown(db, GUARD2) == GUARDIAN_REVOKE_REASON         # the minor's guardian now
     assert _shown(db, "do-stranger") == REMOVED                 # anyone else
+
+
+def _manager(db):
+    """A barn manager with no platform role (the world's own staff account is also a platform admin)."""
+    db.users.insert_one({"id": MANAGER, "barn_id": BARN, "role": "barn_manager", "full_name": "Do-Manager",
+                         "email": "do-manager@example.invalid", "email_verified": True, "account_status": "active",
+                         "role_status": "active"})
+    db.account_memberships.insert_one({"id": f"m-{MANAGER}", "user_id": MANAGER, "account_id": BARN, "barn_id": BARN,
+                                       "account_type": "facility", "role": "barn_manager", "role_status": "active",
+                                       "membership_status": "active"})
+
+
+def test_an_adult_owners_dormancy_reason_reads_removed_for_staff_too_so_removed_marks_no_minor(
+        client, isolated_app_database, enabled):
+    """Were only the guardian's code masked, "Removed" on one horse beside the owner's code on the others would mark
+    the horse a minor owns. So barn staff read "Removed" for the adult owner's reason too; the owner side reads its own."""
+    db = isolated_app_database
+    seed(db)
+    _manager(db)
+    assert run(client)["owners_told"] >= 1
+    ended = client.post(f"{MINE}/{VET}/revoke", headers=h(OWNER))   # the adult owner ends the vet on their horses
+    assert ended.status_code == 200, ended.text
+    assert db.horse_access_grants.find_one({"id": "do-g1"})["revoke_reason"] == "owner_revoked_dormant_provider"
+    for uid in (STAFF, MANAGER):
+        got = client.get("/api/horses/do-h1/ledger-access", headers=h(uid))
+        assert got.status_code == 200, (uid, got.text)
+        grant = next(i for i in got.json()["items"] if i["id"] == "do-g1")
+        assert grant["revoke_reason"] == REMOVED, uid
+        assert {s.get("reason") for s in grant["history"] if s.get("event") == "revoked"} == {REMOVED}, uid
+    mine = client.get("/api/horses/do-h1/ledger-access", headers=h(OWNER)).json()
+    assert next(i for i in mine["items"] if i["id"] == "do-g1")["revoke_reason"] == "owner_revoked_dormant_provider"
+
+
+def test_a_plain_barn_manager_reads_removed_for_the_guardians_reason(client, isolated_app_database, enabled):
+    db = isolated_app_database
+    _manager(db)
+    _world(db, client)
+    assert _grant_reasons(client, MANAGER) == (REMOVED, [REMOVED])
+    assert _assignment_reason(client, MANAGER) == REMOVED

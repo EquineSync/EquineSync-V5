@@ -462,9 +462,12 @@ async def owner_view(db, user: Dict[str, Any], horse_id: Optional[str] = None) -
     return out
 
 
-def _guardian_coded(row: Dict[str, Any], field: str, history: bool) -> bool:
-    return row.get(field) == GUARDIAN_REVOKE_REASON or (history and any(
-        isinstance(h, dict) and h.get("reason") == GUARDIAN_REVOKE_REASON for h in row.get("history") or []))
+DORMANCY_REASONS = (OWNER_REVOKE_REASON, GUARDIAN_REVOKE_REASON)
+
+
+def _dormancy_coded(row: Dict[str, Any], field: str, history: bool) -> bool:
+    return row.get(field) in DORMANCY_REASONS or (history and any(
+        isinstance(h, dict) and h.get("reason") in DORMANCY_REASONS for h in row.get("history") or []))
 
 
 async def shown_reasons(db, user: Dict[str, Any], horse: Dict[str, Any], rows: List[Dict[str, Any]], *,
@@ -472,26 +475,38 @@ async def shown_reasons(db, user: Dict[str, Any], horse: Dict[str, Any], rows: L
     """The reason a dormant provider's access was ended, as this reader may see it (the lead, 11 Nov 2026).
 
     ``guardian_revoked_dormant_provider`` says a guardian ended it for a minor owner, so it tells whoever reads it that
-    the horse has a minor owner. It stays as written only for the guardian who ended it (``revoked_by_user_id``) and
-    the minor's other guardians (those deciding for a minor on this horse now, ``_deciders``). Every other reader (a
-    co-owner, barn staff, a share holder) reads the neutral "Removed" the granted view already shows. ``field`` is the
-    row's reason (``revoked_reason`` on an assignment, ``revoke_reason`` on a grant); ``history`` also masks the
-    reason on each history step. Rows are copied, never changed in place; the stored records keep what was written."""
-    if not any(_guardian_coded(r, field, history) for r in rows):
+    the horse has a minor owner. It stays as written only for whoever ended it (``revoked_by_user_id``) and the
+    guardians deciding for a minor owner of this horse now (``_deciders``). ``owner_revoked_dormant_provider`` stays as
+    written for whoever ended it and the horse's owner side (everyone ``_deciders`` names). Every other reader (barn
+    staff, a share holder, a co-owner for the guardian's code) reads the neutral "Removed" the granted view shows, for
+    both codes alike: were only the guardian's masked, "Removed" itself would single out the horse a minor owns.
+    ``field`` is the row's reason (``revoked_reason`` on an assignment, ``revoke_reason`` on a grant); ``history`` also
+    masks the reason on each history step. Rows are copied, never changed in place; the stored records keep what was
+    written."""
+    if not any(_dormancy_coded(r, field, history) for r in rows):
         return rows
     uid = user.get("id")
-    guardians = {gid for gid, minor in (await _deciders(db, horse)).items() if minor}
+    deciders = await _deciders(db, horse)
+    sees = {GUARDIAN_REVOKE_REASON: {gid for gid, minor in deciders.items() if minor},
+            OWNER_REVOKE_REASON: set(deciders)}
+
+    def shown_as(reason: Any, ended_by: Any) -> Any:
+        if reason not in DORMANCY_REASONS or (uid and (uid == ended_by or uid in sees[reason])):
+            return reason
+        return hlg.REMOVED
+
     out = []
     for row in rows:
-        if not _guardian_coded(row, field, history) or (uid and (uid == row.get("revoked_by_user_id") or uid in guardians)):
+        if not _dormancy_coded(row, field, history):
             out.append(row)
             continue
+        ended_by = row.get("revoked_by_user_id")
         shown = dict(row)
-        if shown.get(field) == GUARDIAN_REVOKE_REASON:
-            shown[field] = hlg.REMOVED
+        if field in shown:
+            shown[field] = shown_as(shown.get(field), ended_by)
         if history:
-            shown["history"] = [{**h, "reason": hlg.REMOVED}
-                                if isinstance(h, dict) and h.get("reason") == GUARDIAN_REVOKE_REASON else h
+            shown["history"] = [{**h, "reason": shown_as(h.get("reason"), ended_by)}
+                                if isinstance(h, dict) and h.get("reason") in DORMANCY_REASONS else h
                                 for h in row.get("history") or []]
         out.append(shown)
     return out
