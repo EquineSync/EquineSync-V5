@@ -677,6 +677,7 @@ def test_an_item_already_gone_does_not_skip_the_customers_other_items(client, is
     """A delete that says "no such invoice item" is that item gone, not the customer missing: under a live key the
     rest of the customer's pending items are still deleted (review, 12 Nov 2026)."""
     monkeypatch.setenv("STRIPE_API_KEY", "sk_live_ready")
+    monkeypatch.setenv("STRIPE_LIVE_PORTAL_ENABLED", "true")
     db = isolated_app_database
     user, headers = _owner(client, db)
     gone, fee = sorted([_item(stripe), _item(stripe)])
@@ -808,3 +809,129 @@ def test_a_failure_after_the_account_is_deleted_is_never_reported_as_not_deleted
         pass   # the test client re-raises the server error
     assert _deleted(db, user)
     assert not db.audit_log.find_one({"action": "account.deletion_blocked", "resource_id": user["id"]})
+
+
+# --- lead's money review, 12 Nov 2026 -----------------------------------------------------------------------------------
+
+def test_a_barns_customer_on_a_re_pointed_row_is_never_read_as_the_persons(client, isolated_app_database, stripe):
+    """A plan re-pointed to the buyer's personal workspace (billing_barn_for) carries the facility's customer: the
+    deletion cancels that row's own plan and touches nothing else on the facility's customer."""
+    db = isolated_app_database
+    user, headers = _owner(client, db, customer=None)
+    db.barns.insert_one({"id": "barn_fac", "name": "Facility", "stripe_customer_id": "cus_barn"})
+    mine, theirs = f"sub_{uuid.uuid4().hex[:10]}", f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[mine] = {"id": mine, "customer": "cus_barn", "status": "active"}
+    stripe.subs[theirs] = {"id": theirs, "customer": "cus_barn", "status": "active"}
+    db.subscriptions.insert_one({"id": mine, "stripe_subscription_id": mine, "owner_user_id": user["id"],
+                                 "barn_id": personal_workspace_id(user), "stripe_customer_id": "cus_barn",
+                                 "status": "active", "billing_provider": "stripe", "plan_tier_code": "individual_owner"})
+    session = _open_session(stripe, customer="cus_barn")
+    item = _item(stripe, customer="cus_barn")
+    assert client.post("/api/account/delete", headers=headers, json={"confirm": True}).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [mine]
+    assert stripe.subs[theirs]["status"] == "active" and stripe.sessions[session]["status"] == "open"
+    assert item in stripe.items and stripe.item_deletes == [] and stripe.expires == []
+    assert "subscriptions.list" not in stripe.calls and "sessions.list" not in stripe.calls
+
+
+def test_a_barn_plan_paid_before_its_buyer_was_deleted_and_delivered_late_is_ended_and_alerted(
+        client, isolated_app_database, stripe):
+    """A manager pays for the barn's plan, the webhook is delayed, the manager deletes their account (which never saw
+    the plan), then the event arrives: cancelled, and support is told whatever the timing (lead, 12 Nov 2026)."""
+    db = isolated_app_database
+    now = int(time.time())
+    user = _deleted_owner(client, db, deleted_at=datetime.fromtimestamp(now - 3600, timezone.utc).isoformat())
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_barn", "status": "active"}
+    event = _completed(user, sid, amount=9900, opened=now - 7300, paid=now - 7200)
+    event["data"]["object"]["metadata"]["barn_id"] = "barn_fac"
+    assert client.post("/api/webhook/stripe-subscriptions", json=event).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [sid]
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["status"] == "canceled" and row["canceled_reason"] == "account_deleted"
+    assert row["barn_id"] == "barn_fac" and row["owner_deleted_payment_at"] and row["owner_deleted_amount_cents"] == 9900
+
+
+@pytest.mark.parametrize("kind", ["customer.subscription.created", "customer.subscription.updated"])
+def test_a_barn_plan_the_webhook_never_recorded_is_ended_and_alerted_from_a_subscription_event(
+        client, isolated_app_database, stripe, kind):
+    db = isolated_app_database
+    now = int(time.time())
+    user = _deleted_owner(client, db, deleted_at=datetime.fromtimestamp(now - 3600, timezone.utc).isoformat())
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_barn", "status": "active"}
+    event = {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": kind, "created": now,
+             "data": {"object": {"id": sid, "status": "active", "customer": "cus_barn", "created": now - 7200,
+                                 "metadata": {"barn_id": "barn_fac", "owner_user_id": user["id"],
+                                              "plan_tier_code": "barn_basic"},
+                                 "items": {"data": [{"price": {"id": "price_x", "unit_amount": 9900}}]}}}}
+    assert client.post("/api/webhook/stripe-subscriptions", json=event).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [sid]
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["status"] == "canceled" and row["barn_id"] == "barn_fac" and row["owner_deleted_payment_at"]
+    barn = db.barns.find_one({"id": "barn_fac"}, {"_id": 0, "subscription_id": 1}) or {}
+    assert barn.get("subscription_id") != sid
+
+
+def test_a_recorded_barn_plan_renewing_after_its_buyer_was_deleted_keeps_mains_path(client, isolated_app_database, stripe):
+    db = isolated_app_database
+    now = int(time.time())
+    user = _deleted_owner(client, db, deleted_at=datetime.fromtimestamp(now - 3600, timezone.utc).isoformat())
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_barn", "status": "active"}
+    db.subscriptions.insert_one({"id": sid, "stripe_subscription_id": sid, "owner_user_id": user["id"],
+                                 "barn_id": "barn_fac", "status": "active", "billing_provider": "stripe",
+                                 "plan_tier_code": "barn_basic"})
+    event = {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": "customer.subscription.updated", "created": now,
+             "data": {"object": {"id": sid, "status": "active", "customer": "cus_barn", "created": now - 90 * 86400,
+                                 "metadata": {"barn_id": "barn_fac", "owner_user_id": user["id"],
+                                              "plan_tier_code": "barn_basic"},
+                                 "items": {"data": [{"price": {"id": "price_x", "unit_amount": 9900}}]}}}}
+    # Main's own handling of this synthetic plan is not what is tested here (it may answer 502 for the unknown
+    # price); what is: the deleted-owner check leaves a recorded barn plan to it, with no cancel and no payment mark.
+    client.post("/api/webhook/stripe-subscriptions", json=event)
+    assert stripe.cancels == []
+    assert "owner_deleted_payment_at" not in db.subscriptions.find_one({"stripe_subscription_id": sid})
+
+
+@pytest.mark.parametrize("what", ["checkout", "plan", "item"])
+def test_a_live_key_with_the_switch_off_refuses_before_any_stripe_write(
+        client, isolated_app_database, stripe, monkeypatch, what):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_ready")
+    monkeypatch.delenv("STRIPE_LIVE_PORTAL_ENABLED", raising=False)
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    if what == "checkout":
+        _open_session(stripe)
+    elif what == "plan":
+        sid = f"sub_{uuid.uuid4().hex[:10]}"
+        stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "active"}
+    else:
+        _item(stripe)
+    r = client.post("/api/account/delete", headers=headers, json={"confirm": True})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_cancel_unavailable"
+    assert stripe.expires == [] and stripe.cancels == [] and stripe.item_deletes == []
+    assert not _deleted(db, user)
+
+
+def test_a_live_key_with_the_switch_off_and_nothing_at_stripe_deletes(client, isolated_app_database, stripe,
+                                                                      monkeypatch):
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_ready")
+    monkeypatch.delenv("STRIPE_LIVE_PORTAL_ENABLED", raising=False)
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    assert client.post("/api/account/delete", headers=headers, json={"confirm": True}).status_code == 200
+    assert _deleted(db, user)
+
+
+@pytest.mark.parametrize("status", ["deleted", "disabled"])
+def test_a_refresh_token_of_an_ended_account_never_mints_a_session(client, isolated_app_database, status):
+    """A refresh token a deletion could not revoke is refused at /auth/refresh (money review, 12 Nov 2026)."""
+    db = isolated_app_database
+    email = f"rf_{uuid.uuid4().hex[:8]}@example.com"
+    r = client.post("/api/auth/signup", json={"email": email, "password": "securepass1", "full_name": "Rae Refresh",
+                                              "role": "horse_owner", "tier": "individual_owner",
+                                              **signup_fields("horse_owner")})
+    refresh = r.json()["refresh_token"]
+    db.users.update_one({"id": r.json()["user"]["id"]}, {"$set": {"account_status": status}})
+    assert client.post("/api/auth/refresh", json={"refresh_token": refresh}).status_code == 401

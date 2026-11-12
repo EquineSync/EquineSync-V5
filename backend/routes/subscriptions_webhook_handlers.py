@@ -777,7 +777,12 @@ async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_sub
     deleted_at = _iso_to_dt(owner.get("deleted_at"))
     # A payment after the deletion needs evidence of a payment: a paid checkout, or an active subscription. A trialing,
     # incomplete or past-due plan is ended all the same, but support is not told a payment was taken.
-    paid_after = paid and (deleted_at is None or not charged_ts or _began_after_deletion(owner, charged_ts))
+    paid_late = paid and (deleted_at is None or not charged_ts or _began_after_deletion(owner, charged_ts))
+    # A barn's plan (the session's barn is not the buyer's own workspace) is alerted whenever a payment was taken,
+    # whatever the timing: the payer is gone, and support makes the barn whole (lead, 12 Nov 2026; the founder may
+    # overturn it). The reason still says when the payment came.
+    facility = barn_id != billing_workspace.personal_workspace_id(owner)
+    paid_after = paid_late or (paid and facility)
     # Already ended by us (an earlier event for the same plan; Stripe does not order them): no second cancel, rewrite
     # or audit row (money review, 12 Nov 2026). Only what the earlier event could not know is added: the amount, which
     # only the checkout event carries, when a subscription event arrived first.
@@ -788,8 +793,8 @@ async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_sub
         if paid_after and amount_cents is not None and local.get("owner_deleted_amount_cents") is None:
             await db.subscriptions.update_one(
                 {"stripe_subscription_id": stripe_subscription_id},
-                {"$set": {"owner_deleted_amount_cents": amount_cents, "canceled_reason": "owner_deleted_before_payment",
-                          "updated_at": now},
+                {"$set": {"owner_deleted_amount_cents": amount_cents, "updated_at": now,
+                          **({"canceled_reason": "owner_deleted_before_payment"} if paid_late else {})},
                  "$min": {"owner_deleted_payment_at": now}})
         return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
     base = {"id": stripe_subscription_id, "stripe_subscription_id": stripe_subscription_id, "barn_id": barn_id,
@@ -833,7 +838,7 @@ async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_sub
               "ended_at": now if ours else (_ts_to_iso(seen.get("ended_at")) or canceled_at),
               "cancel_at_period_end": False}
     if ours:
-        fields["canceled_reason"] = "owner_deleted_before_payment" if paid_after else "account_deleted"
+        fields["canceled_reason"] = "owner_deleted_before_payment" if paid_late else "account_deleted"
     await db.subscriptions.update_one(
         {"stripe_subscription_id": stripe_subscription_id},
         {"$set": fields,
@@ -979,10 +984,17 @@ async def _h_subscription_created(db, event):
     # Only a plan that began after the deletion (a checkout paid after it): an older plan of a deleted owner, such as
     # a facility's plan bought before 12 Nov by a manager since deleted, is never ended by a renewal event (money
     # review, 12 Nov 2026: another person never changes someone's billing).
+    # Or a barn's plan this handler has never recorded (its checkout webhook was delayed past the buyer's deletion,
+    # which therefore never saw it): ended and alerted like a late checkout (lead, 12 Nov 2026). A barn plan already
+    # recorded here is an older plan and keeps main's path.
+    session_barn = (existing or {}).get("barn_id") or metadata.get("barn_id")
+    unseen_barn_plan = owner and not existing and session_barn and \
+        session_barn != billing_workspace.personal_workspace_id(owner)
     if owner and (obj.get("status") or "").strip().lower() in _DELETED_OWNER_CHARGING and \
-            _began_after_deletion(owner, obj.get("created")):
+            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan):
         return await _cancel_for_deleted_owner(
-            db, owner=owner, barn_id=barn_id, stripe_subscription_id=stripe_subscription_id,
+            db, owner=owner, barn_id=session_barn if unseen_barn_plan else barn_id,
+            stripe_subscription_id=stripe_subscription_id,
             plan_tier_code=normalize_plan_code(metadata.get("plan_tier_code")) or (existing or {}).get("plan_tier_code"),
             customer=_ref_id(obj.get("customer")), amount_cents=None, charged_ts=obj.get("created"),
             paid=(obj.get("status") or "").strip().lower() == "active")
@@ -1072,10 +1084,17 @@ async def _h_subscription_updated(db, event):
     # Only a plan that began after the deletion (a checkout paid after it): an older plan of a deleted owner, such as
     # a facility's plan bought before 12 Nov by a manager since deleted, is never ended by a renewal event (money
     # review, 12 Nov 2026: another person never changes someone's billing).
+    # Or a barn's plan this handler has never recorded (its checkout webhook was delayed past the buyer's deletion,
+    # which therefore never saw it): ended and alerted like a late checkout (lead, 12 Nov 2026). A barn plan already
+    # recorded here is an older plan and keeps main's path.
+    session_barn = (local or {}).get("barn_id") or metadata.get("barn_id")
+    unseen_barn_plan = owner and not local and session_barn and \
+        session_barn != billing_workspace.personal_workspace_id(owner)
     if owner and (obj.get("status") or "").strip().lower() in _DELETED_OWNER_CHARGING and \
-            _began_after_deletion(owner, obj.get("created")):
+            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan):
         return await _cancel_for_deleted_owner(
-            db, owner=owner, barn_id=barn_id, stripe_subscription_id=stripe_subscription_id,
+            db, owner=owner, barn_id=session_barn if unseen_barn_plan else barn_id,
+            stripe_subscription_id=stripe_subscription_id,
             plan_tier_code=normalize_plan_code(metadata.get("plan_tier_code")) or (local or {}).get("plan_tier_code"),
             customer=_ref_id(obj.get("customer")), amount_cents=None, charged_ts=obj.get("created"),
             paid=(obj.get("status") or "").strip().lower() == "active")

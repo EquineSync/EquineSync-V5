@@ -77,6 +77,9 @@ FACILITY_PLAN_MESSAGE = ("You pay for your barn's EquineSync plan, so your accou
 CANCEL_UNAVAILABLE_MESSAGE = ("Your plan can't be cancelled in the app right now, so your account was not deleted. Email "
                               "support@equine-sync.com to cancel your plan and delete your account.")
 REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE = "subscription_cancel_unavailable"
+# The same refusal when there is no plan to cancel but an open checkout or a pending invoice item to close.
+STRIPE_CHANGES_UNAVAILABLE_MESSAGE = ("Your account has billing items we can't close in the app right now, so it was not "
+                                      "deleted. Email support@equine-sync.com to delete your account.")
 # The same two refusals as read on the page before the person has tried anything (money review, 12 Nov 2026).
 FACILITY_PLAN_CHECK_MESSAGE = ("You pay for your barn's EquineSync plan, so your account can't be deleted yet. Email "
                                "support@equine-sync.com to move the barn's billing or end its plan, then delete your "
@@ -228,8 +231,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if other_mode and not key_live:
             raise StripeUnresolved(other_mode[0]["stripe_subscription_id"])
         rows = {r["stripe_subscription_id"]: r for r in local["stripe_rows"] if r not in other_mode}
-        customers = {c for c in [(barn or {}).get("stripe_customer_id")]
-                     + [r.get("stripe_customer_id") for r in rows.values() if r.get("barn_id") == personal] if c}
+        # The person's customers: the personal barn's own, and a personal row's customer that no other barn carries.
+        # A row re-pointed to the personal workspace (billing_barn_for) can carry a facility's customer, stamped on
+        # that barn; its subscriptions, checkouts and pending items are the barn's, never the person's (lead, 12 Nov
+        # 2026). Such a row's own plan is still read below by its subscription id and cancelled as the person's.
+        own = (barn or {}).get("stripe_customer_id")
+        customers = {own} if own else set()
+        for c in {r.get("stripe_customer_id") for r in rows.values() if r.get("barn_id") == personal} - {own, None}:
+            if await db.barns.find_one({"stripe_customer_id": c, "id": {"$ne": personal}}, {"_id": 1}) or \
+                    await db.subscriptions.find_one({"stripe_customer_id": c, "barn_id": {"$ne": personal}}, {"_id": 1}):
+                logger.info("account deletion: customer %s belongs to another barn; not read as %s's", c, user.get("id"))
+                continue
+            customers.add(c)
         if not rows and not customers:
             return {**local, "stripe": [], "facility": [], "stripe_read": False, "open_checkouts": [], "customers": [],
                     "key_live": key_live}
@@ -390,6 +403,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                  user.get("id"))
                 raise StripeReadFailed(str(exc)) from exc
         return removed
+
+    async def _has_pending_items(customers) -> bool:
+        """Whether any of these customers has a pending invoice item (read only, one item per customer)."""
+        if not customers:
+            return False
+        try:
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        except Exception as exc:
+            raise StripeUnresolved(str(exc)) from exc
+        for customer in customers:
+            try:
+                page = client.v1.invoice_items.list(params={"customer": customer, "pending": True, "limit": 1})
+            except Exception as exc:
+                if _stripe_says_missing(exc):
+                    continue
+                raise StripeReadFailed(str(exc)) from exc
+            if stripe_value(page, "data", []):
+                return True
+        return False
 
     async def _cancel_at_stripe(sub: Dict[str, Any], user: Dict[str, Any], request: Request,
                                 already_cancelled: int = 0) -> Dict[str, Any]:
@@ -559,6 +591,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if billing["store"] and not body.acknowledge_store_subscription:
             raise HTTPException(409, {"code": REASON_STORE_SUBSCRIPTION_ACK, "message": STORE_ACK_MESSAGE,
                                       "store_subscriptions": billing["summary"]["store_subscriptions"]})
+        # Under a live key the self-service switch is checked once, before the first write at Stripe, whenever there
+        # is anything to change there (an open checkout, a plan, a pending item): a refusal then changes nothing
+        # (lead, 12 Nov 2026).
+        if billing["stripe_read"] and not stripe_live_session_enabled("portal"):
+            try:
+                anything = bool(billing["open_checkouts"] or billing["stripe"]) or \
+                    await _has_pending_items(billing["customers"])
+            except (StripeReadFailed, StripeUnresolved):
+                anything = True
+            if anything:
+                await audit.record(
+                    action="account.deletion_blocked", user=user, request=request, resource_type="user",
+                    resource_id=user["id"], outcome="denied",
+                    metadata={"reason_code": REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE, "step": "before_stripe_writes"},
+                )
+                raise HTTPException(409, {"code": REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE,
+                                          "message": CANCEL_UNAVAILABLE_MESSAGE if billing["stripe"]
+                                          else STRIPE_CHANGES_UNAVAILABLE_MESSAGE, "plans_cancelled": 0})
         if billing["stripe_read"]:
             billing = await read("expire")
             if billing["facility"]:
