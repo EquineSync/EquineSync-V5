@@ -195,10 +195,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # Without a live or test secret key the mode rule below cannot be applied: never treat a row as another
             # mode's because the key is missing or unrecognised (money review, 12 Nov 2026).
             raise StripeReadFailed(f"no usable Stripe key ({key_mode})")
-        # A row recorded in the other mode (provider_livemode, written by the webhook since P01-F) is not this
-        # environment's plan: this key can neither see nor cancel it.
-        rows = {r["stripe_subscription_id"]: r for r in local["stripe_rows"]
-                if not isinstance(r.get("provider_livemode"), bool) or r["provider_livemode"] == key_live}
+        # A row recorded in the other mode (provider_livemode, written by the webhook since P01-F) cannot be read with
+        # this key. Leaving it out is safe only under a LIVE key: a test plan never charges real money. Under a test
+        # key a live row may be a plan that still bills a real card, so it is not guessed (lead, 12 Nov 2026).
+        other_mode = [r for r in local["stripe_rows"]
+                      if isinstance(r.get("provider_livemode"), bool) and r["provider_livemode"] != key_live]
+        if other_mode and not key_live:
+            raise StripeUnresolved(other_mode[0]["stripe_subscription_id"])
+        rows = {r["stripe_subscription_id"]: r for r in local["stripe_rows"] if r not in other_mode}
         barn = await db.barns.find_one({"id": personal}, {"_id": 0, "stripe_customer_id": 1}) if personal else None
         customers = {c for c in [(barn or {}).get("stripe_customer_id")]
                      + [r.get("stripe_customer_id") for r in rows.values() if r.get("barn_id") == personal] if c}
@@ -231,11 +235,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
             except StripeReadFailed:
                 raise
             except Exception as exc:
-                if _stripe_says_missing(exc):
-                    # A customer Stripe no longer has holds no plan that can charge; its subscriptions named by rows
-                    # are still read one by one below.
+                if _stripe_says_missing(exc) and key_live:
+                    # Under a live key, a customer Stripe has no record of holds no plan that can charge real money
+                    # (it was deleted, or it is a test customer); its subscriptions named by rows are still read one
+                    # by one below. Under a test key a live customer also answers "no such", so that is not guessed.
                     logger.info("account deletion: Stripe has no customer %s for %s", customer, user.get("id"))
                     continue
+                if _stripe_says_missing(exc):
+                    raise StripeUnresolved(customer) from exc
                 logger.exception("account deletion: Stripe could not be read for %s", user.get("id"))
                 raise StripeReadFailed(str(exc)) from exc
         for sid in sorted(set(rows) - set(seen)):

@@ -503,13 +503,28 @@ def test_an_admin_deletion_waits_when_stripe_cannot_be_read(client, isolated_app
 
 # --- a definite "no such" from Stripe, and the key's mode (lead, 12 Nov 2026) ----------------------------------------
 
-def test_a_customer_stripe_no_longer_has_does_not_block_an_account_with_no_plan(client, isolated_app_database, stripe):
+def test_under_a_live_key_a_customer_stripe_no_longer_has_does_not_block_an_account_with_no_plan(
+        client, isolated_app_database, stripe, monkeypatch):
+    """Under a live key a missing customer is deleted or a test customer: neither can charge real money."""
     db = isolated_app_database
     user, headers = _owner(client)
     db.barns.update_one({"id": personal_workspace_id(user)}, {"$set": {"stripe_customer_id": "cus_gone"}}, upsert=True)
     stripe.missing_customers.add("cus_gone")
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_ready")
     assert _check(client, headers)["decision"] == "allow"
     assert _delete(client, headers).status_code == 200 and _deleted(db, user)
+
+
+def test_under_a_test_key_a_customer_stripe_reports_missing_is_not_guessed(client, isolated_app_database, stripe):
+    """A live customer answers "no such" to a test key, and its plan may still bill a real card (lead, 12 Nov 2026)."""
+    db = isolated_app_database
+    user, headers = _owner(client)
+    db.barns.update_one({"id": personal_workspace_id(user)}, {"$set": {"stripe_customer_id": "cus_live"}}, upsert=True)
+    stripe.missing_customers.add("cus_live")
+    assert _check(client, headers)["reason_code"] == "subscription_state_unresolved"
+    r = _delete(client, headers)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unresolved"
+    assert "Email support@equine-sync.com" in r.json()["detail"]["message"] and not _deleted(db, user)
 
 
 def test_a_plan_stripe_has_no_record_of_in_this_keys_own_mode_cannot_charge(client, isolated_app_database, stripe):
@@ -537,13 +552,28 @@ def test_a_missing_plan_whose_mode_is_not_recorded_is_not_guessed(client, isolat
     assert not _deleted(db, user)
 
 
-def test_a_row_recorded_in_the_other_mode_is_not_read_with_this_key(client, isolated_app_database, stripe):
+def test_under_a_test_key_a_live_row_refuses_rather_than_being_left_out(client, isolated_app_database, stripe):
+    """A live plan cannot be read with a test key and may still bill a real card: support decides (lead, 12 Nov 2026)."""
     db = isolated_app_database
     user, headers = _owner(client)
     sid = _plan(db, stripe, user, customer="cus_live_elsewhere", local={"provider_livemode": True})
     del stripe.subs[sid]
+    assert _check(client, headers)["reason_code"] == "subscription_state_unresolved"
+    r = _delete(client, headers)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "subscription_state_unresolved"
+    assert stripe.cancels == [] and not _deleted(db, user)
+
+
+def test_under_a_live_key_a_test_row_is_left_out_and_the_deletion_goes_ahead(
+        client, isolated_app_database, stripe, monkeypatch):
+    """A test plan never charges real money, so a live environment leaves it out."""
+    db = isolated_app_database
+    user, headers = _owner(client)
+    sid = _plan(db, stripe, user, customer="cus_test_elsewhere", local={"provider_livemode": False})
+    del stripe.subs[sid]
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_ready")
     assert _delete(client, headers).status_code == 200
-    assert sid not in stripe.retrieves and stripe.cancels == []
+    assert sid not in stripe.retrieves and stripe.cancels == [] and _deleted(db, user)
 
 
 def test_a_stripe_outage_on_a_single_plan_read_says_try_again(client, isolated_app_database, stripe):
