@@ -26,9 +26,16 @@ let webpackConfig = {
   eslint: {
     configure: {
       extends: ["plugin:react-hooks/recommended"],
+      // react-scripts 5 lints with eslint-config-react-app/base only, which has no check for undefined names, so a
+      // name read but never declared compiled and threw at run time (the Billing page for every cancelled or
+      // past-due plan, #1421; provider recurring invoices). The build now fails on one. es2020 and node declare the
+      // globals the app uses (globalThis, BigInt, process.env).
+      env: { browser: true, es2020: true, node: true },
       rules: {
         "react-hooks/rules-of-hooks": "error",
         "react-hooks/exhaustive-deps": "warn",
+        "no-undef": "error",
+        "react/jsx-no-undef": "error",
       },
     },
   },
