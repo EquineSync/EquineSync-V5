@@ -78,7 +78,7 @@ async def owner_barns(db, user: Dict[str, Any], roles: Iterable[str]) -> List[Di
     from core.tenancy import find_barn_doc, resolve_barn_id
     roles = set(roles)
     active = resolve_barn_id(user)
-    entries = await barns_for(db, user)
+    entries = await barns_for(db, user, strict=True)
     out: Dict[str, Dict[str, Any]] = {}
     for entry in entries:
         barn_id = entry.get("barn_id")

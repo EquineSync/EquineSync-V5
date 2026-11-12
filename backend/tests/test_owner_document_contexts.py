@@ -233,9 +233,15 @@ def test_on_a_membership_read_that_fails_shows_nothing_rather_than_one_barn_as_e
     async def scenario(db, api):
         await other_barns(db)
 
-        async def unreadable(db, user):
-            raise RuntimeError("memberships unreadable")
-        monkeypatch.setattr("core.active_barn.barns_for", unreadable)
+        collection = type(db.account_memberships)
+        real_find = collection.find
+
+        def unreadable(self, *args, **kwargs):
+            if self.name == "account_memberships":           # where a store timeout surfaces; nothing else fails
+                raise RuntimeError("memberships unreadable")
+            return real_find(self, *args, **kwargs)
+        assert len((await call(db, "owner")).json()["barns"]) == 2          # readable: home and West
+        monkeypatch.setattr(collection, "find", unreadable)
         r = await call(db, "owner")
         assert r.status_code == 503
         assert r.json()["detail"].startswith("We couldn't read all of your barns")
