@@ -995,7 +995,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             await _refuse_different_owners(current_target, current_source or source)   # as the two stand now
             if moving and await a_minor_would_come_across(db, current_target, current_source or source):
                 raise HTTPException(409, {"code": "horse_merge_minor_owner", "message": "The other profile's owner is a minor, so they can't come across in a merge."})
-            if moving and agreed is not None:   # the urgent change, read again where it can't change before the commit
+            if moving and agreed is not None:   # the urgent change, read again at the transaction's snapshot
                 now_urgent = await horse_merge_preview.other_urgent_change(
                     db, agreed.get("own_care_plan_stays") is True, current_source or source, session=session)
                 if horse_merge_preview.urgent_change_key(now_urgent) != horse_merge_preview.urgent_change_key(urgent):
