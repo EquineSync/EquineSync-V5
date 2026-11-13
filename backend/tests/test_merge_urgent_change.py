@@ -55,9 +55,9 @@ def _routine(client, horse, amount):
     assert r.status_code == 200 and r.json()["instruction_review"]["recorded"] is True, r.text
 
 
-def _urgent(client, horse, reason=REASON, feeding=None):
+def _urgent(client, horse, reason=REASON):
     r = client.post(f"/api/horse-ledger/{horse}/care-plan-changes", headers=_headers("urg_mgr", "barn_manager"),
-                    json={"reason": reason, "sections": {"feeding": feeding or {"soaking": True}}, "urgent": True})
+                    json={"reason": reason, "sections": {"feeding": {"soaking": True}}, "urgent": True})
     assert r.status_code == 200, r.text
 
 
@@ -157,11 +157,12 @@ def test_a_change_made_after_the_preview_refuses_the_stale_merge(client, isolate
     db = isolated_app_database
     _seed(db)
     _urgent(client, "h_dup")
-    noon = {"$set": {"created_at": "2026-11-13T18:00:00+00:00"}}   # one instant, so a midnight can't split the dates
-    db.care_instruction_changes.update_many({"horse_id": "h_dup"}, noon)
+    noon = "2026-11-13T18:00:00+00:00"   # one instant, so a midnight can't split the dates
+    db.care_instruction_changes.update_many({"horse_id": "h_dup"}, {"$set": {"created_at": noon}})
     first = _preview(client)
-    _urgent(client, "h_dup", feeding={"hay": "soaked"})   # a new change in the same words: feeding, the same reason, day
-    db.care_instruction_changes.update_many({"horse_id": "h_dup"}, noon)
+    # A new change in the same words (the same paths, reason and instant): only its id and version differ.
+    was = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True}, {"_id": 0})
+    db.care_instruction_changes.insert_one({**was, "id": "cic_again", "version": was["version"] + 1})
     second = _preview(client)["other_urgent_change"]
     assert {k: second[k] for k in ("what", "reason", "changed_at")} == {k: first["other_urgent_change"][k] for k in ("what", "reason", "changed_at")}
     assert second["change_version"] == first["other_urgent_change"]["change_version"] + 1
