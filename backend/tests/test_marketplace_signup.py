@@ -68,24 +68,26 @@ def test_signup_rider_active():
     assert r.json()["user"]["role_status"] == "active"
 
 
-def test_signup_trainer_pending_review():
+# Founder, 12 Nov 2026 (supersedes FD-2026-09-09-07): no public sign-up role is
+# held for review. Trainers, barn owners and providers start active.
+def test_signup_trainer_active_at_once():
     r = requests.post(f"{API}/auth/signup", json=_payload("trainer"), timeout=15)
     assert r.status_code == 200, r.text
-    assert r.json()["user"]["role_status"] == "pending_review"
+    assert r.json()["user"]["role_status"] == "active"
 
 
-def test_signup_barn_owner_pending_review():
+def test_signup_barn_owner_active_at_once():
     r = requests.post(f"{API}/auth/signup", json=_payload("barn_owner"), timeout=15)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["user"]["role_status"] == "pending_review"
-    assert body.get("token")  # still issued — banner UX, not blocked
+    assert body["user"]["role_status"] == "active"
+    assert body.get("token")
 
 
-def test_signup_service_provider_pending_review():
+def test_signup_service_provider_active_at_once():
     r = requests.post(f"{API}/auth/signup", json=_payload("service_provider"), timeout=15)
     assert r.status_code == 200, r.text
-    assert r.json()["user"]["role_status"] == "pending_review"
+    assert r.json()["user"]["role_status"] == "active"
 
 
 def test_signup_rejects_unknown_role():
@@ -145,7 +147,7 @@ def test_checkout_paid_returns_stripe_url():
     """Phase 15.G: legacy /api/membership/checkout returns 410 Gone.
     Paid checkout now flows through /api/subscriptions/checkout.
     """
-    p = _payload("horse_owner", tier="owner_rider")
+    p = _payload("horse_owner", tier="individual_owner")   # the gated owner plan; "free" is refused
     r = requests.post(f"{API}/auth/signup", json=p, timeout=15)
     assert r.status_code == 200
     token = r.json()["token"]

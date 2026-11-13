@@ -58,6 +58,8 @@ def version_of(order: Optional[Mapping[str, Any]]) -> int:
 
 async def revise_restrictions(db, horse: Mapping[str, Any], user: Mapping[str, Any], body: Mapping[str, Any]) -> Dict[str, Any]:
     from core import care_lifecycle as cl
+    from core.horse_scope import refuse_merged   # FF-06-R005: a new version of the restrictions is a new fact
+    await refuse_merged(db, dict(user), dict(horse))
     order = await cl.current_stall_rest(db, horse["id"])
     if not order:
         raise HTTPException(409, {"code": "stall_rest_not_active", "message": "This horse is not on stall rest."})

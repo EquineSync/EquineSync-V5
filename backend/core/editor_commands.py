@@ -200,10 +200,19 @@ def identity(user, adapter, action, request_id):
     return {"_id": version(values), **values}
 
 
+# Fields a completed receipt no longer serves for an adapter, though older stored results may hold them (receipts
+# are kept, not rewritten). P2 (lead, 12 Nov 2026): a provider's client-request receipt carried the delivery result,
+# "not_sent" for a held minor, which told the provider the address was a minor's account.
+RECEIPT_RESULT_WITHHELD = {"provider_client_editor": frozenset({"mail_status"})}
+
+
 def receipt_view(row, *, not_applied_validated=False):
     out = {key: row[key] for key in ("state", "request_id", "adapter", "action")}
     if row["state"] == "completed":
-        out["result"] = row["result"]
+        withheld = RECEIPT_RESULT_WITHHELD.get(row.get("adapter"))
+        result = row["result"]
+        out["result"] = ({k: v for k, v in result.items() if k not in withheld}
+                         if withheld and isinstance(result, dict) else result)
     elif not_applied_validated and row["state"] == "rejected" and row.get("rejection_code") == _NOT_APPLIED_CODE:
         _not_applied_rejection(row)
         out.update(rejection_code=_NOT_APPLIED_CODE, retry_with_new_request=True,

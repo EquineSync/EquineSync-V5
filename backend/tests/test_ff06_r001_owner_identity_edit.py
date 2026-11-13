@@ -159,7 +159,7 @@ def test_a_change_the_trial_would_refuse_is_refused_here_too(client, isolated_ap
     from fastapi import HTTPException
     from core import limited_trial
 
-    def expired(user):
+    async def expired(db, user):
         raise HTTPException(402, "Trial over")
 
     monkeypatch.setattr(limited_trial, "require_write_allowed", expired)

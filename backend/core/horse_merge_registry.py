@@ -92,6 +92,14 @@ KEYED_BY_HORSE: Dict[str, Dict] = {
 ONE_PER_HORSE: Tuple[str, ...] = ("horse_care_profiles", "horse_owner_visibility_policy", "horse_facility_care_authority",
                                   "horse_profile_creators",
                                   "care_instruction_heads")
+# Records that describe one another and are decided together, never apart: a care plan and its versioned instruction
+# history (the lead, 12 Nov 2026, option b). The plan moves when the kept horse has none; the history (head, changes,
+# needs) only when the kept horse has neither (core/horse_merge_preview.care_plan_decision).
+ONE_PER_HORSE_UNITS: Tuple[Tuple[str, ...], ...] = (("horse_care_profiles", "care_instruction_heads"),)
+CARE_PLAN_UNIT: Tuple[str, ...] = ONE_PER_HORSE_UNITS[0]
+# A unit member's rows across every barn (a care plan is one per horse wherever it was written, and keeps the barn it was
+# last edited in); members not named here are this barn's (an instruction history starts again in a new barn).
+HELD_IN_ANY_BARN: Tuple[str, ...] = ("horse_care_profiles",)
 # A versioned care instruction moves whole, with its head.
 FOLLOWS_HEAD: Tuple[str, ...] = ("care_instruction_changes", "care_instruction_reviews")
 # collection: the message, the filter that means it's open, and where it isn't the usual barn_id and horse_id.
