@@ -344,8 +344,10 @@ def register_lifecycle(app, *, send_nudges):
             await db.subscription_invoices.create_index("stripe_invoice_id", unique=True)
             await db.payments.create_index("stripe_payment_intent_id", unique=True)
             # core.paywall_gate._ever_paid reads an account's payments by barn_id and status on /auth/me and on each
-            # guarded horse write of an unconverted limited-trial account. Not unique; created if missing.
-            await db.payments.create_index([("barn_id", 1), ("status", 1)], name="barn_id_status")
+            # guarded horse write of an unconverted limited-trial account. Not unique; created if missing. It keeps
+            # MongoDB's default name, so the same index made by hand or by Atlas is found, not refused as a conflict
+            # (this block stops a production start when a create fails).
+            await db.payments.create_index([("barn_id", 1), ("status", 1)])
             # FF-01-R010: one open pending purchase per buyer, package and rider, so
             # two clicks that race reuse one row and one Checkout Session.
             await db.trainer_package_purchases.create_index(

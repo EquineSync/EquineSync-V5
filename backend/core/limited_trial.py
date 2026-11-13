@@ -155,7 +155,8 @@ async def _plan_read(user: Optional[Dict[str, Any]], read):
         logger.exception("limited trial: the store did not answer for the plan of user %s", (user or {}).get("id"))
         raise PlanCheckUnavailable() from error
     except Exception as error:
-        # Not a store failure: it will repeat for this account until someone fixes the data or the code.
+        # Not a store failure: it will repeat for this account until someone fixes the data or the code. Neither read
+        # raises an HTTPException today; one that began to (a refusal of its own) would be reported as this fault.
         logger.exception("limited trial: PLAN CHECK FAULT for user %s (%s); a retry will not cure it",
                          (user or {}).get("id"), type(error).__name__)
         raise PlanCheckFailed() from error
