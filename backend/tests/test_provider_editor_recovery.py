@@ -79,15 +79,21 @@ def test_a_receipt_stored_before_p2_no_longer_serves_the_mail_result(monkeypatch
     back, or repeating the command, serves the result without it."""
     async def run(c,db,actor):
         await world(c,db,actor,monkeypatch)
-        assert (await command(c,'provider_client_editor','create',{'email':'owner@example.com'})).status_code==200
+        base=(await c.get('/api/editor-sources/provider_client_editor',params={'subject_id':'provider-dashboard'})).json()['source_version']
+        body={'request_id':'provider-request','base_version':base,
+              'context':{'subject_id':'provider-dashboard','source_version':'everyday-editor:v1'},
+              'data':{'email':'owner@example.com'}}
+        assert (await c.post('/api/editor-commands/provider_client_editor/create',json=body)).status_code==200
         await provider_client_requests.drain_deliveries()
         receipt=identity(actor,'provider_client_editor','create','provider-request')
-        await db.registered_editor_command_receipts.update_one(receipt,{'$set':{'result.mail_status':'not_sent'}})
+        seeded=await db.registered_editor_command_receipts.update_one(receipt,{'$set':{'result.mail_status':'not_sent'}})
+        assert seeded.modified_count==1
         read=await c.get('/api/editor-commands/provider_client_editor/create/provider-request')
         assert read.status_code==200 and read.json()['state']=='completed',read.text
         assert 'mail_status' not in read.json()['result'] and read.json()['result']['id'],read.text
-        again=await command(c,'provider_client_editor','create',{'email':'owner@example.com'})
-        assert 'mail_status' not in (again.json().get('result') or {}),again.text
+        again=await c.post('/api/editor-commands/provider_client_editor/create',json=body)   # the same command again
+        assert again.status_code==200 and again.json()['state']=='completed',again.text
+        assert 'mail_status' not in again.json()['result'] and again.json()['result']['id'],again.text
     scenario(run)
 
 def test_client_request_editor_source_reads_the_same_for_every_address(monkeypatch):
