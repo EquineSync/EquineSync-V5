@@ -1078,8 +1078,9 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             status = error.status_code if isinstance(error, HTTPException) else 422
             detail = error.detail if isinstance(error, HTTPException) else "Review the required fields."
             message = detail if isinstance(detail, str) else (detail.get("message") if isinstance(detail, dict) else None)
-            # A rate refusal keeps its wait (Retry-After, and the seconds in the body for the screen), as the onboarding
-            # commands' refusals do (core/onboarding_commands._rejected); nothing else from the detail is passed on.
+            # A rate refusal keeps its wait: Retry-After, and the seconds in the body for the screen. (The onboarding
+            # commands' refusals, core/onboarding_commands._rejected, keep the header only.) Nothing else from the
+            # detail is passed on.
             wait = detail.get("retry_after_seconds") if isinstance(detail, dict) else None
             extra = {"retry_after_seconds": wait} if status == 429 and isinstance(wait, int) and wait > 0 else {}
             raise HTTPException(status, {"code": "editor_command_rejected", "message": message or "Review the current requirements before trying again.", **extra},

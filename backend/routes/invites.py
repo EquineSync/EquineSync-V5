@@ -182,8 +182,10 @@ def build_router(
                     "ttl_days": ttl_days,
                 },
             )
-            if mail.get("status") == "error":
-                await outbound_invites.release(db, claim)   # the provider refused it: nothing went, nothing counts
+            # The provider refused it (an error, or a sandbox that would not take this address): nothing went,
+            # nothing counts. A timeout or 5xx is "unknown" and stays counted (mailer preserve_ambiguity).
+            if mail.get("status") in ("error", "sandbox"):
+                await outbound_invites.release(db, claim)
             await db.invites.update_one(
                 barn_filter(user, {"id": invite["id"]}),
                 {"$push": {"sends": {"at": _iso(_now_utc()),
@@ -246,7 +248,7 @@ def build_router(
                     "ttl_days": ttl_days,
                 },
             )
-            if mail.get("status") == "error":
+            if mail.get("status") in ("error", "sandbox"):   # as on create
                 await outbound_invites.release(db, claim)
             await db.invites.update_one(
                 scope,

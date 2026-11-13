@@ -132,8 +132,10 @@ async def send(
             # A timeout, 5xx, empty/malformed response or unknown exception may
             # follow provider acceptance. Do not authorize a blind resend.
             status = ('sandbox' if sandbox else 'error') if rejected else 'unknown'
-            logger.warning('[mailer] send outcome=%s to=%s subject=%s error_type=%s',
-                           status, masked_to, subject, type(e).__name__)
+            # The provider's status code tells a bad key (401/403) from a bad address (422); never the message,
+            # which can hold the address.
+            logger.warning('[mailer] send outcome=%s to=%s subject=%s error_type=%s provider_status=%s',
+                           status, masked_to, subject, type(e).__name__, getattr(e, 'code', None))
             return {'status': status, 'dev': bool(rejected and sandbox)}
         logger.warning("[mailer] send failed to=%s subject=%s error=%s", masked_to, subject, msg)
         return {"status": "sandbox" if sandbox else "error", "error": msg, "dev": sandbox}

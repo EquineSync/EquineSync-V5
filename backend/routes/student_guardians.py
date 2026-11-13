@@ -509,7 +509,7 @@ def build_router(
                 "ttl_days": ttl_days,
             },
         )
-        if mail.get("status") == "error":
+        if mail.get("status") in ("error", "sandbox"):   # a definite refusal (error or sandbox) is given back, as in routes/invites.py
             await outbound_invites.release(db, claim)
         await db.invites.update_one(
             {"id": invite["id"]},

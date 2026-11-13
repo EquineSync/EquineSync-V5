@@ -83,7 +83,7 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
             html=(f"<p>{shown} has your horse on EquineSync and would like you to review its details.</p>"
                   f"<p><a href=\"{accept_url}\">Accept the invitation</a>. Sign in, or create a free account, with this "
                   f"email address. The link works once and expires in {links.EXPIRES_DAYS} days.</p>"))
-        if mail.get("status") == "error":
+        if mail.get("status") in ("error", "sandbox"):   # a definite refusal (error or sandbox) is given back, as in routes/invites.py
             await outbound_invites.release(db, claim)
         await db[links.COLLECTION].update_one({"id": row["id"]}, {"$push": {"sends": {"at": row["created_at"],
                                                                                       "status": mail.get("status")}}})
