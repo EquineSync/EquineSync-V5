@@ -173,3 +173,41 @@ def test_the_editor_commands_answer_alike(_require_mongo):
 def test_the_shared_projection_drops_the_token_hash_and_the_account_id():
     from core.invitation_operations import RESPONSE_PROJECTION
     assert RESPONSE_PROJECTION == {"_id": 0, "token_hash": 0, "existing_user_id": 0, "accepted_existing_user": 0}
+
+
+@pytest.mark.requires_mongo
+def test_the_editor_source_version_holds_only_what_the_sender_may_see(_require_mongo):
+    """The sender receives a hash of the barn's invitation rows (source_version). The hidden fields are left out of
+    it, so a sender who rebuilds a row can't test the hash for them; resend's own version check reads the same way,
+    so a row written before this change still resends."""
+    from test_onboarding_recovery_commands import actor, run_db, setup_app
+    from test_workspace_editor_commands import command, source
+
+    async def check(db):
+        user = actor()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_app(db, user)), base_url="http://test") as c:
+            made = await c.post("/editor-commands/workspace_invite/create", json=command(
+                "workspace_invite", user["barn_id"], {"email": UNKNOWN, "role": "horse_owner"},
+                await source(c, "workspace_invite", user["barn_id"]), request="workspace-request-v1"))
+            assert made.status_code == 200, made.text
+            before = await source(c, "workspace_invite_action", user["barn_id"])
+            await db.invites.update_many({}, {"$set": {"existing_user_id": "known-acct", "accepted_existing_user": True}})
+            assert await source(c, "workspace_invite_action", user["barn_id"]) == before
+            await db.invites.update_many({}, {"$set": {"existing_user_id": None, "accepted_existing_user": False}})
+            assert await source(c, "workspace_invite_action", user["barn_id"]) == before
+            target = made.json()["result"]["id"]
+            resent = await c.post("/editor-commands/workspace_invite_action/resend", json=command(
+                "workspace_invite_action", user["barn_id"], {"target_id": target}, before, request="workspace-request-v2"))
+            assert resent.status_code == 200 and resent.json()["state"] == "completed", resent.text
+    run_db(check)
+
+
+def test_a_barn_reader_of_the_audit_log_never_learns_whether_the_person_had_an_account():
+    from core.audit_barn_view import shown
+    row = {"action": "invite.accepted", "resource_type": "invite", "resource_id": "inv-1",
+           "metadata": {"role": "horse_owner", "existing_user": True}}
+    barn_reader = {"id": "m1", "role": "barn_manager", "barn_id": "barn-1"}
+    platform_reader = {"id": "p1", "role": "horse_owner", "platform_role": "super_admin", "barn_id": "hq"}
+    assert shown(row, barn_reader)["metadata"] == {"role": "horse_owner"}
+    assert shown(row, platform_reader)["metadata"] == {"role": "horse_owner", "existing_user": True}
+    assert row["metadata"] == {"role": "horse_owner", "existing_user": True}   # the stored row is unchanged

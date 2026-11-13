@@ -203,7 +203,7 @@ def build_router(
             ttl_days = int(os.environ.get("INVITE_TTL_DAYS", "7"))
             expires_at = _now_utc() + timedelta(days=ttl_days)
             expected = getattr(request.state, "editor_invite_version", None)
-            if expected and commands.version({k: v for k, v in inv.items() if k not in {"_id", "token_hash"}}) != expected:
+            if expected and commands.version({k: v for k, v in inv.items() if k not in RESPONSE_PROJECTION}) != expected:
                 raise HTTPException(409, "The invitation changed before the reminder could be sent.")
             await commands.cas_fields(db.invites, scope, inv, {"token_hash": token_hash,
                 "expires_at": _iso(expires_at), "updated_at": _iso(_now_utc())})
@@ -248,7 +248,7 @@ def build_router(
             current_invite = await db.invites.find_one({**_invite_scope(user, invite_id), "status": "pending"})
             if not current_invite: raise HTTPException(404, "No pending invite found")
             expected = getattr(request.state, "editor_invite_version", None)
-            if expected and commands.version({k: v for k, v in current_invite.items() if k not in {"_id", "token_hash"}}) != expected:
+            if expected and commands.version({k: v for k, v in current_invite.items() if k not in RESPONSE_PROJECTION}) != expected:
                 raise HTTPException(409, "The invitation changed before withdrawal.")
             res = await db.invites.update_one(
                 current_invite,
