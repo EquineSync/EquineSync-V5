@@ -337,9 +337,9 @@ _OWNER_FIELDS = ("id", "barn_id", "full_name", "email", "phone", "horses", "phot
                  "billing_preferences", "waiver_signed", "user_id", "linked_user_id", "created_at", "updated_at")
 _RIDER_FIELDS = ("id", "barn_id", "full_name", "age", "birthdate", "minor_status", "student_profile_id", "skill_level",
                  "goals", "trainer_id", "emergency_contact", "photo_url", "adult_since", "created_at", "updated_at")
-# The person's own activity: what they did and when, not the details other people's records hold (metadata).
 # A saved report setting (routes/report_exports.py): its name and definition; not the store key or the lowered name.
 _REPORT_SETTING_FIELDS = ("id", "barn_id", "name", "definition", "created_at", "updated_at")
+# The person's own activity: what they did and when, not the details other people's records hold (metadata).
 _AUDIT_FIELDS = ("id", "ts", "action", "resource_type", "resource_id", "outcome", "status_code", "ip", "user_agent")
 
 

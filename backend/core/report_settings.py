@@ -297,7 +297,8 @@ def summary_sheet(title: str, records: List[Dict[str, Any]], defn: Definition, p
             value = r.get(defn.group_by)
             g = _group_value(value)
             counts[g] = counts.get(g, 0) + 1
-            order[g] = min(order.get(g, _group_order(value)), _group_order(value))
+            key = _group_order(value)
+            order[g] = min(order.get(g, key), key)
         rows = [[g, counts[g]] for g in sorted(counts, key=lambda g: (order[g], g))]
         columns = [defn.group_by, "records"]
     else:
