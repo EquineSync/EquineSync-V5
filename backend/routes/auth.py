@@ -308,7 +308,12 @@ async def user_safe_with_context(db, user: dict) -> dict:
     elif rider_age_missing(user):
         safe["needs_birthdate"] = True
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
-    trial = limited_trial.limited_trial_state(user)
+    # It is the state the write guards enforce: converted is the workspace's paid plan, never the user row. A plan
+    # that cannot be read must not stop a sign-in; the state then makes no claim, and the guards answer 503.
+    try:
+        trial = await limited_trial.state_for(db, user)
+    except HTTPException:
+        trial = limited_trial.unavailable_state(user)
     if trial:
         safe["limited_trial"] = trial
     # Founder, 10 Nov 2026: payment info before access (core/paywall_gate.py). The app sends a self-serve horse owner

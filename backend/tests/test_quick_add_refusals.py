@@ -2,7 +2,8 @@
 
 An error after the claim stays held, since it may follow an effect, except where the handler proves the step wrote
 nothing (``refusal_writes_nothing``: a pure check, or a transaction that aborts). There the claim is released: the
-answer is marked quick_add_rejected, no receipt stays pending, and the form may try again. A 503 stays held. Requests
+answer is marked quick_add_rejected, no receipt stays pending, and the form may try again. A 503 stays held, unless the
+step names it as raised by a read before any write (test_limited_trial_converted_by_plan.py). Requests
 here are sent as the form sends them, with X-Editor-Request-ID. Real app and MongoDB.
 """
 from __future__ import annotations
