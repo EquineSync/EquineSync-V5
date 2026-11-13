@@ -552,7 +552,9 @@ def test_a_non_managers_usage_counts_their_own_account_never_the_facilitys(monke
     async def check(w):
         await w.db.horses.insert_many([{"id": f"h{i}", "barn_id": FACILITY, "name": f"Horse {i}"} for i in range(3)])
         facility = (await w.usage(MANAGER)).json()["usage"]
-        assert facility["horses"]["used"] == 3 and facility["users"]["used"] >= 1     # the facility's own counts
+        # The facility's own counts: its three horses; its trainer and groom as staff, its manager as owner-manager.
+        assert facility["horses"]["used"] == 3
+        assert (facility["staff"]["used"], facility["owner_managers"]["used"], facility["users"]["used"]) == (2, 1, 3)
         for bought in (False, True):
             if bought:
                 await w.buy(trainer, tier)
@@ -561,4 +563,154 @@ def test_a_non_managers_usage_counts_their_own_account_never_the_facilitys(monke
         await w.db.horses.insert_one({"id": "h-own", "barn_id": w.workspace(trainer), "name": "Their own"})
         assert (await w.usage(trainer)).json()["usage"]["horses"]["used"] == 1
         assert (await w.usage(MANAGER)).json()["usage"]["horses"]["used"] == 3
+    _scenario(check, monkeypatch)
+
+
+# ---- lows from the lead's money review of #1456 (13 Nov 2026) -------------------------------------------------------
+
+def test_a_plan_on_their_own_account_with_no_owner_recorded_is_shown_but_not_opened(monkeypatch):
+    """The app has written the buyer on every subscription since 23 Sep 2026, so a row without one is a plan it did not
+    create. Hidden, its owner would be shown the plan grid and could buy twice; so it is read, marked, and the portal
+    (which opens a Stripe customer) stays strict."""
+    owner, tier = PEOPLE["solo horse owner"]
+
+    async def check(w):
+        sub_id = await w.buy(owner, tier)
+        await w.db.subscriptions.update_one({"id": sub_id}, {"$unset": {"owner_user_id": ""}})
+        mine = (await w.me(owner)).json()
+        assert mine["subscription"]["plan_tier_code"] == tier and mine["subscription"]["status"] == "active"
+        assert mine["account"] == {"scope": "own", "in_barn": False, "plan_awaiting_payment": None, "owner_unconfirmed": True}
+        assert (await w.usage(owner)).json()["plan_tier_code"] == tier
+        refused, customer = await w.portal(owner)
+        assert refused.status_code == 409 and refused.json()["detail"] == S.OWNER_UNCONFIRMED and customer is None
+        # With the buyer on record the same plan reads without the mark and the portal opens.
+        await w.db.subscriptions.update_one({"id": sub_id}, {"$set": {"owner_user_id": owner["id"]}})
+        assert "owner_unconfirmed" not in (await w.me(owner)).json()["account"]
+        assert (await w.portal(owner))[0].status_code == 200
+        # Someone else's name on it is never "no owner": hidden, as before.
+        await w.db.subscriptions.update_one({"id": sub_id}, {"$set": {"owner_user_id": "u_someone_else"}})
+        assert (await w.me(owner)).json()["subscription"] is None
+    _scenario(check, monkeypatch)
+
+
+def test_the_no_age_rule_follows_the_persons_own_role_not_the_one_held_in_the_barn_they_stand_in(monkeypatch):
+    """core.active_barn puts the request in another barn with the role held there and keeps home_role. An owner with no
+    age fields is an adult wherever they stand; a rider with none is not served by standing somewhere as an owner."""
+    ageless = lambda person: {k: v for k, v in person.items() if k != "minor_status"}   # noqa: E731
+    home_owner = ageless(_solo("u_client_owner", "horse_owner"))
+    home_rider = ageless(_solo("u_client_rider", "rider"))
+
+    async def stand_in_facility(w, person, role_there):
+        await w.db.account_memberships.insert_one({
+            "id": f"am_{person['id']}", "user_id": person["id"], "barn_id": FACILITY, "role": role_there,
+            "account_type": "facility", "membership_status": "active", "role_status": "active"})
+        standing = dict(person)
+        await active_barn.apply_active_barn(w.db, standing, FACILITY)
+        assert (standing["role"], standing["home_role"], standing["barn_id"]) == (role_there, person["role"], FACILITY)
+        return standing
+
+    async def check(w):
+        await w.db.users.insert_many([dict(home_owner), dict(home_rider)])
+        await w.buy(home_owner, "individual_owner")
+        as_rider = await stand_in_facility(w, home_owner, "rider")
+        response, customer = await w.portal(as_rider)
+        assert response.status_code == 200 and customer == await w.customer(w.workspace(home_owner))
+        assert (await w.me(as_rider)).json()["subscription"]["plan_tier_code"] == "individual_owner"
+        as_owner = await stand_in_facility(w, home_rider, "horse_owner")
+        for read in (await w.me(as_owner), await w.usage(as_owner)):
+            assert read.status_code == 403 and read.json()["detail"] == billing_access.REFUSAL
+        refused, customer = await w.portal(as_owner)
+        assert refused.status_code == 403 and refused.json()["detail"] == billing_access.REFUSAL and customer is None
+    _scenario(check, monkeypatch)
+
+
+def test_a_customer_that_a_subscription_billed_elsewhere_carries_is_shared_too(monkeypatch):
+    """The one definition of "this customer is also someone else's" (core.billing_workspace.customer_on_another_account):
+    another account's row, or a subscription billed to another account. Account deletion judges it the same way."""
+    trainer, tier = PEOPLE["facility trainer"]
+
+    async def check(w):
+        await w.buy(trainer, tier)
+        own_customer = await w.customer(w.workspace(trainer))
+        assert not await billing_workspace.customer_on_another_account(w.db, own_customer, w.workspace(trainer))
+        assert (await w.portal(trainer))[0].status_code == 200
+        # A plan billed to the facility before 27 Oct 2026 that was paid through the trainer's customer.
+        await w.db.subscriptions.insert_one({"id": "sub_stray", "barn_id": FACILITY, "owner_user_id": trainer["id"],
+                                             "plan_tier_code": "trainer_lesson_15", "status": "canceled",
+                                             "stripe_subscription_id": "sub_stray", "stripe_customer_id": own_customer})
+        assert await billing_workspace.customer_on_another_account(w.db, own_customer, w.workspace(trainer))
+        refused, customer = await w.portal(trainer)
+        assert refused.status_code == 409 and refused.json()["detail"] == S.CUSTOMER_SHARED and customer is None
+        assert not await billing_workspace.customer_on_another_account(w.db, None, w.workspace(trainer))
+    _scenario(check, monkeypatch)
+
+
+def test_a_members_old_plan_row_carrying_the_barns_customer_does_not_lock_the_barns_managers_out(monkeypatch):
+    """The legacy shape the other way round: a member's personal plan row carries the BARN's customer id. The barn's
+    portal is the barn's, as before; the shared-customer refusal is for a person's own portal only."""
+    trainer, _tier = PEOPLE["facility trainer"]
+
+    async def check(w):
+        await w.db.subscriptions.insert_one({"id": "sub_old_personal", "barn_id": w.workspace(trainer),
+                                             "owner_user_id": trainer["id"], "plan_tier_code": "trainer_lesson_15",
+                                             "status": "canceled", "stripe_subscription_id": "sub_old_personal",
+                                             "stripe_customer_id": w.facility_customer})
+        assert await billing_workspace.customer_on_another_account(w.db, w.facility_customer, FACILITY)
+        response, customer = await w.portal(MANAGER)
+        assert response.status_code == 200 and customer == w.facility_customer
+    _scenario(check, monkeypatch)
+
+
+def test_subscriptions_me_returns_only_what_the_plan_card_reads(monkeypatch):
+    """An allowlist. A subscription row also carries raw provider ids, account and buyer ids, and who comped or voided a
+    plan and why; none of that is the reader's business, the plan's owner included."""
+    trainer, tier = PEOPLE["facility trainer"]
+    private = {"comped_by": "u_platform_admin", "comped_by_platform_role": "super_admin", "comp_reason": "pilot",
+               "voided_by": "u_platform_admin", "void_reason": "duplicate", "provider_livemode": False,
+               "pending_emails": ["welcome"], "internal_note": "do not show"}
+
+    async def check(w):
+        sub_id = await w.buy(trainer, tier)
+        await w.db.subscriptions.update_one({"id": sub_id}, {"$set": {
+            **private, "cancel_at_period_end": True, "cancel_at": "2026-12-13T00:00:00+00:00", "amount_cents": 2900}})
+        for person, params in ((trainer, {}), (MANAGER, {})):
+            shown = (await w.me(person, **params)).json()["subscription"]
+            assert set(shown) <= S.SUBSCRIPTION_VIEW_FIELDS | {"billing_provider", "manage_through"}, sorted(shown)
+            for hidden in (*private, "id", "barn_id", "owner_user_id", "stripe_customer_id", "stripe_subscription_id",
+                           "stripe_price_id"):
+                assert hidden not in shown
+            assert shown["billing_provider"] and shown["manage_through"] and shown["status"] == "active"
+        mine = (await w.me(trainer)).json()["subscription"]
+        assert mine["plan_tier_code"] == tier and mine["billing_cycle"] == "monthly"
+        assert mine["cancel_at_period_end"] is True and mine["cancel_at"] == "2026-12-13T00:00:00+00:00"
+        assert mine["amount_cents"] == 2900
+        assert "pilot" not in repr(mine) and "u_platform_admin" not in repr(mine)
+    _scenario(check, monkeypatch)
+
+
+def test_a_refused_attempt_at_their_own_billing_is_filed_under_their_own_account_not_the_barn(monkeypatch):
+    """require() records permission.denied under the user's barn. Standing in a facility, a trainer's refused attempt at
+    their own billing would show to that facility's audit readers; it is filed under the account they asked about."""
+    from core import audit
+    trainer, _tier = PEOPLE["facility trainer"]
+    denials = []
+    monkeypatch.setattr(audit, "record_denial", lambda user, capability, message: denials.append((dict(user), capability)))
+
+    async def check(w):
+        refused, customer = await w.portal(trainer)
+        assert refused.status_code == 403 and refused.json()["detail"] == DENIED and customer is None
+        assert [(user["id"], user["barn_id"], capability) for user, capability in denials] == [
+            (trainer["id"], w.workspace(trainer), "barn:manage")]
+        assert denials[0][0]["barn_id"] != FACILITY
+    _scenario(check, monkeypatch)
+
+
+@pytest.mark.parametrize("scope", ["barn", ""])
+def test_a_minor_is_refused_before_a_mistyped_scope_is_judged(monkeypatch, scope):
+    async def check(w):
+        minor = {**MANAGER, "minor_status": "minor_13_to_17"}
+        refused, customer = await w.portal(minor, scope=scope)
+        assert refused.status_code == 403 and refused.json()["detail"] == billing_access.REFUSAL and customer is None
+        for read in (await w.me(minor, scope=scope), await w.usage(minor, scope=scope)):
+            assert read.status_code == 403 and read.json()["detail"] == billing_access.REFUSAL
     _scenario(check, monkeypatch)

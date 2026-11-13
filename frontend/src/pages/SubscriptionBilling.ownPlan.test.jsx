@@ -511,6 +511,26 @@ describe("a plan chosen at sign-up and never paid for", () => {
     expect(window.location.assign).not.toHaveBeenCalled();
   });
 
+  test("inside the app a purchase and a restore cannot run at the same time", async () => {
+    mockNative = true;
+    mockStoreBilling = true;
+    mockUser = person("trainer");
+    let closeSheet;
+    presentStorePaywall.mockReturnValue(new Promise((resolve) => { closeSheet = resolve; }));
+    serve({ mine: awaiting("trainer_no_lesson", 14) });
+    await show();
+    await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-store-btn")); });
+    // The store's sheet is open: neither control can start a second operation.
+    expect(screen.getByTestId("subscription-own-pay-store-btn")).toBeDisabled();
+    expect(screen.getByTestId("subscription-store-restore-btn")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("subscription-store-restore-btn"));
+    expect(restoreStorePurchases).not.toHaveBeenCalled();
+    await act(async () => { closeSheet({ outcome: "cancelled" }); });
+    expect(screen.getByTestId("subscription-own-pay-store-btn")).not.toBeDisabled();
+    expect(screen.getByTestId("subscription-store-restore-btn")).not.toBeDisabled();
+    expect(presentStorePaywall).toHaveBeenCalledTimes(1);
+  });
+
   test("someone with no plan and nothing chosen is offered no payment", async () => {
     mockUser = person("trainer");
     serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: { ...OWN, in_barn: true } } });

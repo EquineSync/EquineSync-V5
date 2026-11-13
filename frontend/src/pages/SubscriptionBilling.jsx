@@ -790,7 +790,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
           {nativeShell ? (
             <button
               onClick={() => onPay(awaiting, "monthly")}
-              disabled={busyAction === `store:${awaiting}`}
+              disabled={Boolean(busyAction)}
               data-testid="subscription-own-pay-store-btn"
               className="mt-4 px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
             >
@@ -836,7 +836,9 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
       {nativeShell && (
         <button
           onClick={onRestore}
-          disabled={restoring}
+          // One store operation at a time: a restore that finished first would clear the busy state and let the
+          // purchase be started twice while its sheet is still open (CodeRabbit, #1463).
+          disabled={restoring || Boolean(busyAction)}
           data-testid="subscription-store-restore-btn"
           className="mt-4 text-[11.5px] uppercase tracking-[0.2em] text-equine-inkMuted hover:text-equine-ink transition-colors disabled:opacity-40"
         >
