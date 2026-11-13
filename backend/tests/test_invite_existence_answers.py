@@ -78,6 +78,27 @@ def test_the_invitation_list_and_a_resend_answer_alike_and_hide_a_legacy_field(c
            client.post(f"/api/invites/{unknown['id']}/resend", headers=MANAGER))
 
 
+def test_the_link_check_never_returns_the_account_id(client, isolated_app_database):
+    """/invites/verify answers whoever holds the link: in production only the invitee (the sender gets the link only
+    outside production, as dev_accept_url). It keeps one recipient-only signal, birthdate_required, which tells the
+    accept page to ask a new account its date of birth; it never returns the stored account id or the token hash."""
+    db = isolated_app_database
+    _seed_known(db, client)
+    known, unknown = _create(client, KNOWN).json(), _create(client, UNKNOWN).json()
+    db.invites.update_one({"id": known["id"]}, {"$set": {"existing_user_id": "known-acct"}})   # a legacy row
+    answers = []
+    for row in (known, unknown):
+        token = row["dev_accept_url"].split("token=", 1)[1]
+        answer = client.get(f"/api/invites/verify?token={token}")
+        assert answer.status_code == 200, answer.text
+        answers.append(answer.json())
+    a, b = answers
+    assert set(a) == set(b)
+    for body in (a, b):
+        assert "existing_user_id" not in body and "existing_user" not in body and "token_hash" not in body
+    assert {k for k in _shared(a) if _shared(a)[k] != _shared(b).get(k)} <= {"birthdate_required"}
+
+
 def test_a_guardian_invitation_answers_alike_new_or_reused(client, isolated_app_database):
     db = isolated_app_database
     _seed_known(db, client)
