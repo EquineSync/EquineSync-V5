@@ -333,3 +333,25 @@ test("the Resume card on a barn's plan keeps its words", async () => {
   await show();
   expect(screen.getByTestId("subscription-resume-card")).toHaveTextContent("or change plans anytime.");
 });
+
+test("when the plan list cannot be read, the Resume card says so and does not claim billing setup is pending", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN },
+    billingReads: "refused" });
+  await show();
+  const card = screen.getByTestId("subscription-resume-card");
+  expect(card).toHaveTextContent("The options to restart it could not be loaded. Refresh to try again.");
+  expect(card).not.toHaveTextContent("Pick a cycle");
+  expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-resume-trainer_no_lesson-monthly")).not.toBeInTheDocument();
+  expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();     // the plan can still be managed
+});
+
+test("with the plan list read, a person's own past-due plan offers its cycles", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN } });
+  await show();
+  expect(screen.getByTestId("subscription-resume-card")).not.toHaveTextContent("could not be loaded");
+  expect(screen.getByTestId("subscription-resume-trainer_no_lesson-monthly")).toBeEnabled();
+  expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
+});

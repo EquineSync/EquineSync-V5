@@ -86,10 +86,11 @@ function SubscriptionBillingWorkspace() {
   const [ownMe, setOwnMe] = useState(null);    // a manager's own account (scope "own"), beside the barn's
   const [usage, setUsage] = useState(null);    // { plan_tier_code, usage, feature_flags }
   const [plans, setPlans] = useState([]);
+  const [plansUnread, setPlansUnread] = useState(false);   // the plan list was refused or failed (tolerated for an own-only reader)
   const [refreshing, setRefreshing] = useState(false);
   const [busyAction, setBusyAction] = useState(""); // "portal" | "checkout:<tier>:<cycle>" | "store:<tier>" | "restore" | "store-manage"
   const [params, setParams] = useSearchParams();
-  const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setOwnMe(null); setUsage(null); setPlans([]); });
+  const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setOwnMe(null); setUsage(null); setPlans([]); setPlansUnread(false); });
   useRefreshWhenPaid(me?.subscription?.status);
   const managesBilling = canManageBilling(user);   // booleans, so load() does not depend on the user object's identity
   const isHorseOwner = user?.role === "horse_owner";
@@ -117,6 +118,7 @@ function SubscriptionBillingWorkspace() {
       setMe(meR.value.data);
       setUsage(uR.status === "fulfilled" ? uR.value.data : null);
       setPlans(pR.status === "fulfilled" ? sortPlans(pR.value.data) : []);
+      setPlansUnread(pR.status === "rejected");
     } catch (e) {
       if (!current()) return;
       setErr(refusalWords(e, "Could not load your subscription."));
@@ -383,8 +385,10 @@ function SubscriptionBillingWorkspace() {
   // One resume button per cycle the plan prices (monthly first).
   const resumeCycles = currentPlan ? planCycles(currentPlan) : ["monthly", "annual"];
   // Pending when none of the plan's priced cycles can be checked out (the same test each Resume button uses).
-  const resumePending = isResumable && SUBSCRIBABLE_TIERS.has(planTier)
+  // With the plan list unread there is nothing to judge billing setup by: say that, not "setup pending".
+  const resumePending = isResumable && !plansUnread && SUBSCRIBABLE_TIERS.has(planTier)
     && !resumeCycles.some((c) => isPlanCheckoutable(currentPlan, c));
+  const resumeUnread = Boolean(isResumable && plansUnread);
 
   return (
     <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
@@ -432,9 +436,11 @@ function SubscriptionBillingWorkspace() {
               <p className="text-[13.5px] text-equine-inkMuted leading-relaxed">
                 Your <span className="font-medium capitalize">{planTier}</span> plan is{" "}
                 <span className="font-medium">{STATUS_LABEL[sub.status] || sub.status}</span>.
-                {ownOnly
-                  ? "Pick a cycle to restart the same plan."
-                  : "Pick a cycle below to restart with the same tier — or change plans anytime."}
+                {resumeUnread
+                  ? " The options to restart it could not be loaded. Refresh to try again."
+                  : ownOnly
+                    ? " Pick a cycle to restart the same plan."
+                    : " Pick a cycle below to restart with the same tier — or change plans anytime."}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -458,7 +464,7 @@ function SubscriptionBillingWorkspace() {
                   {storeManagedNote(sub?.manage_through)}
                 </div>
               )}
-              {!nativeShell && !storeSourced && SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && (
+              {!nativeShell && !storeSourced && SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && !resumeUnread && (
                 <>
                   {resumeCycles.map((c, i) => {
                     const ok = isPlanCheckoutable(currentPlan, c);
