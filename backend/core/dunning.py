@@ -1190,7 +1190,11 @@ async def sync_dunning_state(
     # dunning_started_at, through the fee and the day-60 restriction, until it is settled.
     ended_owing = status in _ENDED_STATUSES and bool(sub.get("dunning_ended_owing"))
 
-    if status in _RECOVERED_STATUSES:
+    # Recovery is judged with the row as stored, not the caller's status alone (CodeRabbit, #960): events for one
+    # subscription are not serialized, and an "active" update handled around a delete would otherwise clear the
+    # clock of a debt that has ended owing. A stored ended row falls through to the cases below.
+    stored_status = (sub.get("status") or "").strip().lower()
+    if status in _RECOVERED_STATUSES and stored_status not in _ENDED_STATUSES:
         if old_stage == STAGE_NONE:
             # A new subscription for the barn (a re-subscribe): nothing the old one left carries over, unless
             # the old one is still owed (it is then lifted when that is paid, below).

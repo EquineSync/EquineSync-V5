@@ -2915,7 +2915,9 @@ def _their_own_plan_owes(monkeypatch, role, standing_in="barn-facility"):
     db.barns.rows[0].update(owner_user_id="owner-1", billing_scope="standalone_individual_owner",
                             account_type="individual_owner")
     db.users.rows[0].update(role=role, barn_id=standing_in)
-    db.barns.rows.append({"id": standing_in, "status": "active", "stripe_customer_id": "cus_facility"})
+    # With an _id, as a stored row has: the shared-customer rule projects only that, and a row without one would
+    # read as "no such row" in this stand-in.
+    db.barns.rows.append({"_id": "row-facility", "id": standing_in, "status": "active", "stripe_customer_id": "cus_facility"})
     db.barn = type(db.barns)([])   # the older barn-profile collection, which the own-account view also reads
     return db, person, own, fee
 
@@ -2950,6 +2952,46 @@ def test_the_fee_on_a_persons_own_plan_is_not_sold_on_a_customer_another_account
     assert response.status_code == 409 and response.json()["detail"]["code"] == "billing_customer_shared"
     assert _sessions_made() == [] and _marker(db) is None
     assert db.subscriptions.rows[0]["dunning_fee_invoice_item_id"] in _stripe().item_facts   # still owed, still payable
+
+
+def test_the_plan_checkouts_fee_only_branch_is_not_opened_on_a_customer_another_account_holds(monkeypatch):
+    """CodeRabbit, #960: the plan checkout goes fee-only when the account already has a live plan, and that Checkout
+    opens on the ended plan's customer too. The same refusal as the fee route, before any session."""
+    db, person, own, fee = _their_own_plan_owes(monkeypatch, "trainer")
+    db.barns.rows[-1]["stripe_customer_id"] = "cus_dunning_1"
+    client = _on_the_routes(monkeypatch, db, person)
+    db.plans.rows.append({"tier_code": "trainer_no_lesson", "active": True, "monthly_price_cents": 5999,
+                          "stripe_price_id_monthly": "price_test_trainer_monthly"})
+    response = client.post("/api/subscriptions/checkout", json={"plan_tier_code": "trainer_no_lesson",
+                                                                "billing_cycle": "monthly", "origin_url": ORIGIN})
+    assert response.status_code == 409 and response.json()["detail"]["code"] == "billing_customer_shared", response.text
+    assert _sessions_made() == [] and _marker(db) is None
+    # With the customer theirs alone, the same request opens the fee-only Checkout.
+    db.barns.rows[-1]["stripe_customer_id"] = "cus_facility"
+    allowed = client.post("/api/subscriptions/checkout", json={"plan_tier_code": "trainer_no_lesson",
+                                                               "billing_cycle": "monthly", "origin_url": ORIGIN})
+    assert allowed.status_code == 200 and allowed.json()["fee_only"] is True, allowed.text
+
+
+def test_an_active_status_that_arrives_for_an_ended_debt_does_not_clear_its_clock(monkeypatch):
+    """CodeRabbit, #960. The update handler's guarded write refuses a non-ended update on an ended row, but a delete
+    can land between that write and the dunning sync, which was then called with the event's "active". Recovery is
+    judged with the stored status: an ended row keeps its stage and the clock the cancellation left running."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _restricted_with_fee(db)
+    _at(db, 62, "canceled")
+    debt = db.subscriptions.rows[0]
+    clock = debt["dunning_started_at"]
+    assert debt["dunning_ended_owing"] is True and clock
+    result = asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="active",
+                                                    now=START + timedelta(days=63)))
+    assert result["changed"] is False
+    assert (debt["dunning_stage"], debt["dunning_started_at"], debt["dunning_ended_owing"]) == (
+        dunning.STAGE_RESTRICTED, clock, True)
+    assert db.barns.rows[0]["dunning_restricted"] is True
+    assert "dunning_restored" not in (debt.get("pending_emails") or [])
 
 
 def test_a_barns_own_debt_is_found_behind_any_number_of_personal_plans_attached_to_it(monkeypatch):

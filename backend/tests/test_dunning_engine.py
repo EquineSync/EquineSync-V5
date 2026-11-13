@@ -78,7 +78,10 @@ def _project(doc: Dict[str, Any], projection: Dict[str, Any] | None) -> Dict[str
     if not projection or projection == {"_id": 0}:
         return {k: v for k, v in doc.items() if k != "_id"}
     included = {k for k, v in projection.items() if v and k != "_id"}
-    return {k: doc.get(k) for k in included if k in doc}
+    out = {k: doc.get(k) for k in included if k in doc}
+    if projection.get("_id", 1) and "_id" in doc:   # as MongoDB: _id comes with an inclusion unless it is excluded
+        out["_id"] = doc["_id"]
+    return out
 
 
 class _Cursor:

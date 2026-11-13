@@ -4,6 +4,13 @@ A claim is made before any effect. A lost acknowledgement stays held: reading
 or resubmitting the same request only reads its receipt and never repeats a
 create, partial CSV batch, publication, or invitation email. No transaction or
 replica set is needed. Unknown legacy callbacks are deliberately not replayed.
+
+A claim released for a refusal the command names (``refused_before_write``) is
+deleted, so a second, identical request that arrived while the first was in
+flight and was told "pending" then finds no receipt (404
+``onboarding_receipt_unknown``). Nothing was written by either request, and the
+editor's own flow reads the receipt before it sends again, so it does not
+produce this; a client that does must send the request again.
 """
 import hashlib
 import json

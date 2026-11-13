@@ -179,8 +179,15 @@ def test_the_plan_reader_rule():
     assert refused.value.status_code == 403
     src = (BACKEND / "routes" / "subscriptions.py").read_text()
     # The plan, usage and the portal; and (#960) the reinstatement-fee checkout, which pays the debt the plan read shows.
-    assert src.count("await _billing_account(db, user, _billing_scope(") == 3
-    assert "scope = _billing_scope(body.scope)\n        barn, _subscription, _own = await _billing_account(db, user, scope)" in src
+    assert src.count("await _billing_account(db, user, ") == 4
+    assert "barn, _subscription, _own = await _billing_account(db, user, body.scope)" in src
+    # The scope is judged inside the resolver, after the minor refusal: a minor learns nothing from a mistyped scope.
+    with pytest.raises(Exception) as mistyped:
+        resolve(MANAGER, "barn")
+    assert mistyped.value.status_code == 422
+    with pytest.raises(Exception) as minor_first:
+        resolve({**MANAGER, "minor_status": "minor_13_to_17"}, "barn")
+    assert minor_first.value.status_code == 403
 
 
 # ---- 6: invoice authority -----------------------------------------------------
