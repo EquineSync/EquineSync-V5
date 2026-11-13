@@ -17,7 +17,7 @@ import pytest
 from test_c103_minor_owner_writes import BARN, _headers, _seed
 
 MANAGER = _headers("manager", "barn_manager")
-KNOWN, UNKNOWN = "buyer@example.test", "nobody-here@example.test"   # "buyer" is an adult account _seed creates
+KNOWN, UNKNOWN = "known-person@example.com", "nobody-here@example.com"   # EmailStr refuses .test addresses
 # A row's own facts, which differ between any two invitations; everything else must match.
 OWN = {"id", "email", "full_name", "created_at", "expires_at", "updated_at", "sends", "dev_accept_url",
        "invitation_id", "request_id", "receipt_id", "invite_id"}
@@ -28,9 +28,18 @@ def _no_mail(monkeypatch):
     monkeypatch.setenv("RESEND_API_KEY", "")
 
 
+def _seed_known(db, client):
+    """The shared seed, plus an adult account at KNOWN; nobody has UNKNOWN."""
+    _seed(db, client)
+    db.users.insert_one({"id": "known-acct", "email": KNOWN, "full_name": "Known Person", "role": "horse_owner",
+                         "barn_id": "barn_c103_b", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+
+
 def _shared(body):
+    """Everything but the row's own facts, one level down too (an editor command answers {"result": {"id": ...}})."""
     assert isinstance(body, dict), body
-    return {k: v for k, v in body.items() if k not in OWN}
+    return {k: (_shared(v) if isinstance(v, dict) else v) for k, v in body.items() if k not in OWN}
 
 
 def _alike(known, unknown):
@@ -49,7 +58,7 @@ def _create(client, email):
 
 def test_creating_an_invitation_answers_a_known_and_an_unknown_address_alike(client, isolated_app_database):
     db = isolated_app_database
-    _seed(db, client)
+    _seed_known(db, client)
     known, unknown = _alike(_create(client, KNOWN), _create(client, UNKNOWN))
     for row in (known, unknown):   # nor is it written down for a later read to give away
         assert "existing_user_id" not in db.invites.find_one({"id": row["id"]})
@@ -57,10 +66,10 @@ def test_creating_an_invitation_answers_a_known_and_an_unknown_address_alike(cli
 
 def test_the_invitation_list_and_a_resend_answer_alike_and_hide_a_legacy_field(client, isolated_app_database):
     db = isolated_app_database
-    _seed(db, client)
+    _seed_known(db, client)
     known, unknown = _create(client, KNOWN).json(), _create(client, UNKNOWN).json()
     # A row written before this change still holds the account's id: no answer carries it.
-    db.invites.update_one({"id": known["id"]}, {"$set": {"existing_user_id": "buyer"}})
+    db.invites.update_one({"id": known["id"]}, {"$set": {"existing_user_id": "known-acct"}})
     rows = {row["id"]: row for row in client.get("/api/invites", headers=MANAGER).json()}
     assert set(rows[known["id"]]) == set(rows[unknown["id"]])
     assert _shared(rows[known["id"]]) == _shared(rows[unknown["id"]])
@@ -71,14 +80,14 @@ def test_the_invitation_list_and_a_resend_answer_alike_and_hide_a_legacy_field(c
 
 def test_a_guardian_invitation_answers_alike_new_or_reused(client, isolated_app_database):
     db = isolated_app_database
-    _seed(db, client)
+    _seed_known(db, client)
 
     def invite(email):
         return client.post("/api/student-profiles/stu_minor/guardian-invites", headers=MANAGER,
                            json={"email": email, "relationship": "parent"})
 
     first = _alike(invite(KNOWN), invite(UNKNOWN))
-    db.invites.update_one({"id": first[0]["id"]}, {"$set": {"existing_user_id": "buyer"}})   # a legacy row
+    db.invites.update_one({"id": first[0]["id"]}, {"$set": {"existing_user_id": "known-acct"}})   # a legacy row
     again = _alike(invite(KNOWN), invite(UNKNOWN))                                           # the reuse path
     assert [row["id"] for row in again] == [row["id"] for row in first]
     assert "existing_user_id" not in db.invites.find_one({"id": first[1]["id"]})
@@ -86,7 +95,7 @@ def test_a_guardian_invitation_answers_alike_new_or_reused(client, isolated_app_
 
 def test_the_onboarding_staff_list_answers_alike(client, isolated_app_database):
     db = isolated_app_database
-    _seed(db, client)
+    _seed_known(db, client)
 
     def add(email):
         return client.post("/api/staff-invites", headers=MANAGER, json={"email": email, "role": "groom"})
@@ -123,10 +132,10 @@ def test_the_editor_commands_answer_alike(_require_mongo):
             for n, email in enumerate((KNOWN, UNKNOWN)):
                 version = await source(c, "workspace_invite", user["barn_id"])
                 answers.append(await c.post("/editor-commands/workspace_invite/create", json=command(
-                    "workspace_invite", user["barn_id"], {"email": email, "role": "horse_owner"}, version, request=f"r-{n}")))
+                    "workspace_invite", user["barn_id"], {"email": email, "role": "horse_owner"}, version, request=f"workspace-request-{n}")))
             _alike(*answers)
             staff = [await c.post("/onboarding/commands/staff-invite",
-                                  json=body({"email": f"staff-{email}", "role": "groom"}, request_id=f"s-{n}"))
+                                  json=body({"email": f"staff-{email}", "role": "groom"}, request_id=f"request-000{n + 1}"))
                      for n, email in enumerate((KNOWN, UNKNOWN))]
             _alike(*staff)
             assert all(r.status_code == 200 for r in answers + staff), [r.text for r in answers + staff]
