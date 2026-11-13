@@ -1150,6 +1150,35 @@ def test_a_created_event_that_found_no_row_does_not_replace_one_stored_and_ended
     assert _dunning_of(row) == dunning_before and db.barns.rows[0] == barn_before
 
 
+def test_a_created_event_that_loses_the_insert_to_another_first_delivery_still_lands(monkeypatch):
+    """Independent review, 13 Nov 2026. A plan's "created" and "updated" often arrive together and both find no
+    row. The one that loses the insert is turned away by the unique index, and that must not be read as "the plan
+    has ended": the row is live, so the event is applied to it as an update."""
+    from routes import subscriptions_webhook_handlers as handlers
+
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _event_db()
+    db.subscriptions.rows.clear()
+    db.barns.rows[0].update(subscription_id=None, dunning_stage=dunning.STAGE_NONE, dunning_restricted=False)
+    real, raced = db.subscriptions.update_one, []
+
+    async def the_other_delivery_inserts_first(query, update, upsert=False):
+        if upsert and not raced:
+            raced.append(True)
+            db.subscriptions.rows.append(_sub_row(id="sub_new_plan", stripe_subscription_id="sub_new_plan",
+                                                  status="incomplete", plan_tier_code="starter_barn", pending_emails=[]))
+            raise DuplicateKeyError("E11000 duplicate key error: stripe_subscription_id")
+        return await real(query, update, upsert=upsert)
+    monkeypatch.setattr(db.subscriptions, "update_one", the_other_delivery_inserts_first)
+    created = {"id": "sub_new_plan", "object": "subscription", "status": "active", "customer": "cus_dunning_1",
+               "items": {"data": [{}]},
+               "metadata": {"barn_id": "barn-dunning-1", "owner_user_id": "owner-1", "plan_tier_code": "starter_barn"}}
+    _process(db, handlers.process_event, ("evt_created", "customer.subscription.created", created))
+    assert raced and [r["status"] for r in db.subscriptions.rows] == ["active"]
+    assert db.barns.rows[0]["subscription_id"] == "sub_new_plan"          # the handler went on: the barn points at it
+
+
 def _two_plans_due_together(monkeypatch):
     """One barn, two plans of its own. The first is a day from the day-60 restriction; the second has just gone
     past due."""
@@ -1561,6 +1590,103 @@ def test_a_reservation_taken_while_a_settle_was_reading_stripe_stops_that_settle
     _stripe().invoice_facts["in_sub_dunning_1_1"]["status"] = "paid"
     assert asyncio.run(dunning.settle_if_paid(db, "sub_dunning_1")) is False
     assert old["dunning_ended_owing"] is True and old["dunning_fee_assessing"]["token"] == "the tick's"
+
+
+@pytest.mark.parametrize("stripe_call", ["fails", "works"])
+def test_a_plan_cancelled_while_its_fee_is_being_assessed_is_still_a_debt(monkeypatch, stripe_call):
+    """Independent review, 13 Nov 2026. A past-due plan reaches the suspended day and its fee is reserved; the
+    cancel arrives before the fee is recorded, with its invoices already paid. The cancel judges the debt settled
+    (no fee item yet), and the settle rightly does not commit over the reservation. The row must then be marked
+    ended-owing: unmarked it was nobody's, a cancelled row no sync advances and no settle selects, with its fee
+    never assessed, its barn's stage never lifted, and a re-subscribe lifting the barn for nothing."""
+    from routes import subscriptions_webhook_handlers as handlers
+
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _event_db()
+    row = db.subscriptions.rows[0]
+    row.update(dunning_stage=dunning.STAGE_FINAL_NOTICE)
+    _invoice(db, "sub_dunning_1", "in_old")
+    real, cancelled = dunning._assess_reinstatement_fee, {"id": "sub_dunning_1", "object": "subscription",
+                                                           "status": "canceled", "customer": "cus_dunning_1"}
+
+    async def the_cancel_arrives_meanwhile(*args, **kwargs):
+        _stripe().invoice_facts["in_old"]["status"] = "paid"
+        db.subscription_invoices.rows[0]["status"] = "paid"
+        status, _ = await handlers.process_event(db, {"id": "evt_cancel", "type": "customer.subscription.deleted",
+                                                      "created": 1790000100, "data": {"object": cancelled}})
+        assert status == 200
+        if stripe_call == "fails":
+            raise ConnectionError("Stripe unreachable")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(dunning, "_assess_reinstatement_fee", the_cancel_arrives_meanwhile)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="past_due",
+                                           now=START + timedelta(days=46)))
+    monkeypatch.setattr(dunning, "_assess_reinstatement_fee", real)
+    assert row["status"] == "canceled" and row["dunning_ended_owing"] is True            # a debt, not a limbo
+    assert row["dunning_stage"] == dunning.STAGE_SUSPENDED
+    if stripe_call == "fails":
+        assert not row.get("dunning_fee_cents") and row["dunning_fee_assessing"]
+        # The next tick, past the reservation's life, takes it over: the fee is assessed and still owed.
+        asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled",
+                                               now=START + timedelta(days=47)))
+    assert row["dunning_fee_cents"] == FEE and row["dunning_fee_invoice_item_id"] and row["dunning_fee_assessing"] is None
+    assert row["dunning_ended_owing"] is True and _stripe().items_made == 1
+    assert asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))["fee_cents"] == FEE     # and the page can show it
+
+
+def test_a_cancel_that_cannot_judge_the_debt_does_not_reopen_one_settled_meanwhile(monkeypatch):
+    """The cancel read the row, could not read Stripe, and so could not say the debt was settled. Another event
+    settled it in that moment. The mark is only for a row that still has a stage: a settled debt is not reopened."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    row = db.subscriptions.rows[0]
+    row["status"] = "canceled"
+
+    async def settled_by_another_event_and_stripe_unreadable(_db, _sub):
+        row.update(dunning_stage=dunning.STAGE_NONE, dunning_started_at=None, dunning_ended_owing=False)
+        return False
+    monkeypatch.setattr(dunning, "_debt_settled", settled_by_another_event_and_stripe_unreadable)
+    asyncio.run(dunning.record_subscription_ended(db, "sub_dunning_1", now=START + timedelta(days=5)))
+    assert row["dunning_ended_owing"] is False and "dunning_ended_owing_at" not in row
+
+
+@pytest.mark.parametrize("no_longer_to_assess", ["dunning_fee_paid_at", "dunning_fee_cents"])
+def test_a_reservation_does_not_hold_a_settle_once_no_fee_is_to_be_assessed(monkeypatch, no_longer_to_assess):
+    """Independent review, 13 Nov 2026. Only a sync takes a reservation over, and only while a fee is still to be
+    assessed. If the fee stops being owed while one stands (support marks it paid because it cannot be assessed, or
+    code from before the reservation records it), no sync comes back for it, and a settle held by it would be held
+    for good: a barn that has paid, never lifted."""
+    db, row, _result = _suspended_day_fee_call(monkeypatch, fail_create_item=True)
+    assert row["dunning_fee_assessing"] and not row.get("dunning_fee_cents")
+    _at(db, 47, "canceled")
+    assert row["dunning_ended_owing"] is True
+    row[no_longer_to_assess] = START.isoformat() if no_longer_to_assess.endswith("_at") else FEE
+    _paid(db, "sub_dunning_1")
+    assert row["dunning_ended_owing"] is False and row["dunning_fee_assessing"] is None
+    assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_NONE and _stripe().items_made == 0
+
+
+def test_a_fee_recorded_by_another_writer_is_not_written_over_by_the_reservations_holder(monkeypatch, caplog):
+    """Mid-deploy, code from before the reservation can record a fee while this sync holds one. The holder's write
+    is also on no fee being recorded: it leaves the other's item on the row and says so as an error."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    row, real = db.subscriptions.rows[0], dunning._assess_reinstatement_fee
+
+    async def another_writer_records_a_fee_meanwhile(*args, **kwargs):
+        item = await real(*args, **kwargs)
+        row.update(dunning_fee_cents=FEE, dunning_fee_invoice_item_id="ii_the_older_codes")
+        return item
+    monkeypatch.setattr(dunning, "_assess_reinstatement_fee", another_writer_records_a_fee_meanwhile)
+    with caplog.at_level("ERROR", logger="core.dunning"):
+        _at(db, 46)
+    assert row["dunning_fee_invoice_item_id"] == "ii_the_older_codes"
+    assert "was not recorded by this sync" in caplog.text and "ii_test_1" in caplog.text
 
 
 def test_a_reservation_left_by_an_earlier_debt_does_not_hold_this_one(monkeypatch):
@@ -2334,6 +2460,7 @@ def _pay_on_this_checkout(db, name):
 
 @pytest.mark.parametrize("plan_row, fee_only", [
     ({"status": "canceled"}, False), ({"status": "active"}, True), (None, True),
+    ({"status": "incomplete"}, True),      # behind Stripe until its update lands: a Checkout now would sell a second
     # A unit pin, not a state the product reaches: the session's live plan counts by this rule alone, here with a
     # row the barn-wide check (``_barn_has_live_plan``, same customer only) would pass over.
     ({"status": "active", "stripe_customer_id": "cus_another"}, True)])

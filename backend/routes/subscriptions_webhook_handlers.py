@@ -1090,9 +1090,13 @@ async def _h_subscription_created(db, event):
             )
             landed = True
         except DuplicateKeyError:
-            # No row was read, and one is there now that the filter refused: stored and ended in between. The
-            # unique index on stripe_subscription_id (core/lifespan.py) is what turns that insert away.
-            landed = not still_open
+            # No row was read and one is there now: the unique index on stripe_subscription_id (core/lifespan.py)
+            # turned the insert away. Either the plan was stored and ended in between, which the filter refused; or
+            # another first delivery for this plan (its "updated" often arrives with its "created") inserted the
+            # row at the same moment, and it is live. MongoDB retries such an insert itself only for a filter that
+            # is the key alone, which this one is not. So the write is made again as a plain update under the same
+            # rule: it lands on a live row and not on an ended one (independent review, 13 Nov 2026).
+            landed = (await db.subscriptions.update_one(row_filter, {"$set": set_doc})).matched_count == 1
     if not landed:
         logger.warning("subscription %s has ended; a late %r created event is ignored",
                        stripe_subscription_id, incoming_status)

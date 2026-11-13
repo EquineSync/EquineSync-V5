@@ -264,13 +264,18 @@ async def _record_reserved_fee(db, sub: Dict[str, Any], reservation: Dict[str, A
                      FEE_ASSESSING_STALE.total_seconds() // 60, exc_info=True)
         return False
     recorded = await db.subscriptions.update_one(
-        {"stripe_subscription_id": subscription_id, "dunning_fee_assessing": reservation},
+        # On its own reservation, and never over a fee another writer recorded meanwhile.
+        {"stripe_subscription_id": subscription_id, "dunning_fee_assessing": reservation,
+         "dunning_fee_cents": {"$in": [None, 0]}},
         {"$set": {"dunning_fee_cents": REINSTATEMENT_FEE_CENTS, "dunning_fee_assessing": None,
                   **({"dunning_fee_invoice_item_id": fee_item_id} if fee_item_id else {})}})
     if recorded.matched_count != 1:
-        # Taken over while Stripe was being asked. The sync that took it finds the same item and records it.
-        logger.warning("dunning: the fee reservation of subscription %s was taken over; item %s is recorded by "
-                       "the sync that holds it now", subscription_id, fee_item_id)
+        # Taken over while Stripe was being asked: the sync that took it finds the same item and records it. Or a
+        # fee was recorded by a writer that does not use the reservation (code from before it, mid-deploy): then
+        # this item may be a second one, and it is named here so it can be found on the customer.
+        logger.error("dunning: the fee of subscription %s was not recorded by this sync (its reservation was taken "
+                     "over, or a fee was recorded meanwhile); invoice item %s is its item only if the row names it",
+                     subscription_id, fee_item_id)
         return False
     return True
 
@@ -802,8 +807,9 @@ async def _row_shows_plan_live(db, plan_id: str) -> bool:
 
 
 async def _session_plan_stands(db, session: Dict[str, Any]) -> bool:
-    """Whether the plan a completed Checkout created is one the barn has now: its stored row is live, or it has no
-    stored row yet (its webhook has not landed, which is the case this was written for).
+    """Whether the plan a completed Checkout created is one the barn has now: it has no stored row yet (its webhook
+    has not landed, which is the case this was written for), or its stored row has not ended. A row that is behind
+    Stripe (``incomplete`` until the update lands) counts, as it did before: a Checkout now would sell a second plan.
 
     A session keeps its subscription id after that plan ends (#960 finding 3). Judged on the id alone, a fee left by
     a session whose plan had since ended was sold on a Checkout of its own to someone who pressed a plan button,
@@ -812,9 +818,8 @@ async def _session_plan_stands(db, session: Dict[str, Any]) -> bool:
     plan_id = plan_id.get("id") if isinstance(plan_id, dict) else plan_id
     if not plan_id:
         return False
-    if await _row_shows_plan_live(db, plan_id):
-        return True
-    return await db.subscriptions.find_one({"stripe_subscription_id": plan_id}, {"_id": 1}) is None
+    row = await db.subscriptions.find_one({"stripe_subscription_id": plan_id}, {"_id": 0, "status": 1})
+    return row is None or (row.get("status") or "").strip().lower() not in _ENDED_STATUSES
 
 
 async def _plan_not_yet_processed(db, session: Dict[str, Any], client) -> bool:
@@ -1018,11 +1023,17 @@ async def record_subscription_ended(db, subscription_id: str, *, now: Optional[d
     if not await _bills_barn(db, sub):
         return
     now_iso = (now or datetime.now(timezone.utc)).isoformat()
-    if await _debt_settled(db, sub):
-        await _settle(db, sub, now_iso)
-    elif not sub.get("dunning_ended_owing"):
-        await db.subscriptions.update_one({"stripe_subscription_id": subscription_id}, {"$set": {
-            "dunning_ended_owing": True, "dunning_ended_owing_at": now_iso, "dunning_checked_at": now_iso}})
+    if await _debt_settled(db, sub) and await _settle(db, sub, now_iso):
+        return
+    if not sub.get("dunning_ended_owing"):
+        # Not settled, or judged settled and the settle did not commit: its fee is being assessed (the settle does
+        # not commit over that reservation), or the row changed while Stripe was read. Either way it is marked, so
+        # the tick comes back for it. Left unmarked it would be nobody's: a cancelled row no sync advances and no
+        # settle selects, its fee never assessed and its barn's stage never lifted (independent review, 13 Nov
+        # 2026). Never over a row that has been settled since (its stage is "none").
+        await db.subscriptions.update_one(
+            {"stripe_subscription_id": subscription_id, "dunning_stage": {"$ne": STAGE_NONE}},
+            {"$set": {"dunning_ended_owing": True, "dunning_ended_owing_at": now_iso, "dunning_checked_at": now_iso}})
 
 
 def _checkout_fee_for(invoice: Dict[str, Any]) -> Optional[str]:
@@ -1109,9 +1120,13 @@ async def _settle(db, sub: Dict[str, Any], now_iso: str) -> bool:
     would otherwise read as forgiven (#960 round 10)."""
     subscription_id = sub["stripe_subscription_id"]
     reserved = sub.get("dunning_fee_assessing")
-    if isinstance(reserved, dict) and reserved.get("debt") == str(sub.get("dunning_started_at")):
+    if (isinstance(reserved, dict) and reserved.get("debt") == str(sub.get("dunning_started_at"))
+            and not sub.get("dunning_fee_cents") and not sub.get("dunning_fee_paid_at")):
         # This debt's fee is being assessed (#960 finding 6): the stage was reached first, the fee is assessed, and
         # the debt is not settled until the fee is paid. The sync that records the fee runs this check again.
+        # Only while a fee is still to be assessed: once one is recorded, or support has marked it paid (the
+        # waiver for a fee that cannot be assessed), no sync takes the reservation over any more, and a settle
+        # held by it would be held for good (independent review, 13 Nov 2026).
         return False
     settled = await db.subscriptions.update_one(
         {"stripe_subscription_id": subscription_id,
