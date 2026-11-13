@@ -81,8 +81,8 @@ class _World:
         assert bought.status_code == 200, bought.text
         return self.stripe.sessions[-1], f"sub_{uuid.uuid4().hex[:10]}"
 
-    async def event(self, kind, obj):
-        return await H.process_event(self.db, {"id": f"evt_{uuid.uuid4().hex[:10]}", "type": kind,
+    async def event(self, kind, obj, event_id=None):
+        return await H.process_event(self.db, {"id": event_id or f"evt_{uuid.uuid4().hex[:10]}", "type": kind,
                                                "data": {"object": obj}})
 
     async def checkout_completed(self, params, sub_id, status="trialing"):
@@ -214,7 +214,7 @@ def test_a_second_call_changes_nothing(monkeypatch):
         await w.create_barn()
         first = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}, {"_id": 0})
         again = await barn_plan.settle(w.db, OWNER)
-        assert again["moved"] == [] and again["left"] == []
+        assert again["moved"] == [] and again["refiled"] == [] and again["left"] == []
         assert await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}, {"_id": 0}) == first
         assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
     _scenario(check, monkeypatch)
@@ -471,6 +471,176 @@ def test_a_move_whose_audit_row_was_never_written_is_audited_by_the_next_call(mo
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# A writer working from a read made before the move (independent review, 13 Nov 2026)
+# ---------------------------------------------------------------------------------------------------------------------
+def test_an_update_handled_from_a_row_read_before_the_move_does_not_strand_the_plan(monkeypatch):
+    """customer.subscription.updated reads the row, the barn's creation commits the move, and the handler then
+    writes the account it read back onto the row. The barn points at a plan whose row says the old account, and
+    every later event would follow the row. The handler's own settle puts it back."""
+    async def check(w):
+        params, sub_id = await w.buy()
+        before_the_move = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}, {"_id": 0})
+        barn_id = await w.create_barn()
+        settled = w.on_the_barn(sub_id, barn_id, params["customer"])
+        assert await w.facts(sub_id, barn_id) == settled
+
+        async def stale(_db, _subscription_id):
+            return dict(before_the_move)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(H, "_resolve_subscription_local", stale)
+            await w.subscription_event("customer.subscription.updated", params, sub_id, "active")
+        assert await w.facts(sub_id, barn_id) == settled
+        assert (await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}))["status"] == "active"
+    _scenario(check, monkeypatch)
+
+
+def test_an_account_pointer_set_again_from_an_older_read_is_cleared(monkeypatch):
+    """A replayed checkout.session.completed that read the row before the move repairs "its" account's pointer:
+    the plan is then pointed at by two accounts, and shows as the barn's plan and as a plan of their own."""
+    async def check(w):
+        params, sub_id = await w.buy()
+        barn_id = await w.create_barn()
+        await w.db.barns.update_one({"id": w.workspace}, {"$set": {"subscription_id": sub_id,
+                                                                  "stripe_customer_id": params["customer"]}})
+        assert (await w.me(scope="own"))["subscription"] is None      # the resolver's own check already holds
+        outcome = await barn_plan.settle(w.db, OWNER)
+        assert outcome["moved"] == [] and [r["account_fields_cleared"] for r in outcome["refiled"]] == [
+            ["stripe_customer_id", "subscription_id"]]
+        assert await w.facts(sub_id, barn_id) == w.on_the_barn(sub_id, barn_id, params["customer"])
+    _scenario(check, monkeypatch)
+
+
+def test_an_invoice_filed_on_the_old_account_just_after_the_move_goes_with_the_plan(monkeypatch):
+    """invoice.paid resolves its account from the subscription row. Resolved before the move and written after it,
+    the invoice, its payment and its paid fact land on the account the plan has left. Nothing else re-files them,
+    so the event that filed them does."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        barn_id = await w.create_barn()
+
+        async def read_before_the_move(_db, _invoice):
+            return w.workspace
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(H, "_resolve_invoice_barn", read_before_the_move)
+            await w.invoice_paid(params, sub_id, "in_late")
+        for collection, key in ((w.db.subscription_invoices, "barn_id"), (w.db.payments, "barn_id"), (w.db[LEDGER], "account_id")):
+            rows = await collection.find({}, {"_id": 0}).to_list(length=10)
+            assert rows and all(row[key] == barn_id and row["moved_from_account_id"] == w.workspace for row in rows), collection.name
+        assert await paywall_gate._ever_paid(w.db, barn_id) is True
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_that_went_unpaid_before_the_barn_existed_moves_as_the_plan_the_account_let_go(monkeypatch):
+    """An unpaid plan has its account's pointer cleared and is remembered as the last one it let go (the webhook's
+    own rule). It is still that account's barn plan: left behind, it would be stranded when the card is fixed."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        await w.subscription_event("customer.subscription.updated", params, sub_id, "unpaid")
+        own = await w.db.barns.find_one({"id": w.workspace}, {"_id": 0})
+        assert own["subscription_id"] is None and own["last_inactive_subscription_id"] == sub_id
+        barn_id = await w.create_barn()
+        row = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}, {"_id": 0})
+        barn = await w.db.barns.find_one({"id": barn_id}, {"_id": 0})
+        assert (row["barn_id"], row["status"]) == (barn_id, "unpaid")
+        assert barn.get("subscription_id") is None and barn["last_inactive_subscription_id"] == sub_id
+        assert barn["stripe_customer_id"] == params["customer"]
+        own = await w.db.barns.find_one({"id": w.workspace}, {"_id": 0})
+        assert "last_inactive_subscription_id" not in own and "stripe_customer_id" not in own
+        # Paid again: the event is the barn's.
+        await w.subscription_event("customer.subscription.updated", params, sub_id, "active")
+        assert (await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}))["barn_id"] == barn_id
+    _scenario(check, monkeypatch)
+
+
+def test_a_dispute_recorded_before_the_barn_existed_follows_the_plan(monkeypatch):
+    """A dispute fact names no subscription or invoice, only the payment. Left on the old account, the barn would
+    read as a membership paid without disruption."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        await w.invoice_paid(params, sub_id, "in_first")
+        code, _ = await w.event("charge.dispute.created", {
+            "id": "dp_1", "object": "dispute", "payment_intent": "pi_in_first", "amount": 6999,
+            "status": "needs_response", "reason": "fraudulent"})
+        assert code == 200
+        disputed = await w.db[LEDGER].find_one({"refs.stripe_dispute_id": "dp_1"}, {"_id": 0})
+        assert disputed["account_id"] == w.workspace and disputed["refs"]["stripe_payment_intent_id"] == "pi_in_first"
+        barn_id = await w.create_barn()
+        facts = await w.db[LEDGER].find({}, {"_id": 0}).to_list(length=10)
+        assert len(facts) >= 2 and all(f["account_id"] == barn_id for f in facts), facts
+    _scenario(check, monkeypatch)
+
+
+def test_a_settle_that_fails_in_the_webhook_is_retried_by_stripes_replay(monkeypatch):
+    async def check(w):
+        from fastapi import HTTPException
+        params, sub_id = await w.start_checkout()
+        barn_id = await w.create_barn()
+        w.held[sub_id] = {"status": "trialing", "metadata": params["metadata"]}
+        event = {"mode": "subscription", "subscription": sub_id, "customer": params["customer"], "metadata": params["metadata"]}
+        real, failed = barn_plan.settle, []
+
+        async def fails_once(db, owner_user_id, **kwargs):
+            if not failed:
+                failed.append(True)
+                raise ConnectionError("the store did not answer")
+            return await real(db, owner_user_id, **kwargs)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(barn_plan, "settle", fails_once)
+            with pytest.raises(HTTPException) as refused:
+                await w.event("checkout.session.completed", event, event_id="evt_same")
+            assert refused.value.status_code == 502
+            assert (await w.facts(sub_id, barn_id))["plan's account"] == w.workspace     # stored, not yet moved
+            code, _ = await w.event("checkout.session.completed", event, event_id="evt_same")
+        assert code == 200
+        assert await w.facts(sub_id, barn_id) == w.on_the_barn(sub_id, barn_id, params["customer"])
+    _scenario(check, monkeypatch)
+
+
+def test_a_commit_mongodb_could_not_confirm_is_judged_by_where_the_person_is(monkeypatch):
+    async def check(w):
+        from pymongo.errors import PyMongoError
+        params, sub_id = await w.buy()
+        real = barn_plan._in_transaction
+
+        async def committed_but_unconfirmed(db, work):
+            await real(db, work)
+            raise PyMongoError("no answer to the commit", error_labels=["UnknownTransactionCommitResult"])
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(barn_plan, "_in_transaction", committed_but_unconfirmed)
+            created = await w.c.post("/api/barn-access/create", json={"name": "Oak Hill"})
+        assert created.status_code == 201, created.text
+        barn_id = created.json()["barn"]["id"]
+        assert await w.facts(sub_id, barn_id) == w.on_the_barn(sub_id, barn_id, params["customer"])
+        assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
+        assert await w.db.account_memberships.count_documents({"user_id": OWNER, "barn_id": barn_id}) == 1
+    _scenario(check, monkeypatch)
+
+
+def test_the_old_accounts_mirrors_are_removed_even_when_the_first_attempt_failed(monkeypatch):
+    """The mirrors and the audit row hang on one mark, so a failure between them is finished by the next call."""
+    async def check(w):
+        from core import subscription_records
+        params, sub_id = await w.buy()
+        assert await w.db.account_subscriptions.count_documents({"account_id": w.workspace}) == 1
+        real, failed = subscription_records.sync_account_subscription_by_id, []
+
+        async def fails_once(db, **kwargs):
+            if not failed:
+                failed.append(True)
+                raise ConnectionError("the store did not answer")
+            return await real(db, **kwargs)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(subscription_records, "sync_account_subscription_by_id", fails_once)
+            barn_id = await w.create_barn()                       # the creation does not fail
+            assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 0
+            await w.subscription_event("customer.subscription.updated", params, sub_id, "active")
+        assert await w.db.account_subscriptions.count_documents({"account_id": w.workspace}) == 0
+        assert await w.db.account_subscriptions.count_documents({"account_id": barn_id}) == 1
+        assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
+    _scenario(check, monkeypatch)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # One transaction with the barn's creation
 # ---------------------------------------------------------------------------------------------------------------------
 def test_a_failure_while_the_plan_moves_leaves_the_person_and_the_plan_where_they_were(monkeypatch):
@@ -567,6 +737,34 @@ def test_a_store_event_filed_on_the_workspace_a_moment_before_the_barn_existed_i
         rows = await w.db.subscriptions.find({}, {"_id": 0}).to_list(length=5)
         assert [(row["id"], row["barn_id"]) for row in rows] == [(stores.store_subscription_row_id(barn_id), barn_id)]
         assert (await w.me())["subscription"]["plan_tier_code"] == "starter_barn"
+    _scenario(check, monkeypatch)
+
+
+def test_a_store_renewal_filed_on_the_old_account_after_the_move_leaves_one_row_with_the_newer_state(monkeypatch):
+    """Independent review, 13 Nov 2026. The renewal resolved the old account before the move and was applied after
+    it: a second active store row on the old account, the renewal's period on it, and the barn's row left behind.
+    One plan, one row: the barn's row takes the newer state and the stray row goes."""
+    monkeypatch.setenv("APP_ENV", "test")
+
+    async def check(w):
+        await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1763000000000))
+        barn_id = await w.create_barn()
+        new_id = stores.store_subscription_row_id(barn_id)
+        first_period = (await w.db.subscriptions.find_one({"id": new_id}))["current_period_end"]
+
+        async def read_before_the_move(db, event, plan_code):
+            return w.workspace, OWNER
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(SW, "_resolve_account", read_before_the_move)
+            code, body = await SW.process_store_event(w.db, _store_event("RENEWAL", 1765600000000, transaction_id="GPA.2"))
+        assert code == 200 and body["handled"], body
+        rows = await w.db.subscriptions.find({}, {"_id": 0}).to_list(length=5)
+        assert [(row["id"], row["barn_id"]) for row in rows] == [(new_id, barn_id)]
+        assert rows[0]["current_period_end"] != first_period and rows[0]["store_last_event_at_ms"] == 1765600000000
+        own = await w.db.barns.find_one({"id": w.workspace}, {"_id": 0})
+        assert "subscription_id" not in own
+        assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] == new_id
+        assert await w.db[LEDGER].count_documents({"account_id": w.workspace}) == 0
     _scenario(check, monkeypatch)
 
 

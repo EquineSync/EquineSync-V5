@@ -134,7 +134,7 @@ async def create_own_barn(db, user: Dict[str, Any], *, name: str, facility_type:
     change = {"$set": update, "$unset": {"pending_barn_create_id": ""}}
     if barn_plan.transactional(db):
         plan = await barn_plan.move_into_barn(
-            db, user["id"], lambda session: te.update_one(db, "users", moved_in, change, session=session))
+            db, user["id"], barn_id, lambda session: te.update_one(db, "users", moved_in, change, session=session))
         await barn_plan.finish(db, user["id"], plan)
     else:
         await te.update_one(db, "users", moved_in, change)
