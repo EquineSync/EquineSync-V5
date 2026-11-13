@@ -136,6 +136,9 @@ def test_an_owner_who_stopped_counting_keeps_their_own_item_but_cannot_be_newly_
     assert (saved.status_code, saved.json()["detail"]) == (403, NOT_A_MEMBER)
     kept = next(i for i in client.get(f"{ROOT}/items", headers=h("mgr_l")).json() if i["item_id"] == "eq_saddle")
     assert kept["owner"]["id"] == "far_l" and kept["version"] == named.json()["version"]
+    # core/tack_loans.py lets "an owner who left" change their own item, and only the owner decides a client item's
+    # lending. Through a role-less membership that owner can no longer act here at all, so this test cannot reach that
+    # carve-out; an owner still acting in this barn by another membership could.
     assert profile(client, "eq_bridle", ownership="client", owner_user_id="far_l").status_code == 422
     assert profile(client, "eq_bridle", ownership="client").status_code == 422                # and an owner must be named
 

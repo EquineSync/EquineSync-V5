@@ -26,6 +26,13 @@ NOT_A_MEMBER = "You are not a member of that barn"
 _MEMBERSHIPS = "account_memberships"
 
 
+def _oldest_first(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Rows in _id order (an ObjectId's hex sorts as MongoDB sorts _id), stable for rows without one, and without the
+    _id itself. The oldest row for a barn decides, as core.barn_members.first_rows reads it."""
+    ordered = sorted(rows, key=lambda r: str(r.get("_id") or ""))
+    return [{k: v for k, v in r.items() if k != "_id"} for r in ordered]
+
+
 def _role_of(row: Dict[str, Any]) -> str:
     role = row.get("role")
     return role.strip() if isinstance(role, str) else ""
@@ -37,14 +44,14 @@ async def _other_memberships(db, user: Dict[str, Any], *, strict: bool = False) 
     home = user.get("barn_id")
     try:
         rows = await db[_MEMBERSHIPS].find(
-            {"user_id": user.get("id"), "membership_status": "active", "account_type": "facility"}, {"_id": 0},
+            {"user_id": user.get("id"), "membership_status": "active", "account_type": "facility"}, None,
         ).to_list(100)
     except Exception:  # a store that cannot answer offers no second barn
         if strict:
             raise
         return []
     out: Dict[str, Dict[str, Any]] = {}
-    for row in rows:
+    for row in _oldest_first(rows):
         barn_id = row.get("barn_id") or row.get("account_id")
         # The mirror row is the home barn itself; a row for the home barn adds nothing.
         if not barn_id or barn_id == home or row.get("source") == "users_mirror":
@@ -52,12 +59,12 @@ async def _other_memberships(db, user: Dict[str, Any], *, strict: bool = False) 
         # A pending, rejected or otherwise not-current role is not membership (missing reads active).
         if str(row.get("role_status") or "active").strip().lower() != "active":
             continue
-        # A membership with no role is not one the person can act in (lead, 13 Nov 2026): no fallback to the home
-        # role, which would carry home powers (management, say) into this barn. No writer on main makes such a row.
-        if not _role_of(row):
-            continue
         out.setdefault(barn_id, row)
-    return [{**row, "barn_id": barn_id} for barn_id, row in out.items()]
+    # A membership with no role is not one the person can act in (lead, 13 Nov 2026): no fallback to the home role,
+    # which would carry home powers (management, say) into this barn. The oldest current row decides, as
+    # barn_members.first_rows and facility_maintenance.barn_principal read it, so a later row with a role does not
+    # rescue a role-less first one. No writer on main makes such a row.
+    return [{**row, "barn_id": barn_id} for barn_id, row in out.items() if _role_of(row)]
 
 
 async def apply_active_barn(db, user: Dict[str, Any], requested: Optional[str]) -> None:

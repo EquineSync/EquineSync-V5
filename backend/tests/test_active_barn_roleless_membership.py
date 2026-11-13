@@ -101,3 +101,19 @@ def test_a_membership_with_a_role_still_makes_someone_reachable_in_that_barn():
     from core import provider_messaging as pm
     assert _run(pm.members_of_barn(_messaging_db("rider"), ["mia"], "barn-b")) == {"mia"}
     assert _run(pm.members_of_barn(_messaging_db("rider"), ["mia"], "barn-a")) == {"mia"}   # home barn, no row needed
+
+
+@pytest.mark.parametrize("role", [MISSING, None, "", "   "], ids=["no_key", "null", "empty", "spaces"])
+def test_the_oldest_row_decides_so_a_later_row_with_a_role_does_not_rescue_a_role_less_one(role):
+    """The rule core.barn_members.first_rows and facility_maintenance.barn_principal read by: a person's oldest current
+    row for a barn decides. A role-less first row is no membership even when a later row holds a role, so the switch,
+    the switcher and message reach all agree with barn_principal (review of #1465)."""
+    from core import provider_messaging as pm
+    rows = (_membership(role, id="am-old"), _membership("groom", id="am-new"))
+    exc, _ = _refusal(_db(*rows))
+    assert (exc.status_code, exc.detail) == (403, ab.NOT_A_MEMBER)
+    assert [b["barn_id"] for b in _run(ab.barns_for(_db(*rows), _manager()))] == ["barn-a"]
+    db = _db(*rows)
+    db.users.rows += [{"id": "mia", "role": "barn_manager", "barn_id": "barn-a", "account_status": "active",
+                       "role_status": "active"}]
+    assert _run(pm.members_of_barn(db, ["mia"], "barn-b")) == set()
