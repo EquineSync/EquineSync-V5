@@ -171,6 +171,39 @@ def test_a_change_made_after_the_preview_refuses_the_stale_merge(client, isolate
     assert db.horse_merges.count_documents({}) == 0
 
 
+def test_an_urgent_change_made_after_the_check_and_before_the_merge_commits_refuses_it(client, isolated_app_database, monkeypatch):
+    """The preview check runs before the merge's transaction; an urgent change committed in between (here, while the
+    merge's indexes are made) is read again inside the transaction, and the merge is refused as stale, never merged
+    without its tick (independent review of 616a4982)."""
+    from core import horse_merge_run
+    db = isolated_app_database
+    _seed(db)
+    _routine(client, "h_dup", "3 qt")
+    preview = _preview(client)
+    assert preview["other_urgent_change"] is None
+    real = horse_merge_run.ensure_indexes
+
+    async def urgent_meanwhile(db_):
+        was = await db_.care_instruction_changes.find_one({"horse_id": "h_dup"}, {"_id": 0}, sort=[("version", -1)])
+        await db_.care_instruction_changes.insert_one({**was, "id": "cic_meanwhile", "version": was["version"] + 1,
+                                                       "urgent": True, "reason": REASON})
+        return await real(db_)
+    monkeypatch.setattr(horse_merge_run, "ensure_indexes", urgent_meanwhile)
+    raced = _merge(client, preview["version"])
+    assert raced.status_code == 409 and raced.json()["detail"]["code"] == "horse_merge_preview_stale", raced.text
+    assert db.horses.find_one({"id": "h_dup"}).get("lifecycle_state") != "merged"
+    assert db.horse_merges.count_documents({}) == 0
+
+
+def test_a_change_whose_time_cannot_be_read_shows_no_date_and_never_fails_the_preview(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _urgent(client, "h_dup")
+    db.care_instruction_changes.update_many({"horse_id": "h_dup"}, {"$unset": {"created_at": ""}})
+    urgent = _preview(client)["other_urgent_change"]
+    assert urgent["changed_at"] is None and urgent["reason"] == REASON
+
+
 def test_with_the_switch_off_nothing_changes_and_no_field_is_sent(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     _seed(db)

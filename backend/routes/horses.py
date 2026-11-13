@@ -956,7 +956,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(409, "That horse was already merged")
         await _refuse_different_owners(target, source)
         await _refuse_what_a_preview_refuses(target, source)
-        urgent = _refuse_an_unread_urgent_change(await _refuse_a_stale_preview(target, source, body.preview_version), body)
+        agreed = await _refuse_a_stale_preview(target, source, body.preview_version)
+        urgent = _refuse_an_unread_urgent_change(agreed, body)
         from core import horse_merge_preview, horse_merge_run
         from core.horse_owner_needed import a_minor_would_come_across, owners_to_copy
         moving = horse_merge_preview.enabled()
@@ -994,6 +995,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             await _refuse_different_owners(current_target, current_source or source)   # as the two stand now
             if moving and await a_minor_would_come_across(db, current_target, current_source or source):
                 raise HTTPException(409, {"code": "horse_merge_minor_owner", "message": "The other profile's owner is a minor, so they can't come across in a merge."})
+            if moving and agreed is not None:   # the urgent change, read again where it can't change before the commit
+                now_urgent = await horse_merge_preview.other_urgent_change(
+                    db, agreed.get("own_care_plan_stays") is True, current_source or source, session=session)
+                if horse_merge_preview.urgent_change_key(now_urgent) != horse_merge_preview.urgent_change_key(urgent):
+                    raise HTTPException(409, {"code": "horse_merge_preview_stale", "message": "Something changed on these profiles. Check the preview again."})
             copied = owners_to_copy(current_target, current_source or source) if moving else {}   # founder C99; undo reads what came across
             # Writing the target as well makes two crossed merges (S into T while T into S, or a chain) collide on
             # it: one commits, the other retries, reads the target merged and is refused.

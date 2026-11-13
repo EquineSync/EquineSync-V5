@@ -221,7 +221,7 @@ async def history_before_arrival(db, barn_id: str, history_horse_id: str, kept_i
     return not await db.care_instruction_changes.find_one(query, {"_id": 1})
 
 
-async def other_urgent_change(db, plan: Dict[str, bool], source: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+async def other_urgent_change(db, own_plan_stays: bool, source: Dict[str, Any], session=None) -> Optional[Dict[str, Any]]:
     """The other profile's urgent care change, when its plan stays behind (the lead, 13 Nov 2026). Set only when this
     horse keeps its own plan, so the other's stays on the old profile (``own_care_plan_stays``), and the other
     profile's current change, by its own stay (care_instruction_reviews._current_change), is urgent: people working on
@@ -230,22 +230,36 @@ async def other_urgent_change(db, plan: Dict[str, bool], source: Dict[str, Any])
     Its id and version are part of the preview version, so a change made after the preview refuses the stale merge.
     ``changed_at`` is the barn's local date. Shown with its typed text to everyone who may merge: they all pass today's
     read rule for a care change (care_instruction_reviews.horse_status: a barn lead, in the horse's barn, past the
-    removed-custodian fence), which tests/test_merge_urgent_change.py pins."""
-    if not (plan["dup_plan"] and plan["kept_plan"]):
+    removed-custodian fence), which tests/test_merge_urgent_change.py pins.
+
+    ``session``: read inside the merge's own transaction, so a change made after the preview check and before the
+    merge commits is seen there too. The current change is read as Care reads it (care_instruction_reviews.
+    _current_change: newest version in the horse's barn during its current stay)."""
+    if not own_plan_stays:
         return None
     from core import care_instruction_reviews as cir
-    other = await db.horses.find_one({"id": source["id"]}, cir._HORSE_FIELDS)
+    other = await db.horses.find_one({"id": source["id"]}, cir._HORSE_FIELDS, session=session)
     if not other or not other.get("barn_id"):
         return None
-    change = await cir._current_change(db, other)
+    rows = await db[cir.CHANGES].find({**cir._scope(other), **cir._this_stay(other)}, {"_id": 0},
+                                      session=session).sort("version", -1).limit(1).to_list(1)
+    change = rows[0] if rows else None
     if not change or not change.get("urgent"):
         return None
     from core.barn_clock import barn_zone
-    at = datetime.fromisoformat(str(change.get("created_at")))
-    at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    try:
+        at = datetime.fromisoformat(str(change.get("created_at")))
+        at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+        day = at.astimezone(await barn_zone(db, other["barn_id"])).date().isoformat()
+    except ValueError:   # a change always carries created_at; one that can't be read shows no date, never a 500
+        day = None
     return {"change_id": change.get("id"), "change_version": change.get("version"),
-            "what": cir._paths_label(change.get("paths") or []), "reason": change.get("reason"),
-            "changed_at": at.astimezone(await barn_zone(db, other["barn_id"])).date().isoformat()}
+            "what": cir._paths_label(change.get("paths") or []), "reason": change.get("reason"), "changed_at": day}
+
+
+def urgent_change_key(change: Optional[Dict[str, Any]]) -> Optional[Tuple[Any, Any]]:
+    """Which urgent change, if any: what the merge compares inside its transaction with what the preview showed."""
+    return (change.get("change_id"), change.get("change_version")) if change else None
 
 
 def unit_query(collection: str, barn_id: str, horse_id: str, not_ids: Optional[List[Any]] = None) -> Dict[str, Any]:
@@ -295,7 +309,7 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
         "staff_asked_to_review": plan["record"] and care_instruction_reviews.enabled()
         and bool(await _instructions_in(db, care_instruction_reviews, source_id)),
         # The other plan stays and its current change is urgent: the merge waits for the tick (urgent_change_read).
-        "other_urgent_change": await other_urgent_change(db, plan, source),
+        "other_urgent_change": await other_urgent_change(db, plan["dup_plan"] and plan["kept_plan"], source),
     }
     stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}
     running = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.RUNNING_MONEY.items()] if n}
