@@ -57,23 +57,32 @@ def test_a_blank_status_on_the_user_row_is_still_not_premium():
 
 @pytest.mark.parametrize("status", MISSING, ids=MISSING_IDS)
 def test_a_plan_carried_only_by_membership_tier_with_no_status_is_not_premium(status):
-    got = _resolve(DB(), _provider(status, plan_field="membership_tier"))
-    assert got["premium"] is False, status
+    assert _resolve(DB(), _provider(status, plan_field="membership_tier"))["premium"] is False
+
+
+def test_a_plan_carried_only_by_membership_tier_with_an_active_status_is_premium():
     assert _resolve(DB(), _provider("active", plan_field="membership_tier"))["premium"] is True
 
 
-def test_a_status_less_user_row_does_not_override_a_canceled_premium_subscription():
-    """resolve_provider_entitlements lets the user row replace an inactive subscriptions result only when the user
-    row is active. Before, a status-less user row counted as active and turned a canceled subscription into Premium."""
+def _canceled_premium_subscription():
     db = DB()
     db.subscriptions.rows = [{"id": "s1", "owner_user_id": "p1", "plan_tier_code": pe.PROVIDER_PREMIUM_PLAN,
                               "status": "canceled", "updated_at": RECENT}]
-    for status in MISSING:
-        got = _resolve(db, _provider(status))
-        assert got["premium"] is False, status
-        assert got["source"] == "subscriptions" and got["subscription_status"] == "canceled", (status, got)
-    # A recorded active status on the user row still takes over, as that branch intends.
-    assert _resolve(db, _provider("active"))["premium"] is True
+    return db
+
+
+@pytest.mark.parametrize("status", MISSING, ids=MISSING_IDS)
+def test_a_status_less_user_row_does_not_override_a_canceled_premium_subscription(status):
+    """resolve_provider_entitlements lets the user row replace an inactive subscriptions result only when the user
+    row is active. Before, a status-less user row counted as active and turned a canceled subscription into Premium."""
+    got = _resolve(_canceled_premium_subscription(), _provider(status))
+    assert got["premium"] is False
+    assert got["source"] == "subscriptions" and got["subscription_status"] == "canceled", got
+
+
+def test_an_active_user_row_still_overrides_a_canceled_premium_subscription():
+    # The case that branch exists for: a recorded active status on the user row takes over.
+    assert _resolve(_canceled_premium_subscription(), _provider("active"))["premium"] is True
 
 
 def test_a_recorded_active_status_on_the_user_row_still_grants_premium():
