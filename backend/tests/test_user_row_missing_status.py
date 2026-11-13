@@ -7,7 +7,7 @@ recorded active status. The 21q production count (13 Nov 2026) found no user row
 branch of each reader, and the shared default, are unchanged.
 
 In-memory DBs: the provider reader is called directly; the AI horse week through its real routes
-(tests/test_ai_horse_week.py). Synthetic people only.
+(tests/test_ai_horse_week.py), whose coverage check the owner-message draft shares. Synthetic people only.
 """
 from __future__ import annotations
 
@@ -20,6 +20,9 @@ from core import provider_entitlements as pe
 from test_ai_care_checklists import environment  # noqa: F401  (autouse key setup, as test_ai_horse_week)
 from test_ai_horse_week import ROOT, RECENT, on  # noqa: F401  (on: the AI switch fixture)
 from test_ai_horse_week import setup as horse_week_world
+from fastapi.testclient import TestClient
+
+from test_ai_draft_pipeline import app_for
 from test_ai_lesson_prep import DB
 
 MISSING = [None, "", "   "]
@@ -61,9 +64,13 @@ def test_a_premium_subscription_row_with_no_status_still_reads_active():
 
 # --- The owner plan for the AI horse week ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("status", MISSING)
+@pytest.mark.parametrize("status", [None, "", "absent"])
 def test_an_owner_plan_code_with_no_status_on_the_user_row_may_not_ask(on, status):  # noqa: F811
-    _, _, client = horse_week_world(plan="individual_owner", status=status)
+    db, extractor, client = horse_week_world(plan="individual_owner", status=None if status == "absent" else status)
+    if status == "absent":   # no status key at all, on the stored row and on the signed-in account the route reads
+        db.users.rows[0].pop("subscription_status")
+        actor = dict(db.users.rows[0])
+        client = TestClient(app_for(db, actor, extractor=extractor))
     assert client.get(ROOT + "/offered").status_code == 403
 
 
