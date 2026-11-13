@@ -382,6 +382,13 @@ class SvgContrastTests(unittest.TestCase):
                 '<rect x="10" y="40" width="80" height="20" fill="#000000" data-field="tile"/>' + ink,
             "a full tile, nearly see-through except under the ink":
                 faded + '<rect x="0" y="0" width="100" height="100" fill="url(#g)" data-field="tile"/>' + ink,
+            # Beyond the canvas the page shows: an ink that reaches the edge hides its tile.
+            "an ink covering the whole canvas":
+                '<rect x="0" y="0" width="100" height="100" fill="#000000" data-field="tile"/>'
+                '<rect x="0" y="0" width="100" height="100" fill="#F8F8F8"/>',
+            "an ink reaching the canvas edge":
+                '<rect x="0" y="0" width="100" height="100" fill="#000000" data-field="tile"/>'
+                '<path d="M0 0H100V100H0Z M45 45V55H55V45Z" fill="#F8F8F8" fill-rule="evenodd"/>',
         }
         for name, body in cases.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as folder:
@@ -390,6 +397,24 @@ class SvgContrastTests(unittest.TestCase):
                 with redirect_stderr(err), redirect_stdout(io.StringIO()):
                     self.assertEqual(main(["file", str(path), "#FFFFFF"]), 2)
                 self.assertIn("pixels of an ink", err.getvalue())
+
+    def test_the_margin_is_eight_pixels(self):
+        # A 1024-unit canvas renders one unit to a pixel. A black backing 7 pixels wider than
+        # the ink on each side is refused; 8 pixels is accepted.
+        def backing(extra):
+            x0, y0, x1, y1 = 100 - extra, 400 - extra, 900 + extra, 600 + extra
+            return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+                    f'<rect x="{x0}" y="{y0}" width="{x1 - x0}" height="{y1 - y0}" fill="#000000" data-field="tile"/>'
+                    '<rect x="100" y="400" width="800" height="200" fill="#F8F8F8"/></svg>')
+        with tempfile.TemporaryDirectory() as folder:
+            narrow, wide = Path(folder) / "narrow.svg", Path(folder) / "wide.svg"
+            narrow.write_text(backing(7))
+            wide.write_text(backing(8))
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                self.assertEqual(main(["file", str(narrow), "#FFFFFF"]), 2)
+                self.assertEqual(main(["file", str(wide), "#FFFFFF"]), 0)
+        self.assertIn("pixels of an ink", err.getvalue())
 
     def test_the_smoothness_limit_is_three_levels_a_pixel(self):
         # Black to white across 10 units (102 render pixels, about 2.5 levels a pixel) is

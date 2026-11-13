@@ -258,19 +258,22 @@ here is rendered from the same paths and colours:
   and judges every remaining ink against the tile's colour, so an ink in the tile's colour
   fails at 1.00:1. The tile must render as its own solid fill, lie under every ink, and,
   with the artwork laid over it, reproduce the whole file; otherwise the file is refused.
-  Any tile must also be opaque for 8 pixels of the 1024px render around every ink, so what
-  an ink is judged against is also what shows around it: a backing cut to the ink's shape,
-  or a tile that is see-through except under the ink, is refused.
+  Any tile must also be opaque for 8 pixels of the 1024px render around every ink, with
+  anything beyond the canvas counted as see-through. So a backing cut to the ink's shape, a
+  tile that is see-through except under the ink, and an ink reaching the canvas edge are
+  refused.
   A tile can also be a gradient (`fill="url(#id)"`, the kit's banners): then every ink
   pixel is judged against the gradient's own pixel beneath it and the lowest ratio counts.
-  Where it is opaque, the rendered gradient must be smooth: neighbouring pixels may differ by
-  at most 3 levels in red, green or blue (the brand gradients change by 1 at most). So a
-  tile with an edge inside it (a band, a pattern, a stop cut short) is refused; both checks
-  read the render, not the SVG source.
-- **Limits:** a shape thinner than one pixel of the 1024px render can vanish; SVG blend
+  Where it is opaque, the rendered gradient must be smooth: neighbouring fully opaque pixels
+  may differ by at most 3 levels in red, green or blue (the brand gradients change by 1 at
+  most). So an edge between opaque pixels (a band, a pattern, a stop cut short) is refused.
+  Both checks read the render, not the SVG source.
+- **Limits:** the 8-pixel margin is relative to the 1024px render, so a dark plate just
+  past it is accepted as a visible outline even where, at a small display size, it is under
+  a pixel wide; a shape thinner than one pixel of the 1024px render can vanish; SVG blend
   modes are not modelled; and live `<text>` keeps smoothed edges (so it fails, never passes,
   falsely: outline text first). Only a marked tile counts as an underlay: an ink drawn over
-  another ink is judged against the background, not that ink. No file here is affected: the
+  another ink is judged against the tile or the background, not that ink. No file here is affected: the
   text is outlined, every ink also covers large areas, and the circuits sit under the
   outline, not on it.
 - **Comparison:** ratios are compared before rounding, and printed rounded down.

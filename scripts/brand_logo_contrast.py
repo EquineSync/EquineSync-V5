@@ -231,8 +231,8 @@ def split_tile(text: str):
 # A gradient tile's neighbouring pixels may differ by at most this many levels in any of
 # red, green and blue, in the 1024px render. The brand gradients change by 1 at most.
 GRADIENT_STEP = 3
-# Every pixel within this many pixels of an ink, in the 1024px render, must be opaque tile:
-# what the ink is judged against must also be what shows around it.
+# Every pixel within this many pixels of an ink, in the 1024px render, must be opaque tile
+# (beyond the canvas counts as see-through): a tile cannot be a backing cut to the ink.
 TILE_MARGIN = 8
 
 
@@ -276,13 +276,20 @@ def _check_tile(text, art_image, tile_image, tile):
     from PIL import ImageFilter
 
     ink = art_image.getchannel("A").point(lambda v: 255 if v else 0)
-    near = ink
-    for _ in range(TILE_MARGIN):
-        near = near.filter(ImageFilter.MaxFilter(3))
     see_through = tile_image.getchannel("A").point(lambda v: 0 if v == 255 else 255)
     if ImageChops.multiply(ink, see_through).getextrema()[1]:
         raise ValueError("ink where the tile is missing or see-through; it would be judged against the wrong colour")
-    if ImageChops.multiply(near, see_through).getextrema()[1]:
+    # Beyond the canvas the page shows, so pad with see-through before growing the inks:
+    # an ink that reaches the canvas edge has no tile around it there.
+    m = TILE_MARGIN
+    w, h = ink.size
+    near = Image.new("L", (w + 2 * m, h + 2 * m), 0)
+    near.paste(ink, (m, m))
+    for _ in range(m):
+        near = near.filter(ImageFilter.MaxFilter(3))
+    outside = Image.new("L", near.size, 255)
+    outside.paste(see_through, (m, m))
+    if ImageChops.multiply(near, outside).getextrema()[1]:
         raise ValueError(f"the tile is missing or see-through within {TILE_MARGIN} pixels of an ink; what the ink "
                          "is judged against must also be what shows around it")
     composite = Image.alpha_composite(tile_image, art_image)
