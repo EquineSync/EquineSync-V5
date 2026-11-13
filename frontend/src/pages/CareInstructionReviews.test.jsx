@@ -79,6 +79,19 @@ test("a version that changed again is reloaded, never recorded as read", async (
   expect(await screen.findByText("I have read version 3")).toBeInTheDocument();
 });
 
+test("a review on a profile merged away closes the card with the server's words, not a retry", async () => {
+  api.get.mockResolvedValueOnce({ data: { items: [item()] } }).mockResolvedValueOnce({ data: { items: [] } });
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: {
+    code: "horse_merged", message: "This profile was merged into Bolt; there is nothing to review here." } } } });
+  renderAt("/care/instruction-reviews");
+  fireEvent.click(await screen.findByTestId("instruction-review-confirm-h_comet"));
+  await waitFor(() => expect(screen.getByTestId("instruction-reviews-message"))
+    .toHaveTextContent("This profile was merged into Bolt; there is nothing to review here."));
+  await waitFor(() => expect(screen.queryByTestId("instruction-review-h_comet")).not.toBeInTheDocument());
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
 test("any other failure keeps the review on screen with the server's words", async () => {
   api.get.mockResolvedValue({ data: { items: [item()] } });
   api.post.mockRejectedValue({ response: { status: 500, data: { detail: "Server busy" } } });
