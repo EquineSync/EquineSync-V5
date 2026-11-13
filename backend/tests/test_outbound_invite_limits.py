@@ -471,7 +471,9 @@ def test_the_window_reopens_exactly_when_the_oldest_send_leaves_it(_require_mong
     from core import outbound_invites as oi
     monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
     monkeypatch.setenv("OUTBOUND_INVITE_ADDRESS_CAP", "1")
-    t0 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+    # Far in the future on purpose: the counter row's expires_at follows this clock, and MongoDB's TTL sweep (about once a
+    # minute, on the real clock) would delete a row dated in the past between the two spends (lead, 13 Nov 2026).
+    t0 = datetime(2099, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
     clock = {"now": t0}
     monkeypatch.setattr(oi, "_now", lambda: clock["now"])
     actor = {"id": "u-clock", "role": "barn_manager"}
