@@ -489,3 +489,42 @@ def test_each_portal_session_opened_is_audited_with_its_scope_and_account_and_no
         assert "cus_" not in repr(rows)
         assert await w.db.audit_log.count_documents({"action": "billing.portal_opened", "barn_id": FACILITY}) == 1
     _scenario(check, monkeypatch)
+
+
+def test_a_former_manager_whose_own_workspace_points_at_the_barns_plan_reaches_none_of_it(monkeypatch):
+    """The rule's own case, and the one only its barn_id half refuses: they are the facility plan's owner_user_id, and
+    their personal row points at it, but the plan is billed to the facility. Ownership and a pointer are not enough."""
+    async def check(w):
+        facility_plan = await w.db.subscriptions.find_one({"barn_id": FACILITY})
+        assert facility_plan["owner_user_id"] == MANAGER["id"] and facility_plan["plan_tier_code"] == "starter_barn"
+        now_a_trainer = {**MANAGER, "role": "trainer"}
+        await w.db.users.update_one({"id": MANAGER["id"]}, {"$set": {"role": "trainer"}})
+        workspace = w.workspace(now_a_trainer)
+        await w.db.barns.update_one({"id": workspace}, {"$set": {
+            "id": workspace, "subscription_id": facility_plan["id"], "stripe_customer_id": "cus_their_own",
+            **S._personal_row_fields(now_a_trainer)}}, upsert=True)
+        refused, customer = await w.portal(now_a_trainer)
+        assert refused.status_code == 403 and refused.json()["detail"] == DENIED and customer is None
+        mine = (await w.me(now_a_trainer)).json()
+        assert mine["subscription"] is None and mine["barn_id"] == workspace
+        assert "starter_barn" not in repr(mine)
+        assert (await w.usage(now_a_trainer)).json()["plan_tier_code"] == "free"
+    _scenario(check, monkeypatch)
+
+
+def test_a_non_managers_usage_counts_their_own_account_never_the_facilitys(monkeypatch):
+    trainer, tier = PEOPLE["facility trainer"]
+
+    async def check(w):
+        await w.db.horses.insert_many([{"id": f"h{i}", "barn_id": FACILITY, "name": f"Horse {i}"} for i in range(3)])
+        facility = (await w.usage(MANAGER)).json()["usage"]
+        assert facility["horses"]["used"] == 3 and facility["users"]["used"] >= 1     # the facility's own counts
+        for bought in (False, True):
+            if bought:
+                await w.buy(trainer, tier)
+            own = (await w.usage(trainer)).json()["usage"]
+            assert own["horses"]["used"] == 0 and own["users"]["used"] == 0 and own["staff"]["used"] == 0
+        await w.db.horses.insert_one({"id": "h-own", "barn_id": w.workspace(trainer), "name": "Their own"})
+        assert (await w.usage(trainer)).json()["usage"]["horses"]["used"] == 1
+        assert (await w.usage(MANAGER)).json()["usage"]["horses"]["used"] == 3
+    _scenario(check, monkeypatch)

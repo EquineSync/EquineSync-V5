@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import SubscriptionBilling from "./SubscriptionBilling";
 import { api } from "../lib/api";
 import { restoreStorePurchases } from "../native/storeBilling";
+import { toast } from "sonner";
 
 // 13 Nov 2026 (lead's ruling): anyone who pays through Stripe for a plan on their own account manages it from this
 // page, and only that plan. A trainer, provider or rider used to get the Forbidden page here and 403 from the portal.
@@ -12,6 +13,7 @@ let mockUser;
 let mockNative;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (v) => v }));
+jest.mock("sonner", () => ({ toast: { error: jest.fn(), message: jest.fn(), success: jest.fn() } }));
 jest.mock("../components/AddOnCatalogCard", () => () => <div data-testid="addon-catalog" />);
 jest.mock("../components/BusinessReadinessPanel", () => () => null);
 jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => mockNative, storeManagedNote: (through) => `Managed through ${through}`,
@@ -31,10 +33,16 @@ const stripePlan = (tier, extra = {}) => ({ plan_tier_code: tier, status: "activ
 const OWN = { scope: "own", in_barn: false, plan_awaiting_payment: null };
 
 // What the server answers: `mine` for the caller's default account, `own` for ?scope=own (a manager's own account).
-function serve({ mine, own = null }) {
+// billingReads "refused": /billing/usage and /billing/plans answer 403, as they do for an account held for review.
+const HELD = { response: { status: 403, data: { detail: "Your account is awaiting review. You will be able to use this once it is approved." } } };
+function serve({ mine, own = null, billingReads = "ok" }) {
   api.get.mockImplementation((path, config) => {
-    if (path === "/billing/plans") return Promise.resolve({ data: PLANS });
-    if (path === "/billing/usage") return Promise.resolve({ data: { plan_tier_code: mine.subscription?.plan_tier_code || "free", usage: {}, limits: {} } });
+    if (path === "/billing/plans") return billingReads === "ok" ? Promise.resolve({ data: PLANS }) : Promise.reject(HELD);
+    if (path === "/billing/usage") {
+      return billingReads === "ok"
+        ? Promise.resolve({ data: { plan_tier_code: mine.subscription?.plan_tier_code || "free", usage: {}, limits: {} } })
+        : Promise.reject(HELD);
+    }
     if (path === "/subscriptions/me") {
       if (config?.params?.scope === "own") return own ? Promise.resolve({ data: own }) : Promise.reject({ response: { status: 500 } });
       return Promise.resolve({ data: mine });
@@ -250,4 +258,78 @@ test("the no-plan view has Refresh too", async () => {
   serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: OWN } });
   await show();
   expect(screen.getByTestId("subscription-refresh-btn")).toBeInTheDocument();
+});
+
+// Lead's review, 13 Nov 2026.
+test("a barn owner whose barn is their own workspace sees one plan card, not the same plan twice", async () => {
+  mockUser = person("barn_owner", { barn_id: "acct_owner_x" });
+  const plan = stripePlan("starter_barn");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: plan, account: { scope: "barn" } },
+    own: { barn_id: "acct_owner_x", subscription: plan, account: OWN } });       // both reads return the same account
+  await show();
+  expect(api.get).toHaveBeenCalledWith("/subscriptions/me", expect.objectContaining({ params: { scope: "own" } }));
+  expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent("starter_barn");
+  expect(screen.queryByTestId("subscription-own-plan-card")).not.toBeInTheDocument();
+  expect(screen.queryByText(/It bills you, not the barn/)).not.toBeInTheDocument();
+});
+
+test.each([
+  ["a billing account that needs review", { code: "billing_customer_shared", message: "This billing account needs a review before it can be managed online. Contact EquineSync support." },
+    "This billing account needs a review before it can be managed online. Contact EquineSync support."],
+  ["a plan the store manages", { code: "subscription_source_conflict", message: "This subscription is managed through the App Store." },
+    "This subscription is managed through the App Store."],
+  ["a refusal in plain words", "Owner / Barn Manager access required", "Owner / Barn Manager access required"],
+  ["a refusal with no words", { code: "something_new" }, "Could not open the Stripe portal."],
+])("the portal's refusal (%s) is shown in words, never as an object", async (_name, detail, words) => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson"), account: OWN } });
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail } } });
+  await show();
+  await act(async () => { fireEvent.click(screen.getByTestId("subscription-manage-stripe-btn")); });
+  expect(toast.error).toHaveBeenCalledTimes(1);
+  expect(toast.error).toHaveBeenCalledWith(words);
+  expect(window.location.assign).not.toHaveBeenCalled();
+});
+
+// Founder, 12 Nov 2026: cancelling must work. An account held for review may read /subscriptions but not /billing.
+test.each(["trainer", "service_provider"])("a held %s whose usage and plan reads are refused still sees their plan and Manage in Stripe", async (role) => {
+  mockUser = person(role);
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson"), account: OWN }, billingReads: "refused" });
+  await show();
+  expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent("trainer_no_lesson");
+  expect(screen.queryByTestId("subscription-load-error")).not.toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByTestId("subscription-manage-stripe-btn")); });
+  expect(api.post).toHaveBeenCalledWith("/subscriptions/customer-portal", { origin_url: "http://localhost" }, expect.anything());
+});
+
+test("a held provider with no plan still gets the no-plan card, without the plan's name when plans cannot be read", async () => {
+  mockUser = person("service_provider");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: { ...OWN, plan_awaiting_payment: "service_provider_premium" } },
+    billingReads: "refused" });
+  await show();
+  expect(screen.getByTestId("subscription-own-awaiting-payment").textContent).toBe("Your plan is not active yet");
+});
+
+test.each(["barn_manager", "horse_owner"])("for a %s, whose page shows usage and plans, a refused usage read is still an error", async (role) => {
+  mockUser = person(role);
+  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: role === "horse_owner" ? OWN : { scope: "barn" } },
+    billingReads: "refused" });
+  render(<MemoryRouter><SubscriptionBilling /></MemoryRouter>);
+  expect(await screen.findByTestId("subscription-load-error")).toHaveTextContent("Your account is awaiting review");
+});
+
+test("the Resume card on a person's own plan offers only what is there: no change of plan", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN } });
+  await show();
+  const card = screen.getByTestId("subscription-resume-card");
+  expect(card).toHaveTextContent("Pick a cycle to restart the same plan.");
+  expect(card).not.toHaveTextContent("change plans");
+});
+
+test("the Resume card on a barn's plan keeps its words", async () => {
+  mockUser = person("barn_manager");
+  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn", { status: "past_due" }), account: { scope: "barn" } } });
+  await show();
+  expect(screen.getByTestId("subscription-resume-card")).toHaveTextContent("or change plans anytime.");
 });

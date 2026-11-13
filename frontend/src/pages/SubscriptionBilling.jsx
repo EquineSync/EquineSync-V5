@@ -61,6 +61,14 @@ import {
 // backend's LOCAL_FREE_TIERS in routes/subscriptions.py.
 const LOCAL_FREE_TIERS = new Set(["free", "service_provider_free"]);
 
+// A refusal's words: detail is a string on most routes and {code, message} on the coded ones (a store-managed plan,
+// a billing account that needs review). Never hand an object to a toast or to JSX.
+const refusalWords = (error, fallback) => {
+  const detail = error?.response?.data?.detail;
+  if (typeof detail === "string" && detail) return detail;
+  return (detail && typeof detail === "object" && typeof detail.message === "string" && detail.message) || fallback;
+};
+
 // G1 A17: the shared formatter reads a date-only value as a local day.
 const fmtDate = (iso) => (iso ? fmtDateShared(iso) : "—");
 
@@ -83,25 +91,35 @@ function SubscriptionBillingWorkspace() {
   const [params, setParams] = useSearchParams();
   const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setOwnMe(null); setUsage(null); setPlans([]); });
   useRefreshWhenPaid(me?.subscription?.status);
-  const managesBilling = canManageBilling(user);   // a boolean, so load() does not depend on the user object's identity
+  const managesBilling = canManageBilling(user);   // booleans, so load() does not depend on the user object's identity
+  const isHorseOwner = user?.role === "horse_owner";
 
   const load = useCallback(async () => {
     const current = capture();
     if (!current()) return;
     setErr("");
     try {
-      const [meR, uR, pR] = await Promise.all([
+      // The three reads start together, as before, and are judged apart: the plan decides the page.
+      const [meR, uR, pR] = await Promise.allSettled([
         api.get("/subscriptions/me", requestConfig),
         api.get("/billing/usage", requestConfig),
         api.get("/billing/plans", requestConfig),
       ]);
       if (!current()) return;
-      setMe(meR.data);
-      setUsage(uR.data);
-      setPlans(sortPlans(pR.data));
+      if (meR.status === "rejected") throw meR.reason;
+      // Someone reading only their own plan is shown neither usage nor the plan grid, so a refusal of those two (an
+      // account held for review may read /subscriptions but not /billing) must not hide the plan or Manage in Stripe.
+      const ownOnlyReader = meR.value.data?.account?.scope === "own" && !isHorseOwner;
+      if (!ownOnlyReader) {
+        if (uR.status === "rejected") throw uR.reason;
+        if (pR.status === "rejected") throw pR.reason;
+      }
+      setMe(meR.value.data);
+      setUsage(uR.status === "fulfilled" ? uR.value.data : null);
+      setPlans(pR.status === "fulfilled" ? sortPlans(pR.value.data) : []);
     } catch (e) {
       if (!current()) return;
-      setErr(e?.response?.data?.detail || "Could not load your subscription.");
+      setErr(refusalWords(e, "Could not load your subscription."));
       return;
     }
     // Barn management reads the barn's plan above. A manager can also hold a plan of their own; it is read on its own,
@@ -113,7 +131,7 @@ function SubscriptionBillingWorkspace() {
     } catch {
       if (current()) setOwnMe(null);
     }
-  }, [capture, requestConfig, managesBilling]);
+  }, [capture, requestConfig, managesBilling, isHorseOwner]);
 
   useEffect(() => {
     (async () => {
@@ -151,7 +169,7 @@ function SubscriptionBillingWorkspace() {
       if (current()) window.location.assign(data.url);
     } catch (e) {
       if (!current()) return;
-      toast.error(e?.response?.data?.detail || "Could not open the Stripe portal.");
+      toast.error(refusalWords(e, "Could not open the Stripe portal."));
       setBusyAction("");
     }
   }, [nativeShell, capture, requestConfig]);
@@ -253,7 +271,7 @@ function SubscriptionBillingWorkspace() {
       if (current()) window.location.assign(data.url);
     } catch (e) {
       if (!current()) return;
-      toast.error(e?.response?.data?.detail || "Could not start checkout.");
+      toast.error(refusalWords(e, "Could not start checkout."));
       setBusyAction("");
     }
   }, [nativeShell, launchStorePurchase, capture, requestConfig]);
@@ -292,9 +310,9 @@ function SubscriptionBillingWorkspace() {
   );
   // Someone reading their own account who is not a horse owner (a trainer, a provider, a rider): they see their own
   // plan and manage it in Stripe, with no barn usage and no plan grid. Horse owners keep the page they had.
-  const ownOnly = me?.account?.scope === "own" && user?.role !== "horse_owner";
+  const ownOnly = me?.account?.scope === "own" && !isHorseOwner;
   // Their read failed, so nothing is known about their account: the error alone, not the barn-management layout.
-  if (!me && !managesBilling && user?.role !== "horse_owner") {
+  if (!me && !managesBilling && !isHorseOwner) {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
         <PageHeader eyebrow="Membership" title="Subscription" subtitle="Your own EquineSync plan." action={refreshButton} />
@@ -330,8 +348,9 @@ function SubscriptionBillingWorkspace() {
       </div>
     );
   }
-  // A manager's own plan, shown beside the barn's only when there is one.
-  const ownPlan = ownMe?.account?.scope === "own" ? ownMe.subscription || null : null;
+  // A manager's own plan, shown beside the barn's only when there is one and it is a different account. A barn owner
+  // whose barn is their own workspace gets the same row from both reads: one plan, so one card.
+  const ownPlan = ownMe?.account?.scope === "own" && ownMe.barn_id !== me?.barn_id ? ownMe.subscription || null : null;
   // Gate 7: pilot/free and founder-managed (manual/comped) access is not a
   // Stripe subscription, so the Stripe portal is offered only for a paid one.
   const manualOrFreeSubscription = Boolean(
@@ -413,7 +432,9 @@ function SubscriptionBillingWorkspace() {
               <p className="text-[13.5px] text-equine-inkMuted leading-relaxed">
                 Your <span className="font-medium capitalize">{planTier}</span> plan is{" "}
                 <span className="font-medium">{STATUS_LABEL[sub.status] || sub.status}</span>.
-                Pick a cycle below to restart with the same tier — or change plans anytime.
+                {ownOnly
+                  ? "Pick a cycle to restart the same plan."
+                  : "Pick a cycle below to restart with the same tier — or change plans anytime."}
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
