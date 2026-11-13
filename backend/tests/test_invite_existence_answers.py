@@ -74,6 +74,11 @@ def test_the_invitation_list_and_a_resend_answer_alike_and_hide_a_legacy_field(c
     assert set(rows[known["id"]]) == set(rows[unknown["id"]])
     assert _shared(rows[known["id"]]) == _shared(rows[unknown["id"]])
     assert all("existing_user_id" not in row and "token_hash" not in row for row in rows.values())
+    # Nor after acceptance: the accept step records whether the person already had an account; the list never says.
+    db.invites.update_one({"id": unknown["id"]}, {"$set": {"status": "accepted", "accepted_existing_user": True}})
+    accepted = next(r for r in client.get("/api/invites", headers=MANAGER).json() if r["id"] == unknown["id"])
+    assert accepted["status"] == "accepted" and "accepted_existing_user" not in accepted
+    db.invites.update_one({"id": unknown["id"]}, {"$set": {"status": "pending"}, "$unset": {"accepted_existing_user": ""}})
     _alike(client.post(f"/api/invites/{known['id']}/resend", headers=MANAGER),
            client.post(f"/api/invites/{unknown['id']}/resend", headers=MANAGER))
 
@@ -167,4 +172,4 @@ def test_the_editor_commands_answer_alike(_require_mongo):
 
 def test_the_shared_projection_drops_the_token_hash_and_the_account_id():
     from core.invitation_operations import RESPONSE_PROJECTION
-    assert RESPONSE_PROJECTION == {"_id": 0, "token_hash": 0, "existing_user_id": 0}
+    assert RESPONSE_PROJECTION == {"_id": 0, "token_hash": 0, "existing_user_id": 0, "accepted_existing_user": 0}
