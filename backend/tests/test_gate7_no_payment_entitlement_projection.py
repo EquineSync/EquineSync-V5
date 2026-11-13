@@ -33,10 +33,14 @@ def test_subscription_me_projection_strips_raw_stripe_identifiers():
     route = _read(SUBSCRIPTIONS_ROUTE)
 
     assert '@router.get("/subscriptions/me")' in route
-    assert '"stripe_customer_id"' in route
-    assert '"stripe_subscription_id"' in route
-    assert '"stripe_price_id"' in route
-    assert "safe = {k: v for k, v in sub.items() if k not in STRIPE_FIELDS}" in route
+    # An allowlist since the billing lows (13 Nov 2026), not a list of what to strip: the row's own "id" IS the raw
+    # Stripe subscription id, and rows carry account and buyer ids and who comped or voided a plan.
+    assert "safe = {k: sub[k] for k in SUBSCRIPTION_VIEW_FIELDS if k in sub}" in route
+    from routes.subscriptions import SUBSCRIPTION_VIEW_FIELDS
+    assert not SUBSCRIPTION_VIEW_FIELDS & {
+        "id", "barn_id", "owner_user_id", "plan_id", "stripe_customer_id", "stripe_subscription_id",
+        "stripe_price_id", "store_transaction_hash", "comped_by", "comp_reason", "voided_by", "void_reason"}
+    assert not [field for field in SUBSCRIPTION_VIEW_FIELDS if field.startswith("stripe_")]
 
 
 def test_subscription_billing_ui_projects_manual_free_access_as_non_stripe():

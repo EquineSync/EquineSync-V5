@@ -36,7 +36,7 @@ from core.account_context import standalone_owner_membership_from_user
 from core import billing_workspace
 from core.entitlements import normalize_plan_code
 from core import privileged_session
-from core.permissions import has_capability, has_platform_role, require
+from core.permissions import has_platform_role, require
 from core.store_subscriptions import (
     SubscriptionSourceConflict,
     assert_no_active_source_conflict,
@@ -154,6 +154,7 @@ class CheckoutBody(BaseModel):
 
 class PortalBody(BaseModel):
     origin_url: Optional[str] = None  # where Stripe should send the user back
+    scope: Optional[str] = None       # "own": a manager's own plan, not the barn's (_billing_account)
 
 
 def _plan_to_public(plan: dict) -> dict:
@@ -249,17 +250,108 @@ async def _resolve_barn(db, user, *, tier: Optional[str] = None) -> dict:
     return placeholder
 
 
-def _require_plan_reader(user: dict, barn: dict) -> None:
-    """FD-2026-10-02-43 item 5: the barn's plan, period, entitlements and seat
-    counts are management's. The one other reader is the person whose own
-    standalone subscription it is."""
+OWN_SCOPE = "own"
+CUSTOMER_SHARED = {
+    "code": "billing_customer_shared",
+    "message": "This billing account needs a review before it can be managed online. Contact EquineSync support.",
+}
+NO_OWN_PLAN = "You don't have a plan of your own to manage."
+OWNER_UNCONFIRMED = {
+    "code": "billing_owner_unconfirmed",
+    "message": "This plan needs a review before it can be managed online. Contact EquineSync support.",
+}
+_OWNER_UNCONFIRMED_MARK = "_owner_unconfirmed"   # set on the resolved row in memory; never stored, never returned
+# What GET /subscriptions/me returns of a subscription row: what the plan card and the apps read, and nothing else.
+# A row also carries raw provider ids, the account and buyer ids, and who comped or voided a plan and why.
+SUBSCRIPTION_VIEW_FIELDS = frozenset({
+    "plan_tier_code", "status", "billing_cycle", "purchase_platform",
+    "current_period_start", "current_period_end", "trial_start", "trial_end",
+    "cancel_at_period_end", "cancel_at", "canceled_at",
+    "amount_cents", "monthly_price_cents", "currency", "entitlements_snapshot",
+    "store", "store_product_id", "created_at", "updated_at",
+})
+
+
+def _rider_age_unknown(user: dict) -> bool:
+    """A rider account with no age on record. Judged on the person's own role, not the one they hold in the barn they
+    are standing in: an owner with no age fields is an adult (the legacy rule) wherever they stand, and a rider with
+    none is not served by standing somewhere as something else."""
+    from routes.adulthood import rider_age_missing
+    return rider_age_missing({**user, "role": user.get("home_role") or user.get("role")})
+
+
+def _billing_scope(scope: Optional[str]) -> Optional[str]:
+    """``"own"`` or nothing. Anything else is refused, so a mistyped scope never falls back to the barn."""
+    if scope is None:
+        return None
+    if scope != OWN_SCOPE:
+        raise HTTPException(422, {"code": "billing_scope_invalid", "message": 'scope must be "own" or left out.'})
+    return OWN_SCOPE
+
+
+async def _billing_account(db, user: dict, scope: Optional[str] = None) -> tuple:
+    """The account a billing read or the Stripe portal resolves to: ``(row, subscription, own)``.
+
+    FD-2026-10-02-43 item 5: the barn's plan, period, entitlements and seat counts are management's. So barn
+    management gets the barn they manage, as before. Everyone else, and a manager who asks for ``scope="own"``, gets
+    their own account and never the barn they are standing in (lead's ruling, 13 Nov 2026):
+
+    * the row is their personal workspace, whose id is derived from the user id, never from ``barn_id``;
+    * the subscription is the one that workspace points at, and only if it is billed to that workspace and its
+      ``owner_user_id`` is the caller. Ownership alone is not enough: a manager who bought the barn's plan and was
+      later made a trainer is still that row's ``owner_user_id``.
+    * a row billed to that workspace whose ``owner_user_id`` is empty (the app has written the buyer on every row
+      since 23 Sep 2026, so this is a plan it did not create) is still shown, marked: hiding it would show its owner
+      a plan grid and let them buy twice. The portal stays strict and refuses it (``OWNER_UNCONFIRMED``). A row
+      whose owner is someone else is never shown.
+
+    A minor is refused first, then a scope other than "own"; then a rider whose age is not on record. Reads only.
+    """
     from core import barn_scope, billing_access
     billing_access.require_not_minor(user)
-    if barn_scope.is_barn_management(user):
-        return
-    if barn.get("billing_scope") == "standalone_individual_owner" and barn.get("owner_user_id") == user.get("id"):
-        return
-    raise HTTPException(403, "Barn management only")
+    scope = _billing_scope(scope)
+    if scope != OWN_SCOPE and barn_scope.is_barn_management(user):
+        barn = await _resolve_barn(db, user)
+        subscription = None
+        if barn.get("subscription_id"):
+            subscription = await db.subscriptions.find_one({"id": barn["subscription_id"]}, {"_id": 0})
+        return barn, subscription, False
+    if _rider_age_unknown(user):
+        raise HTTPException(403, billing_access.REFUSAL)
+    workspace_id = billing_workspace.personal_workspace_id(user)
+    row = await db.barns.find_one({"id": workspace_id})
+    if not row:   # in memory only: a read never creates the row
+        row = {"id": workspace_id, "stripe_customer_id": None, "subscription_id": None, **_personal_row_fields(user)}
+    subscription = None
+    if row.get("subscription_id"):
+        found = await db.subscriptions.find_one({"id": row["subscription_id"]}, {"_id": 0})
+        if found and found.get("barn_id") == workspace_id:
+            if found.get("owner_user_id") == user.get("id"):
+                subscription = found
+            elif not found.get("owner_user_id"):
+                subscription = {**found, _OWNER_UNCONFIRMED_MARK: True}
+    return row, subscription, True
+
+
+async def _own_account_view(db, user: dict, row: dict, subscription: Optional[dict]) -> dict:
+    """What the Billing page needs to word a person's own account truthfully when there is no plan to show."""
+    # barn_id is never empty on a signed-in user (a legacy account with none reads "primary"), so being in a barn
+    # means that barn exists, not merely that the id differs from their own account's. find_barn_doc is the one
+    # existence check: it also finds a barn whose profile still lives in the older collection.
+    from core.tenancy import find_barn_doc
+    barn_id = user.get("barn_id")
+    in_barn = bool(barn_id) and barn_id != row["id"] and bool(await find_barn_doc(db, barn_id, {"_id": 0, "id": 1}))
+    awaiting = None
+    chosen = normalize_plan_code(user.get("subscription_plan_code") or "")
+    if (not subscription and (user.get("subscription_status") or "").strip().lower() == "pending_payment"
+            and chosen in SUBSCRIBABLE_TIERS
+            and await db.subscriptions.count_documents({"barn_id": row["id"]}, limit=1) == 0):
+        # Chosen at sign-up and never paid for: no subscription has ever existed on this account.
+        awaiting = chosen
+    view = {"scope": OWN_SCOPE, "in_barn": in_barn, "plan_awaiting_payment": awaiting}
+    if subscription and subscription.get(_OWNER_UNCONFIRMED_MARK):
+        view["owner_unconfirmed"] = True      # shown, but not manageable online: the portal refuses it
+    return view
 
 
 async def _resolve_or_create_barn(db, user, *, tier: Optional[str] = None) -> dict:
@@ -464,10 +556,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"addons": scrub_addon_catalog(rows)}
 
     @router.get("/billing/usage")
-    async def get_usage(user=Depends(get_current_user)):
+    async def get_usage(scope: Optional[str] = None, user=Depends(get_current_user)):
         # Codex finding #2: read-only resolver. NEVER mutates the DB.
-        barn = await _resolve_barn(db, user)
-        _require_plan_reader(user, barn)
+        barn, sub, _own = await _billing_account(db, user, scope)
         # Resolve current limits: prefer the provider-neutral 15R mirror, else
         # fall back to the legacy subscription snapshot, else Free plan limits.
         ent = None
@@ -494,13 +585,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "users": users_limit,
             }
             limits_source = "account_usage_limits"
-        sub_id = barn.get("subscription_id")
-        if not ent and sub_id:
-            sub = await db.subscriptions.find_one({"id": sub_id}, {"_id": 0})
-            if sub:
-                ent = sub.get("entitlements_snapshot")
-                plan_tier = sub.get("plan_tier_code", "free")
-                limits_source = "legacy_subscription_snapshot"
+        if not ent and sub:
+            ent = sub.get("entitlements_snapshot")
+            plan_tier = sub.get("plan_tier_code", "free")
+            limits_source = "legacy_subscription_snapshot"
         if not ent:
             free_plan = await db.plans.find_one({"tier_code": "free"}, {"_id": 0})
             ent = (free_plan or {}).get("feature_limits") or {}
@@ -793,26 +881,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # Customer Portal
     # ------------------------------------------------------------------
     @router.post("/subscriptions/customer-portal")
-    async def create_customer_portal(body: PortalBody, user=Depends(get_current_user)):
-        from core.billing_access import require_not_minor
-        require_not_minor(user)
+    async def create_customer_portal(body: PortalBody, request: Request, user=Depends(get_current_user)):
+        # A minor is refused first (inside _billing_account), as before.
         # Read-only resolver — portal does NOT need to mint a new barn row.
         # Existing Stripe customer is a prerequisite; if there's no barn or
         # no customer on it, return a clear 400.
-        barn = await _resolve_barn(db, user)
-        sub = None
-        if barn.get("subscription_id"):
-            sub = await db.subscriptions.find_one({"id": barn["subscription_id"]}, {"_id": 0})
-        if not has_capability(user, "barn:manage"):
-            owns_individual_subscription = (
-                _role(user) == "horse_owner"
-                and barn.get("billing_scope") == "standalone_individual_owner"
-                and sub
-                and sub.get("owner_user_id") == user.get("id")
-                and sub.get("plan_tier_code") in OWNER_BILLING_TIERS
-            )
-            if not owns_individual_subscription:
-                require(user, "barn:manage")
+        # Barn management opens the barn's portal, as before. Anyone else, and a manager asking for "own", opens the
+        # portal for the plan on their own account, whatever their role or tier, and never the barn's.
+        barn, sub, own = await _billing_account(db, user, body.scope)
+        if own and not sub:
+            # Nobody else has a portal to open: 403, as before. The denial is filed under the account they asked
+            # about, their own, so a facility's audit readers do not see a member's refused attempt at their billing.
+            require({**user, "barn_id": barn["id"]}, "barn:manage")
+            raise HTTPException(403, NO_OWN_PLAN)  # a manager who asked for a plan of their own and has none
+        if own and sub.get(_OWNER_UNCONFIRMED_MARK):
+            raise HTTPException(409, dict(OWNER_UNCONFIRMED))
         # FD-2026-09-11-03: a store-sourced subscription is managed by the
         # store that sold it; the Stripe portal has nothing to show for it.
         if is_store_subscription(sub):
@@ -822,9 +905,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "manage_through": manage_through_for(sub),
                 "message": f"This subscription is managed through {manage_through_for(sub)}.",
             })
+        # The customer is the one on the account row just resolved, never an id carried on a subscription row (an
+        # old personal plan row can carry a barn's customer).
         customer_id = barn.get("stripe_customer_id")
         if not customer_id:
             raise HTTPException(400, "No Stripe customer on file. Subscribe to a plan first.")
+        if own and await billing_workspace.customer_on_another_account(db, customer_id, barn["id"]):
+            # The same Stripe customer sits on another account: opening it could show that account's billing.
+            # Own path only. A barn's portal is not held to this: the known legacy shape is a member's old personal
+            # plan row carrying the BARN's customer, and that row must not lock the barn's managers out.
+            raise HTTPException(409, dict(CUSTOMER_SHARED))
         return_origin = (body.origin_url or "").rstrip("/")
         if not return_origin:
             # Fall back to APP_BASE_URL when caller didn't supply one.
@@ -840,41 +930,36 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except stripe.error.StripeError as ex:
             logger.exception("customer portal create failed")
             raise HTTPException(502, f"Could not open billing portal: {ex}")
+        # One audit line per portal session opened: who, for which account, and whether it was their own or the
+        # barn's. No Stripe id. It is filed under the account opened, so a person's own billing never shows in a
+        # barn's audit view. Fail-open: a lost audit row must not keep someone from their billing.
+        from core import audit
+        await audit.record(action="billing.portal_opened", user=user, request=request, barn_id=barn["id"],
+                           resource_type="billing_account", resource_id=barn["id"],
+                           metadata={"scope": OWN_SCOPE if own else "barn"}, _db=db)
         return {"url": session["url"]}
 
     # ------------------------------------------------------------------
     # /subscriptions/me — barn-scoped current sub summary
     # ------------------------------------------------------------------
     @router.get("/subscriptions/me")
-    async def get_my_subscription(user=Depends(get_current_user)):
+    async def get_my_subscription(scope: Optional[str] = None, user=Depends(get_current_user)):
         # Codex finding #2 + #5: read-only resolver, and strip raw Stripe IDs
         # from the default response. The UI only needs plan tier, status,
         # period, trial info, and entitlements snapshot.
-        barn = await _resolve_barn(db, user)
-        _require_plan_reader(user, barn)
-        sub_id = barn.get("subscription_id")
-        if not sub_id:
-            return {"barn_id": barn["id"], "subscription": None}
-        sub = await db.subscriptions.find_one({"id": sub_id}, {"_id": 0})
+        barn, sub, own = await _billing_account(db, user, scope)
+        account = await _own_account_view(db, user, barn, sub) if own else {"scope": "barn"}
         if not sub:
-            return {"barn_id": barn["id"], "subscription": None}
-        STRIPE_FIELDS = {
-            # "id" excluded too: the paid-tier document's own id IS the raw
-            # Stripe subscription id (see subscriptions_webhook_handlers.py's
-            # sub_doc construction) -- an internal correlation key, not
-            # something the owner-facing view needs to expose.
-            "id",
-            "stripe_customer_id",
-            "stripe_subscription_id",
-            "stripe_price_id",
-        }
-        safe = {k: v for k, v in sub.items() if k not in STRIPE_FIELDS}
+            return {"barn_id": barn["id"], "subscription": None, "account": account}
+        # An allowlist, not a list of what to strip: the row's own id IS the raw Stripe subscription id, and rows
+        # carry provider ids, account and buyer ids, and who comped or voided a plan and why.
+        safe = {k: sub[k] for k in SUBSCRIPTION_VIEW_FIELDS if k in sub}
         # FD-2026-09-11-03: tell the UI which source manages this subscription
         # so the web app shows "managed through the App Store / Google Play"
         # instead of the Stripe portal for store-sourced rows.
         safe["billing_provider"] = subscription_provider(sub)
         safe["manage_through"] = manage_through_for(sub)
-        return {"barn_id": barn["id"], "subscription": safe}
+        return {"barn_id": barn["id"], "subscription": safe, "account": account}
 
     # ------------------------------------------------------------------
     # Webhook — 15.A scope: ONLY checkout.session.completed handled.

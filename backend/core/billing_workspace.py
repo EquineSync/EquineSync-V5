@@ -90,3 +90,18 @@ async def subscription_holds_barn(db, barn_id: Optional[str], subscription_ids: 
     if pointer in ids:
         return True
     return pointer is None and barn.get("last_inactive_subscription_id") in ids
+
+
+async def customer_on_another_account(db, customer_id: Optional[str], account_id: Optional[str]) -> bool:
+    """Whether this Stripe customer also belongs to an account other than ``account_id``: it sits on another barns
+    row, or a subscription billed to another account carries it.
+
+    The one definition (lead, 13 Nov 2026), used where a person's own billing is opened or cancelled: the Stripe
+    portal for a plan of their own, and account deletion. Before 27 Oct 2026 a non-manager's checkout could stamp its
+    customer on a facility's row, so a customer id alone does not say whose billing it is."""
+    if not customer_id:
+        return False
+    if await db.barns.find_one({"stripe_customer_id": customer_id, "id": {"$ne": account_id}}, {"_id": 1}):
+        return True
+    return bool(await db.subscriptions.find_one({"stripe_customer_id": customer_id, "barn_id": {"$ne": account_id}},
+                                                {"_id": 1}))
