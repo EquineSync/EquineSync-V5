@@ -455,10 +455,12 @@ def _accepted(result) -> bool:
     return not (isinstance(result, dict) and result.get("status") in ("error", "sandbox"))
 
 
-def _recovery_rate_limiter(ip_limiter):
+def _recovery_rate_limiter(ip_limiter, db):
     """The two recovery routes' visible limit. With IDENTITY_FEATURES=uniform_auth_limits it is auth_abuse's per-client
-    limit, shared by both screens and decided before the address is read, so a person meets one limit with one set of
-    words; otherwise today's per-IP-and-path limit, bound here as the decorator bound it before."""
+    limit, shared by both screens, so a person meets one limit with one set of words; otherwise today's per-IP-and-path
+    limit, bound here as the decorator bound it before. As a dependency it runs before the body is validated, so a
+    request whose body doesn't fit the schema is counted too, as the IP limit counts it (a body that isn't JSON at all
+    is refused before either runs), and nothing about it depends on the address."""
     import inspect
     if not inspect.iscoroutinefunction(ip_limiter):   # the IP limiters are async; anything else is a wiring mistake
         raise TypeError("the recovery routes' IP limiter must be an async function")
@@ -466,6 +468,7 @@ def _recovery_rate_limiter(ip_limiter):
 
     async def recovery_rate_limiter(request: Request) -> None:
         if auth_abuse.enabled():
+            await auth_abuse.check_client(db, client_ip(request))
             return
         await (ip_limiter(request) if takes_request else ip_limiter())
     return recovery_rate_limiter
@@ -553,7 +556,7 @@ def build_router(db) -> APIRouter:
         auth_abuse.warm()   # FF-03-R007: the first unknown address must not also pay for making the fixed hash
     router = APIRouter()
     # Bound here, where the route decorators read auth_rate_limiter before FF-03-R007, so it is the same limiter.
-    recovery_rate_limiter = _recovery_rate_limiter(auth_rate_limiter)
+    recovery_rate_limiter = _recovery_rate_limiter(auth_rate_limiter, db)
     get_current_user = make_current_user_dependency(db)
 
     @router.post("/auth/register", dependencies=[Depends(auth_rate_limiter)])
@@ -1376,10 +1379,8 @@ def build_router(db) -> APIRouter:
         uniform = auth_abuse.enabled()
         # With the switch on a link lasts at least an hour, so the token, the words and the link rule agree.
         ttl = max(password_reset_ttl_hours(), 1) if uniform else password_reset_ttl_hours()
-        # FF-03-R007: per client (visible, before the address is read) and per address (silent, never leaving the
-        # address without a valid link), known or not, shared with resend.
-        if uniform:
-            await auth_abuse.check_client(db, client_ip(request))
+        # FF-03-R007: per client (visible, in recovery_rate_limiter, before the body is read) and per address (silent,
+        # never leaving the address without a valid link), known or not, shared with resend.
         user = await db.users.find_one({"email": body.email.lower()})
         source_epoch = None
         if user:
@@ -1470,9 +1471,7 @@ def build_router(db) -> APIRouter:
     async def resend_verification(request: Request, body: ResendVerificationBody, background: BackgroundTasks):
         uniform = auth_abuse.enabled()
         ttl = max(email_verify_ttl_hours(), 1) if uniform else email_verify_ttl_hours()
-        # FF-03-R007: the same limits as a password reset, with this link's own lifetime.
-        if uniform:
-            await auth_abuse.check_client(db, client_ip(request))
+        # FF-03-R007: the same limits as a password reset (the client's in recovery_rate_limiter), with this link's lifetime.
         user = await db.users.find_one({"email": body.email.lower()})
         wanted = bool(user and not user.get("email_verified", True))
         allowance = (await auth_abuse.address_allows(db, body.email, "verify", ttl, mails=wanted)) if uniform else None

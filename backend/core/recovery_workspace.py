@@ -43,6 +43,8 @@ def validate_payload(adapter, payload, context=None):
 
 async def invitation_source(db, user):
     query = barn_filter(user, {'invited_by_id': user['id']} if user.get('role') == 'trainer' else {})
-    rows = await db.invites.find(query, {'_id': 0, 'token_hash': 0}).sort('id', 1).to_list(10001)
+    # R1(b): the sender receives a hash of these rows (source_version), so they hold only what the sender may see.
+    from core.invitation_operations import RESPONSE_PROJECTION
+    rows = await db.invites.find(query, RESPONSE_PROJECTION).sort('id', 1).to_list(10001)
     if len(rows) > 10000: raise HTTPException(409, 'The invitation review exceeds its safe bound. Ask support to review this facility.')
     return rows

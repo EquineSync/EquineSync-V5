@@ -75,8 +75,16 @@ VERSIONS = {
 # the email horse is about 25px tall on a 1x screen (founder rule on variations, README).
 EMAIL = dict(VERSIONS["on-dark"], circuits=FROST, circuits_opacity=1)
 # The app's sidebar is the navy token #2E3448, so on-dark is measured on it too.
-INTENDED = {"on-light": [WHITE, FROST, CANVAS], "on-dark": [GRAPHITE, NAVY, "#2E3448"],
-            "mono-dark": [WHITE, FROST], "mono-white": [GRAPHITE, NAVY]}
+# The brand gradients (docs/brand/brand-colors.json) run top to bottom between two colours
+# whose red, green and blue all move the same way, so every colour between is lighter than
+# one end and darker than the other: measuring on both ends bounds the whole gradient.
+# Sidebar runs Graphite to Navy; Frost runs Frost White to #ECEFF4; Lilac Atmosphere
+# runs #D8D2E3 to #E8E3EF. On Lilac Atmosphere only mono-dark: on-light's thin circuit
+# lines measure 2.67:1 or less on #D8D2E3 at every height check-sizes sweeps (20-64px)
+# except 60px, where they land on whole pixels (the vector is 3.97).
+FROST_END, LILAC_ATMOSPHERE = "#ECEFF4", ["#D8D2E3", "#E8E3EF"]
+INTENDED = {"on-light": [WHITE, FROST, CANVAS, FROST_END], "on-dark": [GRAPHITE, NAVY, "#2E3448"],
+            "mono-dark": [WHITE, FROST, FROST_END] + LILAC_ATMOSPHERE, "mono-white": [GRAPHITE, NAVY]}
 
 
 # --------------------------------------------------------------------------- trace
@@ -279,6 +287,19 @@ def mark_paths(version, x, y, height, vb, layers, extra_stroke=0.0, circuits=Tru
     return out, (x, y, x + vb[2] * k, y + height)
 
 
+def path_markup(paths) -> str:
+    """<path> elements for (d, fill, opacity, transform[, extra stroke]) tuples."""
+    out = []
+    for p in paths:
+        d, fill, opacity, tf = p[:4]
+        stroke = p[4] if len(p) > 4 else 0
+        attrs = f'fill="{fill}"' + (f' fill-opacity="{opacity}"' if opacity < 1 else "")
+        if stroke:
+            attrs += f' stroke="{fill}" stroke-width="{stroke:.3f}" stroke-linejoin="round"'
+        out.append(f'<path transform="{tf}" {attrs} d="{d}"/>')
+    return "".join(out)
+
+
 def svg_doc(paths, box, *, pad=0.0, background=None, width=None, height=None, rounded=0.0, extra=""):
     x0, y0, x1, y1 = box
     x0, y0, x1, y1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
@@ -289,13 +310,7 @@ def svg_doc(paths, box, *, pad=0.0, background=None, width=None, height=None, ro
         body.append(f'<rect x="{x0:.3f}" y="{y0:.3f}" width="{w:.3f}" height="{h:.3f}" '
                     f'rx="{rounded * w:.3f}" fill="{background}" data-field="tile"/>')
     body.append(extra)
-    for p in paths:
-        d, fill, opacity, tf = p[:4]
-        stroke = p[4] if len(p) > 4 else 0
-        attrs = f'fill="{fill}"' + (f' fill-opacity="{opacity}"' if opacity < 1 else "")
-        if stroke:
-            attrs += f' stroke="{fill}" stroke-width="{stroke:.3f}" stroke-linejoin="round"'
-        body.append(f'<path transform="{tf}" {attrs} d="{d}"/>')
+    body.append(path_markup(paths))
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x0:.3f} {y0:.3f} {w:.3f} {h:.3f}"{size} '
             f'role="img" aria-label="EquineSync"><title>EquineSync</title>' + "".join(body) + "</svg>\n")
 

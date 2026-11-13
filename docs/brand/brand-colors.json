@@ -1,0 +1,59 @@
+{
+ "name": "EquineSync brand colours",
+ "about": "Every approved brand colour and gradient in one place. Palette, gradients and status labels are copied from docs/BRAND_AND_LOGO_GUIDE.md; logo colours from scripts/build_brand_logo_set.py; app text colours from frontend/tailwind.config.js. scripts/tests/test_brand_colors.py checks they still agree.",
+ "core": {
+  "graphite": {"name": "Midnight Graphite", "hex": "#232734", "use": "Sidebar background, hero, navigation, dark UI, footer"},
+  "navy": {"name": "Slate Navy", "hex": "#2E3550", "use": "Interactive panels, active nav, buttons, dashboard cards, analytics"},
+  "frost": {"name": "Frost White", "hex": "#F7F8FA", "use": "App background, forms, light sections, workspace canvas"},
+  "mist": {"name": "Platinum Mist", "hex": "#E3E6EB", "use": "Dividers, cards, secondary surfaces, borders, table background. Never text"}
+ },
+ "accent": {
+  "lilac": {"name": "Smoky Lilac", "hex": "#B8AECF", "use": "Primary accent: buttons, highlights, key metrics, notifications, premium touch-points"},
+  "lavender": {"name": "Frosted Lavender Gray", "hex": "#D8D2E3", "use": "Soft hover, background fills, secondary accents, empty states; text on navy"},
+  "ice": {"name": "Ice Blue", "hex": "#DCEAF4", "use": "Informational UI, charts, operational indicators, data viz"},
+  "silver": {"name": "Glacier Silver Blue", "hex": "#BCC9D6", "use": "Secondary chart elements, inactive states, supporting data; the tagline on dark"}
+ },
+ "text": {
+  "charcoal": {"name": "Rich Charcoal", "hex": "#1E2128", "use": "Primary body text, headings, important labels"},
+  "slate": {"name": "Muted Slate", "hex": "#667085", "use": "Supporting text, descriptions, metadata, secondary labels; the tagline on light"},
+  "disabled": {"name": "Soft Disabled", "hex": "#98A2B3", "use": "Disabled states, placeholders, inactive labels. Below 3:1 on white: never for text people must read"}
+ },
+ "semantic": {
+  "success": {"name": "Success", "hex": "#7FA98B", "use": "Completed tasks, confirmations, wellness. Status labels use statusLabels"},
+  "warning": {"name": "Warning", "hex": "#D7B67A", "use": "Attention-needed states only, named status-warning in code. Never text. Status labels use statusLabels"},
+  "critical": {"name": "Critical", "hex": "#B46A6A", "use": "Serious states and health warnings. Status labels use statusLabels"}
+ },
+ "statusLabels": {
+  "urgent": {"fill": "#9E2B3A", "text": "#FFFFFF", "marker": "Warning triangle"},
+  "warning": {"fill": "#F1ECF8", "edge": "#6B4FA0", "text": "#4A2C82", "marker": "Dot"},
+  "critical": {"fill": "#FADDE0", "text": "#8E2233", "marker": "Dot"},
+  "success": {"fill": "#DDF2E7", "text": "#17603F", "marker": "Dot"},
+  "info": {"fill": "#E1E9FB", "text": "#274690", "marker": "Dot"},
+  "navyCategory": {"guideName": "Brass", "fill": "#E2E5F0", "text": "#2E3550", "marker": "Dot"},
+  "lilacCategory": {"guideName": "Saddle", "fill": "#ECE4F9", "text": "#5B3A9E", "marker": "Dot"},
+  "neutral": {"fill": "#ECEEF2", "text": "#4F5664", "marker": "Dot"}
+ },
+ "gradients": {
+  "about": "Colours from the guide. The guide gives no direction; angle 180 (first colour at the top) is the direction the brand kit draws them in.",
+  "sidebar": {"name": "Sidebar", "from": "#232734", "to": "#2E3550", "angle": 180, "use": "Sidebar background, hero panels, premium cards, banners, launch screen"},
+  "frost": {"name": "Frost", "from": "#F7F8FA", "to": "#ECEFF4", "angle": 180, "use": "Dashboard surfaces, cards, modals"},
+  "lilacAtmosphere": {"name": "Lilac Atmosphere", "from": "#D8D2E3", "to": "#E8E3EF", "angle": 180, "use": "Premium highlights, onboarding, empty states"}
+ },
+ "logo": {
+  "deepLilac": {"hex": "#6E5A99", "use": "Circuit lines and \"Sync\" on light backgrounds (founder, 11 Nov 2026: \"Darken yes\")"},
+  "ink": {"hex": "#2A2A32", "use": "\"Equine\" on light backgrounds"},
+  "outlineOnLight": {"hex": "#232734", "use": "Horse outline on light backgrounds; every line of mono-dark"},
+  "outlineOnDark": {"hex": "#F7F8FA", "use": "Horse outline and \"Equine\" on dark backgrounds"},
+  "circuitsOnDark": {"hex": "#B8AECF", "opacity": 0.65, "use": "Circuit lines on dark backgrounds; \"Sync\" is the same colour, solid"},
+  "ringTop": {"hex": "#C5BDD6", "use": "App-icon medallion ring, top of its gradient"},
+  "ringBottom": {"hex": "#9286B3", "use": "App-icon medallion ring, bottom of its gradient"}
+ },
+ "appText": {
+  "about": "Colours for new UI text, from the app's own tokens: inkMuted on light, lavender on navy, clay for warnings. Never equine-platinum, equine-inkSoft or equine-amber text.",
+  "ink": {"token": "equine-ink", "hex": "#2A2A32", "use": "Primary text on light"},
+  "inkMuted": {"token": "equine-inkMuted", "hex": "#666674", "use": "Secondary text on light"},
+  "lavender": {"token": "equine-lavender", "hex": "#D8D2E3", "use": "Text on navy"},
+  "clay": {"token": "equine-clay", "hex": "#8B5E6B", "use": "Warning text"},
+  "canvas": {"token": "equine-black", "hex": "#F7F5FA", "use": "The app's light canvas (the token's name is historical)"}
+ }
+}

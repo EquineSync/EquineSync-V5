@@ -23,6 +23,7 @@ from core import barn_joining
 from core.tenancy import find_barn_doc, PRIMARY_BARN_ID, barn_filter, resolve_barn_id
 from core import audit
 from core import outbound_invites
+from core.invitation_operations import RESPONSE_PROJECTION
 from core.config import is_production
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 
@@ -108,7 +109,7 @@ def build_router(
             else:
                 require_setup_role(user)
                 scope = barn_filter(user)
-            rows = await db.invites.find(scope, {"_id": 0, "token_hash": 0}).sort("created_at", -1).to_list(500)
+            rows = await db.invites.find(scope, RESPONSE_PROJECTION).sort("created_at", -1).to_list(500)
             # R1: when the barn can next mail each pending row's address (None: now); the screen shows it on Resend.
             pending = sorted({r["email"] for r in rows if r.get("status") == "pending" and r.get("email")})
             after = await outbound_invites.available_at(db, actor=user, barn_id=resolve_barn_id(user), addresses=pending)
@@ -133,8 +134,6 @@ def build_router(
             existing = await db.invites.find_one(barn_filter(user, {"email": email_l, "status": "pending"}))
             if existing:
                 raise HTTPException(409, "An invite for this email is already pending — resend or revoke it first")
-            existing_user = await db.users.find_one({"email": email_l}, {"_id": 0, "id": 1})
-
             raw_token, token_hash = new_token_pair()
             ttl_days = int(os.environ.get("INVITE_TTL_DAYS", "7"))
             expires_at = _now_utc() + timedelta(days=ttl_days)
@@ -154,7 +153,6 @@ def build_router(
                 "message": body.message,
                 "invited_by_id": user["id"],
                 "invited_by_name": user["full_name"],
-                "existing_user_id": existing_user.get("id") if existing_user else None,
                 "expires_at": _iso(expires_at),
                 "created_at": _iso(_now_utc()),
                 "sends": [],
@@ -198,8 +196,7 @@ def build_router(
                         {"invite_id": invite["id"], "role": body.role,
                          "dev_mode": mail.get("dev", False)},
                         user["id"])
-            out = await db.invites.find_one(barn_filter(user, {"id": invite["id"]}), {"_id": 0, "token_hash": 0})
-            out["existing_user"] = bool(existing_user)
+            out = await db.invites.find_one(barn_filter(user, {"id": invite["id"]}), RESPONSE_PROJECTION)
             if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
                 out["dev_accept_url"] = accept_url
             await audit.record(
@@ -221,7 +218,7 @@ def build_router(
             ttl_days = int(os.environ.get("INVITE_TTL_DAYS", "7"))
             expires_at = _now_utc() + timedelta(days=ttl_days)
             expected = getattr(request.state, "editor_invite_version", None)
-            if expected and commands.version({k: v for k, v in inv.items() if k not in {"_id", "token_hash"}}) != expected:
+            if expected and commands.version({k: v for k, v in inv.items() if k not in RESPONSE_PROJECTION}) != expected:
                 raise HTTPException(409, "The invitation changed before the reminder could be sent.")
             claim = await outbound_invites.spend(db, actor=user, barn_id=inv.get("barn_id"), address=inv["email"],
                                                  kind="invite_resend")
@@ -260,7 +257,7 @@ def build_router(
             await tell_guardians_of_invite(db, email=inv["email"], barn_name=barn.get("name") or "EquineSync", send=mailer_send,
                                            source={"kind": "invite", "id": invite_id})
             await track("invite.resent", {"invite_id": invite_id}, user["id"])
-            out = await db.invites.find_one(scope, {"_id": 0, "token_hash": 0})
+            out = await db.invites.find_one(scope, RESPONSE_PROJECTION)
             if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
                 out["dev_accept_url"] = accept_url
             await audit.record(
@@ -274,7 +271,7 @@ def build_router(
             current_invite = await db.invites.find_one({**_invite_scope(user, invite_id), "status": "pending"})
             if not current_invite: raise HTTPException(404, "No pending invite found")
             expected = getattr(request.state, "editor_invite_version", None)
-            if expected and commands.version({k: v for k, v in current_invite.items() if k not in {"_id", "token_hash"}}) != expected:
+            if expected and commands.version({k: v for k, v in current_invite.items() if k not in RESPONSE_PROJECTION}) != expected:
                 raise HTTPException(409, "The invitation changed before withdrawal.")
             res = await db.invites.update_one(
                 current_invite,
@@ -294,8 +291,7 @@ def build_router(
     if include_public:
         @router.get("/verify")
         async def verify_invite(token: str):
-            inv = await db.invites.find_one({"token_hash": hash_token(token)},
-                                              {"_id": 0, "token_hash": 0})
+            inv = await db.invites.find_one({"token_hash": hash_token(token)}, RESPONSE_PROJECTION)
             if not inv:
                 raise HTTPException(404, "Invalid invitation link")
             if inv.get("status") != "pending":

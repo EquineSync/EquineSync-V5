@@ -176,6 +176,8 @@ Visual-style prompt keywords: *quiet luxury equestrian, editorial SaaS, modern h
 > Currently available in-repo: `docs/assets/brand/equinesync-icon.png` (horse icon mark, PNG 798×568). Other assets to be added as provided.
 
 > Logo files in every colour version: `frontend/public/brand/` (served at `/brand/`). Which file goes where, minimum sizes, clear space and measured contrast: [`docs/brand/README.md`](brand/README.md).
+>
+> Colour tokens: [`docs/brand/brand-colors.json`](brand/brand-colors.json). Gradient backgrounds, social profile pictures and banners, the email signature and a one-page logo usage sheet: `docs/brand/kit/`, described under "Brand kit" in the README.
 
 ## Product Experience Goal
 The application should ultimately feel like: *"The operating system for horse care which turns the chaos of horse care into calm."* Users should immediately perceive trust, organization, sophistication, emotional calm, and operational mastery. The brand succeeds when users feel: *"This stable is run exceptionally well, and EquineSync makes it possible."*

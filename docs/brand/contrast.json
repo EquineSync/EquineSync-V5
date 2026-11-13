@@ -14,6 +14,10 @@
    "background": "#F7F5FA"
   },
   {
+   "file": "mark-on-light.svg",
+   "background": "#ECEFF4"
+  },
+  {
    "file": "lockup-horizontal-on-light.svg",
    "background": "#FFFFFF"
   },
@@ -24,6 +28,10 @@
   {
    "file": "lockup-horizontal-on-light.svg",
    "background": "#F7F5FA"
+  },
+  {
+   "file": "lockup-horizontal-on-light.svg",
+   "background": "#ECEFF4"
   },
   {
    "file": "lockup-stacked-on-light.svg",
@@ -38,6 +46,10 @@
    "background": "#F7F5FA"
   },
   {
+   "file": "lockup-stacked-on-light.svg",
+   "background": "#ECEFF4"
+  },
+  {
    "file": "wordmark-on-light.svg",
    "background": "#FFFFFF"
   },
@@ -48,6 +60,10 @@
   {
    "file": "wordmark-on-light.svg",
    "background": "#F7F5FA"
+  },
+  {
+   "file": "wordmark-on-light.svg",
+   "background": "#ECEFF4"
   },
   {
    "file": "mark-on-dark.svg",
@@ -106,12 +122,36 @@
    "background": "#F7F8FA"
   },
   {
+   "file": "mark-mono-dark.svg",
+   "background": "#ECEFF4"
+  },
+  {
+   "file": "mark-mono-dark.svg",
+   "background": "#D8D2E3"
+  },
+  {
+   "file": "mark-mono-dark.svg",
+   "background": "#E8E3EF"
+  },
+  {
    "file": "lockup-horizontal-mono-dark.svg",
    "background": "#FFFFFF"
   },
   {
    "file": "lockup-horizontal-mono-dark.svg",
    "background": "#F7F8FA"
+  },
+  {
+   "file": "lockup-horizontal-mono-dark.svg",
+   "background": "#ECEFF4"
+  },
+  {
+   "file": "lockup-horizontal-mono-dark.svg",
+   "background": "#D8D2E3"
+  },
+  {
+   "file": "lockup-horizontal-mono-dark.svg",
+   "background": "#E8E3EF"
   },
   {
    "file": "lockup-stacked-mono-dark.svg",
@@ -122,12 +162,36 @@
    "background": "#F7F8FA"
   },
   {
+   "file": "lockup-stacked-mono-dark.svg",
+   "background": "#ECEFF4"
+  },
+  {
+   "file": "lockup-stacked-mono-dark.svg",
+   "background": "#D8D2E3"
+  },
+  {
+   "file": "lockup-stacked-mono-dark.svg",
+   "background": "#E8E3EF"
+  },
+  {
    "file": "wordmark-mono-dark.svg",
    "background": "#FFFFFF"
   },
   {
    "file": "wordmark-mono-dark.svg",
    "background": "#F7F8FA"
+  },
+  {
+   "file": "wordmark-mono-dark.svg",
+   "background": "#ECEFF4"
+  },
+  {
+   "file": "wordmark-mono-dark.svg",
+   "background": "#D8D2E3"
+  },
+  {
+   "file": "wordmark-mono-dark.svg",
+   "background": "#E8E3EF"
   },
   {
    "file": "mark-mono-white.svg",

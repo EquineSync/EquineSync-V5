@@ -27,6 +27,7 @@ read or written, the request is allowed and logged: a database blip must not blo
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import ipaddress
@@ -154,20 +155,65 @@ def _aware(value: datetime) -> datetime:
 
 
 _indexed: set = set()
+_index_retry_at: dict = {}
+_index_trying: set = set()   # databases whose attempt hasn't returned from the driver yet
+INDEX_ATTEMPT_SECONDS = 60   # a request waits this long for an attempt; past it the attempt counts as failed for it
+INDEX_RETRY_SECONDS = 300   # after a failed attempt, the next one waits this long: one try per window, not per request
+
+
+def _seconds() -> float:
+    return time.monotonic()
+
+
+def _attempt_returned(name: str, attempt: "asyncio.Future") -> None:
+    """The driver call has really returned (Motor runs it on a thread a timeout can't stop): only now may another
+    start. Runs before any waiting request resumes, so the window or the made mark is set before the claim is released
+    and no caller ever sees neither. A success after its request stopped waiting still counts as made."""
+    try:
+        error = None if attempt.cancelled() else attempt.exception()
+        if attempt.cancelled() or error is not None:
+            _index_retry_at[name] = max(_index_retry_at.get(name, 0.0), _seconds() + INDEX_RETRY_SECONDS)
+            if error is not None:
+                logger.warning("auth_abuse: recovery-limit TTL index not made; tried again in %ss", INDEX_RETRY_SECONDS,
+                               exc_info=error)
+        else:
+            _indexed.add(name)
+            _index_retry_at.pop(name, None)
+    finally:   # last, but always: a claim held for good would stop every later attempt in this process
+        _index_trying.discard(name)
 
 
 async def ensure_indexes(db) -> None:
     """Rows expire on their own once nothing in them can matter any more. Made on first use (once per database per
     process) rather than at start-up, so nothing changes while the switch is off. Housekeeping only: every decision
-    filters by time, so a failure is logged and the request goes on."""
+    filters by time, so a failure is logged and the request goes on. Recorded as made only when it was; after a failure
+    it is tried again once ``INDEX_RETRY_SECONDS`` have passed since the failure, so a failing store costs one attempt
+    per window.
+
+    One attempt at a time, held until the driver call returns (``_attempt_returned``): the client sets no socket
+    timeout, and a timeout here stops only the waiting, so releasing earlier could start a second call beside a stalled
+    one. A request waits at most ``INDEX_ATTEMPT_SECONDS`` for it; past that the window starts for everyone."""
     name = getattr(db, "name", "")
-    if name in _indexed:
+    if name in _indexed or name in _index_trying or _seconds() < _index_retry_at.get(name, 0.0):
         return
-    _indexed.add(name)   # tried once per process, made or not: a failure must not cost every request a timeout
+    _index_trying.add(name)
     try:
-        await db[COLLECTION].create_index([("expires_at", 1)], expireAfterSeconds=0)
-    except Exception:  # noqa: BLE001
-        logger.warning("auth_abuse: recovery-limit TTL index not made", exc_info=True)
+        attempt = asyncio.ensure_future(db[COLLECTION].create_index([("expires_at", 1)], expireAfterSeconds=0))
+    except Exception:  # noqa: BLE001 - the call failed before it started (an executor shut down, say)
+        _index_retry_at[name] = max(_index_retry_at.get(name, 0.0), _seconds() + INDEX_RETRY_SECONDS)
+        _index_trying.discard(name)
+        logger.warning("auth_abuse: recovery-limit TTL index not made; tried again in %ss", INDEX_RETRY_SECONDS,
+                       exc_info=True)
+        return
+    attempt.add_done_callback(lambda done: _attempt_returned(name, done))
+    try:
+        await asyncio.wait_for(asyncio.shield(attempt), INDEX_ATTEMPT_SECONDS)
+    except asyncio.TimeoutError:
+        _index_retry_at[name] = max(_index_retry_at.get(name, 0.0), _seconds() + INDEX_RETRY_SECONDS)
+        logger.warning("auth_abuse: recovery-limit TTL index not answered in %ss; tried again %ss after it returns",
+                       INDEX_ATTEMPT_SECONDS, INDEX_RETRY_SECONDS)
+    except Exception:  # noqa: BLE001 - the attempt failed: _attempt_returned has set the window and logged it
+        pass
 
 
 def _parsed(setting: str, default: str):
