@@ -7,14 +7,14 @@ Status: `BUILT` — founder decision, 10 Sep 2026. The public sign-up selector o
 | # | Profile type | Creates | Posture | Fixes | Requires beyond the common and role fields |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Horse Owner | `horse_owner` | standard | | horse name, relationship (FD-06) |
-| 2 | Horse Trainer | `trainer` | standard, review-gated | `lesson_program: false` | FD-06 trainer fields |
-| 3 | Horse Trainer with Rider Lesson Program | `trainer` | standard, review-gated | `lesson_program: true` | disciplines taught in the lesson program |
-| 4 | Equine Facility Owner | `barn_owner` | standard, review-gated | `facility_role: owner` | facility services (select all that apply) |
-| 5 | Equine Facility Manager | `barn_owner` | standard, review-gated | `facility_role: manager` | facility services (select all that apply) |
-| 6 | Veterinarian / Equine Health Professional | `service_provider` | standard, review-gated | `provider_type: veterinarian` | credential or license (FD-06) |
-| 7 | Farrier | `service_provider` | standard, review-gated | `provider_type: farrier` | credential or license (FD-06) |
-| 8 | Bodyworker | `service_provider` | standard, review-gated | `provider_type: bodyworker` | |
-| 9 | Other Equine Service Provider | `service_provider` | standard, review-gated | `provider_type: other` | the type of service (specify) |
+| 2 | Horse Trainer | `trainer` | standard | `lesson_program: false` | FD-06 trainer fields |
+| 3 | Horse Trainer with Rider Lesson Program | `trainer` | standard | `lesson_program: true` | disciplines taught in the lesson program |
+| 4 | Equine Facility Owner | `barn_owner` | standard | `facility_role: owner` | facility services (select all that apply) |
+| 5 | Equine Facility Manager | `barn_owner` | standard | `facility_role: manager` | facility services (select all that apply) |
+| 6 | Veterinarian / Equine Health Professional | `service_provider` | standard | `provider_type: veterinarian` | credential or license (FD-06) |
+| 7 | Farrier | `service_provider` | standard | `provider_type: farrier` | credential or license (FD-06) |
+| 8 | Bodyworker | `service_provider` | standard | `provider_type: bodyworker` | |
+| 9 | Other Equine Service Provider | `service_provider` | standard | `provider_type: other` | the type of service (specify) |
 | 10 | Rider / Lesson Program Participant (Over 18) | `rider` | limited trial | | date of birth (the 6 Sep age gate: over 18 only), facility contact |
 | 11 | Parent / Guardian of Rider | `parent` | limited trial | | facility contact |
 | 12 | Prospective Horse Owner | `horse_owner` | limited trial | | what they are looking for (no horse required) |
@@ -26,7 +26,7 @@ Status: `BUILT` — founder decision, 10 Sep 2026. The public sign-up selector o
 
 **The facility contact** (types 10 and 11, founder ruling 10 Sep): facility name, the name of the point of contact at the facility, the facility or trainer phone number, the facility's city, and the facility's state. Those fields let the facility connection be made; the 9 Sep invite-first rule stands for staff, who keep the limited individual-owner fallback on the selector.
 
-**The type fixes the role.** A request that names a profile type and a different role is refused; a client cannot re-type a farrier as a vet or a facility manager as an owner. Trainer, facility, and provider types keep the FD-07 review posture (`role_status: pending_review`); owner, rider, and guardian accounts are active at once.
+**The type fixes the role.** A request that names a profile type and a different role is refused; a client cannot re-type a farrier as a vet or a facility manager as an owner. Every type is active at once (`role_status: active`). Until 12 Nov 2026 trainer, facility, and provider types were held for review (FD-07, `role_status: pending_review`); FD-2026-11-12-01 ended that.
 
 ## The limited-trial posture
 

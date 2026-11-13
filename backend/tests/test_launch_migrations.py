@@ -450,20 +450,23 @@ def _horses_client(db: _DB, user: Dict[str, Any]) -> TestClient:
 
 def test_limited_trial_state_and_rule_as_data():
     assert lt.LIMITED_TRIAL_DAYS == 7 and lt.LIMITED_TRIAL_HORSE_CAP == 1
-    assert lt.limited_trial_state({"role": "horse_owner", "enrollment_path": "individual_horse_owner"}) is None
-    assert lt.limited_trial_state({"role": "rider", "enrollment_path": lt.LIMITED_TRIAL_ENROLLMENT_PATH}) is None
-    active = lt.limited_trial_state(TRIAL_USER, NOW + timedelta(days=2))
+    assert lt.limited_trial_state({"role": "horse_owner", "enrollment_path": "individual_horse_owner"}, converted=False) is None
+    assert lt.limited_trial_state({"role": "rider", "enrollment_path": lt.LIMITED_TRIAL_ENROLLMENT_PATH}, converted=False) is None
+    active = lt.limited_trial_state(TRIAL_USER, NOW + timedelta(days=2), converted=False)
     assert active["expired"] is False and active["days_remaining"] == 5 and active["horse_cap"] == 1
-    expired = lt.limited_trial_state(TRIAL_USER, NOW + timedelta(days=8))
+    expired = lt.limited_trial_state(TRIAL_USER, NOW + timedelta(days=8), converted=False)
     assert expired["expired"] is True and expired["days_remaining"] == 0
-    converted = lt.limited_trial_state({**TRIAL_USER, "subscription_status": "active",
-                                        "membership_tier": "individual_owner"}, NOW + timedelta(days=8))
+    # Converted is what the caller read from the workspace's plan (core.paywall_gate.has_paid), and only that.
+    converted = lt.limited_trial_state(TRIAL_USER, NOW + timedelta(days=8), converted=True)
     assert converted["expired"] is False and converted["converted"] is True
-    # A free-tier "active" status is not a conversion.
-    assert lt.limited_trial_state({**TRIAL_USER, "subscription_status": "active"}, NOW + timedelta(days=8))["expired"]
+    # The user row is never the evidence (13 Nov 2026): one left at "active" on a paid tier is not converted.
+    stale = {**TRIAL_USER, "subscription_status": "active", "membership_tier": "individual_owner"}
+    assert lt.limited_trial_state(stale, NOW + timedelta(days=8), converted=False)["expired"] is True
+    with pytest.raises(TypeError):   # no caller can leave the question unanswered
+        lt.limited_trial_state(TRIAL_USER, NOW)
     # No stamp: the window is derived from created_at.
     unstamped = {k: v for k, v in TRIAL_USER.items() if k != "limited_trial_expires_at"}
-    assert lt.limited_trial_state(unstamped, NOW)["expires_at"] == (NOW + timedelta(days=7)).isoformat()
+    assert lt.limited_trial_state(unstamped, NOW, converted=False)["expires_at"] == (NOW + timedelta(days=7)).isoformat()
     doc = (ROOT / "docs" / "LAUNCH_MIGRATIONS.md").read_text(encoding="utf-8")
     assert "402 limited_trial_expired" in doc and "409 limited_trial_horse_cap" in doc
 
@@ -488,10 +491,16 @@ def test_limited_trial_caps_horses_at_one_then_refuses_writes_after_expiry(monke
     assert db.horses.rows[0]["color"] == "bay"  # nothing written after expiry
     assert client.get("/api/horses").status_code == 200  # reads continue
 
-    # Conversion lifts everything.
-    converted = _horses_client(db, {**TRIAL_USER, "subscription_status": "active",
-                                    "membership_tier": "individual_owner"})
-    assert converted.post("/api/horses", json={"name": "Second"}).status_code == 200
+    # A user row left at "active" on a paid tier lifts nothing: there is no plan behind it.
+    stale = _horses_client(db, {**TRIAL_USER, "subscription_status": "active", "membership_tier": "individual_owner"})
+    assert stale.post("/api/horses", json={"name": "Second"}).status_code == 402
+
+    # A paid plan on the account's own workspace lifts everything (the real read is pinned over MongoDB in
+    # test_limited_trial_converted_by_plan.py; this store is a stand-in, so the answer is given here).
+    async def paid(_db, _user):
+        return True
+    monkeypatch.setattr("core.paywall_gate.has_paid", paid)
+    assert client.post("/api/horses", json={"name": "Second"}).status_code == 200
 
 
 def test_ordinary_owners_and_the_shell_context(monkeypatch):

@@ -288,7 +288,9 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
     assert sorted(writers) == ["core/care_capability_matrix.py", "core/care_instruction_reviews.py",
                                "core/care_ledger_turnout.py", "core/care_notice_configuration.py",
                                "core/care_rehab_limits.py",
+                               "core/horse_merge_preview.py",    # reads whether reviews are on; writes nothing
                                "core/horse_merge_registry.py",   # a name in a list of collections writes nothing
+                               "core/horse_merge_run.py",        # a care plan brought across: through record_change
                                "routes/care.py",
                                "routes/care_instruction_reviews.py", "routes/care_lifecycle.py",
                                "routes/horse_ledger.py", "task_engine.py"]
@@ -298,6 +300,8 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
     for path in ("routes/care_lifecycle.py", "routes/horse_ledger.py", "core/care_ledger_turnout.py",
                  "core/care_rehab_limits.py"):
         assert "cir.after_write(" in (BACKEND / path).read_text() and "REVIEWS" not in (BACKEND / path).read_text()
+    merge_run = (BACKEND / "core/horse_merge_run.py").read_text()
+    assert "cir.record_change(" in merge_run and "REVIEWS" not in merge_run
 
 
 # ---------------- C65: an urgent version holds "done" ----------------

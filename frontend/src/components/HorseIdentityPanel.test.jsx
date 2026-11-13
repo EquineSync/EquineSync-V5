@@ -178,3 +178,53 @@ test("C81: choosing a duplicate shows what the merge would move and refuse, and 
   await userEvent.type(screen.getByTestId("horse-reconcile-reason"), "Twice");
   expect(screen.getByTestId("horse-reconcile-submit")).toBeDisabled();
 });
+
+
+const CARE_PLAN_STAYS = "The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from \"Reconciled into this profile\" on this page.";
+
+test.each([
+  ["case B (both have a plan and history)", ["horse_care_profiles", "care_instruction_heads"]],
+  ["case C (this horse has a plan, the other a plan and history)", ["horse_care_profiles", "care_instruction_heads"]],
+  ["both have a plan only", ["horse_care_profiles"]],
+])("the preview names the other profile's care plan when it stays: %s", async (_case, kept) => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: {}, refused: [],
+    version: "v1", kept_as_they_are: kept, own_care_plan_stays: true } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  expect((await screen.findByTestId("merge-care-plan-stays")).textContent).toBe(CARE_PLAN_STAYS);
+  expect(screen.getByTestId("merge-preview")).toHaveTextContent("Both profiles have some of the same one-per-horse records.");
+});
+
+test.each([
+  ["the pair moves", { kept_as_they_are: [], own_care_plan_stays: false }],
+  ["an older server that doesn't say", { kept_as_they_are: ["horse_care_profiles"] }],
+])("no care-plan sentence when %s", async (_case, extra) => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: { care: 1 }, refused: [],
+    version: "v1", ...extra } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  await screen.findByTestId("merge-preview");
+  expect(screen.queryByTestId("merge-care-plan-stays")).not.toBeInTheDocument();
+});
+
+
+test.each([
+  [true, true, "This horse has no care plan yet, so the other profile's care plan comes across. Its change history stays on the old profile, and staff on this horse will be asked to review the plan."],
+  [true, false, "This horse has no care plan yet, so the other profile's care plan comes across. Its change history stays on the old profile."],
+  [false, true, "This horse has no care plan yet, so the other profile's care plan comes across, and staff on this horse will be asked to review it."],
+  [false, false, "This horse has no care plan yet, so the other profile's care plan comes across."],
+])("a plan coming across says so (history stays: %s, staff asked: %s)", async (history, asked, words) => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: { care: 1 }, refused: [],
+    version: "v1", own_care_plan_stays: false, care_plan_comes_across: true, other_history_stays: history,
+    staff_asked_to_review: asked } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  expect((await screen.findByTestId("merge-care-plan-comes-across")).textContent).toBe(words);
+  expect(screen.queryByTestId("merge-care-plan-stays")).not.toBeInTheDocument();   // "keeps its own" only with a plan
+});

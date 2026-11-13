@@ -273,9 +273,12 @@ async def _care_exception_preflight(db, user, incident_id, task_id):
         raise HTTPException(409, "That task is already recorded")
 
 
-# The care editor commands bound to the horse ledger's routes that write to a horse (routes/horse_ledger.py, bind).
+# The care editor commands bound to the horse ledger's routes that write to a horse (routes/horse_ledger.py, bind), and
+# starting stall rest (routes/care_lifecycle.py, whose route refuses it too). Ending stall rest is an ending: not listed.
 MERGED_REFUSES = frozenset({'plan_change', 'profile', 'equipment', 'provider', 'assignment', 'visibility', 'owner_status',
-                            'alert_close'})
+                            'alert_close', 'stall_start'})
+MERGED_THEN = {'provider': 'add the provider there', 'assignment': 'add the provider there',
+               'stall_start': 'start stall rest there'}
 
 
 # An owner's request that is still open: resolving it is the one decision a merged profile takes (see merged_ending).
@@ -327,7 +330,7 @@ async def validate_registered(db, name, action, parsed, user, context):
                 current = (row or {}).get('status')
             # The editor names its request in the data; the route's body never carries it.
             if not merged_ending(name, action, {k: v for k, v in data.items() if not (name == 'owner_status' and k == 'request_id')}, current):
-                await refuse_merged(db, user, horse, then='add the provider there' if name in {'provider', 'assignment'} else 'make the change there')
+                await refuse_merged(db, user, horse, then=MERGED_THEN.get(name, 'make the change there'))
     if name == 'visibility_template' and action == 'apply' and isinstance(data.get('horse_ids'), list) and data['horse_ids']:
         from core.horse_scope import horse_read_filter
         ids = [i for i in data['horse_ids'] if isinstance(i, str)]

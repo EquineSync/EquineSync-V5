@@ -256,7 +256,7 @@ def test_other_provider_must_specify_and_licensed_types_need_their_credential():
     client, db = _client()
     assert _post(client, "bodyworker").status_code == 200  # no credential required
     assert db.users.rows[-1]["profile"]["provider_type"] == "bodyworker"
-    assert db.users.rows[-1]["role_status"] == "pending_review"  # providers stay review-gated (FD-07)
+    assert db.users.rows[-1]["role_status"] == "active"  # no sign-up is held for review (founder, 12 Nov 2026)
 
 
 def test_trainer_with_lesson_program_lists_disciplines_and_is_flagged():
@@ -292,7 +292,7 @@ def test_rider_over_18_signs_up_into_the_limited_trial_with_the_facility_contact
     assert row["role"] == "rider" and row["enrollment_path"] == "limited_trial_rider"
     assert row["minor_status"] == "adult" and row["limited_trial_expires_at"]
     assert row["profile"]["facility_point_of_contact"] == "Mo Manager"
-    state = lt.limited_trial_state(row)
+    state = lt.limited_trial_state(row, converted=False)
     assert state["limited"] is True and state["horse_cap"] == 1 and not state["expired"]
 
 

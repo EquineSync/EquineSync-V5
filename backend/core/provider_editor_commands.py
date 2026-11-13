@@ -19,6 +19,11 @@ async def source_records(db,user,adapter):
     if adapter=='provider_message_editor':query['provider_message']=True
     rows=await db[COLLECTIONS[adapter]].find(query,{'_id':0}).sort('id',1).to_list(10001)
     if len(rows)>10000:raise HTTPException(409,'Provider source inventory requires review before editing')
+    if adapter=='provider_client_editor':
+        # P2: the review list and the source version are built from what the provider may read of each request, so
+        # neither changes when an address signs up, nor shows an account, a name or a delivery result.
+        from core import provider_client_requests as clients
+        rows=[clients.provider_view(row) for row in rows]
     return rows
 async def source(db,user,adapter):return version(await source_records(db,user,adapter))
 async def verify_source(db,user,adapter,base):
@@ -31,7 +36,7 @@ def source_route(router,db,get_current_user,adapter):
         response.headers['Cache-Control']='no-store'
         if review:
             fields={
-                'provider_client_editor':{'id','owner_email','owner_user_id','status','created_at','expires_at'},
+                'provider_client_editor':{'id','owner_email','status','created_at','expires_at'},
                 'provider_reminder_editor':{'id','horse_id','kind','interval_days','last_service_date','next_due_date','active'},
                 'provider_message_editor':{'id','horse_id','to_user_id','subject','created_at'},
                 'provider_document_editor':{'id','horse_id','kind','title','status','created_at'},
@@ -55,12 +60,7 @@ def register_create(router,db,get_current_user,adapter,model,callback):
         await recovery.validate_references(db,user,{'form':body.model_dump()},adapter)
         if adapter=='provider_client_editor':
             from core import provider_client_requests as clients
-            email=body.email.strip().lower()
-            if email==(user.get('email') or '').strip().lower():raise HTTPException(422,'That is your own address.')
-            owner=await db.users.find_one({'email':email},{'id':1})
-            query={'provider_user_id':user['id'],'status':clients.STATUS_PENDING,**({'owner_user_id':owner['id']} if owner else {'owner_email':email,'owner_user_id':None})}
-            duplicate=await db[clients.COLLECTION].find_one(query)
-            if duplicate and not clients.is_expired(duplicate):raise HTTPException(409,'You already have a pending request with this client.')
+            await clients.check_can_send(db,user,body.email)   # P2: the same refusals for every address
         elif adapter=='provider_reminder_editor':
             from core import provider_care_reminders as care
             if body.last_service_date and not care.parse_day(body.last_service_date):raise HTTPException(422,'last_service_date must be YYYY-MM-DD')
@@ -70,14 +70,13 @@ def register_create(router,db,get_current_user,adapter,model,callback):
         token=active_command.set({'id':version([user['id'],adapter,request_id]),'request_id':request_id})
         try:
             result=await callback(body,request,user)
-            row=await db[COLLECTIONS[adapter]].find_one({'id':result['id']})
-            return {'id':result['id'],'status':result.get('status','saved'),**({'mail_status':(row.get('mail') or {}).get('status','unconfirmed')} if adapter=='provider_client_editor' else {})}
+            return {'id':result['id'],'status':result.get('status','saved')}   # P2: no mail result for a client request
         finally:active_command.reset(token)
     async def reconcile(user,context,receipt):
         row=await db[COLLECTIONS[adapter]].find_one({'id':version([user['id'],adapter,receipt['request_id']]),'provider_user_id':user['id']})
         if not row:return None
         await recovery.validate_references(db,user,{'form':row},adapter)
-        return {'state':'completed','result':{'id':row['id'],'status':row.get('status','saved'),**({'mail_status':(row.get('mail') or {}).get('status','unconfirmed')} if adapter=='provider_client_editor' else {})}}
+        return {'state':'completed','result':{'id':row['id'],'status':row.get('status','saved')}}
     register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action='create',model=model,authorize=recovery.authorize,preflight=preflight,execute=execute,reconcile=reconcile)
 
 def register_messages(router,db,get_current_user,model):

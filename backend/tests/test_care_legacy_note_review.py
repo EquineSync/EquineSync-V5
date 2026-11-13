@@ -27,6 +27,17 @@ RELEASE_FROM = "2026-11-01T00:00:00+00:00"
 MANAGER = {"id": "mgr", "role": "barn_manager", "barn_id": "barn", "full_name": "Manager"}
 GROOM = {"id": "groom", "role": "groom", "barn_id": "barn"}
 TRAINER = {"id": "coach", "role": "trainer", "barn_id": "barn"}
+# The 14-day release reads the clock (care_note_release and care_note_review._auto_released). Pinned inside the 14 days
+# so these tests mean the same thing on any day; the tests about after the 14 days say so themselves.
+INSIDE_THE_FOURTEEN_DAYS = datetime(2026, 11, 5, 12, tzinfo=timezone.utc)
+
+
+def _clock_at(monkeypatch, when):
+    from core import care_note_review
+    monkeypatch.setattr(care_note_release, "datetime", type("PinnedDatetime", (datetime,), {
+        "now": staticmethod(lambda tz=None: when)}))
+    real = care_note_review._auto_released   # the real rule, read at a fixed moment (leases keep the real clock)
+    monkeypatch.setattr(care_note_review, "_auto_released", lambda now=None: real(now or when))
 
 
 @pytest.fixture
@@ -34,6 +45,7 @@ def on(monkeypatch):
     monkeypatch.setenv("CARE_NOTES_RELEASE_FROM", RELEASE_FROM)
     monkeypatch.setenv("CARE_NOTES_REVIEW_ENABLED", "1")
     monkeypatch.setenv("CARE_STAFF_NOTES_ENABLED", "1")
+    _clock_at(monkeypatch, INSIDE_THE_FOURTEEN_DAYS)
 
 
 def run(check):

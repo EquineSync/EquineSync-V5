@@ -206,3 +206,39 @@ def test_the_adult_owners_reason_is_masked_alongside_so_removed_marks_no_minor()
     assert row["metadata"]["reason"] == OWNER_REVOKE_REASON   # a copy
     support = {"id": "y", "role": "admin", "platform_role": "support_admin"}
     assert view.shown(row, support) is row                    # a platform reader: the full record
+
+
+# P2 (lead, 12 Nov 2026): client-request rows written before P2 in a provider's workspace.
+
+def test_older_client_request_rows_tell_a_barn_reader_nothing_about_the_address(client, isolated_app_database):
+    db = isolated_app_database
+    barn = "au-practice"
+    _readers(db, barn)
+    created = {"id": "a-old-created", "ts": "2026-11-01T00:00:00+00:00", "barn_id": barn, "actor_user_id": "vet-x",
+               "action": "provider_client_request.created", "resource_type": "provider_client_request",
+               "resource_id": "pcr-old", "outcome": "success",
+               "metadata": {"owner_user_id": "minor-x", "awaiting_signup": False, "provider_category": "vet",
+                            "mail_status": "not_sent"}}
+    resolved = {"id": "a-old-resolved", "ts": "2026-11-01T00:00:01+00:00", "barn_id": barn, "actor_user_id": "vet-x",
+                "action": "minor_communication.delivery_resolved", "resource_type": "provider_client_request",
+                "resource_id": "pcr-old", "outcome": "success", "metadata": {"minors": 1, "held": 1}}
+    # The same action for another source stays served: only client-request delivery rows are left out.
+    other = {**resolved, "id": "a-old-other", "resource_type": "message", "resource_id": "msg-1"}
+    db.audit_log.insert_many([dict(created), dict(resolved), dict(other)])
+    for uid in BARN_READERS:
+        served = _served(client, uid, barn)
+        assert set(served) == {"provider_client_request.created", "minor_communication.delivery_resolved"}, uid
+        assert served["provider_client_request.created"]["metadata"] == {"provider_category": "vet"}, uid
+        assert served["minor_communication.delivery_resolved"]["resource_type"] == "message", uid
+        headers = {"Authorization": "Bearer " + create_token(uid, READERS[uid][0], barn), "X-Active-Barn": barn}
+        page = client.get("/api/audit-logs", headers=headers,
+                          params={"resource_type": "provider_client_request", "limit": 200}).json()
+        assert page["total"] == len(page["items"]) == 1, (uid, page["total"])   # the total counts what is served
+    for uid in PLATFORM_READERS:
+        headers = {"Authorization": "Bearer " + create_token(uid, READERS[uid][0], barn), "X-Active-Barn": barn}
+        items = [r for r in client.get("/api/audit-logs", headers=headers, params={"limit": 200}).json()["items"]
+                 if r["action"] != "audit_logs.view"]
+        by_id = {r["id"]: r for r in items}
+        assert set(by_id) == {"a-old-created", "a-old-resolved", "a-old-other"}, uid
+        assert by_id["a-old-created"]["metadata"] == created["metadata"], uid
+        assert by_id["a-old-resolved"]["metadata"] == resolved["metadata"], uid

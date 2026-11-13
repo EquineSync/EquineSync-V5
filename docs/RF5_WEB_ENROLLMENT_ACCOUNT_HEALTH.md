@@ -5,8 +5,11 @@
 ## Enrollment paths (verified in `frontend/src/lib/enrollmentPaths.js`)
 
 - Facility signup for barn owners and admins, with facility setup at `/setup/facility`.
-- Marketplace signup for trainers, service providers, and horse owners, with `role_status`
-  `pending_review` for roles that need admin review (`routes/admin_review.py`).
+- Marketplace signup for trainers, service providers, and horse owners. Since FD-2026-11-12-01
+  (12 Nov 2026, `docs/FOUNDER_DECISIONS_2026-11-12.md`) every public sign-up role is stored with
+  `role_status` `active`. `pending_review` remains on accounts held before that decision, and
+  `rejected` on accounts an admin rejected (`routes/admin_review.py`); both are still refused
+  outside the paths that finish signing up.
 - A **limited seven-day individual-owner trial** (`limited_individual_owner_trial`) for a
   standalone owner with one horse; it converts through Stripe Checkout or stays on the free
   individual-owner tier.
@@ -37,8 +40,9 @@ Decided 9 Sep 2026 and enforced server-side by `core/signup_requirements.py` on
 - **Rider:** unchanged; invite-first with the limited fallback, birthdate age gate only.
 
 A request missing any of these is refused with `422 signup_fields_required`, naming every
-missing field; the refusal is audited and creates nothing. Review gating (FD-07) is
-unchanged: trainers, barn owners, and service providers still land in `pending_review`.
+missing field; the refusal is audited and creates nothing. Review gating (FD-07) was left
+unchanged by this rule and was removed later, by FD-2026-11-12-01 (12 Nov 2026): trainers, barn
+owners, and service providers are now `active` at once.
 
 ## Account health
 

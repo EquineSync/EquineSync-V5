@@ -57,15 +57,18 @@ async def insert_record(db,collection,document,session=None):
     return await db[collection].insert_one(document)
 
 @asynccontextmanager
-async def refusal_writes_nothing():
+async def refusal_writes_nothing(also=()):
     # Around a step the handler can prove writes nothing when it refuses: a pure check, or a transaction that aborts.
     # Its 4xx is then a clean refusal: the claim is released, so the form is told (REJECTED) and may try again, rather
     # than holding an attempt no receipt will ever complete. Everywhere else an error after the claim stays held, as it
     # may follow an effect; so does a 5xx here, and anything once the record's insert began, except bson's own refusal.
+    # ``also`` names exception types the step raises only from a read that failed, before any write (a plan that could
+    # not be read): those release the claim too, whatever their status, so "try again in a moment" is true.
     try:yield
     except StarletteHTTPException as refusal:
         request=CURRENT_REQUEST.get()
-        if request and 400<=refusal.status_code<500 and not request.scope.get('quick_add_insert_started'):
+        clean=400<=refusal.status_code<500 or (bool(also) and isinstance(refusal,tuple(also)))
+        if request and clean and not request.scope.get('quick_add_insert_started'):
             await release_claim(request)
         raise
 
