@@ -64,11 +64,17 @@ def test_client_request_mail_result_recovered_without_send_replay(monkeypatch):
         response=await command(c,'provider_client_editor','create',{'email':'new-owner@example.com','message':'Please review this request.'})
         assert response.status_code==200,response.text
         assert set(response.json()['result'])=={'id','status'}   # P2: no mail result for a client request
+        # The stored receipt outlives the view: it must not hold the mail result either, so nothing that later reads
+        # receipts without receipt_view could hand it back.
+        stored=lambda:db.registered_editor_command_receipts.find_one(identity(actor,'provider_client_editor','create','provider-request'))
+        assert 'mail_status' not in (await stored())['result']
         await provider_client_requests.drain_deliveries()   # the mail goes after the answer
         sent=provider_client_requests.mailer_send.await_count
         assert sent==1
         recovered=await lose_receipt(c,db,actor,'provider_client_editor','create');assert recovered.status_code==200,recovered.text
         assert recovered.json()['state']=='completed' and provider_client_requests.mailer_send.await_count==sent
+        replayed=await stored()   # the receipt reconciled from the request row, as stored
+        assert replayed['state']=='completed' and 'mail_status' not in replayed['result'],replayed['result']
         assert await db.provider_client_requests.count_documents({})==1
         duplicate=await command(c,'provider_client_editor','create',{'email':'new-owner@example.com'},'duplicate-request')
         assert duplicate.status_code==409 and await db.registered_editor_command_receipts.count_documents({'request_id':'duplicate-request'})==0

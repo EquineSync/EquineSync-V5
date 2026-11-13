@@ -441,9 +441,7 @@ async def _staff_context(db, user, rows, settings) -> ImportContext:
     ctx = ImportContext(user=user, barn_id=resolve_barn_id(user), settings=settings)
     pending = await _rows(db.invites.find(barn_filter(user, {"status": "pending"}), {"_id": 0, "email": 1}))
     ctx.existing = {(i.get("email") or "").lower() for i in pending if i.get("email")}
-    emails = sorted({(r.get("email") or "").lower() for r in rows if r.get("email")})
-    users = await _rows(db.users.find({"email": {"$in": emails}}, {"_id": 0, "id": 1, "email": 1})) if emails else []
-    ctx.lookups["users"] = {(u.get("email") or "").lower(): u["id"] for u in users if u.get("id")}
+    # Whether an address already has an account is never looked up here: the preview would answer it (R1(b)).
     return ctx
 
 
@@ -460,9 +458,6 @@ def _build_staff(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     if role not in roles:
         return RowResult(STATUS_ERROR, [f"Role {role!r} is not one of: {', '.join(roles)}."])
     messages: List[str] = []
-    existing_user_id = ctx.lookups.get("users", {}).get(email)
-    if existing_user_id:
-        messages.append("An account with this email exists; the invite joins it to this barn.")
     ttl_days = int(ctx.settings.get("invite_ttl_days") or 7)
     now = datetime.now(timezone.utc)
     doc = {
@@ -476,7 +471,6 @@ def _build_staff(row: Dict[str, str], ctx: ImportContext) -> RowResult:
         "message": row.get("message") or None,
         "invited_by_id": ctx.user.get("id"),
         "invited_by_name": ctx.user.get("full_name"),
-        "existing_user_id": existing_user_id,
         "expires_at": (now + timedelta(days=ttl_days)).isoformat(),
         "created_at": now.isoformat(),
         "sends": [],
