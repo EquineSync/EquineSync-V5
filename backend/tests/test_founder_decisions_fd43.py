@@ -149,19 +149,34 @@ def test_a_non_staff_member_requests_a_service_only_for_their_own_horse():
 # ---- 5: the barn's plan -------------------------------------------------------
 
 def test_the_plan_reader_rule():
-    barn = {"id": "barn-1"}
-    subscriptions._require_plan_reader(MANAGER, barn)
-    subscriptions._require_plan_reader({**OTTO, "role": "barn_owner"}, barn)
+    """The barn's plan is management's. Everyone else reads their own account, never the barn's (13 Nov 2026: the rule
+    lives in subscriptions._billing_account, which the plan, usage and portal routes all resolve through)."""
+    import asyncio
+    from core.billing_workspace import personal_workspace_id
+
+    db = _db()
+    db.barns.rows.append({"id": "barn-1", "name": "Barn", "subscription_id": "sub-barn", "stripe_customer_id": "cus-barn"})
+    db.subscriptions.rows.append({"id": "sub-barn", "barn_id": "barn-1", "owner_user_id": "mgr-1",
+                                  "plan_tier_code": "starter_barn", "status": "active"})
+
+    def resolve(user, scope=None):
+        return asyncio.run(subscriptions._billing_account(db, user, scope))
+
+    for manager in (MANAGER, {**OTTO, "role": "barn_owner"}):
+        row, plan, own = resolve(manager)
+        assert row["id"] == "barn-1" and plan["id"] == "sub-barn" and own is False
     for user in (OTTO, RIDER, PARENT, GROOM, TRAINER_A):
-        with pytest.raises(Exception) as exc:
-            subscriptions._require_plan_reader(user, barn)
-        assert exc.value.status_code == 403
-    own = {"id": "ind-otto", "billing_scope": "standalone_individual_owner", "owner_user_id": "otto"}
-    subscriptions._require_plan_reader(OTTO, own)
-    with pytest.raises(Exception):
-        subscriptions._require_plan_reader(OLIVE, own)
+        row, plan, own = resolve(user)
+        assert own is True and row["id"] == personal_workspace_id(user) != "barn-1"
+        assert plan is None and not row.get("stripe_customer_id")          # nothing of the barn's reaches them
+    row, plan, own = resolve(MANAGER, "own")                                  # a manager's own account, on request
+    assert own is True and row["id"] == personal_workspace_id(MANAGER) and plan is None
+    with pytest.raises(Exception) as refused:
+        resolve({**MANAGER, "minor_status": "minor_13_to_17"})
+    assert refused.value.status_code == 403
     src = (BACKEND / "routes" / "subscriptions.py").read_text()
-    assert src.count("_require_plan_reader(user, barn)") == 2
+    assert src.count("await _billing_account(db, user, _billing_scope(") == 3     # plan, usage and the portal
+    assert "_resolve_barn(db, user)\n        _require_plan_reader" not in src
 
 
 # ---- 6: invoice authority -----------------------------------------------------
