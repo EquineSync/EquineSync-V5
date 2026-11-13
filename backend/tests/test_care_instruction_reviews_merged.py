@@ -1,7 +1,8 @@
 """FF-08-R005 reviews on a profile merged into another (FF-06-R005, the lead's ruling of 12 Nov 2026). The hold follows
 the task: while a task on a merged profile can still be completed (merge moves off), its needs open, hold and are
-reviewed there as on any horse, a review being that need's ending. A need closed there because its worker's tasks left
-with the merge says ``profile_merged``; a review with nothing to review there sends the person to the kept horse
+reviewed there as on any horse, a review being that need's ending. A need closed there because its worker has no task
+left on it and none worked that a merge moved off it (design B, test_care_instruction_reviews_moved_work) says
+``profile_merged``; a review with nothing to review there sends the person to the kept horse
 (409 ``horse_merged``); the status read says where the profile went.
 
 The changes are written and the horses merged through the real app (preview, merge, run to completed); the review

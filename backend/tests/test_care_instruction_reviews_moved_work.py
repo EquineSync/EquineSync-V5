@@ -222,9 +222,11 @@ def test_b_follows_the_existing_switches_only(client, db, monkeypatch, reviews_o
         assert held_on(response) == ["h_dup"] and spy.calls
     else:
         assert response.status_code == 200 and spy.calls == [], response.text
+    # No switch of its own: the module's one environment read is its own switch, and moves are asked of HLC's.
     source = Path(cir.__file__).read_text()
-    assert set(re.findall(r"os\.environ|getenv\(", source)) <= {"os.environ"}
-    assert re.findall(r'ENV\w* = "([A-Z_]+)"', source) == [cir.ENV]   # no switch of its own
+    assert re.findall(r"environ|getenv", source) == ["environ"]
+    assert "(env if env is not None else os.environ).get(ENV)" in source
+    assert re.findall(r"hlc_features|horse_merge_preview\.\w+", source) == ["horse_merge_preview.enabled"]
 
 
 # ---------------- what the other generators produce after a move ----------------
@@ -363,6 +365,21 @@ def test_a_need_on_the_old_profile_closes_only_when_no_open_or_moved_task_is_lef
     mine(db, "groom_a")
     closed = need(db, "h_dup", "groom_a")
     assert (closed["status"], closed["closed_reason"]) == ("unassigned", "profile_merged")
+
+
+def test_moved_work_recorded_more_than_a_day_ago_no_longer_keeps_its_worker(client, on, moves, db):
+    """A moved task far in the future, skipped two days ago: the day's grace has passed, whatever its due date."""
+    kept_has_a_plan(db)
+    task(db, "t_far", "groom_a", due_in=timedelta(days=20))
+    change(client, "h_dup", urgent=False)
+    merge(client)
+    assert mine(db, "groom_a")["h_dup"]["task_ids"] == ["t_far"]
+    db.tasks.update_one({"id": "t_far"}, {"$set": {"status": "skipped", "updated_at": at(days=-2)}})
+    assert "h_dup" not in mine(db, "groom_a")
+    closed = need(db, "h_dup", "groom_a")
+    assert (closed["status"], closed["closed_reason"]) == ("unassigned", "profile_merged")
+    db.tasks.update_one({"id": "t_far"}, {"$set": {"updated_at": at(hours=-2)}})   # recorded within the day: kept
+    assert "h_dup" in mine(db, "groom_a")
 
 
 def test_a_routine_change_on_the_old_profile_asks_but_never_holds(client, on, moves, db):

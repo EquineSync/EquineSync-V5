@@ -7,6 +7,7 @@ import {
   instructionReviewsAvailable, resetInstructionReviewsAvailable, reviewsByHorse, urgentHeldHorses,
 } from "../lib/instructionReviews";
 import { featureHomeForPath } from "../lib/featureHomes";
+import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
 import { api } from "../lib/api";
 
 let mockUser = { id: "groom-1", role: "groom", barn_id: "barn-b" };
@@ -212,4 +213,14 @@ test("reviews by horse and the horses held for a task", () => {
   expect(pathLabel("feeding.amount")).toBe("Feeding: amount");
   expect(pathLabel("stall_rest")).toBe("Stall rest");
   expect(featureHomeForPath("/care/instruction-reviews/horses/h_comet")).toBe("/care/instruction-reviews");
+});
+
+test("a moved task's card links to the merged profile's review, named, and a task of the kept horse's own does not", () => {
+  const reviews = reviewsByHorse([mergedItem({ urgent: true })]);
+  render(<MemoryRouter><InstructionReviewNotices task={{ id: "t_moved", linked_horse_ids: ["h_comet"] }} reviews={reviews} /></MemoryRouter>);
+  expect(screen.getByTestId("task-instruction-review-h_dup"))
+    .toHaveTextContent("Urgent: instructions changed for Dupe. Review before marking done");
+  expect(screen.getByTestId("task-instruction-review-h_dup")).toHaveAttribute("href", "/care/instruction-reviews");
+  const { container } = render(<MemoryRouter><InstructionReviewNotices task={{ id: "t_own", linked_horse_ids: ["h_comet"] }} reviews={reviews} /></MemoryRouter>);
+  expect(container).toBeEmptyDOMElement();
 });

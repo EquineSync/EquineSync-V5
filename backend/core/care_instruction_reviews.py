@@ -225,11 +225,14 @@ def _moves_on() -> bool:
 
 def _still_worked(now: datetime) -> Dict[str, Any]:
     """A task moved off a profile keeps its worker on that profile while it is open, at any due date (a worker due in
-    ten days is asked now), or recorded in the last day, as ``_worked`` keeps one on the horse's own tasks."""
+    ten days is asked now), or recorded in the last day, as ``_worked`` keeps one on the horse's own tasks. With no
+    horizon here, "recorded in the last day" is bounded both ways: a task due in three weeks and skipped today
+    keeps them a day, not three weeks."""
+    since, now_iso = (now - RECORDED_GRACE).isoformat(), now.isoformat()
     return {"$or": [{"status": {"$in": list(OPEN_TASK_STATUSES)}},
                     {"status": {"$in": list(RECORDED_TASK_STATUSES)},
-                     "$or": [{"scheduled_at": {"$gte": (now - RECORDED_GRACE).isoformat()}},
-                             {"updated_at": {"$gte": (now - RECORDED_GRACE).isoformat()}}]}]}
+                     "$or": [{"scheduled_at": {"$gte": since, "$lte": now_iso}},
+                             {"updated_at": {"$gte": since, "$lte": now_iso}}]}]}
 
 
 async def sources_of(db, barn_id: str, rows: Iterable[Mapping[str, Any]], collection: str = "tasks") -> Dict[str, List[str]]:
@@ -611,7 +614,7 @@ async def _my_horse_ids(db, user: Mapping[str, Any], barn_id: str, now: datetime
     if _moves_on():
         mine_any_date = await db.tasks.find(
             {"barn_id": barn_id, "$and": [_still_worked(now), {"$or": who}], "archived_at": {"$exists": False}},
-            {"_id": 1, "id": 1, "template_id": 1}).to_list(1000)
+            {"_id": 1, "id": 1, "template_id": 1}).sort("scheduled_at", 1).to_list(1000)   # the nearest work first
         came_from = await sources_of(db, barn_id, mine_any_date)
     return list(dict.fromkeys(list(came_from) + ids))[:MAX_HORSES_PER_READ], came_from
 
