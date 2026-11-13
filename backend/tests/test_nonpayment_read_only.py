@@ -550,6 +550,19 @@ def _at(db, days, status="past_due", sub="sub_dunning_1"):
     return result
 
 
+async def _no_item():
+    return None
+
+
+def _no_fee_is_billed(monkeypatch):
+    """For a test about the balance alone: no fee item is billed, so the plan's invoices are all it owes.
+
+    Since #960 finding 5 the fee is owed by state. These tests take a debt from day 0 straight to day 61; under the
+    old rule (charged on the move to suspended only) that skipped the fee, and they relied on it. The fee has its
+    own tests, among them one for exactly this jump."""
+    monkeypatch.setattr("core.dunning._assess_reinstatement_fee", lambda *a, **k: _no_item())
+
+
 def _invoice(db, sub, iid, status="open"):
     """An invoice at Stripe and its local row, as the invoice webhooks write it."""
     _stripe().invoice_facts[iid] = {"id": iid, "subscription": sub, "status": status}
@@ -613,6 +626,7 @@ def test_a_barn_pointing_at_another_subscription_is_not_lifted(monkeypatch):
 
 def test_cancelling_a_restricted_barn_lifts_nothing_whatever_the_switch(monkeypatch):
     _fake_stripe(monkeypatch)
+    _no_fee_is_billed(monkeypatch)
     for switch in ("", "nonpayment_read_only"):
         monkeypatch.setenv("FINANCE_FEATURES", switch)
         db = _held()
@@ -851,6 +865,7 @@ def test_a_deleted_or_missing_fee_item_is_settled(monkeypatch):
 def test_an_owed_invoice_on_a_later_page_is_seen(monkeypatch):
     monkeypatch.setenv("FINANCE_FEATURES", "")
     _fake_stripe(monkeypatch)
+    _no_fee_is_billed(monkeypatch)
     db = _held()
     _at(db, 0)
     _at(db, 61)
@@ -867,6 +882,7 @@ def test_a_stripe_read_failure_never_lifts(monkeypatch):
     """Lead ruling 3 Nov: fail closed. With Stripe unreadable, a settled debt waits for the next check."""
     monkeypatch.setenv("FINANCE_FEATURES", "")
     _fake_stripe(monkeypatch)
+    _no_fee_is_billed(monkeypatch)
     db = _held()
     _at(db, 0)
     _at(db, 61)
@@ -919,6 +935,7 @@ def test_a_re_subscribe_that_ends_too_is_lifted_when_the_old_debt_is_paid(monkey
 def test_with_no_live_holder_one_settled_debt_does_not_lift_a_barn_owing_another(monkeypatch):
     monkeypatch.setenv("FINANCE_FEATURES", "")
     _fake_stripe(monkeypatch)
+    _no_fee_is_billed(monkeypatch)
     db = _held()
     _at(db, 0)
     _at(db, 61)
@@ -1773,13 +1790,19 @@ def test_a_personal_plan_that_recovers_says_so(monkeypatch):
 
 def test_a_settle_between_the_ticks_write_and_its_stamp_is_not_overwritten(monkeypatch):
     """#960 re-review round 4, 4a: the settle lands after the tick claimed the row and before it stamped
-    the barn; the tick re-reads and lifts again."""
+    the barn; the tick re-reads and lifts again.
+
+    The fee is assessed on an earlier tick here. While a fee is being assessed no settle can land in that window
+    (#960 finding 6, the reservation); once it is recorded, one still can, and this is that case."""
     monkeypatch.setenv("FINANCE_FEATURES", "")
     _fake_stripe(monkeypatch)
     db = _held()
     _at(db, 0)
     _at(db, 31)
     _at(db, 32, "canceled")
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled",
+                                           now=START + timedelta(days=46)))
+    assert db.subscriptions.rows[0]["dunning_fee_cents"] and db.subscriptions.rows[0]["dunning_fee_assessing"] is None
     db.barns.rows[0].update(subscription_id=None, last_inactive_subscription_id="sub_dunning_1")
     real_update = db.subscriptions.update_one
 
