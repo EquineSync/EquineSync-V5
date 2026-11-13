@@ -85,8 +85,12 @@ def test_a_premium_sign_up_stays_awaiting_payment_and_holds_no_premium(client, i
                                 headers=headers))
     row = isolated_app_database.users.find_one({"id": before["id"]}, {"_id": 0})
     assert row["subscription_status"] == "pending_payment"
-    from_row = pe._premium_from_user_row(row)
-    assert from_row is not None and from_row["active"] is False
+    # What the provider's screens read: the resolved plan, not Premium, and client invites not granted.
+    center = client.get("/api/service-provider/operating-center", headers=headers)
+    assert center.status_code == 200, center.text
+    entitlements = center.json()["entitlements"]
+    assert entitlements["premium"] is False and entitlements["plan_code"] == pe.PROVIDER_FREE_PLAN
+    assert entitlements["capabilities"]["client_invites"] != pe.STATE_GRANTED
 
 
 def test_a_limited_trial_stays_limited(client, isolated_app_database):
@@ -97,7 +101,34 @@ def test_a_limited_trial_stays_limited(client, isolated_app_database):
     me = client.get("/api/auth/me", headers=headers)
     assert me.status_code == 200, me.text
     state = me.json()["limited_trial"]
-    assert state["limited"] is True and state["converted"] is False and state["horse_cap"] == 1
+    assert state["limited"] is True and state["converted"] is False
+    # The cap still holds: one horse, then a refusal.
+    db = isolated_app_database
+    if not db.horses.count_documents({"owner_id": before["id"]}):
+        first = client.post("/api/horses", headers=headers, json={"name": "Only One"})
+        assert first.status_code == 200, first.text
+    second = client.post("/api/horses", headers=headers, json={"name": "One Too Many"})
+    assert second.status_code == 409 and second.json()["detail"]["code"] == "limited_trial_horse_cap", second.text
+    # And so does the seven-day lock: once the window has passed, a write is refused.
+    db.users.update_one({"id": before["id"]}, {"$set": {"limited_trial_expires_at": "2026-01-01T00:00:00+00:00"}})
+    late = client.post("/api/horses", headers=headers, json={"name": "After The Trial"})
+    assert late.status_code == 402 and late.json()["detail"]["code"] == "limited_trial_expired", late.text
+
+
+@pytest.mark.parametrize("field,value,status", [("role_status", "pending_review", 403),
+                                                ("role_status", "rejected", 403),
+                                                ("account_status", "suspended", 401)])
+def test_an_account_auth_refuses_never_reaches_start_trial(client, isolated_app_database, field, value, status):
+    before, headers = _sign_up(client, isolated_app_database, "service_provider", "service_provider_premium", None)
+    isolated_app_database.users.update_one({"id": before["id"]}, {"$set": {field: value}})
+    r = client.post("/api/membership/start-trial", json={"tier": "trainer_provider", "origin_url": "x"},
+                    headers=headers)
+    assert r.status_code == status, r.text
+    if status == 403:   # the review hold's own refusal, not some other 403
+        from core.auth import PENDING_REFUSAL
+        assert r.json()["detail"] == PENDING_REFUSAL, r.text
+    after = isolated_app_database.users.find_one({"id": before["id"]}, {"_id": 0})
+    assert {k: v for k, v in after.items() if k != field} == {k: v for k, v in before.items() if k != field}
 
 
 def test_start_trial_still_needs_a_signed_in_account(client, isolated_app_database):
@@ -162,3 +193,96 @@ def test_a_free_sign_up_stays_free(monkeypatch, profile_type, tier):
     row = db.users.rows[-1]
     assert row["membership_tier"] in FREE_SIGNUP_TIERS
     assert (row["subscription_status"], row["trial_expires_at"], row["trial_used"]) == ("free", None, False)
+
+
+@pytest.mark.parametrize("tier", LEGACY_TIERS)
+def test_the_legacy_request_shape_is_refused_too(monkeypatch, tier):
+    """An older client sends a role and an enrolment path, and no profile type."""
+    monkeypatch.delenv(paywall_gate.DISABLE_ENV, raising=False)
+    client, db = _harness()
+    body = {"email": "legacy@example.com", "password": "longenough1", "full_name": "Lee Legacy", "phone": "555-0100",
+            "country": "US", "state": "KY", "accept_terms": True, "accept_privacy": True, "role": "horse_owner",
+            "enrollment_path": "limited_trial_prospective_owner", "tier": tier,
+            "profile": signup_fields("horse_owner")["profile"], "birthdate": _age_birthdate(30)}
+    r = client.post("/api/auth/signup", json=body)
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "plan_retired", r.text
+    assert db.users.rows == []
+
+
+@pytest.mark.parametrize("tier", LEGACY_TIERS)
+@pytest.mark.parametrize("role", ["trainer", "barn_owner", "service_provider", "horse_owner"])
+def test_a_role_only_request_with_a_legacy_tier_is_refused(monkeypatch, role, tier):
+    """The oldest shape: a role and a tier, no profile type and no enrolment path."""
+    monkeypatch.delenv(paywall_gate.DISABLE_ENV, raising=False)
+    client, db = _harness()
+    body = {"email": f"{role}@example.com", "password": "longenough1", "full_name": "Role Only", "role": role,
+            "tier": tier, "birthdate": _age_birthdate(30), **signup_fields(role)}
+    r = client.post("/api/auth/signup", json=body)
+    # A public horse owner meets the paywall gate's refusal first; every other role meets plan_retired.
+    expected = "plan_required" if role == "horse_owner" else "plan_retired"
+    assert r.status_code == 422 and r.json()["detail"]["code"] == expected, r.text
+    assert db.users.rows == []
+
+
+@pytest.mark.parametrize("profile_type,code", [("prospective_horse_owner", "plan_retired"),
+                                               ("horse_owner", "plan_required")])
+def test_a_plan_refusal_is_audited_with_nothing_typed(monkeypatch, _quiet_audit, profile_type, code):  # noqa: F811
+    monkeypatch.delenv(paywall_gate.DISABLE_ENV, raising=False)
+    client, db = _harness()
+    r = _post(client, profile_type, tier="owner_rider")
+    assert r.status_code == 422 and r.json()["detail"]["code"] == code, r.text
+    [row] = [c for c in _quiet_audit if c.get("action") == "auth.signup_rejected"]
+    assert row["outcome"] == "denied" and row["status_code"] == 422 and "actor_email" not in row
+    assert row["metadata"] == {"role": pt.get(profile_type).role, "profile_type": profile_type, "code": code,
+                               "tier": "owner_rider"}
+
+
+def test_the_invalid_tier_message_lists_only_tiers_still_offered():
+    client, db = _harness()
+    r = _post(client, "farrier", tier="platinum")
+    assert r.status_code == 400, r.text
+    message = r.json()["detail"]
+    assert isinstance(message, str) and message.startswith("Invalid tier. Choose one of "), r.text
+    assert "individual_owner" in message and "service_provider_premium" in message, r.text   # offered ones named
+    for retired in LEGACY_TIERS:
+        assert f"'{retired}'" not in message, r.text
+
+
+def test_the_legacy_catalogue_says_only_free_is_offered(client, isolated_app_database):
+    r = client.get("/api/membership/tiers")
+    assert r.status_code == 200, r.text
+    rows = {row["id"]: row for row in r.json()}
+    assert rows["free"]["offered"] is True
+    for retired in LEGACY_TIERS:
+        assert rows[retired]["offered"] is False and rows[retired]["successor"] == "/api/billing/plans-public"
+
+
+# --- /membership/cancel is retired too (lead, 13 Nov 2026) ---------------------------------------------------------
+
+@pytest.mark.parametrize("role,tier,profile_type", ACCOUNTS, ids=[a[2] or a[1] for a in ACCOUNTS])
+def test_cancel_answers_410_and_writes_nothing(client, isolated_app_database, role, tier, profile_type):
+    before, headers = _sign_up(client, isolated_app_database, role, tier, profile_type)
+    r = client.post("/api/membership/cancel", headers=headers)
+    assert r.status_code == 410, r.text
+    assert r.json()["detail"]["code"] == "membership_cancel_retired"
+    assert r.json()["detail"]["successor"] == "/api/subscriptions/customer-portal"
+    assert isolated_app_database.users.find_one({"id": before["id"]}, {"_id": 0}) == before
+
+
+@pytest.mark.parametrize("field,value,status", [("role_status", "pending_review", 403),
+                                                ("role_status", "rejected", 403),
+                                                ("account_status", "suspended", 401)])
+def test_an_account_auth_refuses_never_reaches_cancel(client, isolated_app_database, field, value, status):
+    before, headers = _sign_up(client, isolated_app_database, "service_provider", "service_provider_premium", None)
+    isolated_app_database.users.update_one({"id": before["id"]}, {"$set": {field: value}})
+    r = client.post("/api/membership/cancel", headers=headers)
+    assert r.status_code == status, r.text
+    if status == 403:   # the review hold's own refusal, not some other 403
+        from core.auth import PENDING_REFUSAL
+        assert r.json()["detail"] == PENDING_REFUSAL, r.text
+    after = isolated_app_database.users.find_one({"id": before["id"]}, {"_id": 0})
+    assert {k: v for k, v in after.items() if k != field} == {k: v for k, v in before.items() if k != field}
+
+
+def test_cancel_still_needs_a_signed_in_account(client, isolated_app_database):
+    assert client.post("/api/membership/cancel").status_code == 401
