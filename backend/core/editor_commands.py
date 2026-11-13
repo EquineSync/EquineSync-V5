@@ -60,7 +60,8 @@ class CommandNotApplied(Exception):
 
 _NOT_APPLIED_CODE = "command_not_applied"
 MODULE_NOT_APPLIED_CODE = "module_action_not_applied"
-RELEASED_WORKSPACE_ADAPTERS = frozenset({"workspace_module", "workspace_invite_action"})
+# workspace_invite (R1, lead 13 Nov 2026): a create refused by the invitation mail limit before anything is written.
+RELEASED_WORKSPACE_ADAPTERS = frozenset({"workspace_module", "workspace_invite", "workspace_invite_action"})
 MODULE_NOT_APPLIED_MESSAGE = "Nothing was saved by this action. Review the current records before another."
 _NOT_APPLIED_SCHEMA = "admin_action_not_applied/v1"
 _NOT_APPLIED_MESSAGE = "Nothing was saved by this action. Submit it again."

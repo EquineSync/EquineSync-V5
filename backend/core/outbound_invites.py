@@ -51,9 +51,9 @@ DEFAULTS = {
 }
 
 WORDS = {
-    "address": "This address has already been sent {cap} invitation emails in the last {hours} hours.",
-    "person": "You've sent {cap} invitation emails in the last {hours} hours.",
-    "barn": "Your barn has sent {cap} invitation emails in the last {hours} hours.",
+    "address": "This address has already been sent {cap} invitation {emails} in the last {hours} hours.",
+    "person": "You've sent {cap} invitation {emails} in the last {hours} hours.",
+    "barn": "Your barn has sent {cap} invitation {emails} in the last {hours} hours.",
 }
 TRY_LATER = " You can send more later."
 
@@ -90,7 +90,7 @@ class LimitReached(HTTPException):
         wait = max(1, int(wait_seconds))
         super().__init__(429, {
             "code": "invitation_mail_limit", "scope": scope, "retry_after_seconds": wait,
-            "message": WORDS[scope].format(cap=cap, hours=hours) + TRY_LATER,
+            "message": WORDS[scope].format(cap=cap, hours=hours, emails="email" if cap == 1 else "emails") + TRY_LATER,
         }, headers={"Retry-After": str(wait)})
         self.scope = scope
 
@@ -227,10 +227,11 @@ async def spend(db, *, actor: Mapping[str, Any], barn_id: Optional[str], address
     assert kind in KINDS, kind
     if not enabled():
         return Claim()
+    taken: List[str] = []
+    now = _now()
     try:
         await _ensure_indexes(db)
-        caps, seconds, now = await _caps(db, actor, barn_id), window_seconds(), _now()
-        taken: List[str] = []
+        caps, seconds = await _caps(db, actor, barn_id), window_seconds()
         for scope, key in _keys(actor, barn_id, address):
             wait = await _spend_one(db, key, caps[scope], seconds, now)
             if wait is not None:
@@ -242,7 +243,7 @@ async def spend(db, *, actor: Mapping[str, Any], barn_id: Optional[str], address
         raise
     except Exception:  # noqa: BLE001 - a database blip must not stop a barn inviting its people
         logger.warning("outbound_invites: limits unavailable; sending", exc_info=True)
-        return Claim()
+        return Claim(taken, now)   # what was recorded before the failure, so a refused mail still gives it back
 
 
 async def release(db, claim: Optional[Claim]) -> None:

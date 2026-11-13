@@ -1,4 +1,6 @@
-import { inviteLimitWords, localTime, sendAgainNote, waitSeconds } from "./sendAgainAfter";
+import React from "react";
+import { act, render, screen } from "@testing-library/react";
+import { inviteLimitWords, localTime, sendAgainNote, useRecheckAt, waitSeconds } from "./sendAgainAfter";
 
 // A fixed "now", passed in: these never read the real clock.
 const now = new Date(2026, 10, 13, 9, 0, 0);
@@ -35,4 +37,24 @@ test("a row's note shows only while its time is still ahead", () => {
   expect(sendAgainNote(new Date(2026, 10, 13, 8, 0).toISOString(), now)).toBeNull();
   expect(sendAgainNote(new Date(2026, 10, 13, 11, 15).toISOString(), now))
     .toBe(`You can send again after ${localTime(new Date(2026, 10, 13, 11, 15), now)}.`);
+});
+
+function Row({ at }) {
+  useRecheckAt([at]);
+  return <span data-testid="note">{sendAgainNote(at) || "can send"}</span>;
+}
+
+test("a held row opens on its own when its time comes, with no reload", () => {
+  jest.useFakeTimers();
+  try {
+    jest.setSystemTime(new Date(2026, 10, 13, 9, 0, 0));
+    render(<Row at={new Date(2026, 10, 13, 9, 30, 0).toISOString()} />);
+    expect(screen.getByTestId("note")).toHaveTextContent(/^You can send again after/);
+    act(() => { jest.advanceTimersByTime(29 * 60 * 1000); });
+    expect(screen.getByTestId("note")).toHaveTextContent(/^You can send again after/);
+    act(() => { jest.advanceTimersByTime(60 * 1000 + 250); });
+    expect(screen.getByTestId("note")).toHaveTextContent("can send");
+  } finally {
+    jest.useRealTimers();
+  }
 });

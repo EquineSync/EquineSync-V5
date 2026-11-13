@@ -11,7 +11,7 @@ import CareEditorStatus from "../components/CareEditorStatus";
 import { useAuth } from "../context/AuthContext";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { ADMIN_ROLES } from "../lib/permissions";
-import { sendAgainNote } from "../lib/sendAgainAfter";
+import { sendAgainNote, useRecheckAt } from "../lib/sendAgainAfter";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
 const CLIENT_ROLES = [
@@ -50,6 +50,7 @@ export default function AddPeople() {
   const busy = editor.busy || actionEditor.busy;
   const {capture, requestConfig} = editor;
 
+  useRecheckAt(invites.map(inv => (inv.status === "pending" ? inv.mail_available_at : null)));
   const load = useCallback(async () => { const current = capture(); try { const r = await api.get("/invites", requestConfig); if(current()) setInvites(Array.isArray(r.data) ? r.data : []); } catch { if(current()) setInvites([]); } }, [capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
 

@@ -85,6 +85,7 @@ def test_a_known_and_an_unknown_address_are_refused_alike(client, isolated_app_d
     assert _invite(client, "first@example.com").status_code in (200, 201)
     known, unknown = _invite(client, KNOWN), _invite(client, UNKNOWN)
     a, b = _refused(known, "person"), _refused(unknown, "person")
+    assert a["message"].startswith("You've sent 1 invitation email in the last 24 hours.")   # one, not "emails"
     assert {k: v for k, v in a.items() if k != "retry_after_seconds"} == {k: v for k, v in b.items() if k != "retry_after_seconds"}
     assert abs(a["retry_after_seconds"] - b["retry_after_seconds"]) <= 2
     assert db.invites.count_documents({"email": {"$in": [KNOWN, UNKNOWN]}}) == 0
@@ -213,7 +214,114 @@ def test_an_editor_resend_spent_by_another_send_meanwhile_is_refused_not_held(_r
             assert resent.status_code == 200, resent.text
             body = resent.json()
             assert body["state"] == "rejected", body
-            assert "invitation emails in the last 24 hours" in str(body)
+            assert "invitation email in the last 24 hours" in str(body)   # the cap is 1 here
             after = await db.invites.find_one({"id": invite["id"]})
             assert after["token_hash"] == invite["token_hash"] and len(after["sends"]) == 1   # nothing written
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_editor_create_spent_by_another_send_meanwhile_is_refused_not_held(_require_mongo, monkeypatch):
+    """As the form sends it: the create's preflight check saw room, then another send spent the last unit before this
+    one's spend. Nothing was written (spend comes before the reservation and the invitation), so the receipt reads as
+    refused with the limit's fixed words, never held (the #1454 rule)."""
+    import httpx
+    from core import outbound_invites as oi
+    from test_onboarding_recovery_commands import actor, run_db, setup_app
+    from test_workspace_editor_commands import command, source
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("OUTBOUND_INVITE_PERSON_CAP", "1")
+
+    async def check(db):
+        user = actor()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_app(db, user)), base_url="http://test") as c:
+            first = await c.post("/editor-commands/workspace_invite/create", json=command(
+                "workspace_invite", user["barn_id"], {"email": "first@example.com", "role": "horse_owner"},
+                await source(c, "workspace_invite", user["barn_id"]), request="workspace-request-c1"))
+            assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+            real_check = oi.check
+
+            async def raced_check(*_a, **_k):   # the form's check saw room; the last unit went before this spend
+                return None
+            monkeypatch.setattr(oi, "check", raced_check)
+            second = await c.post("/editor-commands/workspace_invite/create", json=command(
+                "workspace_invite", user["barn_id"], {"email": UNKNOWN, "role": "horse_owner"},
+                await source(c, "workspace_invite", user["barn_id"]), request="workspace-request-c2"))
+            monkeypatch.setattr(oi, "check", real_check)
+            assert second.status_code == 200, second.text
+            body = second.json()
+            assert body["state"] == "rejected" and body["rejection_code"] == "module_action_not_applied", body
+            assert "invitation email in the last 24 hours" in body["message"]
+            assert await db.invites.count_documents({"email": UNKNOWN}) == 0                  # nothing written
+            assert await db.invitation_destination_claims.count_documents({}) == 1            # only the first's
+            again = await c.post("/editor-commands/workspace_invite/create", json=command(
+                "workspace_invite", user["barn_id"], {"email": UNKNOWN, "role": "horse_owner"},
+                await source(c, "workspace_invite", user["barn_id"]), request="workspace-request-c2"))
+            assert again.json()["state"] == "rejected"   # a lost response reads the same refused receipt
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_send_the_provider_refuses_is_given_back_and_mails_no_guardian_copies(_require_mongo, monkeypatch):
+    """CodeRabbit on #1461: a refused send is given back, so its guardian copies would go uncounted; they are skipped."""
+    import httpx
+    from core import minor_communication
+    from test_onboarding_recovery_commands import actor, run_db, setup_app
+    from test_workspace_editor_commands import command, source
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("OUTBOUND_INVITE_PERSON_CAP", "1")
+    copies = []
+
+    async def tell(*_a, **kwargs):
+        copies.append(kwargs.get("email"))
+        return 0
+    monkeypatch.setattr(minor_communication, "tell_guardians_of_invite", tell)
+    outcome = {"status": "error"}
+
+    async def mailer(**_kwargs):
+        return dict(outcome)
+
+    async def check(db):
+        user = actor()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_app(db, user, mailer=mailer)), base_url="http://test") as c:
+            for n, email in enumerate(("refused@example.com", "next@example.com")):
+                if n == 1:
+                    outcome["status"] = "queued"
+                made = await c.post("/editor-commands/workspace_invite/create", json=command(
+                    "workspace_invite", user["barn_id"], {"email": email, "role": "horse_owner"},
+                    await source(c, "workspace_invite", user["barn_id"]), request=f"workspace-request-g{n}"))
+                assert made.status_code == 200 and made.json()["state"] == "completed", made.text
+            # The refused first send was given back, so the cap of 1 still let the second go; only it told guardians.
+            assert copies == ["next@example.com"]
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_database_failure_on_a_later_budget_still_returns_what_was_recorded(_require_mongo, monkeypatch):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import outbound_invites as oi
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    actor = {"id": "u-fail", "role": "barn_manager"}
+    real = oi._spend_one
+
+    async def flaky(db, key, cap, seconds, now):
+        if key.startswith("person:"):
+            raise RuntimeError("store down")
+        return await real(db, key, cap, seconds, now)
+    monkeypatch.setattr(oi, "_spend_one", flaky)
+
+    async def check():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        db = client[os.environ["DB_NAME"] + "_oi2"]
+        try:
+            claim = await oi.spend(db, actor=actor, barn_id="b-fail", address="a@example.com", kind="invite")
+            address_key = dict(oi._keys(actor, "b-fail", "a@example.com"))["address"]
+            assert claim.keys == [address_key] and claim.at   # the address hit it recorded comes back with the claim
+            await oi.release(db, claim)
+            assert not ((await db[oi.COLLECTION].find_one({"_id": address_key})) or {}).get("hits")
+        finally:
+            await client.drop_database(os.environ["DB_NAME"] + "_oi2")
+            client.close()
+    asyncio.run(check())

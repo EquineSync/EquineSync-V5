@@ -66,15 +66,15 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
         from core import outbound_invites
         claim = await outbound_invites.spend(db, actor=user, barn_id=record.get("barn_id"),
                                              address=links.normalize_email(record.get("email")) or "", kind="owner_record_invite")
-        try:
+        from core.urls import _base_url
+        import mailer
+        try:   # everything up to the mail: a failure here sent nothing, so the send is given back
             row = await links.create(db, record=record, user=user)
+            accept_url = f"{_base_url(request)}/owner-invitation?token={row['token']}"
+            barn = await db.barns.find_one({"id": record.get("barn_id")}, {"_id": 0, "name": 1}) or {}
         except BaseException:
             await outbound_invites.release(db, claim)
             raise
-        from core.urls import _base_url
-        import mailer
-        accept_url = f"{_base_url(request)}/owner-invitation?token={row['token']}"
-        barn = await db.barns.find_one({"id": record.get("barn_id")}, {"_id": 0, "name": 1}) or {}
         barn_name = barn.get("name") or "your barn"
         shown = html.escape(barn_name)   # the subject is plain text; the body is HTML
         mail = await mailer.send(

@@ -8,7 +8,7 @@ import {
 import { Field, Select } from "./FormPrimitives";
 import { UsageMeter } from "../UsageMeter";
 import PrivacyNudge from "../PrivacyNudge";
-import { inviteLimitWords, sendAgainNote } from "../../lib/sendAgainAfter";
+import { inviteLimitWords, sendAgainNote, useRecheckAt } from "../../lib/sendAgainAfter";
 import { CsvImportPanel } from "./RecordsStep";
 import useOperationalRecovery from "../../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
@@ -52,6 +52,7 @@ const StaffStep = ({ onAnyChange }) => {
     },
   });
   const { capture, requestConfig } = editor;
+  useRecheckAt(invites.map(iv => (iv.status === "pending" ? iv.mail_available_at : null)));
   const load = useCallback(async () => {
     const current = capture();
     try { const r = await api.get("/invites", requestConfig); if (current()) { setInvites(r.data); setLoaded(true); } }
