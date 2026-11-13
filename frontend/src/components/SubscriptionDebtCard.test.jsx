@@ -244,6 +244,57 @@ describe("a plan of the person's own that ended owing", () => {
     });
   });
 
+  // Independent review, 13 Nov 2026: one return address served both fees, so "paid" always landed on the barn's card.
+  describe("back from paying a fee, a manager with a plan of their own", () => {
+    const BARN = { barn_id: "barn-a", subscription: LIVE, account: { scope: "barn" } };
+    const THEIRS = { barn_id: "acct_owner_adult-a", subscription: { ...LIVE, plan_tier_code: "trainer_no_lesson" }, account: OWN };
+
+    test("their own fee: it is said on their own balance, once", async () => {
+      answerOwn({ mine: BARN, own: THEIRS });
+      view("/billing/subscription?reinstatement=paid&scope=own");
+      const own = await screen.findByTestId("subscription-own-debt");
+      expect(within(own).getByTestId("subscription-debt-settled")).toHaveTextContent("Your reinstatement fee is paid. Nothing more is owed.");
+      expect(screen.getAllByTestId("subscription-debt-card")).toHaveLength(1);
+    });
+
+    test("their own fee, while the barn still has an unpaid invoice: the barn's card claims no fee was paid", async () => {
+      answerOwn({ mine: { ...BARN, debt: { fee_cents: 0, fee_next_cents: 0, balance_cents: 9900, invoice_urls: ["https://invoice.invalid/9"], fee_only: true } },
+        own: THEIRS });
+      view("/billing/subscription?reinstatement=paid&scope=own");
+      const own = await screen.findByTestId("subscription-own-debt");
+      expect(within(own).getByTestId("subscription-debt-settled").textContent).toBe(" Your reinstatement fee is paid.");
+      expect(screen.queryByTestId("subscription-debt-fee-paid")).not.toBeInTheDocument();
+      expect(screen.getByTestId("subscription-debt-balance")).toHaveTextContent("$99 in unpaid invoices is still owed.");
+    });
+
+    test("the barn's fee, while their own plan still owes: paid is said on the barn's, without 'nothing more is owed'", async () => {
+      answerOwn({ mine: BARN, own: { ...THEIRS, debt: FEE_ONLY } });
+      view("/billing/subscription?reinstatement=paid");
+      const own = await screen.findByTestId("subscription-own-debt");
+      expect(within(own).getByRole("button", { name: "Pay the $50 reinstatement fee" })).toBeInTheDocument();
+      expect(within(own).queryByTestId("subscription-debt-fee-paid")).not.toBeInTheDocument();
+      const settled = screen.getByTestId("subscription-debt-settled");
+      expect(own).not.toContainElement(settled);
+      expect(settled.textContent).toBe(" Your reinstatement fee is paid.");
+    });
+
+    test("with no return from payment and nothing owed on either, there is no balance card at all", async () => {
+      answerOwn({ mine: BARN, own: THEIRS });
+      view();
+      await screen.findByTestId("subscription-status-card");
+      expect(screen.queryByTestId("subscription-debt-card")).not.toBeInTheDocument();
+    });
+  });
+
+  test("inside the app a manager who owes on both sees the one-line note once", async () => {
+    mockNative = true;
+    answerOwn({ mine: { barn_id: "barn-a", subscription: LIVE, account: { scope: "barn" }, debt: FEE_ONLY },
+      own: { barn_id: "acct_owner_adult-a", subscription: LIVE, account: OWN, debt: FEE_ONLY } });
+    view();
+    await screen.findByTestId("subscription-debt-native-note");
+    expect(screen.getAllByTestId("subscription-debt-native-note")).toHaveLength(1);
+  });
+
   test("a barn owner whose barn is their own workspace sees one balance card, not the same balance twice", async () => {
     mockUser = { id: "adult-a", barn_id: "acct_owner_adult-a", role: "barn_owner", minor_status: "adult" };
     const same = { barn_id: "acct_owner_adult-a", subscription: LIVE, debt: FEE_ONLY };

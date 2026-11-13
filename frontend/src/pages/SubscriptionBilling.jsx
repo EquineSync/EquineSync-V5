@@ -390,6 +390,9 @@ function SubscriptionBillingWorkspace() {
   const ownPlan = ownIsAnotherAccount ? ownMe.subscription || null : null;
   // #960: what a manager's own ended plan still owes, shown and paid apart from the barn's.
   const ownDebt = ownIsAnotherAccount ? ownMe.debt || null : null;
+  // Back from paying a fee: the return says which balance it was (scope "own" for a manager's own plan), so "paid"
+  // is said on that card and never on the other one.
+  const paidFee = params.get("reinstatement") === "paid" ? (params.get("scope") === "own" ? "own" : "barn") : null;
   // Gate 7: pilot/free and founder-managed (manual/comped) access is not a
   // Stripe subscription, so the Stripe portal is offered only for a paid one.
   const manualOrFreeSubscription = Boolean(
@@ -462,21 +465,24 @@ function SubscriptionBillingWorkspace() {
         loaded={Boolean(me)}
         nativeShell={nativeShell}
         busy={busyAction === "reinstatement-fee"}
-        returnedFromPayment={params.get("reinstatement") === "paid"}
+        returnedFromPayment={paidFee === "barn"}
         onPayFee={() => payReinstatementFee()}
         plansHere={!ownOnly}
+        nothingElseOwed={!ownDebt}
       />
-      {ownDebt && (
+      {/* Inside the app each card is the same one-line note, so one is enough when the barn's already shows. */}
+      {(ownDebt || (ownIsAnotherAccount && paidFee === "own")) && !(nativeShell && debt) && (
         <div data-testid="subscription-own-debt">
           <SubscriptionDebtCard
             debt={ownDebt}
             loaded
             nativeShell={nativeShell}
             busy={busyAction === "reinstatement-fee:own"}
-            returnedFromPayment={false}
+            returnedFromPayment={paidFee === "own"}
             onPayFee={() => payReinstatementFee("own")}
             title="Balance on your own previous plan"
             plansHere={false}
+            nothingElseOwed={!debt}
           />
         </div>
       )}

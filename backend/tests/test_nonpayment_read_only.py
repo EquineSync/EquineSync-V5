@@ -2736,6 +2736,7 @@ def test_a_person_sees_and_pays_the_fee_on_their_own_plan_from_inside_a_facility
     assert params["customer"] == "cus_dunning_1"
     assert params["payment_intent_data"]["metadata"] == {"barn_id": own, "dunning_fee_for": "sub_dunning_1"}
     assert params["metadata"]["barn_id"] == own and params["metadata"]["owner_user_id"] == "owner-1"
+    assert params["success_url"].endswith("/billing/subscription?reinstatement=paid")   # their only balance card
 
 
 def test_a_manager_pays_the_fee_on_their_own_plan_only_by_asking_for_it(monkeypatch):
@@ -2751,6 +2752,8 @@ def test_a_manager_pays_the_fee_on_their_own_plan_only_by_asking_for_it(monkeypa
     theirs = client.post(FEE_ROUTE, json={"origin_url": ORIGIN, "scope": "own"})
     assert theirs.status_code == 200, theirs.text
     assert _sessions_made()[0]["payment_intent_data"]["metadata"]["barn_id"] == own
+    # The page they return to shows the barn's balance too: the return says which one was paid.
+    assert _sessions_made()[0]["success_url"].endswith("/billing/subscription?reinstatement=paid&scope=own")
 
 
 def test_the_fee_route_refuses_a_minor_and_a_bad_origin(monkeypatch):

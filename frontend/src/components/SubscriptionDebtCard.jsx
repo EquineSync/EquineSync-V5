@@ -11,8 +11,10 @@ import { Card } from "./Primitives";
 // `title` names whose balance it is when the page shows more than one (a manager's own plan beside the barn's).
 // `plansHere` is false where the page offers no plan to choose (someone reading only their own plan): the fee line
 // then makes no promise about buttons that are not there.
+// `nothingElseOwed` is false while another balance card on the page still shows something owed: "paid" is then said
+// without "Nothing more is owed", which would be untrue of the page the person is reading.
 export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, returnedFromPayment, onPayFee,
-  title = "Balance on your previous subscription", plansHere = true }) {
+  title = "Balance on your previous subscription", plansHere = true, nothingElseOwed = true }) {
   if (nativeShell) {
     if (!debt) return null;
     return (
@@ -38,7 +40,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
     return (
       <Card hover={false} className="mb-6" data-testid="subscription-debt-card">
         <p className="text-[13.5px] text-equine-ink inline-flex items-center gap-2" data-testid="subscription-debt-settled">
-          <CheckCircle2 className="w-4 h-4 text-equine-sage" /> Your reinstatement fee is paid. Nothing more is owed.
+          <CheckCircle2 className="w-4 h-4 text-equine-sage" /> Your reinstatement fee is paid.{nothingElseOwed ? " Nothing more is owed." : ""}
         </p>
       </Card>
     );

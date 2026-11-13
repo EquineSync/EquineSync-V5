@@ -535,9 +535,11 @@ async def _create_checkout_session(db, client, params: dict, fee_claim: Optional
 
 
 async def _open_fee_only_checkout(db, client, fee_claim: dict, *, metadata: dict, origin: str, tax_price_id: Optional[str],
-                                  is_live_session: bool):
+                                  is_live_session: bool, own_scope: bool = False):
     """The reinstatement fee alone, on a Checkout of its own, for a barn that already has a plan: never a plan.
-    The payment intent carries the debt too, because a refund or chargeback sees only that, not the session."""
+    The payment intent carries the debt too, because a refund or chargeback sees only that, not the session.
+    ``own_scope``: a manager paid the fee on their own plan, so the page they return to says "paid" on that balance
+    and not on the barn's, which is on the same page."""
     from core.dunning import FEE_CHECKOUT_EXPIRES_AFTER, FEE_DESCRIPTION
     await _tax_fee_line_like(db, client, fee_claim, tax_price_id)
     session_metadata = {**metadata, **fee_claim["metadata"], "dunning_fee_claim": fee_claim["token"]}
@@ -546,7 +548,7 @@ async def _open_fee_only_checkout(db, client, fee_claim: dict, *, metadata: dict
         "payment_method_types": ["card"],
         "customer": fee_claim["customer"],
         "line_items": [fee_claim["line_item"]],
-        "success_url": f"{origin}/billing/subscription?reinstatement=paid",
+        "success_url": f"{origin}/billing/subscription?reinstatement=paid" + ("&scope=own" if own_scope else ""),
         "cancel_url": f"{origin}/billing/subscription?cancelled=1",
         "payment_intent_data": {"description": FEE_DESCRIPTION,
                                 "metadata": {"barn_id": metadata["barn_id"], **fee_claim["metadata"]}},
@@ -998,7 +1000,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core.billing_access import require_not_minor
         from core.dunning import CheckoutFeeUnavailable, claim_checkout_fee, release_checkout_fee
         require_not_minor(user)
-        barn, _subscription, _own = await _billing_account(db, user, _billing_scope(body.scope))
+        scope = _billing_scope(body.scope)
+        barn, _subscription, _own = await _billing_account(db, user, scope)
         await _require_may_bill(db, user, barn)
         normalized_origin = _validate_origin_or_400((body.origin_url or "").rstrip("/"))
         is_live_session = _require_stripe_session_guard("checkout")
@@ -1019,7 +1022,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             tax_price_id=next((p["stripe_price_id_monthly"] for p in plans if p.get("stripe_price_id_monthly")), None),
             metadata={"barn_id": barn["id"], "billing_scope": barn.get("billing_scope") or "facility",
                       "account_type": barn.get("account_type") or "facility", "owner_user_id": user["id"],
-                      "equinesync_managed": "true"})
+                      "equinesync_managed": "true"},
+            own_scope=scope == OWN_SCOPE)
         return {"url": session["url"], "session_id": session["id"]}
 
     # ------------------------------------------------------------------

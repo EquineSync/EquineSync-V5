@@ -178,8 +178,9 @@ def test_the_plan_reader_rule():
         resolve({**MANAGER, "minor_status": "minor_13_to_17"})
     assert refused.value.status_code == 403
     src = (BACKEND / "routes" / "subscriptions.py").read_text()
-    # The plan, usage, the portal, and (#960) the reinstatement-fee checkout, which pays the debt the plan read shows.
-    assert src.count("await _billing_account(db, user, _billing_scope(") == 4
+    # The plan, usage and the portal; and (#960) the reinstatement-fee checkout, which pays the debt the plan read shows.
+    assert src.count("await _billing_account(db, user, _billing_scope(") == 3
+    assert "scope = _billing_scope(body.scope)\n        barn, _subscription, _own = await _billing_account(db, user, scope)" in src
 
 
 # ---- 6: invoice authority -----------------------------------------------------
