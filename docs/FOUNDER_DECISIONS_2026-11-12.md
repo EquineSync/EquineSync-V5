@@ -59,7 +59,7 @@ The lead's reviewer found that a new provider account could give itself the paid
 Where each part stands, by the lead's ruling of 12 November:
 
 - **The route to the paid plan without a card is closed.** PR #1446 merged on 12 November at 23:30Z (`92ec4482`): `POST /membership/start-trial` answers 410 and writes nothing, and sign-up refuses the legacy paid tiers that started a trial with no card.
-- **This change does not merge until PR #1449 has.** #1449 stops a client request from showing a provider whether an address has an account. It was a draft in review when this was written.
+- **A client request no longer shows a provider whether an address has an account.** PR #1449 merged on 13 November at 02:02Z (`74f7af1f`): a provider's client request reads the same for every address. This change was held until it had merged.
 - **A limit on how many invitations an account sends is not required before this change merges.** The lead has recorded it as required before promotion 78.
 
 ### Known gaps left for follow-up
