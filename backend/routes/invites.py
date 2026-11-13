@@ -66,6 +66,18 @@ def new_token_pair() -> tuple[str, str]:
 TRAINER_INVITABLE_ROLES = frozenset({"horse_owner", "parent", "rider"})
 
 
+async def _record_accept_blocked(user: dict, request: Request, invite_id: str) -> None:
+    """A guardian-managed child's refused accept, filed under the platform's own audit barn (lead, 13 Nov 2026).
+    Under the child's home barn it told those managers the child tried to join another barn; under the inviting barn
+    it would tell that barn the address is a child's account. The child's own export still reads it. Kept out of the
+    accept handler's existing-account branch, which writes nothing about the person's barn or role."""
+    await audit.record(
+        action="invite.accept_blocked", user=user, request=request, barn_id=audit.PLATFORM_AUDIT_BARN_ID,
+        resource_type="invite", resource_id=invite_id, outcome="denied", status_code=403,
+        metadata={"reason_code": "guardian_managed"},
+    )
+
+
 def build_router(
     *,
     db,
@@ -397,15 +409,7 @@ def build_router(
                 if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
                     from core.guardian_managed_login import guardian_managed, GUARDIAN_MANAGED_MESSAGE
                     if await guardian_managed(db, existing_user):
-                        # Filed under the platform's own audit barn (lead, 13 Nov 2026): under the child's home barn it
-                        # told those managers the child tried to join another barn; under the inviting barn it would
-                        # tell that barn the address is a child's account. The child's own export still reads it.
-                        await audit.record(
-                            action="invite.accept_blocked", user=existing_user, request=request,
-                            barn_id=audit.PLATFORM_AUDIT_BARN_ID,
-                            resource_type="invite", resource_id=inv["id"], outcome="denied", status_code=403,
-                            metadata={"reason_code": "guardian_managed"},
-                        )
+                        await _record_accept_blocked(existing_user, request, inv["id"])
                         raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
                 accepted_user = existing_user
                 accepted_existing_user = True
