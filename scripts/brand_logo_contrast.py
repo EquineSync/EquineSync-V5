@@ -20,17 +20,20 @@ Modes:
         every ink is judged against the tile's colour, and must lie on it. A
         tile may also be a gradient (fill="url(#id)"): then every ink pixel is
         judged against the gradient's own pixel beneath it, and the lowest
-        ratio counts. The rendered gradient must be smooth (neighbouring pixels
-        within 3 levels). Any tile must be opaque for 8 pixels of the render
-        around every ink, so what an ink is judged against is also what shows
-        around it.
+        ratio counts. Where it is opaque, the rendered gradient must be smooth
+        (neighbouring fully opaque pixels within 3 levels). Any tile must be
+        opaque for 8 pixels of the render around every ink, with anything
+        beyond the canvas counted as see-through, so a backing cut to the
+        ink's shape, or an ink reaching the canvas edge, is refused.
         This is exact and is what contrast.json gates on. Limits: a shape
         thinner than one pixel of the 1024px render can vanish; SVG blend
         modes (mix-blend-mode) are not modelled, since the file is rendered on
         transparent and laid on the background afterwards; live <text> is
         smoothed even so (it fails, never passes, falsely), so outline text;
-        and only a marked tile counts as an underlay: an ink drawn over
-        another ink is judged against the background, not that ink.
+        only a marked tile counts as an underlay: an ink drawn over another
+        ink is judged against the tile or the background, not that ink; and
+        the 8-pixel margin is relative to the render, so a dark plate just
+        past it is accepted even where, shown small, it is under a pixel.
 
         A PNG has smoothed edges, which are indistinguishable from an ink drawn
         at partial opacity, so PNG results are an estimate: near-identical
