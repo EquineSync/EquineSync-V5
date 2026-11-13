@@ -144,10 +144,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def get_tiers():
         """The legacy Phase 14 catalogue, kept for old clients; no screen calls it. Only "free" is still offered:
         sign-up refuses the three paid tiers (422 plan_retired) and their checkout is gone (410). Each entry says
-        whether it is offered; the others name the current plans' catalogue, GET /api/billing/plans."""
+        whether it is offered; the others name the current plans' public catalogue, GET /api/billing/plans-public."""
         return [
             {"id": k, "amount": v["amount"], "label": v["label"], "blurb": v["blurb"],
-             "offered": k == "free", **({} if k == "free" else {"successor": "/api/billing/plans"})}
+             "offered": k == "free", **({} if k == "free" else {"successor": "/api/billing/plans-public"})}
             for k, v in TIERS.items()
         ]
 

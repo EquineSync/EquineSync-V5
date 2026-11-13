@@ -124,6 +124,9 @@ def test_an_account_auth_refuses_never_reaches_start_trial(client, isolated_app_
     r = client.post("/api/membership/start-trial", json={"tier": "trainer_provider", "origin_url": "x"},
                     headers=headers)
     assert r.status_code == status, r.text
+    if status == 403:   # the review hold's own refusal, not some other 403
+        from core.auth import PENDING_REFUSAL
+        assert r.json()["detail"] == PENDING_REFUSAL, r.text
     after = isolated_app_database.users.find_one({"id": before["id"]}, {"_id": 0})
     assert {k: v for k, v in after.items() if k != field} == {k: v for k, v in before.items() if k != field}
 
@@ -233,7 +236,7 @@ def test_the_legacy_catalogue_says_only_free_is_offered(client, isolated_app_dat
     rows = {row["id"]: row for row in r.json()}
     assert rows["free"]["offered"] is True
     for retired in LEGACY_TIERS:
-        assert rows[retired]["offered"] is False and rows[retired]["successor"] == "/api/billing/plans"
+        assert rows[retired]["offered"] is False and rows[retired]["successor"] == "/api/billing/plans-public"
 
 
 # --- /membership/cancel is retired too (lead, 13 Nov 2026) ---------------------------------------------------------
