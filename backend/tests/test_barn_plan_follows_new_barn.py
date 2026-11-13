@@ -338,6 +338,46 @@ def test_a_person_back_in_a_private_workspace_after_their_barn_cannot_create_a_s
     _scenario(check, monkeypatch)
 
 
+def test_only_the_plan_this_person_bought_and_their_workspace_points_at_moves(monkeypatch):
+    """Two rows that look like a barn plan on their workspace and are not theirs to move: one bought by someone
+    else, and one of their own that the workspace does not point at."""
+    async def check(w):
+        params, sub_id = await w.buy()
+        await w.db.subscriptions.insert_many([
+            {"id": "sub_someone_elses", "stripe_subscription_id": "sub_someone_elses", "barn_id": w.workspace,
+             "owner_user_id": "u_other", "status": "active", "plan_tier_code": "starter_barn"},
+            {"id": "sub_not_pointed_at", "stripe_subscription_id": "sub_not_pointed_at", "barn_id": w.workspace,
+             "owner_user_id": OWNER, "status": "active", "plan_tier_code": "advanced_barn"}])
+        barn_id = await w.create_barn()
+        where = {row["id"]: row["barn_id"] async for row in w.db.subscriptions.find({}, {"_id": 0, "id": 1, "barn_id": 1})}
+        assert where == {sub_id: barn_id, "sub_someone_elses": w.workspace, "sub_not_pointed_at": w.workspace}
+        assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] == sub_id
+        left = (await barn_plan.settle(w.db, OWNER))["left"]
+        assert left == [{"subscription_id": "sub_not_pointed_at", "reason": "workspace_points_elsewhere"}]
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_the_creations_transaction_did_not_see_is_moved_by_the_call_after_its_commit(monkeypatch):
+    """The overlap, made deterministic: the webhook stored the plan while the creation was committing, so the
+    creation's snapshot had no row to move and the webhook's own call saw no barn yet. The call barn creation makes
+    after its commit is what settles it."""
+    async def check(w):
+        params, sub_id = await w.buy()
+        real, calls = barn_plan._settle_in, []
+
+        async def blind_inside_the_creation(db, owner_user_id, session):
+            calls.append(owner_user_id)
+            if len(calls) == 1:
+                return {"owner_user_id": owner_user_id, "moved": [], "left": []}   # its snapshot predates the row
+            return await real(db, owner_user_id, session)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(barn_plan, "_settle_in", blind_inside_the_creation)
+            barn_id = await w.create_barn()
+        assert len(calls) == 2
+        assert await w.facts(sub_id, barn_id) == w.on_the_barn(sub_id, barn_id, params["customer"])
+    _scenario(check, monkeypatch)
+
+
 def test_a_barn_that_already_points_at_another_plan_is_left_as_it_is(monkeypatch):
     async def check(w):
         params, sub_id = await w.start_checkout()
@@ -507,6 +547,26 @@ def test_a_store_bought_barn_plan_moves_and_its_renewals_keep_one_row(monkeypatc
         assert [row["id"] for row in await w.db.subscriptions.find({}, {"_id": 0}).to_list(length=5)] == [new_id]
         assert await w.db[LEDGER].count_documents({"account_id": w.workspace}) == 0
         assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
+    _scenario(check, monkeypatch)
+
+
+def test_a_store_event_filed_on_the_workspace_a_moment_before_the_barn_existed_is_settled_by_the_webhook(monkeypatch):
+    """The store webhook picks the account from the buyer's row. If it read that row just before the barn was
+    created, the event is filed on the workspace after the barn exists; the webhook's own call then moves it."""
+    monkeypatch.setenv("APP_ENV", "test")
+
+    async def check(w):
+        barn_id = await w.create_barn()
+
+        async def read_before_the_barn(db, event, plan_code):
+            return w.workspace, OWNER
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(SW, "_resolve_account", read_before_the_barn)
+            code, body = await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1763000000000))
+        assert code == 200 and body["handled"], body
+        rows = await w.db.subscriptions.find({}, {"_id": 0}).to_list(length=5)
+        assert [(row["id"], row["barn_id"]) for row in rows] == [(stores.store_subscription_row_id(barn_id), barn_id)]
+        assert (await w.me())["subscription"]["plan_tier_code"] == "starter_barn"
     _scenario(check, monkeypatch)
 
 
