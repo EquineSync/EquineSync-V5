@@ -142,9 +142,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/membership/tiers")
     async def get_tiers():
-        """Public catalog — used by the landing page + signup wizard."""
+        """The legacy Phase 14 catalogue, kept for old clients; no screen calls it. Only "free" is still offered:
+        sign-up refuses the three paid tiers (422 plan_retired; a public horse owner meets the paywall gate's
+        plan_required first, for "free" too) and their checkout is gone (410). Each entry says
+        whether it is offered; the others name the current plans' public catalogue, GET /api/billing/plans-public."""
         return [
-            {"id": k, "amount": v["amount"], "label": v["label"], "blurb": v["blurb"]}
+            {"id": k, "amount": v["amount"], "label": v["label"], "blurb": v["blurb"],
+             "offered": k == "free", **({} if k == "free" else {"successor": "/api/billing/plans-public"})}
             for k, v in TIERS.items()
         ]
 
@@ -156,10 +160,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         The marketplace-tier `/membership/checkout` flow has been superseded
         by the Phase 15 facility-tier subscription billing system. Calls now
         return HTTP 410 Gone with a clear, non-sensitive pointer to the new
-        endpoint. The rest of the marketplace membership lifecycle
-        (cancel, webhook) is retained for rolling sessions and the legacy
-        Stripe one-time-checkout webhook path until Phase 16 reconciliation;
-        start-trial is retired as well (410).
+        endpoint. The legacy Stripe one-time-checkout webhook is retained
+        until Phase 16 reconciliation; start-trial and cancel are retired as
+        well (410).
         """
         raise HTTPException(
             status_code=410,
@@ -199,29 +202,27 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
 
     @router.post("/membership/cancel")
-    async def cancel_membership(user=Depends(get_current_user)):
-        """MVP billing lifecycle — local cancellation only.
+    async def cancel_membership_gone(user=Depends(get_current_user)):
+        """Retired (lead, 13 Nov 2026): answers 410 and writes nothing.
 
-        Because the current Stripe integration uses one-time Checkout (NOT
-        true recurring Subscriptions), there is no subscription object to
-        cancel in Stripe. Calling this endpoint flips the local
-        `subscription_status` to `cancelled` and drops the user back to the
-        free experience. The user keeps whatever access they already paid for
-        until their next billing cycle (we just don't auto re-charge in this
-        MVP). True recurring subscriptions + Stripe-side cancellation are
-        deferred to a future phase.
+        It set the user row to "cancelled" and "free" and touched nothing at Stripe. It served the Phase 14 legacy
+        tiers, whose one-time checkout is gone (410); no screen called it. Every paid plan now lives in
+        ``subscriptions`` (Stripe or the app stores), so for a Stripe subscriber it only made the app say "cancelled"
+        while Stripe kept charging. Plans are managed from Billing: its "Manage" button opens Stripe's customer
+        portal (POST /api/subscriptions/customer-portal, which lets in only the roles it names); a store
+        subscription is cancelled in the store.
         """
-        await db.users.update_one(
-            {"id": user["id"]},
-            {"$set": {
-                "subscription_status": "cancelled",
-                "membership_tier": "free",
-                "subscription_updated_at": _now_iso(),
-                "subscription_cancelled_at": _now_iso(),
-            }},
+        raise HTTPException(
+            status_code=410,
+            detail={
+                "code": "membership_cancel_retired",
+                "message": (
+                    "/api/membership/cancel is no longer available. "
+                    "Plans are managed from Billing."
+                ),
+                "successor": "/api/subscriptions/customer-portal",
+            },
         )
-        u = await db.users.find_one({"id": user["id"]}, {"_id": 0, "password_hash": 0})
-        return {"ok": True, "user": u}
 
     @router.post("/membership/start-trial")
     async def start_trial_gone(user=Depends(get_current_user)):

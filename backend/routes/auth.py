@@ -654,7 +654,7 @@ def build_router(db) -> APIRouter:
             raise HTTPException(400, f"Invalid role. Choose one of {MARKETPLACE_ROLES}.")
         enrollment_path = ptype.enrollment_path if ptype else ((body.enrollment_path or "").strip() or None)
         if body.tier and body.tier not in MARKETPLACE_TIERS:
-            raise HTTPException(400, f"Invalid tier. Choose one of {sorted(MARKETPLACE_TIERS)}.")
+            raise HTTPException(400, f"Invalid tier. Choose one of {sorted(MARKETPLACE_TIERS - RETIRED_SIGNUP_TIERS)}.")
         if len(body.password) < 8:
             raise HTTPException(400, "Password must be at least 8 characters")
         existing = await db.users.find_one({"email": body.email.lower()})
@@ -708,15 +708,26 @@ def build_router(db) -> APIRouter:
         # Lead's rulings, 10 Nov 2026: "free" is never a self-serve horse owner's choice, and one who names no plan is
         # put on the owner plan, so they choose and pay before access (core/paywall_gate.py).
         from core import paywall_gate
+
+        async def refuse_plan(detail: dict, tier: str) -> None:
+            # The plan refusals are recorded like the fields-required one, with nothing the person typed: the tier is
+            # one of MARKETPLACE_TIERS (checked above) and the profile type one of the catalogue's ids.
+            await audit.record(
+                action="auth.signup_rejected", request=request, resource_type="user", outcome="denied",
+                status_code=422, metadata={"role": role, "profile_type": ptype.id if ptype else None,
+                                           "code": detail["code"], "tier": tier},
+            )
+            raise HTTPException(422, detail)
+
         if body.tier and paywall_gate.refuses_signup_tier(role, body.tier, enrollment_path):
-            raise HTTPException(422, paywall_gate.SIGNUP_DETAIL)
+            await refuse_plan(paywall_gate.SIGNUP_DETAIL, body.tier)
         chosen_tier = body.tier or paywall_gate.default_signup_tier(role, enrollment_path)
         is_modern_stripe_plan = chosen_tier in MODERN_STRIPE_PLAN_TIERS
         # A paid plan is a Stripe Checkout plan: the account waits at "pending_payment" and Stripe owns the trial and
         # payment state after checkout.session.completed. Any other paid tier is refused (RETIRED_SIGNUP_TIERS); the
         # limited-trial paths included, which the paywall gate's own refusal spares.
         if chosen_tier not in FREE_SIGNUP_TIERS and not is_modern_stripe_plan:
-            raise HTTPException(422, RETIRED_TIER_DETAIL)
+            await refuse_plan(RETIRED_TIER_DETAIL, chosen_tier)
         sub_status = "pending_payment" if is_modern_stripe_plan else "free"
         trial_expires_at = None
         user = {
