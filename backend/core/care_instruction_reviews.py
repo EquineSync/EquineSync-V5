@@ -81,7 +81,8 @@ MERGED_NOTHING_TO_REVIEW = "there is nothing to review here"
 # Outcomes that say the care was done; a need for an urgent version blocks only these (C65).
 COMPLETING_OUTCOMES = frozenset({"done", "partial"})
 SOURCES = ("care_plan_change", "care_profile_edit", "stall_rest_started", "stall_rest_ended", "turnout_request",
-           "stall_rest_restrictions")   # FF-10-R007: a revised stall-rest restriction
+           "stall_rest_restrictions",   # FF-10-R007: a revised stall-rest restriction
+           "merge_care_plan")           # a merge brought a care plan across without a history current here (core/horse_merge_run)
 # Descriptive care-profile fields that are not instructions anyone carries out.
 NOT_MATERIAL: Mapping[str, frozenset] = {
     "riding_training": frozenset({"discipline", "current_level", "goals_short_term", "goals_long_term",
@@ -110,6 +111,9 @@ async def _ensure_indexes(db) -> None:
     if name in _indexed:
         return
     await db[HEADS].create_index([("horse_id", 1), ("barn_id", 1)], unique=True, name="cih_horse_barn_unique")
+    # One brought-across change per merge, whatever the workers do: a second insert fails (core/horse_merge_run).
+    await db[CHANGES].create_index([("horse_id", 1), ("barn_id", 1), ("source_id", 1)], unique=True, name="cic_merge_once",
+                                   partialFilterExpression={"source": "merge_care_plan"})
     await db[CHANGES].create_index([("horse_id", 1), ("barn_id", 1), ("version", 1)], unique=True,
                                    name="cic_horse_barn_version_unique")
     await db[REVIEWS].create_index([("horse_id", 1), ("barn_id", 1), ("worker_id", 1), ("version", 1)], unique=True,
