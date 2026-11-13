@@ -573,7 +573,7 @@ async def _claim_fee(db, sub: Dict[str, Any], client, *, recovered: bool = False
                 return None  # paid in full on that session
             # It did not charge the fee in full ($0, a coupon): the rest is owed, on this checkout.
             owed -= charged
-            completed_plan = bool(session.get("subscription"))
+            completed_plan = await _session_plan_stands(db, session)
         if session.get("status") == "open":
             try:
                 await asyncio.to_thread(client.v1.checkout.sessions.expire, previous)
@@ -799,6 +799,22 @@ def debt_refusal(debt: Dict[str, Any]) -> str:
 async def _row_shows_plan_live(db, plan_id: str) -> bool:
     row = await db.subscriptions.find_one({"stripe_subscription_id": plan_id}, {"_id": 0, "status": 1})
     return bool(row) and (row.get("status") or "").lower() in _LIVE_PLAN_STATUSES
+
+
+async def _session_plan_stands(db, session: Dict[str, Any]) -> bool:
+    """Whether the plan a completed Checkout created is one the barn has now: its stored row is live, or it has no
+    stored row yet (its webhook has not landed, which is the case this was written for).
+
+    A session keeps its subscription id after that plan ends (#960 finding 3). Judged on the id alone, a fee left by
+    a session whose plan had since ended was sold on a Checkout of its own to someone who pressed a plan button,
+    while the page (``barn_debt``, which asks whether a live plan exists) said the fee comes with the plan."""
+    plan_id = session.get("subscription")
+    plan_id = plan_id.get("id") if isinstance(plan_id, dict) else plan_id
+    if not plan_id:
+        return False
+    if await _row_shows_plan_live(db, plan_id):
+        return True
+    return await db.subscriptions.find_one({"stripe_subscription_id": plan_id}, {"_id": 1}) is None
 
 
 async def _plan_not_yet_processed(db, session: Dict[str, Any], client) -> bool:

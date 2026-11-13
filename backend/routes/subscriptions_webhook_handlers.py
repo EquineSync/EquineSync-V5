@@ -25,6 +25,7 @@ from typing import Any, Optional, Tuple
 
 import stripe
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from core import billing_workspace
 from core import subscription_payment_ledger as ledger
@@ -499,7 +500,6 @@ async def process_event(db, event: dict) -> tuple[int, dict]:
             )
     else:
         # 2. Fresh delivery — insert claim row.
-        from pymongo.errors import DuplicateKeyError
         try:
             await db.billing_events.insert_one({
                 "id": event_id,
@@ -1061,20 +1061,42 @@ async def _h_subscription_created(db, event):
     if raw_amount is not None:
         set_doc["amount_cents"] = raw_amount
     set_doc.update(_recurring_money_fields(obj))  # P01-F
-    await db.subscriptions.update_one(
-        {"stripe_subscription_id": stripe_subscription_id},
-        {
-            "$set": set_doc,
-            "$setOnInsert": {
-                "id": stripe_subscription_id,
-                "owner_user_id": metadata.get("owner_user_id"),
-                "billing_cycle": metadata.get("billing_cycle"),
-                "pending_emails": [],
-                "created_at": _now_iso(),
-            },
-        },
-        upsert=True,
-    )
+    # Stripe's ended statuses are terminal and its events are not ordered: a "created" that arrives after the end
+    # is an old snapshot (#960 finding 1), as a late update is. It must not bring the plan back, repoint the barn,
+    # or touch the dunning of a debt that ended owing. The rule is in the write, not in a check on the row read at
+    # the top of this handler, because the plan can end between that read and this write.
+    incoming_status = (obj.get("status") or "").strip().lower()
+    still_open = ({} if incoming_status in _ENDED_SUBSCRIPTION_STATUSES
+                  else {"status": {"$nin": sorted(_ENDED_SUBSCRIPTION_STATUSES)}})
+    row_filter = {"stripe_subscription_id": stripe_subscription_id, **still_open}
+    if existing:
+        # A row was read: update it, never insert. No match means it ended meanwhile.
+        landed = (await db.subscriptions.update_one(row_filter, {"$set": set_doc})).matched_count == 1
+    else:
+        try:
+            await db.subscriptions.update_one(
+                row_filter,
+                {
+                    "$set": set_doc,
+                    "$setOnInsert": {
+                        "id": stripe_subscription_id,
+                        "owner_user_id": metadata.get("owner_user_id"),
+                        "billing_cycle": metadata.get("billing_cycle"),
+                        "pending_emails": [],
+                        "created_at": _now_iso(),
+                    },
+                },
+                upsert=True,
+            )
+            landed = True
+        except DuplicateKeyError:
+            # No row was read, and one is there now that the filter refused: stored and ended in between. The
+            # unique index on stripe_subscription_id (core/lifespan.py) is what turns that insert away.
+            landed = not still_open
+    if not landed:
+        logger.warning("subscription %s has ended; a late %r created event is ignored",
+                       stripe_subscription_id, incoming_status)
+        return barn_id, ("subscription_created_after_end_ignored", stripe_subscription_id)
     await record_billing_barn(db, stripe_subscription_id, barn_id)  # #960: which barn it bills, once
     # Codex round-3 #4: also stamp barn pointer + entitlements snapshot so an
     # out-of-order `customer.subscription.created` (arrived before our

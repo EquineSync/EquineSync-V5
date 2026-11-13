@@ -1080,6 +1080,63 @@ def test_an_update_that_read_the_row_before_it_ended_does_not_bring_the_plan_bac
     assert db.subscriptions.rows[0]["dunning_ended_owing"] is True
 
 
+def _ended_owing_through_the_webhook(monkeypatch):
+    from routes import subscriptions_webhook_handlers as handlers
+
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _event_db()
+    _invoice(db, "sub_dunning_1", "in_old")
+    ended = {"id": "sub_dunning_1", "object": "subscription", "status": "canceled", "customer": "cus_dunning_1",
+             "metadata": {"barn_id": "barn-dunning-1", "owner_user_id": "owner-1", "plan_tier_code": "starter_barn"}}
+    _process(db, handlers.process_event, ("evt_ended", "customer.subscription.deleted", ended))
+    row = db.subscriptions.rows[0]
+    assert row["status"] == "canceled" and row["dunning_ended_owing"] is True
+    return handlers, db, row, {**ended, "status": "active", "items": {"data": [{}]}}
+
+
+def _dunning_of(row):
+    return {key: value for key, value in row.items() if key.startswith("dunning_")}
+
+
+def test_a_created_event_arriving_after_the_plan_ended_leaves_it_ended(monkeypatch):
+    """#960 finding 1 (CodeRabbit; lead, 13 Nov 2026). Stripe does not order events. A ``created`` carrying the old
+    ``active`` status, handled after the delete, rewrote the ended row as active, pointed the barn at it again and
+    cleared the dunning of a debt that had ended owing. The write now carries the rule the update handler's has."""
+    handlers, db, row, late = _ended_owing_through_the_webhook(monkeypatch)
+    dunning_before, barn_before = _dunning_of(row), dict(db.barns.rows[0])
+    _process(db, handlers.process_event, ("evt_late_created", "customer.subscription.created", late))
+    assert len(db.subscriptions.rows) == 1 and row["status"] == "canceled"
+    assert _dunning_of(row) == dunning_before and db.barns.rows[0] == barn_before
+    # An ended snapshot is not refused: the same event with an ended status still lands.
+    _process(db, handlers.process_event,
+             ("evt_expired", "customer.subscription.created", {**late, "status": "incomplete_expired"}))
+    assert row["status"] == "incomplete_expired"
+
+
+def test_a_created_event_that_found_no_row_does_not_replace_one_stored_and_ended_since(monkeypatch):
+    """The handler read no row, and by its write the plan had been stored and had ended. The write is an upsert whose
+    filter refuses an ended row, so MongoDB tries to insert, and the unique index on ``stripe_subscription_id``
+    (core/lifespan.py) turns that away. The in-memory database has no index, so this test raises as the index does."""
+    handlers, db, row, late = _ended_owing_through_the_webhook(monkeypatch)
+    dunning_before, barn_before, real = _dunning_of(row), dict(db.barns.rows[0]), db.subscriptions.update_one
+
+    async def read_before_it_was_stored(_db, _subscription_id):
+        return None
+
+    async def as_the_unique_index_does(query, update, upsert=False):
+        held = [r for r in db.subscriptions.rows if r.get("stripe_subscription_id") == query.get("stripe_subscription_id")]
+        refused = (query.get("status") or {}).get("$nin", []) if isinstance(query.get("status"), dict) else []
+        if upsert and held and all(r.get("status") in refused for r in held):
+            raise DuplicateKeyError("E11000 duplicate key error: stripe_subscription_id")
+        return await real(query, update, upsert=upsert)
+    monkeypatch.setattr(handlers, "_resolve_subscription_local", read_before_it_was_stored)
+    monkeypatch.setattr(db.subscriptions, "update_one", as_the_unique_index_does)
+    _process(db, handlers.process_event, ("evt_overlap", "customer.subscription.created", late))
+    assert len(db.subscriptions.rows) == 1 and row["status"] == "canceled"
+    assert _dunning_of(row) == dunning_before and db.barns.rows[0] == barn_before
+
+
 def _two_plans_due_together(monkeypatch):
     """One barn, two plans of its own. The first is a day from the day-60 restriction; the second has just gone
     past due."""
@@ -2212,6 +2269,21 @@ def _pay_on_this_checkout(db, name):
     asyncio.run(dunning.attach_checkout_fee(db, claim, "cs_final"))
     _session("cs_final", "complete", "paid", fee_subtotal=owed, fee_charged=owed)
     return claim
+
+
+@pytest.mark.parametrize("plan_row, fee_only", [("canceled", False), ("active", True), (None, True)])
+def test_a_fee_left_by_a_checkout_goes_alone_only_while_that_checkouts_plan_stands(monkeypatch, plan_row, fee_only):
+    """#960 finding 3 (CodeRabbit; lead, 13 Nov 2026). A completed Checkout charged part of the fee and created a
+    plan. The claim took "that session has a subscription id" to mean the barn has a plan, and a session keeps that
+    id after the plan ends: someone who pressed a plan button was sold only the fee, while the page said the fee
+    comes with the plan. The plan counts while its row is live, or while it has no row yet (its webhook is late)."""
+    db, _fee = _owing_with_pending_fee(monkeypatch)
+    asyncio.run(dunning.attach_checkout_fee(db, _claim(db), "cs_1"))
+    _session("cs_1", "complete", "paid", fee_charged=2500, subscription="sub_new")
+    if plan_row:
+        db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status=plan_row))
+    claim = _claim(db)
+    assert claim["fee_only"] is fee_only and claim["line_item"]["price_data"]["unit_amount"] == 2500
 
 
 def test_a_live_plan_pays_what_is_left_on_a_fee_only_checkout(monkeypatch):
