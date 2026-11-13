@@ -1,0 +1,398 @@
+"""Design B (the lead's ruling of 13 Nov 2026): an urgent hold follows work a merge moved off a profile.
+
+With ``HLC_FEATURES=merge_moves_records`` on, a merge moves the duplicate's open tasks and its task templates to the kept
+horse, journalled by core/horse_merge_run. A task moved off profile S, or an occurrence of a template moved off S, is
+still S's work: its worker is asked to review S's current change (at any due date), and an urgent one holds "done" on
+that work until they review it on S. The refusal names horse ids only, and only profiles this worker has a need on.
+B has no switch of its own: with reviews off or moves off, nothing here is looked up and nothing changes.
+
+The changes, merges and completions go through the real app over a local replica set; the review routes through
+their router over the same database, as in test_care_instruction_reviews_merged. Dates are relative to now."""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from core import care_instruction_reviews as cir
+from core import hlc_features
+from core import horse_merge_run as journal
+from core.auth import create_token
+from routes.care_instruction_reviews import build_router
+
+BARN = "barn_cirb"
+USERS = {"admin_b": "admin", "mgr_b": "barn_manager", "groom_a": "groom", "groom_b": "groom"}
+NAMES = re.compile(r"comet|bolt|third", re.IGNORECASE)   # no horse is named in a refusal
+
+
+def h(user):
+    return {"Authorization": f"Bearer {create_token(user, USERS[user], BARN)}", "X-Active-Barn": BARN,
+            "Content-Type": "application/json"}
+
+
+def at(**kw):
+    return (datetime.now(timezone.utc) + timedelta(**kw)).isoformat()
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv(cir.ENV, "1")
+    monkeypatch.setattr(cir, "_indexed", set())
+
+
+@pytest.fixture
+def moves(monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.MERGE_MOVES_RECORDS)
+
+
+@pytest.fixture
+def db(isolated_app_database):
+    db = isolated_app_database
+    db.barns.insert_one({"id": BARN, "name": "Moved Work Barn", "status": "active", "timezone": "America/Denver"})
+    db.users.insert_many([{"id": uid, "email": f"{uid}@example.test", "full_name": uid.title(), "role": role,
+                           "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                           "minor_status": "adult"} for uid, role in USERS.items()])
+    db.horses.insert_many([{"id": "h_kept", "barn_id": BARN, "name": "Comet", "status": "active"},
+                           {"id": "h_dup", "barn_id": BARN, "name": "comet", "status": "active"}])
+    db.horse_care_profiles.insert_one({"id": "hcp_dup", "horse_id": "h_dup", "barn_id": BARN,
+                                       "feeding": {"grain_feed_type": "Senior", "amount": "2 qt"}})
+    return db
+
+
+def kept_has_a_plan(db, horse="h_kept"):
+    """The kept horse has its own care plan, so the duplicate's instruction stays on the duplicate (HLC #1440)."""
+    db.horse_care_profiles.insert_one({"id": f"hcp_{horse}", "horse_id": horse, "barn_id": BARN,
+                                       "feeding": {"grain_feed_type": "Timothy", "amount": "1 qt"}})
+
+
+def task(db, tid, user, horse="h_dup", due_in=timedelta(days=1), **extra):
+    due = (datetime.now(timezone.utc) + due_in).isoformat()
+    db.tasks.insert_one({"id": tid, "tenant_id": "default", "barn_id": BARN, "category": "custom", "title": f"Task {tid}",
+                         "linked_horse_ids": [horse], "assignee_user_id": user, "assignee_role": None,
+                         "scheduled_at": due, "window_start": due, "window_end": due, "status": "scheduled",
+                         "priority": "standard", "created_at": at(), "updated_at": at(), **extra})
+
+
+def change(client, horse, *, urgent):
+    r = client.post(f"/api/horse-ledger/{horse}/care-plan-changes", headers=h("mgr_b"),
+                    json={"reason": "Vet: soak all feed", "urgent": urgent, "sections": {"feeding": {"soaking": urgent}}})
+    assert r.status_code == 200, r.text
+    return r.json()["instruction_review"]
+
+
+def merge(client, source="h_dup", target="h_kept"):
+    version = client.get(f"/api/horses/{target}/merge-preview?source_horse_id={source}", headers=h("admin_b")).json()["version"]
+    r = client.post(f"/api/horses/{target}/merge", headers=h("admin_b"),
+                    json={"source_horse_id": source, "reason": "Entered twice", "preview_version": version})
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run"]["id"]
+    for _ in range(20):
+        state = client.post(f"/api/horses/{target}/merge-runs/{run_id}/continue", headers=h("admin_b")).json()["state"]
+        if state != "running":
+            assert state == "completed", state
+            return
+    raise AssertionError("the run never finished")
+
+
+def need(db, horse, worker):
+    return db[cir.REVIEWS].find_one({"horse_id": horse, "worker_id": worker}, {"_id": 0})
+
+
+def call(db, uid, method, path, **kw):
+    """The review router as this person over the same real database."""
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        actor = {"id": uid, "role": USERS[uid], "barn_id": BARN, "full_name": uid.title()}
+        app = FastAPI()
+        app.include_router(build_router(db=mongo[db.name], get_current_user=lambda: dict(actor)), prefix="/api")
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                r = await getattr(client, method)(path, **kw)
+                return r.status_code, r.json()
+        finally:
+            mongo.close()
+    return asyncio.run(go())
+
+
+def mine(db, uid):
+    status, body = call(db, uid, "get", "/api/care/instruction-reviews/mine")
+    assert status == 200, body
+    return {i["horse_id"]: i for i in body["items"]}
+
+
+def review(db, uid, horse, version):
+    return call(db, uid, "post", f"/api/care/instruction-reviews/horses/{horse}/review", json={"version": version})
+
+
+_keys = iter(range(10**6))
+
+
+def complete(client, user, tid):
+    return client.post(f"/api/tasks/{tid}/complete", headers=h(user),
+                       json={"client_completion_id": f"cirb-done-{next(_keys):06d}", "outcome": "done"})
+
+
+def held_on(response):
+    """The refusal's horse ids, after checking it carries ids only and names no horse."""
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "instruction_review_required" and set(detail) == {"code", "message", "horse_ids", "versions"}
+    assert not NAMES.search(detail["message"]), detail["message"]
+    assert set(detail["versions"]) == set(detail["horse_ids"])
+    return detail["horse_ids"]
+
+
+class Spy:
+    """Counts the journal lookups; with ``refuse`` set, any call fails the test."""
+
+    def __init__(self, monkeypatch, refuse=False):
+        self.calls = []
+        for name in ("moved_from", "moved_out_of"):
+            real = getattr(journal, name)
+
+            async def wrapped(*a, _real=real, _name=name, **kw):
+                self.calls.append(_name)
+                if refuse:
+                    raise AssertionError(f"{_name} was called")
+                return await _real(*a, **kw)
+            monkeypatch.setattr(journal, name, wrapped)
+
+
+# ---------------- the switches: B has none of its own ----------------
+
+def test_reviews_off_nothing_is_looked_up(client, db, moves, monkeypatch):
+    monkeypatch.delenv(cir.ENV, raising=False)
+    task(db, "t_a", "groom_a")
+    merge(client)
+    assert db.tasks.find_one({"id": "t_a"})["linked_horse_ids"] == ["h_kept"]   # moved
+    spy = Spy(monkeypatch, refuse=True)
+    assert complete(client, "groom_a", "t_a").status_code == 200
+    assert spy.calls == [] and db[cir.REVIEWS].count_documents({}) == 0
+
+
+def test_moves_off_adds_no_lookup_result_and_holds_as_before(client, on, db, monkeypatch):
+    monkeypatch.delenv(hlc_features.ENV_VAR, raising=False)
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup", urgent=True)
+    r = client.post("/api/horses/h_kept/merge", headers=h("admin_b"), json={"source_horse_id": "h_dup", "reason": "Twice"})
+    assert r.status_code == 200 and not r.json().get("run"), r.text   # nothing moves, nothing is journalled
+    spy = Spy(monkeypatch, refuse=True)
+    assert "merged_into" not in mine(db, "groom_a")["h_dup"]
+    assert held_on(complete(client, "groom_a", "t_a")) == ["h_dup"]   # its own task, held there as before
+    assert spy.calls == []
+
+
+def test_moves_off_a_merged_profile_holds_its_own_tasks_as_today(client, on, db, monkeypatch):
+    """With moves off, the worker's item on the merged profile reads as it did before B: no merged words or task ids."""
+    monkeypatch.delenv(hlc_features.ENV_VAR, raising=False)
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup", urgent=True)
+    client.post("/api/horses/h_kept/merge", headers=h("admin_b"), json={"source_horse_id": "h_dup", "reason": "Twice"})
+    item = mine(db, "groom_a")["h_dup"]
+    assert set(item) == {"horse_id", "horse_name", "version", "urgent", "opened_at", "changes"} and item["urgent"] is True
+    status, body = review(db, "groom_a", "h_dup", 1)
+    assert status == 200 and body["review"]["status"] == "reviewed", body
+    assert complete(client, "groom_a", "t_a").status_code == 200
+
+
+@pytest.mark.parametrize("reviews_on,moves_on", [(False, False), (True, False), (False, True), (True, True)])
+def test_b_follows_the_existing_switches_only(client, db, monkeypatch, reviews_on, moves_on):
+    monkeypatch.setattr(cir, "_indexed", set())
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.MERGE_MOVES_RECORDS)   # the merge itself moves the task
+    monkeypatch.setenv(cir.ENV, "1")
+    kept_has_a_plan(db)
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup", urgent=True)
+    merge(client)
+    for name, value in ((cir.ENV, reviews_on), (hlc_features.ENV_VAR, moves_on)):
+        if value:
+            monkeypatch.setenv(name, "1" if name == cir.ENV else hlc_features.MERGE_MOVES_RECORDS)
+        else:
+            monkeypatch.delenv(name, raising=False)
+    spy = Spy(monkeypatch)
+    response = complete(client, "groom_a", "t_a")
+    if reviews_on and moves_on:
+        assert held_on(response) == ["h_dup"] and spy.calls
+    else:
+        assert response.status_code == 200 and spy.calls == [], response.text
+    source = Path(cir.__file__).read_text()
+    assert set(re.findall(r"os\.environ|getenv\(", source)) <= {"os.environ"}
+    assert re.findall(r'ENV\w* = "([A-Z_]+)"', source) == [cir.ENV]   # no switch of its own
+
+
+# ---------------- what the other generators produce after a move ----------------
+
+def test_only_task_templates_among_the_generators_writes_tasks():
+    """provider_care_schedules drive the owner's reminders and recurring_orders the owner's purchase orders: neither
+    writes tasks or feed tasks, so neither can make work that needs holding. Every module that writes tasks or feed
+    tasks is checked, so a later writer that reads either generator fails here."""
+    backend = Path(cir.__file__).resolve().parents[1]
+    writes = re.compile(r"""(?:\.|\[["'])(?:feed_)?tasks(?:["']\])?\.(?:insert_one|insert_many|bulk_write|replace_one)"""
+                        r"""|(?:feed_)?tasks\b[^\n]*upsert=True""")
+    writers = {}
+    for path in backend.rglob("*.py"):
+        if "tests" in path.relative_to(backend).parts:
+            continue
+        text = path.read_text(errors="ignore")
+        if writes.search(text):
+            writers[path.relative_to(backend).as_posix()] = text
+    assert "task_engine.py" in writers   # the scan finds the template engine, so it is looking in the right place
+    for name, text in writers.items():
+        assert "provider_care_schedules" not in text and "recurring_orders" not in text, name
+
+
+# ---------------- real runs, merge moves on ----------------
+
+def test_a_moved_task_is_held_until_its_worker_reviews_on_the_old_profile(client, on, moves, db):
+    kept_has_a_plan(db)
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup", urgent=True)
+    merge(client)
+    assert db.tasks.find_one({"id": "t_a"})["linked_horse_ids"] == ["h_kept"]
+    assert held_on(complete(client, "groom_a", "t_a")) == ["h_dup"]   # the kept horse has no need for them
+    item = mine(db, "groom_a")["h_dup"]
+    assert (item["urgent"], item["version"], item["merged_into"], item["task_ids"]) == \
+        (True, 1, {"id": "h_kept", "name": "Comet"}, ["t_a"])
+    status, body = review(db, "groom_a", "h_dup", 1)   # a groom, through the route: no 403, no 404
+    assert status == 200 and body["review"]["status"] == "reviewed", body
+    assert complete(client, "groom_a", "t_a").status_code == 200
+
+
+def test_a_groom_whose_only_link_is_a_moved_task_can_open_and_review_the_old_profile(client, on, moves, db):
+    """The lead's condition 1: nothing else ties this groom to the old profile, and they never worked it before."""
+    kept_has_a_plan(db)
+    change(client, "h_dup", urgent=True)               # nobody works the duplicate yet
+    task(db, "t_b", "groom_b", due_in=timedelta(days=3))
+    merge(client)
+    assert need(db, "h_dup", "groom_b") is None        # asked for the first time on their next read
+    items = mine(db, "groom_b")
+    assert list(items) == ["h_dup"] and items["h_dup"]["task_ids"] == ["t_b"]
+    assert held_on(complete(client, "groom_b", "t_b")) == ["h_dup"]
+    status, body = review(db, "groom_b", "h_dup", 1)
+    assert status == 200 and body["review"]["status"] == "reviewed", body
+    assert complete(client, "groom_b", "t_b").status_code == 200
+
+
+def test_the_next_occurrence_of_a_moved_template_is_held(client, on, moves, db):
+    kept_has_a_plan(db)
+    db.task_templates.insert_one({"id": "tpl_a", "tenant_id": "default", "barn_id": BARN, "title": "Soak hay",
+                                  "category": "custom", "linked_horse_ids": ["h_dup"], "active": False,
+                                  "created_at": at(), "updated_at": at()})
+    change(client, "h_dup", urgent=True)
+    merge(client)
+    assert db.task_templates.find_one({"id": "tpl_a"})["linked_horse_ids"] == ["h_kept"]   # the template moved
+    task(db, "t_next", "groom_b", horse="h_kept", template_id="tpl_a")   # an occurrence made after the merge
+    assert mine(db, "groom_b")["h_dup"]["task_ids"] == ["t_next"]
+    assert held_on(complete(client, "groom_b", "t_next")) == ["h_dup"]
+    task(db, "t_own", "groom_b", horse="h_kept")                       # the kept horse's own work is not held
+    assert complete(client, "groom_b", "t_own").status_code == 200
+
+
+def test_a_moved_task_due_in_ten_days_counts_now(client, on, moves, db):
+    kept_has_a_plan(db)
+    task(db, "t_far", "groom_a", due_in=timedelta(days=10))   # beyond the seven-day window
+    change(client, "h_dup", urgent=True)
+    assert need(db, "h_dup", "groom_a") is None                # not the duplicate's worker yet: due too far ahead
+    merge(client)
+    assert mine(db, "groom_a")["h_dup"]["urgent"] is True
+    assert need(db, "h_dup", "groom_a")["status"] == "open"
+    assert held_on(complete(client, "groom_a", "t_far")) == ["h_dup"]
+
+
+def test_a_worker_reassigned_onto_a_moved_task_is_asked_and_held(client, on, moves, db):
+    kept_has_a_plan(db)
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup", urgent=True)
+    merge(client)
+    db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_b"}})
+    assert mine(db, "groom_b")["h_dup"]["urgent"] is True
+    assert held_on(complete(client, "groom_b", "t_a")) == ["h_dup"]
+    assert "h_dup" not in mine(db, "groom_a")                                 # off it now
+    closed = need(db, "h_dup", "groom_a")
+    assert (closed["status"], closed["closed_reason"]) == ("unassigned", "profile_merged")
+
+
+def test_a_chain_holds_on_each_profile_it_came_from(client, on, moves, db):
+    db.horses.insert_one({"id": "h_third", "barn_id": BARN, "name": "Comet", "status": "active"})
+    kept_has_a_plan(db)
+    kept_has_a_plan(db, "h_third")
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup", urgent=True)
+    merge(client)                                  # S into K
+    change(client, "h_kept", urgent=True)          # an urgent change on K, its own
+    merge(client, source="h_kept", target="h_third")   # K into L
+    assert db.tasks.find_one({"id": "t_a"})["linked_horse_ids"] == ["h_third"]
+    assert sorted(held_on(complete(client, "groom_a", "t_a"))) == ["h_dup", "h_kept"]
+    items = mine(db, "groom_a")
+    assert {k: v["task_ids"] for k, v in items.items()} == {"h_dup": ["t_a"], "h_kept": ["t_a"]}
+    assert review(db, "groom_a", "h_dup", 1)[0] == 200
+    assert held_on(complete(client, "groom_a", "t_a")) == ["h_kept"]   # only the profile still waiting
+    assert review(db, "groom_a", "h_kept", 1)[0] == 200
+    assert complete(client, "groom_a", "t_a").status_code == 200
+
+
+def test_when_the_unit_moves_with_the_work_the_old_profile_adds_nothing(client, on, moves, db):
+    """The kept horse had no plan: the duplicate's plan, changes and needs move to it, and the hold is the kept
+    horse's own. The old profile has no current change, so it opens and holds nothing."""
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup", urgent=True)
+    merge(client)
+    assert need(db, "h_kept", "groom_a")["status"] == "open" and need(db, "h_dup", "groom_a") is None
+    assert held_on(complete(client, "groom_a", "t_a")) == ["h_kept"]
+    assert "h_dup" not in mine(db, "groom_a")
+    assert db[cir.REVIEWS].count_documents({"horse_id": "h_dup"}) == 0
+
+
+def test_a_need_on_the_old_profile_closes_only_when_no_open_or_moved_task_is_left(client, on, moves, db):
+    kept_has_a_plan(db)
+    task(db, "t_a", "groom_a")
+    task(db, "t_b", "groom_a")
+    change(client, "h_dup", urgent=False)
+    merge(client)
+    db.tasks.update_one({"id": "t_a"}, {"$set": {"status": "cancelled"}})
+    mine(db, "groom_a")
+    assert need(db, "h_dup", "groom_a")["status"] == "open"           # t_b is still worked
+    db.tasks.update_one({"id": "t_b"}, {"$set": {"status": "cancelled"}})
+    mine(db, "groom_a")
+    closed = need(db, "h_dup", "groom_a")
+    assert (closed["status"], closed["closed_reason"]) == ("unassigned", "profile_merged")
+
+
+def test_a_routine_change_on_the_old_profile_asks_but_never_holds(client, on, moves, db):
+    kept_has_a_plan(db)
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup", urgent=False)
+    merge(client)
+    item = mine(db, "groom_a")["h_dup"]
+    assert item["urgent"] is False and item["task_ids"] == ["t_a"]
+    assert complete(client, "groom_a", "t_a").status_code == 200
+
+
+def test_a_moved_feed_task_is_held_by_its_own_id(client, on, moves, db):
+    kept_has_a_plan(db)
+    task(db, "t_a", "groom_a")                     # the feed task carries no assignee: the need comes from a task
+    db.feed_tasks.insert_one({"id": "f_a", "barn_id": BARN, "horse_id": "h_dup", "completed": False,
+                              "date": at()[:10], "feed_type": "Senior", "created_at": at()})
+    change(client, "h_dup", urgent=True)
+    merge(client)
+    assert db.feed_tasks.find_one({"id": "f_a"})["horse_id"] == "h_kept"
+    assert held_on(client.post("/api/feed-tasks/f_a/complete", headers=h("groom_a"))) == ["h_dup"]
+    assert review(db, "groom_a", "h_dup", 1)[0] == 200
+    r = client.post("/api/feed-tasks/f_a/complete", headers=h("groom_a"))
+    assert r.status_code == 200 and r.json()["completed"] is True and "_id" not in r.json(), r.text
+
+
+def test_the_journal_lookup_index_exists(client, on, moves, db):
+    task(db, "t_a", "groom_a")
+    merge(client)
+    items = [v["key"] for v in db[journal.ITEMS].index_information().values()]
+    runs = [v["key"] for v in db[journal.COLLECTION].index_information().values()]
+    assert [("collection", 1), ("row_id", 1), ("state", 1)] in items
+    assert [("source_horse_id", 1)] in runs
