@@ -273,7 +273,7 @@ def test_alerts_constants_at_module_scope():
     assert _a._BILLING_ADMIN_ALERT_KEYS == {
         "billing_webhook_retry", "payment_failure",
         "pending_subscription_email_stale", "deleted_owner_payment",
-        "paid_barn_still_restricted",
+        "paid_barn_still_restricted", "reinstatement_fee_not_assessed",
     }, "billing_admin alert key scope drift"
 
 

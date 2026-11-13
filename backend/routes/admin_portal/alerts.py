@@ -62,7 +62,7 @@ _ALERTS_TAB_ROLES = {
 _BILLING_ADMIN_ALERT_KEYS = {
     "billing_webhook_retry", "payment_failure",
     "pending_subscription_email_stale", "deleted_owner_payment",
-    "paid_barn_still_restricted",
+    "paid_barn_still_restricted", "reinstatement_fee_not_assessed",
 }
 
 
@@ -252,6 +252,28 @@ def register(router, ctx) -> None:
                     "facility_id": r.get("barn_id"), "facility_name": None,
                     "count": int(r.get("dunning_lift_failures") or 0),
                     "oldest_at": r.get("dunning_lift_failed_at"), "newest_at": r.get("dunning_lift_failed_at"),
+                    "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
+                })
+
+        # 5d) reinstatement_fee_not_assessed: the $50 fee of a debt could not be created in Stripe at least twice
+        # (core/dunning._record_reserved_fee; #960, lead 13 Nov 2026). Until it is assessed the debt cannot be settled,
+        # so a barn that pays its invoices would stay restricted. Every tick tries again and clears the stamp when
+        # it works. The way out when it never can (the customer was deleted in Stripe, say) is to mark the fee paid
+        # (``dunning_fee_paid_at``): the settle then goes through, and the row leaves this list at once.
+        if (not scoped) or "reinstatement_fee_not_assessed" in _BILLING_ADMIN_ALERT_KEYS:
+            rows = await db.subscriptions.find(
+                {"dunning_fee_assess_failed_at": {"$ne": None}, "dunning_fee_paid_at": {"$in": [None]},
+                 "dunning_fee_cents": {"$in": [None, 0]}},
+                {"_id": 1, "barn_id": 1, "dunning_fee_assess_failed_at": 1, "dunning_fee_assess_failures": 1},
+            ).sort("dunning_fee_assess_failed_at", 1).to_list(length=500)
+            for r in rows:
+                alerts.append({
+                    "alert_ref": _alert_ref("reinstatement_fee_not_assessed", [str(r["_id"])]),
+                    "key": "reinstatement_fee_not_assessed",
+                    "severity": "critical",
+                    "facility_id": r.get("barn_id"), "facility_name": None,
+                    "count": int(r.get("dunning_fee_assess_failures") or 0),
+                    "oldest_at": r.get("dunning_fee_assess_failed_at"), "newest_at": r.get("dunning_fee_assess_failed_at"),
                     "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
                 })
 

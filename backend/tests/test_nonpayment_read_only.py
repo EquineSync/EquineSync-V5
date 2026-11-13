@@ -1387,11 +1387,13 @@ def test_a_fee_whose_stripe_call_failed_is_assessed_by_the_next_sync_and_only_on
     assert result["new_stage"] == dunning.STAGE_SUSPENDED == row["dunning_stage"]
     assert not row.get("dunning_fee_cents") and row["dunning_fee_assessing"]["debt"] == row["dunning_started_at"]
     assert "could not be assessed" in caplog.text and "sub_dunning_1" in caplog.text
-    assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_SUSPENDED     # the barn and the email are not lost with it
-    assert "dunning_suspended_fee" in row["pending_emails"]
+    assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_SUSPENDED     # the barn's stage is not lost with it
+    # The email says a fee was added, so it waits for the fee: never told about one that was not charged.
+    assert dunning.FEE_EMAIL not in row["pending_emails"]
     transition = row["dunning_last_transition_at"]
     assert _at(db, 47)["changed"] is False              # a day later: nothing about the stage changed
     assert (row["dunning_fee_cents"], row["dunning_fee_invoice_item_id"]) == (FEE, "ii_test_1")
+    assert row["pending_emails"].count(dunning.FEE_EMAIL) == 1      # ... and never charged one they were not told of
     assert row["dunning_fee_assessing"] is None and row["dunning_last_transition_at"] == transition
     _at(db, 48)
     assert _stripe().items_made == 1
@@ -1445,6 +1447,86 @@ def test_a_debt_that_passes_the_suspended_day_unseen_is_still_charged_the_fee(mo
     assert _at(db, 61)["new_stage"] == dunning.STAGE_RESTRICTED
     row = db.subscriptions.rows[0]
     assert (row["dunning_fee_cents"], row["dunning_fee_invoice_item_id"]) == (FEE, "ii_test_1")
+    # Both emails go, the fee's first (lead, 13 Nov 2026): the dispatcher sends in this order.
+    assert row["pending_emails"][-2:] == [dunning.FEE_EMAIL, "dunning_restricted"]
+
+
+@pytest.mark.parametrize("stage", [dunning.STAGE_SUSPENDED, dunning.STAGE_RESTRICTED])
+@pytest.mark.parametrize("status", ["past_due", "canceled"])
+def test_a_debt_already_past_the_suspended_day_when_this_code_first_runs_is_never_charged(monkeypatch, stage, status):
+    """FORWARD-ONLY (lead, 13 Nov 2026). A debt that is at suspended or later with no fee and no reservation got
+    there under the old rule. No number of ticks charges it: a deploy must never be the thing that bills someone
+    $50 for something that happened before it. Its stage still advances, and that move is not a reason either."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    row = db.subscriptions.rows[0]
+    row.update(status=status, dunning_stage=stage, dunning_started_at=START.isoformat(), pending_emails=[],
+               **({"dunning_ended_owing": True} if status == "canceled" else {}))
+    _invoice(db, "sub_dunning_1", "in_old")
+    for day in (46, 47, 61, 62, 90):
+        asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status=status,
+                                               now=START + timedelta(days=day)))
+    for _ in range(3):
+        asyncio.run(dunning.run_dunning_tick(db))
+    assert row["dunning_stage"] == dunning.STAGE_RESTRICTED                  # it advanced, as before
+    assert not row.get("dunning_fee_cents") and not row.get("dunning_fee_assessing")
+    assert _stripe().items_made == 0 and dunning.FEE_EMAIL not in row["pending_emails"]
+
+
+def test_a_fee_that_keeps_failing_is_an_error_each_time_and_reaches_support_after_the_second(monkeypatch, caplog):
+    """Lead, 13 Nov 2026: a fee that can never be assessed holds its debt unsettled, and a debt held with only an
+    hourly log line is a customer nobody is looking after. Support is told from the second failure."""
+    import logging
+
+    with caplog.at_level(logging.ERROR, logger=dunning.logger.name):
+        db, row, _result = _suspended_day_fee_call(monkeypatch, fail_create_item=True)
+        assert row["dunning_fee_assess_failures"] == 1 and not row.get("dunning_fee_assess_failed_at")
+        _stripe().fail_create_item = True
+        _at(db, 47)                                                 # the second failure: support is told
+        assert row["dunning_fee_assess_failures"] == 2 and row["dunning_fee_assess_failed_at"]
+        first_told = row["dunning_fee_assess_failed_at"]
+        _at(db, 48)                                                 # a third: still an error, the stamp is kept
+        assert row["dunning_fee_assess_failures"] == 3 and row["dunning_fee_assess_failed_at"] == first_told
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR and "could not be assessed" in r.getMessage()]
+    assert len(errors) == 3 and all("sub_dunning_1" in e and "barn-dunning-1" in e for e in errors)
+    assert not row.get("dunning_fee_cents") and dunning.FEE_EMAIL not in row["pending_emails"]
+    _stripe().fail_create_item = False
+    _at(db, 49)                                                     # Stripe answers
+    assert row["dunning_fee_cents"] == FEE and dunning.FEE_EMAIL in row["pending_emails"]
+    assert row["dunning_fee_assess_failures"] == 0 and row["dunning_fee_assess_failed_at"] is None
+
+
+def test_support_is_shown_a_fee_that_cannot_be_assessed_until_it_is_or_is_marked_paid(client, isolated_app_database):
+    """The alert, through the admin route: listed while the fee is unassessed after two failures, with its own key
+    (not the lift's), and gone as soon as the fee is recorded or support marks it paid, which is the way out."""
+    from core.auth import hash_pwd
+    from privileged_session_support import establish_privileged_session
+
+    db = isolated_app_database
+    admin_id = "plat_fee_alert"
+    db.users.insert_one({"id": admin_id, "email": f"{admin_id}@example.com", "full_name": "Platform", "role": "admin",
+                         "platform_role": "billing_admin", "barn_id": None, "password_hash": hash_pwd("securepass1"),
+                         "email_verified": True})
+    token = establish_privileged_session(db, admin_id)
+
+    def listed():
+        alerts = client.get("/api/admin/portal/alerts", headers={"Authorization": f"Bearer {token}"}).json()
+        items = alerts.get("items", alerts) if isinstance(alerts, dict) else alerts
+        return [a for a in items if a["key"] == "reinstatement_fee_not_assessed"]
+    stuck = {"id": "sub_fee_stuck", "stripe_subscription_id": "sub_fee_stuck", "barn_id": "barn-fee-stuck",
+             "status": "past_due", "dunning_stage": dunning.STAGE_SUSPENDED, "dunning_started_at": START.isoformat(),
+             "dunning_fee_assessing": {"token": "t", "at": START.isoformat(), "debt": START.isoformat()}}
+    db.subscriptions.insert_one({**stuck, "dunning_fee_assess_failures": 1})
+    assert listed() == []                                           # one failure: not yet
+    db.subscriptions.update_one({"id": "sub_fee_stuck"}, {"$set": {
+        "dunning_fee_assess_failures": 2, "dunning_fee_assess_failed_at": "2026-01-02T00:00:00+00:00"}})
+    [alert] = listed()
+    assert (alert["severity"], alert["facility_id"], alert["count"]) == ("critical", "barn-fee-stuck", 2)
+    db.subscriptions.update_one({"id": "sub_fee_stuck"}, {"$set": {"dunning_fee_paid_at": "2026-01-03T00:00:00+00:00"}})
+    assert listed() == []                                           # support marked the fee paid: the way out
+    db.subscriptions.update_one({"id": "sub_fee_stuck"}, {"$set": {"dunning_fee_paid_at": None, "dunning_fee_cents": FEE}})
+    assert listed() == []                                           # or it was assessed after all
 
 
 def _ended_owing_before_the_fee(monkeypatch, **sub):
@@ -1714,7 +1796,8 @@ def test_the_marks_dunning_keeps_for_itself_are_in_no_field_list_shown_to_people
     from routes.admin_billing import _public_sub
     from routes.admin_portal.subscriptions import _SUBSCRIPTION_SAFE_FIELDS
     from routes.subscriptions import SUBSCRIPTION_VIEW_FIELDS
-    internal = {"dunning_lift_pending", "dunning_lift_failures", "dunning_lift_failed_at", "dunning_fee_assessing"}
+    internal = {"dunning_lift_pending", "dunning_lift_failures", "dunning_lift_failed_at", "dunning_fee_assessing",
+                "dunning_fee_assess_failures", "dunning_fee_assess_failed_at"}
     row = {**_sub_row(), **{name: "set" for name in internal}}
     for shown in (SUBSCRIPTION_VIEW_FIELDS, _SUBSCRIPTION_EXPORT_FIELDS, _SUBSCRIPTION_SAFE_FIELDS, _public_sub(row)):
         assert not internal & set(shown)

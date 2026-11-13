@@ -184,11 +184,26 @@ FEE_ITEM_FOR = "dunning_fee_assessed_for"     # invoice item metadata: the subsc
 FEE_ITEM_DEBT = "dunning_fee_debt"            # ... and the debt (its ``dunning_started_at``)
 
 
-def _fee_to_assess(sub: Dict[str, Any], stage: str) -> bool:
-    """The fee is owed by state, not by a transition (#960 finding 5): a debt at suspended or later with no fee
-    recorded and none paid. A sync that failed after the stage was saved is then finished by the next one."""
-    return (stage_index(stage) >= stage_index(STAGE_SUSPENDED) and not sub.get("dunning_fee_cents")
-            and not sub.get("dunning_fee_paid_at"))
+FEE_EMAIL = "dunning_suspended_fee"   # says a fee was added: queued with the fee, never by the stage alone
+FEE_ALERT_AFTER = 2   # failed assessments of one fee before support is told (routes/admin_portal/alerts.py)
+
+
+def _fee_to_assess(sub: Dict[str, Any], old_stage: str, new_stage: str, debt: str) -> bool:
+    """Whether this sync is to assess the fee: no fee is recorded and none paid, and either this sync takes the debt
+    to suspended or later (a jump straight to restricted included), or a reservation for this debt already stands
+    (an assessment that failed, or a process that died: #960 finding 5, finished by a later sync).
+
+    FORWARD-ONLY (lead, 13 Nov 2026). A debt already at suspended or later with no fee and no reservation when this
+    code first runs is left as it is, by any number of ticks: it got there under code that charged the fee on the
+    move to suspended only, and a deploy must never be the thing that bills someone $50 for something that happened
+    before it. That would be the founder's decision, not a side effect. It matches the 3 Nov ruling that a
+    subscription which ended before this code is not a debt."""
+    if sub.get("dunning_fee_cents") or sub.get("dunning_fee_paid_at"):
+        return False
+    held = sub.get("dunning_fee_assessing")
+    if isinstance(held, dict) and held.get("debt") == debt:
+        return True
+    return stage_index(old_stage) < stage_index(STAGE_SUSPENDED) <= stage_index(new_stage)
 
 
 def _fee_reservation(sub: Dict[str, Any], debt: str, now: datetime) -> Optional[Dict[str, Any]]:
@@ -253,22 +268,41 @@ async def _record_reserved_fee(db, sub: Dict[str, Any], reservation: Dict[str, A
     fee is now recorded by this call.
 
     A failure is not raised: the tick walks every subscription in one pass, and a fee that cannot be assessed (which
-    is now tried on every pass) must not stop the others. The reservation is left standing, so the debt is not
-    settled meanwhile, and the first sync after ``FEE_ASSESSING_STALE`` takes it over and tries again."""
+    is tried again on every pass) must not stop the others. The reservation is left standing, so the debt is not
+    settled meanwhile, and the first sync after ``FEE_ASSESSING_STALE`` takes it over and tries again. It is an
+    error each time; from the second failure the row carries ``dunning_fee_assess_failed_at``, which the admin
+    alerts list as ``reinstatement_fee_not_assessed`` (a fee that can never be assessed holds the debt unsettled
+    until support marks the fee paid, and someone must be told).
+
+    The fee's email (``FEE_EMAIL``) is queued in the write that records the fee: a customer is never charged a fee
+    they were not told about, and never told about one that was not charged (lead, 13 Nov 2026)."""
     subscription_id = sub["stripe_subscription_id"]
     try:
         fee_item_id = await _assess_reinstatement_fee(db, sub, now_iso=now_iso, debt=reservation["debt"])
     except Exception:
-        logger.error("dunning: the reinstatement fee of subscription %s could not be assessed; the debt is not "
-                     "settled until it is, and a sync more than %d minutes from now tries again", subscription_id,
-                     FEE_ASSESSING_STALE.total_seconds() // 60, exc_info=True)
+        failures = int(sub.get("dunning_fee_assess_failures") or 0) + 1
+        logger.error("dunning: the reinstatement fee of subscription %s (barn %s) could not be assessed (failure "
+                     "%d); the debt is not settled until it is, and a sync more than %d minutes from now tries again",
+                     subscription_id, sub.get("barn_id"), failures, FEE_ASSESSING_STALE.total_seconds() // 60,
+                     exc_info=True)
+        stamp: Dict[str, Any] = {"dunning_fee_assess_failures": failures}
+        if failures >= FEE_ALERT_AFTER and not sub.get("dunning_fee_assess_failed_at"):
+            stamp["dunning_fee_assess_failed_at"] = datetime.now(timezone.utc).isoformat()
+        try:
+            await db.subscriptions.update_one(
+                {"stripe_subscription_id": subscription_id, "dunning_fee_assessing": reservation}, {"$set": stamp})
+        except Exception:
+            logger.error("dunning: the failed fee assessment of subscription %s could not be recorded",
+                         subscription_id, exc_info=True)
         return False
     recorded = await db.subscriptions.update_one(
         # On its own reservation, and never over a fee another writer recorded meanwhile.
         {"stripe_subscription_id": subscription_id, "dunning_fee_assessing": reservation,
          "dunning_fee_cents": {"$in": [None, 0]}},
         {"$set": {"dunning_fee_cents": REINSTATEMENT_FEE_CENTS, "dunning_fee_assessing": None,
-                  **({"dunning_fee_invoice_item_id": fee_item_id} if fee_item_id else {})}})
+                  "dunning_fee_assess_failures": 0, "dunning_fee_assess_failed_at": None,
+                  **({"dunning_fee_invoice_item_id": fee_item_id} if fee_item_id else {})},
+         "$addToSet": {"pending_emails": FEE_EMAIL}})
     if recorded.matched_count != 1:
         # Taken over while Stripe was being asked: the sync that took it finds the same item and records it. Or a
         # fee was recorded by a writer that does not use the reservation (code from before it, mid-deploy): then
@@ -1138,7 +1172,8 @@ async def _settle(db, sub: Dict[str, Any], now_iso: str) -> bool:
          "dunning_fee_invoice_item_id": sub.get("dunning_fee_invoice_item_id") or {"$in": [None]}},
         {"$set": {"dunning_stage": STAGE_NONE, "dunning_started_at": None, "dunning_read_only": False,
                   "dunning_restored_at": now_iso, "dunning_ended_owing": False, "dunning_settled_at": now_iso,
-                  "dunning_fee_assessing": None,
+                  "dunning_fee_assessing": None, "dunning_fee_assess_failures": 0,
+                  "dunning_fee_assess_failed_at": None,
                   # The lift is owed from this write on (#960 finding 4): were it to fail, nothing else would
                   # select this row again, and a barn that has paid would stay restricted.
                   "dunning_lift_pending": True}})
@@ -1370,11 +1405,12 @@ async def sync_dunning_state(
         set_doc["dunning_read_only"] = read_only
 
     # The reinstatement fee (#960 findings 5 and 6). The policy: the stage was reached first, the fee is assessed,
-    # and the debt is not settled until the fee is paid. The fee is owed by state, so a sync whose assessment failed
-    # is finished by a later one; and it is reserved in the write that saves the stage, so no settle can commit
-    # between the stage and the fee (``_settle`` does not commit over this debt's reservation).
-    reached = old_stage if stage_index(new_stage) < stage_index(old_stage) else new_stage
-    reservation = (_fee_reservation(sub, str(dunning_started_at), now) if _fee_to_assess(sub, reached) else None)
+    # and the debt is not settled until the fee is paid. It is reserved in the write that saves the stage, so no
+    # settle can commit between the stage and the fee (``_settle`` does not commit over this debt's reservation);
+    # and a reservation that stands is taken up again, so a sync whose assessment failed is finished by a later
+    # one. Forward-only: see ``_fee_to_assess``.
+    debt = str(dunning_started_at)
+    reservation = _fee_reservation(sub, debt, now) if _fee_to_assess(sub, old_stage, new_stage, debt) else None
     fee_only = new_stage == old_stage and not set_doc      # nothing to write but the reservation, if there is one
     if fee_only and reservation is None:
         return {"changed": False, "old_stage": old_stage, "new_stage": new_stage}
@@ -1438,7 +1474,9 @@ async def sync_dunning_state(
 
     if new_stage != old_stage:
         email_key = email_key_for_stage(new_stage)
-        if email_key:
+        # The suspended stage's email says a fee was added, so it is queued with the fee (_record_reserved_fee),
+        # which is recorded before this point: on a jump straight to restricted both go, the fee's first.
+        if email_key and email_key != FEE_EMAIL:
             await db.subscriptions.update_one(
                 {"stripe_subscription_id": subscription_id},
                 {"$addToSet": {"pending_emails": email_key}},
