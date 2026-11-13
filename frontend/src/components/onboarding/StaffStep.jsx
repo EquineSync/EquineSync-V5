@@ -8,7 +8,7 @@ import {
 import { Field, Select } from "./FormPrimitives";
 import { UsageMeter } from "../UsageMeter";
 import PrivacyNudge from "../PrivacyNudge";
-import { sendAgainNote } from "../../lib/sendAgainAfter";
+import { inviteLimitWords, sendAgainNote } from "../../lib/sendAgainAfter";
 import { CsvImportPanel } from "./RecordsStep";
 import useOperationalRecovery from "../../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
@@ -80,7 +80,7 @@ const StaffStep = ({ onAnyChange }) => {
       toast.message(deliveryDescription(r.data.sends?.[r.data.sends.length - 1]?.status));
       setLastDevLink(r.data.dev_accept_url ? { url: r.data.dev_accept_url, email: r.data.email } : null);
       await load();
-    } catch { if (current()) editor.setError("Reminder delivery could not be confirmed. Check the recipient before manually trying again."); }
+    } catch (err) { if (current()) editor.setError(inviteLimitWords(err) || "Reminder delivery could not be confirmed. Check the recipient before manually trying again."); }
     finally { if (current()) actionGate.current = false; }
   };
   const revoke = async (id) => {

@@ -182,3 +182,38 @@ def test_spend_gives_back_what_it_took_and_release_returns_a_send(_require_mongo
             await client.drop_database(os.environ["DB_NAME"] + "_oi")
             client.close()
     asyncio.run(check())
+
+
+@pytest.mark.requires_mongo
+def test_an_editor_resend_spent_by_another_send_meanwhile_is_refused_not_held(_require_mongo, monkeypatch):
+    """The editor's preflight check passed, then another send spent the budget before this one's spend: nothing was
+    written, so the receipt reads as refused, with the limit's fixed words, never as held (uncertain)."""
+    import httpx
+    from core import outbound_invites as oi
+    from test_onboarding_recovery_commands import actor, run_db, setup_app
+    from test_workspace_editor_commands import command, source
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("OUTBOUND_INVITE_ADDRESS_CAP", "1")
+
+    async def raced_check(*_a, **_k):   # the check saw room; the budget went before this send's spend
+        return None
+
+    async def check(db):
+        user = actor()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_app(db, user)), base_url="http://test") as c:
+            made = await c.post("/editor-commands/workspace_invite/create", json=command(
+                "workspace_invite", user["barn_id"], {"email": UNKNOWN, "role": "horse_owner"},
+                await source(c, "workspace_invite", user["barn_id"]), request="workspace-request-r1"))
+            assert made.status_code == 200, made.text
+            invite = await db.invites.find_one({"id": made.json()["result"]["id"]})
+            monkeypatch.setattr(oi, "check", raced_check)
+            resent = await c.post("/editor-commands/workspace_invite_action/resend", json=command(
+                "workspace_invite_action", user["barn_id"], {"target_id": invite["id"]},
+                await source(c, "workspace_invite_action", user["barn_id"]), request="workspace-request-r2"))
+            assert resent.status_code == 200, resent.text
+            body = resent.json()
+            assert body["state"] == "rejected", body
+            assert "invitation emails in the last 24 hours" in str(body)
+            after = await db.invites.find_one({"id": invite["id"]})
+            assert after["token_hash"] == invite["token_hash"] and len(after["sends"]) == 1   # nothing written
+    run_db(check)

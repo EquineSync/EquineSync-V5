@@ -578,9 +578,18 @@ def build_router(
                     raise ModuleActionNotApplied({"actor_id": user["id"], "barn_id": resolve_barn_id(user), "request_id": request_id,
                         "action": action, "subject_id": context["subject_id"], "target_id": parsed.target_id,
                         "effect": "not_recorded"}, refusal.detail) from refusal
-                # From here resend_invite and revoke_invite write and send mail, so any refusal in them stays held.
+                # From here resend_invite and revoke_invite write and send mail, so any refusal in them stays held, except
+                # the invitation mail limit, which resend_invite raises before it writes anything.
                 request.state.editor_invite_version = commands.version(target)
-                result = await (resend_invite(parsed.target_id, request, user) if action == "resend" else revoke_invite(parsed.target_id, request, user))
+                try:
+                    result = await (resend_invite(parsed.target_id, request, user) if action == "resend" else revoke_invite(parsed.target_id, request, user))
+                except outbound_invites.LimitReached as refusal:
+                    # R1: spent by another send between the check above and this one. resend_invite spends before it writes
+                    # anything, so nothing was saved: the receipt reads as refused, with the limit's fixed words.
+                    from core.editor_commands import ModuleActionNotApplied
+                    raise ModuleActionNotApplied({"actor_id": user["id"], "barn_id": resolve_barn_id(user), "request_id": request_id,
+                        "action": action, "subject_id": context["subject_id"], "target_id": parsed.target_id,
+                        "effect": "not_recorded"}, refusal.detail) from refusal
                 return {"id": parsed.target_id, **result}
             def projection(result):
                 ack = {"id": result["id"]}
