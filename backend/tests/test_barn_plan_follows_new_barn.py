@@ -505,7 +505,8 @@ def test_an_account_pointer_set_again_from_an_older_read_is_cleared(monkeypatch)
         assert (await w.me(scope="own"))["subscription"] is None      # the resolver's own check already holds
         outcome = await barn_plan.settle(w.db, OWNER)
         assert outcome["moved"] == [] and [r["account_fields_cleared"] for r in outcome["refiled"]] == [
-            ["stripe_customer_id", "subscription_id"]]
+            ["stripe_customer_id", "subscription_entitlements", "subscription_id", "subscription_tier_code"]]
+        assert (await barn_plan.settle(w.db, OWNER))["refiled"] == []      # put right once
         assert await w.facts(sub_id, barn_id) == w.on_the_barn(sub_id, barn_id, params["customer"])
     _scenario(check, monkeypatch)
 
