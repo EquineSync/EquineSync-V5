@@ -175,14 +175,18 @@ async def _ever_paid(db, workspace_id: str) -> bool:
     return comp is not None
 
 
-async def has_paid(db, user: Dict[str, Any]) -> bool:
-    """The workspace has a paid plan in force, or money was once collected for one. A subscription in force with no plan
-    recorded counts as paid, so a paying customer is never refused over a missing field."""
-    workspace_id = personal_workspace_id(user)
+async def workspace_has_paid(db, workspace_id: str) -> bool:
+    """A workspace (a barn) has a paid plan in force, or money was once collected for one. A subscription in force with
+    no plan recorded counts as paid, so a paying customer is never refused over a missing field."""
     status = await _in_force_status(db, workspace_id)
     if status and status != "past_due":
         return True
     return await _ever_paid(db, workspace_id)
+
+
+async def has_paid(db, user: Dict[str, Any]) -> bool:
+    """``workspace_has_paid`` for the person's own workspace."""
+    return await workspace_has_paid(db, personal_workspace_id(user))
 
 
 async def payment_required(db, user: Optional[Dict[str, Any]]) -> bool:
