@@ -1280,5 +1280,12 @@ def register_lifecycle(app, *, send_nudges):
 
     @app.on_event("shutdown")
     async def shutdown_db_client():
+        # P2 (12 Nov 2026): a provider's client-request delivery runs after the answer; let the ones already
+        # started finish (bounded) before the database closes, so a restart rarely drops an inbox row or invite.
+        try:
+            from routes import provider_client_requests as client_requests
+            await asyncio.wait_for(client_requests.drain_deliveries(), timeout=10)
+        except Exception as exc:   # a slow or failed delivery never blocks shutdown
+            logger.warning("shutdown: client-request deliveries not drained", extra={"error_class": type(exc).__name__})
         logger.info("shutting down: closing database client")
         client.close()
