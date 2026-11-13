@@ -117,3 +117,17 @@ def test_the_oldest_row_decides_so_a_later_row_with_a_role_does_not_rescue_a_rol
     db.users.rows += [{"id": "mia", "role": "barn_manager", "barn_id": "barn-a", "account_status": "active",
                        "role_status": "active"}]
     assert _run(pm.members_of_barn(db, ["mia"], "barn-b")) == set()
+
+
+def test_the_oldest_row_is_the_lowest_id_not_the_first_one_stored():
+    """Review of #1465: rows are put in _id order before the oldest decides, so a role-less row with the lower _id
+    decides even when a later-written row with a role comes back from the store first."""
+    from core import provider_messaging as pm
+    rows = (_membership("groom", id="am-new", _id="b"), _membership(None, id="am-old", _id="a"))
+    exc, _ = _refusal(_db(*rows))
+    assert (exc.status_code, exc.detail) == (403, ab.NOT_A_MEMBER)
+    assert [b["barn_id"] for b in _run(ab.barns_for(_db(*rows), _manager()))] == ["barn-a"]
+    db = _db(*rows)
+    db.users.rows += [{"id": "mia", "role": "barn_manager", "barn_id": "barn-a", "account_status": "active",
+                       "role_status": "active"}]
+    assert _run(pm.members_of_barn(db, ["mia"], "barn-b")) == set()
