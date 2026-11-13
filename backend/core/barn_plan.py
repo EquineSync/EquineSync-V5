@@ -32,6 +32,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+from uuid import uuid4
 
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo.errors import CollectionInvalid, OperationFailure, PyMongoError
@@ -41,7 +42,7 @@ from pymongo.write_concern import WriteConcern
 from core.barn_scope import BARN_MANAGEMENT_ROLES, role_of
 from core.billing_workspace import personal_workspace_id
 from core.entitlements import normalize_subscription_status
-from core.store_subscriptions import is_store_subscription, store_subscription_row_id
+from core.store_subscriptions import is_active, is_store_subscription, store_subscription_row_id
 from core.subscription_payment_ledger import COLLECTION as LEDGER
 
 logger = logging.getLogger(__name__)
@@ -51,8 +52,9 @@ BARN_TIERS = frozenset({"starter_barn", "advanced_barn", "elite_barn"})
 # is among them because it turns active minutes later, and the handlers then keep it on the stored account.
 MOVES = frozenset({"incomplete", "trialing", "active", "past_due", "unpaid", "paused"})
 STAYS = frozenset({"canceled", "incomplete_expired"})   # ended: it stays on the account it ended on
-# The statuses for which the webhook clears an account's pointer and remembers the plan as the last it let go
-# (routes/subscriptions_webhook_handlers.py, before _mirror_inactive_subscription_to_barn).
+# The statuses for which the Stripe webhook clears an account's pointer and remembers the plan as the last it let go
+# (routes/subscriptions_webhook_handlers.py, before _mirror_inactive_subscription_to_barn). The store webhook has its
+# own rule, any status that is not in force (routes/store_subscriptions_webhook.py): see ``_let_go``.
 LET_GO = frozenset({"canceled", "unpaid", "incomplete_expired"})
 BARN_SOURCE = "self_serve_signup"                       # core.barn_joining.create_own_barn
 AUDIT_ACTION = "billing.barn_plan_moved"
@@ -117,10 +119,15 @@ async def _refile(db, sub: Dict[str, Any], workspace: str, barn_id: str, stamp: 
     from. Safe to repeat: a row already on the barn is not matched. Only rows that name the plan are touched, because
     this also runs for the life of a moved plan and the person may hold a plan of their own on that account later:
     a Stripe plan's rows by its subscription id (and the invoices and payments recorded for it); a store plan's facts
-    by the plan code the store webhook records on each fact. A plan with neither (comped, manual) has no money rows."""
+    by the plan code the store webhook records on each fact. A plan with neither (comped, manual) has no money rows.
+
+    A store fact recorded before facts carried a plan code names none (``None`` matches a missing field too). An
+    account has one store row, so such a fact was recorded for the row that is moving, and it goes with that row. No
+    new fact is like this: the store webhook returns on an unknown product before it records one."""
     counts = {"invoices": 0, "payments": 0, "ledger_facts": 0}
     if is_store_subscription(sub):
-        facts = {"account_id": workspace, "source": "store", "refs.plan_tier_code": {"$in": sorted(BARN_TIERS)}}
+        facts = {"account_id": workspace, "source": "store",
+                 "refs.plan_tier_code": {"$in": sorted(BARN_TIERS) + [None]}}
     else:
         sid = sub.get("stripe_subscription_id")
         if not sid:
@@ -156,6 +163,28 @@ def _clears(personal: Dict[str, Any], ids: List[str], customer: Optional[str], *
     if customer and personal.get("stripe_customer_id") == customer:
         cleared.append("stripe_customer_id")   # left on both rows it reads as shared with another account
     return cleared
+
+
+def _let_go(state: Dict[str, Any], *, store: bool) -> bool:
+    """Whether the webhook that owns this plan would have cleared its account's pointer: each provider by its own
+    rule. A store plan is let go whenever it is not in force (paused included); a Stripe plan in ``LET_GO``."""
+    if store:
+        return not is_active(state)
+    return normalize_subscription_status(state.get("status")) in LET_GO
+
+
+async def _free_limits(db) -> Dict[str, Any]:
+    """What an account with no plan in force is entitled to: the free plan's limits, which is what both webhooks
+    write when an account lets go of a plan (``_mirror_inactive_subscription_to_barn``)."""
+    from routes.subscriptions_webhook_handlers import _resolve_plan_for_snapshot   # local: that module imports this one
+
+    return (await _resolve_plan_for_snapshot(db, "free")).get("feature_limits") or {}
+
+
+def _mark() -> str:
+    """A new value for ``plan_mirrors_stale``. A token, not True: the reader clears only the mark it read, so a mark
+    set while it was working is kept (third independent review, 13 Nov 2026)."""
+    return uuid4().hex
 
 
 async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any]:
@@ -214,16 +243,16 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
                 fields = {key: value for key, value in sub.items() if key not in _ROW_IDENTITY}
                 await db.subscriptions.update_one(
                     {"_id": target["_id"]},
-                    {"$set": {**fields, "updated_at": stamp["moved_at"], "plan_mirrors_stale": True}}, session=session)
+                    {"$set": {**fields, "updated_at": stamp["moved_at"], "plan_mirrors_stale": _mark()}}, session=session)
             else:
                 state = target   # the stray row is the older one: the barn's row already says what is true
-                await db.subscriptions.update_one({"_id": target["_id"]}, {"$set": {"plan_mirrors_stale": True}},
+                await db.subscriptions.update_one({"_id": target["_id"]}, {"$set": {"plan_mirrors_stale": _mark()}},
                                                   session=session)
             await db.subscriptions.delete_one({"_id": sub["_id"], "barn_id": workspace}, session=session)
         else:
             moved = await db.subscriptions.update_one(
                 {"_id": sub["_id"], "barn_id": workspace},
-                {"$set": {"barn_id": barn_id, "id": new_id, "updated_at": stamp["moved_at"], "plan_mirrors_stale": True,
+                {"$set": {"barn_id": barn_id, "id": new_id, "updated_at": stamp["moved_at"], "plan_mirrors_stale": _mark(),
                           **stamp}}, session=session)
             if moved.matched_count != 1:
                 outcome["left"].append({"subscription_id": name, "reason": "changed_while_moving"})
@@ -232,13 +261,22 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
         customer = None if store else (sub.get("stripe_customer_id") or personal.get("stripe_customer_id"))
         mirrors = {key: personal[key] for key in _DUNNING_MIRRORS if key in personal} if held_here else {}
         # The barn points at its plan unless the plan is one an account lets go of (the webhook clears the pointer
-        # of an unpaid or ended plan and remembers it as the last): then the barn remembers it the same way.
-        points = status not in LET_GO and (pointer in ids or the_barns_already)
-        entitlements = (personal["subscription_entitlements"] if personal.get("subscription_entitlements") is not None
-                        and (held_here or status in LET_GO) else state.get("entitlements_snapshot") or {})
+        # of an unpaid or ended plan and remembers it as the last): then the barn remembers it the same way, under
+        # the id its row has now. A store row's id is made from its account, and the mirrors are written only for
+        # the id the barn remembers (billing_workspace.subscription_holds_barn).
+        points = not _let_go(state, store=store) and (pointer in ids or the_barns_already)
+        # The old account's entitlements are this plan's only while that account held it. Put right later, they may
+        # be a plan of the person's own. A plan nobody points at entitles the barn to what any account without a
+        # plan has, not to the paid snapshot.
+        if held_here and personal.get("subscription_entitlements") is not None:
+            entitlements = personal["subscription_entitlements"]
+        elif points:
+            entitlements = state.get("entitlements_snapshot") or {}
+        else:
+            entitlements = await _free_limits(db)
         await db.barns.update_one({"id": barn_id}, {"$set": {
             **({"subscription_id": new_id} if points else
-               {"subscription_id": None, "last_inactive_subscription_id": name}),
+               {"subscription_id": None, "last_inactive_subscription_id": sub.get("stripe_subscription_id") or new_id}),
             "subscription_entitlements": entitlements,
             "subscription_tier_code": state.get("plan_tier_code"),
             "subscription_updated_at": stamp["moved_at"],
@@ -267,7 +305,7 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
         counts = await _refile(db, sub, workspace, barn_id,
                                {"moved_from_account_id": workspace, "moved_at": _now()}, session)
         if cleared or any(counts.values()):
-            await db.subscriptions.update_one({"_id": sub["_id"]}, {"$set": {"plan_mirrors_stale": True}}, session=session)
+            await db.subscriptions.update_one({"_id": sub["_id"]}, {"$set": {"plan_mirrors_stale": _mark()}}, session=session)
             outcome["refiled"].append({"subscription_id": name, "row_id": sub.get("id"), "from_account_id": workspace,
                                        "to_account_id": barn_id, "account_fields_cleared": sorted(cleared), **counts})
     return outcome
@@ -278,24 +316,33 @@ async def _refresh_mirrors(db, owner_user_id: str) -> None:
     touched, re-derived by the existing sync. Hangs on a mark set inside the move's transaction, not on "this call
     moved it", so a failure here is finished by the next call, and a plan put right a second time is done again.
 
-    The barn's mirrors come from its row. The old account's come from the plan it points at now, if any (a plan of
-    the person's own bought later); with none, no subscription of its own exists to derive them from and they go."""
-    from core.subscription_records import sync_account_subscription_by_id
+    The barn's mirrors come from its row. The old account's come from the plan it holds now, if any: the one it
+    points at, or with no pointer the one it let go last (a plan of the person's own that went unpaid still shows as
+    unpaid there). With neither, no subscription of its own exists to derive them from and they go.
+
+    The mark is cleared only if it is still the one read here: a move that commits while this runs sets a new one,
+    and its own call then finds it."""
+    from core.subscription_records import sync_account_subscription_by_id, sync_account_subscription_records
 
     stale = await db.subscriptions.find(
-        {"owner_user_id": owner_user_id, "plan_mirrors_stale": True},
-        {"_id": 1, "id": 1, "moved_from_account_id": 1}).to_list(length=20)
+        {"owner_user_id": owner_user_id, "plan_mirrors_stale": {"$nin": [None, False]}},
+        {"_id": 1, "id": 1, "moved_from_account_id": 1, "plan_mirrors_stale": 1}).to_list(length=20)
     for sub in stale:
         await sync_account_subscription_by_id(db, subscription_id=sub.get("id"))
         old = sub.get("moved_from_account_id")
         if old:
-            holds = (await db.barns.find_one({"id": old}, {"_id": 0, "subscription_id": 1}) or {}).get("subscription_id")
-            if holds:
-                await sync_account_subscription_by_id(db, subscription_id=holds)
+            account = await db.barns.find_one(
+                {"id": old}, {"_id": 0, "subscription_id": 1, "last_inactive_subscription_id": 1}) or {}
+            holds = account.get("subscription_id") or account.get("last_inactive_subscription_id")
+            own = holds and await db.subscriptions.find_one(
+                {"barn_id": old, "$or": [{"id": holds}, {"stripe_subscription_id": holds}]}, {"_id": 0})
+            if own:
+                await sync_account_subscription_records(db, own)
             else:
                 for collection in (db.account_subscriptions, db.account_usage_limits):
                     await collection.delete_many({"account_id": old})
-        await db.subscriptions.update_one({"_id": sub["_id"]}, {"$set": {"plan_mirrors_stale": False}})
+        await db.subscriptions.update_one({"_id": sub["_id"], "plan_mirrors_stale": sub["plan_mirrors_stale"]},
+                                          {"$set": {"plan_mirrors_stale": False}})
 
 
 async def after_commit(db, outcome: Optional[Dict[str, Any]]) -> None:

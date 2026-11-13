@@ -748,23 +748,37 @@ def test_a_plan_let_go_by_an_update_read_before_the_move_is_the_barns_plan_let_g
     _scenario(check, monkeypatch)
 
 
-def test_a_store_plans_end_filed_on_the_old_account_ends_the_barns_plan(monkeypatch):
+@pytest.mark.parametrize("ending", ["EXPIRATION", "SUBSCRIPTION_PAUSED"])
+def test_a_store_plans_end_filed_on_the_old_account_ends_the_barns_plan(monkeypatch, ending):
+    """Third independent review, 13 Nov 2026. The end was filed on a stray row of the old account. Merged into the
+    barn's row, the barn must be left as the store webhook would have left it: no pointer, the plan remembered under
+    the id its row has NOW (a store row's id is made from its account, and the mirrors are written only for the id
+    the barn remembers), the free limits, and mirrors that no longer say active. A paused store plan is let go like
+    an expired one: the store's rule is "not in force", not Stripe's list of statuses."""
     monkeypatch.setenv("APP_ENV", "test")
 
     async def check(w):
         await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1763000000000))
         barn_id = await w.create_barn()
+        new_id = stores.store_subscription_row_id(barn_id)
+        paid = (await w.db.barns.find_one({"id": barn_id}))["subscription_entitlements"]
+        assert (await w.db.account_subscriptions.find_one({"account_id": barn_id}))["subscription_status"] == "active"
 
         async def read_before_the_move(db, event, plan_code):
             return w.workspace, OWNER
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(SW, "_resolve_account", read_before_the_move)
-            code, body = await SW.process_store_event(w.db, _store_event("EXPIRATION", 1765600000000, expiration_ms=1765600000000))
+            code, body = await SW.process_store_event(w.db, _store_event(ending, 1765600000000, expiration_ms=1765600000000))
         assert code == 200, body
         rows = await w.db.subscriptions.find({}, {"_id": 0}).to_list(length=5)
-        assert [(row["id"], row["barn_id"]) for row in rows] == [(stores.store_subscription_row_id(barn_id), barn_id)]
-        assert rows[0]["status"] not in ("active", "trialing")
-        assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] is None
+        assert [(row["id"], row["barn_id"]) for row in rows] == [(new_id, barn_id)]
+        assert rows[0]["status"] not in ("active", "trialing") and not rows[0]["plan_mirrors_stale"]
+        barn = await w.db.barns.find_one({"id": barn_id}, {"_id": 0})
+        assert barn["subscription_id"] is None and barn["last_inactive_subscription_id"] == new_id
+        free = await _free_limits(w)
+        assert barn["subscription_entitlements"] == free != paid
+        mirror = await w.db.account_subscriptions.find_one({"account_id": barn_id})
+        assert mirror["subscription_status"] == rows[0]["status"]
     _scenario(check, monkeypatch)
 
 
@@ -937,6 +951,115 @@ def test_a_store_purchase_arriving_after_the_barn_exists_is_the_barns_from_the_s
 # ---------------------------------------------------------------------------------------------------------------------
 # The editor command (the app's own "create a facility" form), over the real application
 # ---------------------------------------------------------------------------------------------------------------------
+# ---------------------------------------------------------------------------------------------------------------------
+# Third independent review, 13 Nov 2026
+# ---------------------------------------------------------------------------------------------------------------------
+async def _free_limits(w):
+    """What the webhooks give an account that has let go of its plan."""
+    return (await H._resolve_plan_for_snapshot(w.db, "free")).get("feature_limits") or {}
+
+
+async def _a_plan_of_their_own(w, params, status="active", sub_id="sub_their_own_plan"):
+    """A personal plan on the person's own account after the barn plan moved, written by the real webhook writer."""
+    own = {"customer": "cus_their_own", "metadata": {**params["metadata"], "plan_tier_code": "individual_owner"}}
+    await w.checkout_completed(own, sub_id, status)
+    account = await w.db.barns.find_one({"id": w.workspace}, {"_id": 0})
+    assert account["subscription_id"] == sub_id, account
+    return own, sub_id, account["subscription_entitlements"]
+
+
+def test_a_barn_plan_let_go_after_the_move_never_takes_the_persons_own_plans_entitlements(monkeypatch):
+    """The barn plan moved, and the person then holds a plan of their own on their own account. An update for the
+    barn plan, read before the move, writes it back there as ended. The old account's entitlements are now the
+    personal plan's: the barn must get the free limits, and the personal plan must be left as it is."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        before_the_move = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}, {"_id": 0})
+        barn_id = await w.create_barn()
+        _own, own_id, own_limits = await _a_plan_of_their_own(w, params)
+        free = await _free_limits(w)
+        assert own_limits and own_limits != free
+
+        async def stale(_db, subscription_id):
+            return dict(before_the_move) if subscription_id == sub_id else await real(_db, subscription_id)
+        real = H._resolve_subscription_local
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(H, "_resolve_subscription_local", stale)
+            await w.subscription_event("customer.subscription.updated", params, sub_id, "canceled")
+        barn = await w.db.barns.find_one({"id": barn_id}, {"_id": 0})
+        assert (barn["subscription_id"], barn["last_inactive_subscription_id"]) == (None, sub_id)
+        assert barn["subscription_entitlements"] == free
+        account = await w.db.barns.find_one({"id": w.workspace}, {"_id": 0})
+        assert (account["subscription_id"], account["subscription_entitlements"]) == (own_id, own_limits)
+    _scenario(check, monkeypatch)
+
+
+def test_an_unpaid_plan_of_their_own_keeps_its_mirrors_when_the_barn_plan_is_put_right(monkeypatch):
+    """Their own plan went unpaid: the old account has no pointer, remembers that plan as the last it let go, and its
+    mirror says unpaid. A later put-right of the barn plan must re-derive that mirror, not delete it: with it gone,
+    Billing reads "no plan" where the truth is "unpaid"."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        barn_id = await w.create_barn()
+        own, own_id, _limits = await _a_plan_of_their_own(w, params)
+        await w.subscription_event("customer.subscription.updated", own, own_id, "unpaid")
+        account = await w.db.barns.find_one({"id": w.workspace}, {"_id": 0})
+        assert (account.get("subscription_id"), account["last_inactive_subscription_id"]) == (None, own_id)
+        assert (await w.db.account_subscriptions.find_one({"account_id": w.workspace}))["subscription_status"] == "unpaid"
+
+        async def read_before_the_move(_db, _invoice):
+            return w.workspace
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(H, "_resolve_invoice_barn", read_before_the_move)
+            await w.invoice_paid(params, sub_id, "in_late")           # filed on the old account: a put-right follows
+        assert await w.db.subscription_invoices.count_documents({"barn_id": barn_id, "stripe_invoice_id": "in_late"}) == 1
+        mirror = await w.db.account_subscriptions.find_one({"account_id": w.workspace})
+        assert mirror and mirror["subscription_status"] == "unpaid"
+        assert await w.db.account_usage_limits.count_documents({"account_id": w.workspace}) == 1
+        assert not (await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}))["plan_mirrors_stale"]
+    _scenario(check, monkeypatch)
+
+
+def test_store_facts_recorded_before_facts_named_their_plan_go_with_the_row(monkeypatch):
+    """Facts written before this change carry no plan code. An account has one store row, so they were recorded for
+    the row that moves."""
+    monkeypatch.setenv("APP_ENV", "test")
+
+    async def check(w):
+        await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1763000000000))
+        changed = await w.db[LEDGER].update_many({"account_id": w.workspace}, {"$unset": {"refs.plan_tier_code": ""}})
+        assert changed.modified_count >= 1
+        barn_id = await w.create_barn()
+        facts = await w.db[LEDGER].find({}, {"_id": 0}).to_list(length=5)
+        assert facts and all(f["account_id"] == barn_id and f["moved_from_account_id"] == w.workspace for f in facts)
+    _scenario(check, monkeypatch)
+
+
+def test_a_mark_set_while_the_mirrors_were_being_re_derived_is_kept(monkeypatch):
+    """One call re-derives the mirrors from the row as it was; a move commits meanwhile and marks the row again. The
+    first call must not clear the newer mark, or the mirrors keep the older state and nothing retries."""
+    async def check(w):
+        from core import subscription_records
+        _params, sub_id = await w.buy()
+        await w.create_barn()
+        row = {"stripe_subscription_id": sub_id}
+        await w.db.subscriptions.update_one(row, {"$set": {"plan_mirrors_stale": "the mark this call reads"}})
+        real, done = subscription_records.sync_account_subscription_by_id, []
+
+        async def a_move_commits_meanwhile(db, **kwargs):
+            await real(db, **kwargs)
+            if not done:
+                done.append(True)
+                await db.subscriptions.update_one(row, {"$set": {"plan_mirrors_stale": "a newer mark"}})
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(subscription_records, "sync_account_subscription_by_id", a_move_commits_meanwhile)
+            await barn_plan._refresh_mirrors(w.db, OWNER)
+            assert (await w.db.subscriptions.find_one(row))["plan_mirrors_stale"] == "a newer mark"
+            await barn_plan._refresh_mirrors(w.db, OWNER)             # the newer mark's own call finishes it
+        assert (await w.db.subscriptions.find_one(row))["plan_mirrors_stale"] is False
+    _scenario(check, monkeypatch)
+
+
 def _app_barn_owner(client, db, status="trialing"):
     """A barn owner made by POST /auth/signup with a barn plan in force on their own workspace, as the webhook
     writer leaves it."""
