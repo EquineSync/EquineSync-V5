@@ -100,6 +100,9 @@ function ReviewCard({ item, lead, onDone }) {
         onDone(code === "instruction_version_superseded"
           ? `${item.horse_name || "This horse"}'s instructions changed again. Review the newest version.`
           : `There is no review waiting for you on ${item.horse_name || "this horse"} now.`);
+      } else if (code === "horse_merged") {
+        // FF-06-R005: the profile was merged and there is nothing left to review here; the server names where it went.
+        onDone(errorText(e, `${item.horse_name || "This horse"} was merged into another horse; there is nothing to review here.`));
       } else {
         setNote(errorText(e, "Your review could not be saved. Try again."));
       }
