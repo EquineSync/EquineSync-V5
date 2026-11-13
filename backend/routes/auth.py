@@ -74,13 +74,18 @@ ROLES = ["admin", "barn_manager", "trainer", "groom", "working_student",
          "barn_owner", "service_provider"]
 
 # Marketplace signup roles (Equine Sync public signup flow).
-# horse_owner + rider auto-approve. trainer/barn_owner/service_provider are
-# flagged pending_review for admin verification; they still get a session
-# (login-with-banner UX) but their role-status is recorded explicitly.
+# Founder, 12 Nov 2026 (supersedes FD-2026-09-09-07): barns, facilities,
+# trainers and providers need no additional verification, so no public
+# sign-up role is held for review and every one starts "active". A new
+# sign-up acts only in its own private workspace (FD-2026-10-02-44), which is
+# what removed the harm audit finding A0 described. The pending_review and
+# rejected statuses, and the guard in core/auth.py, remain for accounts an
+# admin rejects and for accounts held before this decision.
 # FD-2026-09-09-30: the Parent / Guardian of Rider profile type creates a
 # ``parent`` account on the limited-trial path.
 MARKETPLACE_ROLES = ["horse_owner", "rider", "parent", "trainer", "barn_owner", "service_provider"]
-MARKETPLACE_PENDING_REVIEW_ROLES = {"trainer", "barn_owner", "service_provider"}
+# Empty by the decision above. Naming a role here holds its new sign-ups again.
+MARKETPLACE_PENDING_REVIEW_ROLES: frozenset = frozenset()
 MARKETPLACE_TIERS = {
     "free",
     "owner_rider",
@@ -629,8 +634,8 @@ def build_router(db) -> APIRouter:
     async def marketplace_signup(request: Request, body: MarketplaceSignupBody):
         """EquineSync public marketplace signup (riders, owners, trainers,
         barns, service providers). Distinct from /auth/register — that path
-        remains role-locked per Security Patch 2E. Privileged marketplace
-        roles get role_status='pending_review' for admin verification.
+        remains role-locked per Security Patch 2E. No role is held for review
+        (founder, 12 Nov 2026); see MARKETPLACE_PENDING_REVIEW_ROLES.
         """
         role = (body.role or "").strip().lower()
         # FD-2026-09-09-30: the profile type is the public selector; it fixes
@@ -778,9 +783,9 @@ def build_router(db) -> APIRouter:
             extra = ""
             if role_status == "pending_review":
                 extra = (
-                    "Our team is reviewing your application to make sure your "
-                    "credentials check out. You'll have full read access in the "
-                    "meantime — we'll email you the moment you're verified."
+                    "Our team is reviewing your account. You can finish setting it "
+                    "up in the meantime, and the workspace opens once it is approved. "
+                    "We'll email you when that happens."
                 )
             else:
                 extra = welcome_trial_line(user, chosen_tier, tier_label,

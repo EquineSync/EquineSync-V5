@@ -49,10 +49,9 @@ export const PROFILE_TYPES = [
     enrollmentPath: "trainer",
     signupPath: path("horse_trainer", "trainer"),
     summary:
-      "For trainers who need a reviewed profile, assigned-work visibility, and a governed path toward client, horse, and program workflows.",
+      "For trainers who need a trainer profile, assigned-work visibility, and a governed path toward client, horse, and program workflows.",
     criticalData: ["Trainer identity", "Specialties", "Service area", "Business contact"],
-    availabilityNote: "Trainer accounts begin with profile review and trainer intake tools; expanded workflows unlock as they are approved.",
-    pending: true,
+    availabilityNote: "Trainer accounts begin with trainer intake tools; assigned-work context appears as each client and barn connection is made.",
   },
   {
     id: "horse_trainer_lesson_program",
@@ -63,8 +62,7 @@ export const PROFILE_TYPES = [
     signupPath: path("horse_trainer_lesson_program", "trainer"),
     summary: "For trainers who train horses and teach riders in a lesson program.",
     criticalData: ["Trainer identity", "Disciplines taught", "Service area", "Business contact"],
-    availabilityNote: "Lesson program tools follow the trainer review posture.",
-    pending: true,
+    availabilityNote: "Lesson program tools open with the trainer account.",
   },
   {
     id: "equine_facility_owner",
@@ -78,7 +76,6 @@ export const PROFILE_TYPES = [
     criticalData: ["Account lead", "Facility name", "Location", "Services offered", "Approximate capacity"],
     availabilityNote: "Create the workspace first, then invite your team and configure daily operations.",
     facilityServices: true,
-    pending: true,
   },
   {
     id: "equine_facility_manager",
@@ -91,7 +88,6 @@ export const PROFILE_TYPES = [
     criticalData: ["Account lead", "Facility name", "Location", "Services offered"],
     availabilityNote: "Create the workspace first, then invite the owner and your team.",
     facilityServices: true,
-    pending: true,
   },
   {
     id: "veterinarian_equine_health_professional",
@@ -102,8 +98,7 @@ export const PROFILE_TYPES = [
     signupPath: path("veterinarian_equine_health_professional", "service_provider"),
     summary: "For veterinary and equine health providers who need grant-scoped horse context and visit-note tools.",
     criticalData: ["Provider identity", "License", "Service area", "Business contact"],
-    availabilityNote: "Provider accounts begin with profile review, then continue into grant-scoped horse context where approved.",
-    pending: true,
+    availabilityNote: "Provider accounts continue into grant-scoped horse context as each barn or owner grants it.",
   },
   {
     id: "farrier",
@@ -114,8 +109,7 @@ export const PROFILE_TYPES = [
     signupPath: path("farrier", "service_provider"),
     summary: "For farriers who need grant-scoped horse context, scheduling, and visit notes.",
     criticalData: ["Provider identity", "License", "Service area", "Business contact"],
-    availabilityNote: "Provider accounts begin with profile review, then continue into grant-scoped horse context where approved.",
-    pending: true,
+    availabilityNote: "Provider accounts continue into grant-scoped horse context as each barn or owner grants it.",
   },
   {
     id: "bodyworker",
@@ -126,8 +120,7 @@ export const PROFILE_TYPES = [
     signupPath: path("bodyworker", "service_provider"),
     summary: "For bodyworkers who need grant-scoped horse context, scheduling, and visit notes.",
     criticalData: ["Provider identity", "Service area", "Business contact"],
-    availabilityNote: "Provider accounts begin with profile review, then continue into grant-scoped horse context where approved.",
-    pending: true,
+    availabilityNote: "Provider accounts continue into grant-scoped horse context as each barn or owner grants it.",
   },
   {
     id: "other_equine_service_provider",
@@ -138,8 +131,7 @@ export const PROFILE_TYPES = [
     signupPath: path("other_equine_service_provider", "service_provider"),
     summary: "For every other equine service; you will tell us the type.",
     criticalData: ["Provider identity", "Service type", "Service area", "Business contact"],
-    availabilityNote: "Provider accounts begin with profile review, then continue into grant-scoped horse context where approved.",
-    pending: true,
+    availabilityNote: "Provider accounts continue into grant-scoped horse context as each barn or owner grants it.",
   },
   {
     id: "rider_lesson_participant",

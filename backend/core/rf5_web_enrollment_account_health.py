@@ -81,7 +81,9 @@ FOUNDER_DECISIONS = [
         "status": "decided 2026-09-09",
         "phase": "RF9, RF10",
         "notes": "FD-2026-09-09-07: pending-review at launch with a one-business-day admin SLA. Previously: "
-                 "Existing signup marks trainer, barn owner, and service provider roles pending review.",
+                 "Existing signup marks trainer, barn owner, and service provider roles pending review. "
+                 "Superseded on 12 Nov 2026 by FD-2026-11-12-01 (docs/FOUNDER_DECISIONS_2026-11-12.md): no "
+                 "public sign-up is held for review.",
     },
     {
         "decision": "Accept rider, guardian, and staff access as invite-first with a limited-trial fallback.",
@@ -384,7 +386,8 @@ def render_rf5_report(report: Dict[str, object]) -> str:
         "- RF5 lists the thirteen FD-2026-09-09-30 profile types in the founder's order, from Horse Owner to Other.",
         "- RF5 records account-health/admin surfaces as inventory evidence only.",
         "- RF5 does not add backend enrollment schemas, limited-trial enforcement, leasee grants, billing intervention mutations, provider grants, trainer operating workflows, owner-portal depth, or RF18 UAT acceptance.",
-        "- Trainer and service-provider marketplace signup remain review-gated under the existing signup posture.",
+        "- Trainer and service-provider marketplace signup were review-gated when RF5 opened. FD-2026-11-12-01 "
+        "(12 Nov 2026) removed that hold: a new sign-up is active at once, in its own workspace.",
         "",
     ]
     return "\n".join(lines)
