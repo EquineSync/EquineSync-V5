@@ -444,7 +444,7 @@ def test_the_own_account_view_says_whether_they_are_in_a_barn_and_whether_a_chos
         assert await account(w, in_barn) == {"scope": "own", "in_barn": True, "plan_awaiting_payment": None}
         assert await account(w, solo) == {"scope": "own", "in_barn": False, "plan_awaiting_payment": None}
         assert await account(w, chose) == {"scope": "own", "in_barn": False, "plan_awaiting_payment": solo_tier,
-                                           "awaiting_trial_days": S.TRIAL_DAYS}
+                                           "awaiting_trial_days": S.TRIAL_DAYS, "awaiting_tax_at_checkout": False}
         # The pay button says whether today is charged, so the view carries the trial its Checkout will have, by
         # checkout's own rule: 14 days, none for a provider a barn or owner invited, and unknown (None, so the page
         # promises nothing) when the invite cannot be read.
@@ -459,6 +459,25 @@ def test_the_own_account_view_says_whether_they_are_in_a_barn_and_whether_a_chos
             assert (await account(w, chose))["awaiting_trial_days"] is None
             assert (await account(w, trainer))["awaiting_trial_days"] == S.TRIAL_DAYS   # only the provider plan asks
         assert "awaiting_trial_days" not in await account(w, solo)
+        # What checkout changes on a live session, by checkout's own predicates (independent review, 13 Nov 2026).
+        # With automatic tax on, the price the page shows is before tax, so the page is told.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("STRIPE_LIVE_AUTOMATIC_TAX_ENABLED", "true")
+            assert (await account(w, chose))["awaiting_tax_at_checkout"] is False      # a test key: never taxed
+            patch.setenv("STRIPE_API_KEY", "sk_live_never_called")
+            assert (await account(w, chose))["awaiting_tax_at_checkout"] is True
+        # A founder proof must produce one real charge, so its Checkout carries no trial: the page must not say
+        # "You are not charged today" to the platform billing role who is about to be charged.
+        with pytest.MonkeyPatch.context() as patch:
+            staff = {**trainer, "platform_role": "super_admin"}
+            patch.setenv("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED", "true")
+            patch.setattr(S.privileged_session, "ok", lambda user: True)
+            assert (await account(w, staff))["awaiting_trial_days"] == S.TRIAL_DAYS     # a test key: the trial stands
+            patch.setenv("STRIPE_API_KEY", "sk_live_never_called")
+            assert (await account(w, staff))["awaiting_trial_days"] == 0
+            assert (await account(w, trainer))["awaiting_trial_days"] == S.TRIAL_DAYS   # a customer keeps their trial
+            patch.setattr(S.privileged_session, "ok", lambda user: False)
+            assert (await account(w, staff))["awaiting_trial_days"] == S.TRIAL_DAYS     # no privileged session: no proof
         # A free choice, or a status other than pending_payment, is not a plan waiting to be paid for.
         assert (await account(w, {**chose, "subscription_plan_code": "service_provider_free"}))["plan_awaiting_payment"] is None
         assert (await account(w, {**chose, "subscription_status": "free"}))["plan_awaiting_payment"] is None

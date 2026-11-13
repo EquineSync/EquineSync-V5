@@ -427,6 +427,24 @@ describe("a plan chosen at sign-up and never paid for", () => {
     expect(words).not.toMatch(/free|trial/i);
   });
 
+  test("with no tax at checkout the words say nothing about tax", async () => {
+    mockUser = person("service_provider");
+    serve({ mine: awaiting("service_provider_premium", 0) });
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent).not.toMatch(/tax/i);
+  });
+
+  test.each([[0, "You are charged $19 today, then $19 / mo. Any tax is added at checkout."],
+    [14, "14-day free trial, then $19 / mo. You are not charged today. Any tax is added at checkout."]])(
+    "with tax at checkout and a trial of %p days the words are: %s", async (days, words) => {
+      mockUser = person("service_provider");
+      const mine = awaiting("service_provider_premium", days);
+      mine.account.awaiting_tax_at_checkout = true;
+      serve({ mine });
+      await show();
+      expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent).toBe(words);
+    });
+
   test("when the trial could not be worked out, nothing is promised either way", async () => {
     mockUser = person("service_provider");
     serve({ mine: awaiting("service_provider_premium", null) });

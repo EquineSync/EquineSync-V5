@@ -329,6 +329,11 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
             view["awaiting_trial_days"] = trial_days_for(user, awaiting, 0, invited=invited) or 0
         except TrialEligibilityUnavailable:
             view["awaiting_trial_days"] = None
+        # The two things checkout changes on a live session, by its own predicates: a founder proof carries no
+        # trial, and automatic tax adds to the price the page shows.
+        if _live_key_in_use() and _founder_proof_applies(user):
+            view["awaiting_trial_days"] = 0
+        view["awaiting_tax_at_checkout"] = _tax_added_at_checkout(_live_key_in_use())
     return view
 
 
@@ -443,6 +448,24 @@ def _integration_identifier() -> str:
     return f"equinesync_checkout_{suffix}"
 
 
+def _live_key_in_use() -> bool:
+    return stripe_key_mode(os.environ.get("STRIPE_API_KEY")) in {"restricted_live", "secret_live"}
+
+
+def _founder_proof_applies(user: dict) -> bool:
+    """A founder proof (Directive 23, FD-2026-09-23-31) must produce one real charge: while the proof flag is on, a
+    live session opened by a platform billing role carries no trial. One predicate, for the checkout that drops the
+    trial and for the page that says whether today is charged."""
+    return (stripe_env_flag_enabled("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED")
+            and has_platform_role(user, *_BILLING_PLATFORM_ROLES)
+            and privileged_session.ok(user))  # P01-D (D-03)
+
+
+def _tax_added_at_checkout(is_live_session: bool) -> bool:
+    """Automatic tax is a separate, explicitly flagged step, and only ever on a live session."""
+    return bool(is_live_session and stripe_env_flag_enabled("STRIPE_LIVE_AUTOMATIC_TAX_ENABLED"))
+
+
 def _require_stripe_session_guard(session_kind: str) -> bool:
     """Gate a live-money Stripe session behind founder readiness approval.
 
@@ -453,8 +476,7 @@ def _require_stripe_session_guard(session_kind: str) -> bool:
     when a live session isn't readiness-approved — never silently downgrades
     a live request to a no-op.
     """
-    is_live_key = stripe_key_mode(os.environ.get("STRIPE_API_KEY")) in {"restricted_live", "secret_live"}
-    if not is_live_key:
+    if not _live_key_in_use():
         return False
     # FD-2026-10-07-51: STRIPE_LIVE_CHECKOUT_ENABLED (or _PORTAL_) is the one
     # kill switch for a live session. Who may buy which plan is the role
@@ -769,12 +791,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # the founder-proof mode below is the one place platform billing
         # authority still matters.
         is_live_session = _require_stripe_session_guard("checkout")
-        founder_proof_session = (
-            is_live_session
-            and stripe_env_flag_enabled("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED")
-            and has_platform_role(user, *_BILLING_PLATFORM_ROLES)
-            and privileged_session.ok(user)  # P01-D (D-03)
-        )
+        founder_proof_session = is_live_session and _founder_proof_applies(user)
 
         # Mutating endpoint — barn row may need to be created so we can
         # attach the Stripe customer + subscription references.
@@ -838,7 +855,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         }
         # Automatic tax is a separate, explicitly-flagged activation step —
         # never bundled in by default even once live checkout itself is on.
-        if is_live_session and stripe_env_flag_enabled("STRIPE_LIVE_AUTOMATIC_TAX_ENABLED"):
+        if _tax_added_at_checkout(is_live_session):
             checkout_params["automatic_tax"] = {"enabled": True}
             checkout_params["customer_update"] = {"address": "auto"}
             checkout_params["billing_address_collection"] = "required"

@@ -770,8 +770,10 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
   const payWords = (cycle) => {
     const price = plan ? priceCentsForCycle(plan, cycle) : null;
     const amount = price != null ? `${formatCents(price)} ${CYCLE_SUFFIX[cycle]}` : null;
-    if (trialDays > 0) return `${trialDays}-day free trial${amount ? `, then ${amount}` : ""}. You are not charged today.`;
-    if (trialDays === 0) return amount ? `You are charged ${formatCents(price)} today, then ${amount}.` : "You are charged today.";
+    // The prices shown are before tax; when Checkout will add it, that is said (as the balance card says it).
+    const tax = account?.awaiting_tax_at_checkout ? " Any tax is added at checkout." : "";
+    if (trialDays > 0) return `${trialDays}-day free trial${amount ? `, then ${amount}` : ""}. You are not charged today.${tax}`;
+    if (trialDays === 0) return `${amount ? `You are charged ${formatCents(price)} today, then ${amount}.` : "You are charged today."}${tax}`;
     return "Checkout shows what you pay today before you confirm.";
   };
   return (
