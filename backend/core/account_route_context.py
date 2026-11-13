@@ -63,6 +63,8 @@ async def resolve_read_facility_barn_id(
         if barn and (barn.get("status") or "").strip().lower() == "disabled" and not _privileged(user):
             raise HTTPException(status_code=403, detail="Facility unavailable")
         return barn_id
+    if not active:   # no barn decided for this request: no membership row chooses one instead
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
     body = await resolve_active_context(db, user, requested_account_id=active)
     context = body.get("active_context")
     if not is_facility_context(context):

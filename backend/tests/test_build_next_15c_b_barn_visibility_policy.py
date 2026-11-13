@@ -322,3 +322,24 @@ def test_a_named_account_that_is_not_the_active_barn_is_not_found_for_either_pul
             else:
                 answers.append("served")
     assert answers == [(404, "Resource not found")] * 4
+
+
+def test_the_role_core_auth_decided_governs_the_pulse_not_a_stale_membership_row():
+    """Review of #1467: a manager demoted to groom whose home membership row still says barn_manager kept the manager
+    pulse and could change the visibility policy, because both read the row's role. They now read the role
+    core.auth.get_current_user decided."""
+    db = FakeDb(
+        account_memberships=[_membership(id="m_home", account_id="barn_home", barn_id="barn_home", user_id="u_multi",
+                                         role="barn_manager", is_primary=True)],
+        barns=[{"id": "barn_home", "status": "active"}],
+    )
+    demoted = {"id": "u_multi", "barn_id": "barn_home", "role": "groom", "home_barn_id": "barn_home", "home_role": "groom"}
+    from starlette.exceptions import HTTPException as AnyHTTPException
+    try:
+        asyncio.run(pulse._resolve_visibility_policy_barn(db, dict(demoted)))
+    except AnyHTTPException as exc:
+        assert exc.status_code == 403
+    else:
+        raise AssertionError("a groom must not reach the visibility policy through a stale manager row")
+    body = asyncio.run(build_today_pulse(db, dict(demoted)))
+    assert (body["scope"]["barn_id"], body["scope"]["role"]) == ("barn_home", "groom")
