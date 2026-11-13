@@ -484,7 +484,9 @@ async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: st
     way it was asked. Nothing makes ``id`` unique across barns (tasks and task_templates have no index on it), and a
     collection may hold string ``_id``s, so neither way of asking is safe without the barn. The answer is keyed by
     each way a row was asked, so a row asked for the other way is never read as unmoved, and a row whose ``_id`` is
-    its own ``id`` is answered once. Pass an ``_id`` as it is stored (an ObjectId, not its string).
+    its own ``id`` is answered once; a profile is named once per key, at its oldest place. Pass an ``_id`` as it is
+    stored (an ObjectId, not its string). For a collection whose rows carry no barn (horse_merge_registry's no-barn
+    collections), pass ``barn_id=None``, which matches rows with no ``barn_id``.
 
     Run rows are never deleted (horse_merge_registry.STAYS; no code removes them), so a journal row whose run is
     missing should not happen; it is logged and left out. Reads only; the index (collection, row_id, state) is made in
@@ -494,12 +496,16 @@ async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: st
         return {}
     wanted = set(ids)
     named = [i for i in ids if isinstance(i, str)]
+    names = set(named)
     ways: List[Dict[str, Any]] = [{"_id": {"$in": ids}}] + ([{"id": {"$in": named}}] if named else [])
     asked: Dict[Any, List[Any]] = {}   # journal row_id (a row in the barn) -> every key it was asked by
     for row in await db[collection].find({"barn_id": barn_id, "$or": ways}, {"_id": 1, "id": 1}).to_list(None):
         keys = asked.setdefault(row["_id"], [])
-        for key in (row["_id"], row.get("id")):
-            if isinstance(key, Hashable) and key in wanted and key not in keys:   # each way asked, once
+        own, field = row["_id"], row.get("id")
+        # By _id for any key; by the id field only for a string asked (a missing id is None, which names no row).
+        for key, was_asked in ((own, isinstance(own, Hashable) and own in wanted),
+                               (field, isinstance(field, str) and field in names)):
+            if was_asked and key not in keys:   # each way asked, once
                 keys.append(key)
     if not asked:
         return {}
@@ -516,8 +522,11 @@ async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: st
     out: Dict[Any, List[str]] = {}
     for item in sorted((i for i in items if i["merge_id"] in by_merge),
                        key=lambda i: (str(by_merge[i["merge_id"]].get("created_at") or ""), i["merge_id"])):
+        source = by_merge[item["merge_id"]]["source_horse_id"]
         for key in asked[item["row_id"]]:
-            out.setdefault(key, []).append(by_merge[item["merge_id"]]["source_horse_id"])
+            sources = out.setdefault(key, [])
+            if source not in sources:   # two rows answering one key, moved off one profile: named once
+                sources.append(source)
     return out
 
 

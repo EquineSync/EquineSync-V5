@@ -141,6 +141,18 @@ def test_an_objectid_from_another_barn_is_never_answered(client, isolated_app_da
     assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", [oid])) == {oid: ["h_s"]}
 
 
+def test_a_key_naming_no_row_is_never_answered_through_a_missing_id_field(isolated_app_database):
+    """A row with no id field matched by its _id must not answer for None, nor a non-string key for its id field; two
+    rows answering one key, moved off one profile, name it once."""
+    db = isolated_app_database
+    db.horse_merge_runs.insert_one({"id": "m_n", "merge_id": "m_n", "source_horse_id": "h_s", "created_at": "2026-11-13T00:00:00+00:00"})
+    db.tasks.insert_many([{"_id": "t_n", "barn_id": BARN}, {"_id": "t_five", "id": 5, "barn_id": BARN},
+                          {"_id": "t_other", "id": "t_n", "barn_id": BARN}])
+    db.horse_merge_move_items.insert_many([{"merge_id": "m_n", "collection": "tasks", "row_id": r, "id": f"i_{r}", "state": "moved"}
+                                           for r in ("t_n", "t_five", "t_other")])
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", [None, "t_n", 5, "t_five"])) == {"t_n": ["h_s"], "t_five": ["h_s"]}
+
+
 def test_a_moved_row_whose_run_is_missing_is_logged(isolated_app_database, caplog):
     db = isolated_app_database
     db.tasks.insert_one({"_id": "t_y", "id": "t_y", "barn_id": BARN})
