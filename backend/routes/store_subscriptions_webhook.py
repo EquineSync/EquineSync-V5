@@ -260,7 +260,7 @@ async def process_store_event(db, event: StoreEvent) -> tuple[int, Dict[str, Any
             return 200, {"received": True, "handled": False, "type": event.event_type, "status": STATUS_IGNORED,
                          "reason": "unknown_product"}
         account_id, owner_user_id = await _resolve_account(db, event, plan_code)
-        await _record_ledger_fact(db, event, account_id=account_id)
+        await _record_ledger_fact(db, event, account_id=account_id, plan_code=plan_code)
         status_label, parts = await _apply_state(db, event, state, account_id=account_id, owner_user_id=owner_user_id)
         # A barn plan whose buyer has already created their barn is that barn's (core.barn_plan): the event may have
         # been filed on their own workspace a moment before the barn existed. Idempotent; a failure here is retried.
@@ -327,7 +327,7 @@ async def _resolve_account(db, event: StoreEvent, plan_code: str) -> tuple[str, 
 # ----------------------------------------------------------------------
 # Apply
 # ----------------------------------------------------------------------
-async def _record_ledger_fact(db, event: StoreEvent, *, account_id: str) -> None:
+async def _record_ledger_fact(db, event: StoreEvent, *, account_id: str, plan_code: Optional[str] = None) -> None:
     """The per-payment fact for core.subscription_payment_ledger. Recorded
     whatever the arrival order: each fact carries its own event time."""
     from core import store_subscription_events as ev
@@ -347,7 +347,10 @@ async def _record_ledger_fact(db, event: StoreEvent, *, account_id: str) -> None
     if kind:
         await ledger.record(db, key=f"store:{event.event_id}", account_id=account_id, source=ledger.SOURCE_STORE,
                             kind=kind, at=event.event_at,
+                            # The plan it is for: a store fact names no subscription, and an account can hold a
+                            # personal plan after its barn plan moved to the barn (core.barn_plan).
                             refs={"store": event.store, "environment": event.environment, "event_type": event.event_type,
+                                  "plan_tier_code": plan_code,
                                   # membership ended: expired, paused (no entitlement), or a refund that ends it now
                                   "terminal": event.event_type in (ev.EVENT_EXPIRATION, ev.EVENT_SUBSCRIPTION_PAUSED)
                                   or (event.event_type == ev.EVENT_CANCELLATION and event.cancel_reason == ev.CANCEL_REASON_REFUND)})
