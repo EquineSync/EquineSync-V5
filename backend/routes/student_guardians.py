@@ -482,7 +482,14 @@ def build_router(
             "created_at": _iso(_now_utc()),
             "sends": [],
         }
-        await db.invites.insert_one(invite)
+        # R1: one mail to a typed address, counted before the invitation is written (a reused one above sends nothing).
+        from core import outbound_invites
+        claim = await outbound_invites.spend(db, actor=user, barn_id=barn_id, address=email_l, kind="guardian_invite")
+        try:
+            await db.invites.insert_one(invite)
+        except BaseException:
+            await outbound_invites.release(db, claim)
+            raise
         if student.get("status") == "draft":
             await db[STUDENT_PROFILE_COLLECTION].update_one(
                 {"id": student_id, "barn_id": barn_id},
@@ -503,6 +510,8 @@ def build_router(
                 "ttl_days": ttl_days,
             },
         )
+        if mail.get("status") == "error":
+            await outbound_invites.release(db, claim)
         await db.invites.update_one(
             {"id": invite["id"]},
             {"$push": {"sends": {"at": _iso(_now_utc()), "status": mail.get("status"), "id": mail.get("id")}}},

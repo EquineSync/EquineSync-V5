@@ -56,6 +56,23 @@ test("a pending invitation can be sent again or withdrawn; an accepted one canno
   expect(screen.getByRole("option", { name: "Groom" })).toBeInTheDocument();
 });
 
+// Reliability R1 (13 Nov 2026): an address that has had its invitation mail for today says when it can be sent again
+// (the server's instant, shown in the person's own zone) and holds Send again until then; one whose time has passed doesn't.
+test("a pending invitation at its daily mail limit says when it can be sent again", async () => {
+  mockUser = { id: "m1", role: "barn_manager", barn_id:"barn" };
+  const later = new Date(Date.now() + 2 * 3600 * 1000).toISOString(), earlier = new Date(Date.now() - 60 * 1000).toISOString();
+  api.get.mockImplementation(async url => ({ data: url.startsWith("/editor-sources/") ? {source_version:"v1"} : [
+    { id: "i1", email: "a@example.com", role: "horse_owner", status: "pending", created_at: "2026-10-05T10:00:00Z", mail_available_at: later },
+    { id: "i3", email: "c@example.com", role: "horse_owner", status: "pending", created_at: "2026-10-05T10:00:00Z", mail_available_at: earlier },
+  ] }));
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  expect(await screen.findByTestId("add-people-send-again-after-i1")).toHaveTextContent(/^You can send again after .+\.$/);
+  await waitFor(() => expect(screen.getByTestId("add-people-revoke-i1")).toBeEnabled());
+  expect(screen.getByTestId("add-people-resend-i1")).toBeDisabled();
+  expect(screen.getByTestId("add-people-resend-i3")).toBeEnabled();
+  expect(screen.queryByTestId("add-people-send-again-after-i3")).not.toBeInTheDocument();
+});
+
 // Barn owners have no Staff menu entry (their menu and home are pinned), so this is their way to /staff.
 test.each(["admin", "barn_owner", "barn_manager"])("%s gets a link to Staff", async (role) => {
   mockUser = { id: "m1", role, barn_id:"barn" };

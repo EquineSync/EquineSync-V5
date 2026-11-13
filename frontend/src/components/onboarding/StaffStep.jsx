@@ -8,6 +8,7 @@ import {
 import { Field, Select } from "./FormPrimitives";
 import { UsageMeter } from "../UsageMeter";
 import PrivacyNudge from "../PrivacyNudge";
+import { sendAgainNote } from "../../lib/sendAgainAfter";
 import { CsvImportPanel } from "./RecordsStep";
 import useOperationalRecovery from "../../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
@@ -163,6 +164,7 @@ const StaffStep = ({ onAnyChange }) => {
       <div className="space-y-2">
         {loaded && invites.length === 0 && <div className="text-equine-inkMuted text-sm py-3">No invitations yet.</div>}
         {invites.map((iv) => {
+          const later = iv.status === "pending" ? sendAgainNote(iv.mail_available_at) : null;
           const tone = iv.status === "accepted" ? "success"
             : iv.status === "revoked" || iv.status === "expired" ? "neutral"
             : "info";
@@ -174,12 +176,13 @@ const StaffStep = ({ onAnyChange }) => {
                   {iv.role.replace("_", " ")} · {iv.email}
                 </div>
                 <div className="text-xs text-equine-inkMuted mt-1">{deliveryDescription(iv.sends?.[iv.sends.length - 1]?.status)}</div>
+                {later && <div className="text-xs text-equine-inkMuted mt-1" data-testid={`invite-send-again-after-${iv.id}`}>{later}</div>}
               </div>
               <StatusPill tone={tone}>{iv.status}</StatusPill>
               {iv.status === "pending" && (
                 <>
-                  <button disabled={editor.disabled} onClick={() => resend(iv.id)} data-testid={`invite-resend-${iv.id}`}
-                          className="text-equine-inkMuted hover:text-equine-ink p-1.5" title="Resend">
+                  <button disabled={editor.disabled || Boolean(later)} onClick={() => resend(iv.id)} data-testid={`invite-resend-${iv.id}`}
+                          className="text-equine-inkMuted hover:text-equine-ink p-1.5" title={later || "Resend"}>
                     <Send className="w-4 h-4" />
                   </button>
                   <button disabled={editor.disabled} onClick={() => revoke(iv.id)} data-testid={`invite-revoke-${iv.id}`}

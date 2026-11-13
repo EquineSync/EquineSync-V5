@@ -11,6 +11,7 @@ import CareEditorStatus from "../components/CareEditorStatus";
 import { useAuth } from "../context/AuthContext";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { ADMIN_ROLES } from "../lib/permissions";
+import { sendAgainNote } from "../lib/sendAgainAfter";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
 const CLIENT_ROLES = [
@@ -105,7 +106,7 @@ export default function AddPeople() {
       <Card className="mt-6" data-testid="add-people-list-card">
         <h3 className="font-display text-2xl text-equine-ivory">{isTrainer ? "Invitations I sent" : "Invitations"}</h3>
         {invites.length === 0 && <div className="text-[12.5px] text-equine-platinum/55 mt-3" data-testid="add-people-empty">No invitations yet.</div>}
-        {invites.map((inv) => (
+        {invites.map((inv) => { const later = sendAgainNote(inv.mail_available_at); return (
           <div key={inv.id} className="py-2.5 hairline flex items-center justify-between gap-3 flex-wrap" data-testid={`add-people-invite-${inv.id}`}>
             <div className="text-[13.5px] text-equine-platinum/85">
               {inv.full_name || inv.email} <span className="text-equine-platinum/55 text-[12.5px]">· {label(inv.role)} · {inv.email} · sent {fmtDate(inv.created_at)}{inv.invited_by_name ? ` by ${inv.invited_by_name}` : ""}</span>
@@ -114,13 +115,14 @@ export default function AddPeople() {
               <StatusPill tone={TONE[inv.status] || "neutral"}>{label(inv.status)}</StatusPill>
               {inv.status === "pending" && (
                 <>
-                  <button type="button" disabled={actionEditor.disabled} onClick={() => resend(inv)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`add-people-resend-${inv.id}`}>Send again</button>
+                  {later && <span className="text-[12px] text-equine-lavender" data-testid={`add-people-send-again-after-${inv.id}`}>{later}</span>}
+                  <button type="button" disabled={actionEditor.disabled || Boolean(later)} onClick={() => resend(inv)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`add-people-resend-${inv.id}`}>Send again</button>
                   <button type="button" disabled={actionEditor.disabled} onClick={() => revoke(inv)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`add-people-revoke-${inv.id}`}>Withdraw</button>
                 </>
               )}
             </div>
           </div>
-        ))}
+        ); })}
       </Card>
     </div>
   );
