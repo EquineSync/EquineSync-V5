@@ -127,7 +127,17 @@ async def create_own_barn(db, user: Dict[str, Any], *, name: str, facility_type:
     })
     update = {"barn_id": barn_id, "role": "barn_manager", "workspace": WORKSPACE_BARN,
               "previous_workspace_id": user.get("barn_id"), "created_barn_as_role": role, "joined_barn_at": now}
-    await te.update_one(db, "users", {"id": user["id"], **({"workspace": WORKSPACE_PRIVATE, "pending_barn_create_id": te.CURRENT.get()} if te.CURRENT.get() else {})}, {"$set": update, "$unset": {"pending_barn_create_id": ""}})
+    # The commit point. A barn plan this person bought before the barn existed becomes the barn's in the same
+    # transaction (core.barn_plan): they are in the new barn with its plan, or neither happened.
+    from core import barn_plan
+    moved_in = {"id": user["id"], **({"workspace": WORKSPACE_PRIVATE, "pending_barn_create_id": te.CURRENT.get()} if te.CURRENT.get() else {})}
+    change = {"$set": update, "$unset": {"pending_barn_create_id": ""}}
+    if barn_plan.transactional(db):
+        plan = await barn_plan.move_into_barn(
+            db, user["id"], lambda session: te.update_one(db, "users", moved_in, change, session=session))
+        await barn_plan.finish(db, user["id"], plan)
+    else:
+        await te.update_one(db, "users", moved_in, change)
     await db[COLLECTION].update_many({"user_id": user["id"], "status": "pending"},
                                      {"$set": {"status": "withdrawn", "decided_at": now}})
     await backfill_account_memberships_from_users(db, users=[{**user, **update}])

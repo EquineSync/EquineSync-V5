@@ -188,9 +188,11 @@ def guarded_source(collection, row):
     return expected
 
 
-async def update_one(db, collection, query, updates, *, upsert=False):
+async def update_one(db, collection, query, updates, *, upsert=False, session=None):
+    # ``session``: the caller's transaction, when this write must commit with others (barn creation and its plan).
+    in_session = {'session': session} if session is not None else {}
     rows = (_guard.get() or {}).get('rows', {})
-    before = await db[collection].find_one(query)
+    before = await db[collection].find_one(query, **in_session)
     # Every source document loaded during preflight must still match then;
     # use its exact fields in the Mongo write rather than relying on the read.
     key = (collection, identity_value(collection, before or query))
@@ -211,7 +213,7 @@ async def update_one(db, collection, query, updates, *, upsert=False):
             options = {'name': 'hovt_barn_unique'} if collection == 'horse_owner_visibility_templates' else {}
             await db[collection].create_index([(field, 1) for field in identity], unique=True, **options)
     try:
-        result = await db[collection].update_one(snapshot_filter(query, before, updates), updates, upsert=upsert and before is None)
+        result = await db[collection].update_one(snapshot_filter(query, before, updates), updates, upsert=upsert and before is None, **in_session)
     except DuplicateKeyError as error:
         raise HTTPException(409, {'code': 'care_source_conflict', 'message': 'The record changed while saving. Keep this action held and check its receipt.'}) from error
     if before is not None and result.matched_count == 0:

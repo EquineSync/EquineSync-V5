@@ -262,6 +262,12 @@ async def process_store_event(db, event: StoreEvent) -> tuple[int, Dict[str, Any
         account_id, owner_user_id = await _resolve_account(db, event, plan_code)
         await _record_ledger_fact(db, event, account_id=account_id)
         status_label, parts = await _apply_state(db, event, state, account_id=account_id, owner_user_id=owner_user_id)
+        # A barn plan whose buyer has already created their barn is that barn's (core.barn_plan): the event may have
+        # been filed on their own workspace a moment before the barn existed. Idempotent; a failure here is retried.
+        from core import barn_plan
+        if plan_code in barn_plan.BARN_TIERS:
+            for move in barn_plan.moved_rows(await barn_plan.settle(db, owner_user_id)):
+                account_id, parts = move["to_account_id"], (*parts, "moved_to_created_barn")
     except _AccountUnresolved as ex:
         await _finalize(db, event, STATUS_ACCOUNT_UNRESOLVED, summary=_summary(event.event_type, "account_unresolved"))
         raise HTTPException(503, f"Account not yet resolvable; retry expected ({ex}).")
