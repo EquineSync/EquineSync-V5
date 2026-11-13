@@ -120,3 +120,91 @@ def test_a_correction_to_done_meets_the_urgent_hold_as_completing_would(client, 
     assert status == 200, body
     status, body = correct(db, completion_id, "done", key="fix-000002")
     assert status == 200 and body["task_status"] == "completed", body
+
+
+def test_a_correction_the_other_way_is_never_held(client, on, db):
+    done = record(client, "done", "corr-done-0002")         # before any change: not held
+    assert done.status_code == 200, done.text
+    change(client)
+    status, body = correct(db, done.json()["completion"]["id"], "skipped")
+    assert status == 200 and body["task_status"] == "skipped", body
+
+
+def test_a_correction_to_partial_is_held_and_between_covered_or_uncovered_outcomes_is_not(client, on, db, monkeypatch):
+    skipped = record(client, "skipped", "corr-skip-0002")
+    change(client)
+    # Recorded after the change: the device time does not excuse it.
+    db.task_completions.update_one({"id": skipped.json()["completion"]["id"]}, {"$set": {"completed_at": at()}})
+    cid = skipped.json()["completion"]["id"]
+    status, body = correct(db, cid, "partial")
+    assert status == 409 and body["detail"]["code"] == "instruction_review_required", body
+    status, body = correct(db, cid, "issue", key="fix-000003")               # skipped to issue: neither covered
+    assert status == 200, body
+    db.task_completions.update_one({"id": cid}, {"$set": {"outcome": "partial"}})   # as if partial had been recorded
+    status, body = correct(db, cid, "done", key="fix-000004")               # partial to done: both covered
+    assert status == 200, body
+
+
+def test_an_outcome_recorded_on_the_device_before_the_change_is_corrected_to_done_unheld(client, on, db):
+    skipped = record(client, "skipped", "corr-skip-0003", completed_at=at(minutes=-30))   # inside the task's window
+    assert skipped.status_code == 200, skipped.text
+    change(client)                                              # urgent from now: after that work was recorded
+    status, body = correct(db, skipped.json()["completion"]["id"], "done")
+    assert status == 200 and body["task_status"] == "completed", body
+
+
+def test_reviews_off_a_correction_is_as_before(client, db, monkeypatch):
+    monkeypatch.setenv(outcomes.ENV, "1")
+    monkeypatch.delenv(cir.ENV, raising=False)
+    skipped = record(client, "skipped", "corr-skip-0004")
+    status, body = correct(db, skipped.json()["completion"]["id"], "done")
+    assert status == 200 and body["task_status"] == "completed", body
+
+
+def test_a_resent_correction_already_applied_is_replayed_not_held(client, on, db):
+    skipped = record(client, "skipped", "corr-skip-0005")
+    status, body = correct(db, skipped.json()["completion"]["id"], "done")   # no change yet: applied
+    assert status == 200, body
+    change(client)
+    status, body = correct(db, skipped.json()["completion"]["id"], "done")   # the same correction id, resent
+    assert status == 200 and body["replayed"] is True, body
+
+
+@pytest.mark.parametrize("dose_rules", [True, False], ids=["c58_on", "c58_off"])
+def test_a_refused_dose_never_becomes_given_past_the_hold(client, on, db, monkeypatch, dose_rules):
+    """C58 on: refused to given is not a correction at all (void and record it again, which completing holds). C58
+    off: the correction is allowed, and now meets the hold."""
+    from core import care_dose_outcomes
+    if dose_rules:
+        monkeypatch.setenv(care_dose_outcomes.ENV, "1")
+    else:
+        monkeypatch.delenv(care_dose_outcomes.ENV, raising=False)
+    db.tasks.update_one({"id": "t_c"}, {"$set": {"category": "medication", "title": "Bute"}})
+    change(client)
+    refused = record(client, "refused", "corr-dose-0001")   # after the change: refusing is never held
+    assert refused.status_code == 200, refused.text
+    status, body = correct(db, refused.json()["completion"]["id"], "done")
+    code = "care_dose_correction_by_void" if dose_rules else "instruction_review_required"
+    assert status == 409 and body["detail"]["code"] == code, body
+    assert db.tasks.find_one({"id": "t_c"})["status"] != "completed"
+
+
+# ---------------- the other ways a task settles as done (each meets the hold through complete_task) ----------------
+
+def test_bulk_completion_is_held_row_by_row(client, on, db):
+    change(client)
+    r = client.post("/api/tasks/bulk-complete", headers=h("groom_c"),
+                    json={"items": [{"task_id": "t_c", "client_completion_id": "corr-bulk-0001", "outcome": "done"}]})
+    assert r.status_code == 200, r.text
+    row = r.json()["results"][0]
+    assert row["ok"] is False and row["error"]["code"] == "instruction_review_required", row
+    assert db.tasks.find_one({"id": "t_c"})["status"] != "completed"
+
+
+def test_voiding_and_recording_again_as_done_is_held(client, on, db):
+    skipped = record(client, "skipped", "corr-skip-0006")
+    change(client)
+    r = client.post("/api/tasks/t_c/void", headers=h("groom_c"), json={"reason": "Wrong outcome"})
+    assert r.status_code == 200, r.text
+    again = record(client, "done", "corr-done-0003")
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "instruction_review_required", again.text

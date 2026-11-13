@@ -288,6 +288,7 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
     assert sorted(writers) == ["core/care_capability_matrix.py", "core/care_instruction_reviews.py",
                                "core/care_ledger_turnout.py", "core/care_notice_configuration.py",
                                "core/care_rehab_limits.py",
+                               "core/care_task_outcomes.py",     # a correction to done asks the hold, as completing does
                                "core/horse_merge_preview.py",    # reads whether reviews are on; writes nothing
                                "core/horse_merge_registry.py",   # a name in a list of collections writes nothing
                                "core/horse_merge_run.py",        # a care plan brought across: through record_change
@@ -297,6 +298,8 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
     for path in ("routes/care.py", "task_engine.py"):   # completion only asks; it never writes a need
         text = (BACKEND / path).read_text()
         assert "care_instruction_reviews.require_reviewed(" in text and "REVIEWS" not in text
+    outcomes_text = (BACKEND / "core/care_task_outcomes.py").read_text()
+    assert "cir.require_reviewed(" in outcomes_text and "REVIEWS" not in outcomes_text
     for path in ("routes/care_lifecycle.py", "routes/horse_ledger.py", "core/care_ledger_turnout.py",
                  "core/care_rehab_limits.py"):
         assert "cir.after_write(" in (BACKEND / path).read_text() and "REVIEWS" not in (BACKEND / path).read_text()
