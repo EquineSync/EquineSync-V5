@@ -260,13 +260,16 @@ function SubscriptionBillingWorkspace() {
     launchStorePurchase(storeTierParam);
   }, [loading, storeTierParam, nativeShell, launchStorePurchase, setParams]);
 
-  const payReinstatementFee = useCallback(async () => {
+  // scope "own" pays the fee on a manager's own plan; with none the server picks the caller's account, as it does
+  // for the debt it showed them.
+  const payReinstatementFee = useCallback(async (scope) => {
     const current = capture();
     if (!current()) return;
-    setBusyAction("reinstatement-fee");
+    setBusyAction(scope === "own" ? "reinstatement-fee:own" : "reinstatement-fee");
     try {
       const { data } = await api.post("/subscriptions/reinstatement-fee/checkout", {
         origin_url: window.location.origin,
+        ...(scope === "own" ? { scope: "own" } : {}),
       }, requestConfig);
       if (current()) window.location.assign(data.url);
     } catch (e) {
@@ -360,6 +363,16 @@ function SubscriptionBillingWorkspace() {
             </div>
           </Card>
         )}
+        {/* #960: a plan of their own that ended owing is theirs to see and pay. No plan is offered on this view. */}
+        <SubscriptionDebtCard
+          debt={me.debt || null}
+          loaded
+          nativeShell={nativeShell}
+          busy={busyAction === "reinstatement-fee"}
+          returnedFromPayment={params.get("reinstatement") === "paid"}
+          onPayFee={() => payReinstatementFee()}
+          plansHere={false}
+        />
         <OwnNoPlanCard
           account={me.account}
           planName={plans.find((p) => p.tier_code === me.account.plan_awaiting_payment)?.name}
@@ -373,7 +386,10 @@ function SubscriptionBillingWorkspace() {
   }
   // A manager's own plan, shown beside the barn's only when there is one and it is a different account. A barn owner
   // whose barn is their own workspace gets the same row from both reads: one plan, so one card.
-  const ownPlan = ownMe?.account?.scope === "own" && ownMe.barn_id !== me?.barn_id ? ownMe.subscription || null : null;
+  const ownIsAnotherAccount = ownMe?.account?.scope === "own" && ownMe.barn_id !== me?.barn_id;
+  const ownPlan = ownIsAnotherAccount ? ownMe.subscription || null : null;
+  // #960: what a manager's own ended plan still owes, shown and paid apart from the barn's.
+  const ownDebt = ownIsAnotherAccount ? ownMe.debt || null : null;
   // Gate 7: pilot/free and founder-managed (manual/comped) access is not a
   // Stripe subscription, so the Stripe portal is offered only for a paid one.
   const manualOrFreeSubscription = Boolean(
@@ -447,8 +463,23 @@ function SubscriptionBillingWorkspace() {
         nativeShell={nativeShell}
         busy={busyAction === "reinstatement-fee"}
         returnedFromPayment={params.get("reinstatement") === "paid"}
-        onPayFee={payReinstatementFee}
+        onPayFee={() => payReinstatementFee()}
+        plansHere={!ownOnly}
       />
+      {ownDebt && (
+        <div data-testid="subscription-own-debt">
+          <SubscriptionDebtCard
+            debt={ownDebt}
+            loaded
+            nativeShell={nativeShell}
+            busy={busyAction === "reinstatement-fee:own"}
+            returnedFromPayment={false}
+            onPayFee={() => payReinstatementFee("own")}
+            title="Balance on your own previous plan"
+            plansHere={false}
+          />
+        </div>
+      )}
 
       {/* RESUME CTA — primary placement when the subscription is canceled,
           past_due, unpaid, or incomplete_expired. Soft-warn, not blocking. */}

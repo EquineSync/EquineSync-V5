@@ -8,7 +8,11 @@ import { NATIVE_BALANCE_NOTE } from "../lib/nativeShell";
 import { formatCents } from "../lib/subscriptionBilling";
 import { Card } from "./Primitives";
 
-export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, returnedFromPayment, onPayFee }) {
+// `title` names whose balance it is when the page shows more than one (a manager's own plan beside the barn's).
+// `plansHere` is false where the page offers no plan to choose (someone reading only their own plan): the fee line
+// then makes no promise about buttons that are not there.
+export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, returnedFromPayment, onPayFee,
+  title = "Balance on your previous subscription", plansHere = true }) {
   if (nativeShell) {
     if (!debt) return null;
     return (
@@ -55,7 +59,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
           <AlertTriangle className="w-4 h-4 text-equine-clay" />
         </div>
         <div className="flex-1 min-w-[220px] space-y-2">
-          <div className="font-display text-xl text-equine-ink">Balance on your previous subscription</div>
+          <div className="font-display text-xl text-equine-ink" data-testid="subscription-debt-title">{title}</div>
           {returnedFromPayment && !fee && (
             <p className="text-[13.5px] text-equine-ink leading-relaxed" data-testid="subscription-debt-fee-paid">
               Your reinstatement fee is paid.
@@ -68,7 +72,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
           )}
           {fee > 0 && !debt.fee_only && (
             <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee-on-plan">
-              A {feeName} is added when you choose a plan below.{unconfirmed ? " The exact amount shows at checkout." : ""}{taxNote}
+              A {feeName} is added when you {plansHere ? "choose a plan below" : "next choose a plan"}.{unconfirmed ? " The exact amount shows at checkout." : ""}{taxNote}
             </p>
           )}
           {fee > nextFee && !unconfirmed && (

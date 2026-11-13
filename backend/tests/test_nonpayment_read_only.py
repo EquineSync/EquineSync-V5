@@ -2682,12 +2682,75 @@ def test_the_fee_route_is_try_again_while_another_checkout_holds_the_fee(monkeyp
     assert response.status_code == 503 and "Nothing was charged" in response.json()["detail"]
 
 
-def test_the_fee_route_refuses_someone_who_may_not_bill_the_barn(monkeypatch):
+@pytest.mark.parametrize("user, status", [
+    ({"id": "rider-1", "barn_id": "barn-dunning-1", "role": "rider"}, 403),                           # no age on record
+    ({"id": "trainer-9", "barn_id": "barn-dunning-1", "role": "trainer", "minor_status": "adult"}, 409),
+    ({"id": "groom-9", "barn_id": "barn-dunning-1", "role": "groom", "minor_status": "adult"}, 409),
+], ids=["rider with no age", "trainer", "groom"])
+def test_the_fee_route_never_sells_the_barns_fee_to_someone_who_does_not_manage_it(monkeypatch, user, status):
+    """They are answered for their own account, which owes nothing: the barn's fee is not offered, claimed or sold."""
     db, fee = _owing_with_pending_fee(monkeypatch)
     _resubscribe(db)
-    user = {"id": "rider-1", "barn_id": "barn-dunning-1", "role": "rider"}
     response = _on_the_routes(monkeypatch, db, user).post(FEE_ROUTE, json={"origin_url": ORIGIN})
-    assert response.status_code == 403 and _sessions_made() == []
+    assert response.status_code == status and _sessions_made() == [] and _marker(db) is None
+    assert db.subscriptions.rows[0]["dunning_fee_invoice_item_id"] == fee
+
+
+def _their_own_plan_owes(monkeypatch, role, standing_in="barn-facility"):
+    """The same debt on a person's OWN account: a plan of theirs was restricted and cancelled owing its fee, and they
+    hold a live plan again. They stand in a facility, which has a Stripe customer of its own."""
+    from core.billing_workspace import personal_workspace_id
+
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _resubscribe(db)
+    person = {"id": "owner-1", "role": role, "barn_id": standing_in, "minor_status": "adult"}
+    own = personal_workspace_id(person)
+    for collection in vars(db).values():
+        for row in getattr(collection, "rows", []):
+            for key, value in list(row.items()):
+                if value == "barn-dunning-1":
+                    row[key] = own
+    db.barns.rows[0].update(owner_user_id="owner-1", billing_scope="standalone_individual_owner",
+                            account_type="individual_owner")
+    db.users.rows[0].update(role=role, barn_id=standing_in)
+    db.barns.rows.append({"id": standing_in, "status": "active", "stripe_customer_id": "cus_facility"})
+    db.barn = type(db.barns)([])   # the older barn-profile collection, which the own-account view also reads
+    return db, person, own, fee
+
+
+@pytest.mark.parametrize("role", ["trainer", "service_provider", "rider", "horse_owner", "groom"])
+def test_a_person_sees_and_pays_the_fee_on_their_own_plan_from_inside_a_facility(monkeypatch, role):
+    """Lead, 13 Nov 2026: a personal plan can end owing a fee like any other (dunning has no exemption for one on
+    its buyer's own account), so whoever owes must be able to see it and pay it. Before this the fee route resolved
+    the facility they stand in and answered 403, while GET /subscriptions/me showed them the debt."""
+    db, person, own, fee = _their_own_plan_owes(monkeypatch, role)
+    client = _on_the_routes(monkeypatch, db, person)
+    seen = client.get("/api/subscriptions/me").json()
+    assert seen["barn_id"] == own and seen["debt"]["fee_only"] is True
+    assert seen["debt"]["fee_next_cents"] == dunning.REINSTATEMENT_FEE_CENTS
+    response = client.post(FEE_ROUTE, json={"origin_url": ORIGIN})
+    assert response.status_code == 200, response.text
+    params = _sessions_made()[0]
+    assert params["mode"] == "payment" and len(params["line_items"]) == 1
+    # Their own account's customer and debt, never the facility's.
+    assert params["customer"] == "cus_dunning_1"
+    assert params["payment_intent_data"]["metadata"] == {"barn_id": own, "dunning_fee_for": "sub_dunning_1"}
+    assert params["metadata"]["barn_id"] == own and params["metadata"]["owner_user_id"] == "owner-1"
+
+
+def test_a_manager_pays_the_fee_on_their_own_plan_only_by_asking_for_it(monkeypatch):
+    """Like the portal: with no scope a manager's request is the barn's, which here owes nothing; "own" is theirs."""
+    db, person, own, fee = _their_own_plan_owes(monkeypatch, "barn_manager")
+    client = _on_the_routes(monkeypatch, db, person)
+    assert "debt" not in client.get("/api/subscriptions/me").json()
+    assert client.get("/api/subscriptions/me", params={"scope": "own"}).json()["debt"]["fee_only"] is True
+    barns = client.post(FEE_ROUTE, json={"origin_url": ORIGIN})
+    assert barns.status_code == 409 and _sessions_made() == [] and _marker(db) is None
+    mistyped = client.post(FEE_ROUTE, json={"origin_url": ORIGIN, "scope": "barn"})
+    assert mistyped.status_code == 422 and _sessions_made() == [] and _marker(db) is None
+    theirs = client.post(FEE_ROUTE, json={"origin_url": ORIGIN, "scope": "own"})
+    assert theirs.status_code == 200, theirs.text
+    assert _sessions_made()[0]["payment_intent_data"]["metadata"]["barn_id"] == own
 
 
 def test_the_fee_route_refuses_a_minor_and_a_bad_origin(monkeypatch):

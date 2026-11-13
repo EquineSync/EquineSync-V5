@@ -161,6 +161,7 @@ class PortalBody(BaseModel):
 
 class FeeCheckoutBody(BaseModel):
     origin_url: str                   # frontend origin for success/cancel URLs
+    scope: Optional[str] = None       # "own": the fee on a manager's own plan, not the barn's (_billing_account)
 
 
 def _plan_to_public(plan: dict) -> dict:
@@ -989,11 +990,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/subscriptions/reinstatement-fee/checkout")
     async def reinstatement_fee_checkout(body: FeeCheckoutBody, user=Depends(get_current_user)):
         """Sells the fee and nothing else, so the button that says so can't do anything different. A store plan is
-        no obstacle: this is not a second plan."""
+        no obstacle: this is not a second plan.
+
+        The account is the one GET /subscriptions/me shows the debt for (_billing_account): the barn for its
+        management, and for anyone else, or a manager asking for "own", their own account. A personal plan can end
+        owing a fee like any other, and the barn its buyer stands in is never theirs to pay for."""
         from core.billing_access import require_not_minor
         from core.dunning import CheckoutFeeUnavailable, claim_checkout_fee, release_checkout_fee
         require_not_minor(user)
-        barn = await _resolve_barn(db, user)
+        barn, _subscription, _own = await _billing_account(db, user, _billing_scope(body.scope))
         await _require_may_bill(db, user, barn)
         normalized_origin = _validate_origin_or_400((body.origin_url or "").rstrip("/"))
         is_live_session = _require_stripe_session_guard("checkout")

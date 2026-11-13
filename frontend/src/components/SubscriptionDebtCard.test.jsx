@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import SubscriptionBilling from "../pages/SubscriptionBilling";
@@ -177,5 +177,80 @@ describe("after paying the fee", () => {
     view(PAID);
     expect(await screen.findByTestId("subscription-debt-fee-paid")).toHaveTextContent("Your reinstatement fee is paid.");
     expect(screen.getByTestId("subscription-debt-balance")).toHaveTextContent("$120");
+  });
+});
+
+// #960, lead 13 Nov 2026: a personal plan can end owing like any other, so whoever owes sees it and can pay it.
+describe("a plan of the person's own that ended owing", () => {
+  const OWN = { scope: "own", in_barn: true, plan_awaiting_payment: null };
+  const FEE_ONLY = { fee_cents: 5000, fee_next_cents: 5000, balance_cents: 0, invoice_urls: [], fee_only: true };
+  const answerOwn = ({ mine, own }) => {
+    api.get.mockImplementation((path, config) => Promise.resolve({ data: path === "/billing/plans" ? PLANS
+      : path === "/subscriptions/me" ? (config?.params?.scope === "own" ? own : mine)
+        : { plan_tier_code: "starter_barn", usage: {}, limits: {} } }));
+  };
+  const withAssign = async (run) => {
+    const location = window.location;
+    delete window.location;
+    window.location = { ...location, origin: "http://localhost", assign: jest.fn() };
+    api.post.mockResolvedValue({ data: { url: "https://provider.invalid/fee" } });
+    try { await run(); } finally { window.location = location; }
+  };
+
+  test("a trainer with no plan now sees the unpaid invoice and its link, above the no-plan card", async () => {
+    mockUser = { id: "t1", barn_id: "barn-a", role: "trainer", minor_status: "adult" };
+    answerOwn({ mine: { barn_id: "acct_owner_t1", subscription: null, account: OWN,
+      debt: { fee_cents: 5000, fee_next_cents: 5000, balance_cents: 5999, invoice_urls: ["https://invoice.invalid/1"], fee_only: false } } });
+    view();
+    expect(await screen.findByTestId("subscription-debt-balance")).toHaveTextContent("$59.99 in unpaid invoices is still owed.");
+    expect(screen.getByTestId("subscription-pay-invoice-0")).toHaveAttribute("href", "https://invoice.invalid/1");
+    // No plan is offered on this view, so the fee line promises no button below.
+    expect(screen.getByTestId("subscription-debt-fee-on-plan")).toHaveTextContent("A $50 reinstatement fee is added when you next choose a plan.");
+    expect(screen.getByTestId("subscription-own-no-plan")).toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-pay-fee-btn")).not.toBeInTheDocument();
+  });
+
+  test("a trainer with a live plan of their own pays the fee, and the request names no barn or scope", async () => {
+    mockUser = { id: "t1", barn_id: "barn-a", role: "trainer", minor_status: "adult" };
+    answerOwn({ mine: { barn_id: "acct_owner_t1", subscription: { ...LIVE, plan_tier_code: "trainer_no_lesson" }, account: OWN, debt: FEE_ONLY } });
+    await withAssign(async () => {
+      view();
+      await userEvent.click(await screen.findByRole("button", { name: "Pay the $50 reinstatement fee" }));
+      expect(api.post).toHaveBeenCalledWith("/subscriptions/reinstatement-fee/checkout", { origin_url: "http://localhost" }, expect.anything());
+      await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("https://provider.invalid/fee"));
+    });
+  });
+
+  test("a trainer who owes nothing sees no balance card", async () => {
+    mockUser = { id: "t1", barn_id: "barn-a", role: "trainer", minor_status: "adult" };
+    answerOwn({ mine: { barn_id: "acct_owner_t1", subscription: null, account: OWN } });
+    view();
+    expect(await screen.findByTestId("subscription-own-no-plan")).toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-debt-card")).not.toBeInTheDocument();
+  });
+
+  test("a manager sees their own plan's balance apart from the barn's, and its button pays their own", async () => {
+    answerOwn({ mine: { barn_id: "barn-a", subscription: LIVE, account: { scope: "barn" } },
+      own: { barn_id: "acct_owner_adult-a", subscription: { ...LIVE, plan_tier_code: "trainer_no_lesson" }, account: OWN, debt: FEE_ONLY } });
+    await withAssign(async () => {
+      view();
+      const own = await screen.findByTestId("subscription-own-debt");
+      expect(within(own).getByTestId("subscription-debt-title")).toHaveTextContent("Balance on your own previous plan");
+      // The barn owes nothing, so the only balance card is their own.
+      expect(screen.getAllByTestId("subscription-debt-card")).toHaveLength(1);
+      await userEvent.click(within(own).getByRole("button", { name: "Pay the $50 reinstatement fee" }));
+      expect(api.post).toHaveBeenCalledWith("/subscriptions/reinstatement-fee/checkout",
+        { origin_url: "http://localhost", scope: "own" }, expect.anything());
+    });
+  });
+
+  test("a barn owner whose barn is their own workspace sees one balance card, not the same balance twice", async () => {
+    mockUser = { id: "adult-a", barn_id: "acct_owner_adult-a", role: "barn_owner", minor_status: "adult" };
+    const same = { barn_id: "acct_owner_adult-a", subscription: LIVE, debt: FEE_ONLY };
+    answerOwn({ mine: { ...same, account: { scope: "barn" } }, own: { ...same, account: OWN } });
+    view();
+    await screen.findByRole("button", { name: "Pay the $50 reinstatement fee" });
+    expect(screen.getAllByTestId("subscription-debt-card")).toHaveLength(1);
+    expect(screen.queryByTestId("subscription-own-debt")).not.toBeInTheDocument();
   });
 });
