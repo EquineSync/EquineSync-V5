@@ -114,6 +114,9 @@ async def _ensure_indexes(db) -> None:
     # One brought-across change per merge, whatever the workers do: a second insert fails (core/horse_merge_run).
     await db[CHANGES].create_index([("horse_id", 1), ("barn_id", 1), ("source_id", 1)], unique=True, name="cic_merge_once",
                                    partialFilterExpression={"source": "merge_care_plan"})
+    # And across barns: a kept horse that moves barns between two workers' reads gets one, not one in each.
+    await db[CHANGES].create_index([("source_id", 1)], unique=True, name="cic_merge_once_any_barn",
+                                   partialFilterExpression={"source": "merge_care_plan"})
     await db[CHANGES].create_index([("horse_id", 1), ("barn_id", 1), ("version", 1)], unique=True,
                                    name="cic_horse_barn_version_unique")
     await db[REVIEWS].create_index([("horse_id", 1), ("barn_id", 1), ("worker_id", 1), ("version", 1)], unique=True,

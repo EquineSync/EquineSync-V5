@@ -1,0 +1,114 @@
+"""The merge journal's two lookups for Care's hold after a merge (design B, approved by the lead 13 Nov 2026):
+``horse_merge_run.moved_from`` (which profiles a row was moved off, oldest run first) and ``moved_out_of`` (which rows
+runs moved off a profile), with their indexes.
+
+Real application, test DB, behind HLC_FEATURES=merge_moves_records: two real runs through the preview, merge and
+continue routes, S into K and then K into L, so a row moved twice names both profiles in order."""
+from __future__ import annotations
+
+import asyncio
+import os
+
+import pytest
+
+from core import hlc_features, horse_merge_run as run_module
+from core.auth import create_token
+
+BARN = "barn_mjl"
+
+
+def _headers(uid="mjl_admin", role="admin"):
+    return {"Authorization": f"Bearer {create_token(uid, role, BARN)}"}
+
+
+@pytest.fixture(autouse=True)
+def switched_on(monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, "merge_moves_records")
+
+
+def _seed(db):
+    db.barns.insert_one({"id": BARN, "name": "Journal Lookups", "status": "active", "timezone": "America/Denver"})
+    db.users.insert_one({"id": "mjl_admin", "email": "mjl_admin@example.test", "full_name": "mjl_admin", "role": "admin",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "adult"})
+    db.horses.insert_many([{"id": h, "barn_id": BARN, "name": name, "status": "active"}
+                           for h, name in (("h_s", "Comet"), ("h_k", "comet"), ("h_l", "COMET"))])
+    db.tasks.insert_many([{"id": "t_s", "barn_id": BARN, "linked_horse_ids": ["h_s"], "status": "pending"},
+                          {"id": "t_k", "barn_id": BARN, "linked_horse_ids": ["h_k"], "status": "pending"},
+                          {"id": "t_l", "barn_id": BARN, "linked_horse_ids": ["h_l"], "status": "pending"}])
+    db.medications.insert_one({"id": "m_s", "barn_id": BARN, "horse_id": "h_s", "name": "Bute"})
+
+
+def _merge(client, target, source):
+    version = client.get(f"/api/horses/{target}/merge-preview?source_horse_id={source}", headers=_headers()).json()["version"]
+    made = client.post(f"/api/horses/{target}/merge", headers=_headers(),
+                       json={"source_horse_id": source, "reason": "Entered twice", "preview_version": version})
+    assert made.status_code == 200, made.text
+    run = made.json()["run"]
+    for _ in range(20):
+        if run["state"] != "running":
+            break
+        run = client.post(f"/api/horses/{target}/merge-runs/{run['id']}/continue", headers=_headers()).json()
+    assert run["state"] == "completed", run
+
+
+async def _with_motor(db_name, call):
+    from motor.motor_asyncio import AsyncIOMotorClient
+    motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+    try:
+        return await call(motor[db_name])
+    finally:
+        motor.close()
+
+
+def _ask(db, call):
+    return asyncio.run(_with_motor(db.name, call))
+
+
+def test_a_row_moved_twice_names_both_profiles_oldest_first(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _merge(client, "h_k", "h_s")                                          # S into K
+    _merge(client, "h_l", "h_k")                                          # then K into L
+    ids = {t["id"]: t["_id"] for t in db.tasks.find({}, {"id": 1})}
+    assert db.tasks.find_one({"id": "t_s"})["linked_horse_ids"] == ["h_l"]
+    found = _ask(db, lambda mdb: run_module.moved_from(mdb, "tasks", [ids["t_s"], ids["t_k"], ids["t_l"], ids["t_s"]]))
+    assert found == {ids["t_s"]: ["h_s", "h_k"], ids["t_k"]: ["h_k"]}    # never moved: left out; asked twice: once
+    assert _ask(db, lambda mdb: run_module.moved_from(mdb, "medications", [ids["t_s"]])) == {}   # its collection only
+    assert _ask(db, lambda mdb: run_module.moved_from(mdb, "tasks", [])) == {}
+
+
+def test_the_rows_moved_off_a_profile_by_collection(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _merge(client, "h_k", "h_s")
+    _merge(client, "h_l", "h_k")
+    ids = {t["id"]: t["_id"] for t in db.tasks.find({}, {"id": 1})}
+    med = db.medications.find_one({"id": "m_s"})["_id"]
+    off_s = _ask(db, lambda mdb: run_module.moved_out_of(mdb, "h_s", ["tasks", "medications", "task_templates"]))
+    assert off_s == {"tasks": [ids["t_s"]], "medications": [med], "task_templates": []}
+    off_k = _ask(db, lambda mdb: run_module.moved_out_of(mdb, "h_k", ["tasks", "medications"]))
+    assert sorted(off_k["tasks"]) == sorted([ids["t_s"], ids["t_k"]]) and off_k["medications"] == [med]
+    assert _ask(db, lambda mdb: run_module.moved_out_of(mdb, "h_l", ["tasks"])) == {"tasks": []}   # never a source
+    assert _ask(db, lambda mdb: run_module.moved_out_of(mdb, "h_s", [])) == {}
+
+
+def test_a_row_left_behind_is_not_moved(client, isolated_app_database):
+    """Only rows journalled "moved" count: a row a run journalled "left" stayed on the old profile."""
+    db = isolated_app_database
+    _seed(db)
+    _merge(client, "h_k", "h_s")
+    run = db.horse_merge_runs.find_one({"source_horse_id": "h_s"})
+    db.horse_merge_move_items.insert_one({"merge_id": run["merge_id"], "barn_id": BARN, "collection": "tasks",
+                                          "row_id": "kept_back", "id": "i_left", "state": "left", "changes": []})
+    assert _ask(db, lambda mdb: run_module.moved_from(mdb, "tasks", ["kept_back"])) == {}
+    assert "kept_back" not in _ask(db, lambda mdb: run_module.moved_out_of(mdb, "h_s", ["tasks"]))["tasks"]
+
+
+def test_the_lookups_have_their_indexes(isolated_app_database):
+    db = isolated_app_database
+    _ask(db, run_module.ensure_indexes)
+    items = {i["name"]: i for i in db.horse_merge_move_items.list_indexes()}
+    runs = {i["name"]: i for i in db.horse_merge_runs.list_indexes()}
+    assert list(items["horse_merge_items_moved"]["key"].items()) == [("collection", 1), ("row_id", 1), ("state", 1)]
+    assert list(runs["horse_merge_runs_source"]["key"].items()) == [("source_horse_id", 1)]
