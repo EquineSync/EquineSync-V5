@@ -20,6 +20,12 @@ from backend.tests.test_build_next_15a_today_pulse_contract import FakeDb, _memb
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _switched(barn_id: str, role: str, *, home):
+    """The person as core.auth.get_current_user leaves them once X-Active-Barn named ``barn_id``
+    (core.active_barn.apply_active_barn): that barn and that membership's role, the home barn and role kept aside."""
+    return {"id": "u_multi", "barn_id": barn_id, "role": role, "home_barn_id": home[0], "home_role": home[1]}
+
+
 def _owner_user(role: str = "horse_owner"):
     return {"id": f"u_{role}", "role": role, "barn_id": "barn_a"}
 
@@ -154,7 +160,7 @@ def test_visibility_policy_denies_global_manager_on_requested_owner_only_members
         asyncio.run(
             pulse._resolve_visibility_policy_barn(
                 db,
-                {"id": "u_multi", "role": "barn_manager"},
+                _switched("barn_owner_only", "horse_owner", home=("barn_manager", "barn_manager")),
                 account_id="barn_owner_only",
             )
         )
@@ -179,7 +185,7 @@ def test_visibility_policy_allows_membership_manager_even_when_global_role_is_ow
     barn_id = asyncio.run(
         pulse._resolve_visibility_policy_barn(
             db,
-            {"id": "u_multi", "role": "horse_owner"},
+            _switched("barn_manager", "barn_manager", home=("barn_owner", "horse_owner")),
             account_id="barn_manager",
         )
     )
@@ -223,7 +229,7 @@ def test_today_pulse_uses_requested_owner_only_membership_role_not_global_manage
     body = asyncio.run(
         build_today_pulse(
             db,
-            {"id": "u_multi", "role": "barn_manager"},
+            _switched("barn_owner_only", "horse_owner", home=("barn_manager", "barn_manager")),
             account_id="barn_owner_only",
         )
     )
@@ -261,7 +267,7 @@ def test_today_pulse_uses_requested_manager_membership_role_not_global_owner_rol
     body = asyncio.run(
         build_today_pulse(
             db,
-            {"id": "u_multi", "role": "horse_owner"},
+            _switched("barn_manager", "barn_manager", home=("barn_owner", "horse_owner")),
             account_id="barn_manager",
         )
     )
@@ -290,3 +296,29 @@ def test_visibility_policy_settings_ui_is_count_only_and_manager_gated():
     assert "alert details" in settings
     assert "open_alerts" not in settings
     assert "urgent_alerts" not in settings
+
+
+def test_a_named_account_that_is_not_the_active_barn_is_not_found_for_either_pulse_read():
+    """Lead, 13 Nov 2026: a read that names an account is served only from the request's active barn, under the role
+    core.auth decided. A manager at home naming the barn where they are only an owner, without switching to it, gets
+    the generic 404 a non-member gets, from both the policy and the pulse; so does a barn they hold no row in."""
+    db = FakeDb(
+        account_memberships=[
+            _membership(id="m_manager", account_id="barn_manager", barn_id="barn_manager", user_id="u_multi", role="barn_manager", is_primary=True),
+            _membership(id="m_owner", account_id="barn_owner_only", barn_id="barn_owner_only", user_id="u_multi", role="horse_owner", relationship_type="owner", is_primary=False),
+        ],
+        barns=[{"id": "barn_manager", "status": "active"}, {"id": "barn_owner_only", "status": "active"}],
+    )
+    at_home = {"id": "u_multi", "barn_id": "barn_manager", "role": "barn_manager", "home_barn_id": "barn_manager",
+               "home_role": "barn_manager"}
+    from starlette.exceptions import HTTPException as AnyHTTPException   # the base of FastAPI's, raised by either path
+    answers = []
+    for named in ("barn_owner_only", "barn_nowhere"):
+        for read in (pulse._resolve_visibility_policy_barn, build_today_pulse):
+            try:
+                asyncio.run(read(db, dict(at_home), account_id=named))
+            except AnyHTTPException as exc:
+                answers.append((exc.status_code, exc.detail))
+            else:
+                answers.append("served")
+    assert answers == [(404, "Resource not found")] * 4

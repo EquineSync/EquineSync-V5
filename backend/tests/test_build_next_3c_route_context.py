@@ -95,14 +95,18 @@ def test_requested_membership_account_selects_matching_facility():
         _membership(id="am_b", account_id="barn_b", barn_id="barn_b", is_primary=False),
     ]
 
-    filt = asyncio.run(account_barn_filter(
-        FakeDb(rows),
-        {"id": "u_1", "role": "horse_owner", "barn_id": "barn_a"},
-        account_id="barn_b",
-        extra={"status": "active"},
-    ))
-
+    # Lead, 13 Nov 2026: the read follows the request's active barn (core.auth decided it from X-Active-Barn).
+    switched = {"id": "u_1", "role": "horse_owner", "barn_id": "barn_b", "home_barn_id": "barn_a",
+                "home_role": "horse_owner"}
+    filt = asyncio.run(account_barn_filter(FakeDb(rows), switched, account_id="barn_b", extra={"status": "active"}))
     assert filt == {"status": "active", "barn_id": "barn_b"}
+
+    # Naming barn_b without switching to it no longer chooses it: the generic 404, as for a barn with no row at all.
+    at_home = {"id": "u_1", "role": "horse_owner", "barn_id": "barn_a", "home_barn_id": "barn_a", "home_role": "horse_owner"}
+    for named in ("barn_b", "barn_missing"):
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(account_barn_filter(FakeDb(rows), dict(at_home), account_id=named, extra={"status": "active"}))
+        assert (exc.value.status_code, exc.value.detail) == (404, "Resource not found")
 
 
 def test_unknown_requested_account_returns_generic_404():
@@ -178,7 +182,10 @@ def test_selected_active_facility_read_survives_disabled_legacy_barn():
 
     barn_id = asyncio.run(resolve_read_facility_barn_id(
         FakeDb(rows, barns=barns),
-        {"id": "u_1", "role": "horse_owner", "barn_id": "barn_disabled"},
+        # As core.auth.get_current_user leaves the person once X-Active-Barn named barn_active (lead, 13 Nov 2026: a
+        # read is served only from the request's active barn; naming any other account answers the generic 404).
+        {"id": "u_1", "role": "horse_owner", "barn_id": "barn_active", "home_barn_id": "barn_disabled",
+         "home_role": "horse_owner"},
         account_id="barn_active",
     ))
 

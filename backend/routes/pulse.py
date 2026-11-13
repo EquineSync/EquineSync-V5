@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from core.account_route_context import active_read_account
 from core.account_context import (
     is_facility_context,
     is_individual_owner_context,
@@ -149,11 +150,12 @@ def _require_visibility_policy_manager(context: Dict[str, Any]) -> None:
 
 
 async def _resolve_visibility_policy_barn(db, user: Dict[str, Any], account_id: Optional[str] = None) -> str:
-    context = await resolve_active_context(db, user, requested_account_id=account_id)
+    # The request's active barn, under the role core.auth decided (lead, 13 Nov 2026): never another account's.
+    context = await resolve_active_context(db, user, requested_account_id=active_read_account(user, account_id))
     active = context.get("active_context")
     if not is_facility_context(active):
         raise HTTPException(404, "Facility context not found.")
-    _require_visibility_policy_manager(active)
+    _require_visibility_policy_manager({**active, "role": user.get("role")})
     barn_id = active.get("barn_id") or active.get("account_id")
     if await _facility_disabled(db, barn_id):
         raise HTTPException(403, "Facility unavailable.")
@@ -332,7 +334,9 @@ async def build_today_pulse(
     This is kept separate from the FastAPI route so focused tests can exercise
     the contract without needing a live server.
     """
-    context = await resolve_active_context(db, user, requested_account_id=account_id)
+    # The request's active barn, under the role core.auth decided (lead, 13 Nov 2026): a named account that is not
+    # that barn answers the generic 404, and the context row never supplies a barn or a role of its own.
+    context = await resolve_active_context(db, user, requested_account_id=active_read_account(user, account_id))
     active = context.get("active_context")
     platform_role = context.get("platform_role")
     role = _clean(user.get("role"))
@@ -356,7 +360,7 @@ async def build_today_pulse(
         barn_id = active.get("barn_id") or active.get("account_id")
         if await _facility_disabled(db, barn_id):
             raise HTTPException(403, "Facility unavailable.")
-        effective_role = _clean(active.get("role"))
+        effective_role = _clean(user.get("role"))
         scope.update({
             "kind": "facility",
             "account_id": active.get("account_id"),
