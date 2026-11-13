@@ -84,6 +84,10 @@ function ChangeList({ changes }) {
   );
 }
 
+// The approved words for a review item on a merged profile; urgency is said in words, not by colour alone.
+export const MERGED_LINE = "This profile's care instructions changed before it was merged. That change still applies to the work you have from it.";
+export const MERGED_URGENT = "Review it before you mark that work done.";
+
 function ReviewCard({ item, lead, onDone }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
@@ -111,16 +115,28 @@ function ReviewCard({ item, lead, onDone }) {
     }
   };
   const horseLink = `/horses/${encodeURIComponent(item.horse_id)}?tab=care#care-plan`;
+  // Design B (the lead, 13 Nov 2026): a profile merged into another whose change still applies to work that moved.
+  const merged = Boolean(item.merged_into);
   return (
     <li className={card} data-testid={`instruction-review-${item.horse_id}`}>
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <div className="text-equine-silver font-serif text-lg">{item.horse_name || "Horse"}</div>
+        {merged ? (
+          <span className="text-[12.5px] text-equine-inkMuted" data-testid={`instruction-review-merged-into-${item.horse_id}`}>
+            {item.merged_into.name ? `merged into ${item.merged_into.name}` : "merged into another horse"}
+          </span>
+        ) : null}
         {item.urgent ? (
           <span className="text-[11px] uppercase tracking-[0.16em] text-equine-clay" data-testid={`instruction-review-urgent-${item.horse_id}`}>
-            Urgent: review before marking this horse's tasks done
+            {merged ? "Urgent" : "Urgent: review before marking this horse's tasks done"}
           </span>
         ) : null}
       </div>
+      {merged ? (
+        <p className="text-[13px] text-equine-ink mt-1" data-testid={`instruction-review-merged-${item.horse_id}`}>
+          {item.urgent ? `${MERGED_LINE} ${MERGED_URGENT}` : MERGED_LINE}
+        </p>
+      ) : null}
       <p className="text-[12px] text-equine-inkMuted mt-1">
         {(item.changes || []).length > 1
           ? `${item.changes.length} changes since you last reviewed this horse. Version ${item.version} is current.`

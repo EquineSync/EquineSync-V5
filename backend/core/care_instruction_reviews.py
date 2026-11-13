@@ -53,7 +53,7 @@ import logging
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from fastapi import HTTPException
 from pymongo import ReturnDocument
@@ -209,15 +209,89 @@ async def _role_holders(db, barn_id: str, roles: List[str]) -> List[str]:
     return await _current_people(db, barn_id, ids, roles)
 
 
+# ---------------- design B: work a merge moved off a profile still follows its change ----------------
+# The lead's ruling of 13 Nov 2026. With HLC_FEATURES=merge_moves_records on, a merge moves a profile's open tasks
+# and its task templates to the kept horse, journalled by core/horse_merge_run. A task moved off profile S, or an
+# occurrence of a template moved off S, is still S's work: its worker is asked to review S's current change and held
+# on S's urgent one, as on a task of S's own. Off, no merge writes the journal, so nothing here is looked up.
+
+MOVED_WORK = ("tasks", "task_templates")
+
+
+def _moves_on() -> bool:
+    from core import horse_merge_preview
+    return horse_merge_preview.enabled()
+
+
+def _still_worked(now: datetime) -> Dict[str, Any]:
+    """A task moved off a profile keeps its worker on that profile while it is open, at any due date (a worker due in
+    ten days is asked now), or recorded in the last day, as ``_worked`` keeps one on the horse's own tasks."""
+    return {"$or": [{"status": {"$in": list(OPEN_TASK_STATUSES)}},
+                    {"status": {"$in": list(RECORDED_TASK_STATUSES)},
+                     "$or": [{"scheduled_at": {"$gte": (now - RECORDED_GRACE).isoformat()}},
+                             {"updated_at": {"$gte": (now - RECORDED_GRACE).isoformat()}}]}]}
+
+
+async def sources_of(db, barn_id: str, rows: Iterable[Mapping[str, Any]], collection: str = "tasks") -> Dict[str, List[str]]:
+    """{source profile id: [row id, ...]}: the merged profiles each of these rows (as stored, with ``_id``) came from,
+    by its own move or, for a task, its template's. ``barn_id`` is the rows' barn. Nothing is read with moves off."""
+    if not _moves_on():
+        return {}
+    from core import horse_merge_run as journal
+    rows = [r for r in rows if r.get("_id") is not None]
+    out: Dict[str, List[str]] = {}
+
+    def add(sources: Iterable[str], row: Mapping[str, Any]) -> None:
+        for source in sources:
+            named = out.setdefault(source, [])
+            if row.get("id") not in named:
+                named.append(row.get("id"))
+
+    own = await journal.moved_from(db, collection, [r["_id"] for r in rows], barn_id=barn_id) if rows else {}
+    templates: Dict[str, List[str]] = {}
+    if collection == "tasks":
+        names = [r["template_id"] for r in rows if isinstance(r.get("template_id"), str) and r["template_id"]]
+        templates = await journal.moved_from(db, "task_templates", names, barn_id=barn_id) if names else {}
+    for row in rows:
+        add(own.get(row["_id"], []), row)
+        add(templates.get(row.get("template_id"), []) if isinstance(row.get("template_id"), str) else [], row)
+    return out
+
+
+async def _moved_work(db, horse: Mapping[str, Any], now: datetime) -> List[Dict[str, Any]]:
+    """The tasks in the horse's barn that came from this merged profile and are still worked: moved off it, or an
+    occurrence of a template moved off it. Read by the journal's own ``_id``s."""
+    from core import horse_merge_run as journal
+    barn_id = horse["barn_id"]
+    moved = await journal.moved_out_of(db, horse["id"], MOVED_WORK)
+    clauses: List[Dict[str, Any]] = []
+    if moved["tasks"]:
+        clauses.append({"_id": {"$in": moved["tasks"]}})
+    if moved["task_templates"]:
+        names = [t["id"] for t in await db.task_templates.find(
+            {"_id": {"$in": moved["task_templates"]}, "barn_id": barn_id}, {"_id": 0, "id": 1}).to_list(None)
+                 if isinstance(t.get("id"), str) and t["id"]]
+        if names:
+            clauses.append({"template_id": {"$in": names}})
+    if not clauses:
+        return []
+    return await db.tasks.find(
+        {"barn_id": barn_id, "$and": [{"$or": clauses}, _still_worked(now)], "archived_at": {"$exists": False}},
+        {"_id": 0, "assignee_user_id": 1, "assignee_role": 1}).to_list(500)
+
+
 async def affected_workers(db, horse: Mapping[str, Any], now: Optional[datetime] = None) -> List[str]:
     """Current staff of the horse's barn on its open tasks due within the window: each task's assignee, and the
-    current holders of a role a task is assigned to. A suspended or departed person, or a custodian the owner
-    removed from the horse, is never asked."""
+    current holders of a role a task is assigned to. On a merged profile, also those on work a merge moved off it
+    (design B), at any due date. A suspended or departed person, or a custodian the owner removed from the horse,
+    is never asked."""
     from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
-    barn_id = horse["barn_id"]
+    barn_id, now = horse["barn_id"], now or _now()
     tasks = await db.tasks.find(
-        {"barn_id": barn_id, "linked_horse_ids": horse["id"], **_worked(now or _now()), "archived_at": {"$exists": False}},
+        {"barn_id": barn_id, "linked_horse_ids": horse["id"], **_worked(now), "archived_at": {"$exists": False}},
         {"_id": 0, "assignee_user_id": 1, "assignee_role": 1}).to_list(500)
+    if horse.get("lifecycle_state") == "merged" and _moves_on():
+        tasks += await _moved_work(db, horse, now)
     people = [t["assignee_user_id"] for t in tasks if isinstance(t.get("assignee_user_id"), str)]
     roles = sorted({t["assignee_role"] for t in tasks
                     if isinstance(t.get("assignee_role"), str) and t["assignee_role"] in STAFF_ASSIGNMENT_TARGET_ROLES})
@@ -520,7 +594,9 @@ async def _shown_changes(db, horse: Mapping[str, Any], worker_id: str, version: 
                                   {"_id": 0}).sort("version", -1).to_list(20)
 
 
-async def _my_horse_ids(db, user: Mapping[str, Any], barn_id: str, now: datetime) -> List[str]:
+async def _my_horse_ids(db, user: Mapping[str, Any], barn_id: str, now: datetime) -> Tuple[List[str], Dict[str, List[str]]]:
+    """The horses this worker works, and (design B) {merged profile: [task id, ...]} for their tasks that came from
+    one. Those profiles come first, so the cap never leaves out the profile a held task names."""
     from core.facility_maintenance import barn_principal
     me = await barn_principal(db, barn_id, user.get("id"))
     who = [{"assignee_user_id": user.get("id")}]
@@ -531,7 +607,13 @@ async def _my_horse_ids(db, user: Mapping[str, Any], barn_id: str, now: datetime
             {"barn_id": barn_id, "$and": [_worked(now), {"$or": who}], "archived_at": {"$exists": False}},
             {"_id": 0, "linked_horse_ids": 1}).limit(1000):
         ids.extend(h for h in t.get("linked_horse_ids") or [] if isinstance(h, str))
-    return list(dict.fromkeys(ids))[:MAX_HORSES_PER_READ]
+    came_from: Dict[str, List[str]] = {}
+    if _moves_on():
+        mine_any_date = await db.tasks.find(
+            {"barn_id": barn_id, "$and": [_still_worked(now), {"$or": who}], "archived_at": {"$exists": False}},
+            {"_id": 1, "id": 1, "template_id": 1}).to_list(1000)
+        came_from = await sources_of(db, barn_id, mine_any_date)
+    return list(dict.fromkeys(list(came_from) + ids))[:MAX_HORSES_PER_READ], came_from
 
 
 async def mine(db, user: Mapping[str, Any], barn_id: str, now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -543,7 +625,8 @@ async def mine(db, user: Mapping[str, Any], barn_id: str, now: Optional[datetime
     now, uid = now or _now(), user.get("id")
     held = await db[REVIEWS].find({"worker_id": uid, "barn_id": barn_id, "status": OPEN},
                                   {"_id": 0, "horse_id": 1}).to_list(MAX_HORSES_PER_READ)
-    horse_ids = list(dict.fromkeys([r["horse_id"] for r in held] + await _my_horse_ids(db, user, barn_id, now)))
+    worked, came_from = await _my_horse_ids(db, user, barn_id, now)
+    horse_ids = list(dict.fromkeys([r["horse_id"] for r in held] + worked))
     horses = {h["id"]: h for h in await db.horses.find(_horse_query(user, barn_id, {"id": {"$in": horse_ids}}),
                                                         _HORSE_FIELDS).to_list(None)}
     gone = sorted({r["horse_id"] for r in held} - set(horses))
@@ -557,9 +640,15 @@ async def mine(db, user: Mapping[str, Any], barn_id: str, now: Optional[datetime
     items = []
     for r in rows:
         horse = horses[r["horse_id"]]
-        items.append({"horse_id": r["horse_id"], "horse_name": horse.get("name"), "version": r["version"],
-                      "urgent": r.get("urgent", False), "opened_at": r["opened_at"],
-                      "changes": [_change_view(c) for c in await _shown_changes(db, horse, uid, r["version"])]})
+        item = {"horse_id": r["horse_id"], "horse_name": horse.get("name"), "version": r["version"],
+                "urgent": r.get("urgent", False), "opened_at": r["opened_at"],
+                "changes": [_change_view(c) for c in await _shown_changes(db, horse, uid, r["version"])]}
+        if horse.get("lifecycle_state") == "merged" and _moves_on():
+            # Design B: where the profile went (named only when the worker can read it), and the worker's tasks
+            # that came from it, which a screen holds as it holds this horse's own.
+            item["merged_into"] = await _merged_into(db, user, horse)
+            item["task_ids"] = came_from.get(r["horse_id"], [])
+        items.append(item)
     return {"items": items}
 
 
@@ -628,14 +717,17 @@ COMPLETED_AT_GRACE = timedelta(hours=1)
 
 async def require_reviewed(db, user: Mapping[str, Any], barn_id: str, horse_ids: Iterable[Any],
                            outcome: str = "done", completed_at: Optional[str] = None,
-                           task: Optional[Mapping[str, Any]] = None) -> None:
+                           task: Optional[Mapping[str, Any]] = None, collection: str = "tasks") -> None:
     """Refuse (409 ``instruction_review_required``) to record a task on these horses as done or partly done while
     this worker has an open need for an urgent version of one of them. Each horse's needs are brought up to date
-    first, so a worker assigned since the change is held too, and one moved off the horse is released. Off, or for
-    any other outcome, nothing is checked."""
+    first, so a worker assigned since the change is held too, and one moved off the horse is released. Design B: the
+    merged profiles the task came from (``task`` as stored, with ``_id``, from ``collection`` in this barn) are held
+    on the same way. The refusal names horse ids only. Off, or for any other outcome, nothing is checked."""
     if not enabled() or outcome not in COMPLETING_OUTCOMES or not isinstance(user.get("id"), str):
         return
     ids = [h for h in dict.fromkeys(horse_ids or []) if isinstance(h, str)]
+    if task is not None:
+        ids = list(dict.fromkeys(ids + list(await sources_of(db, barn_id, [task], collection))))
     if not ids:
         return
     await _ensure_indexes(db)

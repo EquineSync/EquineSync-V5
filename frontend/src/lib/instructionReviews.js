@@ -50,21 +50,26 @@ export function useInstructionReviewsAvailable(enabled = true) {
   return available;
 }
 
-// The worker's open reviews keyed by horse: { [horseId]: { version, urgent, horseName } }.
+// The worker's open reviews keyed by horse: { [horseId]: { version, urgent, horseName, taskIds } }. taskIds are the
+// worker's tasks that a merge moved off that profile (design B): they follow its change as its own tasks do.
 export function reviewsByHorse(items) {
   const out = {};
   for (const item of items || []) {
     if (!item?.horse_id) continue;
     const prior = out[item.horse_id];
     out[item.horse_id] = { version: item.version, urgent: Boolean(item.urgent) || Boolean(prior?.urgent),
-      horseName: item.horse_name || prior?.horseName || null };
+      horseName: item.horse_name || prior?.horseName || null,
+      taskIds: [...new Set([...(prior?.taskIds || []), ...(Array.isArray(item.task_ids) ? item.task_ids : [])])] };
   }
   return out;
 }
 
-// The horses on this task whose urgent change the worker has not reviewed: the server holds "done" on them (C65).
+// The horses whose urgent change the worker has not reviewed and that hold this task: its own horses, and a merged
+// profile it came from. The server holds "done" on them (C65).
 export function urgentHeldHorses(task, byHorse) {
-  return (task?.linked_horse_ids || []).filter((id) => byHorse?.[id]?.urgent);
+  const own = (task?.linked_horse_ids || []).filter((id) => byHorse?.[id]?.urgent);
+  const from = task?.id ? Object.keys(byHorse || {}).filter((id) => byHorse[id]?.urgent && byHorse[id].taskIds?.includes(task.id)) : [];
+  return [...new Set([...own, ...from])];
 }
 
 const NONE = { available: false, items: [], byHorse: {} };
