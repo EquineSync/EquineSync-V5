@@ -234,7 +234,16 @@ async def other_urgent_change(db, own_plan_stays: bool, source: Dict[str, Any], 
 
     ``session``: read inside the merge's own transaction, so a change made after the preview check and before the
     merge commits is seen there too. The current change is read as Care reads it (care_instruction_reviews.
-    _current_change: newest version in the horse's barn during its current stay)."""
+    _current_change: newest version in the horse's barn during its current stay).
+
+    What the tick cannot cover (the lead, 13 Nov 2026): a care request in flight across the merge, which read the
+    other profile before the merge committed and records its change after. That is the length of a request, not of
+    the transaction. Its change lands on the other profile and stays there, whichever way the plan went: on its own
+    head when that stayed, or on a fresh head when the whole history moved (a run that has finished takes no more
+    passes). Management is told at once (care_instruction_reviews.record_change, urgent). Workers are asked only
+    by Care's hold after a merge (design B, #1468): the request's own reconcile reads the profile as it was before
+    the merge, and the work it would find has moved to the kept horse. So merge_moves_records does not go on
+    without #1468 (the promotion checklist)."""
     if not own_plan_stays:
         return None
     from core import care_instruction_reviews as cir
