@@ -437,7 +437,9 @@ async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
     if head_moved and not await preview.history_before_arrival(db, run["barn_id"], target, target, moved):
         return   # it came with its history, and the moved head's current version opens the kept horse's needs
     kept = await db.horses.find_one({"id": target}, cir._HORSE_FIELDS)
-    # Looked for in any barn: the kept horse may have moved barns since an earlier pass recorded it.
+    # Looked for in any barn: the kept horse may have moved barns since an earlier pass recorded it. A fast path only:
+    # the unique indexes on a merge's own change (cic_merge_once, cic_merge_once_any_barn) decide, and a second record
+    # they refuse is taken as recorded (the DuplicateKeyError below).
     if not kept or await db[cir.CHANGES].find_one({"horse_id": target, "source": "merge_care_plan", "source_id": merge_id},
                                                   {"_id": 1}):
         return
