@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Hashable
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
@@ -477,11 +478,13 @@ async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: st
     {row_id: [source_horse_id, ...]}, oldest run first, so a row moved twice (S into K, then K into L) gives [S, K].
     A row no run moved is left out.
 
-    The journal records rows by their own ``_id``. A row may be asked for by its ``_id`` or by its ``id`` field (how a
-    task names its template), and the answer is keyed by each way it was asked, so a row asked for the other way is
-    never read as unmoved. An ``id`` is looked up only in ``barn_id``, the asking row's barn: nothing makes ``id``
-    unique across barns (tasks and task_templates have no index on it), so a row elsewhere sharing an ``id`` must not
-    answer for this one. Pass an ``_id`` as it is stored (an ObjectId, not its string).
+    The answer is only ever about rows in ``barn_id``, the asking row's barn. Every key asked is first resolved to a
+    row of ``collection`` in that barn, by its ``_id`` or, for a string, by its ``id`` field (how a task names its
+    template); a key that names no row there is left out, so a row in another barn never answers for it, whichever
+    way it was asked. Nothing makes ``id`` unique across barns (tasks and task_templates have no index on it), and a
+    collection may hold string ``_id``s, so neither way of asking is safe without the barn. The answer is keyed by
+    each way a row was asked, so a row asked for the other way is never read as unmoved, and a row whose ``_id`` is
+    its own ``id`` is answered once. Pass an ``_id`` as it is stored (an ObjectId, not its string).
 
     Run rows are never deleted (horse_merge_registry.STAYS; no code removes them), so a journal row whose run is
     missing should not happen; it is logged and left out. Reads only; the index (collection, row_id, state) is made in
@@ -489,13 +492,17 @@ async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: st
     ids = list(dict.fromkeys(row_ids))
     if not ids:
         return {}
-    asked: Dict[Any, List[Any]] = {i: [i] for i in ids}   # journal row_id -> every key it was asked by
+    wanted = set(ids)
     named = [i for i in ids if isinstance(i, str)]
-    if named:
-        for row in await db[collection].find({"id": {"$in": named}, "barn_id": barn_id}, {"_id": 1, "id": 1}).to_list(None):
-            keys = asked.setdefault(row["_id"], [])
-            if row["id"] not in keys:   # a row whose _id is its own id is asked once, not twice
-                keys.append(row["id"])
+    ways: List[Dict[str, Any]] = [{"_id": {"$in": ids}}] + ([{"id": {"$in": named}}] if named else [])
+    asked: Dict[Any, List[Any]] = {}   # journal row_id (a row in the barn) -> every key it was asked by
+    for row in await db[collection].find({"barn_id": barn_id, "$or": ways}, {"_id": 1, "id": 1}).to_list(None):
+        keys = asked.setdefault(row["_id"], [])
+        for key in (row["_id"], row.get("id")):
+            if isinstance(key, Hashable) and key in wanted and key not in keys:   # each way asked, once
+                keys.append(key)
+    if not asked:
+        return {}
     items = await db[ITEMS].find({"collection": collection, "row_id": {"$in": list(asked)}, "state": "moved"},
                                  {"_id": 0, "merge_id": 1, "row_id": 1}).to_list(None)
     if not items:

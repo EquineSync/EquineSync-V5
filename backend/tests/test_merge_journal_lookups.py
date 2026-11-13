@@ -121,8 +121,29 @@ def test_an_id_is_looked_up_only_in_the_asking_barn(client, isolated_app_databas
     assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", ["t_s"])) == {"t_s": ["h_s"]}
 
 
+def test_a_string_id_from_another_barn_is_never_answered(isolated_app_database):
+    """A collection may hold string _ids: barn B asking for "t_x" is not answered with barn A's moved row whose _id
+    is "t_x", by either way of asking; barn A asking is."""
+    db = isolated_app_database
+    db.horse_merge_runs.insert_one({"id": "m_x", "merge_id": "m_x", "source_horse_id": "h_s", "created_at": "2026-11-13T00:00:00+00:00"})
+    db.tasks.insert_one({"_id": "t_x", "id": "a_task", "barn_id": BARN})
+    db.horse_merge_move_items.insert_one({"merge_id": "m_x", "collection": "tasks", "row_id": "t_x", "id": "i_x", "state": "moved"})
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", ["t_x", "a_task"], barn_id="barn_other")) == {}
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", ["t_x"])) == {"t_x": ["h_s"]}
+
+
+def test_an_objectid_from_another_barn_is_never_answered(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _merge(client, "h_k", "h_s")
+    oid = db.tasks.find_one({"id": "t_s"})["_id"]
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", [oid], barn_id="barn_other")) == {}
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", [oid])) == {oid: ["h_s"]}
+
+
 def test_a_moved_row_whose_run_is_missing_is_logged(isolated_app_database, caplog):
     db = isolated_app_database
+    db.tasks.insert_one({"_id": "t_y", "id": "t_y", "barn_id": BARN})
     db.horse_merge_move_items.insert_one({"merge_id": "m_gone", "collection": "tasks", "row_id": "t_y", "id": "i_y", "state": "moved"})
     with caplog.at_level("WARNING", logger=run_module.logger.name):
         assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", ["t_y"])) == {}
@@ -144,6 +165,7 @@ def test_a_row_left_behind_is_not_moved(client, isolated_app_database):
     _seed(db)
     _merge(client, "h_k", "h_s")
     run = db.horse_merge_runs.find_one({"source_horse_id": "h_s"})
+    db.tasks.insert_one({"_id": "kept_back", "id": "kept_back", "barn_id": BARN, "linked_horse_ids": ["h_s"]})
     db.horse_merge_move_items.insert_one({"merge_id": run["merge_id"], "barn_id": BARN, "collection": "tasks",
                                           "row_id": "kept_back", "id": "i_left", "state": "left", "changes": []})
     assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", ["kept_back"])) == {}
