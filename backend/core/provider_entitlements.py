@@ -45,7 +45,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException, Request
 
 from core import audit
-from core.entitlements import is_entitlement_active_status, normalize_plan_code, plan_by_code
+from core.entitlements import (is_entitlement_active_status, is_user_row_status_active, normalize_plan_code,
+                               plan_by_code)
 from core.provider_access import is_provider_user
 
 PROVIDER_FREE_PLAN = "service_provider_free"
@@ -106,7 +107,7 @@ def _premium_from_user_row(user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if plan != PROVIDER_PREMIUM_PLAN:
         return None
     status = user.get("subscription_status")
-    return {"plan_code": plan, "status": status, "active": is_entitlement_active_status(status), "source": "user_row"}
+    return {"plan_code": plan, "status": status, "active": is_user_row_status_active(status), "source": "user_row"}
 
 
 async def _premium_from_subscriptions(db, user: Dict[str, Any]) -> Optional[Dict[str, Any]]:

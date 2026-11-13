@@ -38,6 +38,8 @@ def clock(monkeypatch):
     now = [T0]
     monkeypatch.setattr(auth_abuse, "_now", lambda: now[0])
     monkeypatch.setattr(auth_abuse, "_indexed", set())
+    monkeypatch.setattr(auth_abuse, "_index_retry_at", {})
+    monkeypatch.setattr(auth_abuse, "_index_trying", set())
     return now
 
 
@@ -144,16 +146,22 @@ def test_with_the_switch_on_the_recovery_routes_meet_one_limit_not_two(monkeypat
     called = []
 
     async def ip_limiter(request):
-        called.append(request)
-    limiter = auth_routes._recovery_rate_limiter(ip_limiter)
+        called.append(("ip", request))
+
+    async def client_limit(db, client):
+        called.append(("client", db))
+    monkeypatch.setattr(auth_abuse, "check_client", client_limit)
+    monkeypatch.setattr(auth_routes, "client_ip", lambda request: "198.51.100.9")
+    limiter = auth_routes._recovery_rate_limiter(ip_limiter, "the db")
     with pytest.raises(TypeError):
-        auth_routes._recovery_rate_limiter(lambda request: None)                # a sync limiter is a wiring mistake
+        auth_routes._recovery_rate_limiter(lambda request: None, "the db")     # a sync limiter is a wiring mistake
     monkeypatch.setenv("IDENTITY_FEATURES", auth_abuse.FEATURE)
     aio.run(limiter("request"))
-    assert called == []
+    assert called == [("client", "the db")]                                    # the client's limit, not the IP's
+    called.clear()
     monkeypatch.delenv("IDENTITY_FEATURES")
     aio.run(limiter("request"))
-    assert called == ["request"]
+    assert called == [("ip", "request")]
     src = inspect.getsource(auth_routes)
     for path in ("/auth/forgot-password", "/auth/resend-verification"):
         assert f'@router.post("{path}", dependencies=[Depends(recovery_rate_limiter)])' in src
@@ -772,3 +780,231 @@ def test_the_address_step_makes_the_ttl_index_on_its_own(isolated_app_database, 
     _motor_run(isolated_app_database.name, steps)
     ttl = isolated_app_database[auth_abuse.COLLECTION].index_information()
     assert any(i["key"] == [("expires_at", 1)] for i in ttl.values()), ttl
+
+
+@pytest.mark.parametrize("body", [{"json": {"email": "not an address"}}, {"json": {}},
+                                  {"content": b"", "headers": {"Content-Type": "application/json"}}],
+                         ids=["a_bad_address", "a_missing_field", "an_empty_body"])
+def test_a_request_with_a_malformed_body_counts_against_the_client(client, isolated_app_database, switched_on, mail,
+                                                                   body):
+    """The client's limit is a dependency, decided before the body is read, so a body that doesn't fit the schema
+    (a bad address, a missing field, an empty body) is counted as the IP limit counted it, and still before any
+    address is read."""
+    _seed(isolated_app_database)
+    headers = {"X-Forwarded-For": A, **body.get("headers", {})}
+    for _ in range(2):                                                     # the limit is 2/hour
+        bad = client.post("/api/auth/forgot-password", headers=headers,
+                          **{k: v for k, v in body.items() if k != "headers"})
+        assert bad.status_code == 422, bad.text
+    _assert_limited(_forgot(client, KNOWN))                                # spent by the two malformed ones
+
+
+def test_a_failed_ttl_index_is_tried_again_after_its_window_not_on_every_request(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(auth_abuse, "_seconds", lambda: now[0])
+    monkeypatch.setattr(auth_abuse, "_indexed", set())
+    monkeypatch.setattr(auth_abuse, "_index_retry_at", {})
+    monkeypatch.setattr(auth_abuse, "_index_trying", set())
+    attempts, failing = [], [True]
+
+    class Rows:
+        async def create_index(self, *args, **kwargs):
+            attempts.append(now[0])
+            if failing[0]:
+                raise RuntimeError("store unavailable")
+
+    class Store:
+        name = "limits_db"
+
+        def __getitem__(self, _):
+            return Rows()
+    store = Store()
+    asyncio.run(auth_abuse.ensure_indexes(store))                          # fails: not recorded as made
+    asyncio.run(auth_abuse.ensure_indexes(store))                          # within the window: not tried again
+    assert attempts == [1000.0] and "limits_db" not in auth_abuse._indexed
+    now[0] += auth_abuse.INDEX_RETRY_SECONDS
+    failing[0] = False
+    asyncio.run(auth_abuse.ensure_indexes(store))                          # the window passed: tried, and made
+    asyncio.run(auth_abuse.ensure_indexes(store))                          # made: never tried again
+    assert attempts == [1000.0, 1000.0 + auth_abuse.INDEX_RETRY_SECONDS] and "limits_db" in auth_abuse._indexed
+
+
+def test_an_attempt_past_its_bound_frees_the_request_but_holds_the_claim_until_the_driver_returns(monkeypatch):
+    """The client sets no socket timeout and Motor runs the call on a thread a timeout can't stop. So past
+    INDEX_ATTEMPT_SECONDS the request goes on and the window starts, but no second call starts beside the stalled one,
+    even after the window, until it really returns; one that finally succeeds counts as made."""
+    now = [1000.0]
+    monkeypatch.setattr(auth_abuse, "_seconds", lambda: now[0])
+    monkeypatch.setattr(auth_abuse, "_indexed", set())
+    monkeypatch.setattr(auth_abuse, "_index_retry_at", {})
+    monkeypatch.setattr(auth_abuse, "_index_trying", set())
+    monkeypatch.setattr(auth_abuse, "INDEX_ATTEMPT_SECONDS", 0.05)
+    attempts = []
+
+    async def scenario():
+        returns = asyncio.Event()
+
+        class Rows:
+            async def create_index(self, *args, **kwargs):
+                attempts.append(now[0])
+                await returns.wait()                                        # the stalled driver call
+
+        class Store:
+            name = "limits_db"
+
+            def __getitem__(self, _):
+                return Rows()
+        store = Store()
+        await asyncio.wait_for(auth_abuse.ensure_indexes(store), 5)         # the request gives up and goes on
+        assert auth_abuse._index_retry_at["limits_db"] == 1000.0 + auth_abuse.INDEX_RETRY_SECONDS
+        now[0] += auth_abuse.INDEX_RETRY_SECONDS + 1                        # past the window, still stalled
+        await asyncio.wait_for(auth_abuse.ensure_indexes(store), 5)
+        assert attempts == [1000.0] and "limits_db" in auth_abuse._index_trying   # no second call beside it
+        returns.set()                                                       # the driver finally answers
+        for _ in range(20):
+            if "limits_db" not in auth_abuse._index_trying:
+                break
+            await asyncio.sleep(0)
+        assert "limits_db" not in auth_abuse._index_trying and "limits_db" in auth_abuse._indexed
+    asyncio.run(scenario())
+
+
+def test_concurrent_requests_against_a_fast_failure_make_one_attempt_and_a_late_failure_is_logged(monkeypatch, caplog):
+    """The window is set before the claim is released, so requests arriving together against a store that refuses at
+    once make one attempt between them; and a failure that comes after its request stopped waiting still frees the
+    claim, keeps a whole window from the failure, and logs the driver's own error."""
+    now = [1000.0]
+    monkeypatch.setattr(auth_abuse, "_seconds", lambda: now[0])
+    monkeypatch.setattr(auth_abuse, "_indexed", set())
+    monkeypatch.setattr(auth_abuse, "_index_retry_at", {})
+    released_bare = []
+
+    class Claims(set):
+        """Every release of a claim must find the window or the made mark already set: otherwise a request arriving in
+        between (a loop turn) would start a second attempt."""
+        def discard(self, name):
+            if name not in auth_abuse._indexed and auth_abuse._index_retry_at.get(name, 0.0) <= now[0]:
+                released_bare.append(name)
+            super().discard(name)
+    monkeypatch.setattr(auth_abuse, "_index_trying", Claims())
+    attempts = []
+
+    async def scenario():
+        release = asyncio.Event()
+
+        class Rows:
+            async def create_index(self, *args, **kwargs):
+                attempts.append(now[0])
+                await release.wait()
+                raise RuntimeError("index options conflict")
+
+        class Store:
+            name = "limits_db"
+
+            def __getitem__(self, _):
+                return Rows()
+        store = Store()
+        release.set()                                                       # refuses at once
+        await asyncio.gather(*(asyncio.wait_for(auth_abuse.ensure_indexes(store), 5) for _ in range(5)),
+                             *(asyncio.sleep(0) for _ in range(5)))
+        for _ in range(5):                                                  # and some more arrive after
+            await asyncio.wait_for(auth_abuse.ensure_indexes(store), 5)
+            await asyncio.sleep(0)
+        assert attempts == [1000.0] and "limits_db" not in auth_abuse._index_trying
+        assert released_bare == []                                          # the window was set before the release
+
+        auth_abuse._index_retry_at.clear()                                  # a late failure, past the bound
+        monkeypatch.setattr(auth_abuse, "INDEX_ATTEMPT_SECONDS", 0.05)
+        release.clear()
+        await asyncio.wait_for(auth_abuse.ensure_indexes(store), 5)
+        assert "limits_db" in auth_abuse._index_trying
+        now[0] = 1100.0
+        caplog.clear()
+        release.set()
+        for _ in range(20):
+            if "limits_db" not in auth_abuse._index_trying:
+                break
+            await asyncio.sleep(0)
+        assert "limits_db" not in auth_abuse._index_trying and "limits_db" not in auth_abuse._indexed
+        assert auth_abuse._index_retry_at["limits_db"] == 1100.0 + auth_abuse.INDEX_RETRY_SECONDS
+        assert any("index options conflict" in str(r.exc_info[1]) for r in caplog.records if r.exc_info)
+    with caplog.at_level("WARNING", logger=auth_abuse.logger.name):
+        asyncio.run(scenario())
+    assert released_bare == []                                              # never a moment with neither
+
+
+def test_a_call_that_fails_before_it_starts_frees_the_claim_and_the_request_goes_on(monkeypatch):
+    """Motor raises at once, without returning anything to wait on, when its executor has shut down: the request goes
+    on (housekeeping never fails a sign-in), the claim is freed and the window starts."""
+    now = [1000.0]
+    monkeypatch.setattr(auth_abuse, "_seconds", lambda: now[0])
+    monkeypatch.setattr(auth_abuse, "_indexed", set())
+    monkeypatch.setattr(auth_abuse, "_index_retry_at", {})
+    monkeypatch.setattr(auth_abuse, "_index_trying", set())
+
+    class Rows:
+        def create_index(self, *args, **kwargs):
+            raise RuntimeError("cannot schedule new futures after shutdown")
+
+    class Store:
+        name = "limits_db"
+
+        def __getitem__(self, _):
+            return Rows()
+    asyncio.run(auth_abuse.ensure_indexes(Store()))
+    assert "limits_db" not in auth_abuse._index_trying
+    assert auth_abuse._index_retry_at["limits_db"] == 1000.0 + auth_abuse.INDEX_RETRY_SECONDS
+
+
+def test_a_slow_attempt_is_the_only_one_and_its_window_starts_when_it_fails(monkeypatch):
+    """However long a store takes to answer, requests meanwhile don't start a second attempt; and a failure that took
+    most of a window still waits a whole window before the next."""
+    now = [1000.0]
+    monkeypatch.setattr(auth_abuse, "_seconds", lambda: now[0])
+    monkeypatch.setattr(auth_abuse, "_indexed", set())
+    monkeypatch.setattr(auth_abuse, "_index_retry_at", {})
+    monkeypatch.setattr(auth_abuse, "_index_trying", set())
+    attempts = []
+
+    async def scenario():
+        answer = asyncio.Event()
+
+        class Rows:
+            async def create_index(self, *args, **kwargs):
+                attempts.append(now[0])
+                await answer.wait()
+                raise RuntimeError("store unavailable")
+
+        class Store:
+            name = "limits_db"
+
+            def __getitem__(self, _):
+                return Rows()
+        store = Store()
+        async def started(count):   # the attempt runs in wait_for's own task, a turn or two later
+            for _ in range(20):
+                if len(attempts) >= count:
+                    return
+                await asyncio.sleep(0)
+        first = asyncio.create_task(auth_abuse.ensure_indexes(store))
+        await started(1)
+        now[0] += auth_abuse.INDEX_RETRY_SECONDS + 100                      # still waiting, past a whole window
+        try:   # bounded: a second attempt would wait on the same slow store
+            await asyncio.wait_for(auth_abuse.ensure_indexes(store), 1)
+        except asyncio.TimeoutError:
+            pass
+        assert attempts == [1000.0]                                         # no second attempt while one is in flight
+        answer.set()
+        await first                                                         # it fails now
+        failed_at = now[0]
+        now[0] = failed_at + auth_abuse.INDEX_RETRY_SECONDS - 1
+        await auth_abuse.ensure_indexes(store)
+        assert attempts == [1000.0]                                         # the window runs from the failure
+        now[0] = failed_at + auth_abuse.INDEX_RETRY_SECONDS
+        answer.clear()
+        second = asyncio.create_task(auth_abuse.ensure_indexes(store))
+        await started(2)
+        assert attempts == [1000.0, failed_at + auth_abuse.INDEX_RETRY_SECONDS]
+        answer.set()
+        await second
+    asyncio.run(scenario())

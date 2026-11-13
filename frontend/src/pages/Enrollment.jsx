@@ -50,8 +50,8 @@ export default function Enrollment() {
             Choose the profile type that matches how you care for horses.
           </h1>
           <p className="mt-5 text-white/65 text-[15px] leading-relaxed max-w-2xl">
-            Start with the type that fits you. EquineSync will guide the right account setup,
-            review steps, and workspace access from there.
+            Start with the type that fits you. EquineSync will guide the right account setup
+            and workspace access from there.
           </p>
         </section>
 

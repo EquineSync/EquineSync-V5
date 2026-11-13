@@ -50,9 +50,9 @@ const ROLE_OPTIONS = [
   { id: "horse_owner", label: "Horse Owner", blurb: "Track your horse's care, billing, progress.", recommendedTier: "individual_owner" },
   { id: "rider", label: "Rider", blurb: "Log sessions, follow your training plan.", recommendedTier: "free" },
   { id: "parent", label: "Parent / Guardian", blurb: "Follow your rider's lessons and care.", recommendedTier: "free" },
-  { id: "trainer", label: "Trainer", blurb: "Start with profile review, trainer intake, and approved assigned-work visibility.", recommendedTier: "trainer_no_lesson", pending: true },
-  { id: "barn_owner", label: "Barn Owner / Manager", blurb: "Run a full operation under one roof.", recommendedTier: "starter_barn", pending: true },
-  { id: "service_provider", label: "Service Provider", blurb: "Connect with barns that need your craft.", recommendedTier: "service_provider_free", pending: true },
+  { id: "trainer", label: "Trainer", blurb: "Start with trainer intake and assigned-work visibility.", recommendedTier: "trainer_no_lesson" },
+  { id: "barn_owner", label: "Barn Owner / Manager", blurb: "Run a full operation under one roof.", recommendedTier: "starter_barn" },
+  { id: "service_provider", label: "Service Provider", blurb: "Connect with barns that need your craft.", recommendedTier: "service_provider_free" },
 ];
 
 const buildPlanFeatureRows = (plan) => {

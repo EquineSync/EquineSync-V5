@@ -11,8 +11,20 @@ os.environ.setdefault("DB_NAME", "equinesync_test")
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+import pytest  # noqa: E402
+
 from core import provider_client_requests as pcr  # noqa: E402
+from routes import provider_client_requests as route_module  # noqa: E402
 from routes.provider_client_requests import build_router  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _deliver_inline(monkeypatch):
+    """The delivery runs after the answer (P2); here it runs to completion inside the request, so a test can read
+    the inbox row and the mail result. tests/test_provider_client_request_privacy.py drives the real scheduling."""
+    async def inline(work):
+        await work
+    monkeypatch.setattr(route_module, "after_response", inline)
 
 
 def _matches(row, query):
@@ -102,8 +114,10 @@ def test_request_notifies_the_owner_and_records_mail(monkeypatch):
     r = _client(db, PROVIDER).post("/api/service-provider/client-requests", json={"email": "Owner@Example.com", "message": "I shod Bella last spring."})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["status"] == "pending" and body["owner_user_id"] == "owner-1" and body["provider_category"] == "vet"
+    assert body["status"] == "pending" and body["provider_category"] == "vet"
+    assert not {"owner_user_id", "owner_name", "awaiting_signup", "mail"} & set(body)   # P2: never to the provider
     row = db.provider_client_requests.rows[0]
+    assert row["owner_user_id"] == "owner-1"
     assert row["owner_email"] == "owner@example.com" and row["expires_at"] > row["created_at"]
     # The email went through the minor-safety chokepoint: one delivery to the
     # adult owner, nothing held, and the policy record kept beside the request.
@@ -126,10 +140,10 @@ def test_unknown_email_creates_a_waiting_request_with_a_signup_email(monkeypatch
     r = _client(db, PROVIDER).post("/api/service-provider/client-requests", json={"email": "New.Owner@example.com"})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["status"] == "pending" and body["owner_user_id"] is None and body["awaiting_signup"] is True
-    assert body["owner_email"] == "new.owner@example.com"
+    assert body["status"] == "pending" and body["owner_email"] == "new.owner@example.com"
     assert db.notifications.rows == []  # nobody to notify in-app yet
     row = db.provider_client_requests.rows[0]
+    assert row["owner_user_id"] is None and row["awaiting_signup"] is True
     assert row["mail"]["status"] in ("dev_logged", "sent", "error")
     # Duplicate waiting request to the same address is refused.
     assert _client(db, PROVIDER).post("/api/service-provider/client-requests", json={"email": "new.owner@example.com"}).status_code == 409

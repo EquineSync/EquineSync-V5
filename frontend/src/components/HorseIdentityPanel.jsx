@@ -227,6 +227,9 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain }) {
       <p>{moved ? `Moves to this horse: ${moved}.` : "Nothing to move."}</p>
       {preview.owner_comes_across && <p data-testid="merge-owner-comes-across">This horse has no owner on file, so the other profile's owner comes across.</p>}
       {preview.kept_as_they_are?.length > 0 && <p>Both profiles have some of the same one-per-horse records. This horse's stay, and the other's stay on the old profile.</p>}
+      {/* The server says when the other profile's care plan stays (own_care_plan_stays): never inferred here. */}
+      {preview.care_plan_comes_across === true && <p data-testid="merge-care-plan-comes-across">{carePlanComesAcross(preview)}</p>}
+      {preview.own_care_plan_stays === true && <p data-testid="merge-care-plan-stays">The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from "Reconciled into this profile" on this page.</p>}
       {Object.keys(preview.stays || {}).length > 0 && <p data-testid="merge-stays">Signed, financial and finished records, and records of work done, stay on the old profile, linked from this horse.</p>}
       {Object.keys(preview.running_money || {}).length > 0 && <p data-testid="merge-running-money">Recurring charges stay as they are. End them and set them up again here.</p>}
       {preview.same_medications?.length > 0 && <p>Both profiles list {preview.same_medications.join(", ")}. Check for doubles after the merge.</p>}
@@ -234,6 +237,21 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain }) {
       <p className="text-equine-inkMuted">{preview.name_only_note}</p>
     </div>
   );
+}
+
+// The other profile's care plan comes across to a horse with none (the lead, 12 Nov 2026). Each part is the server's own
+// field: whether its history stays behind, and whether anyone will be asked to review it (only while reviews are on).
+export function carePlanComesAcross(preview) {
+  const history = preview.other_history_stays === true;
+  const asked = preview.staff_asked_to_review === true;
+  if (history) {
+    return asked
+      ? "This horse has no care plan yet, so the other profile's care plan comes across. Its change history stays on the old profile, and staff on this horse will be asked to review the plan."
+      : "This horse has no care plan yet, so the other profile's care plan comes across. Its change history stays on the old profile.";
+  }
+  return asked
+    ? "This horse has no care plan yet, so the other profile's care plan comes across, and staff on this horse will be asked to review it."
+    : "This horse has no care plan yet, so the other profile's care plan comes across.";
 }
 
 function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved, disabled, read }) {

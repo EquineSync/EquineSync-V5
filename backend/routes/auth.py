@@ -74,13 +74,18 @@ ROLES = ["admin", "barn_manager", "trainer", "groom", "working_student",
          "barn_owner", "service_provider"]
 
 # Marketplace signup roles (Equine Sync public signup flow).
-# horse_owner + rider auto-approve. trainer/barn_owner/service_provider are
-# flagged pending_review for admin verification; they still get a session
-# (login-with-banner UX) but their role-status is recorded explicitly.
+# Founder, 12 Nov 2026 (supersedes FD-2026-09-09-07): barns, facilities,
+# trainers and providers need no additional verification, so no public
+# sign-up role is held for review and every one starts "active". A new
+# sign-up acts only in its own private workspace (FD-2026-10-02-44), which is
+# what removed the harm audit finding A0 described. The pending_review and
+# rejected statuses, and the guard in core/auth.py, remain for accounts an
+# admin rejects and for accounts held before this decision.
 # FD-2026-09-09-30: the Parent / Guardian of Rider profile type creates a
 # ``parent`` account on the limited-trial path.
 MARKETPLACE_ROLES = ["horse_owner", "rider", "parent", "trainer", "barn_owner", "service_provider"]
-MARKETPLACE_PENDING_REVIEW_ROLES = {"trainer", "barn_owner", "service_provider"}
+# Empty by the decision above. Naming a role here holds its new sign-ups again.
+MARKETPLACE_PENDING_REVIEW_ROLES: frozenset = frozenset()
 MARKETPLACE_TIERS = {
     "free",
     "owner_rider",
@@ -303,7 +308,12 @@ async def user_safe_with_context(db, user: dict) -> dict:
     elif rider_age_missing(user):
         safe["needs_birthdate"] = True
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
-    trial = limited_trial.limited_trial_state(user)
+    # It is the state the write guards enforce: converted is the workspace's paid plan, never the user row. A plan
+    # that cannot be read must not stop a sign-in; the state then makes no claim, and the guards answer 503.
+    try:
+        trial = await limited_trial.state_for(db, user)
+    except HTTPException:
+        trial = limited_trial.unavailable_state(user)
     if trial:
         safe["limited_trial"] = trial
     # Founder, 10 Nov 2026: payment info before access (core/paywall_gate.py). The app sends a self-serve horse owner
@@ -445,10 +455,12 @@ def _accepted(result) -> bool:
     return not (isinstance(result, dict) and result.get("status") in ("error", "sandbox"))
 
 
-def _recovery_rate_limiter(ip_limiter):
+def _recovery_rate_limiter(ip_limiter, db):
     """The two recovery routes' visible limit. With IDENTITY_FEATURES=uniform_auth_limits it is auth_abuse's per-client
-    limit, shared by both screens and decided before the address is read, so a person meets one limit with one set of
-    words; otherwise today's per-IP-and-path limit, bound here as the decorator bound it before."""
+    limit, shared by both screens, so a person meets one limit with one set of words; otherwise today's per-IP-and-path
+    limit, bound here as the decorator bound it before. As a dependency it runs before the body is validated, so a
+    request whose body doesn't fit the schema is counted too, as the IP limit counts it (a body that isn't JSON at all
+    is refused before either runs), and nothing about it depends on the address."""
     import inspect
     if not inspect.iscoroutinefunction(ip_limiter):   # the IP limiters are async; anything else is a wiring mistake
         raise TypeError("the recovery routes' IP limiter must be an async function")
@@ -456,6 +468,7 @@ def _recovery_rate_limiter(ip_limiter):
 
     async def recovery_rate_limiter(request: Request) -> None:
         if auth_abuse.enabled():
+            await auth_abuse.check_client(db, client_ip(request))
             return
         await (ip_limiter(request) if takes_request else ip_limiter())
     return recovery_rate_limiter
@@ -543,7 +556,7 @@ def build_router(db) -> APIRouter:
         auth_abuse.warm()   # FF-03-R007: the first unknown address must not also pay for making the fixed hash
     router = APIRouter()
     # Bound here, where the route decorators read auth_rate_limiter before FF-03-R007, so it is the same limiter.
-    recovery_rate_limiter = _recovery_rate_limiter(auth_rate_limiter)
+    recovery_rate_limiter = _recovery_rate_limiter(auth_rate_limiter, db)
     get_current_user = make_current_user_dependency(db)
 
     @router.post("/auth/register", dependencies=[Depends(auth_rate_limiter)])
@@ -629,8 +642,8 @@ def build_router(db) -> APIRouter:
     async def marketplace_signup(request: Request, body: MarketplaceSignupBody):
         """EquineSync public marketplace signup (riders, owners, trainers,
         barns, service providers). Distinct from /auth/register — that path
-        remains role-locked per Security Patch 2E. Privileged marketplace
-        roles get role_status='pending_review' for admin verification.
+        remains role-locked per Security Patch 2E. No role is held for review
+        (founder, 12 Nov 2026); see MARKETPLACE_PENDING_REVIEW_ROLES.
         """
         role = (body.role or "").strip().lower()
         # FD-2026-09-09-30: the profile type is the public selector; it fixes
@@ -649,7 +662,7 @@ def build_router(db) -> APIRouter:
             raise HTTPException(400, f"Invalid role. Choose one of {MARKETPLACE_ROLES}.")
         enrollment_path = ptype.enrollment_path if ptype else ((body.enrollment_path or "").strip() or None)
         if body.tier and body.tier not in MARKETPLACE_TIERS:
-            raise HTTPException(400, f"Invalid tier. Choose one of {sorted(MARKETPLACE_TIERS)}.")
+            raise HTTPException(400, f"Invalid tier. Choose one of {sorted(MARKETPLACE_TIERS - RETIRED_SIGNUP_TIERS)}.")
         if len(body.password) < 8:
             raise HTTPException(400, "Password must be at least 8 characters")
         existing = await db.users.find_one({"email": body.email.lower()})
@@ -703,15 +716,26 @@ def build_router(db) -> APIRouter:
         # Lead's rulings, 10 Nov 2026: "free" is never a self-serve horse owner's choice, and one who names no plan is
         # put on the owner plan, so they choose and pay before access (core/paywall_gate.py).
         from core import paywall_gate
+
+        async def refuse_plan(detail: dict, tier: str) -> None:
+            # The plan refusals are recorded like the fields-required one, with nothing the person typed: the tier is
+            # one of MARKETPLACE_TIERS (checked above) and the profile type one of the catalogue's ids.
+            await audit.record(
+                action="auth.signup_rejected", request=request, resource_type="user", outcome="denied",
+                status_code=422, metadata={"role": role, "profile_type": ptype.id if ptype else None,
+                                           "code": detail["code"], "tier": tier},
+            )
+            raise HTTPException(422, detail)
+
         if body.tier and paywall_gate.refuses_signup_tier(role, body.tier, enrollment_path):
-            raise HTTPException(422, paywall_gate.SIGNUP_DETAIL)
+            await refuse_plan(paywall_gate.SIGNUP_DETAIL, body.tier)
         chosen_tier = body.tier or paywall_gate.default_signup_tier(role, enrollment_path)
         is_modern_stripe_plan = chosen_tier in MODERN_STRIPE_PLAN_TIERS
         # A paid plan is a Stripe Checkout plan: the account waits at "pending_payment" and Stripe owns the trial and
         # payment state after checkout.session.completed. Any other paid tier is refused (RETIRED_SIGNUP_TIERS); the
         # limited-trial paths included, which the paywall gate's own refusal spares.
         if chosen_tier not in FREE_SIGNUP_TIERS and not is_modern_stripe_plan:
-            raise HTTPException(422, RETIRED_TIER_DETAIL)
+            await refuse_plan(RETIRED_TIER_DETAIL, chosen_tier)
         sub_status = "pending_payment" if is_modern_stripe_plan else "free"
         trial_expires_at = None
         user = {
@@ -778,9 +802,9 @@ def build_router(db) -> APIRouter:
             extra = ""
             if role_status == "pending_review":
                 extra = (
-                    "Our team is reviewing your application to make sure your "
-                    "credentials check out. You'll have full read access in the "
-                    "meantime — we'll email you the moment you're verified."
+                    "Our team is reviewing your account. You can finish setting it "
+                    "up in the meantime, and the workspace opens once it is approved. "
+                    "We'll email you when that happens."
                 )
             else:
                 extra = welcome_trial_line(user, chosen_tier, tier_label,
@@ -1355,10 +1379,8 @@ def build_router(db) -> APIRouter:
         uniform = auth_abuse.enabled()
         # With the switch on a link lasts at least an hour, so the token, the words and the link rule agree.
         ttl = max(password_reset_ttl_hours(), 1) if uniform else password_reset_ttl_hours()
-        # FF-03-R007: per client (visible, before the address is read) and per address (silent, never leaving the
-        # address without a valid link), known or not, shared with resend.
-        if uniform:
-            await auth_abuse.check_client(db, client_ip(request))
+        # FF-03-R007: per client (visible, in recovery_rate_limiter, before the body is read) and per address (silent,
+        # never leaving the address without a valid link), known or not, shared with resend.
         user = await db.users.find_one({"email": body.email.lower()})
         source_epoch = None
         if user:
@@ -1449,9 +1471,7 @@ def build_router(db) -> APIRouter:
     async def resend_verification(request: Request, body: ResendVerificationBody, background: BackgroundTasks):
         uniform = auth_abuse.enabled()
         ttl = max(email_verify_ttl_hours(), 1) if uniform else email_verify_ttl_hours()
-        # FF-03-R007: the same limits as a password reset, with this link's own lifetime.
-        if uniform:
-            await auth_abuse.check_client(db, client_ip(request))
+        # FF-03-R007: the same limits as a password reset (the client's in recovery_rate_limiter), with this link's lifetime.
         user = await db.users.find_one({"email": body.email.lower()})
         wanted = bool(user and not user.get("email_verified", True))
         allowance = (await auth_abuse.address_allows(db, body.email, "verify", ttl, mails=wanted)) if uniform else None
