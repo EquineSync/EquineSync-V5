@@ -78,3 +78,22 @@ test('an owner whose home is another barn is offered that barn',async()=>{
   fireEvent.click(screen.getByTestId('owner-invitation-open-barn'));
   expect(activateBarnContext).toHaveBeenCalledWith('b2','/my-horses');
 });
+
+// Reliability R1 (13 Nov 2026): a send whose outcome is unknown (the provider may have taken it) never tells the barn to
+// send again; a send refused by the daily invitation limit says when sending can start again, in words.
+test('an unknown send asks before a new invitation; a limit refusal names the time, not an object',async()=>{
+  api.get.mockResolvedValue(link());
+  api.post.mockResolvedValueOnce({data:{sent:'unknown'}});
+  const {unmount}=render(<OwnerAccountLink ownerId='o1'/>);
+  fireEvent.click(await screen.findByTestId('owner-account-invite-o1'));
+  expect(await screen.findByText(/couldn't confirm the email went/)).toBeInTheDocument();
+  expect(screen.queryByText(/didn't send/)).toBeNull();
+  unmount();
+  api.post.mockRejectedValueOnce({response:{status:429,headers:{'retry-after':'1800'},data:{detail:{
+    code:'invitation_mail_limit',scope:'address',retry_after_seconds:1800,
+    message:'This address has already been sent 3 invitation emails in the last 24 hours. You can send more later.'}}}});
+  render(<OwnerAccountLink ownerId='o1'/>);
+  fireEvent.click(await screen.findByTestId('owner-account-invite-o1'));
+  expect(await screen.findByText(/^This address has already been sent 3 invitation emails in the last 24 hours\. You can send more after .+\.$/)).toBeInTheDocument();
+  expect(screen.queryByText(/\[object Object\]/)).toBeNull();
+});
