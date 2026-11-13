@@ -51,6 +51,24 @@ def _signup(role: str, *, tier: str | None = None):
     return r.json()
 
 
+def _held(role: str):
+    """A sign-up held for review. No public sign-up is held since the founder's
+    decision of 12 Nov 2026, so the hold is written to the user row, which is
+    how an account held before that decision carries it."""
+    out = _signup(role)
+    from pymongo import MongoClient
+    client = MongoClient(os.environ["MONGO_URL"])
+    try:
+        written = client[os.environ.get("DB_NAME") or "test_database"].users.update_one(
+            {"id": out["user"]["id"]}, {"$set": {"role_status": "pending_review"}})
+    finally:
+        client.close()
+    # A write that matched nothing would leave an active account under every test built on this one.
+    assert written.matched_count == 1, "the signed-up user row was not found, so no hold was written"
+    out["user"]["role_status"] = "pending_review"
+    return out
+
+
 def _admin_session():
     """Promote a fresh marketplace owner to admin and return its session.
 
@@ -74,7 +92,7 @@ def _admin_session():
 # ---------- Admin review queue ----------
 
 def test_review_queue_lists_pending_user():
-    trainer = _signup("trainer")
+    trainer = _held("trainer")
     tid = trainer["user"]["id"]
     admin_tok, _ = _admin_session()
     r = requests.get(f"{API}/admin/review-queue", headers={"Authorization": f"Bearer {admin_tok}"}, timeout=15)
@@ -91,7 +109,7 @@ def test_review_queue_forbidden_to_owners():
 
 
 def test_review_queue_approve_flow():
-    trainer = _signup("trainer")
+    trainer = _held("trainer")
     tid = trainer["user"]["id"]
     admin_tok, _ = _admin_session()
     h = {"Authorization": f"Bearer {admin_tok}"}
@@ -106,7 +124,7 @@ def test_review_queue_approve_flow():
 
 
 def test_review_queue_reject_with_reason():
-    barn = _signup("barn_owner")
+    barn = _held("barn_owner")
     bid = barn["user"]["id"]
     admin_tok, _ = _admin_session()
     h = {"Authorization": f"Bearer {admin_tok}"}
@@ -132,7 +150,7 @@ def test_review_queue_404_for_unknown_user():
 
 def test_review_queue_history_lists_decisions():
     # Create a fresh rejected user so history is non-empty.
-    trainer = _signup("trainer")
+    trainer = _held("trainer")
     tid = trainer["user"]["id"]
     admin_tok, _ = _admin_session()
     h = {"Authorization": f"Bearer {admin_tok}"}
