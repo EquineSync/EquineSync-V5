@@ -8,8 +8,8 @@ Covers:
   is refused (422) and nothing is stored as trialing.
 - /membership/start-trial is retired (lead, 12 Nov 2026): it answers 410 and
   writes nothing (in-process coverage: tests/test_no_card_trial_retired.py).
-- MVP billing lifecycle: /membership/cancel flips local subscription_status
-  to cancelled without touching Stripe.
+- /membership/cancel is retired (lead, 13 Nov 2026): it answers 410 and writes
+  nothing (in-process coverage: tests/test_no_card_trial_retired.py).
 """
 from __future__ import annotations
 
@@ -190,14 +190,13 @@ def test_start_trial_is_retired_for_the_free_tier_too():
     assert r.status_code == 410
 
 
-# ---------- MVP billing lifecycle ----------
+# ---------- retired billing lifecycle ----------
 
-def test_cancel_membership_flips_local_status():
-    # → cancelled.
+def test_cancel_membership_is_retired():
     out = _signup("horse_owner")
     h = {"Authorization": f"Bearer {out['token']}"}
     r = requests.post(f"{API}/membership/cancel", headers=h, timeout=15)
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["user"]["subscription_status"] == "cancelled"
-    assert body["user"]["membership_tier"] == "free"
+    assert r.status_code == 410, r.text
+    assert r.json()["detail"]["successor"] == "/api/subscriptions/customer-portal"
+    me = requests.get(f"{API}/auth/me", headers=h, timeout=15).json()
+    assert me["subscription_status"] == out["user"]["subscription_status"]

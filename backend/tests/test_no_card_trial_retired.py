@@ -234,3 +234,19 @@ def test_the_legacy_catalogue_says_only_free_is_offered(client, isolated_app_dat
     assert rows["free"]["offered"] is True
     for retired in LEGACY_TIERS:
         assert rows[retired]["offered"] is False and rows[retired]["successor"] == "/api/billing/plans"
+
+
+# --- /membership/cancel is retired too (lead, 13 Nov 2026) ---------------------------------------------------------
+
+@pytest.mark.parametrize("role,tier,profile_type", ACCOUNTS, ids=[a[2] or a[1] for a in ACCOUNTS])
+def test_cancel_answers_410_and_writes_nothing(client, isolated_app_database, role, tier, profile_type):
+    before, headers = _sign_up(client, isolated_app_database, role, tier, profile_type)
+    r = client.post("/api/membership/cancel", headers=headers)
+    assert r.status_code == 410, r.text
+    assert r.json()["detail"]["code"] == "membership_cancel_retired"
+    assert r.json()["detail"]["successor"] == "/api/subscriptions/customer-portal"
+    assert isolated_app_database.users.find_one({"id": before["id"]}, {"_id": 0}) == before
+
+
+def test_cancel_still_needs_a_signed_in_account(client, isolated_app_database):
+    assert client.post("/api/membership/cancel").status_code == 401
