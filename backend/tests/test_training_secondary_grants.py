@@ -384,8 +384,8 @@ def test_a_cancel_whose_give_back_failed_is_finished_by_cancelling_again(client,
     real = secondary._release
     calls = []
 
-    async def fails_once_after_its_writes(db_, grant_id, session_id, horse_id, today, txn):
-        await real(db_, grant_id, session_id, horse_id, today, txn)   # unmarked, given back and revived; the commit fails
+    async def fails_once_after_its_writes(db_, grant_id, session_id, horse_id, today, txn, *period):
+        await real(db_, grant_id, session_id, horse_id, today, txn, *period)   # unmarked, given back, revived; commit fails
         calls.append(session_id)
         if len(calls) == 1:
             raise AutoReconnect("lost")
@@ -519,6 +519,9 @@ def test_a_retried_mark_starts_clean():
     from types import SimpleNamespace
 
     class NoneLeft:
+        async def find_one(self, *args, **kwargs):
+            return {"date_from": "2099-01-10", "recurring": None}
+
         async def update_one(self, *args, **kwargs):
             return SimpleNamespace(modified_count=0)
     doc = {"id": "trn_x", "secondary_grant_id": "tsg_x"}

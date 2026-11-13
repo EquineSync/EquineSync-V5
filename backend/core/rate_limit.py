@@ -44,6 +44,9 @@ def build_rate_limiter(
             return
         ip = client_ip(request) or "unknown"
         if not limiter.hit(limit, "auth", request.url.path, ip):
+            from core import auth_abuse  # FF-03-R007: say how long to wait
+            if auth_abuse.enabled():
+                raise auth_abuse.too_many(auth_abuse.retry_after_seconds(limiter, limit, "auth", request.url.path, ip))
             raise HTTPException(
                 status_code=429,
                 detail="Too many requests. Please slow down and try again shortly.",

@@ -280,6 +280,11 @@ MERGED_REFUSES = frozenset({'plan_change', 'profile', 'equipment', 'provider', '
 
 # An owner's request that is still open: resolving it is the one decision a merged profile takes (see merged_ending).
 OWNER_REQUEST_OPEN = frozenset({'new', 'in_progress'})
+# An owner's request: the moves a decision may make, and the longest barn team note. One definition for the route
+# (routes/horse_ledger.patch_owner_request) and the owner_status editor command, which refuses before its claim.
+OWNER_REQUEST_TRANSITIONS = frozenset({('new', 'in_progress'), ('new', 'resolved'), ('in_progress', 'resolved'),
+                                       ('in_progress', 'new'), ('resolved', 'in_progress')})
+STAFF_NOTE_MAX = 500
 
 
 def merged_ending(name, action, data, current=None):
@@ -364,8 +369,18 @@ async def validate_registered(db, name, action, parsed, user, context):
         if set(data) - recovery.FORMS['assignment']: raise HTTPException(422, 'Unsupported provider assignment field.')
     if name == 'owner_status':
         required('request_id')
-        if data.get('status') not in {'new', 'in_progress', 'resolved'}: raise HTTPException(422, 'Choose a request status.')
-        if not await db.service_requests.find_one({'id': data['request_id'], 'horse_id': context['subject_id'], 'barn_id': resolve_barn_id(user), 'source': 'owner_care_ledger'}): raise HTTPException(404, 'Owner request unavailable.')
+        status = data.get('status')
+        if not isinstance(status, str) or status not in {'new', 'in_progress', 'resolved'}: raise HTTPException(422, 'Choose a request status.')
+        # Everything the route would refuse is refused here first, in the route's words, so no refusal comes after the
+        # receipt is claimed and leaves it pending: the note the binding passes on, an impossible move, no change.
+        note = data.get('staff_note')
+        if note is not None and not isinstance(note, str): raise HTTPException(422, 'staff_note must be string.')
+        if isinstance(note, str) and len(note) > STAFF_NOTE_MAX: raise HTTPException(422, f'staff_note too long (max {STAFF_NOTE_MAX}).')
+        request = await db.service_requests.find_one({'id': data['request_id'], 'horse_id': context['subject_id'], 'barn_id': resolve_barn_id(user), 'source': 'owner_care_ledger'}, {'_id': 0, 'status': 1})
+        if not request: raise HTTPException(404, 'Owner request unavailable.')
+        current = request.get('status')
+        if status != current and (current, status) not in OWNER_REQUEST_TRANSITIONS: raise HTTPException(422, f'Invalid transition {current!r} → {status!r}.')
+        if status == current and 'staff_note' not in data: raise HTTPException(422, 'No editable changes.')
     if name == 'community_review':
         required('record_id')
         # A note is checked before the receipt is claimed: recusal and
