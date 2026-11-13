@@ -209,7 +209,8 @@ def split_tile(text: str):
     lilac square, a banner's gradient) marks that one <rect> with
     data-field="tile" and either a solid #RRGGBB fill or a gradient,
     fill="url(#id)". For a gradient the tile colour is None and the tile-only
-    document keeps the file's <defs>, so the gradient renders. _check_tile then
+    document keeps the file's <defs> and stylesheets, so the gradient renders
+    as it does in the file. _check_tile then
     requires the rendered tile to be smooth, so it cannot be dark only where
     the ink happens to sit."""
     tiles = TILE.findall(text)
@@ -227,8 +228,10 @@ def split_tile(text: str):
     root = re.search(r"<svg\b[^>]*>", text).group(0)
     if fill.group(1).startswith("#"):
         return text.replace(tile, "", 1), parse_hex(fill.group(1)), root + tile + "</svg>"
+    # Keep every <defs> and every stylesheet, so the gradient renders as it does in the file.
     defs = "".join(re.findall(r"<defs\b.*?</defs>", text, re.S))
-    return text.replace(tile, "", 1), None, root + defs + tile + "</svg>"
+    styles = "".join(re.findall(r"<style\b.*?</style>", re.sub(r"<defs\b.*?</defs>", "", text, flags=re.S), re.S))
+    return text.replace(tile, "", 1), None, root + defs + styles + tile + "</svg>"
 
 
 # A gradient tile's neighbouring pixels may differ by at most this many levels in any of

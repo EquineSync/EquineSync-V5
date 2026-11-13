@@ -398,6 +398,21 @@ class SvgContrastTests(unittest.TestCase):
                     self.assertEqual(main(["file", str(path), "#FFFFFF"]), 2)
                 self.assertIn("pixels of an ink", err.getvalue())
 
+    def test_a_gradient_styled_by_a_stylesheet_outside_defs_is_measured(self):
+        # The stops are recoloured by a <style> outside <defs>: the tile is measured as it
+        # renders (white ink near its black top passes), not refused as a mismatch.
+        body = ('<style>.top{stop-color:#000000}</style>'
+                '<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="top" stop-color="#FFFFFF"/>'
+                '<stop offset="1" stop-color="#FFFFFF"/></linearGradient></defs>'
+                '<rect x="0" y="0" width="100" height="100" fill="url(#g)" data-field="tile"/>'
+                '<rect x="10" y="5" width="80" height="10" fill="#FFFFFF"/>')
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write_svg(folder, body)
+            inks = measure_svg(path, parse_hex("#FFFFFF"))
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["file", str(path), "#FFFFFF"]), 0)
+        self.assertGreater(min(g["ratio"] for g in inks), 10)
+
     def test_the_margin_is_eight_pixels(self):
         # A 1024-unit canvas renders one unit to a pixel. A black backing 7 pixels wider than
         # the ink on each side is refused; 8 pixels is accepted.

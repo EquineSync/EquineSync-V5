@@ -178,8 +178,12 @@ URL. `scripts/build_brand_kit.py` draws them all from the same master, fonts and
 | Logo usage sheet | `logo-usage-sheet.svg` (vector), `.png` (300 dpi) and `.pdf` | One US Letter page, landscape, summarising this README: the pieces, colour versions, the gradients, clear space, minimum sizes and what not to do. Every logo on it is at or above its minimum size, except the "Don't" examples, which are wrong on purpose. Its text is ink, inkMuted or clay on white, and Frost White or lavender on the Sidebar gradient: 5.36:1 or better, checked by the build. The PDF holds the 300 dpi image; print from the SVG for vector output |
 
 **Contrast.** `docs/brand/kit/contrast.json` lists every kit SVG with a logo on it, on the
-background it carries; the gate is the same tool and the same command, and CI runs it next to
-the logo folder's:
+background it carries, except the usage sheet; the gate is the same tool and the same
+command, and CI runs it next to the logo folder's. The usage sheet has many backgrounds on
+one page, which the tool's one-tile model cannot judge, so it is not in the manifest: each
+logo on it (other than the "Don't" examples) is drawn from the same paths and colours as the
+logo folder's files, on a background that version is gated on in `docs/brand/contrast.json`,
+and the build checks its text colours.
 
 ```bash
 python scripts/brand_logo_contrast.py file --manifest docs/brand/kit/contrast.json
