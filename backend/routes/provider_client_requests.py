@@ -65,8 +65,10 @@ def _finished(task: "asyncio.Task") -> None:
 
 
 async def after_response(work) -> None:
-    """Run a new request's delivery after the provider is answered (P2, lead 12 Nov 2026). The request row is the
-    record; a delivery lost to a restart leaves it in place with no ``mail`` result, as a failed send did before."""
+    """Run a new request's delivery after the provider is answered (P2, lead 12 Nov 2026). Shutdown drains the
+    deliveries already started, for up to 10 seconds (core/lifespan.py). The request row is the record; a delivery
+    still lost (a hard kill, or one past that bound) leaves it in place with no ``mail`` result, as a failed send did
+    before, and the provider can cancel and send again."""
     task = asyncio.get_running_loop().create_task(work)
     _PENDING.add(task)
     task.add_done_callback(_finished)
