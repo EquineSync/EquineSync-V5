@@ -550,17 +550,13 @@ def _at(db, days, status="past_due", sub="sub_dunning_1"):
     return result
 
 
-async def _no_item():
-    return None
-
-
 def _no_fee_is_billed(monkeypatch):
     """For a test about the balance alone: no fee item is billed, so the plan's invoices are all it owes.
 
     Since #960 finding 5 the fee is owed by state. These tests take a debt from day 0 straight to day 61; under the
     old rule (charged on the move to suspended only) that skipped the fee, and they relied on it. The fee has its
     own tests, among them one for exactly this jump."""
-    monkeypatch.setattr("core.dunning._assess_reinstatement_fee", lambda *a, **k: _no_item())
+    monkeypatch.setattr("core.dunning._assess_reinstatement_fee", lambda *a, **k: _none())
 
 
 def _invoice(db, sub, iid, status="open"):
