@@ -1,0 +1,122 @@
+"""C65's hold on every way a task settles as done (the lead's ruling of 13 Nov 2026).
+
+A worker with an open need for an urgent care-instruction change cannot record that horse's task as done or partly done
+until they review it (core/care_instruction_reviews.require_reviewed). Before this file, a correction of a recorded
+outcome (POST /tasks/{id}/outcome-corrections, core/care_task_outcomes.correct) never met that hold: record "skipped",
+then correct it to "done", and the task settled as completed with the urgent change unread. A correction whose new
+outcome the hold covers (done, partial) and whose old outcome it did not, meets the hold exactly as completing the task
+would; a correction the other way is never held.
+
+Real app and a local replica set, as in test_care_instruction_reviews_merged; the correction routes are mounted over
+the same database as the server mounts them (they exist only with CARE_TASK_OUTCOMES_ENABLED on). No screen sends a
+correction yet, so the requests are the API's own. Dates are relative to now."""
+from __future__ import annotations
+
+import asyncio
+import os
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from core import care_instruction_reviews as cir
+from core import care_task_outcomes as outcomes
+from core.auth import create_token
+from routes.care_instruction_reviews import build_router as build_reviews_router
+from routes.care_task_corrections import build_router as build_corrections_router
+
+BARN = "barn_corr"
+USERS = {"mgr_c": "barn_manager", "groom_c": "groom"}
+
+
+def h(user):
+    return {"Authorization": f"Bearer {create_token(user, USERS[user], BARN)}", "X-Active-Barn": BARN,
+            "Content-Type": "application/json"}
+
+
+def at(**kw):
+    return (datetime.now(timezone.utc) + timedelta(**kw)).isoformat()
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv(cir.ENV, "1")
+    monkeypatch.setenv(outcomes.ENV, "1")
+    monkeypatch.setattr(cir, "_indexed", set())
+
+
+@pytest.fixture
+def db(isolated_app_database):
+    db = isolated_app_database
+    db.barns.insert_one({"id": BARN, "name": "Correction Barn", "status": "active", "timezone": "America/Denver"})
+    db.users.insert_many([{"id": uid, "email": f"{uid}@example.test", "full_name": uid.title(), "role": role,
+                           "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                           "minor_status": "adult"} for uid, role in USERS.items()])
+    db.horses.insert_one({"id": "h_c", "barn_id": BARN, "name": "Juniper", "status": "active"})
+    db.horse_care_profiles.insert_one({"id": "hcp_c", "horse_id": "h_c", "barn_id": BARN,
+                                       "feeding": {"grain_feed_type": "Senior", "amount": "2 qt"}})
+    due = at(hours=-1)   # its window opened an hour ago
+    db.tasks.insert_one({"id": "t_c", "tenant_id": "default", "barn_id": BARN, "category": "custom", "title": "Grain",
+                         "linked_horse_ids": ["h_c"], "assignee_user_id": "groom_c", "assignee_role": None,
+                         "scheduled_at": due, "window_start": due, "window_end": at(hours=2), "status": "scheduled",
+                         "priority": "standard", "created_at": at(days=-1), "updated_at": at(days=-1)})
+    return db
+
+
+def change(client, *, urgent=True):
+    r = client.post("/api/horse-ledger/h_c/care-plan-changes", headers=h("mgr_c"),
+                    json={"reason": "Vet: no grain", "urgent": urgent, "sections": {"feeding": {"amount": "none"}}})
+    assert r.status_code == 200, r.text
+    return r.json()["instruction_review"]
+
+
+def record(client, outcome, key, **extra):
+    body = {"client_completion_id": key, "outcome": outcome, **extra}
+    if outcome != "done":
+        body.setdefault("notes", "Horse was out at the time")
+    return client.post("/api/tasks/t_c/complete", headers=h("groom_c"), json=body)
+
+
+def as_groom(db, method, path, **kw):
+    """The correction and review routes as the groom, over the same real database."""
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        actor = {"id": "groom_c", "role": "groom", "barn_id": BARN, "full_name": "Groom_C"}
+        app = FastAPI()
+        app.include_router(build_corrections_router(db=mongo[db.name], get_current_user=lambda: dict(actor)), prefix="/api")
+        app.include_router(build_reviews_router(db=mongo[db.name], get_current_user=lambda: dict(actor)), prefix="/api")
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+                r = await getattr(c, method)(path, **kw)
+                return r.status_code, r.json()
+        finally:
+            mongo.close()
+    return asyncio.run(go())
+
+
+def correct(db, completion_id, outcome, key="fix-000001"):
+    return as_groom(db, "post", "/api/tasks/t_c/outcome-corrections",
+                    json={"client_correction_id": key, "completion_id": completion_id, "outcome": outcome,
+                          "reason": "I recorded the wrong outcome"})
+
+
+def test_a_correction_to_done_meets_the_urgent_hold_as_completing_would(client, on, db):
+    change(client)                                           # urgent: the groom must review before "done"
+    held = record(client, "done", "corr-done-0001")
+    assert held.status_code == 409 and held.json()["detail"]["code"] == "instruction_review_required", held.text
+    skipped = record(client, "skipped", "corr-skip-0001")    # not a completing outcome: never held
+    assert skipped.status_code == 200, skipped.text
+    completion_id = skipped.json()["completion"]["id"]
+    status, body = correct(db, completion_id, "done")        # ...and now say it was done after all
+    assert status == 409 and body["detail"]["code"] == "instruction_review_required", body
+    assert set(body["detail"]) == {"code", "message", "horse_ids", "versions"} and body["detail"]["horse_ids"] == ["h_c"]
+    assert "Juniper" not in body["detail"]["message"]
+    assert db.tasks.find_one({"id": "t_c"})["status"] == "skipped"                 # nothing settled
+    assert db.task_completions.find_one({"id": completion_id})["outcome"] == "skipped"
+    assert db[outcomes.CORRECTIONS].count_documents({}) == 0                        # nothing appended
+    status, body = as_groom(db, "post", "/api/care/instruction-reviews/horses/h_c/review", json={"version": 1})
+    assert status == 200, body
+    status, body = correct(db, completion_id, "done", key="fix-000002")
+    assert status == 200 and body["task_status"] == "completed", body
