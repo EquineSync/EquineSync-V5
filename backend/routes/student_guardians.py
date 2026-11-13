@@ -481,18 +481,25 @@ def build_router(
             "created_at": _iso(_now_utc()),
             "sends": [],
         }
-        await db.invites.insert_one(invite)
-        if student.get("status") == "draft":
-            await db[STUDENT_PROFILE_COLLECTION].update_one(
-                {"id": student_id, "barn_id": barn_id},
-                {"$set": {"status": "guardian_pending", "updated_at": _iso(_now_utc())}},
-            )
-
-        accept_url = f"{base_url_from_request(request)}/accept-invite?token={raw_token}"
+        # R1: one mail to a typed address, counted before the invitation is written (a reused one above sends nothing).
+        from core import outbound_invites
+        claim = await outbound_invites.spend(db, actor=user, barn_id=barn_id, address=email_l, kind="guardian_invite")
+        try:   # everything up to the mail: a failure here sent nothing, so the send is given back
+            await db.invites.insert_one(invite)
+            if student.get("status") == "draft":
+                await db[STUDENT_PROFILE_COLLECTION].update_one(
+                    {"id": student_id, "barn_id": barn_id},
+                    {"$set": {"status": "guardian_pending", "updated_at": _iso(_now_utc())}},
+                )
+            accept_url = f"{base_url_from_request(request)}/accept-invite?token={raw_token}"
+        except BaseException:
+            await outbound_invites.release(db, claim)
+            raise
         mail = await mailer_send(
             to=email_l,
             subject="You're invited to join EquineSync as a guardian",
             template="onboarding_invite",
+            preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
             variables={
                 "barn_name": "EquineSync",
                 "invitee_name": (body.full_name or email_l.split("@")[0]).strip() or "guardian",
@@ -502,13 +509,16 @@ def build_router(
                 "ttl_days": ttl_days,
             },
         )
+        if mail.get("status") == "error":
+            await outbound_invites.release(db, claim)
         await db.invites.update_one(
             {"id": invite["id"]},
             {"$push": {"sends": {"at": _iso(_now_utc()), "status": mail.get("status"), "id": mail.get("id")}}},
         )
-        from core.minor_communication import tell_guardians_of_invite
-        await tell_guardians_of_invite(db, email=email_l, barn_name="EquineSync", send=mailer_send,
-                                       source={"kind": "guardian_invite", "id": invite["id"]})
+        if mail.get("status") != "error":   # R1: a refused send was given back; its guardian copies would go uncounted
+            from core.minor_communication import tell_guardians_of_invite
+            await tell_guardians_of_invite(db, email=email_l, barn_name="EquineSync", send=mailer_send,
+                                           source={"kind": "guardian_invite", "id": invite["id"]})
         await _audit_minor_event(
             db=db,
             action="student_guardian.invite_created",

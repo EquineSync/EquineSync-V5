@@ -57,7 +57,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from fastapi import HTTPException
 from pymongo import ReturnDocument
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, OperationFailure
 
 ENV = "CARE_INSTRUCTION_REVIEWS_ENABLED"
 HEADS = "care_instruction_heads"
@@ -114,6 +114,14 @@ async def _ensure_indexes(db) -> None:
     # One brought-across change per merge, whatever the workers do: a second insert fails (core/horse_merge_run).
     await db[CHANGES].create_index([("horse_id", 1), ("barn_id", 1), ("source_id", 1)], unique=True, name="cic_merge_once",
                                    partialFilterExpression={"source": "merge_care_plan"})
+    # And across barns: a kept horse that moves barns between two workers' reads gets one, not one in each. A backstop
+    # only (the merge looks in any barn first), so a store that can't build it (two such changes already sharing a
+    # merge) is logged and never stops a care-instruction write.
+    try:
+        await db[CHANGES].create_index([("source_id", 1)], unique=True, name="cic_merge_once_any_barn",
+                                       partialFilterExpression={"source": "merge_care_plan"})
+    except OperationFailure:
+        _log.warning("care_instruction_reviews: cic_merge_once_any_barn not built", exc_info=True)
     await db[CHANGES].create_index([("horse_id", 1), ("barn_id", 1), ("version", 1)], unique=True,
                                    name="cic_horse_barn_version_unique")
     await db[REVIEWS].create_index([("horse_id", 1), ("barn_id", 1), ("worker_id", 1), ("version", 1)], unique=True,

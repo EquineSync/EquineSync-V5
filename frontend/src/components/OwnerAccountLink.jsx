@@ -3,8 +3,10 @@
 // server answers 404 and this shows nothing.
 import React, { useCallback, useEffect, useState } from "react";
 import { api, fmtDate } from "../lib/api";
+import { inviteLimitWords } from "../lib/sendAgainAfter";
 
-const message = (err, fallback) => err?.response?.data?.detail?.message
+const message = (err, fallback) => inviteLimitWords(err)   // R1: the daily invitation limit, with its time
+  || err?.response?.data?.detail?.message
   || (typeof err?.response?.data?.detail === "string" ? err.response.data.detail : fallback);
 
 export default function OwnerAccountLink({ ownerId }) {
@@ -25,7 +27,9 @@ export default function OwnerAccountLink({ ownerId }) {
   const elsewhere = !link.linked_user_id && (link.other_links || []).length > 0;
   const sentNote = (d) => (["sent", "dev_logged"].includes(d.sent)
     ? "Invitation sent."
-    : "The invitation was made, but the email didn't send. Send a new invitation to try again.");
+    : d.sent === "unknown"   // R1: the provider may have taken it; a new invitation would end this link
+      ? "The invitation was made, but we couldn't confirm the email went. Ask the owner whether it arrived before sending a new one."
+      : "The invitation was made, but the email didn't send. Send a new invitation to try again.");
   return (
     <div className="mt-3 pt-3 border-t border-equine-hairline text-[12.5px] space-y-1" data-testid={`owner-account-${ownerId}`}>
       {link.linked_user_id

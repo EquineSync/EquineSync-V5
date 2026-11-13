@@ -29,8 +29,9 @@ class LessonCompletionNotApplied(HTTPException):
 class ModuleActionNotApplied(HTTPException):
     """Server-only witness for a workspace action refused before its write began (or, for a module, from inside its
     aborted transaction). The caller proves the order: routes/backlog.register_module_action and, for an invitation's
-    resend or withdrawal, routes/invites.register_invite_action. The receipt then says nothing was saved, so one refusal
-    no longer holds every later action on the page."""
+    resend or withdrawal, or a create or resend refused by the invitation mail limit (R1, core/outbound_invites: it
+    refuses before anything is written), routes/invites.register_invite_action. The receipt then says nothing was saved,
+    so one refusal no longer holds every later action on the page."""
     def __init__(self, proof, detail):
         super().__init__(409, detail)
         self.proof = proof
@@ -60,7 +61,8 @@ class CommandNotApplied(Exception):
 
 _NOT_APPLIED_CODE = "command_not_applied"
 MODULE_NOT_APPLIED_CODE = "module_action_not_applied"
-RELEASED_WORKSPACE_ADAPTERS = frozenset({"workspace_module", "workspace_invite_action"})
+# workspace_invite (R1, lead 13 Nov 2026): a create refused by the invitation mail limit before anything is written.
+RELEASED_WORKSPACE_ADAPTERS = frozenset({"workspace_module", "workspace_invite", "workspace_invite_action"})
 MODULE_NOT_APPLIED_MESSAGE = "Nothing was saved by this action. Review the current records before another."
 _NOT_APPLIED_SCHEMA = "admin_action_not_applied/v1"
 _NOT_APPLIED_MESSAGE = "Nothing was saved by this action. Submit it again."
@@ -1076,7 +1078,12 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             status = error.status_code if isinstance(error, HTTPException) else 422
             detail = error.detail if isinstance(error, HTTPException) else "Review the required fields."
             message = detail if isinstance(detail, str) else (detail.get("message") if isinstance(detail, dict) else None)
-            raise HTTPException(status, {"code": "editor_command_rejected", "message": message or "Review the current requirements before trying again."}) from error
+            # A rate refusal keeps its wait (Retry-After, and the seconds in the body for the screen), as the onboarding
+            # commands' refusals do (core/onboarding_commands._rejected); nothing else from the detail is passed on.
+            wait = detail.get("retry_after_seconds") if isinstance(detail, dict) else None
+            extra = {"retry_after_seconds": wait} if status == 429 and isinstance(wait, int) and wait > 0 else {}
+            raise HTTPException(status, {"code": "editor_command_rejected", "message": message or "Review the current requirements before trying again.", **extra},
+                                headers={"Retry-After": str(wait)} if extra else None) from error
         row = {**key, **({"execution_actor": {"id": user["id"], "role": user.get("role")}} if adapter in {"financial_reconciliation", "financial_disclosure"} else {}), "context": context, "fingerprint": fingerprint, "base_version": body.base_version, "state": "pending", "started_at": datetime.now(timezone.utc).isoformat()}
         try:
             await db[COLLECTION].insert_one(dict(row))

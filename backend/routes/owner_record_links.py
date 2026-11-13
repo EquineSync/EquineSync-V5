@@ -62,18 +62,29 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
     async def invite_owner(owner_id: str, request: Request, user=Depends(get_current_user), _active=Depends(facility)):
         """Conditions 1, 2 and 5: a single-use, expiring invitation from this record, to its email as it stands now."""
         record = await _record(user, owner_id)
-        row = await links.create(db, record=record, user=user)
+        # R1: one mail to the record's address, counted before the invitation (and the revoke of the last one) is written.
+        from core import outbound_invites
+        claim = await outbound_invites.spend(db, actor=user, barn_id=record.get("barn_id"),
+                                             address=links.normalize_email(record.get("email")) or "", kind="owner_record_invite")
         from core.urls import _base_url
         import mailer
-        accept_url = f"{_base_url(request)}/owner-invitation?token={row['token']}"
-        barn = await db.barns.find_one({"id": record.get("barn_id")}, {"_id": 0, "name": 1}) or {}
+        try:   # everything up to the mail: a failure here sent nothing, so the send is given back
+            row = await links.create(db, record=record, user=user)
+            accept_url = f"{_base_url(request)}/owner-invitation?token={row['token']}"
+            barn = await db.barns.find_one({"id": record.get("barn_id")}, {"_id": 0, "name": 1}) or {}
+        except BaseException:
+            await outbound_invites.release(db, claim)
+            raise
         barn_name = barn.get("name") or "your barn"
         shown = html.escape(barn_name)   # the subject is plain text; the body is HTML
         mail = await mailer.send(
             to=row["email"], subject=f"{barn_name} invites you to EquineSync",
+            preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
             html=(f"<p>{shown} has your horse on EquineSync and would like you to review its details.</p>"
                   f"<p><a href=\"{accept_url}\">Accept the invitation</a>. Sign in, or create a free account, with this "
                   f"email address. The link works once and expires in {links.EXPIRES_DAYS} days.</p>"))
+        if mail.get("status") == "error":
+            await outbound_invites.release(db, claim)
         await db[links.COLLECTION].update_one({"id": row["id"]}, {"$push": {"sends": {"at": row["created_at"],
                                                                                       "status": mail.get("status")}}})
         await audit.record(action="owner_record.invitation_sent", user=user, request=request, resource_type="owner_record",
