@@ -279,6 +279,13 @@ def capabilities(enabled: bool, user) -> Dict[str, Any]:
 
 # ---------------------------------------------------------------- people
 
+def _held_role(membership: Optional[Dict[str, Any]]) -> str:
+    """The role a second-barn membership row holds, or "" when it holds none (no key, null, empty or only spaces).
+    The same rule as core.active_barn._role_of, written here because harnesses stub core modules."""
+    role = (membership or {}).get("role")
+    return role.strip() if isinstance(role, str) else ""
+
+
 async def barn_principal(db, barn_id: str, user_id: Any) -> Optional[Dict[str, Any]]:
     """This person as a current member of this barn, with the role they hold
     here: their home barn's role, or an active second-barn membership's
@@ -298,9 +305,12 @@ async def barn_principal(db, barn_id: str, user_id: Any) -> Optional[Dict[str, A
     from core.barn_members import first_rows  # call time: harnesses stub core modules
     membership = (await first_rows(db, barn_id, [user_id])).get(user_id)
     # Deliberate (lead, 2 Nov): an active membership with no role is not membership; it never inherits the home role.
-    if not membership:
+    # No role means no key, null, empty or only spaces (lead, 13 Nov; #1465): a null or "" key used to fall through to
+    # the home role.
+    role = _held_role(membership)
+    if not role:
         return None
-    return {"id": row["id"], "name": name, "role": membership.get("role") or row.get("role")}
+    return {"id": row["id"], "name": name, "role": role}
 
 
 async def barn_principals(db, barn_id: str, user_ids: List[Any]) -> Dict[str, Dict[str, Any]]:
@@ -330,9 +340,11 @@ async def barn_principals(db, barn_id: str, user_ids: List[Any]) -> Dict[str, Di
         from core.barn_members import first_rows  # call time: harnesses stub core modules
         for uid, m in (await first_rows(db, barn_id, elsewhere)).items():
             row = elsewhere[uid]
-            # Deliberate, as in barn_principal: a membership with no role field is not membership here.
-            if "role" in m:
-                out[uid] = {"id": uid, "name": row.get("full_name") or "Member", "role": m.get("role") or row.get("role")}
+            # Deliberate, as in barn_principal: a membership with no role (no key, null, empty, spaces) is not
+            # membership here, and never takes the home role.
+            role = _held_role(m)
+            if role:
+                out[uid] = {"id": uid, "name": row.get("full_name") or "Member", "role": role}
     return out
 
 
