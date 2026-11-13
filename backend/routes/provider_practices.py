@@ -41,6 +41,7 @@ logger = logging.getLogger("equinesync.provider_practices")
 
 _LIVE_KEY_MODES = {"restricted_live", "secret_live"}
 _USER_PROJECTION = {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1, "barn_id": 1}
+NO_PROVIDER_MATCH = "No provider account matches that invitation"
 
 
 def _now() -> datetime:
@@ -346,10 +347,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, "user_id or email is required")
         query: Dict[str, Any] = {"id": body.user_id} if body.user_id else {"email": body.email.strip().lower()}
         target = await db.users.find_one(query, _USER_PROJECTION)
-        if not target:
-            raise HTTPException(404, "No EquineSync user matches that invitation")
-        if not practices.is_provider_role(target.get("role")):
-            raise HTTPException(409, "Only service-provider, veterinarian, or farrier accounts can join a practice.")
+        # One answer for no account and for an account that is not a provider (lead's ruling, 13 Nov 2026): two
+        # answers told a practice manager whether any address they typed had an EquineSync account.
+        if not target or not practices.is_provider_role(target.get("role")):
+            raise HTTPException(404, NO_PROVIDER_MATCH)
         return target
 
     @router.post("/service-provider/practices/{practice_id}/members")

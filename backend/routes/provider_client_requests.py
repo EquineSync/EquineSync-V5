@@ -28,6 +28,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field
 
 from core import audit
+from core import outbound_invites
 from core import provider_client_requests as pcr
 from core import provider_features
 from core.provider_access import is_provider_user
@@ -52,6 +53,9 @@ class DecisionIn(BaseModel):
 
 
 logger = logging.getLogger(__name__)
+
+# R1: the shared outbound-invite limiter's kind for a provider's client request (core/outbound_invites.KINDS).
+KIND = "provider_client_request"
 
 # Deliveries started by a create and not yet finished. A reference is held so a running delivery is not collected.
 _PENDING: set = set()
@@ -93,13 +97,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await require_provider_capability(db, user, pcr.CAPABILITY, request=request,
                                           resource_type="provider_client_request", resource_id=resource_id)
 
-    async def _deliver(row: Dict[str, Any], owner: Optional[Dict[str, Any]], user, request: Request, now) -> None:
+    async def _deliver(row: Dict[str, Any], owner: Optional[Dict[str, Any]], user, request: Request, now,
+                       claim: Optional[outbound_invites.Claim] = None) -> None:
         """The inbox row and the mail for a new request. Mail is a courtesy; the inbox row (known owner) or the
         waiting request (unknown address) is the record, and the result is kept on the row for the owner side and
-        platform staff, never shown to the provider (core/provider_client_requests.provider_view)."""
+        platform staff, never shown to the provider (core/provider_client_requests.provider_view).
+
+        R1: ``claim`` is the request's one counted mail. It is given back only when every mail tried was refused by
+        the mail provider (``error``). A held recipient (no mail tried) and an ``unknown`` outcome stay counted, so the
+        count is the same for every address the provider types."""
         category_label = {"vet": "veterinarian", "farrier": "farrier"}.get(row["provider_category"], "care provider")
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
         mail: Dict[str, Any] = {"status": "not_sent", "deliveries": 0, "held": 0}
+        outcomes: List[str] = []
         try:
             if owner:
                 await notify_inbox(
@@ -127,6 +137,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         d["address"],
                         f"{row['provider_name']} would like to see your horse's records on EquineSync",
                         template="provider_client_request",
+                        preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
                         variables={
                             "owner_name": owner.get("full_name") or "there",
                             "provider_name": row["provider_name"],
@@ -138,6 +149,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     )
                     mail["deliveries"] += 1
                     mail["status"] = (sent or {}).get("status") or "sent"
+                    outcomes.append(mail["status"])
             else:
                 # Phase B: no account, so no user to resolve. A signup notice to
                 # an address, the same class as onboarding_invite; its template is
@@ -146,6 +158,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     row["owner_email"],
                     f"{row['provider_name']} invited you to EquineSync",
                     template="provider_client_request_signup",
+                    preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
                     variables={
                         "provider_name": row["provider_name"],
                         "category_label": category_label,
@@ -156,8 +169,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 )
                 mail["deliveries"] = 1
                 mail["status"] = (sent or {}).get("status") or "sent"
+                outcomes.append(mail["status"])
         except Exception as ex:
             mail.update({"status": "error", "error_class": type(ex).__name__})
+            outcomes.append("unknown")   # a failure part way through may follow a send: it stays counted
+        if outcomes and all(outcome == "error" for outcome in outcomes):
+            await outbound_invites.release(db, claim)   # the mail provider refused every mail: nothing went
         await db[pcr.COLLECTION].update_one({"id": row["id"]}, {"$set": {"mail": mail}})
 
     @router.post("/service-provider/client-requests")
@@ -167,20 +184,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # P2 (lead, 12 Nov 2026): every refusal reads only this provider's own rows, so it is the same for an address
         # with an account and one without.
         email = await pcr.check_can_send(db, user, body.email, now)
-        owner = await db.users.find_one({"email": email}, {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1,
-                                                           "email_verified": 1})
-        from core.config import inbox_proven
-        if owner and not inbox_proven(owner):
-            owner = None   # an account that hasn't verified this email: the request waits for whoever verifies it
-        if owner:
-            owner.pop("email_verified", None)
-        # Phase B (FD-2026-09-28-38 item 3): a client not yet on EquineSync gets a
-        # request that waits for them and an email with a signup link; the request
-        # attaches to their account when they sign up with this email.
-        row = pcr.new_request(provider=user, owner=owner or {"email": email}, message=body.message, now=now)
-        from core.provider_editor_commands import stamp
-        stamp(row)
-        await db[pcr.COLLECTION].insert_one(dict(row))
+        # R1 (lead, 13 Nov 2026): the request's mail is counted before anything is written, against this provider's
+        # own budgets (no barn: per provider and address, and per provider), before the address is looked up, so a
+        # refusal is the same for an address with an account and one without. Given back if nothing is written.
+        claim = await outbound_invites.spend(db, actor=user, barn_id=None, address=email, kind=KIND)
+        try:
+            owner = await db.users.find_one({"email": email}, {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1,
+                                                               "email_verified": 1})
+            from core.config import inbox_proven
+            if owner and not inbox_proven(owner):
+                owner = None   # an account that hasn't verified this email: the request waits for whoever verifies it
+            if owner:
+                owner.pop("email_verified", None)
+            # Phase B (FD-2026-09-28-38 item 3): a client not yet on EquineSync gets a
+            # request that waits for them and an email with a signup link; the request
+            # attaches to their account when they sign up with this email.
+            row = pcr.new_request(provider=user, owner=owner or {"email": email}, message=body.message, now=now)
+            from core.provider_editor_commands import stamp
+            stamp(row)
+            await db[pcr.COLLECTION].insert_one(dict(row))
+        except BaseException:
+            await outbound_invites.release(db, claim)
+            raise
         await audit.record(
             action="provider_client_request.created", user=user, request=request,
             resource_type="provider_client_request", resource_id=row["id"],
@@ -189,7 +214,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         # The inbox row and the mail go after the answer, so how long the provider waits does not depend on whether
         # the address has an account (or a guardian, or a held recipient).
-        await after_response(_deliver(row, owner, user, request, now))
+        await after_response(_deliver(row, owner, user, request, now, claim))
         return pcr.provider_view(row)
 
     @router.get("/service-provider/client-requests")
