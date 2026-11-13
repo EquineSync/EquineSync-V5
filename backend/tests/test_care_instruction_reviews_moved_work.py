@@ -427,3 +427,93 @@ def test_the_old_profile_is_never_cut_by_the_read_cap(client, on, moves, db, mon
     monkeypatch.setattr(cir, "MAX_HORSES_PER_READ", 1)
     db[cir.REVIEWS].delete_many({"worker_id": "groom_a"})   # nothing already open to carry the profile in
     assert list(mine(db, "groom_a")) == ["h_dup"]
+
+
+# ---------------- a change in flight across the merge (the lead's added condition, HLC's stand-in) ----------------
+# A care request reads S before the merge commits (so S is not merged and the write is allowed), the merge commits and
+# its run moves S's tasks to K, and only then does the request record its change. Its own reconcile holds the
+# pre-merge horse, so it cannot see the moved work and asks nobody; management is told of an urgent one at once. The
+# worker's next list read, or their completion of the moved task, is what asks and holds them (design B). Driven with
+# no timing: the in-flight request is record_change called with the horse as it read it, after the run completed.
+
+def _in_flight(db, horse, *, urgent):
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await cir.record_change(mongo[db.name], horse=horse, actor={"id": "mgr_b", "full_name": "Mgr_B"},
+                                           source="care_plan_change", source_id="in-flight", paths=["feeding.amount"],
+                                           reason="Vet: halve the grain", urgent=urgent)
+        finally:
+            mongo.close()
+    return asyncio.run(go())
+
+
+def _urgent_notices(db):
+    return sorted(n["user_id"] for n in db.notifications.find({"event_type": f"{cir.NOTICE_CATEGORY}.urgent_change",
+                                                               "subject_horse_ids": "h_dup"}))
+
+
+@pytest.mark.parametrize("urgent", [True, False], ids=["urgent", "routine"])
+@pytest.mark.parametrize("kept", ["own_plan", "head_no_plan", "nothing"])
+def test_a_change_in_flight_across_the_merge_asks_and_holds_the_moved_work_at_the_next_read(client, on, moves, db,
+                                                                                         kept, urgent):
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
+    if kept == "own_plan":
+        kept_has_a_plan(db)
+    elif kept == "head_no_plan":   # an instruction recorded on K with no care plan (a stall-rest change, say)
+        db[cir.HEADS].insert_one({"horse_id": "h_kept", "barn_id": BARN, "version": 1})
+        db[cir.CHANGES].insert_one({"id": "cic_kept_1", "horse_id": "h_kept", "barn_id": BARN, "version": 1,
+                                    "source": "stall_rest_started", "source_id": None, "paths": ["stall_rest"],
+                                    "reason": None, "urgent": False, "created_by": "mgr_b",
+                                    "created_by_name": "Mgr_B", "created_at": at(hours=-1)})
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup", urgent=False)                  # S's own history: version 1, read by nobody yet
+    stale = db.horses.find_one({"id": "h_dup"}, cir._HORSE_FIELDS)   # the request reads S, not merged
+    assert stale.get("lifecycle_state") != "merged"
+    merge(client)                                          # the merge commits and its run moves the task
+    assert db.tasks.find_one({"id": "t_a"})["linked_horse_ids"] == ["h_kept"]
+    head_moved = db[cir.HEADS].find_one({"horse_id": "h_dup"}) is None
+
+    recorded = _in_flight(db, stale, urgent=urgent)        # ...and only now records its change, on S
+    version = recorded["version"]
+    assert version == (1 if head_moved else 2)             # S's next version; a fresh head when S's moved to K
+    assert (kept == "nothing") == head_moved
+    on_s = db[cir.CHANGES].find_one({"horse_id": "h_dup", "barn_id": BARN, "version": version})
+    assert on_s and on_s["source_id"] == "in-flight" and on_s["urgent"] is urgent
+    managers = sorted(u["id"] for u in db.users.find({"role": {"$in": sorted(BARN_MANAGEMENT_ROLES)}}) if u["id"] != "mgr_b")
+    assert _urgent_notices(db) == (managers if urgent else [])   # management told at once, of an urgent one
+    assert recorded["opened"] == 0                         # its own reconcile cannot see the moved work
+    assert db[cir.REVIEWS].find_one({"horse_id": "h_dup", "worker_id": "groom_a", "version": version}) is None
+
+    if kept == "nothing":   # the run completed before the change landed: continuing it again moves nothing more
+        client.post(f"/api/horses/h_kept/merge-runs/{db.horse_merge_runs.find_one({})['id']}/continue", headers=h("admin_b"))
+        assert db[cir.CHANGES].find_one({"source_id": "in-flight"})["horse_id"] == "h_dup"
+
+    item = mine(db, "groom_a")["h_dup"]                    # the worker's next list read asks them, on S
+    assert (item["version"], item["urgent"], item["task_ids"]) == (version, urgent, ["t_a"])
+    assert need(db, "h_dup", "groom_a") is not None
+    opened = db[cir.REVIEWS].find_one({"horse_id": "h_dup", "worker_id": "groom_a", "version": version})
+    assert opened["status"] == "open" and opened["urgent"] is urgent
+    response = complete(client, "groom_a", "t_a")
+    if not urgent:
+        assert response.status_code == 200, response.text   # a routine change asks but never holds
+        return
+    assert "h_dup" in held_on(response)
+    status, body = review(db, "groom_a", "h_dup", version)
+    assert status == 200 and body["review"]["status"] == "reviewed", body
+    assert complete(client, "groom_a", "t_a").status_code == 200
+
+
+@pytest.mark.parametrize("kept", ["own_plan", "nothing"])
+def test_completing_the_moved_task_first_is_held_without_any_list_read(client, on, moves, db, kept):
+    """The worker never opens their list: completing the moved task itself settles S and holds them."""
+    if kept == "own_plan":
+        kept_has_a_plan(db)
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup", urgent=False)
+    stale = db.horses.find_one({"id": "h_dup"}, cir._HORSE_FIELDS)
+    merge(client)
+    version = _in_flight(db, stale, urgent=True)["version"]
+    assert db[cir.REVIEWS].find_one({"horse_id": "h_dup", "worker_id": "groom_a", "version": version}) is None
+    assert "h_dup" in held_on(complete(client, "groom_a", "t_a"))
+    assert db[cir.REVIEWS].find_one({"horse_id": "h_dup", "worker_id": "groom_a", "version": version})["status"] == "open"
