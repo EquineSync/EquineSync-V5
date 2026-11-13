@@ -135,6 +135,7 @@ class ExpenseReviewIn(BaseModel):
 
 class FeatureArchiveIn(BaseModel):
     reason: Optional[str] = Field(None, max_length=500)
+    seen_updated_at: Optional[str] = Field(None, max_length=64)   # FF-36-R005: the expense version an archive was made from
 
 
 class CustomReportIn(BaseModel):
@@ -2355,6 +2356,20 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         expected = _expected_record_version(module_key, request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
+        expense_reason = None
+        if module_key == "expenses":
+            # FF-36-R005 (founder 12 Nov 2026): a reason for removing an expense is optional but recommended; a reason
+            # given is kept with the expense and, through the archived record, in the audit entry. The switch is read
+            # once, so the checks below and the write agree.
+            from core import expense_corrections
+            if _expense_corrections_on():
+                # An archive names the version it was made from, as a correction does, so it never removes (or writes
+                # a reason against) a version the person did not see.
+                expense_corrections.require_seen_version(existing, body.seen_updated_at if body else None, "archive")
+                expense_reason = expense_corrections.removal_reason(body.reason if body else None)
+            elif expense_corrections.removal_reason(body.reason if body else None):
+                # With the switch off a reason would not be kept: refuse, rather than archive and drop what was typed.
+                raise HTTPException(409, expense_corrections.REASON_NOT_KEPT)
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
@@ -2375,6 +2390,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             fields["archive_reason"] = why
             fields["corrections"] = [*(existing.get("corrections") or []), dose_corrections.entry(
                 existing, fields, user, action="archived", reason=why, at=fields["archived_at"], keys=["archived_at"])]
+        if expense_reason:
+            fields["archive_reason"] = expense_reason
         if module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: an assignment ends with a reason; it stays as history.
             fields["ended_reason"] = (getattr(request.state, "editor_end_reason", None)
