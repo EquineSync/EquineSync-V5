@@ -413,6 +413,20 @@ class SvgContrastTests(unittest.TestCase):
                 self.assertEqual(main(["file", str(path), "#FFFFFF"]), 0)
         self.assertGreater(min(g["ratio"] for g in inks), 10)
 
+    def test_stylesheets_keep_their_order_in_the_tile_render(self):
+        # Two rules of equal weight: the later one, inside <defs>, wins in the file, so the
+        # gradient's top is black. The tile's own render must keep that order.
+        body = ('<style>.top{stop-color:#FFFFFF}</style>'
+                '<defs><style>.top{stop-color:#000000}</style><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">'
+                '<stop offset="0" class="top" stop-color="#FFFFFF"/><stop offset="1" stop-color="#FFFFFF"/>'
+                '</linearGradient></defs>'
+                '<rect x="0" y="0" width="100" height="100" fill="url(#g)" data-field="tile"/>'
+                '<rect x="10" y="5" width="80" height="10" fill="#FFFFFF"/>')
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write_svg(folder, body)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["file", str(path), "#FFFFFF"]), 0)
+
     def test_the_margin_is_eight_pixels(self):
         # A 1024-unit canvas renders one unit to a pixel. A black backing 7 pixels wider than
         # the ink on each side is refused; 8 pixels is accepted.

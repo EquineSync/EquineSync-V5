@@ -180,10 +180,11 @@ URL. `scripts/build_brand_kit.py` draws them all from the same master, fonts and
 **Contrast.** `docs/brand/kit/contrast.json` lists every kit SVG with a logo on it, on the
 background it carries, except the usage sheet; the gate is the same tool and the same
 command, and CI runs it next to the logo folder's. The usage sheet has many backgrounds on
-one page, which the tool's one-tile model cannot judge, so it is not in the manifest: each
+one page, which the tool's one-tile model cannot judge, so it is not in the manifest. Each
 logo on it (other than the "Don't" examples) is drawn from the same paths and colours as the
-logo folder's files, on a background that version is gated on in `docs/brand/contrast.json`,
-and the build checks its text colours.
+logo folder's files, on a background gated for those colours in `docs/brand/contrast.json`,
+or on a gradient whose two ends are both gated (the lilac swatch is the mono-dark horse on
+Smoky Lilac, as in `mark-on-lilac.svg`). The build checks its text colours.
 
 ```bash
 python scripts/brand_logo_contrast.py file --manifest docs/brand/kit/contrast.json

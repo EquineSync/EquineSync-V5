@@ -228,10 +228,10 @@ def split_tile(text: str):
     root = re.search(r"<svg\b[^>]*>", text).group(0)
     if fill.group(1).startswith("#"):
         return text.replace(tile, "", 1), parse_hex(fill.group(1)), root + tile + "</svg>"
-    # Keep every <defs> and every stylesheet, so the gradient renders as it does in the file.
-    defs = "".join(re.findall(r"<defs\b.*?</defs>", text, re.S))
-    styles = "".join(re.findall(r"<style\b.*?</style>", re.sub(r"<defs\b.*?</defs>", "", text, flags=re.S), re.S))
-    return text.replace(tile, "", 1), None, root + defs + styles + tile + "</svg>"
+    # Keep every <defs> and every stylesheet outside them, in document order (the CSS
+    # cascade depends on it), so the gradient renders as it does in the file.
+    kept = "".join(re.findall(r"<defs\b.*?</defs>|<style\b.*?</style>", text, re.S))
+    return text.replace(tile, "", 1), None, root + kept + tile + "</svg>"
 
 
 # A gradient tile's neighbouring pixels may differ by at most this many levels in any of
