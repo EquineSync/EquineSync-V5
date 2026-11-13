@@ -501,8 +501,11 @@ def build_router(
             # Filed under the inviting barn, as invite.created/resent/revoked are (lead's ruling A, 13 Nov 2026): under the
             # person's home barn it told those managers their member joined elsewhere, and its absence told the inviting
             # barn the person already had an account. A barn reader never sees existing_user (core/audit_barn_view).
+            # The actor's role is the one they now hold in this barn, not their home role: an existing trainer invited
+            # as an owner would otherwise show "trainer" here, telling this barn the account and its role elsewhere.
             await audit.record(
                 action="invite.accepted", user=accepted_user, request=request, barn_id=invite_barn,
+                actor_role=membership.get("role") or inv["role"],
                 resource_type="invite", resource_id=inv["id"],
                 metadata={"role": inv["role"], "existing_user": accepted_existing_user},
             )

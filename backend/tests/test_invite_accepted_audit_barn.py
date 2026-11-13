@@ -63,6 +63,29 @@ def test_an_accepted_invitation_is_filed_under_the_inviting_barn_not_the_persons
     assert inviting[0]["metadata"] == {"role": "horse_owner"}          # existing_user is never shown to a barn reader
 
 
+
+def test_the_inviting_barn_sees_the_role_accepted_there_never_the_persons_home_role(client, isolated_app_database):
+    """CodeRabbit on #1464: the row's actor_role was the account's home role, so a barn that invited an existing trainer
+    as an owner saw "trainer" beside role "horse_owner": the account existed, and what it is elsewhere. The actor's role
+    is now the one held in this barn, as a new account's would be."""
+    db = isolated_app_database
+    _world(db, client)
+    db.users.insert_one({"id": "known-trainer", "email": "known-trainer@example.com", "full_name": "Known Trainer",
+                         "role": "trainer", "barn_id": OTHER, "workspace": "barn", "email_verified": True,
+                         "account_status": "active", "role_status": "active", "minor_status": "adult",
+                         "password_hash": hash_pwd("trainer-pass-123")})
+    made = client.post("/api/invites", headers=MANAGER, json={"email": "known-trainer@example.com", "role": "horse_owner",
+                                                               "barn_id": BARN})
+    assert made.status_code in (200, 201), made.text
+    token = made.json()["dev_accept_url"].split("token=", 1)[1]
+    assert client.post("/api/invites/accept", json={"token": token, "password": "trainer-pass-123"}).status_code == 200
+    assert db.users.find_one({"id": "known-trainer"})["role"] == "trainer"          # the home role is kept (BN4)
+    stored = db.audit_log.find_one({"action": "invite.accepted"}, {"_id": 0})
+    assert (stored["barn_id"], stored["actor_role"]) == (BARN, "horse_owner")
+    shown = _audit(client, "manager", BARN)
+    assert [(r["actor_role"], r["metadata"]) for r in shown] == [("horse_owner", {"role": "horse_owner"})]
+
+
 # ---------------------------------------------------------------- E: the exact keys each route answers with
 
 INVITE_KEYS = {"id", "email", "full_name", "role", "barn_id", "status", "message", "invited_by_id", "invited_by_name",
