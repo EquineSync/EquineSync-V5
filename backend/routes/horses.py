@@ -332,7 +332,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # FD-02 limited-trial enforcement: one horse while the window is open,
         # no owner writes after it closes until a plan is active.
         from core.quick_add_commands import refusal_writes_nothing
-        async with refusal_writes_nothing():  # it only reads
+        # It only reads; a plan it could not read is refused before any write, so that claim is released too.
+        async with refusal_writes_nothing(also=(limited_trial.PlanCheckUnavailable,)):
             await limited_trial.require_horse_capacity(db, user)
         doc = body.model_dump()
         choice = doc.pop("facility_care_authority", None)  # recorded below, never on the horse

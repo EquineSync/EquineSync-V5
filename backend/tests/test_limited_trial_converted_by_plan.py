@@ -20,6 +20,7 @@ import pytest
 
 from core import limited_trial, paywall_gate
 from core.billing_workspace import personal_workspace_id
+from core.quick_add_commands import COLLECTION as QUICK_ADD_RECEIPTS
 from routes import subscriptions as S
 from routes import subscriptions_webhook_handlers as H
 
@@ -239,6 +240,31 @@ def test_when_the_plan_cannot_be_read_the_guards_answer_a_retryable_error_not_a_
         assert trial["limited"] is True and trial["horse_cap"] == 1 and trial["expires_at"]
     assert db.horses.count_documents({"owner_id": user["id"]}) == 1
     assert db.horses.find_one({"id": horse_id})["color"] is None    # the refused edits wrote nothing
+
+
+def test_a_quick_add_horse_refused_for_an_unreadable_plan_holds_no_receipt_and_can_be_sent_again(billing, monkeypatch):
+    """The Quick Add form claims a receipt before the route runs, and an error after the claim stays held. The plan read
+    fails before any write, so its claim is released: "please try again in a moment" has to be true for the form too."""
+    client, db, stripe = billing
+    user, auth = _signup(client)
+    _one_horse(client, auth)
+    _pay(client, db, stripe, monkeypatch, user, auth, "active")
+    readable = paywall_gate.has_paid
+
+    async def unreadable(_db, _user):
+        raise RuntimeError("the store did not answer")
+    monkeypatch.setattr(paywall_gate, "has_paid", unreadable)
+    form = {**auth, "X-Editor-Request-ID": "trial-plan-read-0001"}
+    refused = client.post("/api/horses", headers=form, json={"name": "Second"})
+    assert refused.status_code == 503, refused.text
+    assert refused.json() == {"detail": limited_trial.PLAN_CHECK_UNAVAILABLE, "code": "quick_add_rejected"}
+    assert refused.headers["retry-after"] == "5"
+    assert db[QUICK_ADD_RECEIPTS].count_documents({}) == 0 and db.horses.count_documents({"owner_id": user["id"]}) == 1
+    monkeypatch.setattr(paywall_gate, "has_paid", readable)
+    sent = client.post("/api/horses", headers=form, json={"name": "Second"})      # the same attempt, sent again
+    assert sent.status_code == 200, sent.text
+    assert db.horses.count_documents({"owner_id": user["id"]}) == 2
+    assert [row["state"] for row in db[QUICK_ADD_RECEIPTS].find({})] == ["completed"]
 
 
 @pytest.mark.parametrize("paid", [False, True], ids=["unpaid", "paid"])

@@ -18,10 +18,11 @@ This module is the rule:
   (creating or editing a horse) are refused with 402
   ``limited_trial_expired``. Reads continue: the horse-owner
   data-continuity carve-out that already governs dunning applies here too.
-* Converted means the account's own workspace has a paid plan in force, as
-  ``core.paywall_gate.has_paid`` judges it (lead's ruling, 13 Nov 2026), and
-  never the user row: nothing writes ``subscription_status`` or
-  ``membership_tier`` there after sign-up, so a payer never read as converted.
+* Converted is ``core.paywall_gate.has_paid`` for the account's own workspace
+  (lead's ruling, 13 Nov 2026): a paid plan in force there, or a payment once
+  collected and kept. It is never the user row: Checkout and its webhooks do
+  not write ``subscription_status`` or ``membership_tier`` there (only sign-up
+  and the legacy membership routes do), so a payer never read as converted.
   If that plan cannot be read, the guards answer a retryable 503: the limits
   are not lifted, and a payer is not told their trial has ended.
 * ``/auth/me`` carries the state so the shell can show it.
@@ -57,6 +58,14 @@ PLAN_CHECK_UNAVAILABLE = {
     "code": "plan_check_unavailable",
     "message": "We couldn't check your plan just now. Nothing was changed; please try again in a moment.",
 }
+
+
+class PlanCheckUnavailable(HTTPException):
+    """503: the account's plan could not be read. It is raised by a read, before any write, so a caller holding a
+    Quick Add claim may release it (core.quick_add_commands.refusal_writes_nothing) and the form may send again."""
+
+    def __init__(self) -> None:
+        super().__init__(503, dict(PLAN_CHECK_UNAVAILABLE), headers={"Retry-After": "5"})
 
 
 def now_utc() -> datetime:
@@ -121,7 +130,7 @@ async def converted_for(db, user: Dict[str, Any]) -> bool:
         return await paywall_gate.has_paid(db, user) is True
     except Exception as error:
         logger.exception("limited trial: the plan of user %s could not be read", (user or {}).get("id"))
-        raise HTTPException(503, dict(PLAN_CHECK_UNAVAILABLE), headers={"Retry-After": "5"}) from error
+        raise PlanCheckUnavailable() from error
 
 
 async def state_for(db, user: Optional[Dict[str, Any]], now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
