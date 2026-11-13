@@ -77,7 +77,7 @@ def test_each_invitation_route_answers_with_exactly_its_keys(client, isolated_ap
     assert made.status_code in (200, 201), made.text
     assert set(made.json()) == INVITE_KEYS | {"dev_accept_url"}
     listed = next(r for r in client.get("/api/invites", headers=MANAGER).json() if r["id"] == made.json()["id"])
-    assert set(listed) == INVITE_KEYS
+    assert set(listed) == INVITE_KEYS | {"mail_available_at"}    # #1461: when the address can be mailed again
     resent = client.post(f"/api/invites/{made.json()['id']}/resend", headers=MANAGER)
     assert set(resent.json()) == INVITE_KEYS | {"updated_at", "dev_accept_url"}
     token = resent.json()["dev_accept_url"].split("token=", 1)[1]
