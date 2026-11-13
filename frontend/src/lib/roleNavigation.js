@@ -1,4 +1,4 @@
-import { isBillingPayer, isMinorAccount } from "./billingAccess";
+import { isBillingPayer, isMinorAccount, riderAgeUnknown } from "./billingAccess";
 import { isPlatformAdmin } from "./permissions";
 import { DASHBOARD_PATHS, SERVICE_PROVIDER_ROLES, SETUP_ROUTE } from "./roleLanding";
 import { platformDashboardFirst } from "./roleLanding";
@@ -132,6 +132,7 @@ export const TRAINER_NAVIGATION = [
       // link answered 403 for trainers. A trainer reports surface is future work.
       item("/messaging", "Messages", "messages"),
       item("/ai-automation", "AI Drafts", "sparkles"),
+      item("/billing/subscription", "Membership", "billing"),
       item("/settings", "Settings", "settings"),
       item("/support", "Support", "support"),
     ],
@@ -283,6 +284,7 @@ export const RIDER_NAVIGATION = [
       item(dashboardFor("rider"), "Barn Announcements", "messages"),
       item("/owner-documents", "Documents", "documents"),
       item("/messaging", "Messages", "messages"),
+      item("/billing/subscription", "Membership", "billing"),
       item("/settings", "Settings", "settings"),
       item("/support", "Support", "support"),
     ],
@@ -307,6 +309,7 @@ export const SERVICE_PROVIDER_NAVIGATION = [
       item(DASHBOARD_PATHS.serviceProvider, "Dashboard", "dashboard", { end: true }),
       item(DASHBOARD_PATHS.serviceProvider, "Appointments", "calendar"),
       item(DASHBOARD_PATHS.serviceProvider, "Shared Horses", "horse"),
+      item("/billing/subscription", "Membership", "billing"),
       item("/settings", "Settings", "settings"),
       item("/support", "Support", "support"),
     ],
@@ -365,7 +368,8 @@ export const getRoleNavigation = (user) => {
   let nav = barnNavigation(user);
   // Minor status wins over a role's static menu, including manager/owner
   // roles. Skipping adult additions alone still leaves their Billing links.
-  if (isMinorAccount(user)) {
+  // A rider whose age is not on record gets no Membership link either (lib/billingAccess.riderAgeUnknown).
+  if (isMinorAccount(user) || riderAgeUnknown(user)) {
     return withoutFinancialNavigation(nav);
   }
   // A Barn Owner's ordinary facility menu must expose the invoice authority

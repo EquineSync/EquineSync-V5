@@ -2,8 +2,10 @@
 // ---------------------------------------------------------------------------
 // Lives at /billing/subscription. Distinct from /billing (Phase 9 invoices —
 // see pages/Billing.jsx; untouched). Facility subscriptions remain
-// barn-management scoped; standalone horse owners can manage only their own
-// individual-owner subscription.
+// barn-management scoped. Everyone else who can hold a plan of their own (an
+// owner, a trainer, a provider, a rider) sees and manages only that plan, never
+// the barn's (13 Nov 2026; the server decides which account each read returns).
+// A manager who also holds a plan of their own sees it in a second card.
 //
 // Reads:
 //   GET /api/subscriptions/me        (status, plan tier, period, trial)
@@ -36,7 +38,8 @@ import {
 import { api, fmtDate as fmtDateShared } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { useRefreshWhenPaid } from "../components/PaymentGate";
-import { isMinorAccount } from "../lib/billingAccess";
+import { isMinorAccount, riderAgeUnknown } from "../lib/billingAccess";
+import { canManageBilling } from "../lib/permissions";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import AddOnCatalogCard from "../components/AddOnCatalogCard";
 import { isNativeShell, NATIVE_BILLING_NOTE, STORE_BILLING_UNAVAILABLE_NOTE, storeManagedNote } from "../lib/nativeShell";
@@ -63,7 +66,7 @@ const fmtDate = (iso) => (iso ? fmtDateShared(iso) : "—");
 
 export default function SubscriptionBilling() {
   const { user } = useAuth();
-  if (!user || isMinorAccount(user)) return <p role="status">Billing is not available on this account.</p>;
+  if (!user || isMinorAccount(user) || riderAgeUnknown(user)) return <p role="status">Billing is not available on this account.</p>;
   return <SubscriptionBillingWorkspace key={JSON.stringify([user.id, user.barn_id, user.role, user.minor_status])} />;
 }
 
@@ -71,14 +74,16 @@ function SubscriptionBillingWorkspace() {
   const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
-  const [me, setMe] = useState(null);          // { barn_id, subscription }
+  const [me, setMe] = useState(null);          // { barn_id, subscription, account }
+  const [ownMe, setOwnMe] = useState(null);    // a manager's own account (scope "own"), beside the barn's
   const [usage, setUsage] = useState(null);    // { plan_tier_code, usage, feature_flags }
   const [plans, setPlans] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
   const [busyAction, setBusyAction] = useState(""); // "portal" | "checkout:<tier>:<cycle>" | "store:<tier>" | "restore" | "store-manage"
   const [params, setParams] = useSearchParams();
-  const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setUsage(null); setPlans([]); });
+  const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setOwnMe(null); setUsage(null); setPlans([]); });
   useRefreshWhenPaid(me?.subscription?.status);
+  const managesBilling = canManageBilling(user);   // a boolean, so load() does not depend on the user object's identity
 
   const load = useCallback(async () => {
     const current = capture();
@@ -97,8 +102,18 @@ function SubscriptionBillingWorkspace() {
     } catch (e) {
       if (!current()) return;
       setErr(e?.response?.data?.detail || "Could not load your subscription.");
+      return;
     }
-  }, [capture, requestConfig]);
+    // Barn management reads the barn's plan above. A manager can also hold a plan of their own; it is read on its own,
+    // and a failure here leaves the barn's page as it is.
+    if (!managesBilling) { if (current()) setOwnMe(null); return; }
+    try {
+      const { data } = await api.get("/subscriptions/me", { ...requestConfig, params: { scope: "own" } });
+      if (current()) setOwnMe(data);
+    } catch {
+      if (current()) setOwnMe(null);
+    }
+  }, [capture, requestConfig, managesBilling]);
 
   useEffect(() => {
     (async () => {
@@ -123,13 +138,15 @@ function SubscriptionBillingWorkspace() {
   const nativeShell = isNativeShell();
   const storeBilling = nativeShell && storeBillingAvailable();
 
-  const openPortal = useCallback(async () => {
+  // scope "own" opens the portal for a manager's own plan; with none the server picks the caller's account.
+  const openPortal = useCallback(async (scope) => {
     const current = capture();
     if (nativeShell || !current()) return;
-    setBusyAction("portal");
+    setBusyAction(scope === "own" ? "portal:own" : "portal");
     try {
       const { data } = await api.post("/subscriptions/customer-portal", {
         origin_url: window.location.origin,
+        ...(scope === "own" ? { scope: "own" } : {}),
       }, requestConfig);
       if (current()) window.location.assign(data.url);
     } catch (e) {
@@ -262,6 +279,31 @@ function SubscriptionBillingWorkspace() {
   }
 
   const sub = me?.subscription || null;
+  // Someone reading their own account who is not a horse owner (a trainer, a provider, a rider): they see their own
+  // plan and manage it in Stripe, with no barn usage and no plan grid. Horse owners keep the page they had.
+  const ownOnly = me?.account?.scope === "own" && user?.role !== "horse_owner";
+  if (ownOnly && !sub) {
+    return (
+      <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
+        <PageHeader eyebrow="Membership" title="Subscription" subtitle="Your own EquineSync plan." />
+        {err && (
+          <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">
+            <div className="flex items-start gap-3 text-equine-clay">
+              <AlertTriangle className="w-4 h-4 mt-0.5" />
+              <div className="text-[13.5px]">{err}</div>
+            </div>
+          </Card>
+        )}
+        <OwnNoPlanCard
+          account={me.account}
+          planName={plans.find((p) => p.tier_code === me.account.plan_awaiting_payment)?.name}
+          barnName={user?.barn_name}
+        />
+      </div>
+    );
+  }
+  // A manager's own plan, shown beside the barn's only when there is one.
+  const ownPlan = ownMe?.account?.scope === "own" ? ownMe.subscription || null : null;
   // Gate 7: pilot/free and founder-managed (manual/comped) access is not a
   // Stripe subscription, so the Stripe portal is offered only for a paid one.
   const manualOrFreeSubscription = Boolean(
@@ -464,7 +506,7 @@ function SubscriptionBillingWorkspace() {
                 )
               ) : canManageStripe ? (
                 <button
-                  onClick={openPortal}
+                  onClick={() => openPortal()}
                   disabled={busyAction === "portal"}
                   data-testid="subscription-manage-stripe-btn"
                   className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
@@ -527,7 +569,7 @@ function SubscriptionBillingWorkspace() {
         </Card>
 
         {/* Quick facts card */}
-        <Card className="bg-equine-card">
+        {!ownOnly && <Card className="bg-equine-card">
           <div className="label-eyebrow mb-3">Why this matters</div>
           <ul className="space-y-3 text-[13px] text-equine-inkMuted leading-relaxed">
             <li className="flex items-start gap-2">
@@ -548,9 +590,20 @@ function SubscriptionBillingWorkspace() {
               <span>Barn invoices, physical payment tracking, and trainer charges are tracked separately on the <Link to="/billing" className="underline text-equine-lavenderDeep hover:text-equine-ink">Billing</Link> page.</span>
             </li>
           </ul>
-        </Card>
+        </Card>}
       </div>
 
+      {ownPlan && (
+        <OwnPlanCard
+          plan={ownPlan}
+          planName={plans.find((p) => p.tier_code === ownPlan.plan_tier_code)?.name}
+          nativeShell={nativeShell}
+          busy={busyAction === "portal:own"}
+          onManage={() => openPortal("own")}
+        />
+      )}
+
+      {!ownOnly && (<>
       {/* USAGE METERS */}
       <SectionEyebrow>Usage · Soft limits</SectionEyebrow>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-12" data-testid="subscription-usage-grid">
@@ -639,6 +692,7 @@ function SubscriptionBillingWorkspace() {
       </div>
       </>
       )}
+      </>)}
     </div>
   );
 }
@@ -646,6 +700,80 @@ function SubscriptionBillingWorkspace() {
 // =============================================================================
 // Sub-components
 // =============================================================================
+
+// A person with no plan of their own. Three cases, and each sentence has to be true of the person reading it.
+function OwnNoPlanCard({ account, planName, barnName }) {
+  const awaiting = account?.plan_awaiting_payment;
+  return (
+    <Card hover={false} className="mb-10 max-w-2xl" data-testid="subscription-own-no-plan">
+      <div className="label-eyebrow mb-2">Your plan</div>
+      {awaiting ? (
+        <>
+          <div className="font-display text-2xl text-equine-ink" data-testid="subscription-own-awaiting-payment">
+            {planName || "Your plan"} is not active yet
+          </div>
+          <p className="mt-2 text-[13.5px] text-equine-inkMuted leading-relaxed">
+            You chose this plan when you signed up. It has not been paid for, so it is not active.
+          </p>
+        </>
+      ) : (
+        <>
+          <div className="font-display text-2xl text-equine-ink">No plan of your own</div>
+          <p className="mt-2 text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-own-no-plan-words">
+            {account?.in_barn
+              ? `You don't have a plan of your own. Your access here comes from ${barnName || "your barn"}.`
+              : "You don't have a plan of your own."}
+          </p>
+        </>
+      )}
+    </Card>
+  );
+}
+
+// A manager's own plan, beside the barn's. It is managed in Stripe on its own (scope "own").
+function OwnPlanCard({ plan, planName, nativeShell, busy, onManage }) {
+  const managedElsewhere = STORE_PROVIDERS.has(plan.billing_provider);
+  const founderManaged = LOCAL_FREE_TIERS.has(plan.plan_tier_code)
+    || ["manual", "comped"].includes(plan.billing_provider) || plan.purchase_platform === "admin";
+  return (
+    <Card hover={false} className="mb-10" data-testid="subscription-own-plan-card">
+      <div className="flex items-start justify-between gap-4 flex-wrap">
+        <div>
+          <div className="label-eyebrow mb-2">Your own plan</div>
+          <div className="font-display text-2xl text-equine-ink" data-testid="subscription-own-plan-tier">
+            {planName || plan.plan_tier_code}
+          </div>
+          <div className="mt-2 flex items-center gap-2 flex-wrap">
+            {plan.status && (
+              <span data-testid="subscription-own-plan-status">
+                <StatusPill tone={STATUS_TONE[plan.status] || "neutral"}>{STATUS_LABEL[plan.status] || plan.status}</StatusPill>
+              </span>
+            )}
+            <span className="text-[12.5px] text-equine-inkMuted">Separate from the barn&apos;s plan above. It bills you, not the barn.</span>
+          </div>
+        </div>
+        {nativeShell ? (
+          <div className="text-[11.5px] text-equine-inkMuted text-right max-w-[220px] leading-relaxed" data-testid="subscription-own-plan-native-note">
+            {managedElsewhere ? storeManagedNote(plan.manage_through) : NATIVE_BILLING_NOTE}
+          </div>
+        ) : managedElsewhere ? (
+          <div className="text-[11.5px] text-equine-inkMuted text-right max-w-[240px] leading-relaxed" data-testid="subscription-own-plan-store-note">
+            {storeManagedNote(plan.manage_through)}
+          </div>
+        ) : founderManaged ? null : (
+          <button
+            onClick={onManage}
+            disabled={busy}
+            data-testid="subscription-own-plan-manage-btn"
+            className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          >
+            {busy ? "Opening…" : "Manage in Stripe"} <ExternalLink className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+    </Card>
+  );
+}
 
 function Detail({ label, value, testid, icon: Icon }) {
   return (
