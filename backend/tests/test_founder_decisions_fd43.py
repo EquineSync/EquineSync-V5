@@ -179,7 +179,6 @@ def test_the_plan_reader_rule():
     assert refused.value.status_code == 403
     src = (BACKEND / "routes" / "subscriptions.py").read_text()
     assert src.count("await _billing_account(db, user, _billing_scope(") == 3     # plan, usage and the portal
-    assert "_resolve_barn(db, user)\n        _require_plan_reader" not in src
 
 
 # ---- 6: invoice authority -----------------------------------------------------

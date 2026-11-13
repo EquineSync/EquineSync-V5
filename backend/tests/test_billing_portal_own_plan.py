@@ -447,6 +447,9 @@ def test_the_own_account_view_says_whether_they_are_in_a_barn_and_whether_a_chos
         # A free choice, or a status other than pending_payment, is not a plan waiting to be paid for.
         assert (await account(w, {**chose, "subscription_plan_code": "service_provider_free"}))["plan_awaiting_payment"] is None
         assert (await account(w, {**chose, "subscription_status": "free"}))["plan_awaiting_payment"] is None
+        # A legacy account with no barn reads barn_id "primary" (core.tenancy); with no such barn they are in none.
+        assert await w.db.barns.count_documents({"id": "primary"}) == 0
+        assert (await account(w, {**solo, "barn_id": "primary"}))["in_barn"] is False
         # Once paid, the plan itself shows; the user row is never updated, and the page must not say "not active yet".
         sub_id = await w.buy(chose, solo_tier)
         paid = (await w.me(chose)).json()
@@ -455,4 +458,31 @@ def test_the_own_account_view_says_whether_they_are_in_a_barn_and_whether_a_chos
         await H._mirror_inactive_subscription_to_barn(w.db, barn_id=w.workspace(chose), stripe_subscription_id=sub_id)
         ended = (await w.me(chose)).json()
         assert ended["subscription"] is None and ended["account"]["plan_awaiting_payment"] is None
+    _scenario(check, monkeypatch)
+
+
+def test_each_portal_session_opened_is_audited_with_its_scope_and_account_and_no_stripe_id(monkeypatch):
+    """Lead's condition, 13 Nov 2026: who, own or barn scope, the account; never a customer id. A person's own session
+    is filed under their own account, so it does not appear in the barn's audit view."""
+    trainer, tier = PEOPLE["facility trainer"]
+
+    async def opened(w):
+        return [row async for row in w.db.audit_log.find({"action": "billing.portal_opened"}, {"_id": 0}).sort("ts", 1)]
+
+    async def check(w):
+        refused, _ = await w.portal(trainer)                 # no plan of their own yet: refused, and nothing is recorded
+        assert refused.status_code == 403 and await opened(w) == []
+        await w.buy(trainer, tier)
+        await w.buy(MANAGER, "trainer_lesson_15")
+        for person, body in ((trainer, {}), (MANAGER, {}), (MANAGER, {"scope": "own"})):
+            assert (await w.portal(person, **body))[0].status_code == 200
+        rows = await opened(w)
+        assert [(r["actor_user_id"], r["metadata"], r["barn_id"], r["resource_id"]) for r in rows] == [
+            (trainer["id"], {"scope": "own"}, w.workspace(trainer), w.workspace(trainer)),
+            (MANAGER["id"], {"scope": "barn"}, FACILITY, FACILITY),
+            (MANAGER["id"], {"scope": "own"}, w.workspace(MANAGER), w.workspace(MANAGER)),
+        ]
+        assert all(r["resource_type"] == "billing_account" and r["outcome"] == "success" for r in rows)
+        assert "cus_" not in repr(rows)
+        assert await w.db.audit_log.count_documents({"action": "billing.portal_opened", "barn_id": FACILITY}) == 1
     _scenario(check, monkeypatch)

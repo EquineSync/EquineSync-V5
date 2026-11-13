@@ -282,6 +282,20 @@ function SubscriptionBillingWorkspace() {
   // Someone reading their own account who is not a horse owner (a trainer, a provider, a rider): they see their own
   // plan and manage it in Stripe, with no barn usage and no plan grid. Horse owners keep the page they had.
   const ownOnly = me?.account?.scope === "own" && user?.role !== "horse_owner";
+  // Their read failed, so nothing is known about their account: the error alone, not the barn-management layout.
+  if (!me && !managesBilling && user?.role !== "horse_owner") {
+    return (
+      <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
+        <PageHeader eyebrow="Membership" title="Subscription" subtitle="Your own EquineSync plan." />
+        <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">
+          <div className="flex items-start gap-3 text-equine-clay">
+            <AlertTriangle className="w-4 h-4 mt-0.5" />
+            <div className="text-[13.5px]">{err || "Could not load your subscription."}</div>
+          </div>
+        </Card>
+      </div>
+    );
+  }
   if (ownOnly && !sub) {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">

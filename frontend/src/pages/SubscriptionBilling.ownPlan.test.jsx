@@ -199,3 +199,15 @@ test("inside the app a web-bought own plan shows the outside-the-app note, not a
   expect(screen.getByTestId("subscription-native-portal-note")).toHaveTextContent("Managed outside the app");
   expect(screen.queryByTestId("subscription-manage-stripe-btn")).not.toBeInTheDocument();
 });
+
+test.each(["trainer", "service_provider", "rider"])("when a %s's own account cannot be read, only the error shows", async (role) => {
+  mockUser = person(role);
+  api.get.mockRejectedValue({ response: { status: 503, data: { detail: "Service unavailable" } } });
+  render(<MemoryRouter><SubscriptionBilling /></MemoryRouter>);
+  expect(await screen.findByTestId("subscription-load-error")).toHaveTextContent("Service unavailable");
+  for (const absent of ["subscription-status-card", "subscription-usage-grid", "subscription-plan-grid", "subscription-own-no-plan",
+    "subscription-manage-stripe-btn"]) {
+    expect(screen.queryByTestId(absent)).not.toBeInTheDocument();
+  }
+  expect(screen.queryByText("Why this matters")).not.toBeInTheDocument();
+});

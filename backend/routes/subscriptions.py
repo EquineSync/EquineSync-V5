@@ -306,7 +306,10 @@ async def _billing_account(db, user: dict, scope: Optional[str] = None) -> tuple
 
 async def _own_account_view(db, user: dict, row: dict, subscription: Optional[dict]) -> dict:
     """What the Billing page needs to word a person's own account truthfully when there is no plan to show."""
-    in_barn = bool(user.get("barn_id")) and user.get("barn_id") != row["id"]
+    # barn_id is never empty on a signed-in user (a legacy account with none reads "primary"), so being in a barn
+    # means that barn exists, not merely that the id differs from their own account's.
+    barn_id = user.get("barn_id")
+    in_barn = bool(barn_id) and barn_id != row["id"] and bool(await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1}))
     awaiting = None
     chosen = normalize_plan_code(user.get("subscription_plan_code") or "")
     if (not subscription and (user.get("subscription_status") or "").strip().lower() == "pending_payment"
@@ -844,7 +847,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # Customer Portal
     # ------------------------------------------------------------------
     @router.post("/subscriptions/customer-portal")
-    async def create_customer_portal(body: PortalBody, user=Depends(get_current_user)):
+    async def create_customer_portal(body: PortalBody, request: Request, user=Depends(get_current_user)):
         # A minor is refused first (inside _billing_account), as before.
         # Read-only resolver — portal does NOT need to mint a new barn row.
         # Existing Stripe customer is a prerequisite; if there's no barn or
@@ -887,6 +890,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except stripe.error.StripeError as ex:
             logger.exception("customer portal create failed")
             raise HTTPException(502, f"Could not open billing portal: {ex}")
+        # One audit line per portal session opened: who, for which account, and whether it was their own or the
+        # barn's. No Stripe id. It is filed under the account opened, so a person's own billing never shows in a
+        # barn's audit view. Fail-open: a lost audit row must not keep someone from their billing.
+        from core import audit
+        await audit.record(action="billing.portal_opened", user=user, request=request, barn_id=barn["id"],
+                           resource_type="billing_account", resource_id=barn["id"],
+                           metadata={"scope": OWN_SCOPE if own else "barn"}, _db=db)
         return {"url": session["url"]}
 
     # ------------------------------------------------------------------

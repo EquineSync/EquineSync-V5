@@ -230,3 +230,12 @@ test.each(["trainer", "service_provider", "horse_owner"])("a minor %s has no Mem
 test.each(["groom", "working_student", "parent"])("%s, who cannot hold a plan of their own, has no Membership link", (role) => {
   expect(membership({ role, minor_status: "adult" })).toHaveLength(0);
 });
+
+test("a rider with no age on record loses only the Membership link, not the menu entries added for them", () => {
+  const purchaser = { role: "rider", purchase_orders: true };            // named as a purchaser at this barn
+  const paths = (user) => getRoleNavigation(user).flatMap((g) => g.items).map((i) => i.to);
+  expect(paths(purchaser)).toContain("/purchase-orders");
+  expect(paths(purchaser)).not.toContain("/billing/subscription");
+  const withAge = paths({ ...purchaser, minor_status: "adult" });
+  expect(withAge.filter((to) => to !== "/billing/subscription")).toEqual(paths(purchaser));
+});

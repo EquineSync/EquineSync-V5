@@ -88,6 +88,8 @@ def test_unrelated_adult_role_does_not_gain_facility_subscription_access(role):
     for facility_fact in ("9900", "starter", "must-not-project"):
         assert facility_fact not in response.text
     assert calls[0] == ("barns", {"id": personal_workspace_id({"id": "synthetic-account"})})
+    # This store answers every barns read with barn-a, so their "own" row and the barn they stand in share an id and
+    # no further read is made; test_billing_portal_own_plan.py pins the real lookup over MongoDB.
     assert [name for name, _ in calls] == ["barns", "subscriptions"]
 
 

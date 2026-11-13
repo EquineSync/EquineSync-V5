@@ -368,9 +368,13 @@ export const getRoleNavigation = (user) => {
   let nav = barnNavigation(user);
   // Minor status wins over a role's static menu, including manager/owner
   // roles. Skipping adult additions alone still leaves their Billing links.
-  // A rider whose age is not on record gets no Membership link either (lib/billingAccess.riderAgeUnknown).
-  if (isMinorAccount(user) || riderAgeUnknown(user)) {
+  if (isMinorAccount(user)) {
     return withoutFinancialNavigation(nav);
+  }
+  // A rider whose age is not on record loses the Membership link and nothing else (lib/billingAccess.riderAgeUnknown).
+  if (riderAgeUnknown(user)) {
+    nav = nav.map((section) => ({ ...section, items: section.items.filter((entry) => entry.to !== "/billing/subscription") }))
+      .filter((section) => section.items.length);
   }
   // A Barn Owner's ordinary facility menu must expose the invoice authority
   // returned for this context; the role itself does not grant that authority.
