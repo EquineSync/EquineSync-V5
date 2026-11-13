@@ -425,7 +425,7 @@
   .status-label-dot { @apply w-2 h-2 rounded-full shrink-0; background: currentColor; }
   .status-label[data-tone="urgent"] { --status-tint: #9E2B3A; --status-ink: #FFFFFF; }
   .status-label[data-tone="critical"] { --status-tint: #FADDE0; --status-ink: #8E2233; }
-  .status-label[data-tone="warning"] { --status-tint: #FCE9BF; --status-ink: #6E4600; --status-edge: inset 0 0 0 1.5px #9A6B00; }
+  .status-label[data-tone="warning"] { --status-tint: #F1ECF8; --status-ink: #4A2C82; --status-edge: inset 0 0 0 1.5px #6B4FA0; }   /* plum edge, founder 11 Nov: no yellow */
   .status-label[data-tone="success"] { --status-tint: #DDF2E7; --status-ink: #17603F; }
   .status-label[data-tone="info"] { --status-tint: #E1E9FB; --status-ink: #274690; }
   .status-label[data-tone="brass"] { --status-tint: #E2E5F0; --status-ink: #2E3550; }

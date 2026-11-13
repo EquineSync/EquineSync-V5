@@ -141,3 +141,16 @@ def test_gate_b_material_and_bad_files_are_refused_and_confirm_is_the_uploaders(
     ok = client.post(f"/api/horses/{hid}/documents/{intent['id']}/confirm", json={"byte_size": PDF["byte_size"], "sha256": "a" * 64}, headers=world["owner"])
     assert ok.status_code == 200 and ok.json()["sha256"] == "a" * 64
     # no Premium gate anywhere: the provider is on no plan and still uploaded above
+
+
+def test_sharing_a_stored_document_is_audited(client, world):
+    """FF-31-R006: the signed link a share hands out is a bearer link until it expires, so making one is on the record."""
+    db, hid = world["db"], world["hid"]
+    doc = _upload(client, world["owner"], hid)
+    shared = client.post(f"/api/horses/{hid}/documents/{doc['id']}/share", headers=world["owner"])
+    assert shared.status_code == 200 and shared.json()["url"]
+    rows = list(db.audit_log.find({"action": "horse.document.share", "resource_id": doc["id"]}))
+    assert len(rows) == 1
+    assert rows[0]["actor_user_id"] == world["owner_id"] and rows[0]["barn_id"] == world["bid"]
+    assert rows[0]["metadata"]["link"] == "signed_storage_url" and rows[0]["metadata"]["viewer"] == "owner"
+    assert shared.json()["url"] not in str(rows[0])

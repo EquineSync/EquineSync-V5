@@ -29,8 +29,9 @@ MANIFEST_VERSION = 1
 CLASS_HORSE_DOCUMENT = "horse_document"
 RULE = ("Includes every document on this horse that you can download today, as the original file, newest first. "
         "Revoked documents, earlier versions kept privately and your own unfinished uploads are listed with the reason "
-        "they are left out. Links expire after %d minutes; export again for fresh ones. A file kept in private recovery "
-        "has a download path instead of a link: open it while signed in to EquineSync, which checks it as it is served."
+        "they are left out. Links expire after %d minutes; export again for fresh ones. A file EquineSync serves itself "
+        "(one kept in private recovery, or one whose filename is not shown to you) has a download path instead of a "
+        "link: open it while signed in to EquineSync, which checks it as it is served."
         % hdocs.READ_TTL_MINUTES)
 # Classes a later release adds; named so the manifest never claims completeness.
 NOT_YET_COVERED = [
@@ -43,6 +44,7 @@ RECOVERY_SERVED_STATUSES = (hdocs.STATUS_UPLOADED, hdocs.STATUS_DECLINED)
 OMIT_REASONS = {
     hdocs.STATUS_REVOKED: "revoked: no longer served",
     hdocs.STATUS_PENDING: "upload not confirmed",
+    "upload_abandoned": "upload not confirmed",
     hdocs.STATUS_SUPERSEDED: "earlier version kept privately: not served",
 }
 MAX_FILES = 1000
@@ -104,13 +106,13 @@ def _listable_omission(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
     to this reader: history (revoked, superseded) and their own pending upload.
     Archived rows and other people's unfinished uploads are not shown today,
     so the export does not name them either."""
-    if row.get("status") == hdocs.STATUS_PENDING:
+    # "upload_abandoned" is a pending upload the retention sweep has claimed for removal (FF-31-R011).
+    if row.get("status") in (hdocs.STATUS_PENDING, "upload_abandoned"):
         return row.get("uploaded_by_user_id") == user.get("id")
     return True
 
 
-def _entry(row: Dict[str, Any], horse_id: str, provider) -> Dict[str, Any]:
-    safe = hdocs.safe_document(row)
+def _entry(row: Dict[str, Any], horse_id: str, provider, safe: Dict[str, Any]) -> Dict[str, Any]:
     entry = {"class": CLASS_HORSE_DOCUMENT, "id": row["id"], "filename": safe.get("filename"),
              "title": safe.get("title"), "kind": safe.get("kind"), "kind_label": safe.get("kind_label"),
              "status": row.get("status"), "mime_type": row.get("mime_type"), "byte_size": row.get("byte_size"),
@@ -118,12 +120,14 @@ def _entry(row: Dict[str, Any], horse_id: str, provider) -> Dict[str, Any]:
              # Founder, 7 Nov 2026 (D-V11): who issued it and who filed it are never hidden from the owner.
              "issuer": safe.get("issuer"), "issuer_entry": safe.get("issuer_entry"),
              "uploaded_by_name": safe.get("uploaded_by_name"), "uploaded_by_role": safe.get("uploaded_by_role"),
+             "filed_by_previous_owner": safe.get("filed_by_previous_owner"),
              "uploaded_by_barn_name": safe.get("uploaded_by_barn_name"),
              "supersedes_document_id": row.get("supersedes_document_id"),
              "superseded_by_document_id": row.get("superseded_by_document_id"),
              "checksum": _checksum(row)}
-    if row.get("storage_provider") == "protected_recovery":
-        # The API serves these bytes itself; there is no storage link.
+    if row.get("storage_provider") == "protected_recovery" or (row.get("filename") and not safe.get("filename")):
+        # The API serves these bytes itself: there is no storage link, or (FD11) the link's key would carry a
+        # filename this reader is not given.
         entry["download_path"] = f"/horses/{horse_id}/documents/{row['id']}/download"
     else:
         entry["url"] = provider.prepare_read(key=row["storage_key"], ttl_minutes=hdocs.READ_TTL_MINUTES)
@@ -142,12 +146,15 @@ async def horse_manifest(db, user: Dict[str, Any], horse_id: str) -> Dict[str, A
     provider = get_provider()
     included: List[Dict[str, Any]] = []
     omitted: List[Dict[str, Any]] = []
+    view_ctx = await hdocs.view_context(db, horse)   # FD11: one owner list and minor cache for the whole manifest
     for row in rows:
         reason = await _omission(db, row)
         if not reason:
-            included.append(_entry(row, horse["id"], provider))
+            included.append(_entry(row, horse["id"], provider, await hdocs.view(db, horse, row, view_ctx)))
         elif _listable_omission(user, row):
-            omitted.append({"class": CLASS_HORSE_DOCUMENT, "id": row["id"], "filename": row.get("filename"), "reason": reason})
+            # FD11: the filename as view gives it, withheld with a previous owner's name.
+            shown = await hdocs.view(db, horse, row, view_ctx)
+            omitted.append({"class": CLASS_HORSE_DOCUMENT, "id": row["id"], "filename": shown.get("filename"), "reason": reason})
     return {
         "manifest_version": MANIFEST_VERSION,
         "horse": {"id": horse["id"], "name": horse.get("name") or "Horse"},

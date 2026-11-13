@@ -13,6 +13,10 @@ let mockCurrent = true;
 const mockContext = { capture: () => () => mockCurrent, requestConfig: {}, locked: false };
 jest.mock("../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockContext }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "pvs-free", role: "farrier" } }) }));
+// Providers 5b: the ledger access card makes its own reads (HorseLedgerAccessPanel.ask.test.jsx); here it is only placed.
+jest.mock("../components/HorseLedgerAccessPanel", () => ({
+  MyLedgerAccessCard: ({ askForTime }) => <div data-testid="my-ledger-access-card-stub" data-ask={String(askForTime)} />,
+}));
 
 const CENTER = "/service-provider/operating-center";
 const RECEIVED = "/service-provider/succession/received";
@@ -130,4 +134,11 @@ test("a failed center read shows an error with a retry", async () => {
   serve();
   fireEvent.click(screen.getByText("Try again"));
   expect(await screen.findByTestId(`provider-horse-${HANDED.id}`)).toBeInTheDocument();
+});
+
+test("the provider's ledger access card is on the page, asking for more time offered", async () => {
+  serve();
+  show();
+  await screen.findByTestId(`provider-horse-${OTHER.id}`);
+  expect(screen.getByTestId("my-ledger-access-card-stub")).toHaveAttribute("data-ask", "true");
 });

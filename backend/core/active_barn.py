@@ -26,14 +26,17 @@ NOT_A_MEMBER = "You are not a member of that barn"
 _MEMBERSHIPS = "account_memberships"
 
 
-async def _other_memberships(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Active facility memberships outside the home barn, one per barn."""
+async def _other_memberships(db, user: Dict[str, Any], *, strict: bool = False) -> List[Dict[str, Any]]:
+    """Active facility memberships outside the home barn, one per barn. ``strict`` raises a failed read instead of
+    answering none, for a caller that must not present a partial list as complete."""
     home = user.get("barn_id")
     try:
         rows = await db[_MEMBERSHIPS].find(
             {"user_id": user.get("id"), "membership_status": "active", "account_type": "facility"}, {"_id": 0},
         ).to_list(100)
     except Exception:  # a store that cannot answer offers no second barn
+        if strict:
+            raise
         return []
     out: Dict[str, Dict[str, Any]] = {}
     for row in rows:
@@ -55,6 +58,7 @@ async def apply_active_barn(db, user: Dict[str, Any], requested: Optional[str]) 
     home = user.get("barn_id")
     user["home_barn_id"] = home
     user["home_role"] = user.get("role")
+    user["home_workspace"] = user.get("workspace")
     if not requested or requested == home:
         return
     membership = next((m for m in await _other_memberships(db, user) if m["barn_id"] == requested), None)
@@ -66,13 +70,14 @@ async def apply_active_barn(db, user: Dict[str, Any], requested: Optional[str]) 
     user["active_membership_id"] = membership.get("id")
 
 
-async def barns_for(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The barns this person can work in, home first, for the switcher."""
+async def barns_for(db, user: Dict[str, Any], *, strict: bool = False) -> List[Dict[str, Any]]:
+    """The barns this person can work in, home first, for the switcher. ``strict``: see _other_memberships."""
     from core.tenancy import find_barn_doc
     home = user.get("home_barn_id") or user.get("barn_id")
     entries = [{"barn_id": home, "role": user.get("home_role") or user.get("role"), "home": True}]
     probe = {**user, "barn_id": home}
-    entries += [{"barn_id": m["barn_id"], "role": m.get("role"), "home": False} for m in await _other_memberships(db, probe)]
+    entries += [{"barn_id": m["barn_id"], "role": m.get("role"), "home": False}
+                for m in await _other_memberships(db, probe, strict=strict)]
     out = []
     for entry in entries:
         try:

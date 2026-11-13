@@ -73,3 +73,23 @@ test("FF-06-R009: a read that fails for another reason says so and can be tried 
   expect(await screen.findByText("No relationships recorded.")).toBeInTheDocument();
 });
 
+
+test("providers come without an account id: each reads by name, and its own record tells them apart", async () => {
+  // The lead, 11 Nov 2026: the server names a provider and never gives their account id (core/horse_relationships).
+  api.get.mockResolvedValue({ data: {
+    horse_id: "h1", generated_at: "2026-11-11T09:00:00Z", notice: "Seeing a relationship gives no authority.",
+    items: [
+      { type: "provider", person: { id: null, name: "Vic", role: "veterinarian" }, status: "current",
+        scope: ["provider"], source_record: "grant:g1", authority: ["read_ledger"] },
+      { type: "provider", person: { id: null, name: "Fay", role: "farrier" }, status: "current",
+        scope: ["farrier"], source_record: "provider_assignment:pa-1", authority: ["read_ledger"] },
+      { type: "provider", person: { id: null, name: "Fay", role: "farrier" }, status: "historical",
+        scope: ["farrier"], source_record: "provider_assignment:pa-2", authority: [] },
+    ],
+  } });
+  render(<HorseRelationshipsPanel horseId="h1" />);
+  expect(await screen.findByTestId("horse-relationship-grant:g1:none")).toHaveTextContent("Vic");
+  expect(screen.getByTestId("horse-relationship-provider_assignment:pa-1:none")).toHaveTextContent("Fay");
+  expect(screen.getByTestId("horse-relationship-provider_assignment:pa-2:none")).toHaveTextContent("Fay");
+  expect(screen.getByTestId("horse-relationships-provider").querySelectorAll("li")).toHaveLength(3);
+});

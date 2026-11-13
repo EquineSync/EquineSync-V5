@@ -1705,6 +1705,23 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             outcome="success",status_code=200,metadata={"reason":(body.reason or "")[:500] or None,**restore})
         return clean(result)
 
+    @router.get("/training/loggable-horses", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def loggable_training_horses(date: Optional[str] = None, user=Depends(get_current_user)):
+        """Founder 19d: the horses the caller may log a session on for ``date`` (the barn's today when not given).
+        ``restricted`` False means any horse the caller can read, as before (the switch is off, or they're management)."""
+        from core import training_log_authority as logging_rules
+        from core.tenancy import resolve_barn_id
+        barn_id = resolve_barn_id(user)
+        today = await logging_rules.barn_today(db, barn_id)
+        day = await logging_rules.session_day(db, barn_id, date, today, default_today=True)
+        if not day:
+            raise HTTPException(422, logging_rules.BAD_DATE)
+        ids = await logging_rules.loggable(db, user, barn_id, day, today)
+        if ids is None:
+            return {"restricted": False, "date": day, "horse_ids": None}
+        readable = await db.horses.find(horse_read_filter(user, {"id": {"$in": sorted(ids)}}), {"_id": 0, "id": 1}).to_list(None)
+        return {"restricted": True, "date": day, "horse_ids": sorted(h["id"] for h in readable if h.get("id"))}
+
     @router.get("/training")
     async def list_training(horse_id: Optional[str] = None, user=Depends(get_current_user)):
         extra = {"horse_id": horse_id} if horse_id else {}
@@ -1742,6 +1759,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         horse = await db.horses.find_one(horse_read_filter(user, {"id": body.horse_id}), {"_id": 0})
         if not horse:
             raise HTTPException(404, "Horse not found")
+        from core import training_log_authority  # founder 19d: with the switch on, only a horse this trainer may log on
+        needs_grant = await training_log_authority.require_may_log(db, user, horse, body.date, body.trainer_id)
         doc["horse_name"] = horse["name"] if horse else None
         await _enforce_safety_stop(
             user=user,
@@ -1780,18 +1799,39 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if doc.get("owner_visible"):
             doc["owner_shared_at"] = doc["created_at"]
             doc["owner_shared_by_user_id"] = user["id"]
-        from core import schedule_fences
+        from core import schedule_fences, training_secondary_grants
         subjects = schedule_fences.lesson_subjects(doc)
+        # Training plan PR B: a session its trainer logs under a temporary specialty or clinic grant is marked and uses
+        # one of the grant's sessions in the same transaction. It refuses no one (lead ruling L-B1).
+        secondary_grant = await training_secondary_grants.session_grant(db, user, doc)
 
         async def apply(session):
             # As a lesson booking: the horse's and trainer's fences, then the stop check and the insert in one snapshot
             # transaction, so a lesson booked, substituted or moved, or a stop raised, on them meanwhile is serialised.
             await _fenced_stop_check(user, subjects, [doc["horse_id"]], session)
+            await training_secondary_grants.mark_session(db, doc, secondary_grant, session)
+            if needs_grant and not doc.get("secondary_grant_id"):   # 19d: only that grant let them, and it's used up
+                raise HTTPException(403, training_log_authority.GRANT_FULL)
             await db.training.insert_one(doc, session=session)
 
         await _lesson_transaction(user, subjects, apply,
                                   unconfirmed="Training session not confirmed. Refresh before adding it again.")
         return doc
+
+    async def _release_grant_session(grants, existing: Dict[str, Any]) -> None:
+        """The cancelled session's grant session back, in its own transaction. If that can't be confirmed the cancel
+        has still landed; cancelling again finishes it."""
+        from pymongo.errors import PyMongoError
+        unfinished = HTTPException(503, "The session is cancelled, but its specialty or clinic permission wasn't updated. "
+                                        "Cancel it again to finish.")
+        try:
+            await grants.release_session(db, existing)
+        except PyMongoError:
+            raise unfinished from None
+        except HTTPException as error:  # the barn's date couldn't be read: the same answer, the cancel has landed
+            if error.status_code != 503:
+                raise
+            raise unfinished from None
 
     @router.post("/training/{training_id}/cancel", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def cancel_training(training_id: str, body: TrainingCancelIn, user=Depends(get_current_user)):
@@ -1801,7 +1841,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Training session not found")
         from core.finance_editor_commands import assert_source_record
         assert_source_record("training", existing)
+        from core import training_secondary_grants  # PR B: a cancelled session gives its grant session back
         if existing.get("cancelled") or existing.get("status") == "cancelled":
+            await _release_grant_session(training_secondary_grants, existing)  # finishes a cancel stopped after landing
             raise HTTPException(409, "Training session is already cancelled")
         now = _iso(_now_utc())
         cancelled_at = body.cancelled_at or now
@@ -1823,6 +1865,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             user,
             {"reason": body.reason[:500], "cancelled_at": cancelled_at},
         )
+        await _release_grant_session(training_secondary_grants, existing)  # after the event: a 503 here loses neither
         return clean(await db.training.find_one(scope, {"_id": 0}))
 
     @router.post("/training/{training_id}/share", dependencies=[Depends(require_capability("training:write", get_current_user))])
@@ -1892,7 +1935,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if substitute_horse:
             updates["substitute_horse_id"] = substitute_horse["id"]
             updates["substitute_horse_name"] = substitute_horse.get("name")
-        from core import schedule_fences
+        from core import schedule_fences, training_secondary_grants
         effective = {**existing, **updates}
         subjects = schedule_fences.lesson_subjects(effective)
         horse_id = effective.get("substitute_horse_id") or effective.get("horse_id")
@@ -1903,6 +1946,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             changed = await db.training.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}), session=session)
             if changed.matched_count != 1:
                 raise HTTPException(409, "This session changed. Review the current record before another action.")
+            # PR B: a session moved to another trainer or horse is no longer the grant's, so it gives its session back.
+            if not training_secondary_grants.still_under_grant(existing, updates):
+                await training_secondary_grants.release_session(db, existing, session)
 
         await _lesson_transaction(user, subjects, apply,
                                   unconfirmed="Substitution not confirmed. Refresh the session before trying again.")
@@ -2029,7 +2075,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         validate_upload("document", body.mime_type, body.byte_size)
         filename = body.filename.strip().replace("/", "_")[:200] or "attachment"
         key = build_key("default", "document", f"message-attachments/{user['id']}", filename, barn_id=resolve_barn_id(user))
-        intent = get_provider().prepare_upload(key=key, mime=body.mime_type, byte_size=body.byte_size, ttl_minutes=15)
+        from core import upload_verification
+        intent = get_provider().prepare_upload(key=key, mime=body.mime_type, byte_size=body.byte_size, ttl_minutes=15,
+                                               **upload_verification.signed_length_kwargs(body.byte_size))
         row = {"id": new_id(), "barn_id": resolve_barn_id(user), "uploader_user_id": user["id"], "filename": filename,
                "mime_type": body.mime_type, "byte_size": int(body.byte_size), "storage_key": intent.storage_key,
                "storage_provider": get_provider().name(), "status": "upload_pending", "message_id": None, "created_at": _iso(_now_utc())}
@@ -2039,15 +2087,46 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/messages/attachments/{attachment_id}/confirm")
     async def message_attachment_confirm(attachment_id: str, body: AttachmentConfirmIn, user=Depends(get_current_user)):
-        row = await db.message_attachments.find_one({"id": attachment_id, "uploader_user_id": user["id"]}, {"_id": 0})
+        """FF-31-R002: confirm once. A replay of the same confirmation before the
+        attachment is sent returns the recorded upload; a different hash, or any
+        confirmation after it is sent, is refused, so a sent file's record never
+        changes. With COMMS_FEATURES=verified_uploads the store must hold the
+        declared object."""
+        from core import upload_verification
+        from storage import get_provider
+        owned = {"id": attachment_id, "uploader_user_id": user["id"]}
+        row = await db.message_attachments.find_one(owned, {"_id": 0})
         if not row:
             raise HTTPException(404, "Attachment not found")
         if body.byte_size is not None and int(body.byte_size) != int(row["byte_size"]):
             raise HTTPException(409, "Uploaded size does not match the intent")
+        supplied_hash = body.sha256.strip().lower() if body.sha256 else None
+
+        def replay(current):
+            if current.get("message_id"):
+                raise HTTPException(409, "This attachment is already part of a sent message")
+            if current.get("status") != "uploaded" or (supplied_hash is not None and supplied_hash != current.get("sha256")):
+                raise HTTPException(409, "Confirmation does not match the recorded upload")
+            return {"attachment": {**{k: current[k] for k in ("id", "filename", "mime_type", "byte_size")}, "status": "uploaded"}}
+
+        if row.get("status") != "upload_pending" or row.get("message_id"):
+            return replay(row)
+        stored = await upload_verification.require_stored_object(
+            get_provider(), row.get("storage_key"), byte_size=row.get("byte_size"), mime=row.get("mime_type"))
         update = {"status": "uploaded", "uploaded_at": _iso(_now_utc())}
-        if body.sha256:
-            update["sha256"] = body.sha256.strip().lower()
-        await db.message_attachments.update_one({"id": attachment_id}, {"$set": update})
+        if supplied_hash is not None:
+            update["sha256"] = supplied_hash
+        if stored is not None:
+            update["storage_verified_at"] = update["uploaded_at"]
+            update["storage_etag"] = stored.get("etag")
+        result = await db.message_attachments.update_one({**owned, "status": "upload_pending", "message_id": None},
+                                                         {"$set": update})
+        if getattr(result, "matched_count", 0) != 1:
+            # Another confirmation (or a send) got there first: answer from what it recorded.
+            current = await db.message_attachments.find_one(owned, {"_id": 0})
+            if not current:
+                raise HTTPException(404, "Attachment not found")
+            return replay(current)
         return {"attachment": {**{k: row[k] for k in ("id", "filename", "mime_type", "byte_size")}, "status": "uploaded"}}
 
     @router.get("/messages/{message_id}/attachments/{attachment_id}/download")

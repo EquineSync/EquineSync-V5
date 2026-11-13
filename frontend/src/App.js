@@ -44,6 +44,8 @@ import OwnerDocuments from "./pages/OwnerDocuments";
 import Incidents from "./pages/Incidents";
 import Inventory from "./pages/Inventory";
 import Settings from "./pages/Settings";
+import YourData from "./pages/YourData";
+import RiderHealth from "./pages/RiderHealth";
 import MyProfile from "./pages/MyProfile";
 import Account from "./pages/Account";
 import PrivateDrafts from "./pages/PrivateDrafts";
@@ -62,6 +64,7 @@ import Care from "./pages/Care";
 import CommunityHelp from "./pages/CommunityHelp";
 import MyWork from "./pages/MyWork";
 import MyRequests from "./pages/MyRequests";
+import OwnerInvitation from "./pages/OwnerInvitation";
 import Rehab from "./pages/Rehab";
 import Turnout from "./pages/Turnout";
 import StallMap from "./pages/StallMap";
@@ -125,6 +128,7 @@ import ProviderRecommendations from "./pages/ProviderRecommendations";
 
 // Admin Portal (Admin-1)
 import AdminLayout from "./pages/admin/AdminLayout";
+import { BirthdateGate } from "./components/BirthdateRequiredStep";
 import AdminDashboard from "./pages/admin/AdminDashboard";
 import AdminPlaceholder from "./pages/admin/AdminPlaceholder";
 import AdminUsers from "./pages/admin/AdminUsers";
@@ -160,12 +164,13 @@ import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents"
 import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
 import AddPeople from "./pages/AddPeople";
 import PurchaseOrders from "./pages/PurchaseOrders";
+import PaymentGate from "./components/PaymentGate";
 
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
   if (loading) return <div className="min-h-screen flex items-center justify-center text-equine-inkMuted">Loading…</div>;
   if (!user) return <LoginRedirect />;
-  return children;
+  return <BirthdateGate>{children}</BirthdateGate>;
 };
 
 const RoleProtected = ({ roles, children }) => {
@@ -196,6 +201,7 @@ const SetupProtected = ({ children }) => {
   }, [user]);
 
   if (!user) return <LoginRedirect />;
+  if (user.birthdate_required) return <BirthdateGate>{null}</BirthdateGate>;   // founder, 9 Nov 2026
   if (state.loading) {
     return (
       <div className="min-h-[40vh] flex items-center justify-center text-equine-inkMuted">
@@ -330,7 +336,7 @@ function App() {
               path="/owner/horses/:horseId"
               element={
                 <Protected>
-                  {permit(<OwnerCareLedger />, ["horse_owner", "parent", "rider", "admin", "barn_manager"])}
+                  <PaymentGate>{permit(<OwnerCareLedger />, ["horse_owner", "parent", "rider", "admin", "barn_manager"])}</PaymentGate>
                 </Protected>
               }
             />
@@ -339,7 +345,7 @@ function App() {
               element={
                 <Protected>
                   {/* FF-07-R009: whoever holds a ledger share, or previews one; the server decides what each sees. */}
-                  {permit(<GrantedLedgerView />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}
+                  <PaymentGate>{permit(<GrantedLedgerView />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}</PaymentGate>
                 </Protected>
               }
             />
@@ -348,7 +354,7 @@ function App() {
               element={
                 <Protected>
                   {/* A guardian's link can sit on anyone's account: the page shows each person only what's theirs. */}
-                  {permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}
+                  <PaymentGate>{permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}</PaymentGate>
                 </Protected>
               }
             />
@@ -390,7 +396,7 @@ function App() {
                 a loop. */}
             <Route path="/admin/portal/login" element={<AdminLogin />} />
 
-            <Route element={<Protected><AppShell /></Protected>}>
+            <Route element={<Protected><PaymentGate><AppShell /></PaymentGate></Protected>}>
               <Route path="/dashboard" element={<DashboardResolver />} />
               <Route path="/dashboard/facility" element={permit(<FacilityDashboard />, ROLE_DASHBOARD_ROLES.facility)} />
               <Route path="/dashboard/manager" element={permit(<ManagerDashboard />, ROLE_DASHBOARD_ROLES.manager)} />
@@ -422,6 +428,8 @@ function App() {
                   person: someone who asked as a trainer keeps a limited receipt after their role changes, and the server
                   shows each person only their own. */}
               <Route path="/my-requests" element={<MyRequests />} />
+              {/* Founder 14b: an owner accepts a barn's invitation; the server checks the invitation and the email. */}
+              <Route path="/owner-invitation" element={<OwnerInvitation />} />
               <Route path="/community-help" element={permit(<CommunityHelp />, ROLE_GROUPS.communityHelp)} />
               <Route path="/barn-board" element={<Navigate to="/today" replace />} />
               <Route path="/setup/facility" element={<SetupProtected><Onboarding /></SetupProtected>} />
@@ -536,6 +544,8 @@ function App() {
               <Route path="/account" element={permit(<Account />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/account/private-drafts" element={permit(<PrivateDrafts />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              <Route path="/settings/your-data" element={permit(<YourData />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              <Route path="/rider-health" element={permit(<RiderHealth />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/settings/inbox/gmail" element={permit(<InboxGmail />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />
               {/* Not role-gated: the page must always mount to clear the sign-in code from the address; the API checks the role. */}

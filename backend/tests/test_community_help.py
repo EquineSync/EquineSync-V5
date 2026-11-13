@@ -63,6 +63,9 @@ FORBIDDEN_COLLECTIONS = {"medications", "medication_logs", "vet_records", "farri
 def _get(doc: Dict[str, Any], key: str):
     cur: Any = doc
     for part in key.split("."):
+        if isinstance(cur, list) and part.isdigit():  # "items.0", as Mongo reads an array position
+            cur = cur[int(part)] if int(part) < len(cur) else None
+            continue
         if not isinstance(cur, dict):
             return None
         cur = cur.get(part)
@@ -88,6 +91,11 @@ def _match_value(actual: Any, expected: Any) -> bool:
                 ok = actual is not None and actual > arg
             elif op == "$gte":
                 ok = actual is not None and actual >= arg
+            elif op == "$regex":
+                flags = re.IGNORECASE if "i" in str(expected.get("$options", "")) else 0
+                ok = isinstance(actual, str) and re.search(arg, actual, flags) is not None
+            elif op == "$options":
+                ok = True  # read with $regex
             else:
                 raise NotImplementedError(op)
             if not ok:
@@ -106,6 +114,10 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
             continue
         if key == "$and":
             if not all(_matches(doc, clause) for clause in expected):
+                return False
+            continue
+        if key == "$nor":
+            if any(_matches(doc, clause) for clause in expected):
                 return False
             continue
         if not _match_value(_get(doc, key), expected):
@@ -147,6 +159,16 @@ class _Coll:
 
     async def count_documents(self, query):
         return len([r for r in self.rows if _matches(r, query or {})])
+
+    async def distinct(self, key, query=None):   # flat keys, as Motor's distinct over top-level fields
+        out = []
+        for r in self.rows:
+            if _matches(r, query or {}):
+                value = r.get(key)
+                for item in (value if isinstance(value, list) else [value]):
+                    if item is not None and item not in out:
+                        out.append(item)
+        return out
 
     async def insert_one(self, doc):
         self.db.written.add(self.name)

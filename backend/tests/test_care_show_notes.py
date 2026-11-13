@@ -19,6 +19,14 @@ from test_role_scoping_audit_batch3 import OLIVE, RIDER
 
 BEFORE, AFTER = "2026-10-30T09:00:00+00:00", "2026-11-02T09:00:00+00:00"
 RELEASE_FROM = "2026-11-01T00:00:00+00:00"
+# The 14-day release reads the clock: tests pin it, so they mean the same thing on any day they run.
+INSIDE_THE_FOURTEEN_DAYS = datetime(2026, 11, 5, 12, tzinfo=timezone.utc)
+AFTER_THE_FOURTEEN_DAYS = datetime(2026, 11, 16, tzinfo=timezone.utc)
+
+
+def _clock_at(monkeypatch, when):
+    monkeypatch.setattr(care_note_release, "datetime", type("PinnedDatetime", (datetime,), {
+        "now": staticmethod(lambda tz=None: when)}))
 
 
 @pytest.fixture
@@ -100,6 +108,7 @@ def test_show_notes_reads_text_written_after_the_release_as_written(released):
 
 def test_older_text_is_under_review_until_released_or_fourteen_days(released, monkeypatch):
     monkeypatch.setenv("CARE_NOTES_REVIEW_ENABLED", "1")
+    _clock_at(monkeypatch, INSIDE_THE_FOURTEEN_DAYS)
     db = _dated(_ledger(), BEFORE)
     check, text = _read(db, LINKED, "daily-checks", notes=1)
     assert check["notes_state"] == "under_review" and "not finishing hay" not in text
@@ -109,8 +118,7 @@ def test_older_text_is_under_review_until_released_or_fourteen_days(released, mo
     db.horse_daily_check_logs.rows[0]["notes_review"] = {"state": "released"}  # the barn released it (T5)
     assert _read(db, LINKED, "daily-checks", notes=1)[0]["notes"] == "not finishing hay"
 
-    monkeypatch.setattr(care_note_release, "datetime", type("D", (datetime,), {
-        "now": staticmethod(lambda tz=None: datetime(2026, 11, 16, tzinfo=timezone.utc))}))
+    _clock_at(monkeypatch, AFTER_THE_FOURTEEN_DAYS)
     assert _read(db, LINKED, "alerts", notes=1)[0]["resolution_note"] == "PRIVATE resolved by the barn"
 
 

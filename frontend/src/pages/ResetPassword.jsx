@@ -3,6 +3,7 @@ import { useSearchParams, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { Logo } from "../components/Logo";
 import { ShieldCheck, AlertTriangle, CheckCircle2 } from "lucide-react";
+import { tooManyMessage } from "../lib/tooManyRequests";
 
 // Brand Guide 22 palette — scoped to this auth page.
 const C = {
@@ -55,7 +56,7 @@ export default function ResetPassword() {
       const responseStatus = err?.response?.status;
       if (responseStatus === 400 || responseStatus === 422 || responseStatus === 429) {
         const detail = err?.response?.data?.detail;
-        setError(responseStatus === 429 ? "Too many reset attempts. Wait a moment, then try again."
+        setError(responseStatus === 429 ? tooManyMessage(err, "Too many reset attempts. Wait a moment, then try again.")
           : typeof detail === "string" ? detail : "Review this reset link and password before continuing.");
         setStatus("error");
         setSubmitting(false);

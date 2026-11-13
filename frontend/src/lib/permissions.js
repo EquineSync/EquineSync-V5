@@ -18,7 +18,10 @@ export const MARKETPLACE_ROLES = ["horse_owner", "rider", "trainer", "barn_owner
 // the Subscription Billing portal route + sidebar link. Stay in lockstep with
 // the backend; if the backend extends `barn:manage`, extend this set too.
 export const BARN_MANAGE_ROLES = [...ADMIN_ROLES];
-export const SUBSCRIPTION_BILLING_ROLES = [...BARN_MANAGE_ROLES, "horse_owner"];
+// Roles that can hold a plan of their own (backend routes/subscriptions.SELF_SERVICE_ROLE_TIERS). Each reaches the
+// Membership page for their own plan and Stripe's portal for it; only management sees the barn's plan there.
+export const OWN_PLAN_ROLES = ["horse_owner", "trainer", "service_provider", "veterinarian", "farrier", "rider"];
+export const SUBSCRIPTION_BILLING_ROLES = [...BARN_MANAGE_ROLES, ...OWN_PLAN_ROLES];
 
 export const ROLE_GROUPS = {
   admin: ADMIN_ROLES,

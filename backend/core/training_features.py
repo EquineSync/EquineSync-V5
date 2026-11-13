@@ -26,6 +26,12 @@ CLIENT_CANCEL = "client_cancel"  # FF-15-R008: a rider or guardian cancels a les
 # Founder item 11a (8 Nov 2026): only the horse's owner or its current trainer ends or hands over an enrollment;
 # needs ``programs`` too.
 ENROLLMENT_HANDOVER = "enrollment_handover"
+# Training plan PR B (8 Nov 2026): a temporary specialty or clinic trainer on a horse, marking the sessions they log
+# (core/training_secondary_grants); needs ``programs`` too.
+SECONDARY_TRAINERS = "secondary_trainers"
+# Founder item 19d (11 Nov 2026): a trainer logs sessions only on horses they're named on, lead, hold a grant for, or
+# cover (core/training_log_authority). Narrows live behaviour, so it starts off.
+SESSION_LOGGING_RESTRICTED = "session_logging_restricted"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

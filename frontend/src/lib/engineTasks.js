@@ -38,7 +38,7 @@ const todayBounds = () => {
 };
 
 /** Window into engine tasks for one or more categories on a given date. */
-export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) => {
+export const useEngineTasksToday = (categories, { confirmedOnly = false, withEarlierOpen = false } = {}) => {
   const cats = useMemo(
     () => (Array.isArray(categories) ? categories : [categories]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -52,10 +52,11 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [readError, setReadError] = useState(false);
+  const [earlierError, setEarlierError] = useState(false);
   const submissions = useRef(new Set());
   const scope = useOperationalContext(() => {
     setTasks([]); setHorses({}); setOptimistic({}); setQueueState({});
-    setError(""); setReadError(false); setLoading(false); submissions.current.clear();
+    setError(""); setReadError(false); setEarlierError(false); setLoading(false); submissions.current.clear();
   });
   const { capture, requestConfig, locked } = scope;
   // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off), and the
@@ -75,11 +76,23 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
       );
       const merged = [];
       fetched.forEach((r) => merged.push(...(r.data.items || [])));
+      let earlierFailed = false;
+      if (withEarlierOpen) {
+        // Still-open work from earlier days, as Today lists it (its overdue groups), so a late dose can be recorded here.
+        // Its failure never hides today's list: it is said, and today's list stands.
+        try {
+          const today = await api.get("/tasks/today", requestConfig);
+          const seen = new Set(merged.map((t) => t.id));
+          Object.values(today?.data?.groups || {}).flat().forEach((t) => {
+            if (t && cats.includes(t.category) && t.scheduled_at < start && !seen.has(t.id)) { merged.push(t); seen.add(t.id); }
+          });
+        } catch { earlierFailed = true; }
+      }
       merged.sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at));
       if (!current()) return;
       const hr = await api.get("/horses", withMergedHorses(requestConfig));
       if (!current()) return;
-      setTasks(merged); setError(""); setReadError(false);
+      setTasks(merged); setError(""); setReadError(false); setEarlierError(earlierFailed);
       setOptimistic(previous => Object.fromEntries(Object.entries(previous).filter(([id, status]) => !merged.some(task => task.id === id && task.status === status))));
       const map = {};
       (hr.data || []).forEach((h) => { map[h.id] = h; });
@@ -92,7 +105,7 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
     } finally {
       if (current()) setLoading(false);
     }
-  }, [cats, capture, requestConfig, confirmedOnly]);
+  }, [cats, capture, requestConfig, confirmedOnly, withEarlierOpen]);
 
   useEffect(() => { reload(); }, [reload]);
 
@@ -155,7 +168,8 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
       setError(text); toast.error(text);
       return Promise.resolve(false);
     }
-    return submit(task, opts, enqueueComplete, "completed");
+    // A partial may leave the task open (CARE_TASK_OUTCOMES_ENABLED), so it waits for the server's status.
+    return submit(task, opts, enqueueComplete, opts.outcome === "partial" ? null : "completed");
   }, [submit, isHeld, holdMessage, horses]);
   const skip = useCallback((task, opts = {}) => submit(task, opts, enqueueSkip, "skipped"), [submit]);
 
@@ -167,6 +181,7 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
     loading,
     error,
     readError,
+    earlierError,
     locked,
     complete,
     skip,

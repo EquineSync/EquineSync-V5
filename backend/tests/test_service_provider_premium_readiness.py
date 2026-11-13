@@ -323,7 +323,7 @@ def test_signup_accepts_both_provider_tiers_and_treats_premium_as_a_stripe_plan(
     assert FREE in MARKETPLACE_TIERS and PREMIUM in MARKETPLACE_TIERS
     assert PREMIUM in MODERN_STRIPE_PLAN_TIERS          # pending_payment until Checkout completes
     assert FREE not in MODERN_STRIPE_PLAN_TIERS         # manual, unpaid access
-    assert "service_provider" in MARKETPLACE_PENDING_REVIEW_ROLES   # review status is independent of plan
+    assert not MARKETPLACE_PENDING_REVIEW_ROLES   # no sign-up role is held for review (founder, 12 Nov 2026)
 
 
 def test_signup_page_recommends_free_and_maps_both_tiers_to_the_provider_role():
@@ -475,6 +475,7 @@ class _CenterDB:
         self.vet_records = _Coll([{"id": "vr-1", "horse_id": "horse-1", "barn_id": "barn-1", "date": "2026-09-01"}])
         self.farrier_history = _Coll()
         self.provider_visit_notes = _Coll()
+        self.horse_merge_runs = _Coll()   # the operating center reads merged-away profiles' notes
 
 
 def _center_client(user: Dict[str, Any], db: _CenterDB) -> TestClient:

@@ -19,6 +19,7 @@ Activation:
 """
 from __future__ import annotations
 
+import math
 import logging
 import os
 import secrets
@@ -113,6 +114,11 @@ class StorageProvider:
         documents are read this way rather than through ``public_url_for``,
         so a document URL is never a durable public link."""
         raise NotImplementedError
+
+    async def fetch(self, key: str) -> Optional[bytes]:
+        """The object's bytes, for the API to serve itself where a link must not carry the key (FD11: a withheld
+        filename is part of it). None means this store cannot read."""
+        return None
 
     async def stat(self, key: str) -> Optional[Dict[str, Any]]:
         """What the store holds at ``key``: ``{"exists": False}``, or
@@ -216,6 +222,11 @@ class S3CompatibleStorage(StorageProvider):
             ExpiresIn=ttl_minutes * 60,
         )
 
+    async def fetch(self, key: str) -> Optional[bytes]:
+        import asyncio
+        obj = await asyncio.to_thread(self._client.get_object, Bucket=self.bucket, Key=key)
+        return await asyncio.to_thread(obj["Body"].read)
+
     async def stat(self, key: str) -> Optional[Dict[str, Any]]:
         import asyncio
         from botocore.exceptions import ClientError
@@ -286,14 +297,32 @@ def build_key(tenant_id: str, kind: MediaKind, subject_id: Optional[str], filena
     return "/".join(parts)
 
 
+_TYPE_NAMES = (("application/pdf", "PDF"), ("image/jpeg", "JPEG"), ("image/png", "PNG"),
+               ("image/webp", "WebP"), ("image/heic", "HEIC"))
+
+
+def allowed_types_label(kind: MediaKind) -> str:
+    """The accepted file types for ``kind`` in words, e.g. "PDF, JPEG or PNG"."""
+    names = [name for mime, name in _TYPE_NAMES if mime in ALLOWED_MIME[kind]]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
+
+
+def max_megabytes(kind: MediaKind) -> int:
+    return MAX_BYTES[kind] // (1024 * 1024)
+
+
 def validate_upload(kind: MediaKind, mime: str, byte_size: int) -> None:
+    """FF-31-R012: a refusal says what is accepted, so the person can act on it."""
     from fastapi import HTTPException
     if kind not in ALLOWED_MIME:
         raise HTTPException(400, f"Unknown media kind: {kind}")
     if mime not in ALLOWED_MIME[kind]:
-        raise HTTPException(400, f"Mime type {mime} not allowed for {kind}")
-    if byte_size <= 0 or byte_size > MAX_BYTES[kind]:
-        raise HTTPException(400, f"Size out of bounds for {kind} (max {MAX_BYTES[kind]} bytes)")
+        raise HTTPException(400, f"This file type is not accepted here. Use a {allowed_types_label(kind)} file.")
+    if byte_size <= 0:
+        raise HTTPException(400, "This file is empty. Choose the file again.")
+    if byte_size > MAX_BYTES[kind]:
+        size_mb = math.ceil(byte_size * 10 / (1024 * 1024)) / 10
+        raise HTTPException(400, f"This file is {size_mb:g} MB; files here can be up to {max_megabytes(kind)} MB.")
 
 
 async def ensure_media_indexes(db):

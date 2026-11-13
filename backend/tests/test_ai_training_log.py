@@ -73,6 +73,60 @@ def test_only_trainers_may_draft(on, role):
     assert prepare(client).status_code == 403 and extractor.calls == []
 
 
+def _logging_rules(monkeypatch, may):
+    """Founder 19d with the session-logging switch on: who may log is decided in core/training_log_authority, whose
+    reads this in-memory store doesn't model, so its answer is given here and the draft route's use of it is tested."""
+    from core import training_log_authority as rules
+    monkeypatch.setenv("TRAINING_FEATURES", "session_logging_restricted")
+    asked = []
+
+    async def today(db, barn_id):
+        return "2099-01-10"
+
+    async def loggable(db, user, barn_id, day, today):
+        asked.append((user["id"], barn_id, day))
+        return {"h1"} if may else set()
+
+    async def ask_whom(db, horse, day):
+        return f"{rules.NOT_YOURS} Ask barn management to add you."
+    monkeypatch.setattr(rules, "barn_today", today)
+    monkeypatch.setattr(rules, "loggable", loggable)
+    monkeypatch.setattr(rules, "ask_whom", ask_whom)
+    return asked
+
+
+def test_no_draft_for_a_horse_the_trainer_may_not_log_on(on, monkeypatch):
+    asked = _logging_rules(monkeypatch, may=False)
+    _, extractor, client = setup()
+    refused = prepare(client)
+    assert refused.status_code == 403 and extractor.calls == []
+    assert refused.json()["detail"]["message"] == "You can log sessions only for horses you train here. Ask barn management to add you."
+    assert asked == [("trainer", "barn", "2099-01-10")]
+
+
+def test_a_draft_for_a_horse_the_trainer_may_log_on(on, monkeypatch):
+    _logging_rules(monkeypatch, may=True)
+    _, extractor, client = setup()
+    assert prepare(client).status_code == 201 and len(extractor.calls) == 1
+
+
+def test_the_capabilities_say_no_draft_where_prepare_would_refuse(on, monkeypatch):
+    _logging_rules(monkeypatch, may=False)
+    _, _, client = setup()
+    assert client.get(ROOT + "/capabilities", params={"horse_id": "h1"}).json()["may_draft"] is False
+    _logging_rules(monkeypatch, may=True)
+    assert client.get(ROOT + "/capabilities", params={"horse_id": "h1"}).json()["may_draft"] is True
+
+
+def test_a_draft_already_made_stays_readable_after_the_trainers_ground_ends(on, monkeypatch):
+    # Only making a draft is checked; its save goes through POST /training, which checks again.
+    _logging_rules(monkeypatch, may=True)
+    _, _, client = setup()
+    job_id = prepare(client).json()["job"]["id"]
+    _logging_rules(monkeypatch, may=False)
+    assert client.get(f"{ROOT}/jobs/{job_id}").status_code == 200
+
+
 @pytest.mark.parametrize("horse_id", ["h-far", "h-fenced", "missing"])
 def test_only_a_horse_the_trainer_may_read(on, horse_id):
     _, extractor, client = setup()

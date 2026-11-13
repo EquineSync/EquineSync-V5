@@ -2,6 +2,7 @@ import axios from "axios";
 import { sealRecovery } from "./recoveryLifecycle";
 import { redirectToLoginAfterExpiry } from "./loginReturn";
 import { GUARDIAN_MANAGED_MESSAGE } from "./guardianManaged";
+import { allowedWhilePaymentRequired } from "./paymentGatePaths";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 export const API = `${BACKEND_URL}/api`;
@@ -204,6 +205,13 @@ api.interceptors.response.use(
       await sealRecovery();
       activeBarn.clear();
       if (typeof window !== "undefined") window.location.reload();
+      return Promise.reject(error);
+    }
+    // Founder, 10 Nov 2026: the server refuses a self-serve owner with no paid plan in force (core/paywall_gate.py).
+    // The pages it may still use (lib/paymentGatePaths.js) keep it there: a shell fetch refused there is left alone.
+    if (status === 402 && error?.response?.data?.detail?.code === "payment_required" && typeof window !== "undefined"
+        && !allowedWhilePaymentRequired(window.location.pathname)) {
+      window.location.assign("/billing/subscription");
       return Promise.reject(error);
     }
     const isAuthEndpoint =

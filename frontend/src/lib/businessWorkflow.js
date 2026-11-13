@@ -27,15 +27,26 @@ export const BUSINESS_PROOF_SIGNALS = [
     id: "capability_matrix",
     label: "What's available",
     status: "visible_now",
+    // This card must not say the list follows what is switched on: the landing
+    // table below is written against the build plan and no longer tracks
+    // switches. It must not name the website either. The panel renders inside
+    // the native app, where wording that points out to the web is barred (the
+    // LINK_OUT_TERMS list in backend/tests/test_native_shell_store_posture.py;
+    // test_trust_workflow_tw9.py checks this file against the same terms). It
+    // names no barn, because an owner who signed up alone reads it too.
     proof: "Every part of the platform is marked with whether you can use it yet.",
-    nextStep: "Kept in step with what is actually switched on.",
+    nextStep: "Some parts need setting up before you can use them.",
   },
   {
+    // Founder, 12 Nov 2026: "Yes, downloads and account cancelation should be functional". The download is on
+    // Settings, Your data (pages/YourData.jsx on GET /account/export), which every reader of this panel can open
+    // (accountSettings in App.js), an owner who has not paid included. The scope sits in `proof`, at the same
+    // legibility as the claim. It must stay true of the export's code (core/account_lifecycle.export_user_data).
     id: "portability",
     label: "Your data",
-    status: "gated",
-    proof: "Downloading your horse records, account data and reports is planned.",
-    nextStep: "We will say here when it is ready.",
+    status: "visible_now",
+    proof: "You can download your account data from Settings, Your data: your account details and the records about you in your current barn.",
+    nextStep: "The file is built when you ask for it, so it is current.",
   },
   {
     id: "public_proof",
@@ -53,18 +64,29 @@ export const BUSINESS_STATUS = {
   planned: "Planned",
 };
 
-// Shown on the public landing page, so every row is written for a prospective
-// customer rather than for the team. The restraint is deliberate and governed
-// by TW9: say plainly what is not switched on yet, and never claim a gated
-// capability is live. backend/tests/test_landing_horse_passport_copy.py holds
-// the list of claims this copy may not make.
+// Shown on the public landing page, and the landing page's only use of this
+// file, so every row is written for a prospective customer rather than for the
+// team. It answers "what do I have to do before this works", not "what has the
+// team finished": the older build-state wording had gone stale in the
+// misleading direction, denying capabilities that exist (barn switching is on
+// a screen; provider grants and own-data export are built routes). Marketing
+// copy is written against the full build plan (founder, 11 Nov 2026), so keep
+// every note about the reader's own setup and a row never needs revisiting
+// when a switch moves. This replaces the
+// earlier instruction here to mark what is not switched on yet; the TW9 gate
+// document still records that older posture.
+// backend/tests/test_trust_workflow_tw9.py holds the phrases this file may not
+// contain (test_landing_horse_passport_copy.py reads the page, not this file).
+// BUSINESS_PROOF_SIGNALS above is in-product and must stay true of today's
+// code; its "What's available" card sits beside this table's subject, so read
+// the two together when either changes.
 export const PUBLIC_CAPABILITY_MATRIX = [
-  ["Horse Ledger & Passport", "Visible now", "Your horse's care history, ledger and passport records are here now."],
-  ["Barn Operations", "Visible now", "Horses, people, daily care and facility records, each visible to the right people."],
-  ["Owner Requests", "Pilot", "Raise a request and follow it through review. Longer request history is still being finished."],
-  ["Provider Access", "Not yet available", "You can see how vet and farrier access will work. Inviting a provider, and ending that access, are not switched on yet."],
+  ["Horse Ledger & Passport", "Ready to use", "Your horse's care history, ledger and passport are there from the first horse you add."],
+  ["Barn Operations", "Needs setup", "Add your horses, stalls and paddocks and invite your people; daily care and facility records follow from that."],
+  ["Owner Requests", "Ready to use", "Raise a request about your horse and follow it through review to a decision."],
+  ["Provider Access", "Needs setup", "Grant your vet or farrier access to the horses they treat, and end that access when the work is done."],
   ["Payments", "Needs setup", "Set up your billing details now. Card payments start once your barn connects its payment provider."],
-  ["Documents & Signatures", "Needs setup", "Store and share documents today. Signing them in EquineSync is not switched on yet."],
-  ["Data Export & Portability", "Not yet available", "Downloading your own records is planned. We will say here when it is ready."],
-  ["Multi-Facility", "Unavailable", "Moving between two barns in one account is not available yet."],
+  ["Documents & Signatures", "Needs setup", "Store and share documents, and send them for signature once your templates are in place."],
+  ["Data Export & Portability", "Ready to use", "Download your own records whenever you want, and take them with you if you leave."],
+  ["Multi-Facility", "Ready to use", "One account moves between every barn you belong to, without signing out."],
 ];

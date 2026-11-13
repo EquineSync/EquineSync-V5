@@ -80,6 +80,7 @@ logger = logging.getLogger(__name__)
 
 DOCUMENT_MANAGER_ROLES = barn_scope.BARN_MANAGEMENT_ROLES
 OWNER_DOCUMENT_ROLES = {"horse_owner", "parent", "rider"}
+UNREAD_BARNS = "We couldn't read all of your barns just now, so nothing is shown. Try again in a moment."
 DOCUMENT_READ_CAPABILITY = "document_forms" + ":read"
 TEMPLATE_STATUSES = {"draft", "active", "archived"}
 
@@ -104,6 +105,10 @@ class DocumentRequestCreate(BaseModel):
     note: Optional[str] = None
     # FF-07-R002: a lease agreement names the lease (an awaiting lessee grant) its completed envelope starts.
     leasee_grant_id: Optional[str] = None
+    # FF-30-R004 (COMMS_FEATURES=owner_document_contexts; refused while off): why the barn asks, and when it wants it
+    # back by (not the expiry).
+    purpose: Optional[str] = None
+    due_at: Optional[str] = None
 
 
 def _now_iso() -> str:
@@ -128,6 +133,17 @@ def _clean_status(status: str) -> str:
 
 def _projection(doc: Dict[str, Any]) -> Dict[str, Any]:
     return project_document_record(doc, include_provider_refs=False)
+
+
+def _manager_request_row(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Barn management's list row. FF-30-R006 (behind COMMS_FEATURES=docusign_send): a request sent to each
+    guardian also says how many copies went and how many did not (counts, never who), so the rest can be sent."""
+    from core import docusign_envelopes, guardian_envelopes  # call time: harnesses stub core modules
+    projected = _projection(doc)
+    summary = guardian_envelopes.copy_summary(doc) if docusign_envelopes.enabled() else None
+    if summary:
+        projected["guardian_copies"] = summary
+    return projected
 
 
 def _owner_document_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
@@ -420,36 +436,101 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                 "provider_live_activation": "disabled",
             }
 
-        # A guardian's own DocuSign copy (core/guardian_envelopes.py) is shown through its request.
-        request_query = barn_filter(user, {"$or": request_clauses, "guardian_envelope_of": {"$exists": False}})
-        form_query = barn_filter(user, {
-            "archived_at": {"$exists": False},
-            "data.status": {"$in": ["sent", "signed", "expired"]},
-            "$or": form_clauses,
-        })
+        async def rows_in(barn_id: str):
+            # A guardian's own DocuSign copy (core/guardian_envelopes.py) is shown through its request.
+            request_query = {"$or": request_clauses, "guardian_envelope_of": {"$exists": False}, "barn_id": barn_id}
+            form_query = {
+                "archived_at": {"$exists": False},
+                "data.status": {"$in": ["sent", "signed", "expired"]},
+                "$or": form_clauses,
+                "barn_id": barn_id,
+            }
+            requests = await database[DOCUMENT_REQUESTS_COLLECTION].find(
+                request_query,
+                {"_id": 0},
+            ).sort("updated_at", -1).to_list(100) if request_clauses else []
+            forms = await database.digital_forms.find(
+                form_query,
+                {"_id": 0},
+            ).sort("updated_at", -1).to_list(100) if form_clauses else []
+            return requests, forms
 
-        request_rows = await database[DOCUMENT_REQUESTS_COLLECTION].find(
-            request_query,
-            {"_id": 0},
-        ).sort("updated_at", -1).to_list(100)
-        form_rows = await database.digital_forms.find(
-            form_query,
-            {"_id": 0},
-        ).sort("updated_at", -1).to_list(100)
-
-        documents = [
-            *[_owner_document_projection(row) for row in request_rows],
-            *[_owner_form_projection(row) for row in form_rows],
-        ]
+        from core import owner_document_contexts  # call time: harnesses stub core modules
+        contexts = owner_document_contexts.enabled()
+        if not contexts:
+            request_rows, form_rows = await rows_in(resolve_barn_id(user))
+            documents = [
+                *[_owner_document_projection(row) for row in request_rows],
+                *[_owner_form_projection(row) for row in form_rows],
+            ]
+        else:
+            # FF-30-R004: every barn where this person is an owner, parent or rider, each read on its own.
+            try:
+                # A barn the facility gate would refuse is left out and counted, never named (FF-30-R004).
+                barns, withheld = await owner_document_contexts.owner_barn_list(database, user, OWNER_DOCUMENT_ROLES)
+            except Exception:
+                # Never a partial list that the page would describe as every barn's.
+                raise HTTPException(status_code=503, detail=UNREAD_BARNS)
+            request_rows, documents = [], []
+            for barn in barns:
+                barn_requests, barn_forms = await rows_in(barn["barn_id"])
+                names = await owner_document_contexts.requester_names(database, barn_requests)
+                request_rows += barn_requests
+                documents += [owner_document_contexts.annotate(_owner_document_projection(row), barn=barn, row=row,
+                                                               names=names) for row in barn_requests]
+                documents += [owner_document_contexts.annotate(_owner_form_projection(row), barn=barn)
+                              for row in barn_forms]
+        from core import signer_copies  # call time: harnesses stub core modules
+        if signer_copies.enabled():
+            # FF-30-R013: which requests have a copy this person was sent whose exact text can be read back.
+            readable = await signer_copies.readable_ids(database, requests=request_rows, user_id=str(user.get("id") or ""))
+            for doc in documents:
+                if doc["kind"] == "document_request":
+                    doc["sent_text_available"] = doc["id"] in readable
         documents.sort(
             key=lambda row: str(row.get("updated_at") or row.get("created_at") or ""),
             reverse=True,
         )
+        if contexts:
+            return {
+                "documents": documents,
+                "barns": barns,
+                "withheld_barns": withheld,
+                "contexts": True,
+                "live_signing_enabled": False,
+                "provider_live_activation": "disabled",
+            }
         return {
             "documents": documents[:100],
             "live_signing_enabled": False,
             "provider_live_activation": "disabled",
         }
+
+    @router.get("/owner-portal/documents/{request_id}/sent-text")
+    async def owner_portal_sent_text(request_id: str, barn_id: Optional[str] = None, user=Depends(get_current_user)):
+        """FF-30-R013 / R002 (COMMS_FEATURES=signer_document_copies; 404 while off): the exact agreement text the
+        copy this person was sent was made from, hash-checked. Only a request My Documents shows them, and only
+        their own copy."""
+        from core import signer_copies
+        if not signer_copies.enabled():
+            raise HTTPException(status_code=404, detail="Not found")
+        if (user or {}).get("role") not in OWNER_DOCUMENT_ROLES:
+            raise HTTPException(status_code=403, detail="Permission denied")
+        clauses = _owner_document_access_clauses(user)
+        # FF-30-R004: a card from another of this person's barns names it; the read is scoped to it only where they
+        # are an owner, parent or rider there (with owner_document_contexts on).
+        from core import owner_document_contexts
+        scope = await owner_document_contexts.read_barn(database, user, barn_id, OWNER_DOCUMENT_ROLES)
+        doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
+            {"id": request_id, "guardian_envelope_of": {"$exists": False}, "$or": clauses, "barn_id": scope},
+            {"_id": 0},
+        ) if clauses and scope else None
+        if not doc:
+            raise HTTPException(status_code=404, detail="Not found")
+        try:
+            return await signer_copies.read(database, request=doc, user_id=str(user.get("id") or ""))
+        except signer_copies.SignerCopyError as refused:
+            raise HTTPException(status_code=refused.status, detail={"code": refused.code, "message": refused.message})
 
     @router.get("/document-signatures/templates")
     async def list_document_templates(user=Depends(get_current_user)):
@@ -504,7 +585,9 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             barn_filter(user, {"guardian_envelope_of": {"$exists": False}}),
             {"_id": 0},
         ).sort("created_at", -1).to_list(500)
-        return {"requests": [_projection(row) for row in rows]}
+        from core import owner_document_contexts  # call time: harnesses stub core modules
+        return {"requests": [_manager_request_row(row) for row in rows],
+                "owner_contexts_enabled": owner_document_contexts.enabled()}
 
     @router.post("/document-signatures/requests")
     async def create_document_request(
@@ -515,6 +598,12 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         _require_document_manager(user)
         if not body.subject_user_id and not body.subject_student_profile_id:
             raise HTTPException(status_code=422, detail="subject_user_id or subject_student_profile_id is required")
+        from core import owner_document_contexts
+        try:  # FF-30-R004: checked before any guardian check runs
+            context = owner_document_contexts.clean(
+                purpose=body.purpose, due_at=body.due_at, expires_at=body.expires_at)
+        except owner_document_contexts.ContextError as refused:
+            raise HTTPException(status_code=422, detail={"code": refused.code, "message": refused.message})
         template = await _load_template_or_404(database, user, body.template_id)
         lease = None
         if body.leasee_grant_id:  # FF-07-R002: the lease this agreement starts when its envelope completes
@@ -608,6 +697,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             "created_at": now,
             "updated_at": now,
             "expires_at": body.expires_at,
+            **context,
             "note_present": bool((body.note or "").strip()),
             "guardian_guard_workflow": guard_workflow,
             "guardian_guard_scope_reference": guard_scope,

@@ -51,6 +51,9 @@ def test_tw9_gate_doc_declares_scope_and_boundaries():
         "does not authorize production launch",
         "No payment provider activation or new checkout behavior",
         "No live data export or account portability workflow",
+        # The founder made the account-data download and account deletion live on 12 Nov 2026; the gate
+        # document keeps its approved line and records the change beside it.
+        'Superseded on 2026-11-12 by the founder: "Yes, downloads and account cancelation should be functional"',
         "No document signature activation",
         "No provider lifecycle activation",
         "No external SMS, push, email, or broad messaging delivery",
@@ -85,16 +88,44 @@ def test_business_source_declares_capability_and_portability_posture():
         "What each plan includes, so you can see which one fits your barn.",
         "Your billing details, payment method and subscription are kept separate from one another.",
         "How far your setup has got, and who has accepted their invitation.",
-        "Downloading your horse records, account data and reports is planned.",
+        # The in-product "What's available" card. Its second line used to say
+        # the list was kept in step with what is switched on, which the landing
+        # table no longer is.
+        "Some parts need setting up before you can use them.",
+        # Founder, 12 Nov 2026: downloads are live. The signal names where the download is and, in the same
+        # sentence, its scope; the former pin was "...is planned".
+        "You can download your account data from Settings, Your data: your account details and the records about you in your current barn.",
         "Anything we show publicly reflects what the platform actually does.",
         "Horse Ledger & Passport",
         "Provider Access",
         "Payments",
         "Data Export & Portability",
         "Multi-Facility",
-        "Unavailable",
+        # The public matrix states what the reader must set up, not what the
+        # team has finished, so both of its statuses are pinned here. The
+        # former pin was "Unavailable", a build-state word that had gone stale
+        # against provider grants and own-data export that are built, and barn
+        # switching that is live.
+        "Ready to use",
+        "Needs setup",
     ]:
         assert phrase in text
+
+    # The panel built from this file renders inside the native app as well, so
+    # it may not claim to follow switches, and it may not point out to the web.
+    # The second list repeats LINK_OUT_TERMS from test_native_shell_store_posture.py,
+    # which does not read this file; both are compared without case.
+    lowered = text.lower()
+    assert "kept in step with what is actually switched on" not in lowered
+    for term in [
+        "checkout.stripe",
+        "billing.stripe",
+        "on our website",
+        "cheaper on the web",
+        "subscribe on the web",
+        "visit our website",
+    ]:
+        assert term not in lowered
 
 
 def test_business_readiness_panel_renders_contract_markers():
@@ -122,8 +153,8 @@ def test_tw9_surfaces_are_wired_into_subscription_reports_and_landing():
 
     assert "PUBLIC_CAPABILITY_MATRIX" in landing
     assert 'data-testid="landing-capability-matrix"' in landing
-    assert "What you can use today" in landing
-    assert "Straight answers about what's ready now, and what still needs setting up." in landing
+    assert "Getting started" in landing
+    assert "What's there the moment you sign in, and what needs your setup first." in landing
 
 
 def test_landing_capability_matrix_keeps_horse_passport_and_gated_claims_visible():
@@ -132,12 +163,15 @@ def test_landing_capability_matrix_keeps_horse_passport_and_gated_claims_visible
     for phrase in [
         "horse ledger and horse passport",
         "Horse Ledger & Passport",
-        "What you can use today",
-        "We would rather tell you plainly what EquineSync does today than promise what it might do later.",
-        # The matrix must keep naming a capability that is not switched on yet;
-        # "Needs setup" is the customer-facing wording for provider_required.
+        "Getting started",
+        "Nothing here is a promise about later.",
+        # The matrix must keep naming a precondition the reader has to meet
+        # before a capability works, which is now the whole point of it;
+        # "Needs setup" is the customer-facing wording, provider_required
+        # included. The former pin here asserted that barn switching was
+        # unavailable, which stopped being true at promotion 64.
         "Needs setup",
-        "Moving between two barns in one account is not available yet.",
+        "Card payments start once your barn connects its payment provider.",
     ]:
         assert phrase in text
 

@@ -1,0 +1,565 @@
+#!/usr/bin/env python3
+"""Build the EquineSync logo files in frontend/public/brand/ from one vector master.
+
+The served files live in frontend/public/brand/. The working files (the master, the
+contrast manifest and the README) live in docs/brand/, outside the published folder.
+
+Stages, run from the repository root:
+
+  trace  Traces the approved horse mark (frontend/src/assets/brand/icon_horse_dark.png,
+         798x568) into smooth curves, one layer for the outline and one for the circuit
+         lines, and writes docs/brand/source/mark-layers.svg. Run it only to
+         re-create the master; the committed master is the source of truth.
+
+  build  Reads the master and the bundled fonts and writes every variant: SVG masters,
+         PNG renders (only ever scaled down from the vectors) and app icons, plus
+         docs/brand/contrast.json (every SVG on each background it is meant for).
+
+  check-sizes  Prints the smallest horse height at which each version holds 3:1 at every
+         whole-pixel height from 20 to 64 and 64 sub-pixel offsets: the README's minimum
+         sizes. Takes about six minutes.
+
+The wordmark is outlined from the bundled Libre Bodoni at weight 600 and the tagline
+from Source Sans 3 at weight 500, shaped with HarfBuzz so kerning matches the browser,
+with the wordmark's -0.02em tracking. Lockup proportions follow the Logo component's CSS.
+
+Not run in CI. Needs, in a scratch virtualenv:
+  pip install pillow==13.0.0 numpy==2.4.6 potracer==0.0.4 resvg-py==0.5.0 fonttools==4.68.0 \
+      brotli==1.2.1 uharfbuzz==0.57.0 svgelements==1.9.6
+Other versions of resvg or HarfBuzz can change PNG bytes slightly.
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import math
+import os
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BRAND = ROOT / "frontend/public/brand"
+# Working files stay out of the served folder: frontend/public is published on the web and
+# copied into every native build, and these are for people and tools, not for viewers.
+DOCS = ROOT / "docs/brand"
+MASTER = DOCS / "source/mark-layers.svg"
+MANIFEST = DOCS / "contrast.json"
+APPROVED_PNG = ROOT / "frontend/src/assets/brand/icon_horse_dark.png"
+FONTS = ROOT / "frontend/public/fonts/typography"
+WORDMARK_FONT = FONTS / "libre-bodoni-normal-v2.005-b31a6bf57f1b.woff2"
+TAGLINE_FONT = FONTS / "source-sans-3-normal-v3.052-5f16566f7a40.woff2"
+
+GRAPHITE, NAVY, FROST, LILAC, SILVER, WHITE = "#232734", "#2E3550", "#F7F8FA", "#B8AECF", "#BCC9D6", "#FFFFFF"
+# Light-tone colours the Logo component already uses: ink "Equine", deep lilac "Sync", muted tagline.
+INK, LILAC_DEEP, MUTED, CANVAS = "#2A2A32", "#6E5A99", "#667085", "#F7F5FA"
+CIRCUIT_OPACITY = 0.65  # the approved art draws its circuit lines at about 65% opacity
+TAGLINE = ["Every Horse.", "Every Task.", "In Sync."]
+
+# Colour versions. Keys: outline, circuits, circuits_opacity, equine, sync, tagline.
+VERSIONS = {
+    # Founder, 11 Nov 2026 ("Darken yes"): on light backgrounds the circuit lines are the
+    # deep lilac #6E5A99, solid, instead of Smoky Lilac at 65% (1.58:1 on white).
+    "on-light": dict(outline=GRAPHITE, circuits=LILAC_DEEP, circuits_opacity=1,
+                     equine=INK, sync=LILAC_DEEP, tagline=MUTED),
+    "on-dark": dict(outline=FROST, circuits=LILAC, circuits_opacity=CIRCUIT_OPACITY,
+                    equine=FROST, sync=LILAC, tagline=SILVER),
+    "mono-dark": dict(outline=GRAPHITE, circuits=GRAPHITE, circuits_opacity=1,
+                      equine=GRAPHITE, sync=GRAPHITE, tagline=GRAPHITE),
+    "mono-white": dict(outline=WHITE, circuits=WHITE, circuits_opacity=1,
+                       equine=WHITE, sync=WHITE, tagline=WHITE),
+}
+# Backgrounds each version is measured on (contrast.json).
+# Email header: on-dark, but the horse in one colour (circuits Frost White, solid), because
+# the email horse is about 25px tall on a 1x screen (founder rule on variations, README).
+EMAIL = dict(VERSIONS["on-dark"], circuits=FROST, circuits_opacity=1)
+# The app's sidebar is the navy token #2E3448, so on-dark is measured on it too.
+# The brand gradients (docs/brand/brand-colors.json) run top to bottom between two colours
+# whose red, green and blue all move the same way, so every colour between is lighter than
+# one end and darker than the other: measuring on both ends bounds the whole gradient.
+# Sidebar runs Graphite to Navy; Frost runs Frost White to #ECEFF4; Lilac Atmosphere
+# runs #D8D2E3 to #E8E3EF. On Lilac Atmosphere only mono-dark: on-light's thin circuit
+# lines measure 2.67:1 or less on #D8D2E3 at every height check-sizes sweeps (20-64px)
+# except 60px, where they land on whole pixels (the vector is 3.97).
+FROST_END, LILAC_ATMOSPHERE = "#ECEFF4", ["#D8D2E3", "#E8E3EF"]
+INTENDED = {"on-light": [WHITE, FROST, CANVAS, FROST_END], "on-dark": [GRAPHITE, NAVY, "#2E3448"],
+            "mono-dark": [WHITE, FROST, FROST_END] + LILAC_ATMOSPHERE, "mono-white": [GRAPHITE, NAVY]}
+
+
+# --------------------------------------------------------------------------- trace
+
+def trace(_args) -> int:
+    import numpy as np
+    import potrace
+    import resvg_py
+    from PIL import Image, ImageFilter
+
+    image = Image.open(APPROVED_PNG).convert("RGBA")
+    pixels = np.asarray(image).astype(float)
+    rgb, alpha = pixels[..., :3], pixels[..., 3] / 255
+    is_outline = np.abs(rgb - [0x23, 0x27, 0x34]).sum(-1) < 6
+    is_circuit = np.abs(rgb - [0xB8, 0xAE, 0xCF]).sum(-1) < 6
+    scale = 4
+
+    def to_path(mask, blur):
+        big = Image.fromarray((np.clip(mask, 0, 1) * 255).astype("uint8"))
+        big = big.resize((image.width * scale, image.height * scale), Image.LANCZOS)
+        big = big.filter(ImageFilter.GaussianBlur(scale * blur))
+        ink = np.asarray(big) > 127
+        # potracer traces False pixels, so pass the inverse of the ink.
+        curves = potrace.Bitmap(~ink).trace(turdsize=scale * scale * 6, alphamax=1.0,
+                                            opticurve=True, opttolerance=0.4)
+        out = []
+
+        def pt(p):
+            return f"{p.x / scale:.2f},{p.y / scale:.2f}"
+
+        for curve in curves:
+            part = ["M" + pt(curve.start_point)]
+            for seg in curve.segments:
+                if seg.is_corner:
+                    part.append("L" + pt(seg.c) + "L" + pt(seg.end_point))
+                else:
+                    part.append("C" + pt(seg.c1) + " " + pt(seg.c2) + " " + pt(seg.end_point))
+            out.append("".join(part) + "Z")
+        return out
+
+    def raster(d):
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {image.width} {image.height}" '
+               f'width="{image.width}" height="{image.height}"><path d="{d}"/></svg>')
+        return np.asarray(Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).getchannel("A")) >= 128
+
+    # The outline has stair-stepped edges, so it gets more smoothing than the circuits.
+    outline = "".join(to_path(alpha * is_outline, 1.3))
+    # Pixels under 25% opacity are a faint glow, not circuit lines.
+    circuit_parts = to_path(np.where(alpha >= 0.25, alpha, 0) * is_circuit / CIRCUIT_OPACITY, 0.6)
+    # Drop the thin lilac rim the PNG has around the outline: circuit pieces lying
+    # almost wholly within 2px of the outline.
+    near_outline = np.asarray(Image.fromarray(raster(outline).astype("uint8") * 255).filter(ImageFilter.MaxFilter(5))) > 0
+    kept = []
+    for part in circuit_parts:
+        inside = raster(part)
+        if inside.sum() and (inside & near_outline).sum() / inside.sum() >= 0.8:
+            continue
+        kept.append(part)
+    circuits = "".join(kept)
+    print(f"outline: {len(outline)} chars; circuits: kept {len(kept)} of {len(circuit_parts)} pieces")
+
+    import svgelements as se
+    boxes = [se.Path(outline).bbox(), se.Path(circuits).bbox()]
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+    MASTER.parent.mkdir(parents=True, exist_ok=True)
+    MASTER.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" '
+        f'viewBox="{x0:.2f} {y0:.2f} {x1 - x0:.2f} {y1 - y0:.2f}" role="img" aria-label="EquineSync">\n'
+        '<title>EquineSync</title>\n'
+        f'<!-- Master of the horse mark: a smooth trace of {APPROVED_PNG.relative_to(ROOT)}. '
+        'Two layers; build_brand_logo_set.py recolours them. -->\n'
+        f'<path id="circuits" fill="{LILAC}" fill-opacity="{CIRCUIT_OPACITY}" d="{circuits}"/>\n'
+        f'<path id="outline" fill="{GRAPHITE}" d="{outline}"/>\n'
+        '</svg>\n')
+    print(f"wrote {MASTER.relative_to(ROOT)}")
+    return 0
+
+
+def check_trace(_args) -> int:
+    """Compare the master with the approved PNG at 1x: overlap (IoU) and ink ratio per layer."""
+    import numpy as np
+    import resvg_py
+    from PIL import Image
+
+    master = MASTER.read_text()
+    vb = re.search(r'viewBox="([^"]+)"', master).group(1)
+    image = Image.open(APPROVED_PNG).convert("RGBA")
+    px = np.asarray(image).astype(float)
+    refs = {
+        "outline": (px[..., 3] >= 128) & (np.abs(px[..., :3] - [0x23, 0x27, 0x34]).sum(-1) < 6),
+        "circuits": (px[..., 3] >= CIRCUIT_OPACITY * 128) & (np.abs(px[..., :3] - [0xB8, 0xAE, 0xCF]).sum(-1) < 6),
+    }
+    for layer, ref in refs.items():
+        d = re.search(rf'id="{layer}"[^>]*d="([^"]+)"', master).group(1)
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {image.width} {image.height}" '
+               f'width="{image.width}" height="{image.height}"><path d="{d}"/></svg>')
+        got = np.asarray(Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).getchannel("A")) >= 128
+        print(f"{layer}: IoU {(got & ref).sum() / (got | ref).sum():.3f}, ink ratio {got.sum() / ref.sum():.3f} "
+              f"(viewBox {vb})")
+        if layer == "outline":
+            from PIL import ImageFilter
+            near = np.asarray(Image.fromarray(got.astype("uint8") * 255).filter(ImageFilter.MaxFilter(5))) > 0
+    # The PNG has a 1px lilac rim along every outline edge, which the master drops on purpose.
+    ref, got_c = refs["circuits"] & ~near, None
+    d = re.search(r'id="circuits"[^>]*d="([^"]+)"', master).group(1)
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {image.width} {image.height}" '
+           f'width="{image.width}" height="{image.height}"><path d="{d}"/></svg>')
+    got_c = (np.asarray(Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).getchannel("A")) >= 128) & ~near
+    print(f"circuits away from the outline (rim excluded): IoU {(got_c & ref).sum() / (got_c | ref).sum():.3f}, "
+          f"ink ratio {got_c.sum() / ref.sum():.3f}; rim pixels in the PNG: {(refs['circuits'] & near).sum()}")
+    return 0
+
+
+# --------------------------------------------------------------------------- type
+
+class Typeface:
+    """A variable woff2 instanced at one weight, shaped with HarfBuzz, outlined with fontTools."""
+
+    def __init__(self, path: Path, weight: int):
+        import uharfbuzz as hb
+        from fontTools.ttLib import TTFont
+        from fontTools.varLib.instancer import instantiateVariableFont
+
+        font = instantiateVariableFont(TTFont(path), {"wght": weight})
+        font.flavor = None
+        buf = io.BytesIO()
+        font.save(buf)
+        self.tt = TTFont(io.BytesIO(buf.getvalue()))
+        self.upem = self.tt["head"].unitsPerEm
+        self.cap = self.tt["OS/2"].sCapHeight
+        self.glyphs = self.tt.getGlyphSet()
+        self.order = self.tt.getGlyphOrder()
+        self.hb_font = hb.Font(hb.Face(buf.getvalue()))
+        self.hb = hb
+
+    def run(self, text: str, tracking_em: float = 0.0):
+        """Return [(glyph name, x in font units, character index)] and the advance width."""
+        buf = self.hb.Buffer()
+        buf.add_str(text)
+        buf.guess_segment_properties()
+        self.hb.shape(self.hb_font, buf, {"kern": True, "liga": True})
+        x, out = 0, []
+        for info, pos in zip(buf.glyph_infos, buf.glyph_positions):
+            out.append((self.order[info.codepoint], x + pos.x_offset, info.cluster))
+            x += pos.x_advance + tracking_em * self.upem
+        return out, x - tracking_em * self.upem  # no tracking after the last letter
+
+    def outline(self, name: str) -> str:
+        from fontTools.pens.svgPathPen import SVGPathPen
+        pen = SVGPathPen(self.glyphs)
+        self.glyphs[name].draw(pen)
+        return pen.getCommands()
+
+    def ink_box(self, glyph_run):
+        from fontTools.pens.boundsPen import BoundsPen
+        x0 = y0 = float("inf")
+        x1 = y1 = float("-inf")
+        for name, gx, _ in glyph_run:
+            pen = BoundsPen(self.glyphs)
+            self.glyphs[name].draw(pen)
+            if pen.bounds:
+                a, b, c, d = pen.bounds
+                x0, y0, x1, y1 = min(x0, gx + a), min(y0, b), max(x1, gx + c), max(y1, d)
+        return x0, y0, x1, y1
+
+
+def text_paths(face: Typeface, text: str, size: float, left: float, baseline: float,
+               colour_for, tracking_em: float = 0.0):
+    """Paths for one line of text. colour_for(char index) -> colour. Returns (paths, ink box)."""
+    run, _ = face.run(text, tracking_em)
+    k = size / face.upem
+    paths = []
+    for name, gx, cluster in run:
+        d = face.outline(name)
+        if d:
+            paths.append((d, colour_for(cluster), 1.0,
+                          f"translate({left + gx * k:.3f} {baseline:.3f}) scale({k:.6f} {-k:.6f})"))
+    a, b, c, d = face.ink_box(run)
+    return paths, (left + a * k, baseline - d * k, left + c * k, baseline - b * k)
+
+
+# --------------------------------------------------------------------------- compose
+
+def load_master():
+    master = MASTER.read_text()
+    vb = [float(v) for v in re.search(r'viewBox="([^"]+)"', master).group(1).split()]
+    layers = {name: re.search(rf'id="{name}"[^>]*d="([^"]+)"', master).group(1) for name in ("outline", "circuits")}
+    return vb, layers
+
+
+def mark_paths(version, x, y, height, vb, layers, extra_stroke=0.0, circuits=True):
+    """The horse placed with its top-left at (x, y) and the given height."""
+    k = height / vb[3]
+    tf = f"translate({x:.3f} {y:.3f}) scale({k:.6f}) translate({-vb[0]:.3f} {-vb[1]:.3f})"
+    out = []
+    if circuits:
+        out.append((layers["circuits"], version["circuits"], version["circuits_opacity"], tf))
+    out.append((layers["outline"], version["outline"], 1.0, tf, extra_stroke))
+    return out, (x, y, x + vb[2] * k, y + height)
+
+
+def path_markup(paths) -> str:
+    """<path> elements for (d, fill, opacity, transform[, extra stroke]) tuples."""
+    out = []
+    for p in paths:
+        d, fill, opacity, tf = p[:4]
+        stroke = p[4] if len(p) > 4 else 0
+        attrs = f'fill="{fill}"' + (f' fill-opacity="{opacity}"' if opacity < 1 else "")
+        if stroke:
+            attrs += f' stroke="{fill}" stroke-width="{stroke:.3f}" stroke-linejoin="round"'
+        out.append(f'<path transform="{tf}" {attrs} d="{d}"/>')
+    return "".join(out)
+
+
+def svg_doc(paths, box, *, pad=0.0, background=None, width=None, height=None, rounded=0.0, extra=""):
+    x0, y0, x1, y1 = box
+    x0, y0, x1, y1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
+    w, h = x1 - x0, y1 - y0
+    size = f' width="{width:.0f}" height="{height:.0f}"' if width else ""
+    body = []
+    if background:
+        body.append(f'<rect x="{x0:.3f}" y="{y0:.3f}" width="{w:.3f}" height="{h:.3f}" '
+                    f'rx="{rounded * w:.3f}" fill="{background}" data-field="tile"/>')
+    body.append(extra)
+    body.append(path_markup(paths))
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x0:.3f} {y0:.3f} {w:.3f} {h:.3f}"{size} '
+            f'role="img" aria-label="EquineSync"><title>EquineSync</title>' + "".join(body) + "</svg>\n")
+
+
+def compose(kind, version, vb, layers, wordmark: Typeface, tagline: Typeface):
+    """Return (paths, ink box, mark height) for one piece in one colour version."""
+    H = vb[3]  # the mark's height is the unit everything else is measured in
+
+    def sync_split(colours):
+        return lambda i: colours["equine"] if i < 6 else colours["sync"]
+
+    if kind == "mark":
+        paths, box = mark_paths(version, 0, 0, H, vb, layers)
+        return paths, box, H
+    if kind == "wordmark":
+        size = 1000.0
+        paths, box = text_paths(wordmark, "EquineSync", size, 0, 0, sync_split(version), -0.02)
+        return paths, box, wordmark.cap * size / wordmark.upem * 2  # clear space unit: 2 cap heights
+    if kind == "lockup-horizontal":
+        # Logo.jsx compact lockup at size 36: horse ink 25.9px tall, 28px wordmark, the
+        # wordmark's capital band centred 0.18 mark-heights above the horse's centre,
+        # 0.61 mark-heights from the horse's right edge to the wordmark.
+        mpaths, mbox = mark_paths(version, 0, 0, H, vb, layers)
+        size = 1.08 * H
+        cap = wordmark.cap * size / wordmark.upem
+        baseline = H / 2 - 0.18 * H + cap / 2
+        tpaths, tbox = text_paths(wordmark, "EquineSync", size, mbox[2] + 0.61 * H, baseline,
+                                  sync_split(version), -0.02)
+        box = (min(mbox[0], tbox[0]), min(mbox[1], tbox[1]), max(mbox[2], tbox[2]), max(mbox[3], tbox[3]))
+        return mpaths + tpaths, box, H
+    if kind == "lockup-stacked":
+        # Logo.jsx primary lockup at size 192: 48px wordmark, 18px tagline, centred.
+        size, tsize = 0.348 * H, 0.1305 * H
+        column = 1.958 * H  # the horse image's box width at that size, padding included
+        mpaths, mbox = mark_paths(version, 0, 0, H, vb, layers)
+        centre = mbox[2] / 2
+        cap = wordmark.cap * size / wordmark.upem
+        baseline = H + 0.207 * H + cap
+        _, adv = wordmark.run("EquineSync", -0.02)
+        wpaths, wbox = text_paths(wordmark, "EquineSync", size, 0, baseline, sync_split(version), -0.02)
+        shift = centre - (wbox[0] + wbox[2]) / 2
+        wpaths = [(d, f, o, f"translate({shift:.3f} 0) " + tf) for d, f, o, tf in wpaths]
+        wbox = (wbox[0] + shift, wbox[1], wbox[2] + shift, wbox[3])
+        # Tagline: break only between whole phrases, at the column width.
+        width = max(column, wbox[2] - wbox[0])
+        lines, current = [], ""
+        for phrase in TAGLINE:
+            trial = (current + " " + phrase).strip()
+            if current and tagline.run(trial)[1] * tsize / tagline.upem > width:
+                lines.append(current)
+                current = phrase
+            else:
+                current = trial
+        lines.append(current)
+        tcap = tagline.cap * tsize / tagline.upem
+        tbaseline = baseline + 0.204 * H + tcap
+        paths, box = mpaths + wpaths, [mbox[0], mbox[1], mbox[2], wbox[3]]
+        box = [min(box[0], wbox[0]), box[1], max(box[2], wbox[2]), wbox[3]]
+        for line in lines:
+            lpaths, lbox = text_paths(tagline, line, tsize, 0, tbaseline, lambda i: version["tagline"])
+            s = centre - (lbox[0] + lbox[2]) / 2
+            paths += [(d, f, o, f"translate({s:.3f} 0) " + tf) for d, f, o, tf in lpaths]
+            box = [min(box[0], lbox[0] + s), box[1], max(box[2], lbox[2] + s), max(box[3], lbox[3])]
+            tbaseline += 1.5 * tsize
+        return paths, tuple(box), H
+    raise ValueError(kind)
+
+
+def medallion(vb, layers, size, *, ring_radius=0.4355, ring_width=0.0293, horse_width=0.737, corner=0.0):
+    """The app-icon medallion (#1179): Graphite field, Smoky Lilac ring, frost horse.
+    Defaults are measured from the 1024px iOS icon (#1179): ring centre radius 446px,
+    width 30px, horse 755px wide."""
+    version = VERSIONS["on-dark"]
+    k = horse_width * size / vb[2]
+    h = vb[3] * k
+    paths, _ = mark_paths(version, (size - horse_width * size) / 2, (size - h) / 2, h, vb, layers)
+    ring = (f'<defs><linearGradient id="es-medallion-ring" x1="0" y1="0" x2="0" y2="1">'
+            f'<stop offset="0" stop-color="#C5BDD6"/><stop offset="1" stop-color="#9286B3"/></linearGradient></defs>'
+            f'<circle cx="{size / 2}" cy="{size / 2}" r="{ring_radius * size:.3f}" fill="none" '
+            f'stroke="url(#es-medallion-ring)" stroke-width="{ring_width * size:.3f}"/>')
+    return svg_doc(paths, (0, 0, size, size), background=GRAPHITE, width=size, height=size,
+                   rounded=corner, extra=ring)
+
+
+# --------------------------------------------------------------------------- build
+
+def render(svg: str):
+    import resvg_py
+    from PIL import Image
+    return Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).convert("RGBA")
+
+
+def build(_args) -> int:
+    vb, layers = load_master()
+    wordmark = Typeface(WORDMARK_FONT, 600)
+    tagline = Typeface(TAGLINE_FONT, 500)
+    written, manifest = [], []
+
+    def save_svg(rel, text, backgrounds=()):
+        path = BRAND / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        written.append(rel)
+        # contrast.json gates on the vectors. Every PNG is rendered from the same paths and
+        # colours (some with padding, a thicker favicon stroke or the medallion's geometry).
+        # A file with its own tile (data-field="tile") is judged against that tile.
+        for bg in backgrounds:
+            manifest.append({"file": rel, "background": bg})
+
+    def save_png(rel, svg):
+        path = BRAND / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        render(svg).save(path, optimize=True)
+        written.append(rel)
+
+    pieces = ["mark", "lockup-horizontal", "lockup-stacked", "wordmark"]
+    for name, version in VERSIONS.items():
+        for kind in pieces:
+            paths, box, unit = compose(kind, version, vb, layers, wordmark, tagline)
+            save_svg(f"{kind}-{name}.svg", svg_doc(paths, box), INTENDED[name])
+            pad = 0.25 * unit
+            w, h = box[2] - box[0] + 2 * pad, box[3] - box[1] + 2 * pad
+            if kind == "mark":
+                # In-app sizes: image height, clear space included.
+                for target in (36, 64, 80, 192):
+                    for mult in (1, 2, 3):
+                        px = target * mult
+                        suffix = "" if mult == 1 else f"@{mult}x"
+                        save_png(f"png/mark-{name}-{target}{suffix}.png",
+                                 svg_doc(paths, box, pad=pad, width=w * px / h, height=px))
+                save_png(f"png/mark-{name}-512.png", svg_doc(paths, box, pad=pad, width=w * 512 / h, height=512))
+            else:
+                save_png(f"png/{kind}-{name}-1200w.png", svg_doc(paths, box, pad=pad, width=1200, height=h * 1200 / w))
+
+    # Mark on a Smoky Lilac tile: graphite horse, solid circuits.
+    paths, box, unit = compose("mark", VERSIONS["mono-dark"], vb, layers, wordmark, tagline)
+    pad = 0.25 * unit
+    side = max(box[2] - box[0], box[3] - box[1]) + 2 * pad
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    square = (cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2)
+    save_svg("mark-on-lilac.svg", svg_doc(paths, square, background=LILAC), [LILAC])
+    save_png("png/mark-on-lilac-512.png", svg_doc(paths, square, background=LILAC, width=512, height=512))
+
+    # Email: the compact lockup at 2x of 220px wide, and the mark alone at 2x of 42px square.
+    # On a 1x screen the email horse is 25-27px tall, under the two-colour minimum, so its
+    # horse is one colour (EMAIL); the wordmark keeps the on-dark colours.
+    paths, box, unit = compose("lockup-horizontal", EMAIL, vb, layers, wordmark, tagline)
+    w, h = box[2] - box[0], box[3] - box[1]
+    save_svg("email/lockup-horizontal-email.svg", svg_doc(paths, box), [NAVY])
+    save_png("email/lockup-horizontal-email-440.png", svg_doc(paths, box, width=440, height=h * 440 / w))
+    paths, box, unit = compose("mark", EMAIL, vb, layers, wordmark, tagline)
+    side = box[2] - box[0]
+    sq = (box[0], (box[1] + box[3]) / 2 - side / 2, box[2], (box[1] + box[3]) / 2 + side / 2)
+    save_svg("email/mark-email.svg", svg_doc(paths, sq), [NAVY])
+    save_png("email/mark-email-84.png", svg_doc(paths, sq, width=84, height=84))
+
+    # App icons.
+    save_svg("app-icons/medallion.svg", medallion(vb, layers, 1024), [GRAPHITE])
+    for px in (1024, 512, 192, 180):
+        name = {1024: "medallion-1024", 512: "icon-512", 192: "icon-192", 180: "apple-touch-icon-180"}[px]
+        save_png(f"app-icons/{name}.png", medallion(vb, layers, px))
+    # Maskable: the whole medallion inside the 80% safe-zone circle, with a margin: the
+    # ring's outer edge at 39% of the size.
+    for px in (192, 512):
+        scale = 0.39 / (0.4355 + 0.0293 / 2)
+        save_png(f"app-icons/icon-maskable-{px}.png",
+                 medallion(vb, layers, px, ring_radius=0.4355 * scale, ring_width=0.0293 * scale,
+                           horse_width=0.737 * scale))
+    # Favicons: frost horse on a rounded Graphite tile, outline thickened so it holds at
+    # 16-48px. No circuits: at 48px the horse is 25px tall, under the two-colour minimum.
+    icons = {}
+    for px, stroke_px in ((16, 0.6), (32, 0.45), (48, 0.3)):
+        inner = 0.88 * px
+        k = inner / vb[2]
+        h = vb[3] * k
+        paths, _ = mark_paths(VERSIONS["on-dark"], (px - inner) / 2, (px - h) / 2, h, vb, layers,
+                              extra_stroke=stroke_px / k, circuits=False)
+        svg = svg_doc(paths, (0, 0, px, px), background=GRAPHITE, width=px, height=px, rounded=0.22)
+        if px == 48:
+            save_svg("app-icons/favicon.svg", svg, [GRAPHITE])
+        save_png(f"app-icons/favicon-{px}.png", svg)
+        icons[px] = render(svg)
+    ico = BRAND / "app-icons/favicon.ico"
+    icons[48].save(ico, sizes=[(16, 16), (32, 32), (48, 48)], append_images=[icons[16], icons[32]])
+    written.append("app-icons/favicon.ico")
+
+    base = os.path.relpath(BRAND, MANIFEST.parent)
+    MANIFEST.write_text(json.dumps({"base": base, "rows": manifest}, indent=1) + "\n")
+    print(f"wrote {len(written)} files under {BRAND.relative_to(ROOT)} and {MANIFEST.relative_to(ROOT)}")
+    return 0
+
+
+def check_sizes(_args) -> int:
+    """Smallest horse height, in device pixels, at which each version holds 3:1 wherever it
+    lands on the pixel grid: every whole-pixel height from 20 to 64, each rendered at 64
+    sub-pixel offsets (an 8 x 8 grid), measured with the PNG method.
+
+    Only the version's own ink colours are judged. Where a circuit line meets the outline,
+    smoothing mixes the two colours into a few pixels of neither; those belong to the
+    junction, not to an ink."""
+    import tempfile
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import brand_logo_contrast as contrast
+
+    vb, layers = load_master()
+    offsets = [(dx / 8, dy / 8) for dx in range(8) for dy in range(8)]
+    heights = list(range(20, 65))
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, version in list(VERSIONS.items()) + [("email", EMAIL)]:
+            backgrounds = INTENDED.get(name, [NAVY])
+            paths, box = mark_paths(version, 0, 0, vb[3], vb, layers)
+            design = [contrast.parse_hex(version[key]) for key in ("outline", "circuits")]
+
+            def own(ink):
+                rgb = contrast.parse_hex(ink["colour"])
+                return any(sum(abs(x - y) for x, y in zip(rgb, d)) <= 16 for d in design)
+            worst = {}
+            for h in heights:
+                k = h / vb[3]
+                w = vb[2] * k
+                low = 99.0
+                for dx, dy in offsets:
+                    cw, ch = math.ceil(w) + 2, math.ceil(h) + 2
+                    view = (box[0] - (1 + dx) / k, box[1] - (1 + dy) / k, box[0] - (1 + dx) / k + cw / k,
+                            box[1] - (1 + dy) / k + ch / k)
+                    f = Path(tmp) / "m.png"
+                    render(svg_doc(paths, view, width=cw, height=ch)).save(f)
+                    for bg in backgrounds:
+                        inks = [g for g in contrast.measure_png(f, contrast.parse_hex(bg)) if own(g)]
+                        if not inks:
+                            raise ValueError(f"{name} at {h}px on {bg}: none of its own inks found")
+                        low = min(low, min(g["ratio"] for g in inks))
+                worst[h] = low
+            floor = next((h for h in heights if all(worst[x] >= 3.0 for x in heights if x >= h)), None)
+            print(f"{name}: holds 3:1 at every offset from a horse {floor}px tall; "
+                  + " ".join(f"{h}:{worst[h]:.2f}" for h in heights))
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="stage", required=True)
+    sub.add_parser("trace", help="re-create the master from the approved PNG").set_defaults(func=trace)
+    sub.add_parser("check-trace", help="compare the master with the approved PNG").set_defaults(func=check_trace)
+    sub.add_parser("build", help="write every variant from the master").set_defaults(func=build)
+    sub.add_parser("check-sizes", help="measure the smallest horse that holds 3:1").set_defaults(func=check_sizes)
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Outlet, Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
+import { BirthdateGate } from "../../components/BirthdateRequiredStep";
 import { api } from "../../lib/api";
 import { isPlatformAdmin } from "../../lib/permissions";
 import AdminSidebar from "./AdminSidebar";
@@ -213,7 +214,13 @@ export function AuditDegradedBanner({ audit, observedAt = null, readFailedAt = n
   );
 }
 
+// IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): a platform account with no date of birth gives it before
+// the portal opens, as every signed-in surface does (components/BirthdateRequiredStep.jsx).
 export default function AdminLayout() {
+  return <BirthdateGate><AdminPortalLayout /></BirthdateGate>;
+}
+
+function AdminPortalLayout() {
   const { user, loading, logout } = useAuth();
   const location = useLocation();
   const [signal, setSignal] = usePrivilegedSessionSignal();

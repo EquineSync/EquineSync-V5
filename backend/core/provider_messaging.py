@@ -272,9 +272,24 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         doc["barn_id"] = barn_id
     else:
         stamp_barn(user, doc)
-    await db.messages.insert_one(doc)
     if attachment_ids:
-        await db.message_attachments.update_many({"id": {"$in": attachment_ids}}, {"$set": {"message_id": doc["id"], "barn_id": doc.get("barn_id")}})
+        # FF-31-R002: claim the attachments for this message before it is
+        # stored, and only those still unsent, so two sends racing for one
+        # file cannot both list it; the loser releases what it claimed.
+        claimable = {"id": {"$in": attachment_ids}, "uploader_user_id": user["id"], "status": "uploaded"}
+        claimed = await db.message_attachments.update_many({**claimable, "message_id": None, "inbox_root_id": None},
+                                                           {"$set": {"message_id": doc["id"]}})
+        if getattr(claimed, "modified_count", 0) != len(set(attachment_ids)):
+            await db.message_attachments.update_many({**claimable, "message_id": doc["id"]}, {"$set": {"message_id": None}})
+            raise HTTPException(422, "An attachment was not found, not finished uploading, or already sent")
+        try:
+            await db.messages.insert_one(doc)
+        except Exception:
+            await db.message_attachments.update_many({**claimable, "message_id": doc["id"]}, {"$set": {"message_id": None}})
+            raise
+        await db.message_attachments.update_many({**claimable, "message_id": doc["id"]}, {"$set": {"barn_id": doc.get("barn_id")}})
+    else:
+        await db.messages.insert_one(doc)
     # FF-28-R001 / FF-28-R009: who can read it, what happened for each person
     # it names, and its readers' bell notice. The message is sent either way.
     audience = None

@@ -112,9 +112,13 @@ async def confirm(db, user: Dict[str, Any], horse: Dict[str, Any], grant_row: Di
         update = {"status": STATUS_UPLOADED, "uploaded_at": _now_iso()}
         if stored is not None:
             update.update(storage_verified_at=update["uploaded_at"], storage_etag=stored.get("etag"))
-        await db[COLLECTION].update_one({"id": copy_id, "status": STATUS_PENDING}, {"$set": update})
+        claimed = await db[COLLECTION].update_one({"id": copy_id, "status": STATUS_PENDING}, {"$set": update})
         row = await db[COLLECTION].find_one({"id": copy_id}, {"_id": 0})
-    if row.get("status") != STATUS_UPLOADED:
+        if getattr(claimed, "matched_count", 0) != 1 and not (row and row.get("status") == STATUS_UPLOADED):
+            # This confirm did not move the copy, and no other confirm did either: the abandoned-upload sweep
+            # (FF-31-R011) claimed or removed it meanwhile. Refused, never carried on as if confirmed.
+            raise HTTPException(409, "This upload is no longer pending")
+    if not row or row.get("status") != STATUS_UPLOADED:
         raise HTTPException(409, "This upload is no longer pending")
     try:
         started = await grants.mark_agreement_in_effect(
@@ -211,15 +215,27 @@ async def start_from_signed_request(db, request_doc: Dict[str, Any]) -> bool:
     return True
 
 
-def may_read(user: Dict[str, Any], horse: Dict[str, Any], grant_row: Dict[str, Any], *, owner: bool) -> bool:
-    return owner or user.get("id") == grant_row.get("grantee_user_id") or (
-        grants.has_oversight(user) and resolve_barn_id(user) == horse.get("barn_id"))
-
-
-async def read_url(db, grant_row: Dict[str, Any]) -> Dict[str, Any]:
+async def linked_copy(db, grant_row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The uploaded signed copy the agreement points at, or None."""
     document_id = (grant_row.get("agreement") or {}).get("document_id")
-    row = await db[COLLECTION].find_one({"id": document_id, "grant_id": grant_row["id"],
-                                         "status": STATUS_UPLOADED}, {"_id": 0}) if document_id else None
+    if not document_id:
+        return None
+    return await db[COLLECTION].find_one({"id": document_id, "grant_id": grant_row["id"],
+                                          "status": STATUS_UPLOADED}, {"_id": 0})
+
+
+def may_read(user: Dict[str, Any], horse: Dict[str, Any], grant_row: Dict[str, Any],
+             copy: Optional[Dict[str, Any]], *, owner: bool) -> bool:
+    """The owner, the lessee, or management of the barn that filed the signed copy while the horse is still there
+    (FF-31-R006: after a horse moves, the new barn's management does not read the old barn's contract, but does read
+    a copy it filed itself). A copy with no barn falls back to the grant's, then the horse's."""
+    filed_in = (copy or {}).get("barn_id") or grant_row.get("barn_id") or horse.get("barn_id")
+    return owner or user.get("id") == grant_row.get("grantee_user_id") or (
+        grants.has_oversight(user) and resolve_barn_id(user) == horse.get("barn_id") == filed_in)
+
+
+async def read_url(db, grant_row: Dict[str, Any], copy: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    row = copy if copy is not None else await linked_copy(db, grant_row)
     if not row:
         raise HTTPException(404, "No signed copy is linked to this lease")
     url = get_provider().prepare_read(key=row["storage_key"], ttl_minutes=READ_TTL_MINUTES)

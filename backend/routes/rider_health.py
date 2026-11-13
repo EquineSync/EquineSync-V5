@@ -165,6 +165,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         me = await own(user)
         return {"session": await rh.read_session(db, me, session_id)}
 
+    @router.get("/sessions/{session_id}/readings")
+    async def readings(session_id: str, user=Depends(get_current_user)):
+        # The person's own readings back (lead 9 Nov 2026, read-back plan part A). Reading one's own data works
+        # whatever the account's age or status, like the other reads; no one else has a path here.
+        me = await own(user)
+        return await rh.read_readings(db, me, session_id)
+
     @router.put("/sessions/{session_id}/segments/{segment_id}")
     async def segment(session_id: str, segment_id: str, body: SegmentIn, user=Depends(get_current_user)):
         me = await person(user)

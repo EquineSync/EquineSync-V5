@@ -8,7 +8,7 @@ FORMS = {
     'access_delegation': {'to_user_id', 'capabilities', 'ends_at', 'reason', 'revokeId', 'revokeReason'},
     'access_guardian': {'editing', 'picked', 'disputed', 'reason', 'evidence', 'liftId', 'liftReason'},
     'access_contact': {'scope', 'adult_user_id', 'reason'},
-    'access_ledger': {'grant', 'revokeFor', 'revokeReason', 'removal', 'approveFor', 'successor', 'listing'},
+    'access_ledger': {'grant', 'revokeFor', 'revokeReason', 'extendFor', 'extendTo', 'removal', 'approveFor', 'successor', 'listing'},
     'access_sharing': {'groups'},
     'access_lease': {'grant', 'revokeFor', 'revokeReason', 'termsFor', 'termsDraft'},
     'access_report': {'details', 'about', 'studentId', 'guardianId', 'anonymous'},

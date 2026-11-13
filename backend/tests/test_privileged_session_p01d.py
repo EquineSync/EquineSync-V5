@@ -696,6 +696,20 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
             if not re.search(r"privileged_session\.(enforce|enforce_step_up|ok|evaluate)\(|_privileged\(user\)|_privileged_ok\(user\)|not in PLATFORM_ROLES", window):
                 offenders.append(f"{p.name}:{text[:m.start()].count(chr(10)) + 1}")
     assert not offenders, offenders
+    # A check that an account is NOT platform staff is an exemption for staff, never a grant, and the spellings above
+    # (which look for "in") do not see it. Each one is named here with its reason, so a new one is reviewed.
+    # Counted per file, so a second exemption in a named file is reviewed too.
+    staff_exemptions = {
+        "paywall_gate.py": (1, "platform staff are never sent to billing (lead, 11 Nov 2026): a 402 would hide the "
+                               "route's own no_session / step_up_required refusal; it opens nothing a route would refuse"),
+    }
+    from collections import Counter
+    exempting = Counter(
+        p.name
+        for p, text in src.items() if p.name not in ("permissions.py", "privileged_session.py", "audit_route.py")
+        for m in re.finditer(r"platform_role\(\s*\w+\s*\) not in PLATFORM_ROLES", text)
+    )
+    assert exempting == Counter({name: n for name, (n, _why) in staff_exemptions.items()}), exempting
     # The central check: enforce refuses a stale step-up on an inventory route.
     enforce_src = (BACKEND / "core" / "privileged_session.py").read_text()
     body = enforce_src[enforce_src.index("def enforce("):enforce_src.index("def ok(")]
@@ -791,6 +805,7 @@ _INVENTORY_REQUESTS = {
     "/api/admin/billing/resync": (None, {"kind": "subscription", "stripe_id": "sub_p01d"}),
     "/api/admin/billing/subscriptions/{subscription_id}/resync": ("sub_p01d", {}),
     "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync": ("provider/TARGET", {"reason": "p01d resync"}),
+    "/api/admin/billing/barn-credit/applications/{entry_id}/give-back": ("bce_p01d", {"reason": "p01d give back", "evidence_reference": "p01d-ref"}),
     "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync": ("tpp_p01d", {}),
     "/api/admin/billing/payouts/backfill": (None, {"account_id": "acct_p01d_123456"}),
     "/api/seed": (None, {"confirm": "SEED"}),
@@ -884,7 +899,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     assert r.status_code == 200, r.text
     assert db.users.find_one({"id": target})["account_status"] == "active"
     # The whole inventory is what the packet says it is.
-    assert len(ps.STEP_UP_ACTIONS) == 46 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
+    assert len(ps.STEP_UP_ACTIONS) == 47 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
 
 
 # ---------------------------------------------------------------------------

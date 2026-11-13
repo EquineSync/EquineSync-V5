@@ -34,7 +34,7 @@ import hashlib
 import json
 import re
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Iterable, Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
@@ -132,15 +132,24 @@ def view(row: Dict[str, Any]) -> Dict[str, Any]:
     return {**{k: row.get(k) for k in keep}, **public_facts(row), "shared_words": shared_words(row)}
 
 
-def shared_words(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def shared_words(row: Dict[str, Any], *, current_owner_ids: Optional[Iterable[str]] = None) -> Optional[Dict[str, Any]]:
     """The provider's words the owner approved for this exact version, or None. The role, never the approver's
-    name: "Shared by the owner on {date}", or "the owner's guardian" when a guardian acted for a minor."""
+    name: "Shared by the owner on {date}", or "the owner's guardian" when a guardian acted for a minor.
+
+    FD11 (founder, 10 Nov 2026): released words follow the horse. Given the horse's current owners, words released
+    by someone who is no longer its owner, nor acting for one, say ``shared_by: "previous_owner"``. They never say
+    whether a guardian acted for a minor, so a buyer learns nothing about a minor on the seller's side."""
     shared = row.get("approved_words")
     if not isinstance(shared, dict) or shared.get("result_version") != row.get("result_version") or row.get("retracted"):
         return None
     words = {k: shared.get(k) for k in WORD_LIMITS if isinstance(shared.get(k), str) and shared.get(k)}
     if not words:
         return None
+    current = None if current_owner_ids is None else set(current_owner_ids)
+    if current is not None and not ({shared.get("approved_by"), shared.get("acting_for")} & current):
+        return {**{k: words.get(k) for k in WORD_LIMITS}, "shared_by": "previous_owner",
+                "approval_id": shared.get("approval_id"), "approved_at": shared.get("approved_at"),
+                "acting_for_minor": False}
     return {**{k: words.get(k) for k in WORD_LIMITS}, "shared_by": "owner", "approval_id": shared.get("approval_id"),
             "approved_at": shared.get("approved_at"), "acting_for_minor": bool(shared.get("acting_for"))}
 

@@ -16,6 +16,7 @@ from test_c103_minor_owner_writes import BARN, _headers, _person, _seed
 ORDER = {"name": "Bute", "dosage": "1 g", "frequency": "daily"}
 MANAGER = {"id": "manager", "role": "barn_manager", "barn_id": BARN, "full_name": "manager"}
 SOURCE = {"kind": "provider_recommendation", "id": "rec-1", "provider_user_id": "vet-1"}
+STORED = {"kind": "provider_recommendation", "id": "rec-1"}   # what the row keeps: never the provider's account id
 
 
 def _run(db, *calls):
@@ -50,7 +51,7 @@ def test_the_route_returns_what_it_did_and_records_one_audit(client, isolated_ap
     assert made.status_code == 200, made.text
     body = made.json()
     assert {k: body[k] for k in ("horse_id", "name", "dosage", "frequency", "route", "times", "barn_id")} == {
-        "horse_id": "h_adult", "name": "Bute", "dosage": "1 g", "frequency": "daily", "route": "oral", "times": [],
+        "horse_id": "h_adult", "name": "Bute", "dosage": "1 g", "frequency": "daily", "route": None, "times": [],
         "barn_id": BARN}
     assert body["created_by_user_id"] == "manager" and "source" not in body
     stored = db.medications.find_one({"id": body["id"]}, {"_id": 0})
@@ -58,6 +59,25 @@ def test_the_route_returns_what_it_did_and_records_one_audit(client, isolated_ap
     audits = _audits(db)
     assert len(audits) == 1 and audits[0]["resource_id"] == body["id"]
     assert db.medication_logs.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("route,stored", [(None, None), ("", None), ("   ", None), (" IV ", "IV"), ("topical", "topical")])
+def test_the_route_is_what_the_person_entered_and_never_filled_in(client, isolated_app_database, route, stored):
+    """Founder C54 (3 Nov 2026): order fields stay optional and no value is filled in for the person ("oral" was)."""
+    db = isolated_app_database
+    _seed(db, client)
+    sent = {"horse_id": "h_adult", **ORDER, **({} if route is None else {"route": route})}
+    made = client.post("/api/medications", headers=_headers("manager", "barn_manager"), json=sent)
+    assert made.status_code == 200, made.text
+    assert made.json()["route"] == stored
+    assert db.medications.find_one({"id": made.json()["id"]}, {"_id": 0})["route"] == stored
+
+
+def test_a_recommendation_without_a_route_orders_none(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    (made,) = _run(db, (MANAGER, _order()))
+    assert made["route"] is None
 
 
 @pytest.mark.parametrize("body,detail", [
@@ -77,7 +97,10 @@ def test_a_recommendation_makes_one_order_however_often_it_is_retried(client, is
     db = isolated_app_database
     _seed(db, client)
     first, again = _run(db, (MANAGER, _order()), (MANAGER, _order(dosage="2 g")))
-    assert first["source"] == SOURCE and first["created_by_user_id"] == "manager" and first["barn_id"] == BARN
+    assert first["source"] == STORED and first["created_by_user_id"] == "manager" and first["barn_id"] == BARN
+    # the provider's account id is checked, never stored or returned (lead's ruling, 11 Nov 2026)
+    assert "provider_user_id" not in str(first) and "vet-1" not in str(first)
+    assert "vet-1" not in str(db.medications.find_one({}, {"_id": 0}))
     assert again == first   # the stored order, not the retry's fields
     assert db.medications.count_documents({}) == 1
     assert len(_audits(db)) == 1 and _audits(db)[0]["metadata"]["source_id"] == "rec-1"
@@ -113,7 +136,7 @@ def test_one_recommendation_never_orders_for_a_second_horse(client, isolated_app
 def test_a_retry_after_the_horse_moved_never_hands_over_the_old_barns_order(client, isolated_app_database):
     db = isolated_app_database
     _seed(db, client)
-    db.medications.insert_one({"id": "old", "horse_id": "h_adult", "barn_id": "barn_c103_b", **ORDER, "source": SOURCE})
+    db.medications.insert_one({"id": "old", "horse_id": "h_adult", "barn_id": "barn_c103_b", **ORDER, "source": STORED})
     (refused,) = _run(db, (MANAGER, _order()))
     assert (refused.status_code, refused.detail) == (409, "This recommendation already made a medication order in another barn")
     assert db.medications.count_documents({}) == 1

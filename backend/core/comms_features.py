@@ -24,6 +24,14 @@ MINOR_SENDER_POLICY_SETUP = "minor_sender_policy_setup"
 SAVED_REPLY_DISCARD = "saved_reply_discard"
 # Founder, 4 Nov 2026: an adult horse owner may start a conversation about their own horse.
 OWNER_CONVERSATIONS = "owner_conversations"
+# FF-37 report metric contracts (core/metric_contracts.py), off until the founder turns them on.
+REPORT_METRICS = "report_metrics"
+# FF-37-R011: each released report file is fingerprinted (sha256 of its bytes, plus a digest of its rows) in its
+# ``report_export.generated`` audit entry, so its contents can be proven later. See routes/report_exports.py.
+REPORT_RELEASE_INTEGRITY = "report_release_integrity"
+# FF-37-R002 / R014: report periods (barn time zone), Summary and Detail views, column choice and group-by, named
+# settings and an authorized preview for the report family downloads. See core/report_settings.py.
+REPORT_SETTINGS = "report_settings"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

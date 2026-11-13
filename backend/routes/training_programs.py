@@ -13,6 +13,7 @@ from core import training_program_work as work
 from core import training_program_updates as updates
 from core import training_program_week as program_week
 from core import training_programs as tp
+from core import training_secondary_grants as secondary
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -114,6 +115,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit_handed_over(user, request, view["to"])
         await handover_notices.deliver_safely(db, view["to"]["id"])
         return view
+
+    @router.get("/training-enrollments/{enrollment_id}/handover-options")
+    async def handover_options(enrollment_id: str, user=Depends(get_current_user)):
+        # D2: the programs a running training could be handed over to, for whoever may send that hand-over.
+        _on()
+        if not training_features.enabled(training_features.ENROLLMENT_HANDOVER):
+            raise HTTPException(404, "Not found")
+        return await tp.handover_options(db, user, enrollment_id)
 
     @router.post("/training-enrollments/{enrollment_id}/handover-decision")
     async def handover_decision(enrollment_id: str, request: Request, body: Dict[str, Any] = Body(...),
@@ -220,5 +229,37 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def horse_week(horse_id: str, week_of: str, user=Depends(get_current_user)):
         _on()
         return await program_week.week(db, user, horse_id, week_of)
+
+    # Training plan PR B: a temporary specialty or clinic trainer on a horse. 404 unless ``secondary_trainers`` is on too.
+    def _secondary_on() -> None:
+        _on()
+        if not training_features.enabled(training_features.SECONDARY_TRAINERS):
+            raise HTTPException(404, "Not found")
+
+    @router.get("/horses/{horse_id}/secondary-trainers")
+    async def list_secondary_trainers(horse_id: str, user=Depends(get_current_user)):
+        _secondary_on()
+        return await secondary.list_grants(db, user, horse_id)
+
+    @router.post("/horses/{horse_id}/secondary-trainers")
+    async def grant_secondary_trainer(horse_id: str, request: Request, body: Dict[str, Any] = Body(...),
+                                      user=Depends(get_current_user)):
+        _secondary_on()
+        view = await secondary.grant(db, user, horse_id, body)
+        if not view.get("replayed"):
+            await _audit("training_secondary_grant.granted", user, request, "training_secondary_grant", view["id"],
+                         {"horse_id": view["horse_id"], "trainer_user_id": view["trainer_user_id"], "kind": view["kind"],
+                          "granted_as": view["granted_as"]})
+        return view
+
+    @router.post("/secondary-trainers/{grant_id}/end")
+    async def end_secondary_trainer(grant_id: str, request: Request, body: Dict[str, Any] = Body(...),
+                                    user=Depends(get_current_user)):
+        _secondary_on()
+        view = await secondary.end_grant(db, user, grant_id, body)
+        if not view.get("replayed"):
+            await _audit("training_secondary_grant.ended", user, request, "training_secondary_grant", view["id"],
+                         {"horse_id": view["horse_id"], "trainer_user_id": view["trainer_user_id"]})
+        return view
 
     return router

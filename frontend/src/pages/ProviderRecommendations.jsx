@@ -9,7 +9,8 @@ import { Card, PageHeader, StatusPill } from "../components/Primitives";
 
 const URL = "/service-provider/recommendations";
 const STATUS = { open: ["neutral", "Waiting for a decision"], accepted: ["success", "Accepted"],
-  declined: ["warning", "Declined"], withdrawn: ["neutral", "Withdrawn"] };
+  declined: ["warning", "Declined"], withdrawn: ["neutral", "Withdrawn"],
+  merged: ["neutral", "Combined with your other one after a horse merge"] };
 const FIELD = "w-full rounded-md border border-equine-hairline bg-white px-3 py-2 text-sm text-equine-ink";
 const LABEL = "block text-[13px] text-equine-ink";
 const EMPTY = { horse_id: "", kind: "", text: "", name: "", dosage: "", frequency: "", start_date: "" };
@@ -138,6 +139,7 @@ export default function ProviderRecommendations() {
                           <div className="text-equine-ink break-words">{item.horse_name} · {item.kind_label}</div>
                           {item.medication && <div className="text-[13px] text-equine-inkMuted break-words">{[item.medication.name, item.medication.dosage, item.medication.frequency].filter(Boolean).join(" · ")}</div>}
                           {item.text && <p className="text-[13px] text-equine-ink whitespace-pre-wrap break-words mt-1">{item.text}</p>}
+                          {item.on_medication_list && <p className="text-[13px] text-equine-inkMuted mt-1" data-testid={`recommendation-on-list-${item.id}`}>The barn added it to its medication list.</p>}
                           {item.decline_explanation && <p className="text-[13px] text-equine-ink mt-1" data-testid={`recommendation-why-${item.id}`}>Their reason: {item.decline_explanation}</p>}
                         </div>
                         <StatusPill tone={tone}>{label}</StatusPill>

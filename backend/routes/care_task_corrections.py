@@ -2,7 +2,9 @@
 
 Mounted only when ``CARE_TASK_OUTCOMES_ENABLED`` is true for the environment.
 Barn staff read a task's correction history; the person who recorded an
-outcome, barn management or a trainer appends a correction to it.
+outcome, barn management or a trainer appends a correction to it. A medication
+task's dose follows founder C59 instead: the person who recorded it within 24
+hours, or barn management, always with a reason (core/dose_corrections.py).
 """
 from __future__ import annotations
 

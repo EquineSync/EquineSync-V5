@@ -261,8 +261,9 @@ def test_staff_import_creates_unsent_pending_invites_and_needs_a_setup_role():
         assert invite["sends"] == []                # nothing mailed by import
         assert len(invite["token_hash"]) == 64      # sha256 of a token nobody saw
         assert invite["invited_by_id"] == "u_admin"
-    member = next(i for i in created if i["email"] == "member@example.test")
-    assert member["existing_user_id"] == "u9"
+    # R1(b), lead 12 Nov 2026: whether the address already has an account is neither shown nor stored.
+    assert preview["row_reviews"][2]["messages"] == []
+    assert all("existing_user_id" not in invite for invite in created)
 
     denied = _app(FakeDb(), role="trainer", user_id="u_t").post(
         "/onboarding/csv-preview", json={"kind": "staff", "csv_text": "email,role\nx@example.test,groom\n"})
@@ -293,6 +294,18 @@ def test_medications_import_resolves_horse_and_validates_dosage():
     assert result["created"] == 1 and result["skipped"] == 1
     new = db.medications.rows[-1]
     assert new["name"] == "Equioxx" and new["horse_id"] == "h1" and new["times"] == ["08:00"]
+    assert new["route"] == "oral"   # what the sheet said
+
+
+def test_a_medication_row_with_no_route_imports_with_none():
+    """Founder C54 (3 Nov 2026): a blank route cell stays blank; the import never writes "oral" for the person."""
+    db = FakeDb()
+    _seed_horse(db)
+    client = _app(db)
+    preview = _preview(client, "medications", "horse,name,dosage,route,frequency\nValencia,Equioxx,57 mg,,daily\n")
+    assert [r["status"] for r in preview["row_reviews"]] == ["ready"]
+    _commit(client, "medications", preview["rows"])
+    assert db.medications.rows[-1]["route"] is None
 
 
 # ---------------------------------------------------------------- feed, inventory, schedules

@@ -397,6 +397,15 @@ def test_main_reads_the_frontend_from_the_environment():
     assert code == 1 and f"www serves {WWW}" in lines[-1]
 
 
+def test_required_from_the_environment_fails_a_www_without_a_commit():
+    lines = []
+    code = probe_mod.main(["--url", BASE, "--frontend", "https://www.example.test"],
+                          env={"FRONTEND_COMMIT_REQUIRED": "true", "EXPECT_COMMIT": RELEASE,
+                               "EXPECT_COMMIT_AT": "2026-10-01T00:00:00Z"},
+                          fetch=_site_fetch(None, None), sleep=lambda s: None, out=lines.append)
+    assert code == 1 and "no recognisable commit" in lines[-1]
+
+
 @pytest.mark.parametrize("flags", [["--frontend", "https://www.example.test/version.json"],
                                    ["--frontend", "https://www.example.test", "--preview", "http://preview.example.test"]])
 def test_frontend_origins_are_validated_before_any_request(flags):
@@ -414,7 +423,7 @@ def test_workflow_compares_www_with_release_and_the_preview():
     workflow = _workflow()
     assert "FRONTEND_URL: https://www.equine-sync.com\n" in workflow
     assert "PREVIEW_URL: https://equine-sync-v5-git-main-equine-sync.vercel.app\n" in workflow
-    assert "FRONTEND_COMMIT_REQUIRED: 'false'" in workflow
+    assert "FRONTEND_COMMIT_REQUIRED: 'true'" in workflow     # since promotion 76 (FF-44-R001)
     assert 'gh api "repos/${GITHUB_REPOSITORY}/commits/release/production"' in workflow
     assert "GH_TOKEN: ${{ github.token }}" in workflow
     # A GitHub API problem never stops the backend probe, and only a well-formed answer is used.

@@ -151,3 +151,120 @@ def test_switching_the_designation_off_hands_the_case_to_the_owner(client, isola
     assert step(client, OTHER_OWNER, cid, "evidence", {"note": "x"}).status_code == 404
     assert step(client, OWNER, cid, "evidence", {"note": "I pay again"}).status_code == 200
     assert cid in [c["id"] for c in client.get("/api/disputes", headers=h(OWNER)).json()["items"]]
+
+
+CO_OWNER = "dc-co-owner"
+SHARED = {"id", "kind", "status", "version", "source", "barn_id", "horse_id", "invoice_id", "visit_id",
+          "respondent_name", "disputed_amount", "protective_hold", "created_at", "closed_at",
+          "lines", "outcome", "treatment", "details_withheld"}
+
+
+def _only_shared(case):
+    """The shared view's exact keys (an allowlist), so a new private field can't pass unnoticed."""
+    assert set(case) <= SHARED, sorted(set(case) - SHARED)
+    for line in case["lines"]:
+        assert set(line) <= {"index", "description", "line_amount", "disputed_amount"}, line
+    assert set(case["outcome"] or {}) <= {"state", "resolution", "obligation_treatment", "amount", "at"}
+    assert set(case["treatment"] or {}) <= {"state", "kind", "confirmed_at"}
+
+
+def _co_owner(db, monkeypatch, *, on=True):
+    """C98: a second owner named on the horse, who may choose the invoice's payer under co_owner_payers."""
+    if on:
+        monkeypatch.setenv("FINANCE_FEATURES", "co_owner_payers")
+    else:
+        monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    db.users.insert_one({"id": CO_OWNER, "barn_id": "dc-barn", "role": "horse_owner", "full_name": "Co Owner",
+                         "email": "co@example.invalid", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    db.account_memberships.insert_one({"id": "m-co", "user_id": CO_OWNER, "account_id": "dc-barn", "barn_id": "dc-barn",
+                                       "account_type": "facility", "role": "horse_owner", "role_status": "active",
+                                       "membership_status": "active"})
+    db.horses.update_one({"id": "dc-h1"}, {"$set": {"secondary_owner_ids": [CO_OWNER]}})
+    from core.auth import create_token
+    return {"Authorization": "Bearer " + create_token(CO_OWNER, "horse_owner", "dc-barn"), "X-Active-Barn": "dc-barn"}
+
+
+def test_a_co_owner_reads_that_a_dispute_exists_without_the_payers_words(client, isolated_app_database, both,
+                                                                         monkeypatch):
+    db = seed(isolated_app_database)
+    designate(client, db)
+    co = _co_owner(db, monkeypatch)
+    cid = open_case(client, uid=OTHER_OWNER, summary="My bank says I was charged twice").json()["id"]
+    assert step(client, OTHER_OWNER, cid, "evidence", {"note": "Statement shows my account number"}).status_code == 200
+    seen = client.get(f"/api/disputes/{cid}", headers=co)
+    assert seen.status_code == 200, seen.text
+    case = seen.json()
+    assert case["details_withheld"] is True and case["kind"] == "invoice_dispute" and case["status"]
+    assert case["disputed_amount"] == 30 and [line["index"] for line in case["lines"]] == [1]
+    _only_shared(case)
+    assert "charged twice" not in seen.text and "account number" not in seen.text
+    listed = [c for c in client.get("/api/disputes", headers=co).json()["items"] if c["id"] == cid]
+    assert len(listed) == 1 and listed[0]["details_withheld"] is True
+    _only_shared(listed[0])
+    acted = client.post(f"/api/disputes/{cid}/evidence", headers=co, json={"note": "Me too"})
+    assert acted.status_code == 403, acted.text   # reads, acts on nothing
+    for who in (OWNER, OTHER_OWNER, VET):   # the invoice's owner, the payer who raised it, the provider: the whole case
+        full = client.get(f"/api/disputes/{cid}", headers=h(who)).json()
+        assert "details_withheld" not in full and full["evidence"][0]["note"] == "Statement shows my account number", who
+
+
+def test_switch_off_a_co_owner_reads_no_dispute(client, isolated_app_database, both, monkeypatch):
+    db = seed(isolated_app_database)
+    designate(client, db)
+    co = _co_owner(db, monkeypatch, on=False)
+    cid = open_case(client, uid=OTHER_OWNER).json()["id"]
+    assert client.get(f"/api/disputes/{cid}", headers=co).status_code == 404
+    assert cid not in [c["id"] for c in client.get("/api/disputes", headers=co).json()["items"]]
+
+
+def test_an_owner_who_raised_it_keeps_the_whole_case_after_a_designation(client, isolated_app_database, both,
+                                                                         monkeypatch):
+    db = seed(isolated_app_database)
+    db.horses.insert_one({"id": "dc-h1", "barn_id": "dc-barn", "name": "Bella", "owner_id": OWNER})
+    _co_owner(db, monkeypatch)
+    cid = open_case(client, uid=OWNER).json()["id"]
+    assert step(client, OWNER, cid, "evidence", {"note": "My own note"}).status_code == 200
+    db.horses.delete_one({"id": "dc-h1"})   # designate() makes the horse afresh
+    designate(client, db)
+    db.horses.update_one({"id": "dc-h1"}, {"$set": {"secondary_owner_ids": [CO_OWNER]}})
+    mine = client.get(f"/api/disputes/{cid}", headers=h(OWNER))
+    assert mine.status_code == 200 and "details_withheld" not in mine.json()
+    assert mine.json()["evidence"][0]["note"] == "My own note"
+
+
+def test_a_co_owner_reads_the_outcome_without_its_explanation(client, isolated_app_database, both, monkeypatch):
+    from tests.test_dispute_cases import PARTIAL, to_review
+    db = seed(isolated_app_database)
+    designate(client, db)
+    co = _co_owner(db, monkeypatch)
+    cid = open_case(client, uid=OTHER_OWNER).json()["id"]
+    to_review(client, cid)
+    assert step(client, VET, cid, "outcome", PARTIAL).status_code == 200
+    outcome = client.get(f"/api/disputes/{cid}", headers=co).json()["outcome"]
+    assert outcome["resolution"] == "partial" and outcome["obligation_treatment"] == "refund" and outcome["amount"] == 15
+    assert "summary" not in outcome and "by" not in outcome   # the explanation can quote the payer's evidence
+    assert client.get(f"/api/disputes/{cid}", headers=h(OWNER)).json()["outcome"]["summary"] == PARTIAL["summary"]
+
+
+def test_a_co_owner_reads_a_rejected_correction_without_its_notes_or_ids(client, isolated_app_database, both,
+                                                                       monkeypatch):
+    from tests.test_dispute_cases import PARTIAL, to_review
+    db = seed(isolated_app_database)
+    designate(client, db)
+    co = _co_owner(db, monkeypatch)
+    cid = open_case(client, uid=OTHER_OWNER).json()["id"]
+    to_review(client, cid)
+    assert step(client, VET, cid, "outcome", dict(PARTIAL, obligation_treatment="credit")).status_code == 200
+    assert step(client, OTHER_OWNER, cid, "outcome/accept").status_code == 200
+    assert step(client, VET, cid, "correction", {"note": "Credit noted against your card ending 4242"}).status_code == 200
+    rejected = step(client, OTHER_OWNER, cid, "correction/reject", {"text": "My bank statement shows nothing"})
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["treatment"]["history"][0]["reason"] == "My bank statement shows nothing"
+    seen = client.get(f"/api/disputes/{cid}", headers=co)
+    assert seen.status_code == 200 and seen.json()["treatment"] == {"state": "awaiting_correction", "kind": "credit"}
+    _only_shared(seen.json())
+    listed = client.get("/api/disputes", headers=co)
+    for text in (seen.text, listed.text):
+        for private in ("bank statement", "ending 4242", OTHER_OWNER, VET):
+            assert private not in text, private

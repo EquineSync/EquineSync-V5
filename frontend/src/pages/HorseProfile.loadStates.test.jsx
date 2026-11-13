@@ -218,3 +218,36 @@ test("FF-07-R009: management reaches the horse's transfers from its page", async
   expect(await screen.findByTestId("horse-transfers-link")).toHaveAttribute("href", "/horse-transfers?horse_id=h-1");
 });
 
+test("C54: an order with no route shows only what was entered", async () => {
+  mockUser = { id: "mgr-1", role: "barn_manager", barn_id: "barn-a" };
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/medications")) return Promise.resolve({ data: [{ id: "m2", name: "Bute", dosage: "1 g", frequency: "daily", route: null }] });
+    return url === "/horses/h-1" ? Promise.resolve({ data: HORSE }) : Promise.resolve({ data: [] });
+  });
+  mount();
+  await screen.findByText("Bella");
+  fireEvent.click(screen.getByTestId("tab-medications"));
+  expect(await screen.findByText("1 g · daily")).toBeInTheDocument();
+  expect(screen.queryByText(/undefined|null/)).toBeNull();
+});
+
+test("C54 quick entry: an order saved from the Medications tab is listed there at once", async () => {
+  mockUser = { id: "mgr-1", role: "barn_manager", barn_id: "barn-a" };
+  api.get.mockImplementation((url) => {
+    if (url === "/care/order-entry") return Promise.resolve({ data: { can_order: true, dosage_pattern: "^\\s*\\d+\\s*g\\s*$" } });
+    if (url.startsWith("/medications")) return Promise.resolve({ data: [{ id: "m1", name: "Bute", dosage: "1 g", frequency: "daily" }] });
+    return url === "/horses/h-1" ? Promise.resolve({ data: HORSE }) : Promise.resolve({ data: [] });
+  });
+  api.post.mockResolvedValue({ data: { id: "m2", name: "Banamine", dosage: "5 g", frequency: "once" } });
+  mount();
+  await screen.findByText("Bella");
+  fireEvent.click(screen.getByTestId("tab-medications"));
+  fireEvent.click(await screen.findByRole("button", { name: "New medication order" }));
+  fireEvent.change(screen.getByLabelText("Medicine"), { target: { value: "Banamine" } });
+  fireEvent.change(screen.getByLabelText("Dose"), { target: { value: "5 g" } });
+  fireEvent.change(screen.getByLabelText("How often"), { target: { value: "once" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save order" })); });
+  expect(api.post.mock.calls[0][1]).toEqual(expect.objectContaining({ horse_id: "h-1", name: "Banamine" }));
+  expect(screen.getByText("5 g · once")).toBeInTheDocument();
+  expect(screen.getByText("Bute")).toBeInTheDocument();   // the orders already there stay
+});

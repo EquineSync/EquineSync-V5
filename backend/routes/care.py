@@ -30,7 +30,7 @@ from core.schedule_conflict import classify_schedule_conflict
 from core.authorship import AUTHOR_FIELDS, SNAPSHOT_FIELDS, author_snapshot, strip_snapshot, without_snapshot  # FF-06-R008, 14d
 from core.authorship import authors_for_the_owner_side
 from core.horse_scope import care_read_filter, fenced_horse_ids, horse_read_filter
-from core import medication_orders
+from core import dose_corrections, medication_orders
 from core.medication_orders import MedicationIn  # moved to the one order path; kept importable here
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core import audit, barn_scope, billing_access, care_task_outcomes, health_module_fence, rider_access
@@ -225,18 +225,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(422, "Terminal medication logs cannot return to active status")
 
     def _require_med_log_amender(user, existing_log: Dict) -> None:
-        role = (user.get("role") or "").strip().lower()
-        if role in {"admin", "barn_manager"}:
-            return
-        if existing_log.get("completed_by") == user.get("id"):
-            return
-        raise HTTPException(403, "Only the author or a manager may amend.")
+        """C59: the person who logged the dose, within 24 hours of logging it, or barn management at any time."""
+        dose_corrections.require_corrector(user, recorded_by=existing_log.get("completed_by"),
+                                           recorded_at=existing_log.get("completed_at"))
 
     def _med_log_correction_reason(value: Optional[str]) -> str:
-        reason = (value or "").strip()
-        if not reason:
-            raise HTTPException(422, "Say why this medication record is being corrected.")
-        return reason
+        return dose_corrections.require_reason(value)
 
     def _med_log_correction(existing: Dict, user, *, action: str, reason: str, after: Dict) -> Dict:
         """FF-10-R003: what changed, kept beside the record it changed, so a correction never loses what was first written."""
@@ -511,6 +505,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # The one order path (core/medication_orders.py); an accepted provider recommendation uses it too (20b).
         return await medication_orders.create_medication_order(
             db, user, horse={"id": body.horse_id}, fields=body.model_dump(exclude={"horse_id"}))
+
+    @router.get("/care/order-entry")
+    async def order_entry(horse_id: str, user=Depends(get_current_user)):
+        # C54 quick entry: whether the horse profile offers the order form to this person (404 while the switch is off).
+        if not medication_orders.quick_entry_enabled():
+            raise HTTPException(404, "Not found")
+        return await medication_orders.quick_entry(db, user, horse_id)
 
     @router.get("/medication-logs")
     async def list_med_logs(medication_id: Optional[str] = None, user=Depends(get_current_user)):

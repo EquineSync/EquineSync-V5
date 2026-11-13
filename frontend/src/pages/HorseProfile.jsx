@@ -5,7 +5,7 @@ import { TrainerTackCard } from "../components/TackRecommendationsCard";
 import { StaffSuppliesCard } from "../components/RecurringSuppliesCard";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { ArrivalEntryLink } from "./HorseStays";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useParams, useSearchParams, Link } from "react-router-dom";
 import { api, fmtDate, money, activeBarn } from "../lib/api";
 import { Card, StatusPill } from "../components/Primitives";
@@ -30,6 +30,9 @@ import ContextualAssistantAvailability from "../components/ContextualAssistantAv
 import LifeEventsPanel from "../components/LifeEventsPanel";
 import HorseHelp from "../components/HorseHelp";
 import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
+import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
+import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
+import MedicationOrderEntry from "../components/MedicationOrderEntry";
 
 const TAB_SLUGS = { "Care Ledger": "care", "Leasee access": "leasee", "Ledger access": "ledger" };
 const tabSlug = (t) => TAB_SLUGS[t] || t.toLowerCase();
@@ -87,6 +90,20 @@ function HorseProfileBody({id,user}) {
   }, [query, user?.role]);
   // A link to the trainer's Identity tab can arrive before the server has said it's there; a tab already chosen stays.
   useEffect(() => { if (trainerAsks && query.get("tab") === "identity") setTab("Identity"); }, [trainerAsks, query]);
+  // The tab strip scrolls sideways when the tabs don't fit. Bring the chosen tab into it by moving the strip alone:
+  // scrollIntoView would also pull the page down to the strip whenever a link opens a tab.
+  // A layout effect, so the strip has already moved when the chosen tab is drawn.
+  const tabStrip = useRef(null);
+  const chosenTab = useRef(null);
+  const stripShown = Boolean(horse);
+  useLayoutEffect(() => {
+    const strip = tabStrip.current, chosen = chosenTab.current;
+    if (!strip || !chosen) return;
+    const s = strip.getBoundingClientRect(), c = chosen.getBoundingClientRect();
+    // 32px clears the edge fades a narrow screen draws over the ends of the strip.
+    if (c.left < s.left) strip.scrollLeft -= s.left - c.left + 32;
+    else if (c.right > s.right) strip.scrollLeft += c.right - s.right + 32;
+  }, [tab, stripShown, TABS.length]);
   // The two identity panels hold the profile version they read: a save in one re-reads the other.
   const [identityRead, setIdentityRead] = useState(0);
   const identityChanged = () => { setIdentityRead((n) => n + 1); return reloadHorse(); };
@@ -171,16 +188,19 @@ function HorseProfileBody({id,user}) {
 
       {horse.id === id && <div className="mb-6"><LifeEventsPanel horseId={id} /></div>}
 
-      {/* Tabs — horizontally scrollable on mobile; ≥44px hit targets */}
+      {/* Tabs — the strip scrolls sideways at any width where the tabs don't fit; ≥44px hit targets.
+          shrink-0 keeps each tab as wide as its label: tap-44 sets a min-width, which replaces the flex default
+          and would let a full strip squeeze the tabs to 44px and print their labels over each other. */}
       <div className="relative mb-6">
-        <Card hover={false} className="!p-2 overflow-x-auto scrollbar-luxe">
-          <div className="flex gap-1">
+        <Card ref={tabStrip} hover={false} className="!p-2 overflow-x-auto scrollbar-luxe" data-testid="horse-tab-strip">
+          <div className="flex gap-1 w-max">
             {TABS.map((t) => (
               <button
                 key={t}
+                ref={tab === t ? chosenTab : undefined}
                 onClick={() => chooseTab(t)}
                 data-testid={`tab-${t.toLowerCase()}`}
-                className={`px-4 py-3 rounded-lg text-[13px] tracking-wide transition-all tap-44 whitespace-nowrap ${tab === t ? "bg-equine-steel/30 text-equine-ivory border border-equine-steel/40" : "text-equine-inkMuted hover:bg-equine-soft hover:text-equine-ivory"}`}
+                className={`shrink-0 px-4 py-3 rounded-lg text-[13px] tracking-wide transition-all tap-44 whitespace-nowrap ${tab === t ? "bg-equine-steel/30 text-equine-ivory border border-equine-steel/40" : "text-equine-inkMuted hover:bg-equine-soft hover:text-equine-ivory"}`}
               >{t}</button>
             ))}
           </div>
@@ -192,6 +212,10 @@ function HorseProfileBody({id,user}) {
 
       {/* C72: turnout change requests and the owner's standing care authority (renders nothing when switched off). */}
       {tab === "Overview" && <TurnoutRequestsPanel key={id} horseId={horse.id || id} />}
+      {/* Providers 4b: management decides barn work here; a barn owner or trainer who owns the horse decides as the owner
+          side here too (their role doesn't open the owner's page). Each panel hides itself for anyone not on that side. */}
+      {tab === "Overview" && <ProviderRecommendationsPanel key={`${id}:management`} horseId={horse.id || id} side="management" className="mb-4" />}
+      {tab === "Overview" && <ProviderRecommendationsPanel key={`${id}:owner`} horseId={horse.id || id} side="owner" className="mb-4" />}
       {tab === "Overview" && <TackSetupsCard horseId={horse.id || id} />}
       {tab === "Overview" && <EquipmentComparisonCard horseId={horse.id || id} />}
       {tab === "Overview" && <TrainerTackCard horseId={horse.id || id} />}
@@ -208,13 +232,22 @@ function HorseProfileBody({id,user}) {
           </Card>
         </div>
       )}
-      {tab === "Medications" && <List items={meds} failed={failedLists.meds} onRetry={retry} render={(m) => <Row title={m.name} sub={`${m.dosage} · ${m.frequency} · ${m.route}`} right={m.prescribing_vet} />} />}
+      {/* C54 quick entry: offered only where the server says this person may order for this horse. */}
+      {tab === "Medications" && <MedicationOrderEntry key={id} horseId={horse.id || id} requestConfig={requestConfig}
+        onCreated={(order) => setMeds((m) => [order, ...(m || [])])} />}
+      {tab === "Medications" && <List items={meds} failed={failedLists.meds} onRetry={retry} render={(m) => <Row title={m.name} sub={[m.dosage, m.frequency, m.route].filter(Boolean).join(" · ")} right={m.prescribing_vet} />} />}
       {tab === "Care Ledger" && <Card><CareLedgerTab key={id} horseId={id} /></Card>}
       {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} /></Card>}
       {tab === "Health" && <List items={vet} failed={failedLists.vet} onRetry={retry} render={(v) => <Row title={v.title} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)} />} />}
       {tab === "Injuries" && <List items={injuries} failed={failedLists.injuries} onRetry={retry} render={(i) => <Row title={i.title} sub={i.description} right={<StatusPill tone={i.status === "resolved" ? "success" : "warning"}>{i.status}</StatusPill>} />} />}
       {tab === "Wellness" && <List items={wellness} failed={failedLists.wellness} onRetry={retry} render={(w) => <Row title={`Wellness check · ${fmtDate(w.created_at)}`} sub={`Appetite ${w.appetite}/5 · Energy ${w.energy}/5 · Coat ${w.coat_quality}/5`} right={<StatusPill tone={w.status === "normal" ? "success" : "warning"}>{w.status}</StatusPill>} />} />}
-      {tab === "Training" && <List items={training} failed={failedLists.training} onRetry={retry} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />}
+      {tab === "Training" && <>
+        {/* FF-13-R001 (D1): the horse's training programs, and End for whoever may end one; hidden while programs are off. */}
+        <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 empty:hidden">
+          <TrainingEnrollmentsPanel key={id} horseId={id} />
+        </section>
+        <List items={training} failed={failedLists.training} onRetry={retry} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />
+      </>}
       {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}
       {tab === "Billing" && <Card hover={false}><p className="text-equine-inkMuted">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <><Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p>

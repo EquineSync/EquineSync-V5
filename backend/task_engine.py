@@ -890,6 +890,8 @@ class TaskEngine:
             if not server_minted_key:
                 from core.field_reliability import require_replay_author
                 require_replay_author(existing, "completed_by_user_id", user)
+            from core import care_dose_outcomes  # C58: a replay tells whoever its first attempt missed
+            await care_dose_outcomes.after_record(self.db, task, existing, user)
             return {"task": task, "completion": existing, "deduped": True}
 
         self._require_finite_cost(task, body)
@@ -899,6 +901,9 @@ class TaskEngine:
         honest = care_task_outcomes.enabled()
         if honest:
             care_task_outcomes.require_reason(body.outcome, body.payload_actual, body.notes)
+        from core import care_dose_outcomes  # FF-10-R003 / C58: a dose says what was given, when, and why not
+        care_dose_outcomes.check(task, outcome=body.outcome, payload_actual=body.payload_actual, notes=body.notes,
+                                 completed_at=body.completed_at)
 
         from core.recovery_attachments import validate_task_references
         await validate_task_references(self.db, user, task_id, body.evidence_attachments)
@@ -938,6 +943,7 @@ class TaskEngine:
                 return replay
             completion.pop("_id", None)
             await self._append_duplicate_note(canonical_row, body, user)
+            await care_dose_outcomes.after_record(self.db, task, completion, user)   # a second dose is still an error
             return {"task": task, "completion": canonical_row, "deduped": False,
                     "duplicate_note_appended": True}
 
@@ -1009,6 +1015,8 @@ class TaskEngine:
                    "evidence_attachment_count": len(completion.get("evidence_attachments") or []),
                    **side_effects},
         )
+        if not stays_open:  # C58: a medication error tells management, the owner side and a vet with a grant
+            await care_dose_outcomes.after_record(self.db, task, completion, user)
         try:
             res = self._track(f"task.{body.outcome}", {"task_id": task_id, "category": task.get("category")}, user["id"])
             # _track may be sync or async depending on how the engine was wired.
@@ -1036,8 +1044,11 @@ class TaskEngine:
         category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"category": 1})
         if (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import void
-            return await void(self, task_id, reason, user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
+            return await void(self, task_id, reason or "voided", user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
         from core import care_task_outcomes  # a partial progress record is not what closed the task
+        dose = (category_row or {}).get("category") == care_task_outcomes.MEDICATION_CATEGORY
+        if not dose:
+            reason = reason or "voided"   # other care keeps its rule: a void needs no reason
         live = {"task_id": task_id, "voided": {"$ne": True}, "tenant_id": tenant_id, "barn_id": barn_id}
         canonical = await self.db.task_completions.find_one(
             {**live, **care_task_outcomes.canonical_filter()}, {"_id": 0},
@@ -1049,14 +1060,30 @@ class TaskEngine:
             )
         if not canonical:
             raise HTTPException(404, "No active completion to void")
-        await self.db.task_completions.update_one(
-            {"id": canonical["id"], "tenant_id": tenant_id, "barn_id": barn_id},
+        if dose and expected_completion_id and expected_completion_id != canonical["id"]:
+            # The record this void was written about is no longer the live one: never void another dose instead.
+            raise HTTPException(409, {"code": "care_dose_record_changed",
+                                      "message": "This dose record just changed. Reload it and try again."})
+        if dose:
+            # Founder C59: voiding a dose is a correction. Whoever recorded it, within 24 hours, or barn management;
+            # a reason always. The record stays, marked void with who, when and why.
+            from core import dose_corrections
+            dose_corrections.require_corrector(user, recorded_by=canonical.get("completed_by_user_id"),
+                                               recorded_at=canonical.get("server_received_at"))
+            reason = dose_corrections.require_reason(reason)
+        voided = await self.db.task_completions.update_one(
+            {"id": canonical["id"], "tenant_id": tenant_id, "barn_id": barn_id,
+             **({"voided": {"$ne": True}} if dose else {})},
             {"$set": {
                 "voided": True,
                 "voided_by_user_id": user["id"],
                 "voided_reason": reason or "voided",
+                **({"voided_at": iso(now_utc())} if dose else {}),
             }, "$unset": {care_task_outcomes.CLAIM_FIELD: ""}},  # a void releases the task's closing claim
         )
+        if dose and not voided.matched_count:   # someone voided it between this read and this write
+            raise HTTPException(409, {"code": "care_dose_record_changed",
+                                      "message": "This dose record just changed. Reload it and try again."})
         # revert task status to overdue/due based on time
         task = await self.db.tasks.find_one(
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0})
@@ -1286,6 +1313,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         items = await recovery_turnout.decorate(db, {**user, "barn_id": barn_id}, items)
         from core import care_rehab_limits  # FF-10-R007: the limits in force, read now
         items = await care_rehab_limits.decorate(db, user, barn_id, items)
+        from core import care_dose_outcomes  # C58: the word a recorded dose was given (switch on only)
+        items = await care_dose_outcomes.decorate_tasks(db, items)
         return {"items": items, "total": len(items)}
 
     @router.get("/tasks/{task_id}/completion-receipts/{completion_id}")
@@ -1319,6 +1348,15 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         for t in rows:
             t["status"] = engine._derive_status(t, now)
         return {"items": rows}
+
+    @router.get("/care/dose-outcomes")
+    async def dose_outcomes(user=Depends(get_current_user)):
+        """FF-10-R003 / C58: the dose words and what each asks for, where CARE_DOSE_OUTCOMES_ENABLED is on (404 off)."""
+        barn_scope.require_barn_staff(user)
+        from core import care_dose_outcomes
+        if not care_dose_outcomes.enabled():
+            raise HTTPException(404, "Not found")
+        return care_dose_outcomes.rules()
 
     @router.get("/tasks/today")
     async def today_view(user=Depends(get_current_user),
@@ -1585,7 +1623,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                    _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         reason = (body or {}).get("reason") if isinstance(body, dict) else None
-        return await engine.void_completion(task_id, reason or "voided", user, client_void_id=(body or {}).get("client_void_id"), expected_completion_id=(body or {}).get("expected_completion_id"))
+        return await engine.void_completion(task_id, reason, user, client_void_id=(body or {}).get("client_void_id"), expected_completion_id=(body or {}).get("expected_completion_id"))
 
     @router.post("/tasks/{task_id}/reassign")
     async def reassign(task_id: str, body: ReassignBody, user=Depends(get_current_user),
@@ -1676,6 +1714,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         reading = FILTERED_READ_LIMIT if span else cap
         items = await db.task_events.find(q, {"_id": 0}).sort([("occurred_at", -1), ("id", -1)]).to_list(reading)
         unread = bool(span) and len(items) == reading
+        from core import care_dose_outcomes  # C58: a dose's event says its word (switch on only)
+        care_dose_outcomes.decorate_events(items)
         # Founder C82: identity, passport and lifecycle events join the history, for staff and the owner side. Staff
         # get the reason; a lessee or a rider on the curated view does not get these (core/horse_history).
         from core import horse_history

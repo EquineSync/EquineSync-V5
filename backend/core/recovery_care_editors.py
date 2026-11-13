@@ -214,7 +214,8 @@ def validate_payload(adapter, payload, context=None):
     if name == "community_review" and (not isinstance(form.get("notes", {}), dict) or any(not isinstance(v, str) for v in form.get("notes", {}).values())): deny("Invalid review input.", 422)
     if name == "transfer":
         categories = form.get("categories", [])
-        if not isinstance(categories, list) or set(categories) - {"identity_public", "ownership_record", "care_summary"}: deny("Unsupported transfer category.", 422)
+        # The safe transfer categories (routes/horse_transfers.SAFE_TRANSFER_CATEGORIES); health documents follow the horse (FD11).
+        if not isinstance(categories, list) or set(categories) - {"identity_public", "ownership_record", "care_summary", "health_documents"}: deny("Unsupported transfer category.", 422)
 
 
 # Dormant Care authority contract. No production policy is registered here.

@@ -10,7 +10,7 @@ export default function RiderBirthdatePrompt() {
   const { user, refreshMe } = useAuth();
   const [birthdate, setBirthdate] = useState("");
   const [saving, setSaving] = useState(false);
-  if (!user?.needs_birthdate) return null;
+  if (!user?.needs_birthdate || user?.birthdate_required) return null;   // the required step asks instead
 
   const submit = async (e) => {
     e.preventDefault();

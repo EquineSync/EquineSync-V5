@@ -352,13 +352,14 @@ export default function AppShell() {
               </div>
             )}
           </div>
-          <NotificationsBell />
+          {/* An owner who must pay first (PaymentGate) has no product reads: no bell, no ages prompt. */}
+          {!user?.payment_required && <NotificationsBell />}
           {!desktop && <ProfileMenu compact />}
         </header>
 
         <MembershipBanners user={user} />
-        <RiderBirthdatePrompt />
-        <MissingAgesPrompt />
+        {!user?.birthdate_required && <RiderBirthdatePrompt />}
+        {!user?.payment_required && <MissingAgesPrompt />}
         <ConnectionBanner />
 
         <main className="flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
@@ -380,7 +381,7 @@ function MembershipBanners({ user }) {
       title: "Your account is awaiting verification.",
       body: isTrainer
         ? "Complete your trainer intake while EquineSync reviews your profile. Approved assigned-work context unlocks after review and workspace connection."
-        : "We review trainer, barn, and service-provider accounts before expanding workspace access. You can complete your profile and explore in the meantime.",
+        : "This account is waiting for review before it can use the workspace. You can finish setting it up in the meantime.",
     });
   } else if (user?.role_status === "rejected") {
     banners.push({

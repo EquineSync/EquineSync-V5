@@ -22,6 +22,7 @@ from core.account_memberships import upsert_invite_membership
 from core import barn_joining
 from core.tenancy import find_barn_doc, PRIMARY_BARN_ID, barn_filter, resolve_barn_id
 from core import audit
+from core.invitation_operations import RESPONSE_PROJECTION
 from core.config import is_production
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 
@@ -107,7 +108,7 @@ def build_router(
             else:
                 require_setup_role(user)
                 scope = barn_filter(user)
-            return await db.invites.find(scope, {"_id": 0, "token_hash": 0}).sort("created_at", -1).to_list(500)
+            return await db.invites.find(scope, RESPONSE_PROJECTION).sort("created_at", -1).to_list(500)
 
         @router.post("")
         async def create_invite_with_link(body: InviteCreate, request: Request,
@@ -126,8 +127,6 @@ def build_router(
             existing = await db.invites.find_one(barn_filter(user, {"email": email_l, "status": "pending"}))
             if existing:
                 raise HTTPException(409, "An invite for this email is already pending — resend or revoke it first")
-            existing_user = await db.users.find_one({"email": email_l}, {"_id": 0, "id": 1})
-
             raw_token, token_hash = new_token_pair()
             ttl_days = int(os.environ.get("INVITE_TTL_DAYS", "7"))
             expires_at = _now_utc() + timedelta(days=ttl_days)
@@ -147,7 +146,6 @@ def build_router(
                 "message": body.message,
                 "invited_by_id": user["id"],
                 "invited_by_name": user["full_name"],
-                "existing_user_id": existing_user.get("id") if existing_user else None,
                 "expires_at": _iso(expires_at),
                 "created_at": _iso(_now_utc()),
                 "sends": [],
@@ -183,8 +181,7 @@ def build_router(
                         {"invite_id": invite["id"], "role": body.role,
                          "dev_mode": mail.get("dev", False)},
                         user["id"])
-            out = await db.invites.find_one(barn_filter(user, {"id": invite["id"]}), {"_id": 0, "token_hash": 0})
-            out["existing_user"] = bool(existing_user)
+            out = await db.invites.find_one(barn_filter(user, {"id": invite["id"]}), RESPONSE_PROJECTION)
             if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
                 out["dev_accept_url"] = accept_url
             await audit.record(
@@ -206,7 +203,7 @@ def build_router(
             ttl_days = int(os.environ.get("INVITE_TTL_DAYS", "7"))
             expires_at = _now_utc() + timedelta(days=ttl_days)
             expected = getattr(request.state, "editor_invite_version", None)
-            if expected and commands.version({k: v for k, v in inv.items() if k not in {"_id", "token_hash"}}) != expected:
+            if expected and commands.version({k: v for k, v in inv.items() if k not in RESPONSE_PROJECTION}) != expected:
                 raise HTTPException(409, "The invitation changed before the reminder could be sent.")
             await commands.cas_fields(db.invites, scope, inv, {"token_hash": token_hash,
                 "expires_at": _iso(expires_at), "updated_at": _iso(_now_utc())})
@@ -237,7 +234,7 @@ def build_router(
             await tell_guardians_of_invite(db, email=inv["email"], barn_name=barn.get("name") or "EquineSync", send=mailer_send,
                                            source={"kind": "invite", "id": invite_id})
             await track("invite.resent", {"invite_id": invite_id}, user["id"])
-            out = await db.invites.find_one(scope, {"_id": 0, "token_hash": 0})
+            out = await db.invites.find_one(scope, RESPONSE_PROJECTION)
             if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
                 out["dev_accept_url"] = accept_url
             await audit.record(
@@ -251,7 +248,7 @@ def build_router(
             current_invite = await db.invites.find_one({**_invite_scope(user, invite_id), "status": "pending"})
             if not current_invite: raise HTTPException(404, "No pending invite found")
             expected = getattr(request.state, "editor_invite_version", None)
-            if expected and commands.version({k: v for k, v in current_invite.items() if k not in {"_id", "token_hash"}}) != expected:
+            if expected and commands.version({k: v for k, v in current_invite.items() if k not in RESPONSE_PROJECTION}) != expected:
                 raise HTTPException(409, "The invitation changed before withdrawal.")
             res = await db.invites.update_one(
                 current_invite,
@@ -271,8 +268,7 @@ def build_router(
     if include_public:
         @router.get("/verify")
         async def verify_invite(token: str):
-            inv = await db.invites.find_one({"token_hash": hash_token(token)},
-                                              {"_id": 0, "token_hash": 0})
+            inv = await db.invites.find_one({"token_hash": hash_token(token)}, RESPONSE_PROJECTION)
             if not inv:
                 raise HTTPException(404, "Invalid invitation link")
             if inv.get("status") != "pending":
@@ -291,6 +287,11 @@ def build_router(
                 {"_id": 0, "name": 1, "facility_type": 1},
             ) or {}
             inv["barn"] = barn
+            # IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): the accept page asks every new account.
+            # True when accepting would create a new account (an existing one is asked at its next sign-in).
+            from core import signup_birthdate
+            inv["birthdate_required"] = signup_birthdate.enabled() and not await db.users.find_one(
+                {"email": inv.get("email")}, {"_id": 0, "id": 1})
             return inv
 
         @router.post("/accept")
@@ -326,26 +327,39 @@ def build_router(
             # account, a private-workspace one, or a rider is asked. A new
             # account is checked before it is created; an existing one only
             # after its password is verified, so the token alone learns nothing.
+            # IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): a new account of any role gives its date of
+            # birth under the same gate; an existing account of another role with no age may give it here, and is
+            # otherwise asked at its next sign-in. A recorded age is never replaced.
+            from core import signup_birthdate
+            birthdate_required = signup_birthdate.enabled()
+
             async def rider_age_gate(account):
                 becomes_rider = inv.get("role") == "rider" and (
                     not account or barn_joining.in_private_workspace(account) or account.get("role") == "rider")
-                if not becomes_rider or (account or {}).get("minor_status") or (account or {}).get("birthdate"):
+                # A new account gives its date here; an existing one with no age is asked at its next sign-in.
+                asked = becomes_rider or (birthdate_required and not account)
+                if not asked or (account and (signup_birthdate.has_age(account) if birthdate_required
+                                              else (account.get("minor_status") or account.get("birthdate")))):
                     return None
                 if account:  # where a barn record speaks for the age, the barn corrects it, not the account
                     from core.minor_communication import barn_records_age_for
                     if await barn_records_age_for(db, account):
                         return None
                 if not body.birthdate:
-                    raise HTTPException(422, "Enter your date of birth to accept a rider invitation.")
+                    raise HTTPException(422, "Enter your date of birth to accept a rider invitation." if becomes_rider
+                                        else signup_birthdate.MISSING_MESSAGE)
                 rider_minor_status = minor_status_from_birthdate(body.birthdate)
+                if birthdate_required and rider_minor_status == "unknown":
+                    raise HTTPException(422, signup_birthdate.INVALID_MESSAGE)
                 gate = account_creation_decision(rider_minor_status)
                 if gate["decision"] != "allow":
                     await audit.record(
                         action="invite.accept_blocked", actor_email=inv["email"], request=request,
                         resource_type="invite", resource_id=inv["id"], outcome="denied",
-                        metadata={"reason_code": gate["reason_code"], "role": "rider"},
+                        metadata={"reason_code": gate["reason_code"], "role": inv.get("role")},
                     )
-                    raise HTTPException(403, {"code": gate["reason_code"], "message": gate["message"]})
+                    raise HTTPException(403, signup_birthdate.refusal_detail(gate) if birthdate_required
+                                        else {"code": gate["reason_code"], "message": gate["message"]})
                 return {"birthdate": body.birthdate, "minor_status": rider_minor_status}
 
             rider_age = None if existing_user else await rider_age_gate(None)
@@ -387,7 +401,7 @@ def build_router(
                 rider_age = await rider_age_gate(accepted_user)
                 if rider_age:  # only where no age is recorded yet; never overwrites one
                     written = await db.users.update_one(
-                        {"id": accepted_user["id"], "minor_status": {"$in": [None, ""]}, "birthdate": {"$in": [None, ""]}},
+                        {"id": accepted_user["id"], "minor_status": {"$in": [None, "", "unknown"]}, "birthdate": {"$in": [None, ""]}},
                         {"$set": rider_age})
                     if written.matched_count != 1:
                         raise HTTPException(409, "Your age was recorded meanwhile. Accept the invitation again.")

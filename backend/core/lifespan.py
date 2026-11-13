@@ -343,6 +343,11 @@ def register_lifecycle(app, *, send_nudges):
             await db.store_billing_events.create_index("event_id", unique=True)
             await db.subscription_invoices.create_index("stripe_invoice_id", unique=True)
             await db.payments.create_index("stripe_payment_intent_id", unique=True)
+            # FF-01-R010: one open pending purchase per buyer, package and rider, so
+            # two clicks that race reuse one row and one Checkout Session.
+            await db.trainer_package_purchases.create_index(
+                "open_attempt_key", unique=True, name="open_attempt_key_unique",
+                partialFilterExpression={"open_attempt_key": {"$type": "string"}})
             # Partial, not sparse: a sparse unique index still indexes an
             # explicit null, so two manual/free rows (which have no Stripe
             # subscription) collided on it. Only real Stripe ids are unique.
@@ -787,6 +792,26 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_RIDER_HEALTH_PURGE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_rider_health_purge_retry_loop())
 
+        # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders, saved report settings or a Gmail
+        # connection that a deletion could not remove is finished on the next hourly pass.
+        async def _deletion_removal_retry_loop():
+            await asyncio.sleep(11 * 60)
+            while True:
+                try:
+                    from core.account_lifecycle import finish_removals_of_deleted_accounts
+                    removal_counts = await finish_removals_of_deleted_accounts(db)
+                    if removal_counts.get("removed") or removal_counts.get("gmail_revoked"):
+                        logger.info("Deletion removal retry sweep: %s", removal_counts)
+                    if removal_counts.get("failed"):
+                        runtime_state.mark_job_failure("deletion_removal_retry")
+                except Exception:
+                    logger.exception("Deletion removal retry sweep failed")
+                    runtime_state.mark_job_failure("deletion_removal_retry")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_DELETION_REMOVAL_RETRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_deletion_removal_retry_loop())
+
         # ---------- Notification dispatcher ----------
         async def _notification_dispatcher_supervisor(mailer_handle):
             # Belt-and-suspenders alongside start_dispatcher's own
@@ -900,6 +925,12 @@ def register_lifecycle(app, *, send_nudges):
                     logger.info("Care reminder pass: %s", result)
                 except Exception:
                     logger.exception("Care reminder loop failed")
+                    runtime_state.mark_job_failure("care_reminders")
+                try:   # Providers 4d: recommendations undecided for seven days, on its own so neither pass stops the other
+                    from core.provider_recommendations import remind_undecided
+                    logger.info("Recommendation reminder pass: %s", await remind_undecided(db))
+                except Exception:
+                    logger.exception("Recommendation reminder pass failed")
                     runtime_state.mark_job_failure("care_reminders")
                 await asyncio.sleep(24 * 3600)
 
@@ -1132,7 +1163,7 @@ def register_lifecycle(app, *, send_nudges):
             asyncio.create_task(_tack_loan_overdue_loop())
 
         # Retention and deletion job (core/retention.py, FD-2026-09-09-20).
-        # One bounded pass a day over the three retention windows in
+        # One bounded pass a day over the four retention windows in
         # docs/SERVICE_PROVIDER_REGISTER.md §2, the same run_retention_job
         # pass POST /admin/retention/run runs on demand. Dry run unless
         # RETENTION_JOB_APPLY is true, so the loop can be on from cutover
@@ -1249,5 +1280,12 @@ def register_lifecycle(app, *, send_nudges):
 
     @app.on_event("shutdown")
     async def shutdown_db_client():
+        # P2 (12 Nov 2026): a provider's client-request delivery runs after the answer; let the ones already
+        # started finish (bounded) before the database closes, so a restart rarely drops an inbox row or invite.
+        try:
+            from routes import provider_client_requests as client_requests
+            await asyncio.wait_for(client_requests.drain_deliveries(), timeout=10)
+        except Exception as exc:   # a slow or failed delivery never blocks shutdown
+            logger.warning("shutdown: client-request deliveries not drained", extra={"error_class": type(exc).__name__})
         logger.info("shutting down: closing database client")
         client.close()

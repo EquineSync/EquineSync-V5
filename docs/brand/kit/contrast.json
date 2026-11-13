@@ -1,0 +1,33 @@
+{
+ "base": ".",
+ "rows": [
+  {
+   "file": "social/avatar-medallion.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "social/avatar-lilac.svg",
+   "background": "#B8AECF"
+  },
+  {
+   "file": "social/linkedin-cover-1584x396.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "social/linkedin-company-cover-1128x191.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "social/x-header-1500x500.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "social/facebook-cover-1640x624.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "email/signature-lockup.svg",
+   "background": "#FFFFFF"
+  }
+ ]
+}

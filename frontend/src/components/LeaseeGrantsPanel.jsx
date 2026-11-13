@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import PrivacyNudge from "./PrivacyNudge";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
+import { DOCUMENT_UPLOAD, documentFileProblem, documentFileType, documentUploadHint } from "../lib/uploadLimits";
 import { putToIntent } from "../lib/uploads";
 import { LeaseTermsV2Editor, LeaseTermsV2Summary } from "./LeaseTermsV2";
 import { useAuth } from "../context/AuthContext";
@@ -152,6 +153,8 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const useOptions = data.permitted_use_options || [];
   const fieldsDisabled = editor.busy || editor.pending || editor.locked;
   const live = items.filter((g) => g.status === "active" || g.status === "pending");
+  // The lead, 10 Nov 2026: access held after the horse changed owners, and why it waits.
+  const held = items.filter((g) => g.status === "held_for_new_owner_review");
   const past = items.filter((g) => g.status === "revoked" || g.status === "expired");
 
   const submitGrant = async (e) => {
@@ -216,10 +219,13 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   // FF-07-R002: upload the signed paper lease, then confirm it; confirming puts the agreement in effect.
   const uploadSignedCopy = async (grant, file) => {
     if (!file) return;
+    const type = documentFileType(file);
+    const problem = documentFileProblem(file, type);
+    if (problem) { toast.error(problem); return; }
     setSaving(true);
     try {
       const base = `/horses/${horseId}/leasee-grants/${grant.id}/signed-copy`;
-      const { data: intent } = await api.post(base, { filename: file.name, mime_type: file.type || "application/pdf", byte_size: file.size });
+      const { data: intent } = await api.post(base, { filename: file.name, mime_type: type, byte_size: file.size });
       await putToIntent(intent.upload, file);
       const { data: done } = await api.post(`${base}/${intent.copy.id}/confirm`, { byte_size: file.size });
       toast.success(done.grant?.status === "active" ? "Signed lease in effect; the lease has started."
@@ -348,8 +354,8 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
           )}
           {grant.awaiting_agreement && showActions && data.can_mark_agreement && (
             <label className={`text-[12px] ${muted} mt-1 inline-flex items-center gap-2`}>
-              Upload the signed lease (PDF or image)
-              <input type="file" accept="application/pdf,image/jpeg,image/png" disabled={saving}
+              Upload the signed lease ({documentUploadHint})
+              <input type="file" accept={DOCUMENT_UPLOAD.accept} disabled={saving}
                 onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; uploadSignedCopy(grant, file); }}
                 data-testid={`leasee-grant-upload-${grant.id}`} />
             </label>
@@ -441,11 +447,21 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
         </form>
       )}
 
-      {live.length === 0 && past.length === 0 ? (
+      {live.length === 0 && past.length === 0 && held.length === 0 ? (
         <div className={`text-[13px] ${muted}`}>No leasee access on this horse.</div>
       ) : (
         <>
           {live.length > 0 && <ul className="space-y-2">{live.map((g) => <React.Fragment key={g.id}>{GrantRow({ grant: g, showActions: true })}</React.Fragment>)}</ul>}
+          {held.length > 0 && (
+            <ul className="space-y-2" data-testid="held-grants">
+              {held.map((g) => (
+                <li key={g.id} className={`${rowFrame} text-[13px]`} data-testid={`held-grant-${g.id}`}>
+                  <span className={text}>{who(g)}</span>
+                  <span className={muted}> · on hold since the horse changed owners{g.held_waiting ? `, ${g.held_waiting}` : ""}.</span>
+                </li>
+              ))}
+            </ul>
+          )}
           {past.length > 0 && (
             <details className="mt-3">
               <summary className={`text-[12px] ${muted} cursor-pointer`}>Ended access ({past.length})</summary>
@@ -479,12 +495,15 @@ export function MyLeaseeAccessCard({ className = "" }) {
           <li key={g.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-[13px]" data-testid={`my-leasee-grant-${g.id}`}>
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <span className="text-equine-ink">{g.horse?.name || g.horse_id}</span>
-              <span className="text-equine-inkMuted">{g.ends_at ? `until ${fmtDate(g.ends_at)}` : "open-ended"}</span>
+              <span className="text-equine-inkMuted">{g.held_note ? "on hold" : g.ends_at ? `until ${fmtDate(g.ends_at)}` : "open-ended"}</span>
             </div>
             {g.awaiting_agreement && (
               <div className="text-[12px] text-equine-inkMuted mt-1" data-testid={`my-leasee-awaiting-${g.id}`}>
                 Starts when the lease agreement is signed.
               </div>
+            )}
+            {g.held_note && (   // the lead, 10 Nov 2026: held after the horse changed owners; gives nothing until decided
+              <div className="text-[12px] text-equine-inkMuted mt-1" role="status" data-testid={`my-leasee-held-${g.id}`}>{g.held_note}</div>
             )}
             {/* The lease's own rights and requirements: what the lessee accepts by signing (a draft says so). */}
             <LeaseTermsV2Summary terms={g.lease_terms_v2} className="text-[12px] text-equine-inkMuted mt-1 break-words" />

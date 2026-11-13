@@ -94,3 +94,97 @@ test("a draft restored after a save stays visible once it's closed", async () =>
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.getByTestId("care-editor-recovery")).toBeInTheDocument();
 });
+
+// FF-10-R008 slice 1: the read carries `state` only where CARE_EMERGENCY_AUTHORITY_ENABLED is on.
+const set = { horse_id: "h1", can_edit: true, set: true, authorized: true, max_amount: 300, currency: "USD", updated_at: "2026-11-01", updated_by_name: "Gail" };
+
+test("with the switch off the card says who set it as before, and nothing more", async () => {
+  api.get.mockResolvedValue({ data: { ...set, set_as: "guardian" } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-set-by")).toHaveTextContent(/^Set 2026-11-01 by Gail$/);
+  expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
+  expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Update");
+});
+
+test.each([["guardian", "Set 2026-11-01 by Gail as the owner's guardian"], ["owner", "Set 2026-11-01 by Gail as the owner"],
+  [null, "Set 2026-11-01 by Gail"]])("the card says in what capacity it was set (%s)", async (setAs, line) => {
+  api.get.mockResolvedValue({ data: { ...set, state: "set", set_as: setAs } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-set-by")).toHaveTextContent(new RegExp(`^${line}$`));
+  expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
+});
+
+test("one set before a change of owner says so, still shows what it says, and asks the owner to confirm", async () => {
+  api.get.mockResolvedValue({ data: { ...set, state: "set_before_owner_change", set_as: "owner", owner_changed_at: "2026-11-05" } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-stale"))
+    .toHaveTextContent("Set before this horse changed owners on 2026-11-05. The current owner hasn't confirmed it.");
+  expect(screen.getByTestId("emergency-authorization-summary")).toHaveTextContent("Authorized up to USD 300");
+  expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Review and confirm");
+});
+
+test("a reader who may not edit sees the warning and no confirm control", async () => {
+  api.get.mockResolvedValue({ data: { ...set, can_edit: false, state: "set_before_owner_change", owner_changed_at: "2026-11-05" } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-stale")).toBeInTheDocument();
+  expect(screen.queryByTestId("emergency-authorization-edit")).toBeNull();
+});
+
+test("with the switch on, a setter no longer named reads as such, and nothing set says so", async () => {
+  api.get.mockResolvedValue({ data: { ...set, updated_by_name: null, state: "set", set_as: "owner" } });
+  const { unmount } = render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-set-by")).toHaveTextContent(/^Set 2026-11-01 by someone no longer named as the owner$/);
+  unmount();
+  api.get.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: false, state: "not_set", set_as: null } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No emergency authorization on file");
+  expect(screen.queryByTestId("emergency-authorization-set-by")).toBeNull();
+  expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
+  expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Set authorization");
+});
+
+// FF-10-R009: a failed read says the authorization may still be on file; a refusal or the editor's own context change
+// shows nothing, as before.
+test("a read that failed says so and offers to try again", async () => {
+  api.get.mockRejectedValueOnce({ response: { status: 503 } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-unloaded")).toHaveTextContent("could not be loaded, so it may still be on file");
+  api.get.mockResolvedValueOnce({ data: { ...set } });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("Authorized up to USD 300");
+  expect(screen.queryByTestId("emergency-authorization-unloaded")).toBeNull();
+});
+
+test.each([["a refusal", { response: { status: 403 } }], ["no such horse for this reader", { response: { status: 404 } }],
+  ["the editor's context changing", new Error("This editor's context changed.")]])("%s shows nothing", async (_, err) => {
+  api.get.mockRejectedValueOnce(err);
+  const { container } = render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  await act(async () => {});
+  expect(container).toBeEmptyDOMElement();
+});
+
+test("a request that got no answer counts as a failed read; a plain error without one does not", async () => {
+  api.get.mockRejectedValueOnce(Object.assign(new Error("timeout"), { isAxiosError: true, request: {} }));
+  const first = render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-unloaded")).toBeInTheDocument();
+  first.unmount();
+  api.get.mockRejectedValueOnce(new Error("Network Error"));   // not from the request itself: shows nothing, as before
+  const { container } = render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  await act(async () => {});
+  expect(container).toBeEmptyDOMElement();
+});
+
+test("Try again can't be pressed twice while its read is out", async () => {
+  api.get.mockRejectedValueOnce({ response: { status: 500 } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  const again = await screen.findByRole("button", { name: "Try again" });
+  let answer;
+  api.get.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+  fireEvent.click(again);
+  expect(screen.getByRole("button", { name: "Trying again…" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Trying again…" }));
+  expect(api.get).toHaveBeenCalledTimes(2);   // the first read and one read again
+  await act(async () => { answer({ data: { ...set } }); });
+  expect(await screen.findByTestId("emergency-authorization-summary")).toBeInTheDocument();
+});

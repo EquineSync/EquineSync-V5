@@ -27,7 +27,7 @@ test.each([
   { id: "rider", role: "rider", role_intake_completed: false },
   { id: "manager", role: "barn_manager", facility_setup_complete: false },
   { id: "private-barn", role: "barn_owner", workspace: "private" },
-  { ...owner, subscription_plan_code: "individual_owner", subscription_status: "pending_payment" },
+  { ...owner, subscription_plan_code: "individual_owner", payment_required: true },
   { id: "pending", role: "trainer", role_intake_completed: true, role_status: "pending_review" },
   { id: "rejected", role: "trainer", role_intake_completed: true, role_status: "rejected" },
   { id: "damaged-pending", role: "service_provider", signup_source: "marketplace" },

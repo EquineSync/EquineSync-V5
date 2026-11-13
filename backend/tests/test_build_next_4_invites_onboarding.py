@@ -104,8 +104,9 @@ def test_magic_invite_flow_allows_existing_user_and_records_membership():
     accept_section = src.split("@router.post(\"/accept\")", 1)[1].split("return router", 1)[0]
 
     assert "A user with this email already exists" not in create_section
-    assert "existing_user_id" in create_section
-    assert 'out["existing_user"] = bool(existing_user)' in create_section
+    # R1(b), lead 12 Nov 2026: creating never looks the address up, so it can't say whether it has an account.
+    assert "existing_user" not in create_section
+    assert "RESPONSE_PROJECTION" in create_section
 
     assert "existing_user = await db.users.find_one" in accept_section
     assert "accepted_existing_user = True" in accept_section

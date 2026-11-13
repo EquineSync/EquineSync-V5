@@ -89,6 +89,8 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
         """The loop runs this every fifteen minutes for every barn; barn management may run it now for its own."""
         return {"stamped": await cl.sweep_missed_care(db, tenant_id=tenant_id, barn_id=resolve_barn_id(user))}
 
+    STALL_START_THEN = "start stall rest there"
+
     async def _instruction_review(horse, user, source, result, order_id, reason):
         """FF-08-R005: starting or ending stall rest changes what the horse's workers do, so it is a material
         change to review. Off, the result is returned as before."""
@@ -122,6 +124,8 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
         horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
         if not horse:
             raise HTTPException(404, "Horse not found")
+        from core.horse_scope import refuse_merged   # FF-06-R005: a new order is a new fact on a merged profile
+        await refuse_merged(db, user, horse, then=STALL_START_THEN)
         if not (body.reason or "").strip():
             raise HTTPException(422, "A stall-rest order needs its reason")
         if body.turnout not in cl.STALL_REST_TURNOUT:
@@ -141,6 +145,7 @@ def build_router(*, db, get_current_user, tenant_id: str) -> APIRouter:
         dependencies=[Depends(require_capability("stall_rest:manage", get_current_user))],
     )
     async def end_stall_rest(horse_id: str, body: EndStallRestIn, request: Request, user=Depends(get_current_user)):
+        # FF-06-R005: ending an order is an ending, so a merged profile takes it (an order left on it must still end).
         horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
         if not horse:
             raise HTTPException(404, "Horse not found")

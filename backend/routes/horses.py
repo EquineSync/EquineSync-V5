@@ -238,10 +238,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         for person in sorted(people, key=lambda p: str(p.get("full_name") or p.get("email") or "").lower()):
             if person.get("id") and person["id"] != user["id"] and person.get("role") not in ("veterinarian", "farrier"):
                 out.append({"id": person["id"], "label": person.get("full_name") or person.get("email")})
-        records = await db.owners.find(barn_filter(user, {}), {"_id": 0, "id": 1, "full_name": 1, "user_id": 1}).to_list(1000)
+        records = await db.owners.find(barn_filter(user, {}), {"_id": 0, "id": 1, "full_name": 1, "user_id": 1,
+                                                               "linked_user_id": 1}).to_list(1000)
         for record in records:
             if record.get("id") and record.get("user_id") not in linked:
-                out.append({"id": record["id"], "label": f"{record.get('full_name') or 'Owner record'} (no account yet)"})
+                # An invitation can link the record to an account (core/owner_record_links); then it has one, and the
+                # record stays its own choice (an unlink then takes the owner's rights with it).
+                note = " (owner record)" if record.get("linked_user_id") else " (no account yet)"
+                out.append({"id": record["id"], "label": f"{record.get('full_name') or 'Owner record'}{note}"})
         return out
 
     @router.get("/horses/member-sharing")
@@ -328,7 +332,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # FD-02 limited-trial enforcement: one horse while the window is open,
         # no owner writes after it closes until a plan is active.
         from core.quick_add_commands import refusal_writes_nothing
-        async with refusal_writes_nothing():  # it only reads
+        # It only reads; a plan it could not read is refused before any write, so that claim is released too.
+        async with refusal_writes_nothing(also=(limited_trial.PlanCheckUnavailable,)):
             await limited_trial.require_horse_capacity(db, user)
         doc = body.model_dump()
         choice = doc.pop("facility_care_authority", None)  # recorded below, never on the horse
@@ -367,6 +372,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         answer = turnout_approvals.authority_choice(choice) if turnout_approvals.enabled() else None
         if answer is not None:
             await turnout_approvals.record_new_horse_authority(db, doc["barn_id"], doc["id"], user, answer)
+        # Founder answer 18: who made the profile decides a change its unreachable owner can't. Kept off the horse.
+        from core import horse_profile_creators
+        await horse_profile_creators.record(db, horse_id=doc["id"], barn_id=doc["barn_id"], user=user, now=doc["created_at"])
         from core.quick_add_commands import insert_record as insert_quick_record
         await insert_quick_record(db,"horses",doc)
         return clean(doc)
@@ -387,7 +395,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
 
     @router.patch("/horses/{horse_id}")
     async def update_horse(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user), _active=Depends(enforce_active_facility)):
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         scope = horse_read_filter(user, {"id": horse_id})
         existing = await db.horses.find_one(scope, {"_id": 0})
         if not existing:
@@ -456,7 +464,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                         reason="From the passport document", source="passport")
         except HTTPException:   # the same value, or already asked: the document stands either way
             return
-        await _tell_quietly(requests.tell_the_decider(db, row, horse, now=now))
+        await requests.notify_decider(db, row, horse, now=now)   # founder 14b: whether they were told stays on the request
 
     async def _tell_quietly(notice) -> None:
         """A failed notice leaves the decision standing."""
@@ -539,14 +547,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         not named in the history. ``on_commit(session, correction, current)`` writes anything else that must commit
         with it. ``stamped`` marks the record."""
         from core.horse_profile_writes import VERSION_FIELD
+        from core import horse_identity_authority as authority, horse_identity_requests as requests
         scope = horse_read_filter(user, {"id": horse_id})
         stamp = _iso(_now_utc())
+        staled: List[Dict[str, Any]] = []   # founder 14b: pending requests this change made stale, told after commit
+        changed_horse: Dict[str, Any] = {}
 
         # FF-06-R002: the correction record, the horse's new values and the lifecycle event commit together or not
         # at all. The prior values come from the horse as the transaction reads it (and as the editor reviewed it),
         # and the correction carries the profile version it produced, shared with guarded edits (FF-06-R010).
         async def apply(session):
-            nonlocal updates
+            nonlocal updates, staled, changed_horse
+            staled, changed_horse = [], {}
             current = await db.horses.find_one(scope, {"_id": 0}, session=session)
             if not current:
                 raise HTTPException(404, "Horse not found")
@@ -583,6 +595,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             await db.horse_corrections.insert_one(dict(correction), session=session)
             if on_commit:
                 await on_commit(session, correction, current)
+            if updates and authority.enabled():
+                # After on_commit, so a request being accepted here is already closed and never goes stale itself.
+                changed_horse = {**current, **updates, **also}
+                staled = await requests.stale_on_change(db, current, [*updates, *also], by_user_id=user.get("id"),
+                                                        now=stamp, after=changed_horse, session=session)
             await db.horse_lifecycle_events.insert_one({
                 "id": new_id(), "barn_id": correction["barn_id"], "horse_id": horse_id,
                 "event_type": "horse.correction_applied" if updates else "horse.correction_recorded",
@@ -604,6 +621,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                                      "horse's history before trying again."}) from None
             raise HTTPException(409, {"code": "horse_correction_retry",
                                       "message": "The correction was not saved. Check the horse, then try again."}) from None
+        for row in staled:   # the change stands whether or not a notice can be sent
+            await _tell_quietly(requests.tell_the_requester(db, row, changed_horse, outcome=requests.STALE, now=stamp))
         return correction
 
     async def _identity_reader(user, horse_id: str):
@@ -631,9 +650,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         from core import horse_identity_requests as requests
         # The decider and management see every open request; a trainer sees their own.
         sees_all = acting or barn_scope.is_barn_management(user)
-        view["requests"] = await requests.pending_for(db, horse, user_id=None if sees_all else user.get("id"))
+        # Founder answer 18: while the owner on file can't be reached, the profile's manager decides others' requests.
+        # Who may decide depends on who asked (nobody decides their own), so each request says so for this reader.
+        decides = not acting and await requests.decides_for_unreachable_owner(db, user, horse)
+        # Answer 18 part A: whoever manages the profile also sees the requests waiting for a reachable owner, to remind
+        # (pending ones only; the closed ones keep their readers).
+        watches = not acting and await requests.watches_for_owner(db, user, horse)
+        pending = await requests.pending_for(db, horse, user_id=None if sees_all or decides or watches else user.get("id"))
+        for row in pending:
+            row["can_decide"] = bool(acting) or (not acting and row.get("requester_user_id") != user.get("id")
+                                                 and await requests.decides_for_unreachable_owner(db, user, horse, row))
+            # Answer 18 part A: with an owner who can be reached, the profile's manager may remind them.
+            row["can_remind"] = not row["can_decide"] and await requests.may_remind(db, user, horse, row)
+        view["requests"] = pending
+        view["decides_for_owner"] = not acting and (decides or any(r["can_decide"] for r in pending))
         # Founder 14b: Identity/Passport > Change requests keeps the decided ones too, for the same readers.
-        view["closed_requests"] = await requests.history_for(db, horse, user_id=None if sees_all else user.get("id"))
+        view["closed_requests"] = await requests.history_for(db, horse, user_id=None if sees_all or decides else user.get("id"))
         return view
 
     @router.get("/me/identity-requests")
@@ -663,7 +695,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         sex or date of birth needs a note, which stays with the passport. With no owner on file, barn management acts
         as the owner and the history says so."""
         from core import horse_identity_authority as authority
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, acting = await _identity_reader(user, horse_id)
         if not acting:
             raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner changes this "
@@ -712,14 +744,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         """FF-06-R002 (founder C83, C84): barn management, a barn owner or a trainer asks the owner to change an identity
         item, with a reason. The owner side changes it directly instead."""
         from core import horse_identity_authority as authority, horse_identity_requests as requests
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, acting = await _identity_reader(user, horse_id)
         if acting or "request" not in authority.field_authority(None, user).values():
             raise HTTPException(409, {"code": "identity_edit_directly", "message": "You can change this directly."})
         now = _iso(_now_utc())
         row = await requests.create(db, user=user, horse=horse, updates=body.updates, reason=body.reason, now=now,
                                     today=_now_utc().date())
-        await _tell_quietly(requests.tell_the_decider(db, row, horse, now=now))
+        # Founder 14b: saving, notifying and deciding are separate. The request is saved; this says whether the owner was told.
+        row["notification"] = await requests.notify_decider(db, row, horse, now=now)
         return requests.public(row)
 
     async def _pending_request(horse: Dict[str, Any], request_id: str) -> Dict[str, Any]:
@@ -727,9 +760,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         row = await db[requests.COLLECTION].find_one({"id": request_id, "horse_id": horse["id"], "barn_id": horse.get("barn_id")}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Request not found")
+        if row.get("status") == requests.STALE:   # founder 14b: closed when its detail changed, before anyone decided
+            raise HTTPException(409, {"code": "identity_request_stale", "fields": row.get("stale_fields") or [],
+                                      "message": "This has changed since the request was made, so it can't be applied. "
+                                                 "Ask for it again if it still matters."})
         if row.get("status") != requests.PENDING:
             raise HTTPException(409, {"code": "identity_request_closed", "message": f"This request is {row.get('status')}."})
         return row
+
+    async def _decides_for_unreachable_owner(user, horse: Dict[str, Any], request_id: str) -> str:
+        """Founder answer 18: with the owner on file unreachable, the profile's manager decides, never their own request."""
+        from core import horse_identity_requests as requests
+        row = await db[requests.COLLECTION].find_one({"id": request_id, "horse_id": horse["id"], "barn_id": horse.get("barn_id")},
+                                                     {"_id": 0, "requester_user_id": 1})
+        if row and await requests.decides_for_unreachable_owner(db, user, horse, row):
+            return requests.FOR_UNREACHABLE_OWNER
+        raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner decides this."})
 
     async def _close_request(request_id: str, status: str, user, *, note: Optional[str] = None, session=None) -> None:
         from core import horse_identity_requests as requests
@@ -746,10 +792,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         """The owner side accepts: the change applies as the owner's own, in one transaction with the request's close and
         the note. A field that has changed since is never replaced unseen."""
         from core import horse_identity_authority as authority, horse_identity_requests as requests
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, acting = await _identity_reader(user, horse_id)
         if not acting:
-            raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner decides this."})
+            acting = await _decides_for_unreachable_owner(user, horse, request_id)
         row = await _pending_request(horse, request_id)
         note = authority.clean_note(body.note) or row.get("reason") or ""
 
@@ -784,10 +830,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
     async def decline_identity_request(horse_id: str, request_id: str, body: HorseIdentityDecisionIn, user=Depends(get_current_user),
                                        _active=Depends(enforce_active_facility)):
         from core import horse_identity_authority as authority, horse_identity_requests as requests
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, acting = await _identity_reader(user, horse_id)
         if not acting:
-            raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner decides this."})
+            acting = await _decides_for_unreachable_owner(user, horse, request_id)
         row = await _pending_request(horse, request_id)
         note = authority.clean_note(body.note) or None
 
@@ -812,6 +858,51 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(409, {"code": "identity_decline_retry", "message": "The decline was not saved. Try again."}) from None
         await _tell_quietly(requests.tell_the_requester(db, row, horse, outcome="declined", now=_iso(_now_utc())))
         return {"id": request_id, "status": requests.DECLINED}
+
+    @router.post("/horses/{horse_id}/identity/requests/{request_id}/notify")
+    async def notify_identity_request(horse_id: str, request_id: str, user=Depends(get_current_user),
+                                      _active=Depends(enforce_active_facility)):
+        """Founder 14b: try telling the owner again, reusing the saved request. Only its requester, only while it waits."""
+        from core import horse_identity_requests as requests
+        await limited_trial.require_write_allowed(db, user)
+        horse, _ = await _identity_reader(user, horse_id)
+        row = await _pending_request(horse, request_id)
+        if row.get("requester_user_id") != user.get("id"):
+            raise HTTPException(403, "Only the person who asked can try this again.")
+        if (row.get("notification") or {}).get("state") == requests.NOTIFIED:
+            return {"id": request_id, "notification": row["notification"]}
+        return {"id": request_id, "notification": await requests.notify_decider(db, row, horse, now=_iso(_now_utc()))}
+
+    @router.post("/horses/{horse_id}/identity/requests/{request_id}/remind")
+    async def remind_identity_request(horse_id: str, request_id: str, request: Request, user=Depends(get_current_user),
+                                      _active=Depends(enforce_active_facility)):
+        """Founder answer 18, part A: the profile's manager reminds an owner who can be reached of a request waiting for
+        them. They don't decide it. At most once a day per request."""
+        from core import horse_identity_requests as requests
+        await limited_trial.require_write_allowed(db, user)
+        horse, _ = await _identity_reader(user, horse_id)
+        row = await _pending_request(horse, request_id)
+        if not await requests.may_remind(db, user, horse, row):
+            raise HTTPException(403, {"code": "identity_request_remind_not_allowed",
+                                      "message": "Only whoever manages the horse's profile reminds its owner, and only "
+                                                 "while the owner can be reached."})
+        try:
+            done = await requests.remind_owner(db, row, horse, by=user, now=_iso(_now_utc()))
+        except requests.NoLongerPending:
+            raise HTTPException(409, {"code": "identity_request_not_pending",
+                                      "message": "This request has already been decided or withdrawn."})
+        except requests.NobodyToRemind:
+            raise HTTPException(409, {"code": "identity_request_nobody_to_remind",
+                                      "message": "Nobody on the owner's side could be reached with a reminder."})
+        except requests.RemindedRecently as recent:
+            raise HTTPException(409, {"code": "identity_request_reminded_recently",
+                                      "message": f"The owner was reminded recently. You can remind them again after "
+                                                 f"{recent.again_at[:16].replace('T', ' ')} UTC.",
+                                      "again_at": recent.again_at})
+        await audit.record(action="horse_identity.request_reminded", user=user, request=request,
+                           resource_type="horse_identity_request", resource_id=request_id,
+                           metadata={"horse_id": horse_id, "told": done["told"]}, _db=db)
+        return {"id": request_id, "reminded_at": done["reminded_at"], "told": len(done["told"])}
 
     @router.post("/horses/{horse_id}/identity/requests/{request_id}/withdraw")
     async def withdraw_identity_request(horse_id: str, request_id: str, user=Depends(get_current_user),
@@ -1071,6 +1162,28 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 return owner_id
         raise refused
 
+    async def _archive_and_hold(transfer: Dict[str, Any], before: Dict[str, Any], new_owner_id: str, now: str) -> None:
+        """What every accepted transfer does when the owner changes (routes/horse_transfers.py), through the same
+        helpers (the lead, 10 Nov 2026): the archive row, and the earlier owner's grants held for the new owner's
+        review (core/transfer_grant_review, which follows HLC_FEATURES=transfer_grant_review as the accept paths do).
+        A management transfer carries no categories, so its archive is the ids alone. The review reads this transfer
+        from horse_transfers; an owner record's linked account reviews, and until it is linked the grants wait held."""
+        from core import transfer_grant_review
+        from routes.horse_transfers import TRANSFER_ARCHIVE_COLLECTION, archive_document, build_export_snapshot
+        archive_id = f"hta_{transfer['id']}"
+        snapshot = await build_export_snapshot(db, {**transfer, "categories": []}, before)
+        await db[TRANSFER_ARCHIVE_COLLECTION].insert_one({"_id": archive_id, **archive_document(
+            archive_id=archive_id, transfer_id=transfer["id"], horse_id=transfer["horse_id"], created_at=now,
+            snapshot=snapshot)})
+        await db.horse_transfers.update_one({"id": transfer["id"]}, {"$set": {"archive_id": archive_id}})
+        if not before or before.get("owner_id") == new_owner_id:
+            return   # no change of owner: nothing of an earlier owner's to hold
+        # As the accept paths pass the new owner's account: an owner record's linked account, so their own grant is
+        # left alone and they are told what to review. An unlinked record keeps its id, which reaches no one.
+        reviewer = (await transfer_grant_review.new_owner_for(db, transfer["id"]))["user_id"] or new_owner_id
+        await transfer_grant_review.hold_prior_owner_grants(
+            db, horse=before, transfer_id=transfer["id"], new_owner_id=reviewer, issued_before=now)
+
     @router.post(
         "/horses/{horse_id}/transfer",
         dependencies=[Depends(require_capability("barn:manage", get_current_user))],
@@ -1094,6 +1207,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         to_owner_id = await _require_transfer_owner(body.to_owner_id, status, user)
         await refuse_naming_a_minor(db, to_owner_id, user.get("barn_id"))
         now = _iso(_now_utc())
+        # The horse as it was, for the hold of its earlier owner's grants (a completed transfer, below).
+        before = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0}) or {}
         transfer = {
             "id": new_id(),
             "horse_id": horse_id,
@@ -1123,6 +1238,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if status == "completed":
             from core.horse_scope import take_off_the_list
             await take_off_the_list(db, horse_id, to_owner_id)
+            await _archive_and_hold(transfer, before, to_owner_id, now)
         await _record_lifecycle_event(user, {
             "horse_id": horse_id,
             "event_type": f"horse.transfer_{status}",
@@ -1149,6 +1265,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
 
     commands.register_command(router, db=db, get_current_user=get_current_user, action="horses", model=HorseIn,
                               execute=commands.legacy_execute(create_horse), preflight=horse_setup_preflight,
+                              # create_horse reads the plan first, before any write; a plan it cannot read holds nothing.
+                              refused_before_write=(limited_trial.PlanCheckUnavailable,),
                               data_fields={"name", "owner_id", "barn_name", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "feed_plan", "facility_care_authority"},
                               dependencies=[Depends(enforce_active_facility)])
     from core import care_editor_commands as editors

@@ -18,6 +18,7 @@ import MyQuietHoursCard from "../components/MyQuietHoursCard";
 import OwnerUpdateEmailCard from "../components/OwnerUpdateEmailCard";
 import SmsProofCard from "../components/SmsProofCard";
 import PushProofCard from "../components/PushProofCard";
+import RiderHealthCard from "../components/RiderHealthCard";
 import { SETUP_ROUTE } from "../lib/roleLanding";
 import { canSetBarnClock } from "../lib/barnZones";
 
@@ -124,6 +125,14 @@ export default function Settings() {
         </div>
       </Card>
 
+      <Card className="mt-6" data-testid="settings-your-data">
+        <h3 className="font-display text-2xl text-equine-ivory">Your data</h3>
+        <div className="flex gap-4 flex-wrap mt-3">
+          <Link to="/settings/your-data" className="underline" data-testid="settings-download-data">Download your data</Link>
+          <Link to="/settings/your-data" className="underline" data-testid="settings-delete-account">Delete account</Link>
+        </div>
+      </Card>
+
       <Card className="mt-6">
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex-1 min-w-[260px]">
@@ -158,6 +167,8 @@ export default function Settings() {
       {["admin", "barn_manager", "trainer"].includes(user?.role) && <GuardianAuthorityPanel className="mt-6" />}
       {/* G1 WS-E: barn time zone and quiet hours */}
       {canSetBarnClock(user) && <QuietHoursCard className="mt-6" />}
+      {/* FF-48-R005: shown only while the rider-health switch is on (AI owns this entry, lead 9 Nov 2026). */}
+      <RiderHealthCard className="mt-6" />
 
       {canBulkImport && (
         <Card className="mt-6" data-testid="bulk-import-card">

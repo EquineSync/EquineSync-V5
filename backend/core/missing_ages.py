@@ -52,10 +52,17 @@ def _missing(row: Optional[Dict[str, Any]]) -> bool:
 
 
 def _band_only(row: Optional[Dict[str, Any]]) -> bool:
-    """A profile recorded as "under 13" with no date (switch on only). A date may still be added to it, so a
-    trainer's band can be made exact by the guardian or the barn, and the child then ages with that date."""
-    return (under_13_guardian_profiles_enabled() and not (row or {}).get("birthdate")
-            and normalize_minor_status((row or {}).get("minor_status")) == MINOR_STATUS_UNDER_13)
+    """A profile recorded as a band with no date: "under 13" (IDENTITY_FEATURES=under_13_guardian_profiles), or any
+    band (IDENTITY_FEATURES=birthdate_required, founder 9 Nov 2026: every new login carries a date, and a child's own
+    login takes its profile's). A date may still be added to it, so a band can be made exact by the guardian or the
+    barn, and the rider then ages with that date."""
+    if (row or {}).get("birthdate"):
+        return False
+    status = normalize_minor_status((row or {}).get("minor_status"))
+    if under_13_guardian_profiles_enabled() and status == MINOR_STATUS_UNDER_13:
+        return True
+    from core import signup_birthdate
+    return signup_birthdate.enabled() and status != MINOR_STATUS_UNKNOWN
 
 
 async def _target(db, user_row: Dict[str, Any]) -> Tuple[str, str]:
@@ -216,7 +223,9 @@ async def ages_to_record(db, barn_id: Optional[str], user: Dict[str, Any]) -> Di
         items.append({"kind": KIND_STUDENT_PROFILE, "target_id": profile_id, "user_id": None,
                       "name": profile.get("display_name") or profile.get("full_name") or "Your rider",
                       "relation": "guardian", "has_guardian": True,
-                      **({"under_13_without_date": True} if band_only else {})})
+                      **({"under_13_without_date": True}
+                         if band_only and normalize_minor_status(profile.get("minor_status")) == MINOR_STATUS_UNDER_13
+                         else {})})
     if under_13_guardian_profiles_enabled():
         # Whether "under 13" may be recorded on each profile item (no login of its own); absent while the switch
         # is off, so the list reads as before.
@@ -256,6 +265,11 @@ async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: 
         band_only = _band_only(profile)
         if not (_missing(profile) or (band_only and birthdate)):
             raise HTTPException(409, ALREADY_RECORDED)  # a band may be made exact by a date, never replaced by a band
+        recorded_band = normalize_minor_status(profile.get("minor_status"))
+        if band_only and recorded_band != MINOR_STATUS_UNDER_13 and normalize_minor_status(status) != recorded_band:
+            # IDENTITY_FEATURES=birthdate_required: a 13 to 17 or adult band is made exact only by a date in that band,
+            # so a date never moves a minor to adult (that is the adulthood transition, or a platform correction).
+            raise HTTPException(422, "This date doesn't match the age on this rider's record. Ask the barn to check it.")
         if status == MINOR_STATUS_UNDER_13:
             # Switch off (founder, 6 Sep 2026): no profile is kept for a rider under 13 (POST /student-profiles
             # refuses one), so the profile stays unknown age, which is guardian-only, the same as under 13.
@@ -267,11 +281,10 @@ async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: 
                 raise HTTPException(422, refusal)
         query = {"id": target_id, "birthdate": {"$in": [None, ""]}, "minor_status": {"$in": [None, "", MINOR_STATUS_UNKNOWN]}}
         update = {"birthdate": birthdate, "minor_status": status}
-        if under_13_guardian_profiles_enabled():
-            if band_only:
-                query["minor_status"] = profile.get("minor_status")   # exactly the band that was read
-            if status == MINOR_STATUS_UNDER_13 and birthdate:
-                update[AGE_BASIS_FIELD] = AGE_BASIS_BIRTHDATE          # ages to 13 to 17 with the date
+        if band_only:                                                  # only ever true with a switch on
+            query["minor_status"] = profile.get("minor_status")       # exactly the band that was read
+        if under_13_guardian_profiles_enabled() and status == MINOR_STATUS_UNDER_13 and birthdate:
+            update[AGE_BASIS_FIELD] = AGE_BASIS_BIRTHDATE              # ages to 13 to 17 with the date
         result = await db[STUDENT_PROFILE_COLLECTION].update_one(query, {"$set": update})
         if result.matched_count != 1 and status == MINOR_STATUS_UNDER_13 and under_13_guardian_profiles_enabled():
             current = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": target_id}, {"_id": 0}) or profile
@@ -280,7 +293,7 @@ async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: 
                 raise HTTPException(422, refusal)
         if result.matched_count == 1:
             # Founder answer 13: an under 13 may now sit on a profile with a login, so its accounts take it too.
-            replacing = profile.get("minor_status") if band_only and under_13_guardian_profiles_enabled() else None
+            replacing = profile.get("minor_status") if band_only else None
             accounts_filled = await _also_fill_unknown_accounts(db, profile, birthdate, status, replacing_band=replacing)
         source = "guardian_entry" if guardian else "barn_staff_entry"
     elif kind == KIND_ACCOUNT:
