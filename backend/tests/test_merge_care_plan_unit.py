@@ -657,3 +657,18 @@ def test_a_database_blip_while_recording_does_not_count_towards_giving_up(client
 
 
 RECORD_BLIPS = run_module.RECORD_TRIES   # as many blips as failures it takes to give up: still recorded
+
+
+def test_a_store_that_cannot_build_the_cross_barn_backstop_still_takes_care_changes(client, isolated_app_database):
+    """cic_merge_once_any_barn is a backstop: where two merge_care_plan changes already share a merge, building it fails,
+    and that is logged, never a failed care-instruction write."""
+    db = isolated_app_database
+    _seed(db)
+    db.care_instruction_changes.drop()                                    # as a store made before the index existed
+    db.care_instruction_changes.insert_many([{"horse_id": "h_main", "barn_id": BARN, "source": "merge_care_plan",
+                                              "source_id": "m_twice", "version": 70},
+                                             {"horse_id": "h_main", "barn_id": "barn_before", "source": "merge_care_plan",
+                                              "source_id": "m_twice", "version": 1}])
+    _change(client, "h_dup", "3 qt")                                     # recorded, with the index build failing
+    names = [i["name"] for i in db.care_instruction_changes.list_indexes()]
+    assert "cic_merge_once_any_barn" not in names and "cic_merge_once" in names

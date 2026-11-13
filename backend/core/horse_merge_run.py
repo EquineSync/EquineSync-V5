@@ -475,12 +475,19 @@ async def _moved_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
 async def moved_from(db, collection: str, row_ids: Iterable[Any]) -> Dict[Any, List[str]]:
     """For Care's hold after a merge (design B): which profiles each of these rows was moved off, by any run, as
     {row_id: [source_horse_id, ...]}, oldest run first, so a row moved twice (S into K, then K into L) gives [S, K].
-    A row no run moved is left out. ``row_ids`` are the rows' own ``_id``s, as the journal records them. Reads only;
-    the index (collection, row_id, state) is made in ensure_indexes."""
+    A row no run moved is left out. The journal records rows by their own ``_id``; a row may be asked for by its
+    ``_id`` or by its ``id`` field (how a task names its template), and the answer is keyed by what was asked, so a
+    row asked for the other way is never read as unmoved. Reads only; the index (collection, row_id, state) is made in
+    ensure_indexes."""
     ids = list(dict.fromkeys(row_ids))
     if not ids:
         return {}
-    items = await db[ITEMS].find({"collection": collection, "row_id": {"$in": ids}, "state": "moved"},
+    asked: Dict[Any, List[Any]] = {i: [i] for i in ids}   # journal row_id -> every key it was asked by
+    named = [i for i in ids if isinstance(i, str)]
+    if named:
+        for row in await db[collection].find({"id": {"$in": named}}, {"_id": 1, "id": 1}).to_list(None):
+            asked.setdefault(row["_id"], []).append(row["id"])
+    items = await db[ITEMS].find({"collection": collection, "row_id": {"$in": list(asked)}, "state": "moved"},
                                  {"_id": 0, "merge_id": 1, "row_id": 1}).to_list(None)
     if not items:
         return {}
@@ -490,7 +497,8 @@ async def moved_from(db, collection: str, row_ids: Iterable[Any]) -> Dict[Any, L
     out: Dict[Any, List[str]] = {}
     for item in sorted((i for i in items if i["merge_id"] in by_merge),
                        key=lambda i: (str(by_merge[i["merge_id"]].get("created_at") or ""), i["merge_id"])):
-        out.setdefault(item["row_id"], []).append(by_merge[item["merge_id"]]["source_horse_id"])
+        for key in asked[item["row_id"]]:
+            out.setdefault(key, []).append(by_merge[item["merge_id"]]["source_horse_id"])
     return out
 
 

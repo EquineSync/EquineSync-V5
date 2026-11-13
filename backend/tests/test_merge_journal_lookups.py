@@ -78,6 +78,19 @@ def test_a_row_moved_twice_names_both_profiles_oldest_first(client, isolated_app
     assert _ask(db, lambda mdb: run_module.moved_from(mdb, "tasks", [])) == {}
 
 
+def test_a_row_asked_for_by_its_id_field_is_still_found(client, isolated_app_database):
+    """The journal records a row by its _id, but a task names its template by its id field: a row asked for that way,
+    or both ways, is answered under each key it was asked by, never read as unmoved."""
+    db = isolated_app_database
+    _seed(db)
+    _merge(client, "h_k", "h_s")
+    _merge(client, "h_l", "h_k")
+    oid = db.tasks.find_one({"id": "t_s"})["_id"]
+    assert _ask(db, lambda mdb: run_module.moved_from(mdb, "tasks", ["t_s"])) == {"t_s": ["h_s", "h_k"]}
+    assert _ask(db, lambda mdb: run_module.moved_from(mdb, "tasks", ["t_s", oid, "t_l", "nothing"])) == {
+        "t_s": ["h_s", "h_k"], oid: ["h_s", "h_k"]}
+
+
 def test_the_rows_moved_off_a_profile_by_collection(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
