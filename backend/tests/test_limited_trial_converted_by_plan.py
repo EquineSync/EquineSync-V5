@@ -17,6 +17,8 @@ from datetime import datetime, timedelta, timezone
 
 import motor.motor_asyncio
 import pytest
+from motor.motor_asyncio import AsyncIOMotorCollection
+from pymongo.errors import PyMongoError
 
 from core import limited_trial, paywall_gate
 from core import onboarding_commands
@@ -27,7 +29,30 @@ from routes import subscriptions_webhook_handlers as H
 
 START = datetime(2026, 11, 13, 12, 0, tzinfo=timezone.utc)   # a fixed sign-up moment; the tests move the clock from it
 PROFILES = {"prospective_horse_owner": {"ownership_interest": "A schoolmaster for second level"},
-            "other": {"connection_description": "Equine photographer"}}
+            "other": {"connection_description": "Equine photographer"},
+            "rider_lesson_participant": {"facility_name": "Willow Barn", "facility_point_of_contact": "Mo Manager",
+                                         "facility_or_trainer_phone": "555-0199", "facility_city": "Lexington",
+                                         "facility_state": "KY"}}
+
+# The two ways a plan read fails, and what each must answer. Both are refused before any write.
+#   the store did not answer: retryable, with Retry-After;
+#   anything else: a fault a retry will not cure, with no Retry-After and words that send the person to support.
+STORE_DOWN = (lambda: PyMongoError("the store did not answer"), limited_trial.PLAN_CHECK_UNAVAILABLE, "5")
+FAULT = (lambda: KeyError("plan_tier_code"), limited_trial.PLAN_CHECK_FAILED, None)
+either_failure = pytest.mark.parametrize("failure", [STORE_DOWN, FAULT], ids=["the store did not answer", "a fault in the data"])
+
+
+def _refused_as(response, failure, *, wrapper=None):
+    """The 503 for this failure: its code and words, Retry-After only when a retry can help."""
+    _make, detail, retry_after = failure
+    assert response.status_code == 503, response.text
+    if wrapper == "setup editor":
+        assert response.json()["detail"] == {"code": "onboarding_command_rejected", "message": detail["message"]}
+    elif wrapper == "quick add":
+        assert response.json() == {"detail": detail, "code": "quick_add_rejected"}
+    else:
+        assert response.json()["detail"] == detail
+    assert response.headers.get("retry-after") == retry_after
 
 
 class _Stripe:
@@ -72,11 +97,11 @@ def _clock(monkeypatch, day):
     monkeypatch.setattr("core.limited_trial.now_utc", lambda: START + timedelta(days=day))
 
 
-def _signup(client, profile_type="prospective_horse_owner"):
+def _signup(client, profile_type="prospective_horse_owner", **extra):
     signed = client.post("/api/auth/signup", json={
         "email": f"trial_{uuid.uuid4().hex[:10]}@example.com", "password": "longenough1", "full_name": "Pat Prospect",
         "phone": "555-0100", "country": "US", "state": "KY", "accept_terms": True, "accept_privacy": True,
-        "profile_type": profile_type, "profile": dict(PROFILES[profile_type])})
+        "profile_type": profile_type, "profile": dict(PROFILES[profile_type]), **extra})
     assert signed.status_code == 200, signed.text
     body = signed.json()
     return body["user"], {"Authorization": f"Bearer {body['token']}"}
@@ -219,7 +244,8 @@ def test_a_past_due_plan_lifts_the_limits_only_when_a_payment_was_once_kept(bill
     assert _horse(client, auth, "Second").status_code == 200
 
 
-def test_when_the_plan_cannot_be_read_the_guards_answer_a_retryable_error_not_a_trial_refusal(billing, monkeypatch):
+@either_failure
+def test_when_the_plan_cannot_be_read_the_guards_answer_503_not_a_trial_refusal(billing, monkeypatch, caplog, failure):
     """A failed read neither lifts the limits nor tells a payer their trial has ended."""
     client, db, stripe = billing
     user, auth = _signup(client)
@@ -227,25 +253,40 @@ def test_when_the_plan_cannot_be_read_the_guards_answer_a_retryable_error_not_a_
     _pay(client, db, stripe, monkeypatch, user, auth, "active")
 
     async def unreadable(_db, _user):
-        raise RuntimeError("the store did not answer")
+        raise failure[0]()
     monkeypatch.setattr(paywall_gate, "has_paid", unreadable)
     for day in (0, 8):
         _clock(monkeypatch, day=day)
         for refused in (_horse(client, auth, "Second"), _edit(client, auth, horse_id, color="bay")):
-            assert refused.status_code == 503, refused.text
-            assert refused.json()["detail"] == limited_trial.PLAN_CHECK_UNAVAILABLE
-            assert refused.headers["retry-after"] == "5"
+            _refused_as(refused, failure)
         # /auth/me still answers, and claims neither "converted" nor "expired".
         trial = _trial(client, auth)
         assert trial["unavailable"] is True and trial["converted"] is None and trial["expired"] is None
         assert trial["limited"] is True and trial["horse_cap"] == 1 and trial["expires_at"]
     assert db.horses.count_documents({"owner_id": user["id"]}) == 1
     assert db.horses.find_one({"id": horse_id})["color"] is None    # the refused edits wrote nothing
+    # A fault is said loudly, under its own words, so a person sees it; a store failure is not called a fault.
+    faults = [r for r in caplog.records if r.name == "core.limited_trial" and "PLAN CHECK FAULT" in r.getMessage()]
+    assert bool(faults) is (failure is FAULT) and all(r.levelname == "ERROR" for r in faults)
 
 
-def test_a_quick_add_horse_refused_for_an_unreadable_plan_holds_no_receipt_and_can_be_sent_again(billing, monkeypatch):
+def test_the_two_plan_read_refusals_differ_in_what_they_tell_the_person():
+    retryable, fault = limited_trial.PlanCheckUnavailable(), limited_trial.PlanCheckFailed()
+    assert (retryable.status_code, fault.status_code) == (503, 503)
+    assert retryable.detail["code"] == "plan_check_unavailable" and retryable.headers == {"Retry-After": "5"}
+    assert "try again in a moment" in retryable.detail["message"]
+    assert fault.detail["code"] == "plan_check_failed" and not fault.headers
+    assert "try again in a moment" not in fault.detail["message"] and "support@equine-sync.com" in fault.detail["message"]
+    # A fault is released wherever the retryable refusal is: it is one of them.
+    assert isinstance(fault, limited_trial.PlanCheckUnavailable)
+    assert retryable.detail is not limited_trial.PLAN_CHECK_UNAVAILABLE and fault.detail is not limited_trial.PLAN_CHECK_FAILED
+
+
+@either_failure
+def test_a_quick_add_horse_refused_for_an_unreadable_plan_holds_no_receipt_and_can_be_sent_again(billing, monkeypatch, failure):
     """The Quick Add form claims a receipt before the route runs, and an error after the claim stays held. The plan read
-    fails before any write, so its claim is released: "please try again in a moment" has to be true for the form too."""
+    fails before any write, so its claim is released, for a store failure and for a fault alike: a fault that held the
+    form would hold it for good."""
     client, db, stripe = billing
     user, auth = _signup(client)
     _one_horse(client, auth)
@@ -253,13 +294,11 @@ def test_a_quick_add_horse_refused_for_an_unreadable_plan_holds_no_receipt_and_c
     readable = paywall_gate.has_paid
 
     async def unreadable(_db, _user):
-        raise RuntimeError("the store did not answer")
+        raise failure[0]()
     monkeypatch.setattr(paywall_gate, "has_paid", unreadable)
     form = {**auth, "X-Editor-Request-ID": "trial-plan-read-0001"}
     refused = client.post("/api/horses", headers=form, json={"name": "Second"})
-    assert refused.status_code == 503, refused.text
-    assert refused.json() == {"detail": limited_trial.PLAN_CHECK_UNAVAILABLE, "code": "quick_add_rejected"}
-    assert refused.headers["retry-after"] == "5"
+    _refused_as(refused, failure, wrapper="quick add")
     assert db[QUICK_ADD_RECEIPTS].count_documents({}) == 0 and db.horses.count_documents({"owner_id": user["id"]}) == 1
     monkeypatch.setattr(paywall_gate, "has_paid", readable)
     sent = client.post("/api/horses", headers=form, json={"name": "Second"})      # the same attempt, sent again
@@ -268,35 +307,163 @@ def test_a_quick_add_horse_refused_for_an_unreadable_plan_holds_no_receipt_and_c
     assert [row["state"] for row in db[QUICK_ADD_RECEIPTS].find({})] == ["completed"]
 
 
-@pytest.mark.parametrize("failing_read", [1, 2], ids=["before the claim", "after the claim"])
+@either_failure
+@pytest.mark.parametrize("phase", ["before the claim", "after the claim"])
 def test_the_setup_editors_horse_refused_for_an_unreadable_plan_holds_no_receipt_and_can_be_sent_again(
-        billing, monkeypatch, failing_read):
+        billing, monkeypatch, phase, failure):
     """The onboarding editor reads the plan in its preflight, claims a receipt, then create_horse reads it again. Either
-    read can fail; both happen before any write, so neither may leave a receipt that no retry completes."""
+    read can fail; both happen before any write, so neither may leave a receipt that no retry completes. The read that
+    fails is chosen by whether the receipt has been claimed yet, not by counting reads, so another plan read joining
+    either side does not change what this pins."""
     client, db, stripe = billing
     user, auth = _signup(client)
     _one_horse(client, auth)
     _pay(client, db, stripe, monkeypatch, user, auth, "active")
-    readable, reads = paywall_gate.has_paid, []
+    readable, failed = paywall_gate.has_paid, []
 
     async def unreadable_once(db_, user_):
-        reads.append(1)
-        if len(reads) == failing_read:
-            raise RuntimeError("the store did not answer")
+        claimed = db[onboarding_commands.COLLECTION].count_documents({}) > 0
+        if not failed and claimed is (phase == "after the claim"):
+            failed.append(phase)
+            raise failure[0]()
         return await readable(db_, user_)
     monkeypatch.setattr(paywall_gate, "has_paid", unreadable_once)
     command = {"request_id": "trial-setup-horse-0001", "base_version": "new", "data": {"name": "Second"}}
     refused = client.post("/api/onboarding/commands/horses", headers=auth, json=command)
-    assert refused.status_code == 503 and len(reads) == failing_read, refused.text
-    assert refused.json()["detail"] == {"code": "onboarding_command_rejected",
-                                        "message": limited_trial.PLAN_CHECK_UNAVAILABLE["message"]}
-    assert refused.headers["retry-after"] == "5"
+    assert failed == [phase]
+    _refused_as(refused, failure, wrapper="setup editor")
     assert db[onboarding_commands.COLLECTION].count_documents({}) == 0
     assert db.horses.count_documents({"owner_id": user["id"]}) == 1
     sent = client.post("/api/onboarding/commands/horses", headers=auth, json=command)   # the same request, sent again
     assert sent.status_code == 200 and sent.json()["state"] == "completed", sent.text
     assert db.horses.count_documents({"owner_id": user["id"]}) == 2
     assert [row["state"] for row in db[onboarding_commands.COLLECTION].find({})] == ["completed"]
+
+
+def _failing(monkeypatch, method, collection, make=lambda: PyMongoError("the store did not answer")):
+    """Make one Motor method fail for one collection, as a store that stops answering does; every other call is real."""
+    real = getattr(AsyncIOMotorCollection, method)
+
+    def call(self, *args, **kwargs):
+        if self.name == collection:
+            raise make()
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, method, call)
+
+
+@either_failure
+def test_a_failed_horse_count_is_refused_like_a_failed_plan_read_not_left_as_a_500(billing, monkeypatch, failure):
+    """The cap's count is a read before any write too. An unpaid owner at the cap gets 503, not 409 and not a bare 500,
+    and a Quick Add claim is released."""
+    client, db, _stripe = billing
+    user, auth = _signup(client)
+    _one_horse(client, auth)
+    _failing(monkeypatch, "count_documents", "horses", failure[0])
+    _refused_as(_horse(client, auth, "Second"), failure)
+    form = {**auth, "X-Editor-Request-ID": "trial-horse-count-0001"}
+    _refused_as(client.post("/api/horses", headers=form, json={"name": "Second"}), failure, wrapper="quick add")
+    assert db[QUICK_ADD_RECEIPTS].count_documents({}) == 0 and db.horses.count_documents({"owner_id": user["id"]}) == 1
+
+
+@pytest.mark.parametrize("wrapper", ["quick add", "setup editor"])
+def test_when_releasing_the_claim_fails_too_the_claim_stays_held(billing, monkeypatch, wrapper):
+    """Releasing runs against the store that just failed. If the delete fails as well, nothing is known to be clean:
+    the request errors and the receipt stays pending, which is the safe state (held, never repeated)."""
+    client, db, stripe = billing
+    user, auth = _signup(client)
+    _one_horse(client, auth)
+    _pay(client, db, stripe, monkeypatch, user, auth, "active")
+    readable = paywall_gate.has_paid
+    receipts = QUICK_ADD_RECEIPTS if wrapper == "quick add" else onboarding_commands.COLLECTION
+
+    async def unreadable_after_the_claim(db_, user_):
+        if db[receipts].count_documents({}) > 0:
+            raise PyMongoError("the store did not answer")
+        return await readable(db_, user_)
+    monkeypatch.setattr(paywall_gate, "has_paid", unreadable_after_the_claim)
+    _failing(monkeypatch, "delete_one", receipts)
+    try:
+        if wrapper == "quick add":
+            response = client.post("/api/horses", headers={**auth, "X-Editor-Request-ID": "trial-held-0001"}, json={"name": "Second"})
+        else:
+            response = client.post("/api/onboarding/commands/horses", headers=auth, json={
+                "request_id": "trial-held-0001", "base_version": "new", "data": {"name": "Second"}})
+    except PyMongoError:
+        response = None                       # the test client re-raises what a server would answer as a 500
+    assert response is None or response.status_code == 500, response.text
+    assert [row["state"] for row in db[receipts].find({})] == ["pending"]
+    assert db.horses.count_documents({"owner_id": user["id"]}) == 1
+
+
+def _end_plan(user, sub_id):
+    """The plan ends as the webhooks leave it: the workspace's pointer cleared, the row kept as the last inactive one."""
+    async def end():
+        mongo = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await H._mirror_inactive_subscription_to_barn(mongo[os.environ["DB_NAME"]], barn_id=personal_workspace_id(user),
+                                                          stripe_subscription_id=sub_id)
+        finally:
+            mongo.close()
+    asyncio.run(end())
+
+
+def test_a_payer_whose_plan_then_ends_stays_converted_while_a_kept_payment_is_on_record(billing, monkeypatch):
+    """Today's rule, pinned so a change to it is deliberate: has_paid is true for a plan in force OR a payment once kept.
+    (What a cancelled payer may then do is founder item 21r.)"""
+    client, db, stripe = billing
+    user, auth = _signup(client)
+    horse_id = _one_horse(client, auth)
+    sub_id = _pay(client, db, stripe, monkeypatch, user, auth, "active")
+    workspace = personal_workspace_id(user)
+    # A payment EquineSync kept, as invoice.paid writes it (the same rows test_paywall_gate.py's _payment writes).
+    db.payments.insert_one({"id": "pi_kept", "stripe_payment_intent_id": "pi_kept", "barn_id": workspace,
+                            "status": "succeeded", "amount_cents": 1500, "subscription_id": sub_id,
+                            "stripe_invoice_id": "in_kept"})
+    db.subscription_payment_ledger.insert_one({"_id": "stripe:paid:in_kept", "account_id": workspace, "source": "stripe",
+                                               "kind": "paid", "amount_cents": 1500,
+                                               "refs": {"stripe_invoice_id": "in_kept"}})
+    _end_plan(user, sub_id)
+    assert db.barns.find_one({"id": workspace})["subscription_id"] is None
+    _clock(monkeypatch, day=8)
+    assert _trial(client, auth)["converted"] is True
+    assert _edit(client, auth, horse_id, color="bay").status_code == 200
+    assert _horse(client, auth, "Second").status_code == 200
+
+
+def test_a_trial_plan_that_ends_with_nothing_ever_charged_puts_the_limits_back(billing, monkeypatch):
+    client, db, stripe = billing
+    user, auth = _signup(client)
+    horse_id = _one_horse(client, auth)
+    sub_id = _pay(client, db, stripe, monkeypatch, user, auth, "trialing")
+    assert _trial(client, auth)["converted"] is True
+    _end_plan(user, sub_id)
+    assert _trial(client, auth)["converted"] is False
+    assert _code(_horse(client, auth, "Second")) == "limited_trial_horse_cap"
+    _clock(monkeypatch, day=8)
+    assert _code(_edit(client, auth, horse_id, color="bay")) == "limited_trial_expired"
+    assert db.horses.count_documents({"owner_id": user["id"]}) == 1
+
+
+def test_a_limited_trial_rider_who_buys_the_owner_plan_converts(billing, monkeypatch):
+    """The limited paths are not only horse owners: a rider on limited_trial_rider may buy individual_owner by card."""
+    client, db, stripe = billing
+    user, auth = _signup(client, "rider_lesson_participant", birthdate="1990-05-01")
+    stored = db.users.find_one({"id": user["id"]})
+    assert stored["role"] == "rider" and stored["enrollment_path"] == "limited_trial_rider"
+    assert limited_trial.is_limited_trial_account(stored)
+    assert _trial(client, auth)["converted"] is False
+    _clock(monkeypatch, day=8)
+    assert _trial(client, auth)["expired"] is True
+    _pay(client, db, stripe, monkeypatch, user, auth, "active")
+    trial = _trial(client, auth)
+    assert trial["converted"] is True and trial["expired"] is False
+    assert db.users.find_one({"id": user["id"]})["subscription_status"] == "free"     # still not what decides it
+
+
+def test_startup_indexes_the_payments_read_the_plan_check_makes(client, app_database):
+    """core.paywall_gate._ever_paid filters payments by barn_id and status for every unconverted limited-trial read."""
+    keys = [index["key"] for index in app_database.payments.index_information().values()]
+    assert [("barn_id", 1), ("status", 1)] in keys
 
 
 @pytest.mark.parametrize("paid", [False, True], ids=["unpaid", "paid"])

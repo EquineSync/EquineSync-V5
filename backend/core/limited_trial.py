@@ -23,8 +23,13 @@ This module is the rule:
   collected and kept. It is never the user row: Checkout and its webhooks do
   not write ``subscription_status`` or ``membership_tier`` there (only sign-up
   and the legacy membership routes do), so a payer never read as converted.
-  If that plan cannot be read, the guards answer a retryable 503: the limits
-  are not lifted, and a payer is not told their trial has ended.
+  If that plan cannot be read, the guards answer 503: the limits are not
+  lifted, and a payer is not told their trial has ended. A store that did
+  not answer is retryable (``plan_check_unavailable``, with Retry-After). Any
+  other failure is a fault in the data or the code that a retry will not
+  cure: it is logged as such and answers ``plan_check_failed``, which sends
+  the person to support. Both are raised by a read before any write, so both
+  release a Quick Add or setup-editor claim.
 * ``/auth/me`` carries the state so the shell can show it.
 
 ``limited_trial_state`` is pure and is told whether the account converted;
@@ -38,6 +43,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
+from pymongo.errors import PyMongoError
 
 logger = logging.getLogger(__name__)
 
@@ -60,12 +66,31 @@ PLAN_CHECK_UNAVAILABLE = {
 }
 
 
+PLAN_CHECK_FAILED = {
+    "code": "plan_check_failed",
+    "message": "We couldn't check your plan, and trying again won't fix it. Nothing was changed. "
+               "Please contact EquineSync support (support@equine-sync.com).",
+}
+
+
 class PlanCheckUnavailable(HTTPException):
     """503: the account's plan could not be read. It is raised by a read, before any write, so a caller holding a
     Quick Add claim may release it (core.quick_add_commands.refusal_writes_nothing) and the form may send again."""
 
     def __init__(self) -> None:
         super().__init__(503, dict(PLAN_CHECK_UNAVAILABLE), headers={"Retry-After": "5"})
+
+
+class PlanCheckFailed(PlanCheckUnavailable):
+    """503 for a plan read that failed for a reason other than the store not answering: a fault in the data or the
+    code, which fails the same way each time. No Retry-After, and words that send the person to support.
+
+    A subclass on purpose: it too is raised by a read before any write, so everything that releases a claim for
+    ``PlanCheckUnavailable`` (Quick Add's ``also=``, the setup editor's ``refused_before_write=``) releases it for
+    this, and a fault never holds a form for good."""
+
+    def __init__(self) -> None:
+        HTTPException.__init__(self, 503, dict(PLAN_CHECK_FAILED))
 
 
 def now_utc() -> datetime:
@@ -121,16 +146,28 @@ def limited_trial_state(user: Optional[Dict[str, Any]], now: Optional[datetime] 
     }
 
 
-async def converted_for(db, user: Dict[str, Any]) -> bool:
-    """Whether a limited-trial account's own workspace has a paid plan in force (``paywall_gate.has_paid``).
-
-    A read that fails answers 503 with Retry-After: neither "converted" nor "not converted" is safe to assume."""
-    from core import paywall_gate   # imported here: paywall_gate imports this module's pure helpers
+async def _plan_read(user: Optional[Dict[str, Any]], read):
+    """Await one read the limits depend on. Neither answer is safe to assume when it fails, so it is refused: a store
+    that did not answer as retryable, anything else as a fault that needs a person."""
     try:
-        return await paywall_gate.has_paid(db, user) is True
-    except Exception as error:
-        logger.exception("limited trial: the plan of user %s could not be read", (user or {}).get("id"))
+        return await read()
+    except PyMongoError as error:
+        logger.exception("limited trial: the store did not answer for the plan of user %s", (user or {}).get("id"))
         raise PlanCheckUnavailable() from error
+    except Exception as error:
+        # Not a store failure: it will repeat for this account until someone fixes the data or the code.
+        logger.exception("limited trial: PLAN CHECK FAULT for user %s (%s); a retry will not cure it",
+                         (user or {}).get("id"), type(error).__name__)
+        raise PlanCheckFailed() from error
+
+
+async def converted_for(db, user: Dict[str, Any]) -> bool:
+    """Whether a limited-trial account's own workspace has a paid plan in force (``paywall_gate.has_paid``)."""
+    from core import paywall_gate   # imported here: paywall_gate imports this module's pure helpers
+
+    async def read():
+        return await paywall_gate.has_paid(db, user) is True
+    return await _plan_read(user, read)
 
 
 async def state_for(db, user: Optional[Dict[str, Any]], now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
@@ -171,7 +208,9 @@ async def require_horse_capacity(db, user: Dict[str, Any], now: Optional[datetim
     _refuse_if_expired(state)
     if state["converted"]:
         return
-    count = await db.horses.count_documents({"barn_id": user.get("barn_id"), "owner_id": user.get("id")})
+    # The count is a read before any write too: a failure is refused the same way, not left as a bare 500.
+    count = await _plan_read(user, lambda: db.horses.count_documents(
+        {"barn_id": user.get("barn_id"), "owner_id": user.get("id")}))
     if count >= LIMITED_TRIAL_HORSE_CAP:
         raise HTTPException(409, {
             "code": "limited_trial_horse_cap",
