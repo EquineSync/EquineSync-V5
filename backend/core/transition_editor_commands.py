@@ -14,6 +14,21 @@ async def update_one(db,collection,query,updates,**kwargs):
     if not result.matched_count and not getattr(result,'upserted_id',None):raise HTTPException(409,'The transition source changed.')
     return result
 
+async def update_one_in_session(db,collection,query,updates,session):
+    """``update_one`` for a write that commits with others in the caller's transaction (barn creation and the barn
+    plan that moves with it, core.barn_plan). An existing row only.
+
+    A function of its own, as the access editor's session branch is: ``ce.update_one`` refuses a ``session``
+    argument, and that refusal is relied on (tests/test_access_editor_command_sessions.py). The reviewed source is
+    read without being consumed (``ce.guarded_source``), so a transaction that MongoDB retries is held to the same
+    source as its first attempt."""
+    if ce._guard.get() is None:return await db[collection].update_one(query,updates,session=session)
+    before=await db[collection].find_one(query,session=session)
+    if before is None:raise HTTPException(409,'The transition source changed.')
+    result=await db[collection].update_one(ce.snapshot_filter(query,ce.guarded_source(collection,before),updates),updates,session=session)
+    if result.matched_count!=1:raise HTTPException(409,'The transition source changed.')
+    return result
+
 async def claim_move(db,row):
     request=CURRENT.get()
     if not request:return
