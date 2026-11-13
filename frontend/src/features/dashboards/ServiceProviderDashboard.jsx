@@ -382,6 +382,8 @@ const MESSAGING_COPY = {
 // FD-2026-09-28-38 item 3, Phase A: a provider on the Provider plan adds a client
 // by email. The owner approves in their portal, choosing which horses; the
 // resulting grants appear in Shared Horses. Nothing is shared until they approve.
+// P2 (lead, 12 Nov 2026): until the owner approves, a row shows only the address the provider typed. The server
+// sends no name, account or delivery result, so the row and the toast read the same for every address.
 const CLIENTS_COPY = {
   locked: "Adding clients by email is part of the Provider plan. Upgrade from Billing to request access to a client's horses.",
   disabled_pending_verification: "Client invites are not yet available.",
@@ -398,7 +400,7 @@ const ProviderClientsCard = ({ state }) => {
   const {items,load,scope}=useProviderRows(granted,"/service-provider/client-requests",value=>Array.isArray(value)?value:[]);
   const [email, setEmail] = useState("");
   const [message, setMessage] = useState("");
-  const editor=useWorkspaceEditor({adapter:"provider_client_editor",subjectId:"provider-dashboard",enabled:granted,form:{email,message},setForm:value=>{setEmail(value.email||"");setMessage(value.message||"");},emptyForm:{email:"",message:""},label:"Provider client request",onSuccess:result=>{toast.success(`Request saved. Email status: ${result.mail_status||"unconfirmed"}. Nothing is shared until the client approves.`);load();}});
+  const editor=useWorkspaceEditor({adapter:"provider_client_editor",subjectId:"provider-dashboard",enabled:granted,form:{email,message},setForm:value=>{setEmail(value.email||"");setMessage(value.message||"");},emptyForm:{email:"",message:""},label:"Provider client request",onSuccess:()=>{toast.success("Request saved. Nothing is shared until the client approves.");load();}});
   const busy=editor.busy,notice=editor.error;
   const submit=async event=>{event.preventDefault();await editor.execute("create",{email:email.trim(),message:message.trim()||null});};
 
@@ -448,7 +450,7 @@ const ProviderClientsCard = ({ state }) => {
                     <div className="text-[12px] text-equine-inkMuted">{row.owner_email}{row.status === "approved" ? ` · ${(row.horse_ids || []).length} horse${(row.horse_ids || []).length === 1 ? "" : "s"} shared` : ""}</div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <StatusPill tone={REQUEST_TONE[row.status] || "neutral"}>{row.status === "pending" && row.awaiting_signup ? "awaiting signup" : row.status}</StatusPill>
+                    <StatusPill tone={REQUEST_TONE[row.status] || "neutral"}>{row.status}</StatusPill>
                     {row.status === "pending" && (
                       <button type="button" onClick={() => cancel(row.id)} className="btn-secondary text-[12px] !py-1 !px-2.5" data-testid={`provider-client-request-cancel-${row.id}`}>Cancel</button>
                     )}

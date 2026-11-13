@@ -21,6 +21,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from fastapi import HTTPException
+
 from core import horse_ledger_grants as hlg
 from core import leasee_grants as fd08
 
@@ -98,6 +100,51 @@ def view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     if out.get("status") == STATUS_PENDING and is_expired(row, now):
         out["status"] = STATUS_EXPIRED
     return out
+
+
+# P2 (lead, 12 Nov 2026, option B): what the provider who sent a request may read of it. Until the owner answers a
+# provider must not learn, by body, status or timing, whether the address has an account, or its name or id, and a
+# declined request keeps the name hidden too: the provider typed the address and needs nothing more from someone who
+# said no. The delivery record (mail, held recipients, delivery policy) never reaches the provider in any state.
+# An allowlist, so a field added to the row later is not shown by default. ``updated_at`` is left out: attaching a
+# request to an account that signs up moves it, and the provider's own changes have their own times.
+PROVIDER_FIELDS = ("id", "owner_email", "status", "message", "provider_category", "horse_ids",
+                   "created_at", "expires_at", "decided_at", "cancelled_at")
+
+
+def provider_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+    out = {k: row[k] for k in PROVIDER_FIELDS if k in row}
+    if out.get("status") == STATUS_PENDING and is_expired(row, now):
+        out["status"] = STATUS_EXPIRED
+    if row.get("status") == STATUS_APPROVED:
+        out["owner_name"] = row.get("owner_name")   # the owner chose to share; their grants name them anyway
+    return out
+
+
+def declined_summary(row: Dict[str, Any]) -> str:
+    """The provider's notice of a decline: the address they typed, never the owner's name (option B)."""
+    return f"Your request to {row.get('owner_email') or 'a client'} to see their horses' records was declined."
+
+
+DUPLICATE_MESSAGE = "You already have a pending request with this client."
+OWN_ADDRESS_MESSAGE = "That is your own address."
+
+
+async def check_can_send(db, provider: Dict[str, Any], email: str, now: Optional[datetime] = None) -> str:
+    """Refuse a request this provider may not send, the same way for every address: their own address (422), or a
+    live pending request to the same address (409). Reads only this provider's own rows, never whether the address
+    has an account. Returns the normalised address. (A cap on mail to typed addresses comes from the shared
+    outbound-invite limiter, wired here once it lands; the lead, 12 Nov 2026.)"""
+    current = now or now_utc()
+    email = (email or "").strip().lower()
+    if email == (provider.get("email") or "").strip().lower():
+        raise HTTPException(422, OWN_ADDRESS_MESSAGE)
+    pending = await db[COLLECTION].find(
+        {"provider_user_id": provider["id"], "owner_email": email, "status": STATUS_PENDING},
+        {"_id": 0, "id": 1, "expires_at": 1}).to_list(length=50)
+    if any(not is_expired(row, current) for row in pending):
+        raise HTTPException(409, DUPLICATE_MESSAGE)
+    return email
 
 
 async def owner_horses(db, owner: Dict[str, Any]) -> List[Dict[str, Any]]:
