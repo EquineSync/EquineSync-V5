@@ -121,9 +121,11 @@ async def _refile(db, sub: Dict[str, Any], workspace: str, barn_id: str, stamp: 
     a Stripe plan's rows by its subscription id (and the invoices and payments recorded for it); a store plan's facts
     by the plan code the store webhook records on each fact. A plan with neither (comped, manual) has no money rows.
 
-    A store fact recorded before facts carried a plan code names none (``None`` matches a missing field too). An
-    account has one store row, so such a fact was recorded for the row that is moving, and it goes with that row. No
-    new fact is like this: the store webhook returns on an unknown product before it records one."""
+    A store fact recorded before facts carried a plan code names none (``None`` matches a missing field too), and
+    goes with the account's one store row when that row moves. Known limit (fourth independent review, 13 Nov 2026):
+    that row is rewritten when its product changes, so if it was a personal plan before it became this barn plan,
+    the earlier plan's facts go to the barn too. No new fact is like this: the store webhook returns on an unknown
+    product before it records one, so every fact written from now on names its plan."""
     counts = {"invoices": 0, "payments": 0, "ledger_facts": 0}
     if is_store_subscription(sub):
         facts = {"account_id": workspace, "source": "store",
@@ -265,15 +267,17 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
         # the id its row has now. A store row's id is made from its account, and the mirrors are written only for
         # the id the barn remembers (billing_workspace.subscription_holds_barn).
         points = not _let_go(state, store=store) and (pointer in ids or the_barns_already)
-        # The old account's entitlements are this plan's only while that account held it. Put right later, they may
-        # be a plan of the person's own. A plan nobody points at entitles the barn to what any account without a
-        # plan has, not to the paid snapshot.
-        if held_here and personal.get("subscription_entitlements") is not None:
-            entitlements = personal["subscription_entitlements"]
-        elif points:
-            entitlements = state.get("entitlements_snapshot") or {}
-        else:
+        # A plan the barn does not point at entitles it to what any account without a plan has, never to paid
+        # limits. Judged first, and not from the old account's row: the webhook that lets a plan go writes the free
+        # limits there, but it may not have yet (its status write and its pointer write are two writes, and this
+        # move can commit between them). Otherwise the old account's entitlements are this plan's only while that
+        # account held it: put right later, they may be a plan of the person's own.
+        if not points:
             entitlements = await _free_limits(db)
+        elif held_here and personal.get("subscription_entitlements") is not None:
+            entitlements = personal["subscription_entitlements"]
+        else:
+            entitlements = state.get("entitlements_snapshot") or {}
         await db.barns.update_one({"id": barn_id}, {"$set": {
             **({"subscription_id": new_id} if points else
                {"subscription_id": None, "last_inactive_subscription_id": sub.get("stripe_subscription_id") or new_id}),

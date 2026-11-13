@@ -968,29 +968,54 @@ async def _a_plan_of_their_own(w, params, status="active", sub_id="sub_their_own
     return own, sub_id, account["subscription_entitlements"]
 
 
-def test_a_barn_plan_let_go_after_the_move_never_takes_the_persons_own_plans_entitlements(monkeypatch):
+@pytest.mark.parametrize("status", ["canceled", "active"])
+def test_a_barn_plan_put_right_never_takes_the_persons_own_plans_entitlements(monkeypatch, status):
     """The barn plan moved, and the person then holds a plan of their own on their own account. An update for the
-    barn plan, read before the move, writes it back there as ended. The old account's entitlements are now the
-    personal plan's: the barn must get the free limits, and the personal plan must be left as it is."""
+    barn plan, read before the move, writes it back there. The old account's entitlements are now the personal
+    plan's: the barn gets the free limits when its plan has ended and its own paid limits when it has not, and the
+    personal plan's entitlements stay where they are."""
     async def check(w):
         params, sub_id = await w.buy(status="active")
         before_the_move = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}, {"_id": 0})
         barn_id = await w.create_barn()
+        paid = (await w.db.barns.find_one({"id": barn_id}))["subscription_entitlements"]
         _own, own_id, own_limits = await _a_plan_of_their_own(w, params)
         free = await _free_limits(w)
-        assert own_limits and own_limits != free
+        assert own_limits and own_limits != free and own_limits != paid and paid != free
+        real = H._resolve_subscription_local
 
         async def stale(_db, subscription_id):
             return dict(before_the_move) if subscription_id == sub_id else await real(_db, subscription_id)
-        real = H._resolve_subscription_local
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(H, "_resolve_subscription_local", stale)
-            await w.subscription_event("customer.subscription.updated", params, sub_id, "canceled")
+            await w.subscription_event("customer.subscription.updated", params, sub_id, status)
         barn = await w.db.barns.find_one({"id": barn_id}, {"_id": 0})
-        assert (barn["subscription_id"], barn["last_inactive_subscription_id"]) == (None, sub_id)
-        assert barn["subscription_entitlements"] == free
+        row = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}, {"_id": 0})
+        assert (row["barn_id"], row["status"]) == (barn_id, status)
+        if status == "canceled":
+            assert (barn["subscription_id"], barn["last_inactive_subscription_id"]) == (None, sub_id)
+            assert barn["subscription_entitlements"] == free
+        else:
+            assert barn["subscription_id"] == sub_id and barn["subscription_entitlements"] == paid
         account = await w.db.barns.find_one({"id": w.workspace}, {"_id": 0})
-        assert (account["subscription_id"], account["subscription_entitlements"]) == (own_id, own_limits)
+        assert account["subscription_entitlements"] == own_limits
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_let_go_while_the_barn_was_being_created_does_not_leave_paid_limits_on_the_barn(monkeypatch):
+    """Fourth independent review, 13 Nov 2026. The webhook that lets a plan go writes the status first and the
+    account's pointer and free limits after. Barn creation can commit between the two: its snapshot has the unpaid
+    status with the old account still pointing at the plan and still holding the paid limits. The barn must not
+    take them."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        paid = (await w.db.barns.find_one({"id": w.workspace}))["subscription_entitlements"]
+        await w.db.subscriptions.update_one({"stripe_subscription_id": sub_id}, {"$set": {"status": "unpaid"}})
+        barn_id = await w.create_barn()                       # the webhook's second write has not landed
+        barn = await w.db.barns.find_one({"id": barn_id}, {"_id": 0})
+        free = await _free_limits(w)
+        assert (barn["subscription_id"], barn["last_inactive_subscription_id"]) == (None, sub_id)
+        assert barn["subscription_entitlements"] == free != paid
     _scenario(check, monkeypatch)
 
 
