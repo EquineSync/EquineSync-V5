@@ -26,8 +26,9 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Hashable
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from pymongo import ReturnDocument
 from pymongo.errors import BulkWriteError, ConnectionFailure, DuplicateKeyError, OperationFailure
@@ -472,6 +473,84 @@ async def _moved_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
     return [row["row_id"] for row in rows]
 
 
+async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: str) -> Dict[Any, List[str]]:
+    """For Care's hold after a merge (design B): which profiles each of these rows was moved off, by any run, as
+    {row_id: [source_horse_id, ...]}, oldest run first, so a row moved twice (S into K, then K into L) gives [S, K].
+    A row no run moved is left out.
+
+    The answer is only ever about rows in ``barn_id``, the asking row's barn. Every key asked is first resolved to a
+    row of ``collection`` in that barn, by its ``_id`` or, for a string, by its ``id`` field (how a task names its
+    template); a key that names no row there is left out, so a row in another barn never answers for it, whichever
+    way it was asked. Nothing makes ``id`` unique across barns (tasks and task_templates have no index on it), and a
+    collection may hold string ``_id``s, so neither way of asking is safe without the barn. The answer is keyed by
+    each way a row was asked, so a row asked for the other way is never read as unmoved, and a row whose ``_id`` is
+    its own ``id`` is answered once; a profile is named once per key, at its oldest place. Pass an ``_id`` as it is
+    stored (an ObjectId, not its string). For a collection whose rows carry no barn (horse_merge_registry's no-barn
+    collections), pass ``barn_id=None``, which matches rows with no ``barn_id``.
+
+    Run rows are never deleted (horse_merge_registry.STAYS; no code removes them), so a journal row whose run is
+    missing should not happen; it is logged and left out. Reads only; the index (collection, row_id, state) is made in
+    ensure_indexes."""
+    ids = list(dict.fromkeys(row_ids))
+    if not ids:
+        return {}
+    wanted = set(ids)
+    named = [i for i in ids if isinstance(i, str)]
+    names = set(named)
+    ways: List[Dict[str, Any]] = [{"_id": {"$in": ids}}] + ([{"id": {"$in": named}}] if named else [])
+    asked: Dict[Any, List[Any]] = {}   # journal row_id (a row in the barn) -> every key it was asked by
+    for row in await db[collection].find({"barn_id": barn_id, "$or": ways}, {"_id": 1, "id": 1}).to_list(None):
+        keys = asked.setdefault(row["_id"], [])
+        own, field = row["_id"], row.get("id")
+        # By _id for any key; by the id field only for a string asked (a missing id is None, which names no row).
+        for key, was_asked in ((own, isinstance(own, Hashable) and own in wanted),
+                               (field, isinstance(field, str) and field in names)):
+            if was_asked and key not in keys:   # each way asked, once
+                keys.append(key)
+    if not asked:
+        return {}
+    items = await db[ITEMS].find({"collection": collection, "row_id": {"$in": list(asked)}, "state": "moved"},
+                                 {"_id": 0, "merge_id": 1, "row_id": 1}).to_list(None)
+    if not items:
+        return {}
+    runs = await db[COLLECTION].find({"id": {"$in": list({item["merge_id"] for item in items})}},
+                                     {"_id": 0, "id": 1, "source_horse_id": 1, "created_at": 1}).to_list(None)
+    by_merge = {run["id"]: run for run in runs}
+    orphans = sorted({i["merge_id"] for i in items if i["merge_id"] not in by_merge})
+    if orphans:
+        logger.warning("horse merge journal: moved rows whose run is missing, read as unmoved: %s", orphans)
+    out: Dict[Any, List[str]] = {}
+    for item in sorted((i for i in items if i["merge_id"] in by_merge),
+                       key=lambda i: (str(by_merge[i["merge_id"]].get("created_at") or ""), i["merge_id"])):
+        source = by_merge[item["merge_id"]]["source_horse_id"]
+        for key in asked[item["row_id"]]:
+            sources = out.setdefault(key, [])
+            if source not in sources:   # two rows answering one key, moved off one profile: named once
+                sources.append(source)
+    return out
+
+
+async def moved_out_of(db, source_horse_id: str, collections: Iterable[str]) -> Dict[str, List[Any]]:
+    """For Care's hold after a merge (design B): every row of these collections that any run moved off this profile,
+    as {collection: [row_id, ...]}, oldest run first; each collection asked for is present, empty if none moved. The
+    row ids are the rows' own ``_id``s, as the journal records them: read the rows by ``_id``, never by ``id``. Reads
+    only; the runs are found by source (index on source_horse_id), their rows by the journal's own (merge_id,
+    collection, row_id) index."""
+    wanted = list(dict.fromkeys(collections))
+    out: Dict[str, List[Any]] = {collection: [] for collection in wanted}
+    if not wanted:
+        return out
+    runs = await db[COLLECTION].find({"source_horse_id": source_horse_id}, {"_id": 0, "id": 1, "created_at": 1}).to_list(None)
+    order = {run["id"]: (str(run.get("created_at") or ""), run["id"]) for run in runs}
+    if not order:
+        return out
+    items = await db[ITEMS].find({"merge_id": {"$in": list(order)}, "collection": {"$in": wanted}, "state": "moved"},
+                                 {"_id": 0, "merge_id": 1, "collection": 1, "row_id": 1}).to_list(None)
+    for item in sorted(items, key=lambda i: order[i["merge_id"]]):
+        out[item["collection"]].append(item["row_id"])
+    return out
+
+
 async def _head_moved(db, run: Dict[str, Any]) -> bool:
     """Across passes: a head can move at the end of one and its history at the start of the next."""
     return bool(await db[ITEMS].find_one({"merge_id": run["merge_id"], "collection": "care_instruction_heads", "state": "moved"}, {"_id": 1}))
@@ -575,6 +654,9 @@ async def ensure_indexes(db) -> None:
     await db[COLLECTION].create_index([("state", 1), ("claim_until", 1)], name="horse_merge_runs_open")
     await db[COLLECTION].create_index([("target_horse_id", 1), ("created_at", -1)], name="horse_merge_runs_target")
     await db[ITEMS].create_index([("merge_id", 1), ("collection", 1), ("row_id", 1)], unique=True, name="horse_merge_items_once")
+    # Care's hold after a merge (moved_from, moved_out_of): rows looked up in any run, and runs by their source.
+    await db[ITEMS].create_index([("collection", 1), ("row_id", 1), ("state", 1)], name="horse_merge_items_moved")
+    await db[COLLECTION].create_index([("source_horse_id", 1)], name="horse_merge_runs_source")
 
 
 async def advance(db, run_id: str) -> Optional[Dict[str, Any]]:

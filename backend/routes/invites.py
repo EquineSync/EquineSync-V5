@@ -22,6 +22,7 @@ from core.account_memberships import upsert_invite_membership
 from core import barn_joining
 from core.tenancy import find_barn_doc, PRIMARY_BARN_ID, barn_filter, resolve_barn_id
 from core import audit
+from core import outbound_invites
 from core.invitation_operations import RESPONSE_PROJECTION
 from core.config import is_production
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
@@ -108,7 +109,13 @@ def build_router(
             else:
                 require_setup_role(user)
                 scope = barn_filter(user)
-            return await db.invites.find(scope, RESPONSE_PROJECTION).sort("created_at", -1).to_list(500)
+            rows = await db.invites.find(scope, RESPONSE_PROJECTION).sort("created_at", -1).to_list(500)
+            # R1: when the barn can next mail each pending row's address (None: now); the screen shows it on Resend.
+            pending = sorted({r["email"] for r in rows if r.get("status") == "pending" and r.get("email")})
+            after = await outbound_invites.available_at(db, actor=user, barn_id=resolve_barn_id(user), addresses=pending)
+            for row in rows:
+                row["mail_available_at"] = after.get(row.get("email")) if row.get("status") == "pending" else None
+            return rows
 
         @router.post("")
         async def create_invite_with_link(body: InviteCreate, request: Request,
@@ -150,15 +157,22 @@ def build_router(
                 "created_at": _iso(_now_utc()),
                 "sends": [],
             }
+            # R1: one mail to a typed address, counted before anything is written; given back if nothing goes.
+            claim = await outbound_invites.spend(db, actor=user, barn_id=invite_barn_id, address=email_l, kind="invite")
             from core.invitation_operations import reserve
-            await reserve(db, invite_barn_id, email_l, invite["id"])
-            await db.invites.insert_one(invite)
+            try:
+                await reserve(db, invite_barn_id, email_l, invite["id"])
+                await db.invites.insert_one(invite)
+            except BaseException:
+                await outbound_invites.release(db, claim)
+                raise
 
             accept_url = f"{base_url_from_request(request)}/accept-invite?token={raw_token}"
             mail = await mailer_send(
                 to=email_l,
                 subject=f"You're invited to {barn.get('name') or 'EquineSync'}",
                 template="onboarding_invite",
+                preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
                 variables={
                     "barn_name": barn.get("name") or "EquineSync",
                     "invitee_name": (body.full_name or email_l.split('@')[0]).strip() or "rider",
@@ -168,15 +182,18 @@ def build_router(
                     "ttl_days": ttl_days,
                 },
             )
+            if mail.get("status") == "error":
+                await outbound_invites.release(db, claim)   # the provider refused it: nothing went, nothing counts
             await db.invites.update_one(
                 barn_filter(user, {"id": invite["id"]}),
                 {"$push": {"sends": {"at": _iso(_now_utc()),
                                       "status": mail.get("status"),
                                       "id": mail.get("id")}}},
             )
-            from core.minor_communication import tell_guardians_of_invite
-            await tell_guardians_of_invite(db, email=email_l, barn_name=barn.get("name") or "EquineSync", send=mailer_send,
-                                           source={"kind": "invite", "id": invite["id"]})
+            if mail.get("status") != "error":   # R1: a refused send was given back; its guardian copies would go uncounted
+                from core.minor_communication import tell_guardians_of_invite
+                await tell_guardians_of_invite(db, email=email_l, barn_name=barn.get("name") or "EquineSync", send=mailer_send,
+                                               source={"kind": "invite", "id": invite["id"]})
             await track("invite.sent",
                         {"invite_id": invite["id"], "role": body.role,
                          "dev_mode": mail.get("dev", False)},
@@ -205,15 +222,21 @@ def build_router(
             expected = getattr(request.state, "editor_invite_version", None)
             if expected and commands.version({k: v for k, v in inv.items() if k not in RESPONSE_PROJECTION}) != expected:
                 raise HTTPException(409, "The invitation changed before the reminder could be sent.")
-            await commands.cas_fields(db.invites, scope, inv, {"token_hash": token_hash,
-                "expires_at": _iso(expires_at), "updated_at": _iso(_now_utc())})
-
-            barn = await find_barn_doc(db, inv.get("barn_id", "primary"), {"_id": 0, "name": 1}) or {}
-            accept_url = f"{base_url_from_request(request)}/accept-invite?token={raw_token}"
+            claim = await outbound_invites.spend(db, actor=user, barn_id=inv.get("barn_id"), address=inv["email"],
+                                                 kind="invite_resend")
+            try:   # everything up to the mail: a failure here sent nothing, so the send is given back
+                await commands.cas_fields(db.invites, scope, inv, {"token_hash": token_hash,
+                    "expires_at": _iso(expires_at), "updated_at": _iso(_now_utc())})
+                barn = await find_barn_doc(db, inv.get("barn_id", "primary"), {"_id": 0, "name": 1}) or {}
+                accept_url = f"{base_url_from_request(request)}/accept-invite?token={raw_token}"
+            except BaseException:
+                await outbound_invites.release(db, claim)
+                raise
             mail = await mailer_send(
                 to=inv["email"],
                 subject=f"Reminder: your invitation to {barn.get('name') or 'EquineSync'}",
                 template="onboarding_invite",
+                preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
                 variables={
                     "barn_name": barn.get("name") or "EquineSync",
                     "invitee_name": (inv.get("full_name") or inv["email"].split('@')[0]),
@@ -223,6 +246,8 @@ def build_router(
                     "ttl_days": ttl_days,
                 },
             )
+            if mail.get("status") == "error":
+                await outbound_invites.release(db, claim)
             await db.invites.update_one(
                 scope,
                 {"$push": {"sends": {"at": _iso(_now_utc()),
@@ -230,9 +255,10 @@ def build_router(
                                       "id": mail.get("id"),
                                       "resend": True}}},
             )
-            from core.minor_communication import tell_guardians_of_invite
-            await tell_guardians_of_invite(db, email=inv["email"], barn_name=barn.get("name") or "EquineSync", send=mailer_send,
-                                           source={"kind": "invite", "id": invite_id})
+            if mail.get("status") != "error":   # R1: as on create
+                from core.minor_communication import tell_guardians_of_invite
+                await tell_guardians_of_invite(db, email=inv["email"], barn_name=barn.get("name") or "EquineSync", send=mailer_send,
+                                               source={"kind": "invite", "id": invite_id})
             await track("invite.resent", {"invite_id": invite_id}, user["id"])
             out = await db.invites.find_one(scope, RESPONSE_PROJECTION)
             if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
@@ -495,11 +521,13 @@ def build_router(
             if body.role not in roles: raise HTTPException(400, "Invalid role")
             if await db.invites.find_one(barn_filter(user, {"email": body.email.lower(), "status": "pending"})):
                 raise HTTPException(409, "An invite for this email is already pending. Review that invitation.")
+            await outbound_invites.check(db, actor=user, barn_id=resolve_barn_id(user), address=body.email.lower(), kind="invite")
 
         command_router = APIRouter()
         commands.register_command(command_router, db=db, get_current_user=get_current_user, action="staff-invite", model=InviteCreate,
                                   execute=commands.legacy_execute(create_invite_with_link, with_request=True), preflight=invite_setup_preflight,
-                                  data_fields={"email", "full_name", "role", "message"})
+                                  data_fields={"email", "full_name", "role", "message"},
+                                  refused_before_write=(outbound_invites.LimitReached,))
         from core import recovery_workspace as workspace
         from core.editor_commands import register_editor_command
 
@@ -528,11 +556,25 @@ def build_router(
                     if parsed.role not in roles: raise HTTPException(422, "Invalid role")
                     if _is_trainer(user) and parsed.role not in TRAINER_INVITABLE_ROLES: raise HTTPException(403, "Trainers invite clients; management invites staff.")
                     if await db.invites.find_one(barn_filter(user, {"email": parsed.email.lower(), "status": "pending"})): raise HTTPException(409, "An invitation is already pending. Review that invitation.")
-                elif not await db.invites.find_one({**_invite_scope(user, parsed.target_id), "status": "pending"}): raise HTTPException(404, "No current pending invitation found.")
+                    await outbound_invites.check(db, actor=user, barn_id=resolve_barn_id(user), address=parsed.email.lower(), kind="invite")
+                else:
+                    target = await db.invites.find_one({**_invite_scope(user, parsed.target_id), "status": "pending"}, {"_id": 0, "email": 1, "barn_id": 1})
+                    if not target: raise HTTPException(404, "No current pending invitation found.")
+                    if action == "resend":   # R1: an ordinary refusal comes back as the receipt's fixed words
+                        await outbound_invites.check(db, actor=user, barn_id=target.get("barn_id"), address=target.get("email") or "", kind="invite_resend")
             async def execute(parsed, request, user, context, base, request_id):
                 if action == "create":
-                    await preflight(parsed, user, context, base)
-                    return await create_invite_with_link(parsed, request, user)
+                    try:
+                        await preflight(parsed, user, context, base)   # its limit check only reads
+                        return await create_invite_with_link(parsed, request, user)
+                    except outbound_invites.LimitReached as refusal:
+                        # R1: another send spent the budget after the framework's own preflight, so this re-run's check,
+                        # or the spend in create_invite_with_link (before the reservation and the invitation), refused.
+                        # Nothing was saved: the receipt reads as refused, with the limit's fixed words, never held (#1454).
+                        from core.editor_commands import ModuleActionNotApplied
+                        raise ModuleActionNotApplied({"actor_id": user["id"], "barn_id": resolve_barn_id(user), "request_id": request_id,
+                            "action": action, "subject_id": context["subject_id"], "target_id": None,
+                            "effect": "not_recorded"}, refusal.detail) from refusal
                 # Only reads; a refusal here (another manager withdrew it, the list changed) saved nothing. Its text is
                 # stored on the receipt and shown, so a refusal added here must be fixed text naming no one.
                 try:
@@ -548,9 +590,18 @@ def build_router(
                     raise ModuleActionNotApplied({"actor_id": user["id"], "barn_id": resolve_barn_id(user), "request_id": request_id,
                         "action": action, "subject_id": context["subject_id"], "target_id": parsed.target_id,
                         "effect": "not_recorded"}, refusal.detail) from refusal
-                # From here resend_invite and revoke_invite write and send mail, so any refusal in them stays held.
+                # From here resend_invite and revoke_invite write and send mail, so any refusal in them stays held, except
+                # the invitation mail limit, which resend_invite raises before it writes anything.
                 request.state.editor_invite_version = commands.version(target)
-                result = await (resend_invite(parsed.target_id, request, user) if action == "resend" else revoke_invite(parsed.target_id, request, user))
+                try:
+                    result = await (resend_invite(parsed.target_id, request, user) if action == "resend" else revoke_invite(parsed.target_id, request, user))
+                except outbound_invites.LimitReached as refusal:
+                    # R1: spent by another send between the check above and this one. resend_invite spends before it writes
+                    # anything, so nothing was saved: the receipt reads as refused, with the limit's fixed words.
+                    from core.editor_commands import ModuleActionNotApplied
+                    raise ModuleActionNotApplied({"actor_id": user["id"], "barn_id": resolve_barn_id(user), "request_id": request_id,
+                        "action": action, "subject_id": context["subject_id"], "target_id": parsed.target_id,
+                        "effect": "not_recorded"}, refusal.detail) from refusal
                 return {"id": parsed.target_id, **result}
             def projection(result):
                 ack = {"id": result["id"]}

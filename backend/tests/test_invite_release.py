@@ -126,6 +126,9 @@ def test_a_refusal_inside_resend_once_it_started_stays_held(client, db, monkeypa
 
 
 def test_a_refusal_after_the_resend_wrote_stays_held(client, db, monkeypatch):
+    # The mail must go for the guardian step to run (R1: copies follow only a send that wasn't refused). With
+    # conftest's placeholder key the provider refuses it, so blank the key: the mailer then logs and reports dev_logged.
+    monkeypatch.setenv("RESEND_API_KEY", "")
     from core import minor_communication
     async def refuse(*args, **kwargs):
         raise HTTPException(409, "after the email")

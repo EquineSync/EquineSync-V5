@@ -56,6 +56,45 @@ test("a pending invitation can be sent again or withdrawn; an accepted one canno
   expect(screen.getByRole("option", { name: "Groom" })).toBeInTheDocument();
 });
 
+// Reliability R1 (13 Nov 2026): an address that has had its invitation mail for today says when it can be sent again
+// (the server's instant, shown in the person's own zone) and holds Send again until then; one whose time has passed doesn't.
+test("a pending invitation at its daily mail limit says when it can be sent again", async () => {
+  mockUser = { id: "m1", role: "barn_manager", barn_id:"barn" };
+  const later = new Date(Date.now() + 2 * 3600 * 1000).toISOString(), earlier = new Date(Date.now() - 60 * 1000).toISOString();
+  api.get.mockImplementation(async url => ({ data: url.startsWith("/editor-sources/") ? {source_version:"v1"} : [
+    { id: "i1", email: "a@example.com", role: "horse_owner", status: "pending", created_at: "2026-10-05T10:00:00Z", mail_available_at: later },
+    { id: "i3", email: "c@example.com", role: "horse_owner", status: "pending", created_at: "2026-10-05T10:00:00Z", mail_available_at: earlier },
+  ] }));
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  expect(await screen.findByTestId("add-people-send-again-after-i1")).toHaveTextContent(/^You can send again after .+\.$/);
+  await waitFor(() => expect(screen.getByTestId("add-people-revoke-i1")).toBeEnabled());
+  expect(screen.getByTestId("add-people-resend-i1")).toBeDisabled();
+  expect(screen.getByTestId("add-people-resend-i3")).toBeEnabled();
+  expect(screen.queryByTestId("add-people-send-again-after-i3")).not.toBeInTheDocument();
+});
+
+// Reliability R1 (13 Nov 2026): a create the server refused before writing anything (another send took the last of the
+// day's invitation mail) is released on the screen with the limit's words, not left "awaiting a verified receipt".
+test("a create refused by the invitation mail limit is released with the limit's words", async () => {
+  mockUser = { id: "m1", role: "barn_manager", barn_id:"barn" };
+  const words = "You've sent 50 invitation emails in the last 24 hours. You can send more later.";
+  api.post.mockImplementation(async (url, b) => ({ data: url.endsWith("/workspace_invite/create")
+    ? { state: "rejected", request_id: b.request_id, adapter: "workspace_invite", action: "create",
+        rejection_code: "module_action_not_applied", requires_source_review: true, message: words }
+    : { state: "completed", request_id: b.request_id, result: { id: "x" } } }));
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  await waitFor(() => expect(screen.getByTestId("add-people-name")).toBeEnabled());
+  const listReads = () => api.get.mock.calls.filter(([url]) => url === "/invites").length;
+  const before = listReads();
+  await userEvent.type(screen.getByTestId("add-people-email"), "late@example.com");
+  await userEvent.click(screen.getByTestId("add-people-send"));
+  expect(await screen.findByText(words)).toBeInTheDocument();
+  expect(screen.queryByText(/awaiting a verified receipt/)).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("add-people-send")).toBeEnabled());
+  expect(screen.getByTestId("add-people-email")).toHaveValue("late@example.com");   // kept, to send later
+  await waitFor(() => expect(listReads()).toBeGreaterThan(before));
+});
+
 // Barn owners have no Staff menu entry (their menu and home are pinned), so this is their way to /staff.
 test.each(["admin", "barn_owner", "barn_manager"])("%s gets a link to Staff", async (role) => {
   mockUser = { id: "m1", role, barn_id:"barn" };

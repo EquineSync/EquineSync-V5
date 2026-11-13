@@ -3,8 +3,11 @@ import { useAuth } from "../context/AuthContext";
 import { activeBarn, api } from "../lib/api";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 import useProtectedDraft from "./useProtectedDraft";
+import { inviteLimitWords } from "../lib/sendAgainAfter";
 
 export const operationError = (error, fallback = "The action could not be confirmed. Keep this draft and check its receipt.") => {
+  const limited = inviteLimitWords(error);   // R1: a capped invitation mail names when sending can start again
+  if (limited) return limited;
   const detail = error?.response?.data?.detail;
   const message = typeof detail === "string" ? detail : detail?.message;
   return (typeof message === "string" && message) || (typeof error?.message === "string" && error.message) || fallback;

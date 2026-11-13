@@ -241,7 +241,10 @@ def test_the_database_refuses_a_second_brought_across_change_for_one_merge(clien
     db.care_instruction_changes.insert_one({**row, "version": 90})
     with pytest.raises(DuplicateKeyError):
         db.care_instruction_changes.insert_one({**row, "version": 91})
+    with pytest.raises(DuplicateKeyError):                                # nor in another barn (cic_merge_once_any_barn)
+        db.care_instruction_changes.insert_one({**row, "barn_id": "barn_next", "version": 1})
     db.care_instruction_changes.insert_one({**row, "source": "care_plan_change", "version": 92})   # other sources: free
+    db.care_instruction_changes.insert_one({**row, "source_id": "m2", "barn_id": "barn_next", "version": 2})   # another merge
 
 
 @pytest.mark.parametrize("pass_size", [1, 50], ids=["a_row_a_pass", "one_pass"])
@@ -363,7 +366,7 @@ def test_a_kept_horse_that_moves_barns_before_the_record_still_gets_the_plan_rec
     made = client.post("/api/horses/h_main/merge", headers=_headers(),
                        json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
     run_id = made.json()["run"]["id"]
-    assert _where(db) == {c: ["h_main"] for c in PAIR}                  # history current here, so no record yet
+    assert _where(db) == {c: ["h_main"] for c in PAIR}                  # the unit moved; the record step failed once
     assert db.care_instruction_changes.count_documents({"source": "merge_care_plan"}) == 0
     db.barns.insert_one({"id": "barn_next", "name": "Next Barn", "status": "active", "timezone": "America/Denver"})
     db.horses.update_one({"id": "h_main"}, {"$set": {"barn_id": "barn_next",
@@ -654,3 +657,18 @@ def test_a_database_blip_while_recording_does_not_count_towards_giving_up(client
 
 
 RECORD_BLIPS = run_module.RECORD_TRIES   # as many blips as failures it takes to give up: still recorded
+
+
+def test_a_store_that_cannot_build_the_cross_barn_backstop_still_takes_care_changes(client, isolated_app_database):
+    """cic_merge_once_any_barn is a backstop: where two merge_care_plan changes already share a merge, building it fails,
+    and that is logged, never a failed care-instruction write."""
+    db = isolated_app_database
+    _seed(db)
+    db.care_instruction_changes.drop()                                    # as a store made before the index existed
+    db.care_instruction_changes.insert_many([{"horse_id": "h_main", "barn_id": BARN, "source": "merge_care_plan",
+                                              "source_id": "m_twice", "version": 70},
+                                             {"horse_id": "h_main", "barn_id": "barn_before", "source": "merge_care_plan",
+                                              "source_id": "m_twice", "version": 1}])
+    _change(client, "h_dup", "3 qt")                                     # recorded, with the index build failing
+    names = [i["name"] for i in db.care_instruction_changes.list_indexes()]
+    assert "cic_merge_once_any_barn" not in names and "cic_merge_once" in names
