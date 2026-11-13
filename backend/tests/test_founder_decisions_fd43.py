@@ -165,7 +165,10 @@ def test_the_plan_reader_rule():
     for manager in (MANAGER, {**OTTO, "role": "barn_owner"}):
         row, plan, own = resolve(manager)
         assert row["id"] == "barn-1" and plan["id"] == "sub-barn" and own is False
-    for user in (OTTO, RIDER, PARENT, GROOM, TRAINER_A):
+    with pytest.raises(Exception) as ageless:                                 # a rider with no age on record
+        resolve(RIDER)
+    assert ageless.value.status_code == 403
+    for user in (OTTO, {**RIDER, "minor_status": "adult"}, PARENT, GROOM, TRAINER_A):
         row, plan, own = resolve(user)
         assert own is True and row["id"] == personal_workspace_id(user) != "barn-1"
         assert plan is None and not row.get("stripe_customer_id")          # nothing of the barn's reaches them

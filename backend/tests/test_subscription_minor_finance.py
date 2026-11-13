@@ -78,6 +78,21 @@ def test_adult_management_keeps_existing_subscription_read_with_provider_ids_red
 
 @pytest.mark.parametrize("role", ["parent", "rider", "groom"])
 def test_unrelated_adult_role_does_not_gain_facility_subscription_access(role):
+    """Since 13 Nov 2026 they read their own account, never the facility's (routes.subscriptions._billing_account).
+    The account looked up is their own; the plan this store hands back is billed to barn-a, not to them, so none of
+    it is shown."""
+    from core.billing_workspace import personal_workspace_id
     response, calls = request(role, "adult", "GET", "/subscriptions/me")
+    assert response.status_code == 200
+    assert response.json()["subscription"] is None and response.json()["account"]["scope"] == "own"
+    for facility_fact in ("9900", "starter", "must-not-project"):
+        assert facility_fact not in response.text
+    assert calls[0] == ("barns", {"id": personal_workspace_id({"id": "synthetic-account"})})
+    assert [name for name, _ in calls] == ["barns", "subscriptions"]
+
+
+@pytest.mark.parametrize("role", ["parent", "rider", "groom", "trainer", "service_provider"])
+def test_unrelated_adult_role_cannot_open_the_facilitys_portal(role):
+    response, calls = request(role, "adult", "POST", "/subscriptions/customer-portal", {"origin_url": "http://isolated"})
     assert response.status_code == 403
-    assert [name for name, _ in calls] == ["barns"]
+    assert response.json() == {"detail": "Owner / Barn Manager access required"}
