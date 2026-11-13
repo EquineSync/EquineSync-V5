@@ -325,3 +325,33 @@ def test_a_database_failure_on_a_later_budget_still_returns_what_was_recorded(_r
             await client.drop_database(os.environ["DB_NAME"] + "_oi2")
             client.close()
     asyncio.run(check())
+
+
+@pytest.mark.requires_mongo
+def test_an_editor_create_refused_by_its_own_re_check_is_refused_not_held(_require_mongo, monkeypatch):
+    """The other window: the framework's preflight saw room, then the budget went before execute re-runs that check.
+    The re-run's refusal also reads as refused, never held."""
+    import httpx
+    from core import outbound_invites as oi
+    from test_onboarding_recovery_commands import actor, run_db, setup_app
+    from test_workspace_editor_commands import command, source
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    calls = []
+
+    async def second_check_refuses(*_a, **_k):   # first call: the framework's preflight; second: execute's re-run
+        calls.append(1)
+        if len(calls) >= 2:
+            raise oi.LimitReached("person", 50, 600)
+    monkeypatch.setattr(oi, "check", second_check_refuses)
+
+    async def check(db):
+        user = actor()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_app(db, user)), base_url="http://test") as c:
+            made = await c.post("/editor-commands/workspace_invite/create", json=command(
+                "workspace_invite", user["barn_id"], {"email": UNKNOWN, "role": "horse_owner"},
+                await source(c, "workspace_invite", user["barn_id"]), request="workspace-request-p1"))
+            assert made.status_code == 200, made.text
+            body = made.json()
+            assert body["state"] == "rejected" and body["rejection_code"] == "module_action_not_applied", body
+            assert len(calls) == 2 and await db.invites.count_documents({}) == 0
+    run_db(check)

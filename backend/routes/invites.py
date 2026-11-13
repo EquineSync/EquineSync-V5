@@ -562,13 +562,13 @@ def build_router(
                         await outbound_invites.check(db, actor=user, barn_id=target.get("barn_id"), address=target.get("email") or "", kind="invite_resend")
             async def execute(parsed, request, user, context, base, request_id):
                 if action == "create":
-                    await preflight(parsed, user, context, base)
                     try:
+                        await preflight(parsed, user, context, base)   # its limit check only reads
                         return await create_invite_with_link(parsed, request, user)
                     except outbound_invites.LimitReached as refusal:
-                        # R1: another send spent the budget after the check above. create_invite_with_link spends before
-                        # it writes anything (the reservation and the invitation come after), so nothing was saved: the
-                        # receipt reads as refused, with the limit's fixed words, never held (the #1454 rule).
+                        # R1: another send spent the budget after the framework's own preflight, so this re-run's check,
+                        # or the spend in create_invite_with_link (before the reservation and the invitation), refused.
+                        # Nothing was saved: the receipt reads as refused, with the limit's fixed words, never held (#1454).
                         from core.editor_commands import ModuleActionNotApplied
                         raise ModuleActionNotApplied({"actor_id": user["id"], "barn_id": resolve_barn_id(user), "request_id": request_id,
                             "action": action, "subject_id": context["subject_id"], "target_id": None,
