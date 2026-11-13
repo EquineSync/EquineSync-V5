@@ -25,12 +25,14 @@ from fastapi.testclient import TestClient
 from test_ai_draft_pipeline import app_for
 from test_ai_lesson_prep import DB
 
-MISSING = [None, "", "   "]
+# A status that was never recorded. "absent" means no subscription_status key at all.
+MISSING = [None, "", "absent"]
+MISSING_IDS = ["none", "empty", "absent"]
 
 
-def _provider(status, *, plan=pe.PROVIDER_PREMIUM_PLAN, present=True):
-    user = {"id": "p1", "role": "farrier", "subscription_plan_code": plan}
-    if present:
+def _provider(status, *, plan=pe.PROVIDER_PREMIUM_PLAN, plan_field="subscription_plan_code"):
+    user = {"id": "p1", "role": "farrier", plan_field: plan}
+    if status != "absent":
         user["subscription_status"] = status
     return user
 
@@ -41,12 +43,46 @@ def _resolve(db, user):
 
 # --- Provider Premium -----------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("status", MISSING)
+@pytest.mark.parametrize("status", MISSING, ids=MISSING_IDS)
 def test_a_premium_plan_code_with_no_status_on_the_user_row_is_not_premium(status):
-    for present in (True, False):
-        got = _resolve(DB(), _provider(status, present=present))
-        assert got["premium"] is False and got["plan_code"] == pe.PROVIDER_FREE_PLAN, (status, present)
-        assert got["capabilities"]["client_invites"] != pe.STATE_GRANTED
+    got = _resolve(DB(), _provider(status))
+    assert got["premium"] is False and got["plan_code"] == pe.PROVIDER_FREE_PLAN, status
+    assert got["capabilities"]["client_invites"] != pe.STATE_GRANTED
+
+
+def test_a_blank_status_on_the_user_row_is_still_not_premium():
+    # Unchanged behaviour, pinned: a whitespace-only status was already refused before (it normalises to "").
+    assert _resolve(DB(), _provider("   "))["premium"] is False
+
+
+@pytest.mark.parametrize("status", MISSING, ids=MISSING_IDS)
+def test_a_plan_carried_only_by_membership_tier_with_no_status_is_not_premium(status):
+    assert _resolve(DB(), _provider(status, plan_field="membership_tier"))["premium"] is False
+
+
+def test_a_plan_carried_only_by_membership_tier_with_an_active_status_is_premium():
+    assert _resolve(DB(), _provider("active", plan_field="membership_tier"))["premium"] is True
+
+
+def _canceled_premium_subscription():
+    db = DB()
+    db.subscriptions.rows = [{"id": "s1", "owner_user_id": "p1", "plan_tier_code": pe.PROVIDER_PREMIUM_PLAN,
+                              "status": "canceled", "updated_at": RECENT}]
+    return db
+
+
+@pytest.mark.parametrize("status", MISSING, ids=MISSING_IDS)
+def test_a_status_less_user_row_does_not_override_a_canceled_premium_subscription(status):
+    """resolve_provider_entitlements lets the user row replace an inactive subscriptions result only when the user
+    row is active. Before, a status-less user row counted as active and turned a canceled subscription into Premium."""
+    got = _resolve(_canceled_premium_subscription(), _provider(status))
+    assert got["premium"] is False
+    assert got["source"] == "subscriptions" and got["subscription_status"] == "canceled", got
+
+
+def test_an_active_user_row_still_overrides_a_canceled_premium_subscription():
+    # The case that branch exists for: a recorded active status on the user row takes over.
+    assert _resolve(_canceled_premium_subscription(), _provider("active"))["premium"] is True
 
 
 def test_a_recorded_active_status_on_the_user_row_still_grants_premium():
@@ -58,13 +94,13 @@ def test_a_premium_subscription_row_with_no_status_still_reads_active():
     db = DB()
     db.subscriptions.rows = [{"id": "s1", "owner_user_id": "p1", "plan_tier_code": pe.PROVIDER_PREMIUM_PLAN,
                               "updated_at": RECENT}]   # no status recorded
-    got = _resolve(db, _provider(None, plan=None, present=False))
+    got = _resolve(db, _provider("absent", plan=None))
     assert got["premium"] is True and got["source"] == "subscriptions"
 
 
 # --- The owner plan for the AI horse week ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("status", [None, "", "absent"])
+@pytest.mark.parametrize("status", MISSING, ids=MISSING_IDS)
 def test_an_owner_plan_code_with_no_status_on_the_user_row_may_not_ask(on, status):  # noqa: F811
     db, extractor, client = horse_week_world(plan="individual_owner", status=None if status == "absent" else status)
     if status == "absent":
