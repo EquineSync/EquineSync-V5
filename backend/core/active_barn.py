@@ -26,6 +26,11 @@ NOT_A_MEMBER = "You are not a member of that barn"
 _MEMBERSHIPS = "account_memberships"
 
 
+def _role_of(row: Dict[str, Any]) -> str:
+    role = row.get("role")
+    return role.strip() if isinstance(role, str) else ""
+
+
 async def _other_memberships(db, user: Dict[str, Any], *, strict: bool = False) -> List[Dict[str, Any]]:
     """Active facility memberships outside the home barn, one per barn. ``strict`` raises a failed read instead of
     answering none, for a caller that must not present a partial list as complete."""
@@ -47,6 +52,10 @@ async def _other_memberships(db, user: Dict[str, Any], *, strict: bool = False) 
         # A pending, rejected or otherwise not-current role is not membership (missing reads active).
         if str(row.get("role_status") or "active").strip().lower() != "active":
             continue
+        # A membership with no role is not one the person can act in (lead, 13 Nov 2026): no fallback to the home
+        # role, which would carry home powers (management, say) into this barn. No writer on main makes such a row.
+        if not _role_of(row):
+            continue
         out.setdefault(barn_id, row)
     return [{**row, "barn_id": barn_id} for barn_id, row in out.items()]
 
@@ -65,7 +74,7 @@ async def apply_active_barn(db, user: Dict[str, Any], requested: Optional[str]) 
     if not membership:
         raise HTTPException(status_code=403, detail=NOT_A_MEMBER)
     user["barn_id"] = requested
-    user["role"] = membership.get("role") or user.get("role")
+    user["role"] = _role_of(membership)   # never the home role: a row with none is not a membership (above)
     user["workspace"] = "barn"
     user["active_membership_id"] = membership.get("id")
 
