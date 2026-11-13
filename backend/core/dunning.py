@@ -192,13 +192,13 @@ def _fee_to_assess(sub: Dict[str, Any], stage: str) -> bool:
 
 
 def _fee_reservation(sub: Dict[str, Any], debt: str, now: datetime) -> Optional[Dict[str, Any]]:
-    """The reservation this sync may write, or None while another sync's stands for the same debt.
+    """The reservation this sync may write, or None while another sync's stands.
 
-    A reservation older than ``FEE_ASSESSING_STALE``, unreadable, or left by an earlier debt of this subscription is
-    taken over: the write that takes it is a compare-and-set on the reservation as read, so two syncs cannot both
-    take it."""
+    A reservation older than ``FEE_ASSESSING_STALE`` (which any left by an earlier debt of this subscription is, a
+    debt being 30 days old before a fee is due) or unreadable is taken over: the write that takes it is a
+    compare-and-set on the reservation as read, so two syncs cannot both take it."""
     held = sub.get("dunning_fee_assessing")
-    if isinstance(held, dict) and held.get("debt") == debt:
+    if isinstance(held, dict):
         try:
             if now - datetime.fromisoformat(str(held.get("at")).replace("Z", "+00:00")) < FEE_ASSESSING_STALE:
                 return None

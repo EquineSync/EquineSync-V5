@@ -1508,6 +1508,48 @@ def test_a_reservation_taken_over_while_stripe_was_asked_records_nothing_under_t
     assert row["dunning_fee_assessing"]["token"] == "the sync that took it over" and _stripe().items_made == 1
 
 
+def test_a_sync_that_read_the_row_before_the_fee_was_recorded_does_not_assess_it_again(monkeypatch):
+    """Two syncs read the row with no fee and no reservation. The first reserves, records the fee and clears its
+    reservation, so the reservation reads as it did before. The second's write also requires that no fee is
+    recorded: it must not reserve again and write over what the first recorded (the item may since have moved onto
+    a Checkout)."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    row, real = db.subscriptions.rows[0], dunning._fee_reservation
+
+    def read_and_then_the_first_sync_finishes(sub, debt, now):
+        mine = real(sub, debt, now)
+        row.update(dunning_fee_cents=FEE, dunning_fee_invoice_item_id="ii_the_first_syncs", dunning_fee_assessing=None)
+        return mine
+    monkeypatch.setattr(dunning, "_fee_reservation", read_and_then_the_first_sync_finishes)
+    _at(db, 46)
+    assert row["dunning_stage"] == dunning.STAGE_SUSPENDED                # the stage is still written
+    assert row["dunning_fee_invoice_item_id"] == "ii_the_first_syncs" and row["dunning_fee_assessing"] is None
+    assert _stripe().items_made == 0
+
+
+def test_a_reservation_taken_while_a_settle_was_reading_stripe_stops_that_settle(monkeypatch):
+    """The settle read the row before the reservation existed and judged the debt from Stripe; the tick reserved
+    the fee meanwhile. The settle's write is on the reservation as it read it, so it does not commit."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    _at(db, 40, "canceled")
+    old, real = db.subscriptions.rows[0], dunning._debt_settled
+
+    async def the_tick_reserves_the_fee_meanwhile(_db, sub):
+        settled = await real(_db, sub)
+        old["dunning_fee_assessing"] = {"token": "the tick's", "at": START.isoformat(), "debt": old["dunning_started_at"]}
+        return settled
+    monkeypatch.setattr(dunning, "_debt_settled", the_tick_reserves_the_fee_meanwhile)
+    _stripe().invoice_facts["in_sub_dunning_1_1"]["status"] = "paid"
+    assert asyncio.run(dunning.settle_if_paid(db, "sub_dunning_1")) is False
+    assert old["dunning_ended_owing"] is True and old["dunning_fee_assessing"]["token"] == "the tick's"
+
+
 def test_a_reservation_left_by_an_earlier_debt_does_not_hold_this_one(monkeypatch):
     """A reservation names its debt. One left on the row by an earlier debt of the same subscription (the process
     died, and the plan then recovered) is not this debt's: a debt paid before its own suspended day settles, and
@@ -2271,7 +2313,11 @@ def _pay_on_this_checkout(db, name):
     return claim
 
 
-@pytest.mark.parametrize("plan_row, fee_only", [("canceled", False), ("active", True), (None, True)])
+@pytest.mark.parametrize("plan_row, fee_only", [
+    ({"status": "canceled"}, False), ({"status": "active"}, True), (None, True),
+    # A unit pin, not a state the product reaches: the session's live plan counts by this rule alone, here with a
+    # row the barn-wide check (``_barn_has_live_plan``, same customer only) would pass over.
+    ({"status": "active", "stripe_customer_id": "cus_another"}, True)])
 def test_a_fee_left_by_a_checkout_goes_alone_only_while_that_checkouts_plan_stands(monkeypatch, plan_row, fee_only):
     """#960 finding 3 (CodeRabbit; lead, 13 Nov 2026). A completed Checkout charged part of the fee and created a
     plan. The claim took "that session has a subscription id" to mean the barn has a plan, and a session keeps that
@@ -2281,7 +2327,7 @@ def test_a_fee_left_by_a_checkout_goes_alone_only_while_that_checkouts_plan_stan
     asyncio.run(dunning.attach_checkout_fee(db, _claim(db), "cs_1"))
     _session("cs_1", "complete", "paid", fee_charged=2500, subscription="sub_new")
     if plan_row:
-        db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", status=plan_row))
+        db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_new", **plan_row))
     claim = _claim(db)
     assert claim["fee_only"] is fee_only and claim["line_item"]["price_data"]["unit_amount"] == 2500
 
