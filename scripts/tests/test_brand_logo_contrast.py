@@ -315,34 +315,59 @@ class SvgContrastTests(unittest.TestCase):
                     self.assertEqual(main(["file", str(path), "#000000"]), 2)
 
     def test_a_tile_that_is_dark_only_under_the_ink_is_refused(self):
-        # A near-white ink on a white page, given a dark backing exactly where it sits: the
-        # per-pixel judging would read about 19:1 for something that shows at about 1:1.
-        ink = '<rect x="10" y="40" width="80" height="20" fill="#F8F8F8"/>'
+        # A near-white ink on a white page, given a dark backing exactly where it sits: judged
+        # pixel by pixel it would read about 19:1 for something that shows at about 1:1. Every
+        # case puts an edge in the rendered tile, however the SVG spells it.
+        band_ink = '<rect x="10" y="40" width="80" height="20" fill="#F8F8F8"/>'
         tile = '<rect x="0" y="0" width="100" height="100" fill="url(#g)" data-field="tile"/>'
 
         def gradient(stops, attrs=""):
             return (f'<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"{attrs}>'
                     + "".join(f'<stop offset="{o}" stop-color="{c}"/>' for o, c in stops)
                     + "</linearGradient></defs>")
-        band = [(0, "#FFFFFF"), (0.4, "#FFFFFF"), (0.4, "#000000"), (0.6, "#000000"), (0.6, "#FFFFFF"), (1, "#FFFFFF")]
+        white, black = "#FFFFFF", "#000000"
+        band = [(0, white), (0.4, white), (0.4, black), (0.6, black), (0.6, white), (1, white)]
         cases = {
-            "a hard-stopped band": gradient(band) + tile + ink,
+            "a hard-stopped band": gradient(band) + tile + band_ink,
+            "a dark end stopped short": (gradient([(0.2, black), (0.2, white)]) + tile
+                                         + '<rect x="0" y="0" width="100" height="20" fill="#F8F8F8"/>'),
             "a pattern": ('<defs><pattern id="g" width="100" height="100" patternUnits="userSpaceOnUse">'
                           '<rect width="100" height="100" fill="#FFFFFF"/><rect y="40" width="100" height="20" '
-                          'fill="#000000"/></pattern></defs>' + tile + ink),
-            "a repeating gradient": gradient([(0, "#FFFFFF"), (1, "#000000")], ' spreadMethod="reflect"') + tile + ink,
-            "an inherited gradient": ('<defs><linearGradient id="base"><stop offset="0" stop-color="#FFFFFF"/>'
-                                      '<stop offset="1" stop-color="#000000"/></linearGradient>'
-                                      '<linearGradient id="g" href="#base"/></defs>' + tile + ink),
-            "a styled stop": ('<defs><linearGradient id="g"><stop offset="0" stop-color="#FFFFFF"/>'
-                              '<stop offset="1" stop-color="#FFFFFF" style="stop-color:#000000"/></linearGradient></defs>'
-                              + tile + ink),
+                          'fill="#000000"/></pattern></defs>' + tile + band_ink),
+            "a reflected gradient, single-quoted": (
+                "<defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='50' gradientUnits='userSpaceOnUse' "
+                "spreadMethod='reflect'><stop offset='0' stop-color='#FFFFFF'/><stop offset='0.8' stop-color='#FFFFFF'/>"
+                "<stop offset='0.8' stop-color='#000000'/><stop offset='1' stop-color='#000000'/></linearGradient></defs>"
+                + tile + band_ink),
+            "a decoy gradient beside the pattern that renders": (
+                '<defs><linearGradient data-id="g"><stop offset="0" stop-color="#FFFFFF"/>'
+                '<stop offset="1" stop-color="#FFFFFF"/></linearGradient>'
+                "<pattern id='g' width='100' height='100' patternUnits='userSpaceOnUse'>"
+                '<rect width="100" height="100" fill="#FFFFFF"/><rect y="40" width="100" height="20" fill="#000000"/>'
+                "</pattern></defs>" + tile + band_ink),
+            "stops recoloured by CSS": (
+                '<defs><style>.d{stop-color:#000000}</style><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">'
+                '<stop offset="0" stop-color="#FFFFFF"/><stop offset="0.4" stop-color="#FFFFFF"/>'
+                '<stop offset="0.4" stop-color="#FFFFFF" class="d"/><stop offset="0.6" stop-color="#FFFFFF" class="d"/>'
+                '<stop offset="0.6" stop-color="#FFFFFF"/><stop offset="1" stop-color="#FFFFFF"/>'
+                "</linearGradient></defs>" + tile + band_ink),
         }
         for name, body in cases.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as folder:
                 path = self.write_svg(folder, body)
-                with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                err = io.StringIO()
+                with redirect_stderr(err), redirect_stdout(io.StringIO()):
                     self.assertEqual(main(["file", str(path), "#FFFFFF"]), 2)
+                self.assertIn("neighbouring pixels", err.getvalue())
+
+    def test_a_smooth_gradient_is_judged_not_refused(self):
+        # The steepest gradient a file could carry over its whole height still passes the
+        # smoothness check: black to white over a 1024px render is a quarter level a pixel.
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write_svg(folder, self.GRADIENT.format(a="") + '<rect x="10" y="5" width="80" height="10" '
+                                                                       'fill="#FFFFFF"/>')
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["file", str(path), "#000000"]), 0)
 
     def test_edges_are_not_smoothed(self):
         # A circle has curved edges; rendered crisp it is exactly one colour.

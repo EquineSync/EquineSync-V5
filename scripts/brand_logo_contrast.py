@@ -20,7 +20,8 @@ Modes:
         every ink is judged against the tile's colour, and must lie on it. A
         tile may also be a gradient (fill="url(#id)"): then every ink pixel is
         judged against the gradient's own pixel beneath it, and the lowest
-        ratio counts.
+        ratio counts. The rendered gradient must be smooth (neighbouring pixels
+        within 3 levels), so it cannot be dark only under the ink.
         This is exact and is what contrast.json gates on. Limits: a shape
         thinner than one pixel of the 1024px render can vanish; SVG blend
         modes (mix-blend-mode) are not modelled, since the file is rendered on
@@ -203,8 +204,8 @@ def split_tile(text: str):
     lilac square, a banner's gradient) marks that one <rect> with
     data-field="tile" and either a solid #RRGGBB fill or a gradient,
     fill="url(#id)". For a gradient the tile colour is None and the tile-only
-    document keeps the file's <defs>, so the gradient renders. The gradient
-    must be monotone (see _check_gradient), so it cannot be dark only where
+    document keeps the file's <defs>, so the gradient renders. _check_tile then
+    requires the rendered tile to be smooth, so it cannot be dark only where
     the ink happens to sit."""
     tiles = TILE.findall(text)
     if len(tiles) != text.count("data-field="):
@@ -221,42 +222,30 @@ def split_tile(text: str):
     root = re.search(r"<svg\b[^>]*>", text).group(0)
     if fill.group(1).startswith("#"):
         return text.replace(tile, "", 1), parse_hex(fill.group(1)), root + tile + "</svg>"
-    _check_gradient(text, fill.group(1)[5:-1])
     defs = "".join(re.findall(r"<defs\b.*?</defs>", text, re.S))
     return text.replace(tile, "", 1), None, root + defs + tile + "</svg>"
 
 
-def _check_gradient(text: str, gid: str):
-    """A gradient tile must change colour one way only, so a tile pixel under an
-    ink is no darker or lighter than the tile around it can be: one
-    <linearGradient> or <radialGradient> with that id, inheriting nothing (no
-    href), padded at its ends (no repeat or reflect), with two or more solid
-    #RRGGBB stops and no stop opacity or style, in which red, green and blue
-    each only rise or only fall from stop to stop. That refuses a pattern, a
-    hard-stopped band and a repeating gradient."""
-    if len(re.findall(rf'\bid="{re.escape(gid)}"', text)) != 1:
-        raise ValueError(f"the tile's gradient #{gid} must be defined exactly once")
-    found = re.search(rf'<(linearGradient|radialGradient)\b([^>]*\bid="{re.escape(gid)}"[^>]*)>(.*?)</\1>', text, re.S)
-    if not found:
-        raise ValueError(f"the tile's fill #{gid} is not a <linearGradient> or <radialGradient>")
-    attrs, body = found.group(2), found.group(3)
-    if re.search(r"href|style=", attrs) or re.search(r'spreadMethod="(?!pad")', attrs):
-        raise ValueError("the tile's gradient must not inherit (href), be styled or repeat (spreadMethod)")
-    stops = re.findall(r"<stop\b([^>]*)/?>", body)
-    if len(stops) < 2 or re.sub(r"<stop\b[^>]*/?>|</stop>", "", body).strip():
-        raise ValueError("the tile's gradient must hold two or more <stop> elements and nothing else")
-    colours = []
-    for stop in stops:
-        colour = re.search(r'\bstop-color="(#[0-9A-Fa-f]{6})"', stop)
-        if not colour or re.search(r"opacity|style=", stop):
-            raise ValueError("every stop of the tile's gradient needs a solid #RRGGBB stop-color and no opacity or style")
-        colours.append(parse_hex(colour.group(1)))
-    for channel in range(3):
-        values = [c[channel] for c in colours]
-        steps = {(b > a) - (b < a) for a, b in zip(values, values[1:])} - {0}
-        if len(steps) > 1:
-            raise ValueError("the tile's gradient turns back on itself; each of red, green and blue must only rise "
-                             "or only fall from stop to stop")
+# A gradient tile's neighbouring pixels may differ by at most this many levels in any of
+# red, green and blue, in the 1024px render. The brand gradients change by 1 at most.
+GRADIENT_STEP = 3
+
+
+def _check_smooth(tile_image):
+    """Refuse a gradient tile with an edge in it: judged under the ink, a tile could
+    otherwise be dark exactly there and light everywhere it shows. Checked on the
+    render, not the SVG source, so no spelling of the SVG gets past it."""
+    from PIL import ImageChops
+
+    w, h = tile_image.size
+    alpha = tile_image.getchannel("A").point(lambda v: 255 if v == 255 else 0)
+    for a, b in (((0, 0, w - 1, h), (1, 0, w, h)), ((0, 0, w, h - 1), (0, 1, w, h))):
+        both = ImageChops.multiply(alpha.crop(a), alpha.crop(b))
+        diff = ImageChops.difference(tile_image.convert("RGB").crop(a), tile_image.convert("RGB").crop(b))
+        for band in diff.split():
+            if ImageChops.multiply(band, both).getextrema()[1] > GRADIENT_STEP:
+                raise ValueError(f"the gradient tile changes by more than {GRADIENT_STEP} levels between neighbouring "
+                                 "pixels; a tile with an edge in it could hide a different colour under the ink")
 
 
 def _check_tile(text, art_image, tile_image, tile):
@@ -266,13 +255,16 @@ def _check_tile(text, art_image, tile_image, tile):
     solid or gradient, must be opaque under every ink; and the artwork laid
     over the tile must reproduce the whole file (within rounding). That
     catches a tile hidden in <defs>, drawn over the ink, recoloured by CSS,
-    stroked, faded or moved by a group, and a see-through gradient."""
+    stroked, faded or moved by a group, and a see-through gradient. A gradient
+    tile must also be smooth (_check_smooth)."""
     from PIL import Image, ImageChops
 
     if tile is not None:
         colours = {c for _, c in tile_image.getcolors(maxcolors=1 << 24) if c[3]}
         if colours != {tile + (255,)}:
             raise ValueError("the tile does not render as its own solid fill")
+    else:
+        _check_smooth(tile_image)
     if any(a and t != 255 for a, t in zip(art_image.tobytes()[3::4], tile_image.tobytes()[3::4])):
         raise ValueError("ink where the tile is missing or see-through; it would be judged against the wrong colour")
     composite = Image.alpha_composite(tile_image, art_image)

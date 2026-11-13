@@ -51,9 +51,10 @@ founder approved darkening them on 11 Nov 2026, because the app's earlier Smoky 
 65% opacity measured 1.58:1 on white.
 
 On the Lilac Atmosphere gradient use mono dark, not on light: the on-light circuit lines are
-3.97:1 on its darker end as vectors, but 2.67:1 or less there at every horse height from 20
-to 64px except 60px, where thin lines are smoothed. Each gradient runs between two colours whose red, green and blue all move the
-same way, so measuring on both ends covers every colour between them.
+3.97:1 on its darker end as vectors, but at screen sizes, where thin lines are smoothed, they
+measure under 2.7:1 there at every horse height from 20 to 64px except 60px (where they land
+on whole pixels). Each gradient runs between two colours whose red, green and blue all move
+the same way, so measuring on both ends covers every colour between them.
 
 Don't put a dark-background version on a light background or the other way round, and
 don't recolour a file by hand. If none of these fits a background, make a new variation
@@ -171,7 +172,7 @@ URL. `scripts/build_brand_kit.py` draws them all from the same master, fonts and
 |---|---|---|
 | Colour tokens | `docs/brand/brand-colors.json` | Every approved colour and gradient: the guide's palette, gradients and status labels, the logo colours, and the app's text colours (inkMuted on light, lavender on navy, clay for warnings). `scripts/tests/test_brand_colors.py` checks it against the guide, the logo build and `frontend/tailwind.config.js` |
 | Gradient backgrounds | `backgrounds/sidebar-gradient.svg`, `frost-gradient.svg`, `lilac-atmosphere-gradient.svg`, each also as PNG at 1920×1080, 1080×1080 and 1080×1920 | The guide's colours, first colour at the top (the guide gives no direction; the tokens record it as `angle` 180). Which logo goes on each: under "Colour versions" above (Sidebar: on dark or mono white; Frost: on light or mono dark; Lilac Atmosphere: mono dark only). In code, use CSS gradients from the tokens rather than these images |
-| Profile pictures | `social/avatar-medallion.svg` and `-1080.png`, `-400.png`; `social/avatar-lilac.svg` and `-1080.png`, `-400.png` | Square, for LinkedIn, Instagram, Facebook and X. Both stay whole inside a circular crop: the medallion's ring reaches 42% of the side from the centre, and the corners of the lilac picture's horse reach 38%. Shown at 48px or less, the medallion's two-colour horse is under its 42px minimum, as with the app icon; the lilac picture's horse is one colour |
+| Profile pictures | `social/avatar-medallion.svg` and `-1080.png`, `-400.png`; `social/avatar-lilac.svg` and `-1080.png`, `-400.png` | Square, for LinkedIn, Instagram, Facebook and X. Both stay whole inside a circular crop: the medallion's ring reaches 42% of the side from the centre, and the corners of the lilac picture's horse reach 38%. The medallion's horse is 0.41 of the side, so shown smaller than about 100px (19.8px at 48px) its two-colour horse is under its 42px minimum, as with the app icon; the lilac picture's horse is one colour |
 | Cover banners | `social/linkedin-cover-1584x396`, `social/linkedin-company-cover-1128x191`, `social/x-header-1500x500`, `social/facebook-cover-1640x624`, each `.svg` and `.png` | The horizontal lockup and the tagline on the Sidebar gradient, with clear space, inside the part of the banner each platform leaves uncovered. The horse is one colour, Frost White, as in the email header: the platforms show a banner at about 40–50% of the file's width, where the two-colour horse would be under its 42px minimum, and the one-colour horse holds 3:1 from 20px. The build refuses a banner whose horse, at the width the platform shows it, is under 20px. The covered parts (the profile picture over the lower left; sides or top and bottom cropped on phones) and the shown widths are approximate, as the platforms showed them in November 2026: check before uploading |
 | Email signature | `email/signature.html`; its logo `frontend/public/brand/email/signature-lockup-512.png` (2× of 256px wide), source `email/signature-lockup.svg` | Copy the table in the HTML into a mail app's signature settings and replace the bracketed text. The logo is the on-light lockup on a white tile with a quarter-height margin, so it stays readable when a mail app paints the message dark; with images off, its alt text "EquineSync" shows. It loads from `https://www.equine-sync.com/brand/email/…`, so it works once a production deploy includes this file. The horse is 29.87px tall at 256px wide, above the on-light minimum of 27px. The table carries its own white background, so the text stays readable too; the link is inkMuted, underlined |
 | Logo usage sheet | `logo-usage-sheet.svg` (vector), `.png` (300 dpi) and `.pdf` | One US Letter page, landscape, summarising this README: the pieces, colour versions, the gradients, clear space, minimum sizes and what not to do. Every logo on it is at or above its minimum size, except the "Don't" examples, which are wrong on purpose. Its text is ink, inkMuted or clay on white, and Frost White or lavender on the Sidebar gradient: 5.36:1 or better, checked by the build. The PDF holds the 300 dpi image; print from the SVG for vector output |
@@ -260,9 +261,10 @@ here is rendered from the same paths and colours:
   A tile can also be a gradient (`fill="url(#id)"`, the kit's banners): then every ink
   pixel is judged against the gradient's own pixel beneath it, the lowest ratio counts, and
   the tile must still be opaque under every ink and reproduce the file with the artwork. The
-  gradient must change colour one way only (each of red, green and blue only rises or only
-  falls from stop to stop, solid stops, no repeat and no inherited stops), so it cannot be
-  dark just where the ink sits; a pattern or a hard-stopped band is refused.
+  rendered gradient must also be smooth: neighbouring pixels of the 1024px render may differ
+  by at most 3 levels in red, green or blue (the brand gradients change by 1 at most). So a
+  tile cannot be dark just where the ink sits; one with an edge in it (a band, a pattern, a
+  stop cut short) is refused, however its SVG is written.
 - **Limits:** a shape thinner than one pixel of the 1024px render can vanish; SVG blend
   modes are not modelled; and live `<text>` keeps smoothed edges (so it fails, never passes,
   falsely: outline text first). Only a marked tile counts as an underlay: an ink drawn over
