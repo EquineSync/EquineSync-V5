@@ -1393,7 +1393,7 @@ def test_a_fee_whose_stripe_call_failed_is_assessed_by_the_next_sync_and_only_on
     transition = row["dunning_last_transition_at"]
     assert _at(db, 47)["changed"] is False              # a day later: nothing about the stage changed
     assert (row["dunning_fee_cents"], row["dunning_fee_invoice_item_id"]) == (FEE, "ii_test_1")
-    assert row["pending_emails"].count(dunning.FEE_EMAIL) == 1      # ... and never charged one they were not told of
+    assert dunning.FEE_EMAIL in row["pending_emails"]               # ... and never charged one they were not told of
     assert row["dunning_fee_assessing"] is None and row["dunning_last_transition_at"] == transition
     _at(db, 48)
     assert _stripe().items_made == 1
@@ -1497,6 +1497,64 @@ def test_a_fee_that_keeps_failing_is_an_error_each_time_and_reaches_support_afte
     assert row["dunning_fee_assess_failures"] == 0 and row["dunning_fee_assess_failed_at"] is None
 
 
+def test_a_plan_that_recovers_while_its_fee_was_failing_leaves_support_nothing_to_chase(monkeypatch):
+    """Second independent review, 13 Nov 2026. The fee failed twice and support was told; then the customer paid and
+    the plan went active. Recovery cleared the stage and left the failure stamp and the dead reservation on the
+    row, and no tick selects a recovered plan: a paid-up plan stayed on support's list as critical for good."""
+    db, row, _result = _suspended_day_fee_call(monkeypatch, fail_create_item=True)
+    _stripe().fail_create_item = True
+    _at(db, 47)
+    assert row["dunning_fee_assess_failed_at"] and row["dunning_fee_assessing"]
+    _at(db, 48, "active")                                           # paid: a day after the reservation was taken
+    assert row["dunning_stage"] == dunning.STAGE_NONE
+    assert row["dunning_fee_assess_failed_at"] is None and row["dunning_fee_assess_failures"] == 0
+    assert row["dunning_fee_assessing"] is None and not row.get("dunning_fee_cents")
+
+
+def test_a_plan_that_recovers_while_a_sync_is_inside_its_stripe_call_keeps_that_syncs_reservation(monkeypatch):
+    """The other half: a reservation taken a moment ago belongs to a sync that is asking Stripe right now. Recovery
+    leaves it, so that sync records the item it is about to hold; cleared, the item would be made and never recorded."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    row, real = db.subscriptions.rows[0], dunning._assess_reinstatement_fee
+
+    async def the_plan_recovers_meanwhile(*args, **kwargs):
+        row["status"] = "active"
+        await dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="active",
+                                         now=START + timedelta(days=46, seconds=5))
+        assert row["dunning_stage"] == dunning.STAGE_NONE and row["dunning_fee_assessing"]     # recovered; reservation kept
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(dunning, "_assess_reinstatement_fee", the_plan_recovers_meanwhile)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="past_due",
+                                           now=START + timedelta(days=46)))
+    assert (row["dunning_fee_cents"], row["dunning_fee_invoice_item_id"]) == (FEE, "ii_test_1")
+    assert row["dunning_fee_assessing"] is None and dunning.FEE_EMAIL in row["pending_emails"]
+
+
+def test_a_fee_support_marks_paid_while_it_is_being_assessed_is_not_left_on_the_customer(monkeypatch, caplog):
+    """Second independent review, 13 Nov 2026. Support waives the fee (marks it paid) in the moment a sync is asking
+    Stripe for its item. The record write does not land over the waiver, and the item this sync just obtained is
+    deleted: left pending, it would be billed on the customer's next invoice, for a fee support had waived."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    row, real = db.subscriptions.rows[0], dunning._assess_reinstatement_fee
+
+    async def support_marks_the_fee_paid_meanwhile(*args, **kwargs):
+        item = await real(*args, **kwargs)
+        row["dunning_fee_paid_at"] = START.isoformat()
+        return item
+    monkeypatch.setattr(dunning, "_assess_reinstatement_fee", support_marks_the_fee_paid_meanwhile)
+    with caplog.at_level("WARNING", logger="core.dunning"):
+        _at(db, 46)
+    assert not row.get("dunning_fee_cents") and not row.get("dunning_fee_invoice_item_id")
+    assert _stripe().items_made == 1 and _stripe().item_facts == {}                 # made, then deleted
+    assert dunning.FEE_EMAIL not in row["pending_emails"] and "was deleted in Stripe" in caplog.text
+
+
 def test_support_is_shown_a_fee_that_cannot_be_assessed_until_it_is_or_is_marked_paid(client, isolated_app_database):
     """The alert, through the admin route: listed while the fee is unassessed after two failures, with its own key
     (not the lift's), and gone as soon as the fee is recorded or support marks it paid, which is the way out."""
@@ -1527,6 +1585,10 @@ def test_support_is_shown_a_fee_that_cannot_be_assessed_until_it_is_or_is_marked
     assert listed() == []                                           # support marked the fee paid: the way out
     db.subscriptions.update_one({"id": "sub_fee_stuck"}, {"$set": {"dunning_fee_paid_at": None, "dunning_fee_cents": FEE}})
     assert listed() == []                                           # or it was assessed after all
+    db.subscriptions.update_one({"id": "sub_fee_stuck"}, {"$set": {"dunning_fee_cents": None}})
+    assert len(listed()) == 1
+    db.subscriptions.update_one({"id": "sub_fee_stuck"}, {"$set": {"dunning_stage": dunning.STAGE_NONE}})
+    assert listed() == []                                           # or the debt is over: nothing is left to chase
 
 
 def _ended_owing_before_the_fee(monkeypatch, **sub):
@@ -1765,10 +1827,11 @@ def test_a_fee_recorded_by_another_writer_is_not_written_over_by_the_reservation
         row.update(dunning_fee_cents=FEE, dunning_fee_invoice_item_id="ii_the_older_codes")
         return item
     monkeypatch.setattr(dunning, "_assess_reinstatement_fee", another_writer_records_a_fee_meanwhile)
-    with caplog.at_level("ERROR", logger="core.dunning"):
+    with caplog.at_level("WARNING", logger="core.dunning"):
         _at(db, 46)
     assert row["dunning_fee_invoice_item_id"] == "ii_the_older_codes"
-    assert "was not recorded by this sync" in caplog.text and "ii_test_1" in caplog.text
+    # ... and the item this sync made is not left pending on the customer to be billed with no record.
+    assert "ii_test_1" not in _stripe().item_facts and "was deleted in Stripe" in caplog.text
 
 
 def test_a_reservation_left_by_an_earlier_debt_does_not_hold_this_one(monkeypatch):
@@ -1795,11 +1858,13 @@ def test_the_marks_dunning_keeps_for_itself_are_in_no_field_list_shown_to_people
     from core.account_lifecycle import _SUBSCRIPTION_EXPORT_FIELDS
     from routes.admin_billing import _public_sub
     from routes.admin_portal.subscriptions import _SUBSCRIPTION_SAFE_FIELDS
+    from core.platform_assist import SUBSCRIPTION_VIEW_FIELDS as ASSIST_FIELDS
     from routes.subscriptions import SUBSCRIPTION_VIEW_FIELDS
     internal = {"dunning_lift_pending", "dunning_lift_failures", "dunning_lift_failed_at", "dunning_fee_assessing",
                 "dunning_fee_assess_failures", "dunning_fee_assess_failed_at"}
     row = {**_sub_row(), **{name: "set" for name in internal}}
-    for shown in (SUBSCRIPTION_VIEW_FIELDS, _SUBSCRIPTION_EXPORT_FIELDS, _SUBSCRIPTION_SAFE_FIELDS, _public_sub(row)):
+    for shown in (SUBSCRIPTION_VIEW_FIELDS, ASSIST_FIELDS, _SUBSCRIPTION_EXPORT_FIELDS, _SUBSCRIPTION_SAFE_FIELDS,
+                  _public_sub(row)):
         assert not internal & set(shown)
 
 

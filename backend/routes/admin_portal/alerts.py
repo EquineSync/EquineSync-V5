@@ -263,7 +263,7 @@ def register(router, ctx) -> None:
         if (not scoped) or "reinstatement_fee_not_assessed" in _BILLING_ADMIN_ALERT_KEYS:
             rows = await db.subscriptions.find(
                 {"dunning_fee_assess_failed_at": {"$ne": None}, "dunning_fee_paid_at": {"$in": [None]},
-                 "dunning_fee_cents": {"$in": [None, 0]}},
+                 "dunning_fee_cents": {"$in": [None, 0]}, "dunning_stage": {"$nin": [None, "none"]}},
                 {"_id": 1, "barn_id": 1, "dunning_fee_assess_failed_at": 1, "dunning_fee_assess_failures": 1},
             ).sort("dunning_fee_assess_failed_at", 1).to_list(length=500)
             for r in rows:

@@ -206,20 +206,33 @@ def _fee_to_assess(sub: Dict[str, Any], old_stage: str, new_stage: str, debt: st
     return stage_index(old_stage) < stage_index(STAGE_SUSPENDED) <= stage_index(new_stage)
 
 
+def _reservation_is_live(held: Any, now: datetime) -> bool:
+    """Whether a reservation is still its taker's: younger than ``FEE_ASSESSING_STALE``. An unreadable one is not."""
+    if not isinstance(held, dict):
+        return False
+    try:
+        return now - datetime.fromisoformat(str(held.get("at")).replace("Z", "+00:00")) < FEE_ASSESSING_STALE
+    except Exception:
+        return False
+
+
 def _fee_reservation(sub: Dict[str, Any], debt: str, now: datetime) -> Optional[Dict[str, Any]]:
     """The reservation this sync may write, or None while another sync's stands.
 
     A reservation older than ``FEE_ASSESSING_STALE`` (which any left by an earlier debt of this subscription is, a
     debt being 30 days old before a fee is due) or unreadable is taken over: the write that takes it is a
     compare-and-set on the reservation as read, so two syncs cannot both take it."""
-    held = sub.get("dunning_fee_assessing")
-    if isinstance(held, dict):
-        try:
-            if now - datetime.fromisoformat(str(held.get("at")).replace("Z", "+00:00")) < FEE_ASSESSING_STALE:
-                return None
-        except Exception:
-            pass
+    if _reservation_is_live(sub.get("dunning_fee_assessing"), now):
+        return None
     return {"token": uuid4().hex, "at": now.isoformat(), "debt": debt}
+
+
+def _count(value: Any) -> int:
+    """A stored counter as a number; anything else counts as none, so a bad value cannot fail every tick."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _fee_item_for(client, customer_id: str, currency: str, metadata: Dict[str, str]) -> Optional[str]:
@@ -280,7 +293,7 @@ async def _record_reserved_fee(db, sub: Dict[str, Any], reservation: Dict[str, A
     try:
         fee_item_id = await _assess_reinstatement_fee(db, sub, now_iso=now_iso, debt=reservation["debt"])
     except Exception:
-        failures = int(sub.get("dunning_fee_assess_failures") or 0) + 1
+        failures = _count(sub.get("dunning_fee_assess_failures")) + 1
         logger.error("dunning: the reinstatement fee of subscription %s (barn %s) could not be assessed (failure "
                      "%d); the debt is not settled until it is, and a sync more than %d minutes from now tries again",
                      subscription_id, sub.get("barn_id"), failures, FEE_ASSESSING_STALE.total_seconds() // 60,
@@ -296,22 +309,44 @@ async def _record_reserved_fee(db, sub: Dict[str, Any], reservation: Dict[str, A
                          subscription_id, exc_info=True)
         return False
     recorded = await db.subscriptions.update_one(
-        # On its own reservation, and never over a fee another writer recorded meanwhile.
+        # On its own reservation, and never over a fee another writer recorded, or support marked paid, meanwhile.
         {"stripe_subscription_id": subscription_id, "dunning_fee_assessing": reservation,
-         "dunning_fee_cents": {"$in": [None, 0]}},
+         "dunning_fee_cents": {"$in": [None, 0]}, "dunning_fee_paid_at": {"$in": [None]}},
         {"$set": {"dunning_fee_cents": REINSTATEMENT_FEE_CENTS, "dunning_fee_assessing": None,
                   "dunning_fee_assess_failures": 0, "dunning_fee_assess_failed_at": None,
                   **({"dunning_fee_invoice_item_id": fee_item_id} if fee_item_id else {})},
          "$addToSet": {"pending_emails": FEE_EMAIL}})
     if recorded.matched_count != 1:
-        # Taken over while Stripe was being asked: the sync that took it finds the same item and records it. Or a
-        # fee was recorded by a writer that does not use the reservation (code from before it, mid-deploy): then
-        # this item may be a second one, and it is named here so it can be found on the customer.
-        logger.error("dunning: the fee of subscription %s was not recorded by this sync (its reservation was taken "
-                     "over, or a fee was recorded meanwhile); invoice item %s is its item only if the row names it",
-                     subscription_id, fee_item_id)
+        await _drop_unrecorded_fee_item(db, sub, fee_item_id)
         return False
     return True
+
+
+async def _drop_unrecorded_fee_item(db, sub: Dict[str, Any], fee_item_id: Optional[str]) -> None:
+    """The fee write did not land. If the row now shows this debt needs no item from here (support marked the fee
+    paid in that moment, or code from before the reservation recorded an item of its own mid-deploy), the item this
+    sync obtained is deleted in Stripe: left pending, it would be billed on the customer's next invoice with no
+    record and no email (second independent review, 13 Nov 2026).
+
+    Not when the reservation was merely taken over: the sync that holds it finds this same item by its metadata and
+    records it. Then the row either names this item already or names none yet, and nothing is deleted."""
+    subscription_id = sub["stripe_subscription_id"]
+    row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0}) or {}
+    named = row.get("dunning_fee_invoice_item_id")
+    surplus = bool(fee_item_id) and named != fee_item_id and bool(row.get("dunning_fee_paid_at") or row.get("dunning_fee_cents"))
+    if not surplus:
+        logger.warning("dunning: the fee of subscription %s was not recorded by this sync; its reservation was taken "
+                       "over, and the sync that holds it records item %s", subscription_id, fee_item_id)
+        return
+    try:
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        await asyncio.to_thread(client.v1.invoice_items.delete, fee_item_id)
+        logger.warning("dunning: invoice item %s of subscription %s was deleted in Stripe: the fee was marked paid or "
+                       "recorded as item %s while it was being assessed", fee_item_id, subscription_id, named)
+    except Exception:
+        logger.error("dunning: invoice item %s of subscription %s is NOT the fee the row records (%s) and could not "
+                     "be deleted; it is still pending on the customer and must be removed by hand",
+                     fee_item_id, subscription_id, named, exc_info=True)
 
 
 async def _bills_barn(db, sub: Dict[str, Any]) -> bool:
@@ -1201,7 +1236,7 @@ async def _lift_owed(db, subscription_id: str, *, raise_errors: bool) -> bool:
     try:
         await _relift_barn(db, row.get("barn_id"), settled=row, settled_id=subscription_id)
     except Exception:
-        failures = int(row.get("dunning_lift_failures") or 0) + 1
+        failures = _count(row.get("dunning_lift_failures")) + 1
         logger.error("dunning: the lift of barn %s after subscription %s was settled failed (failure %d); the barn "
                      "has paid and may still be restricted", row.get("barn_id"), subscription_id, failures,
                      exc_info=True)
@@ -1358,6 +1393,12 @@ async def sync_dunning_state(
                 "dunning_last_transition_at": now_iso,
                 "dunning_restored_at": now_iso,
                 "dunning_read_only": False,
+                # A fee that was failing to assess is no longer anyone's to chase: the debt is over. Without this
+                # a paid-up plan stayed on support's list for good (second independent review, 13 Nov 2026).
+                "dunning_fee_assess_failures": 0, "dunning_fee_assess_failed_at": None,
+                # A dead reservation goes too. A live one is a sync inside its Stripe call right now: it stays, so
+                # that sync's own write can record the item it is about to hold, as before.
+                **({} if _reservation_is_live(sub.get("dunning_fee_assessing"), now) else {"dunning_fee_assessing": None}),
             }},
         )
         own = await _bills_barn(db, sub)
