@@ -319,7 +319,17 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
             and await db.subscriptions.count_documents({"barn_id": row["id"]}, limit=1) == 0):
         # Chosen at sign-up and never paid for: no subscription has ever existed on this account.
         awaiting = chosen
-    return {"scope": OWN_SCOPE, "in_barn": in_barn, "plan_awaiting_payment": awaiting}
+    view = {"scope": OWN_SCOPE, "in_barn": in_barn, "plan_awaiting_payment": awaiting}
+    if awaiting:
+        # The trial the Checkout for it will carry, by checkout's own rule, so the pay button can say whether today
+        # is charged. No earlier row exists (counted above), so only an invited provider gets none. When the invite
+        # cannot be read it is None, and the page then promises nothing about a trial.
+        try:
+            invited = await provider_was_invited(db, user) if awaiting == "service_provider_premium" else False
+            view["awaiting_trial_days"] = trial_days_for(user, awaiting, 0, invited=invited) or 0
+        except TrialEligibilityUnavailable:
+            view["awaiting_trial_days"] = None
+    return view
 
 
 async def _resolve_or_create_barn(db, user, *, tier: Optional[str] = None) -> dict:

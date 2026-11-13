@@ -29,6 +29,19 @@ test("settings stay reachable while payment is required", () => {
   expect(screen.getByText("Dashboard")).toBeInTheDocument();
 });
 
+// Lead, 13 Nov 2026: a person stuck at payment must be able to ask for help; the API answers support tickets already.
+test("support stays reachable while payment is required", () => {
+  useAuth.mockReturnValue({ user: { id: "o", role: "horse_owner", payment_required: true } });
+  at("/support");
+  expect(screen.getByText("Dashboard")).toBeInTheDocument();
+});
+
+test("a page that only starts like an open one is still sent to billing", () => {
+  useAuth.mockReturnValue({ user: { id: "o", role: "horse_owner", payment_required: true } });
+  at("/supporters");
+  expect(screen.getByText("Billing page")).toBeInTheDocument();
+});
+
 test("anyone else reaches the page as before", () => {
   useAuth.mockReturnValue({ user: { id: "o", role: "horse_owner", payment_required: false } });
   at("/dashboard/owner");

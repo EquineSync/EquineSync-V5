@@ -443,7 +443,22 @@ def test_the_own_account_view_says_whether_they_are_in_a_barn_and_whether_a_chos
     async def check(w):
         assert await account(w, in_barn) == {"scope": "own", "in_barn": True, "plan_awaiting_payment": None}
         assert await account(w, solo) == {"scope": "own", "in_barn": False, "plan_awaiting_payment": None}
-        assert await account(w, chose) == {"scope": "own", "in_barn": False, "plan_awaiting_payment": solo_tier}
+        assert await account(w, chose) == {"scope": "own", "in_barn": False, "plan_awaiting_payment": solo_tier,
+                                           "awaiting_trial_days": S.TRIAL_DAYS}
+        # The pay button says whether today is charged, so the view carries the trial its Checkout will have, by
+        # checkout's own rule: 14 days, none for a provider a barn or owner invited, and unknown (None, so the page
+        # promises nothing) when the invite cannot be read.
+        trainer = {**PEOPLE["solo trainer"][0], "subscription_status": "pending_payment",
+                   "subscription_plan_code": "trainer_lesson_15"}
+        assert (await account(w, trainer))["awaiting_trial_days"] == S.TRIAL_DAYS
+        assert (await account(w, {**chose, "via_invite_id": "inv_1"}))["awaiting_trial_days"] == 0
+        with pytest.MonkeyPatch.context() as patch:
+            async def unreadable(*_a, **_k):
+                raise S.TrialEligibilityUnavailable("store")
+            patch.setattr(S, "provider_was_invited", unreadable)
+            assert (await account(w, chose))["awaiting_trial_days"] is None
+            assert (await account(w, trainer))["awaiting_trial_days"] == S.TRIAL_DAYS   # only the provider plan asks
+        assert "awaiting_trial_days" not in await account(w, solo)
         # A free choice, or a status other than pending_payment, is not a plan waiting to be paid for.
         assert (await account(w, {**chose, "subscription_plan_code": "service_provider_free"}))["plan_awaiting_payment"] is None
         assert (await account(w, {**chose, "subscription_status": "free"}))["plan_awaiting_payment"] is None
