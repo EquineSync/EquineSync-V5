@@ -394,7 +394,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
 
     @router.patch("/horses/{horse_id}")
     async def update_horse(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user), _active=Depends(enforce_active_facility)):
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         scope = horse_read_filter(user, {"id": horse_id})
         existing = await db.horses.find_one(scope, {"_id": 0})
         if not existing:
@@ -694,7 +694,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         sex or date of birth needs a note, which stays with the passport. With no owner on file, barn management acts
         as the owner and the history says so."""
         from core import horse_identity_authority as authority
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, acting = await _identity_reader(user, horse_id)
         if not acting:
             raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner changes this "
@@ -743,7 +743,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         """FF-06-R002 (founder C83, C84): barn management, a barn owner or a trainer asks the owner to change an identity
         item, with a reason. The owner side changes it directly instead."""
         from core import horse_identity_authority as authority, horse_identity_requests as requests
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, acting = await _identity_reader(user, horse_id)
         if acting or "request" not in authority.field_authority(None, user).values():
             raise HTTPException(409, {"code": "identity_edit_directly", "message": "You can change this directly."})
@@ -791,7 +791,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         """The owner side accepts: the change applies as the owner's own, in one transaction with the request's close and
         the note. A field that has changed since is never replaced unseen."""
         from core import horse_identity_authority as authority, horse_identity_requests as requests
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, acting = await _identity_reader(user, horse_id)
         if not acting:
             acting = await _decides_for_unreachable_owner(user, horse, request_id)
@@ -829,7 +829,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
     async def decline_identity_request(horse_id: str, request_id: str, body: HorseIdentityDecisionIn, user=Depends(get_current_user),
                                        _active=Depends(enforce_active_facility)):
         from core import horse_identity_authority as authority, horse_identity_requests as requests
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, acting = await _identity_reader(user, horse_id)
         if not acting:
             acting = await _decides_for_unreachable_owner(user, horse, request_id)
@@ -863,7 +863,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                       _active=Depends(enforce_active_facility)):
         """Founder 14b: try telling the owner again, reusing the saved request. Only its requester, only while it waits."""
         from core import horse_identity_requests as requests
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, _ = await _identity_reader(user, horse_id)
         row = await _pending_request(horse, request_id)
         if row.get("requester_user_id") != user.get("id"):
@@ -878,7 +878,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         """Founder answer 18, part A: the profile's manager reminds an owner who can be reached of a request waiting for
         them. They don't decide it. At most once a day per request."""
         from core import horse_identity_requests as requests
-        limited_trial.require_write_allowed(user)
+        await limited_trial.require_write_allowed(db, user)
         horse, _ = await _identity_reader(user, horse_id)
         row = await _pending_request(horse, request_id)
         if not await requests.may_remind(db, user, horse, row):

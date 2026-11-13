@@ -292,7 +292,7 @@ def test_rider_over_18_signs_up_into_the_limited_trial_with_the_facility_contact
     assert row["role"] == "rider" and row["enrollment_path"] == "limited_trial_rider"
     assert row["minor_status"] == "adult" and row["limited_trial_expires_at"]
     assert row["profile"]["facility_point_of_contact"] == "Mo Manager"
-    state = lt.limited_trial_state(row)
+    state = lt.limited_trial_state(row, converted=False)
     assert state["limited"] is True and state["horse_cap"] == 1 and not state["expired"]
 
 
