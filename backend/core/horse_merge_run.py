@@ -486,7 +486,9 @@ async def moved_from(db, collection: str, row_ids: Iterable[Any]) -> Dict[Any, L
     named = [i for i in ids if isinstance(i, str)]
     if named:
         for row in await db[collection].find({"id": {"$in": named}}, {"_id": 1, "id": 1}).to_list(None):
-            asked.setdefault(row["_id"], []).append(row["id"])
+            keys = asked.setdefault(row["_id"], [])
+            if row["id"] not in keys:   # a row whose _id is its own id is asked once, not twice
+                keys.append(row["id"])
     items = await db[ITEMS].find({"collection": collection, "row_id": {"$in": list(asked)}, "state": "moved"},
                                  {"_id": 0, "merge_id": 1, "row_id": 1}).to_list(None)
     if not items:

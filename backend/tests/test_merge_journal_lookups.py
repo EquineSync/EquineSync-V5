@@ -106,6 +106,15 @@ def test_the_rows_moved_off_a_profile_by_collection(client, isolated_app_databas
     assert _ask(db, lambda mdb: run_module.moved_out_of(mdb, "h_s", [])) == {}
 
 
+def test_a_row_whose_id_is_its_own_id_field_is_answered_once(isolated_app_database):
+    """A string _id equal to the row's id field names one row: its sources are listed once, not once per way."""
+    db = isolated_app_database
+    db.horse_merge_runs.insert_one({"id": "m_x", "merge_id": "m_x", "source_horse_id": "h_s", "created_at": "2026-11-13T00:00:00+00:00"})
+    db.tasks.insert_one({"_id": "t_x", "id": "t_x", "barn_id": BARN})
+    db.horse_merge_move_items.insert_one({"merge_id": "m_x", "collection": "tasks", "row_id": "t_x", "id": "i_x", "state": "moved"})
+    assert _ask(db, lambda mdb: run_module.moved_from(mdb, "tasks", ["t_x"])) == {"t_x": ["h_s"]}
+
+
 def test_a_row_left_behind_is_not_moved(client, isolated_app_database):
     """Only rows journalled "moved" count: a row a run journalled "left" stayed on the old profile."""
     db = isolated_app_database
