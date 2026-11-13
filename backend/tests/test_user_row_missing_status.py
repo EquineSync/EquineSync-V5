@@ -67,7 +67,9 @@ def test_a_premium_subscription_row_with_no_status_still_reads_active():
 @pytest.mark.parametrize("status", [None, "", "absent"])
 def test_an_owner_plan_code_with_no_status_on_the_user_row_may_not_ask(on, status):  # noqa: F811
     db, extractor, client = horse_week_world(plan="individual_owner", status=None if status == "absent" else status)
-    if status == "absent":   # no status key at all, on the stored row and on the signed-in account the route reads
+    if status == "absent":
+        # No status key at all. The route reloads the account from the stored row (core/ai_workflows.current_actor),
+        # so the pop is what matters; the session's own copy is rebuilt without the key too, so neither can carry it.
         db.users.rows[0].pop("subscription_status")
         actor = dict(db.users.rows[0])
         client = TestClient(app_for(db, actor, extractor=extractor))
