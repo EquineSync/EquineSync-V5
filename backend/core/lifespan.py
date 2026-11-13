@@ -97,6 +97,22 @@ BARN_BACKFILL_COLLECTIONS = [
 _PRESERVE_EXPLICIT_NULL_COLLECTIONS = frozenset({"users"})
 
 
+async def _ensure_index_on_keys(collection, keys) -> None:
+    """A plain index on exactly these keys, created only if no index on them exists under any name. MongoDB refuses a
+    second index on the same key pattern under a different name (IndexOptionsConflict), whichever name asks, and the
+    block this runs in stops a production start when a create fails. An index made by hand or by Atlas serves the
+    read just as well, so it is left as it is."""
+    wanted = [(field, int(direction)) for field, direction in keys]
+    for info in await collection.list_indexes().to_list(200):
+        try:
+            have = [(field, int(direction)) for field, direction in dict(info.get("key") or {}).items()]
+        except (TypeError, ValueError):   # a text, hashed or geo index: its direction is not a number
+            continue
+        if have == wanted:
+            return
+    await collection.create_index(wanted)
+
+
 async def _ensure_partial_unique_stripe_subscription_index(db) -> None:
     """Unique on ``subscriptions.stripe_subscription_id`` only when the field
     is a string. Replaces the earlier sparse unique index (same name) in
@@ -344,10 +360,9 @@ def register_lifecycle(app, *, send_nudges):
             await db.subscription_invoices.create_index("stripe_invoice_id", unique=True)
             await db.payments.create_index("stripe_payment_intent_id", unique=True)
             # core.paywall_gate._ever_paid reads an account's payments by barn_id and status on /auth/me and on each
-            # guarded horse write of an unconverted limited-trial account. Not unique; created if missing. It keeps
-            # MongoDB's default name, so the same index made by hand or by Atlas is found, not refused as a conflict
-            # (this block stops a production start when a create fails).
-            await db.payments.create_index([("barn_id", 1), ("status", 1)])
+            # guarded horse write of an unconverted limited-trial account. Not unique; created only if no index on
+            # those keys exists under any name (_ensure_index_on_keys), so one made by hand cannot stop a start.
+            await _ensure_index_on_keys(db.payments, [("barn_id", 1), ("status", 1)])
             # FF-01-R010: one open pending purchase per buyer, package and rider, so
             # two clicks that race reuse one row and one Checkout Session.
             await db.trainer_package_purchases.create_index(

@@ -466,6 +466,31 @@ def test_startup_indexes_the_payments_read_the_plan_check_makes(client, app_data
     assert [("barn_id", 1), ("status", 1)] in keys
 
 
+@pytest.mark.parametrize("existing", [None, "by_hand", "barn_id_1_status_1"], ids=["none", "custom name", "default name"])
+def test_the_payments_index_is_made_once_whatever_name_an_existing_one_has(_require_mongo, existing):
+    """CodeRabbit, #1462: the same keys under another name is a conflict to MongoDB, and this startup block stops a
+    production start on failure. An index already there is reused; a different index does not count."""
+    from core.lifespan import _ensure_index_on_keys
+
+    async def run():
+        mongo = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        db = mongo[f"{os.environ.get('DB_NAME', 'equinesync_test')}_idx_{uuid.uuid4().hex[:8]}"]
+        try:
+            await db.payments.create_index("stripe_payment_intent_id", unique=True)
+            await db.payments.create_index([("status", 1), ("barn_id", 1)], name="other_order")   # not the same index
+            if existing:
+                await db.payments.create_index([("barn_id", 1), ("status", 1)], name=existing)
+            await _ensure_index_on_keys(db.payments, [("barn_id", 1), ("status", 1)])
+            await _ensure_index_on_keys(db.payments, [("barn_id", 1), ("status", 1)])   # a second start
+            return await db.payments.index_information()
+        finally:
+            await mongo.drop_database(db.name)
+            mongo.close()
+    indexes = asyncio.run(run())
+    on_keys = [name for name, info in indexes.items() if list(info["key"]) == [("barn_id", 1), ("status", 1)]]
+    assert on_keys == [existing or "barn_id_1_status_1"]
+
+
 @pytest.mark.parametrize("paid", [False, True], ids=["unpaid", "paid"])
 @pytest.mark.parametrize("day", [1, 8])
 def test_auth_me_shows_the_same_state_the_guards_enforce(billing, monkeypatch, paid, day):
