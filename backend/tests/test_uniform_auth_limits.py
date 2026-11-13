@@ -782,12 +782,19 @@ def test_the_address_step_makes_the_ttl_index_on_its_own(isolated_app_database, 
     assert any(i["key"] == [("expires_at", 1)] for i in ttl.values()), ttl
 
 
-def test_a_request_with_a_malformed_body_counts_against_the_client(client, isolated_app_database, switched_on, mail):
-    """The client's limit is a dependency, decided before the body is read, so malformed requests are counted as the
-    IP limit counted them, and still before any address is read."""
+@pytest.mark.parametrize("body", [{"json": {"email": "not an address"}}, {"json": {}},
+                                  {"content": b"", "headers": {"Content-Type": "application/json"}}],
+                         ids=["a_bad_address", "a_missing_field", "an_empty_body"])
+def test_a_request_with_a_malformed_body_counts_against_the_client(client, isolated_app_database, switched_on, mail,
+                                                                   body):
+    """The client's limit is a dependency, decided before the body is read, so a body that doesn't fit the schema
+    (a bad address, a missing field, an empty body) is counted as the IP limit counted it, and still before any
+    address is read."""
     _seed(isolated_app_database)
+    headers = {"X-Forwarded-For": A, **body.get("headers", {})}
     for _ in range(2):                                                     # the limit is 2/hour
-        bad = client.post("/api/auth/forgot-password", json={"email": "not an address"}, headers={"X-Forwarded-For": A})
+        bad = client.post("/api/auth/forgot-password", headers=headers,
+                          **{k: v for k, v in body.items() if k != "headers"})
         assert bad.status_code == 422, bad.text
     _assert_limited(_forgot(client, KNOWN))                                # spent by the two malformed ones
 
