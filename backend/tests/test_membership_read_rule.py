@@ -105,6 +105,28 @@ class TestFacilityMaintenance:
         mirror, blank, many, leads = run(seed)
         assert mirror is None and blank is None and many == {} and leads == []
 
+    @pytest.mark.parametrize("empty", [None, "", "   "], ids=["null", "empty", "spaces"])
+    def test_a_null_or_empty_role_is_no_role_and_never_the_home_role(self, empty):
+        """Lead, 13 Nov (#1465): a role key that is null, empty or only spaces used to pass `if not membership` and
+        `"role" in m`, and then took the home role (here barn_manager) in the other barn. It is no role, as a missing
+        key is: the person is refused, and a later row with a role does not rescue the first (the read path's rule)."""
+        async def seed(db):
+            await db.users.insert_many([person("home_mgr", role="barn_manager"), person("solo", role="barn_manager")])
+            await db.account_memberships.insert_many([row("home_mgr", OLD, empty), row("home_mgr", OLD, "groom"),
+                                                      row("solo", OLD, empty)])
+            return (await fm.barn_principal(db, OLD, "home_mgr"), await fm.barn_principal(db, OLD, "solo"),
+                    await fm.barn_principals(db, OLD, ["home_mgr", "solo"]))
+        first, solo, many = run(seed)
+        assert first is None and solo is None and many == {}
+
+    def test_a_role_held_in_the_other_barn_is_that_role_never_the_home_role(self):
+        async def seed(db):
+            await db.users.insert_many([person("guest", role="barn_manager")])
+            await db.account_memberships.insert_many([row("guest", OLD, " rider ")])
+            return await fm.barn_principal(db, OLD, "guest"), await fm.barn_principals(db, OLD, ["guest"])
+        one, many = run(seed)
+        assert one["role"] == "rider" and many["guest"]["role"] == "rider"
+
     def test_leads_at_the_primary_barn_include_a_home_row_with_no_barn_id(self):
         async def seed(db):
             await db.users.insert_many([person("old_lead", None, "barn_owner")])
