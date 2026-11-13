@@ -22,6 +22,7 @@ from core.auth import hash_pwd
 from core.auth_tokens import PURPOSE_EMAIL_VERIFY, issue_token
 from core.communication_commands import require_active
 from core.config import email_verify_ttl_hours, is_production
+from core.invitation_operations import RESPONSE_PROJECTION
 from core.message_recipients import current_facility_memberships
 from core.minor_safety import (
     AUTHORITY_SCOPE_ACCOUNT_CREATION,
@@ -446,7 +447,7 @@ def build_router(
                     {"id": student_id, "barn_id": barn_id},
                     {"$set": {"status": "guardian_pending", "updated_at": _iso(_now_utc())}},
                 )
-            invite = await db.invites.find_one({"id": existing["id"]}, {"_id": 0, "token_hash": 0})
+            invite = await db.invites.find_one({"id": existing["id"]}, RESPONSE_PROJECTION)
             await _audit_minor_event(
                 db=db,
                 action="student_guardian.invite_reused",
@@ -460,7 +461,6 @@ def build_router(
             )
             return invite
 
-        existing_user = await db.users.find_one({"email": email_l}, {"_id": 0, "id": 1})
         raw_token, token_hash = _new_token_pair()
         ttl_days = int(os.environ.get("INVITE_TTL_DAYS", "7"))
         expires_at = _now_utc() + timedelta(days=ttl_days)
@@ -475,7 +475,6 @@ def build_router(
             "message": None,
             "invited_by_id": user["id"],
             "invited_by_name": user.get("full_name"),
-            "existing_user_id": existing_user.get("id") if existing_user else None,
             "intended_student_profile_ids": [student_id],
             "guardian_relationship": relationship,
             "expires_at": _iso(expires_at),
@@ -521,8 +520,7 @@ def build_router(
             resource_type="invite",
             resource_id=invite["id"],
         )
-        out = await db.invites.find_one({"id": invite["id"]}, {"_id": 0, "token_hash": 0})
-        out["existing_user"] = bool(existing_user)
+        out = await db.invites.find_one({"id": invite["id"]}, RESPONSE_PROJECTION)
         if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
             out["dev_accept_url"] = accept_url
         return out

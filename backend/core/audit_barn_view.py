@@ -37,7 +37,9 @@ MASKED_REASONS = frozenset({"guardian_revoked_dormant_provider", "owner_revoked_
 
 MINOR_ID_KEYS = frozenset({"on_behalf_of"})
 
-HIDDEN_BY_ACTION = {"provider_client_request.created": frozenset({"owner_user_id", "awaiting_signup", "mail_status"})}
+HIDDEN_BY_ACTION = {"provider_client_request.created": frozenset({"owner_user_id", "awaiting_signup", "mail_status"}),
+                    # R1(b): whether the person who accepted an invitation already had an account (lead, 13 Nov 2026).
+                    "invite.accepted": frozenset({"existing_user"})}
 
 # Rows a barn reader is not served at all. Before P2 a minor's delivery_resolved row for a client request was filed
 # in the provider's workspace; its existence said the address was a minor's account. New ones are filed with the

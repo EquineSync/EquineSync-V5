@@ -71,9 +71,9 @@ def test_guardian_invite_reuses_pending_invites_and_does_not_return_token_hash()
     assert '"status": "pending"' in section
     assert '"role": GUARDIAN_INVITE_ROLE' in section
     assert '"$addToSet": {"intended_student_profile_ids": student_id}' in section
-    assert '"token_hash": 0' in section
+    assert "RESPONSE_PROJECTION" in section   # no token hash, no account id (R1(b))
     assert 'out["dev_accept_url"]' in section
-    assert '"existing_user_id": existing_user.get("id") if existing_user else None' in section
+    assert "existing_user" not in section
 
 
 def test_existing_guardian_link_path_checks_membership_without_duplicate_user_creation():
