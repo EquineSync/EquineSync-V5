@@ -26,6 +26,7 @@ from pydantic import BaseModel
 
 from auth_security import revoke_all_user_refresh_tokens
 from core import audit
+from core import billing_workspace
 from core import subscription_payment_ledger as ledger
 from core.account_lifecycle import (
     DELETION_PREVIEW,
@@ -239,8 +240,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         own = (barn or {}).get("stripe_customer_id")
         customers = {own} if own else set()
         for c in {r.get("stripe_customer_id") for r in rows.values() if r.get("barn_id") == personal} - {own, None}:
-            if await db.barns.find_one({"stripe_customer_id": c, "id": {"$ne": personal}}, {"_id": 1}) or \
-                    await db.subscriptions.find_one({"stripe_customer_id": c, "barn_id": {"$ne": personal}}, {"_id": 1}):
+            if await billing_workspace.customer_on_another_account(db, c, personal):
                 logger.info("account deletion: customer %s belongs to another barn; not read as %s's", c, user.get("id"))
                 continue
             customers.add(c)
