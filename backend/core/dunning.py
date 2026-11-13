@@ -257,7 +257,9 @@ async def _still_owed_elsewhere(db, barn_id: Optional[str], subscription_id: str
          "$or": [{"status": {"$in": ["past_due", "unpaid"]}, "dunning_stage": {"$in": list(_STAGE_ORDER[1:])}},
                  {"dunning_ended_owing": True}]},
         {"_id": 0, "stripe_subscription_id": 1, "barn_id": 1, "owner_user_id": 1, "dunning_billing_barn_id": 1,
-         "dunning_billing_decided_at": 1}).to_list(length=20)
+         "dunning_billing_decided_at": 1}).to_list(length=None)
+    # Every candidate is judged: a cap here could stop at personal plans attached to the facility, which never
+    # count, before reaching the barn's own debt, and the barn would be lifted while it still owes (CodeRabbit).
     for row in rows:
         if await _bills_barn(db, row):
             return True

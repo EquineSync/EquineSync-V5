@@ -13,8 +13,11 @@ import { Card } from "./Primitives";
 // then makes no promise about buttons that are not there.
 // `nothingElseOwed` is false while another balance card on the page still shows something owed: "paid" is then said
 // without "Nothing more is owed", which would be untrue of the page the person is reading.
+// `paidWords` says whose fee was paid when the page has two balances: the confirmation can stand on a card with no
+// title, right beside the other balance.
 export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, returnedFromPayment, onPayFee,
-  title = "Balance on your previous subscription", plansHere = true, nothingElseOwed = true }) {
+  title = "Balance on your previous subscription", plansHere = true, nothingElseOwed = true,
+  paidWords = "Your reinstatement fee is paid." }) {
   if (nativeShell) {
     if (!debt) return null;
     return (
@@ -40,7 +43,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
     return (
       <Card hover={false} className="mb-6" data-testid="subscription-debt-card">
         <p className="text-[13.5px] text-equine-ink inline-flex items-center gap-2" data-testid="subscription-debt-settled">
-          <CheckCircle2 className="w-4 h-4 text-equine-sage" /> Your reinstatement fee is paid.{nothingElseOwed ? " Nothing more is owed." : ""}
+          <CheckCircle2 className="w-4 h-4 text-equine-sage" /> {paidWords}{nothingElseOwed ? " Nothing more is owed." : ""}
         </p>
       </Card>
     );
@@ -64,7 +67,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
           <div className="font-display text-xl text-equine-ink" data-testid="subscription-debt-title">{title}</div>
           {returnedFromPayment && !fee && (
             <p className="text-[13.5px] text-equine-ink leading-relaxed" data-testid="subscription-debt-fee-paid">
-              Your reinstatement fee is paid.
+              {paidWords}
             </p>
           )}
           {fee > 0 && debt.fee_only && (

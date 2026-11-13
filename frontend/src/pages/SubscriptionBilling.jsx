@@ -136,7 +136,8 @@ function SubscriptionBillingWorkspace() {
       const { data } = await api.get("/subscriptions/me", { ...requestConfig, params: { scope: "own" } });
       if (current()) setOwnMe(data);
     } catch {
-      if (current()) setOwnMe(null);
+      // Not null: a read that failed is not "no account of their own", and what it may owe is unknown (#960).
+      if (current()) setOwnMe({ unread: true });
     }
   }, [capture, requestConfig, managesBilling, isHorseOwner]);
 
@@ -468,7 +469,8 @@ function SubscriptionBillingWorkspace() {
         returnedFromPayment={paidFee === "barn"}
         onPayFee={() => payReinstatementFee()}
         plansHere={!ownOnly}
-        nothingElseOwed={!ownDebt}
+        nothingElseOwed={!ownDebt && !ownMe?.unread}
+        paidWords={ownIsAnotherAccount ? "The reinstatement fee on your barn's plan is paid." : undefined}
       />
       {/* Inside the app each card is the same one-line note, so one is enough when the barn's already shows. */}
       {(ownDebt || (ownIsAnotherAccount && paidFee === "own")) && !(nativeShell && debt) && (
@@ -483,6 +485,7 @@ function SubscriptionBillingWorkspace() {
             title="Balance on your own previous plan"
             plansHere={false}
             nothingElseOwed={!debt}
+            paidWords="The reinstatement fee on your own plan is paid."
           />
         </div>
       )}

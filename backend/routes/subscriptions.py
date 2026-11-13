@@ -1015,6 +1015,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not fee_claim["fee_only"]:
             await release_checkout_fee(db, fee_claim, client=client)
             raise HTTPException(409, "Your reinstatement fee is paid when you choose a plan.")
+        # The Checkout opens on the customer the ended plan's row carries. On a person's own account that is
+        # checked as the portal checks it: an old personal plan row can carry a barn's customer, and a Checkout on
+        # it would show that account's billing details (CodeRabbit, #960). Nothing is sold, and the fee goes back.
+        if _own and await db.barns.find_one(
+                {"stripe_customer_id": fee_claim["customer"], "id": {"$ne": barn["id"]}}, {"_id": 0, "id": 1}):
+            await release_checkout_fee(db, fee_claim, client=client)
+            raise HTTPException(409, dict(CUSTOMER_SHARED))
         # Any plan's price sets how the fee line is taxed: this barn may have no Stripe plan of its own.
         plans = await db.plans.find({"active": True}, {"_id": 0, "stripe_price_id_monthly": 1}).to_list(length=50)
         session = await _open_fee_only_checkout(

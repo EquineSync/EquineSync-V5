@@ -253,7 +253,7 @@ describe("a plan of the person's own that ended owing", () => {
       answerOwn({ mine: BARN, own: THEIRS });
       view("/billing/subscription?reinstatement=paid&scope=own");
       const own = await screen.findByTestId("subscription-own-debt");
-      expect(within(own).getByTestId("subscription-debt-settled")).toHaveTextContent("Your reinstatement fee is paid. Nothing more is owed.");
+      expect(within(own).getByTestId("subscription-debt-settled").textContent).toBe(" The reinstatement fee on your own plan is paid. Nothing more is owed.");
       expect(screen.getAllByTestId("subscription-debt-card")).toHaveLength(1);
     });
 
@@ -262,7 +262,7 @@ describe("a plan of the person's own that ended owing", () => {
         own: THEIRS });
       view("/billing/subscription?reinstatement=paid&scope=own");
       const own = await screen.findByTestId("subscription-own-debt");
-      expect(within(own).getByTestId("subscription-debt-settled").textContent).toBe(" Your reinstatement fee is paid.");
+      expect(within(own).getByTestId("subscription-debt-settled").textContent).toBe(" The reinstatement fee on your own plan is paid.");
       expect(screen.queryByTestId("subscription-debt-fee-paid")).not.toBeInTheDocument();
       expect(screen.getByTestId("subscription-debt-balance")).toHaveTextContent("$99 in unpaid invoices is still owed.");
     });
@@ -275,7 +275,30 @@ describe("a plan of the person's own that ended owing", () => {
       expect(within(own).queryByTestId("subscription-debt-fee-paid")).not.toBeInTheDocument();
       const settled = screen.getByTestId("subscription-debt-settled");
       expect(own).not.toContainElement(settled);
+      expect(settled.textContent).toBe(" The reinstatement fee on your barn's plan is paid.");
+    });
+
+    // Second review, 13 Nov 2026: the barn still owes its own FEE, and the confirmation stands on a card with no
+    // title right under it. It has to say whose fee was paid, or the page reads "owed" and "paid" about one fee.
+    test("their own fee, while the barn still owes a fee: the confirmation names their own plan", async () => {
+      answerOwn({ mine: { ...BARN, debt: FEE_ONLY }, own: THEIRS });
+      view("/billing/subscription?reinstatement=paid&scope=own");
+      const own = await screen.findByTestId("subscription-own-debt");
+      expect(within(own).getByTestId("subscription-debt-settled").textContent).toBe(" The reinstatement fee on your own plan is paid.");
+      expect(screen.getByRole("button", { name: "Pay the $50 reinstatement fee" })).toBeInTheDocument();   // the barn's
+      expect(own).not.toContainElement(screen.getByRole("button", { name: "Pay the $50 reinstatement fee" }));
+    });
+
+    // CodeRabbit, #960: a failed read of their own account is not "they owe nothing there".
+    test("the barn's fee, when their own account could not be read: paid is said, 'nothing more is owed' is not", async () => {
+      api.get.mockImplementation((path, config) => (path === "/subscriptions/me" && config?.params?.scope === "own"
+        ? Promise.reject({ response: { status: 500 } })
+        : Promise.resolve({ data: path === "/billing/plans" ? PLANS : path === "/subscriptions/me" ? BARN
+          : { plan_tier_code: "starter_barn", usage: {}, limits: {} } })));
+      view("/billing/subscription?reinstatement=paid");
+      const settled = await screen.findByTestId("subscription-debt-settled");
       expect(settled.textContent).toBe(" Your reinstatement fee is paid.");
+      expect(screen.queryByTestId("subscription-own-debt")).not.toBeInTheDocument();
     });
 
     test("with no return from payment and nothing owed on either, there is no balance card at all", async () => {

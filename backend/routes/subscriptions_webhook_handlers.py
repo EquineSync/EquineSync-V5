@@ -1235,9 +1235,18 @@ async def _h_subscription_updated(db, event):
     if new_raw_amount is not None:
         set_doc["amount_cents"] = new_raw_amount
     set_doc.update(_recurring_money_fields(obj))  # P01-F
-    await db.subscriptions.update_one(
-        {"stripe_subscription_id": stripe_subscription_id}, {"$set": set_doc},
+    # The check above judged a row read at the top of this handler, and events for one subscription are not
+    # serialized. So the write carries the same rule: a non-ended update never lands on a row that has ended since
+    # that read (a delete processed in between), or it would bring an ended plan back (CodeRabbit, #960).
+    still_open = ({} if incoming_status in _ENDED_SUBSCRIPTION_STATUSES
+                  else {"status": {"$nin": sorted(_ENDED_SUBSCRIPTION_STATUSES)}})
+    written = await db.subscriptions.update_one(
+        {"stripe_subscription_id": stripe_subscription_id, **still_open}, {"$set": set_doc},
     )
+    if still_open and not written.matched_count:
+        logger.warning("subscription %s ended while a %r update was being applied; the update is ignored",
+                       stripe_subscription_id, incoming_status)
+        return barn_id, ("subscription_update_after_end_ignored", stripe_subscription_id)
     summary_parts = ["subscription_updated", stripe_subscription_id]
     # Entitlements refresh on price change.
     if local and new_price_id and new_price_id != local.get("stripe_price_id"):

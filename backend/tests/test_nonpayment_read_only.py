@@ -1047,6 +1047,29 @@ def test_a_settled_debt_does_not_restart_on_a_late_update(monkeypatch):
     assert (db.subscriptions.rows[0]["dunning_stage"], db.barns.rows[0]["dunning_restricted"]) == (dunning.STAGE_NONE, False)
 
 
+def test_an_update_that_read_the_row_before_it_ended_does_not_bring_the_plan_back(monkeypatch):
+    """CodeRabbit, #960: events for one subscription are not serialized. An update that read the row while it was
+    live, and writes after the delete was processed, must not replace "canceled": the rule is in the write too."""
+    from routes import subscriptions_webhook_handlers as handlers
+
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _event_db()
+    _invoice(db, "sub_dunning_1", "in_old")
+    ended = {"id": "sub_dunning_1", "object": "subscription", "status": "canceled", "customer": "cus_dunning_1"}
+    before_the_end = dict(db.subscriptions.rows[0])               # what the overlapping update read
+    _process(db, handlers.process_event, ("evt_ended", "customer.subscription.deleted", ended))
+    assert db.subscriptions.rows[0]["status"] == "canceled"
+
+    async def stale(_db, _subscription_id):
+        return dict(before_the_end)
+    monkeypatch.setattr(handlers, "_resolve_subscription_local", stale)
+    late = {**ended, "status": "active", "items": {"data": [{}]}}
+    _process(db, handlers.process_event, ("evt_overlap", "customer.subscription.updated", late))
+    assert db.subscriptions.rows[0]["status"] == "canceled"
+    assert db.subscriptions.rows[0]["dunning_ended_owing"] is True
+
+
 def test_an_operator_resync_of_an_ended_subscription_records_the_end(monkeypatch):
     """#960 re-review 9: the deleted webhook was lost; resyncing the subscription runs the same check."""
     from routes import subscriptions_webhook_handlers as handlers
@@ -2739,6 +2762,32 @@ def test_a_person_sees_and_pays_the_fee_on_their_own_plan_from_inside_a_facility
     assert params["success_url"].endswith("/billing/subscription?reinstatement=paid")   # their only balance card
 
 
+def test_the_fee_on_a_persons_own_plan_is_not_sold_on_a_customer_another_account_holds(monkeypatch):
+    """CodeRabbit, #960: the Checkout opens on the customer the ended plan's row carries, and an old personal plan
+    row can carry a barn's. As at the portal, that is refused; nothing is sold and the fee goes back."""
+    db, person, own, fee = _their_own_plan_owes(monkeypatch, "trainer")
+    db.barns.rows[-1]["stripe_customer_id"] = "cus_dunning_1"      # the facility's row holds the same customer
+    response = _on_the_routes(monkeypatch, db, person).post(FEE_ROUTE, json={"origin_url": ORIGIN})
+    assert response.status_code == 409 and response.json()["detail"]["code"] == "billing_customer_shared"
+    assert _sessions_made() == [] and _marker(db) is None
+    assert db.subscriptions.rows[0]["dunning_fee_invoice_item_id"] in _stripe().item_facts   # still owed, still payable
+
+
+def test_a_barns_own_debt_is_found_behind_any_number_of_personal_plans_attached_to_it(monkeypatch):
+    """CodeRabbit, #960: the search stopped at 20 rows. Personal plans attached to a facility never count as its
+    debt, so 20 of them ahead of the barn's own owing plan hid it, and a newer plan would have lifted the barn."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    for index in range(25):   # their buyers have no user row: personal, by _bills_barn
+        db.subscriptions.rows.insert(0, _sub_row(stripe_subscription_id=f"sub_personal_{index}", status="canceled",
+                                                 owner_user_id=f"gone-{index}", dunning_ended_owing=True))
+    db.subscriptions.rows[-1].update(dunning_ended_owing=True, status="canceled")
+    assert asyncio.run(dunning._still_owed_elsewhere(db, "barn-dunning-1", "sub_new")) is True
+    db.subscriptions.rows[-1]["dunning_ended_owing"] = False
+    assert asyncio.run(dunning._still_owed_elsewhere(db, "barn-dunning-1", "sub_new")) is False
+
+
 def test_a_manager_pays_the_fee_on_their_own_plan_only_by_asking_for_it(monkeypatch):
     """Like the portal: with no scope a manager's request is the barn's, which here owes nothing; "own" is theirs."""
     db, person, own, fee = _their_own_plan_owes(monkeypatch, "barn_manager")
@@ -3756,12 +3805,14 @@ def _two_customers(fail_delete=False):
     import threading
     from types import SimpleNamespace
 
-    both, made, deleted = threading.Barrier(2, timeout=5), [], []
+    both, made, deleted, lock = threading.Barrier(2, timeout=5), [], [], threading.Lock()
 
     def create(params):
         both.wait()
-        made.append(f"cus_{len(made) + 1}")
-        return {"id": made[-1]}
+        with lock:   # each call gets its own id: an unlocked append-then-read could hand both the same one
+            customer_id = f"cus_{len(made) + 1}"
+            made.append(customer_id)
+        return {"id": customer_id}
 
     def delete(customer_id):
         with pytest.raises(RuntimeError):  # no running loop: this call stays off it, as the create does
