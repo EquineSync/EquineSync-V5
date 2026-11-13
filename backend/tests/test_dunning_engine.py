@@ -183,11 +183,19 @@ class _FakeStripeClient:
     def __init__(self, calls):
         self.calls = calls
         self.v1 = self
-        self.invoice_items = type("InvoiceItems", (), {"create": self._create})()
+        self.invoice_items = type("InvoiceItems", (), {"create": self._create, "list": self._list})()
 
-    def _create(self, params):
+    def _create(self, params, options=None):
         self.calls.append({"kind": "invoice_item", "params": params})
         return _FakeStripeObj({"id": "ii_test_1", "amount": params.get("amount")})
+
+    def _list(self, params):
+        """The customer's invoice items: the ones this stand-in was asked to make (the fee is looked for before one
+        is made, #960 finding 5)."""
+        made = [_FakeStripeObj({"id": "ii_test_1", "metadata": call["params"].get("metadata") or {}})
+                for call in self.calls if call.get("kind") == "invoice_item"
+                and call["params"].get("customer") == params.get("customer")]
+        return type("Listing", (), {"auto_paging_iter": lambda self: iter(made)})()
 
 
 def _sub_row(**overrides):

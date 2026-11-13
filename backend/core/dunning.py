@@ -60,6 +60,7 @@ import logging
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
+from uuid import uuid4
 
 from core.stripe_client import stripe_client, stripe_key_mode, stripe_live_session_enabled
 from core.store_subscriptions import is_store_subscription
@@ -176,11 +177,61 @@ def _require_live_dunning_fee_guard() -> bool:
     return stripe_live_session_enabled("dunning_fee")
 
 
-async def _assess_reinstatement_fee(db, sub: Dict[str, Any], *, now_iso: str) -> Optional[str]:
-    """Create a pending Stripe invoice item for the $50 reinstatement fee
-    (added to the customer's next invoice — never an immediate off-cycle
-    charge). Returns the Stripe invoice item id, or None if skipped (no
-    Stripe customer, or a live key without founder readiness approval)."""
+# How long a fee reservation (``dunning_fee_assessing``) is another sync's. Past it, the process that took it is
+# taken to have died, and the next sync takes it over. Far longer than any Stripe call may run.
+FEE_ASSESSING_STALE = timedelta(minutes=10)
+FEE_ITEM_FOR = "dunning_fee_assessed_for"     # invoice item metadata: the subscription the fee is for
+FEE_ITEM_DEBT = "dunning_fee_debt"            # ... and the debt (its ``dunning_started_at``)
+
+
+def _fee_to_assess(sub: Dict[str, Any], stage: str) -> bool:
+    """The fee is owed by state, not by a transition (#960 finding 5): a debt at suspended or later with no fee
+    recorded and none paid. A sync that failed after the stage was saved is then finished by the next one."""
+    return (stage_index(stage) >= stage_index(STAGE_SUSPENDED) and not sub.get("dunning_fee_cents")
+            and not sub.get("dunning_fee_paid_at"))
+
+
+def _fee_reservation(sub: Dict[str, Any], debt: str, now: datetime) -> Optional[Dict[str, Any]]:
+    """The reservation this sync may write, or None while another sync's stands for the same debt.
+
+    A reservation older than ``FEE_ASSESSING_STALE``, unreadable, or left by an earlier debt of this subscription is
+    taken over: the write that takes it is a compare-and-set on the reservation as read, so two syncs cannot both
+    take it."""
+    held = sub.get("dunning_fee_assessing")
+    if isinstance(held, dict) and held.get("debt") == debt:
+        try:
+            if now - datetime.fromisoformat(str(held.get("at")).replace("Z", "+00:00")) < FEE_ASSESSING_STALE:
+                return None
+        except Exception:
+            pass
+    return {"token": uuid4().hex, "at": now.isoformat(), "debt": debt}
+
+
+def _fee_item_for(client, customer_id: str, currency: str, metadata: Dict[str, str]) -> Optional[str]:
+    """The invoice item that is this debt's fee: the one already made for it if there is one, whether still pending
+    or already drawn onto an invoice (as ``_claim_item_for`` reads), otherwise a new one.
+
+    A retry within Stripe's idempotency window is answered with the first item by the key; a later one finds it by
+    its metadata. Both name the subscription and the debt, so a later debt of the same subscription gets its own."""
+    page = client.v1.invoice_items.list(params={"customer": customer_id, "limit": 100})
+    for item in page.auto_paging_iter():
+        item = _as_dict(item)
+        held = item.get("metadata") or {}
+        if all(held.get(key) == value for key, value in metadata.items()):
+            return item.get("id")
+    item = client.v1.invoice_items.create(
+        params={"customer": customer_id, "amount": REINSTATEMENT_FEE_CENTS, "currency": currency,
+                "description": "EquineSync reinstatement fee", "metadata": dict(metadata)},
+        options={"idempotency_key": f"dunning-fee:{metadata[FEE_ITEM_FOR]}:{metadata[FEE_ITEM_DEBT]}"})
+    return _as_dict(item).get("id")
+
+
+async def _assess_reinstatement_fee(db, sub: Dict[str, Any], *, now_iso: str, debt: Optional[str] = None) -> Optional[str]:
+    """The pending Stripe invoice item for the $50 reinstatement fee (added to the customer's next invoice, never
+    an immediate off-cycle charge). Returns the Stripe invoice item id, or None if skipped (no Stripe customer, or
+    a live key without founder readiness approval).
+
+    Safe to repeat (#960 finding 5): see ``_fee_item_for``. ``debt`` is the debt's ``dunning_started_at``."""
     customer_id = sub.get("stripe_customer_id")
     if not customer_id:
         return None
@@ -192,14 +243,36 @@ async def _assess_reinstatement_fee(db, sub: Dict[str, Any], *, now_iso: str) ->
         # subscription so support/admin can see it's owed.
         return None
     client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-    item = client.v1.invoice_items.create(params={
-        "customer": customer_id,
-        "amount": REINSTATEMENT_FEE_CENTS,
-        "currency": sub.get("currency") or "usd",
-        "description": "EquineSync reinstatement fee",
-    })
-    item_obj = item if isinstance(item, dict) else item.to_dict()
-    return item_obj.get("id")
+    metadata = {FEE_ITEM_FOR: str(sub.get("stripe_subscription_id")),
+                FEE_ITEM_DEBT: str(debt or sub.get("dunning_started_at") or now_iso)}
+    return await asyncio.to_thread(_fee_item_for, client, customer_id, sub.get("currency") or "usd", metadata)
+
+
+async def _record_reserved_fee(db, sub: Dict[str, Any], reservation: Dict[str, Any], *, now_iso: str) -> bool:
+    """Assess the fee this sync reserved and record it, clearing the reservation in the same write. True when the
+    fee is now recorded by this call.
+
+    A failure is not raised: the tick walks every subscription in one pass, and a fee that cannot be assessed (which
+    is now tried on every pass) must not stop the others. The reservation is left standing, so the debt is not
+    settled meanwhile, and the first sync after ``FEE_ASSESSING_STALE`` takes it over and tries again."""
+    subscription_id = sub["stripe_subscription_id"]
+    try:
+        fee_item_id = await _assess_reinstatement_fee(db, sub, now_iso=now_iso, debt=reservation["debt"])
+    except Exception:
+        logger.error("dunning: the reinstatement fee of subscription %s could not be assessed; the debt is not "
+                     "settled until it is, and a sync more than %d minutes from now tries again", subscription_id,
+                     FEE_ASSESSING_STALE.total_seconds() // 60, exc_info=True)
+        return False
+    recorded = await db.subscriptions.update_one(
+        {"stripe_subscription_id": subscription_id, "dunning_fee_assessing": reservation},
+        {"$set": {"dunning_fee_cents": REINSTATEMENT_FEE_CENTS, "dunning_fee_assessing": None,
+                  **({"dunning_fee_invoice_item_id": fee_item_id} if fee_item_id else {})}})
+    if recorded.matched_count != 1:
+        # Taken over while Stripe was being asked. The sync that took it finds the same item and records it.
+        logger.warning("dunning: the fee reservation of subscription %s was taken over; item %s is recorded by "
+                       "the sync that holds it now", subscription_id, fee_item_id)
+        return False
+    return True
 
 
 async def _bills_barn(db, sub: Dict[str, Any]) -> bool:
@@ -475,7 +548,6 @@ async def _claim_fee(db, sub: Dict[str, Any], client, *, recovered: bool = False
     go on this session (another checkout is moving it, the compare-and-set was lost, an open session could
     not be expired) raises ``CheckoutFeeUnavailable``, so the route opens no session without it (#960
     review: a double-click must never yield a fee-less session)."""
-    from uuid import uuid4
     subscription_id = sub["stripe_subscription_id"]
     previous = sub.get("dunning_fee_checkout_session_id")
     if previous and previous.startswith(_FEE_CLAIMING):
@@ -849,7 +921,6 @@ def _restore_fee_item(client, customer_id: Optional[str], amount: int, currency:
             return made
         if not _replayed_failure(error):
             raise
-        from uuid import uuid4
         return _as_dict(client.v1.invoice_items.create(
             params=params, options={"idempotency_key": f"{token}:restore:{uuid4().hex}"}))
 
@@ -1021,13 +1092,22 @@ async def _settle(db, sub: Dict[str, Any], now_iso: str) -> bool:
     then. A claim landing while Stripe was read deletes the item and sets the marker, and that deleted item
     would otherwise read as forgiven (#960 round 10)."""
     subscription_id = sub["stripe_subscription_id"]
+    reserved = sub.get("dunning_fee_assessing")
+    if isinstance(reserved, dict) and reserved.get("debt") == str(sub.get("dunning_started_at")):
+        # This debt's fee is being assessed (#960 finding 6): the stage was reached first, the fee is assessed, and
+        # the debt is not settled until the fee is paid. The sync that records the fee runs this check again.
+        return False
     settled = await db.subscriptions.update_one(
         {"stripe_subscription_id": subscription_id,
          "dunning_ended_owing": True if sub.get("dunning_ended_owing") else {"$in": [None, False]},
+         # As read: a reservation taken while Stripe was read stops this settle. One left by an earlier debt of
+         # this subscription is not this debt's, and goes with it.
+         "dunning_fee_assessing": reserved or {"$in": [None]},
          "dunning_fee_checkout_session_id": sub.get("dunning_fee_checkout_session_id") or {"$in": [None]},
          "dunning_fee_invoice_item_id": sub.get("dunning_fee_invoice_item_id") or {"$in": [None]}},
         {"$set": {"dunning_stage": STAGE_NONE, "dunning_started_at": None, "dunning_read_only": False,
                   "dunning_restored_at": now_iso, "dunning_ended_owing": False, "dunning_settled_at": now_iso,
+                  "dunning_fee_assessing": None,
                   # The lift is owed from this write on (#960 finding 4): were it to fail, nothing else would
                   # select this row again, and a barn that has paid would stay restricted.
                   "dunning_lift_pending": True}})
@@ -1258,29 +1338,44 @@ async def sync_dunning_state(
         # Day 14 falls inside the warning stage, so read-only is tracked on its own.
         set_doc["dunning_read_only"] = read_only
 
-    if new_stage == old_stage and not set_doc:
+    # The reinstatement fee (#960 findings 5 and 6). The policy: the stage was reached first, the fee is assessed,
+    # and the debt is not settled until the fee is paid. The fee is owed by state, so a sync whose assessment failed
+    # is finished by a later one; and it is reserved in the write that saves the stage, so no settle can commit
+    # between the stage and the fee (``_settle`` does not commit over this debt's reservation).
+    reached = old_stage if stage_index(new_stage) < stage_index(old_stage) else new_stage
+    reservation = (_fee_reservation(sub, str(dunning_started_at), now) if _fee_to_assess(sub, reached) else None)
+    fee_only = new_stage == old_stage and not set_doc      # nothing to write but the reservation, if there is one
+    if fee_only and reservation is None:
         return {"changed": False, "old_stage": old_stage, "new_stage": new_stage}
     if stage_index(new_stage) < stage_index(old_stage):
         # Never rewind a stage from a stray/duplicate webhook — only the
         # tick and the explicit recovery path above move things backward.
         new_stage = old_stage
 
-    set_doc["dunning_stage"] = new_stage
-    set_doc["dunning_last_transition_at"] = now_iso
+    if not fee_only:
+        set_doc["dunning_stage"] = new_stage
+        set_doc["dunning_last_transition_at"] = now_iso
 
     owing_only = {"dunning_ended_owing": True} if ended_owing else {}
-    written = await db.subscriptions.update_one({"stripe_subscription_id": subscription_id, **owing_only},
-                                                {"$set": set_doc})
+    row = {"stripe_subscription_id": subscription_id, **owing_only}
+    written = None
+    if reservation is not None:
+        # One write: the stage and the reservation, on the reservation as read and on no fee being recorded.
+        written = await db.subscriptions.update_one(
+            {**row, "dunning_fee_cents": {"$in": [None, 0]},
+             "dunning_fee_assessing": sub.get("dunning_fee_assessing") or {"$in": [None]}},
+            {"$set": {**set_doc, "dunning_fee_assessing": reservation}})
+        if written.matched_count != 1:
+            reservation = None   # another sync holds it, the fee is recorded, or the debt was settled meanwhile
+    if reservation is None:
+        if fee_only:
+            return {"changed": False, "old_stage": old_stage, "new_stage": new_stage}
+        written = await db.subscriptions.update_one(row, {"$set": set_doc})
     if ended_owing and written.matched_count != 1:
         # Settled while this tick was running: nothing to advance, and the barn is not stamped again.
         return {"changed": False, "old_stage": old_stage, "new_stage": STAGE_NONE}
 
-    if new_stage == STAGE_SUSPENDED and old_stage != STAGE_SUSPENDED and not sub.get("dunning_fee_cents"):
-        # Assessed only after the row was claimed above, so a debt settled mid-tick bills no fee.
-        fee_item_id = await _assess_reinstatement_fee(db, sub, now_iso=now_iso)
-        await db.subscriptions.update_one({"stripe_subscription_id": subscription_id}, {"$set": {
-            "dunning_fee_cents": REINSTATEMENT_FEE_CENTS,
-            **({"dunning_fee_invoice_item_id": fee_item_id} if fee_item_id else {})}})
+    fee_recorded = reservation is not None and await _record_reserved_fee(db, sub, reservation, now_iso=now_iso)
 
     if barn_id and await _bills_barn(db, sub):
         # Only the barn's own plan mirrors its stage there (an ended-owing one too: a newer plan's clock
@@ -1317,6 +1412,11 @@ async def sync_dunning_state(
                 {"stripe_subscription_id": subscription_id},
                 {"$addToSet": {"pending_emails": email_key}},
             )
+
+    if fee_recorded:
+        # The reservation held back any settle that arrived while the fee was being assessed (a payment landing in
+        # that moment): it is judged again here, with the fee recorded, so nothing waits for the next tick.
+        await settle_if_paid(db, subscription_id, now=now)
 
     return {"changed": new_stage != old_stage or bool(set_doc), "old_stage": old_stage, "new_stage": new_stage}
 

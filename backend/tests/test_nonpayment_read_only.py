@@ -80,9 +80,9 @@ class _Stripe:
                 stripe._read()
                 if stripe.fail_list:
                     raise ConnectionError("Stripe unreachable")
-                return _Listing([dict(i) for i in stripe.item_facts.values()
-                                 if i.get("customer") == params.get("customer")
-                                 and not (params.get("pending") and i.get("invoice"))])
+                return _ItemListing([dict(i) for i in stripe.item_facts.values()
+                                     if i.get("customer") == params.get("customer")
+                                     and not (params.get("pending") and i.get("invoice"))])
 
             def delete(self, item_id):
                 stripe.calls.append({"kind": "delete_item", "item": item_id})
@@ -171,6 +171,16 @@ class _Listing(dict):
 
     def auto_paging_iter(self):
         yield from self["data"]
+
+
+class _ItemListing(dict):
+    """A customer's invoice items, two to a page: ``data`` is the first page only, as Stripe returns it."""
+    def __init__(self, data):
+        super().__init__(data=data[:_Stripe.PAGE], has_more=len(data) > _Stripe.PAGE)
+        self.every = data
+
+    def auto_paging_iter(self):
+        yield from self.every
 
 
 class _ReplayedFailure(Exception):
@@ -1247,6 +1257,229 @@ def test_the_lift_after_a_settle_that_landed_during_a_sync_is_owed_too(monkeypat
     assert db.subscriptions.rows[0]["dunning_lift_pending"] is True
     asyncio.run(dunning.run_dunning_tick(db))
     assert db.barns.rows[0]["dunning_restricted"] is False
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The reinstatement fee: assessed by state, under a reservation (#960 findings 5 and 6; lead, 13 Nov 2026)
+# ---------------------------------------------------------------------------------------------------------------------
+FEE = dunning.REINSTATEMENT_FEE_CENTS
+
+
+def _suspended_day_fee_call(monkeypatch, **fault):
+    """A barn's plan reaches the suspended day while Stripe's invoice-item call has ``fault``."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    for name, value in fault.items():
+        setattr(_stripe(), name, value)
+    result = _at(db, 46)
+    for name in fault:
+        setattr(_stripe(), name, False)
+    return db, db.subscriptions.rows[0], result
+
+
+def test_a_fee_whose_stripe_call_failed_is_assessed_by_the_next_sync_and_only_once(monkeypatch, caplog):
+    """#960 finding 5. The stage was saved as suspended and the fee call then raised. Every later sync saw the stage
+    unchanged and returned before the fee: it was never billed, and the barn's stage and the day-30 email were lost
+    with it. The fee is owed by state now, so the next sync assesses it; and the failure does not stop the sync."""
+    with caplog.at_level("ERROR", logger="core.dunning"):
+        db, row, result = _suspended_day_fee_call(monkeypatch, fail_create_item=True)
+    assert result["new_stage"] == dunning.STAGE_SUSPENDED == row["dunning_stage"]
+    assert not row.get("dunning_fee_cents") and row["dunning_fee_assessing"]["debt"] == row["dunning_started_at"]
+    assert "could not be assessed" in caplog.text and "sub_dunning_1" in caplog.text
+    assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_SUSPENDED     # the barn and the email are not lost with it
+    assert "dunning_suspended_fee" in row["pending_emails"]
+    transition = row["dunning_last_transition_at"]
+    assert _at(db, 47)["changed"] is False              # a day later: nothing about the stage changed
+    assert (row["dunning_fee_cents"], row["dunning_fee_invoice_item_id"]) == (FEE, "ii_test_1")
+    assert row["dunning_fee_assessing"] is None and row["dunning_last_transition_at"] == transition
+    _at(db, 48)
+    assert _stripe().items_made == 1
+
+
+@pytest.mark.parametrize("found_by", ["its metadata, after Stripe's idempotency window", "the idempotency key"])
+def test_a_fee_item_made_in_stripe_whose_response_was_lost_is_recorded_not_made_twice(monkeypatch, found_by):
+    """#960 finding 5, response lost: the item was created in Stripe and the call raised. The next sync records that
+    item and makes no second. Both ways it can be found are needed: the key answers a retry inside Stripe's window
+    even when the list cannot be trusted, the metadata any later one."""
+    db, row, _result = _suspended_day_fee_call(monkeypatch, lose_create_response=True)
+    assert _stripe().items_made == 1 and not row.get("dunning_fee_cents") and row["dunning_fee_assessing"]
+    made = dict(_stripe().item_facts["ii_test_1"])
+    assert made["metadata"] == {dunning.FEE_ITEM_FOR: "sub_dunning_1", dunning.FEE_ITEM_DEBT: row["dunning_started_at"]}
+    if found_by == "the idempotency key":
+        _stripe().item_facts.clear()                    # the list does not show it; Stripe still answers the key
+    else:
+        _stripe().keys.clear()
+    _at(db, 47)
+    assert (row["dunning_fee_cents"], row["dunning_fee_invoice_item_id"]) == (FEE, "ii_test_1")
+    assert _stripe().items_made == 1 and row["dunning_fee_assessing"] is None
+
+
+def test_the_fee_item_is_found_on_a_later_page_and_only_when_it_is_this_debts(monkeypatch):
+    """The item is matched on the subscription AND the debt. Another debt's item, or another subscription's, is not
+    this one's; and the match is looked for on every page of the customer's items."""
+    _fake_stripe(monkeypatch)
+    stripe, mine = _stripe(), {dunning.FEE_ITEM_FOR: "sub_a", dunning.FEE_ITEM_DEBT: "2026-01-01T00:00:00+00:00"}
+    others = [{dunning.FEE_ITEM_FOR: "sub_a", dunning.FEE_ITEM_DEBT: "2025-06-01T00:00:00+00:00"},
+              {dunning.FEE_ITEM_FOR: "sub_b", dunning.FEE_ITEM_DEBT: mine[dunning.FEE_ITEM_DEBT]}, {}]
+    for number, metadata in enumerate(others):
+        stripe.item_facts[f"ii_other_{number}"] = {"id": f"ii_other_{number}", "invoice": None, "customer": "cus_1",
+                                                   "metadata": metadata}
+    assert dunning._fee_item_for(stripe, "cus_1", "usd", mine) == "ii_test_1"      # none of those: one is made
+    assert stripe.items_made == 1 and len(stripe.item_facts) == 4                   # ... and it sits on page two
+    stripe.keys.clear()
+    assert dunning._fee_item_for(stripe, "cus_1", "usd", mine) == "ii_test_1"      # found there, not made again
+    assert stripe.items_made == 1
+    stripe.item_facts["ii_test_1"]["invoice"] = "in_drawn"                          # already drawn onto an invoice
+    assert dunning._fee_item_for(stripe, "cus_1", "usd", mine) == "ii_test_1" and stripe.items_made == 1
+
+
+def test_a_debt_that_passes_the_suspended_day_unseen_is_still_charged_the_fee(monkeypatch):
+    """By state, not by the transition: a debt first seen again at day 61 went from final notice straight to
+    restricted and was never charged."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    _at(db, 31)
+    assert _at(db, 61)["new_stage"] == dunning.STAGE_RESTRICTED
+    row = db.subscriptions.rows[0]
+    assert (row["dunning_fee_cents"], row["dunning_fee_invoice_item_id"]) == (FEE, "ii_test_1")
+
+
+def _ended_owing_before_the_fee(monkeypatch, **sub):
+    """A plan that ended still owing before its suspended day, with a re-subscribed barn. ``during`` runs inside
+    the fee assessment of the tick that reaches that day: the invoice is paid at that moment."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    db.subscriptions.rows[0].update(sub)
+    _at(db, 0)
+    _at(db, 40, "canceled")
+    old = db.subscriptions.rows[0]
+    assert old["dunning_ended_owing"] is True and not old.get("dunning_fee_cents")
+    real, seen = dunning._assess_reinstatement_fee, {}
+
+    async def the_invoice_is_paid_meanwhile(*args, **kwargs):
+        _stripe().invoice_facts["in_sub_dunning_1_1"]["status"] = "paid"
+        db.subscription_invoices.rows[0]["status"] = "paid"
+        seen["settled during the assessment"] = await dunning.settle_if_paid(db, "sub_dunning_1")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(dunning, "_assess_reinstatement_fee", the_invoice_is_paid_meanwhile)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled",
+                                           now=START + timedelta(days=46)))
+    monkeypatch.setattr(dunning, "_assess_reinstatement_fee", real)
+    return db, old, seen
+
+
+def test_a_payment_landing_while_the_fee_is_assessed_leaves_the_fee_owed_and_paying_it_lifts_with_no_tick(monkeypatch):
+    """#960 finding 6. The settle read the row with no fee on it and committed between the stage write and the fee
+    write: a $50 item was then recorded on a settled subscription and rode the customer's next invoice. The policy
+    (lead): the stage was reached first, the fee is assessed, and the debt is not settled until the fee is paid."""
+    db, old, seen = _ended_owing_before_the_fee(monkeypatch)
+    assert seen == {"settled during the assessment": False}
+    fee = old["dunning_fee_invoice_item_id"]                 # owing the fee only
+    assert fee and old["dunning_fee_cents"] == FEE and old["dunning_fee_assessing"] is None
+    assert old["dunning_ended_owing"] is True and old["dunning_stage"] == dunning.STAGE_SUSPENDED
+    assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_SUSPENDED
+    _resubscribe(db, 47)
+    assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_SUSPENDED          # a new plan alone settles nothing
+    _paid(db, "sub_new", fee)                                 # the fee is paid: no tick runs in this test
+    assert old["dunning_ended_owing"] is False and old["dunning_stage"] == dunning.STAGE_NONE
+    barn = db.barns.rows[0]
+    assert (barn["dunning_stage"], barn["dunning_restricted"]) == (dunning.STAGE_NONE, False)
+
+
+def test_a_settle_held_back_by_the_assessment_is_finished_by_the_same_sync_when_no_fee_is_billed(monkeypatch):
+    """The reservation holds a settle back; the sync that clears it judges the debt again itself. Here no item is
+    billed (the plan has no Stripe customer), so nothing is owed once the invoice is paid, and nothing else would
+    come back for it before the next tick."""
+    db, old, seen = _ended_owing_before_the_fee(monkeypatch, stripe_customer_id=None)
+    assert seen == {"settled during the assessment": False}
+    assert old["dunning_fee_cents"] == FEE and not old.get("dunning_fee_invoice_item_id")
+    assert old["dunning_ended_owing"] is False and old["dunning_stage"] == dunning.STAGE_NONE
+    assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_NONE and _stripe().items_made == 0
+
+
+def test_a_reservation_is_another_syncs_until_it_is_stale_and_is_then_taken_over(monkeypatch):
+    """A sync reserved the fee and died before Stripe answered. Until ``FEE_ASSESSING_STALE`` has passed the
+    reservation is its own; after that the next sync takes it over."""
+    db, row, _result = _suspended_day_fee_call(monkeypatch, fail_create_item=True)
+    left, taken_at = dict(row["dunning_fee_assessing"]), START + timedelta(days=46)
+
+    def sync(at):
+        return asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="past_due", now=at))
+    sync(taken_at + dunning.FEE_ASSESSING_STALE - timedelta(seconds=1))
+    assert row["dunning_fee_assessing"] == left and not row.get("dunning_fee_cents") and _stripe().items_made == 0
+    sync(taken_at + dunning.FEE_ASSESSING_STALE)
+    assert row["dunning_fee_cents"] == FEE and row["dunning_fee_assessing"] is None and _stripe().items_made == 1
+
+
+def test_a_stale_reservation_is_never_taken_over_by_two_syncs_at_once(monkeypatch):
+    """Two syncs read the same stale reservation. The take-over is a write on the reservation as read: the second
+    finds another's there and does nothing."""
+    db, row, _result = _suspended_day_fee_call(monkeypatch, fail_create_item=True)
+    real, other = dunning._fee_reservation, {"token": "the other sync's", "debt": row["dunning_started_at"]}
+
+    def read_stale_and_then_the_other_sync_takes_it(sub, debt, now):
+        mine = real(sub, debt, now)
+        row["dunning_fee_assessing"] = {**other, "at": now.isoformat()}
+        return mine
+    monkeypatch.setattr(dunning, "_fee_reservation", read_stale_and_then_the_other_sync_takes_it)
+    result = _at(db, 47)
+    assert result["changed"] is False and row["dunning_fee_assessing"]["token"] == "the other sync's"
+    assert not row.get("dunning_fee_cents") and _stripe().items_made == 0
+
+
+def test_a_reservation_taken_over_while_stripe_was_asked_records_nothing_under_the_old_token(monkeypatch):
+    """The slow holder comes back after a take-over: its write is on its own token, so it records nothing, and the
+    sync that holds the reservation now records the one item."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    row, real = db.subscriptions.rows[0], dunning._assess_reinstatement_fee
+
+    async def taken_over_meanwhile(*args, **kwargs):
+        item = await real(*args, **kwargs)
+        row["dunning_fee_assessing"] = {**row["dunning_fee_assessing"], "token": "the sync that took it over"}
+        return item
+    monkeypatch.setattr(dunning, "_assess_reinstatement_fee", taken_over_meanwhile)
+    _at(db, 46)
+    assert not row.get("dunning_fee_cents") and not row.get("dunning_fee_invoice_item_id")
+    assert row["dunning_fee_assessing"]["token"] == "the sync that took it over" and _stripe().items_made == 1
+
+
+def test_a_reservation_left_by_an_earlier_debt_does_not_hold_this_one(monkeypatch):
+    """A reservation names its debt. One left on the row by an earlier debt of the same subscription (the process
+    died, and the plan then recovered) is not this debt's: a debt paid before its own suspended day settles, and
+    the leftover goes."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    db.subscriptions.rows[0]["dunning_fee_assessing"] = {"token": "left behind", "at": "2025-06-01T00:00:00+00:00",
+                                                         "debt": "2025-05-01T00:00:00+00:00"}
+    _at(db, 0)
+    _at(db, 10, "canceled")
+    old = db.subscriptions.rows[0]
+    assert old["dunning_ended_owing"] is True
+    _paid(db, "sub_dunning_1")
+    assert old["dunning_ended_owing"] is False and old["dunning_fee_assessing"] is None
+    assert not old.get("dunning_fee_cents") and _stripe().items_made == 0
+
+
+def test_the_marks_dunning_keeps_for_itself_are_in_no_field_list_shown_to_people():
+    """Lead, 13 Nov 2026: ``dunning_lift_pending`` and ``dunning_fee_assessing`` are working state. Every reader that
+    returns a subscription to a person picks its fields from a list; none of the lists names them."""
+    from core.account_lifecycle import _SUBSCRIPTION_EXPORT_FIELDS
+    from routes.admin_billing import _public_sub
+    from routes.admin_portal.subscriptions import _SUBSCRIPTION_SAFE_FIELDS
+    from routes.subscriptions import SUBSCRIPTION_VIEW_FIELDS
+    internal = {"dunning_lift_pending", "dunning_lift_failures", "dunning_lift_failed_at", "dunning_fee_assessing"}
+    row = {**_sub_row(), **{name: "set" for name in internal}}
+    for shown in (SUBSCRIPTION_VIEW_FIELDS, _SUBSCRIPTION_EXPORT_FIELDS, _SUBSCRIPTION_SAFE_FIELDS, _public_sub(row)):
+        assert not internal & set(shown)
 
 
 def test_an_operator_resync_of_an_ended_subscription_records_the_end(monkeypatch):
