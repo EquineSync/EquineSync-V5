@@ -78,3 +78,26 @@ def test_the_home_barn_needs_no_membership_row():
         user = _manager()
         _run(ab.apply_active_barn(_db(), user, requested))
         assert (user["barn_id"], user["role"]) == ("barn-a", "barn_manager")
+
+
+# ---------------------------------------------------------------- the same rule where messages are addressed
+
+def _messaging_db(role):
+    db = _db(_membership(role))
+    db.users.rows += [{"id": "mia", "role": "barn_manager", "barn_id": "barn-a", "account_status": "active",
+                       "role_status": "active"}]
+    return db
+
+
+@pytest.mark.parametrize("role", [MISSING, None, "", "   "], ids=["no_key", "null", "empty", "spaces"])
+def test_a_membership_with_no_role_does_not_make_someone_reachable_by_messages_in_that_barn(role):
+    """core/provider_messaging.members_of_barn decides who a message named in a barn may reach. A row with no role is
+    not a membership there, as core.active_barn says (lead, 13 Nov 2026)."""
+    from core import provider_messaging as pm
+    assert _run(pm.members_of_barn(_messaging_db(role), ["mia"], "barn-b")) == set()
+
+
+def test_a_membership_with_a_role_still_makes_someone_reachable_in_that_barn():
+    from core import provider_messaging as pm
+    assert _run(pm.members_of_barn(_messaging_db("rider"), ["mia"], "barn-b")) == {"mia"}
+    assert _run(pm.members_of_barn(_messaging_db("rider"), ["mia"], "barn-a")) == {"mia"}   # home barn, no row needed

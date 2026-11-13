@@ -73,6 +73,7 @@ async def members_of_barn(db, user_ids, barn_id: Optional[str]) -> set:
     them all; the grant check runs only for provider accounts not otherwise
     members (bounded by MessageIn's cap)."""
     from core.account_memberships import principal_is_current
+    from core.active_barn import _role_of
     from core.tenancy import resolve_barn_id
     ids = sorted({str(u).strip() for u in user_ids or [] if str(u or "").strip()})
     if not ids or not barn_id:
@@ -88,7 +89,8 @@ async def members_of_barn(db, user_ids, barn_id: Optional[str]) -> set:
             uid = m.get("user_id")
             if (uid in current and here == barn_id and here != resolve_barn_id(current[uid])
                     and m.get("source") != "users_mirror"
-                    and str(m.get("role_status") or "active").strip().lower() == "active"):
+                    and str(m.get("role_status") or "active").strip().lower() == "active"
+                    and _role_of(m)):   # a row with no role is not a membership (lead, 13 Nov 2026; #1465)
                 members.add(uid)
     from core.provider_access import is_provider_user, provider_grants
     for uid in [u for u in rest if u not in members and is_provider_user(current[u])]:
