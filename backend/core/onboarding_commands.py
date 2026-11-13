@@ -53,8 +53,20 @@ def public_result(result):
     return out
 
 
-def register_command(router, *, db, get_current_user, action, model, execute, preflight=None, data_fields=None, dependencies=None, reconcile=None, claim_metadata=None):
-    """Execute receives validated model, request, current actor and source hash."""
+def _rejected(error):
+    """A refusal that holds no receipt, as the editor reads it: its status, message and headers (Retry-After)."""
+    status = error.status_code if isinstance(error, HTTPException) else 422
+    detail = error.detail if isinstance(error, HTTPException) else "Review the required setup fields."
+    if not isinstance(detail, str):
+        detail = detail.get("message") if isinstance(detail, dict) and isinstance(detail.get("message"), str) else "Review the current setup requirements before trying again."
+    return HTTPException(status, {"code": "onboarding_command_rejected", "message": detail}, headers=getattr(error, "headers", None))
+
+
+def register_command(router, *, db, get_current_user, action, model, execute, preflight=None, data_fields=None, dependencies=None, reconcile=None, claim_metadata=None, refused_before_write=()):
+    """Execute receives validated model, request, current actor and source hash.
+
+    ``refused_before_write`` names exception types that ``execute`` raises only from a read that failed, before any
+    write. Those release the claim; every other failure after the claim stays held."""
     async def authorize(user):
         await require_action(db, user, action)
 
@@ -91,11 +103,7 @@ def register_command(router, *, db, get_current_user, action, model, execute, pr
             elif body.base_version != "new":
                 raise HTTPException(409, "This create requires the current empty editor.")
         except (HTTPException, ValidationError) as error:
-            status = error.status_code if isinstance(error, HTTPException) else 422
-            detail = error.detail if isinstance(error, HTTPException) else "Review the required setup fields."
-            if not isinstance(detail, str):
-                detail = detail.get("message") if isinstance(detail, dict) and isinstance(detail.get("message"), str) else "Review the current setup requirements before trying again."
-            raise HTTPException(status, {"code": "onboarding_command_rejected", "message": detail}) from error
+            raise _rejected(error) from error
         claim = {**key, "fingerprint": fingerprint, "source_version": body.base_version, "state": "pending", "started_at": datetime.now(timezone.utc).isoformat()}
         if claim_metadata:
             claim.update(claim_metadata(parsed, user))
@@ -107,7 +115,14 @@ def register_command(router, *, db, get_current_user, action, model, execute, pr
             return await recover(prior, user)
         # All post-claim failures stay unknown. Even an HTTP error can occur
         # after a write or an external send, so it cannot license resubmission.
-        result = await execute(parsed, request, user, body.base_version)
+        # The one exception is a refusal the command names as raised by a read
+        # before any write (refused_before_write): no receipt would ever
+        # complete, so the claim is released and it reads as a preflight's does.
+        try:
+            result = await execute(parsed, request, user, body.base_version)
+        except tuple(refused_before_write) as refusal:
+            await db[COLLECTION].delete_one({"_id": key["_id"], "state": "pending"})
+            raise _rejected(refusal) from refusal
         acknowledgement = public_result(result)
         if not acknowledgement.get("id") and not all(isinstance(acknowledgement.get(k), int) for k in ("created", "skipped", "held", "errors")):
             raise HTTPException(409, {"code": "onboarding_receipt_pending", "message": "The action has no complete acknowledgement. Keep the request held."})

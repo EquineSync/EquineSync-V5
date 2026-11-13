@@ -1265,6 +1265,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
 
     commands.register_command(router, db=db, get_current_user=get_current_user, action="horses", model=HorseIn,
                               execute=commands.legacy_execute(create_horse), preflight=horse_setup_preflight,
+                              # create_horse reads the plan first, before any write; a plan it cannot read holds nothing.
+                              refused_before_write=(limited_trial.PlanCheckUnavailable,),
                               data_fields={"name", "owner_id", "barn_name", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "feed_plan", "facility_care_authority"},
                               dependencies=[Depends(enforce_active_facility)])
     from core import care_editor_commands as editors

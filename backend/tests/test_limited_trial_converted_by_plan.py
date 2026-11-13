@@ -19,6 +19,7 @@ import motor.motor_asyncio
 import pytest
 
 from core import limited_trial, paywall_gate
+from core import onboarding_commands
 from core.billing_workspace import personal_workspace_id
 from core.quick_add_commands import COLLECTION as QUICK_ADD_RECEIPTS
 from routes import subscriptions as S
@@ -265,6 +266,37 @@ def test_a_quick_add_horse_refused_for_an_unreadable_plan_holds_no_receipt_and_c
     assert sent.status_code == 200, sent.text
     assert db.horses.count_documents({"owner_id": user["id"]}) == 2
     assert [row["state"] for row in db[QUICK_ADD_RECEIPTS].find({})] == ["completed"]
+
+
+@pytest.mark.parametrize("failing_read", [1, 2], ids=["before the claim", "after the claim"])
+def test_the_setup_editors_horse_refused_for_an_unreadable_plan_holds_no_receipt_and_can_be_sent_again(
+        billing, monkeypatch, failing_read):
+    """The onboarding editor reads the plan in its preflight, claims a receipt, then create_horse reads it again. Either
+    read can fail; both happen before any write, so neither may leave a receipt that no retry completes."""
+    client, db, stripe = billing
+    user, auth = _signup(client)
+    _one_horse(client, auth)
+    _pay(client, db, stripe, monkeypatch, user, auth, "active")
+    readable, reads = paywall_gate.has_paid, []
+
+    async def unreadable_once(db_, user_):
+        reads.append(1)
+        if len(reads) == failing_read:
+            raise RuntimeError("the store did not answer")
+        return await readable(db_, user_)
+    monkeypatch.setattr(paywall_gate, "has_paid", unreadable_once)
+    command = {"request_id": "trial-setup-horse-0001", "base_version": "new", "data": {"name": "Second"}}
+    refused = client.post("/api/onboarding/commands/horses", headers=auth, json=command)
+    assert refused.status_code == 503 and len(reads) == failing_read, refused.text
+    assert refused.json()["detail"] == {"code": "onboarding_command_rejected",
+                                        "message": limited_trial.PLAN_CHECK_UNAVAILABLE["message"]}
+    assert refused.headers["retry-after"] == "5"
+    assert db[onboarding_commands.COLLECTION].count_documents({}) == 0
+    assert db.horses.count_documents({"owner_id": user["id"]}) == 1
+    sent = client.post("/api/onboarding/commands/horses", headers=auth, json=command)   # the same request, sent again
+    assert sent.status_code == 200 and sent.json()["state"] == "completed", sent.text
+    assert db.horses.count_documents({"owner_id": user["id"]}) == 2
+    assert [row["state"] for row in db[onboarding_commands.COLLECTION].find({})] == ["completed"]
 
 
 @pytest.mark.parametrize("paid", [False, True], ids=["unpaid", "paid"])
