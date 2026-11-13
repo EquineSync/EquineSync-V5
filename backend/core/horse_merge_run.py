@@ -353,7 +353,7 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
     except DuplicateKeyError:
         reason = "a record like it already exists on the kept horse, so this one stays whole"
     except BulkWriteError as error:   # the journal's insert_many: another worker journalled these rows first
-        if any(e.get("code") != 11000 for e in error.details.get("writeErrors", [])):
+        if not _only_duplicates(error):
             logger.exception("horse merge run %s could not move a unit %s", run["id"], unit)
             reason = "the move couldn't be completed on this record"
         else:
@@ -370,6 +370,13 @@ async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[in
     return 0, len(rows)
 
 
+def _only_duplicates(error: BulkWriteError) -> bool:
+    """A journal insert_many that failed only because another worker journalled the same rows first. A write-concern
+    error (the write not confirmed, a time-limited write among them) never counts, even with no write error."""
+    details = error.details or {}
+    return not details.get("writeConcernErrors") and all(e.get("code") == 11000 for e in details.get("writeErrors", []))
+
+
 async def _journal_left(db, entry: Dict[str, Any], rows: List[Tuple[str, Any]], reason: str) -> None:
     """Every row of a unit that stays, in one write; a row another worker journalled first is skipped."""
     at = _now().isoformat()
@@ -377,7 +384,7 @@ async def _journal_left(db, entry: Dict[str, Any], rows: List[Tuple[str, Any]], 
         await db[ITEMS].insert_many([{**entry, "collection": c, "row_id": r, "id": uuid.uuid4().hex, "state": "left",
                                       "reason": reason, "changes": [], "at": at} for c, r in rows], ordered=False)
     except BulkWriteError as error:
-        if any(e.get("code") != 11000 for e in error.details.get("writeErrors", [])):
+        if not _only_duplicates(error):
             raise
 
 

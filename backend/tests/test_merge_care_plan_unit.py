@@ -374,6 +374,32 @@ def test_a_kept_horse_that_moves_barns_before_the_record_still_gets_the_plan_rec
     assert len(brought) == 1 and brought[0]["barn_id"] == "barn_next"
 
 
+@pytest.mark.parametrize("details, raises", [
+    ({"writeErrors": [{"code": 11000}], "writeConcernErrors": []}, False),
+    ({"writeErrors": [], "writeConcernErrors": [{"code": 64, "errmsg": "waiting for replication timed out"}]}, True),
+    ({"writeErrors": [{"code": 11000}], "writeConcernErrors": [{"code": 64}]}, True),
+    ({"writeErrors": [{"code": 121}], "writeConcernErrors": []}, True),
+], ids=["only_duplicates", "write_concern_only", "duplicates_and_write_concern", "another_write_error"])
+def test_a_left_journal_write_is_skipped_only_when_another_worker_wrote_it_first(details, raises):
+    """A row journalled "left" by another worker first is skipped; a write the database didn't confirm (a
+    write-concern error, even with no write error) is never counted as journalled."""
+    from pymongo.errors import BulkWriteError
+
+    class Items:
+        async def insert_many(self, *args, **kwargs):
+            raise BulkWriteError(details)
+
+    class Store:
+        def __getitem__(self, _):
+            return Items()
+    call = run_module._journal_left(Store(), {"merge_id": "m1", "barn_id": BARN}, [("care_instruction_heads", "r1")], "why")
+    if raises:
+        with pytest.raises(BulkWriteError):
+            asyncio.run(call)
+    else:
+        asyncio.run(call)
+
+
 def test_the_urgency_comes_from_the_other_profiles_own_current_stay(client, isolated_app_database):
     """An urgent change from before the other profile itself arrived in the barn was not current there, so the plan
     brought across is not urgent either: the same rule as when its history stays behind."""
