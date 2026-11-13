@@ -45,7 +45,7 @@ async def _other_memberships(db, user: Dict[str, Any], *, strict: bool = False) 
     try:
         rows = await db[_MEMBERSHIPS].find(
             {"user_id": user.get("id"), "membership_status": "active", "account_type": "facility"}, None,
-        ).to_list(100)
+        ).sort("_id", 1).to_list(100)   # sorted before the cap, so the cap never drops a barn's oldest row
     except Exception:  # a store that cannot answer offers no second barn
         if strict:
             raise
