@@ -88,7 +88,7 @@ rows are in a working file that is not in the repository (see Sources).
 | Testimonials | Each needs written consent naming the person, the media, the channels, the audience and an end date. Revocable at any time. No payment or credit in exchange. A child's testimonial needs a guardian's authorisation and the child's own assent. | Founder rows A11, B10 (27 Oct 2026) |
 | Referrals | A two-sided referral credit, in months of the member's own plan, earned once the new member has paid for 60 days. Veterinarians are excluded until a separate review. | FD-2026-09-20-24; founder row B19 (27 Oct 2026) |
 | The Google Ads tag | Stays off the website for now. To be added before public launch. That is the whole of the decision. What this plan recommends is finished first is in section 14.8, and awaits the founder's acceptance. | Founder, 12 Nov 2026 (UTC) |
-| Sign-up review | Barns, facilities, trainers and providers do not go through an additional verification process. Looking around EquineSync before joining belongs to a demonstration. The hold is to be removed from the product. Until that change is live the product still holds these sign-ups for review (section 14.9). | Founder, 12 Nov 2026 (UTC) |
+| Sign-up review | Barns, facilities, trainers and providers do not go through an additional verification process. Looking around EquineSync before joining belongs to a demonstration. The change that removes the hold was merged on 13 November and is not live yet. Until it is, the live product still holds these sign-ups for review (section 14.9). | Founder, 12 Nov 2026 (UTC) |
 
 The build plan also carries its own rules for marketing (requirement family
 FF-45). They are restated as the ground rules in section 3.
@@ -229,9 +229,10 @@ owner's view, the invoice line that results.
 
 **How they join.** **Sign up directly**, or begin from a conversation with the
 founder. The founder's direction of 12 November is that a barn needs no
-additional verification. The product as built still holds a new barn account
-for review before it can use the workspace. Until the two agree, publish
-nothing about what happens after a barn signs up (section 14.9).
+additional verification. The change is built but not live yet: the live
+product still holds a new barn account for review before it can use the
+workspace. Until the two agree, publish nothing about what happens after a
+barn signs up (section 14.9).
 
 **Avoid.** Leading with transparency. To an owner, seeing their horse's record
 is the promise. To a barn manager, heard cold, it can sound like being watched.
@@ -266,10 +267,10 @@ lesson packages and credits (FF-14).
 done with notes added later, and a client's view of their credits.
 
 **How they join.** **Sign up directly.** The founder's direction of 12
-November is that a trainer needs no additional verification. The product as
-built still holds a new trainer account for review before it can use the
-workspace. Until the two agree, publish nothing about what happens after a
-trainer signs up (section 14.9). A trainer's riders, guardians and owners then arrive by
+November is that a trainer needs no additional verification. The change is
+built but not live yet: the live product still holds a new trainer account for
+review before it can use the workspace. Until the two agree, publish nothing
+about what happens after a trainer signs up (section 14.9). A trainer's riders, guardians and owners then arrive by
 invitation, so a trainer also brings people with them.
 
 **Avoid.** Suggesting EquineSync judges riders or horses. Assessments compare
@@ -309,9 +310,9 @@ review.
 **How they join.** Most arrive by **invitation** when a barn or owner grants
 them a horse. A provider can also **sign up directly**. The founder's
 direction of 12 November is that a provider needs no additional
-verification. The product as built still holds a provider's own sign-up for
-review. Until the two agree, publish nothing about what happens after a
-provider signs up (section 14.9).
+verification. The change is built but not live yet: the live product still
+holds a provider's own sign-up for review. Until the two agree, publish
+nothing about what happens after a provider signs up (section 14.9).
 
 **Avoid.** Any wording that suggests EquineSync gives clinical advice. Do not mention the referral programme to
 veterinarians: the founder excluded them from it pending a separate review.
@@ -1548,6 +1549,28 @@ that fully answers the question is checked as part of the product change.
 The wording in sections 4.2 to 4.4 stays as it is until that change is live:
 say "sign up directly", and publish nothing about what happens next. Q24 is
 still open.
+
+**Built and merged on 13 November; not live yet.** The product change was
+reviewed by the engineering lead and merged on 13 November 2026 (pull request
+1442). A new sign-up as a trainer, a barn or facility, or a provider is now
+active at once in the version waiting for release. The live product still
+holds these sign-ups until the lead's next release, which the lead calls
+promotion 78. Three things to know:
+
+- **Accounts already waiting for review stay held.** The change does not
+  release them. Releasing them is a change to live data and needs the
+  founder's own go-ahead.
+- **The review found more than the sign-up step.** The hold had been the only
+  check in front of two provider routes. Both were closed in separate changes
+  before this one merged.
+- **The release has conditions the lead holds.** By the lead's list they
+  include a limit on how many invitations one account can send, and the
+  founder's answers to three questions the lead is raising: whether trainers
+  and barns pay before they get access, a line shown on a trainer's request
+  to join a barn, and what the invitation limit should be.
+
+Nothing in sections 4.2 to 4.4 changes yet. They change when the release is
+live and each route has been walked through on the live site.
 
 **Two questions this adds.**
 
