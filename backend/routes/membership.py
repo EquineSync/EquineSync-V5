@@ -143,7 +143,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/membership/tiers")
     async def get_tiers():
         """The legacy Phase 14 catalogue, kept for old clients; no screen calls it. Only "free" is still offered:
-        sign-up refuses the three paid tiers (422 plan_retired) and their checkout is gone (410). Each entry says
+        sign-up refuses the three paid tiers (422 plan_retired; a public horse owner meets the paywall gate's
+        plan_required first, for "free" too) and their checkout is gone (410). Each entry says
         whether it is offered; the others name the current plans' public catalogue, GET /api/billing/plans-public."""
         return [
             {"id": k, "amount": v["amount"], "label": v["label"], "blurb": v["blurb"],
@@ -207,8 +208,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         It set the user row to "cancelled" and "free" and touched nothing at Stripe. It served the Phase 14 legacy
         tiers, whose one-time checkout is gone (410); no screen called it. Every paid plan now lives in
         ``subscriptions`` (Stripe or the app stores), so for a Stripe subscriber it only made the app say "cancelled"
-        while Stripe kept charging. Cancelling is the Billing page's "Manage" button, which opens Stripe's customer
-        portal (POST /api/subscriptions/customer-portal); a store subscription is cancelled in the store.
+        while Stripe kept charging. Plans are managed from Billing: its "Manage" button opens Stripe's customer
+        portal (POST /api/subscriptions/customer-portal, which lets in only the roles it names); a store
+        subscription is cancelled in the store.
         """
         raise HTTPException(
             status_code=410,
@@ -216,8 +218,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "code": "membership_cancel_retired",
                 "message": (
                     "/api/membership/cancel is no longer available. "
-                    "Cancel a plan from Billing, which opens Stripe's customer portal "
-                    "(POST /api/subscriptions/customer-portal)."
+                    "Plans are managed from Billing."
                 ),
                 "successor": "/api/subscriptions/customer-portal",
             },

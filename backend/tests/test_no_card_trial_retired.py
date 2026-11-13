@@ -209,6 +209,21 @@ def test_the_legacy_request_shape_is_refused_too(monkeypatch, tier):
     assert db.users.rows == []
 
 
+@pytest.mark.parametrize("tier", LEGACY_TIERS)
+@pytest.mark.parametrize("role", ["trainer", "barn_owner", "service_provider", "horse_owner"])
+def test_a_role_only_request_with_a_legacy_tier_is_refused(monkeypatch, role, tier):
+    """The oldest shape: a role and a tier, no profile type and no enrolment path."""
+    monkeypatch.delenv(paywall_gate.DISABLE_ENV, raising=False)
+    client, db = _harness()
+    body = {"email": f"{role}@example.com", "password": "longenough1", "full_name": "Role Only", "role": role,
+            "tier": tier, "birthdate": _age_birthdate(30), **signup_fields(role)}
+    r = client.post("/api/auth/signup", json=body)
+    # A public horse owner meets the paywall gate's refusal first; every other role meets plan_retired.
+    expected = "plan_required" if role == "horse_owner" else "plan_retired"
+    assert r.status_code == 422 and r.json()["detail"]["code"] == expected, r.text
+    assert db.users.rows == []
+
+
 @pytest.mark.parametrize("profile_type,code", [("prospective_horse_owner", "plan_retired"),
                                                ("horse_owner", "plan_required")])
 def test_a_plan_refusal_is_audited_with_nothing_typed(monkeypatch, _quiet_audit, profile_type, code):  # noqa: F811
@@ -222,12 +237,15 @@ def test_a_plan_refusal_is_audited_with_nothing_typed(monkeypatch, _quiet_audit,
                                "tier": "owner_rider"}
 
 
-def test_the_invalid_tier_message_lists_only_tiers_still_offered(monkeypatch):
+def test_the_invalid_tier_message_lists_only_tiers_still_offered():
     client, db = _harness()
     r = _post(client, "farrier", tier="platinum")
     assert r.status_code == 400, r.text
+    message = r.json()["detail"]
+    assert isinstance(message, str) and message.startswith("Invalid tier. Choose one of "), r.text
+    assert "individual_owner" in message and "service_provider_premium" in message, r.text   # offered ones named
     for retired in LEGACY_TIERS:
-        assert retired not in r.json()["detail"], r.text
+        assert f"'{retired}'" not in message, r.text
 
 
 def test_the_legacy_catalogue_says_only_free_is_offered(client, isolated_app_database):
@@ -249,6 +267,21 @@ def test_cancel_answers_410_and_writes_nothing(client, isolated_app_database, ro
     assert r.json()["detail"]["code"] == "membership_cancel_retired"
     assert r.json()["detail"]["successor"] == "/api/subscriptions/customer-portal"
     assert isolated_app_database.users.find_one({"id": before["id"]}, {"_id": 0}) == before
+
+
+@pytest.mark.parametrize("field,value,status", [("role_status", "pending_review", 403),
+                                                ("role_status", "rejected", 403),
+                                                ("account_status", "suspended", 401)])
+def test_an_account_auth_refuses_never_reaches_cancel(client, isolated_app_database, field, value, status):
+    before, headers = _sign_up(client, isolated_app_database, "service_provider", "service_provider_premium", None)
+    isolated_app_database.users.update_one({"id": before["id"]}, {"$set": {field: value}})
+    r = client.post("/api/membership/cancel", headers=headers)
+    assert r.status_code == status, r.text
+    if status == 403:   # the review hold's own refusal, not some other 403
+        from core.auth import PENDING_REFUSAL
+        assert r.json()["detail"] == PENDING_REFUSAL, r.text
+    after = isolated_app_database.users.find_one({"id": before["id"]}, {"_id": 0})
+    assert {k: v for k, v in after.items() if k != field} == {k: v for k, v in before.items() if k != field}
 
 
 def test_cancel_still_needs_a_signed_in_account(client, isolated_app_database):
