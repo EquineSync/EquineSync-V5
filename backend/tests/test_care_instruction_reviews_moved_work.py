@@ -396,3 +396,17 @@ def test_the_journal_lookup_index_exists(client, on, moves, db):
     runs = [v["key"] for v in db[journal.COLLECTION].index_information().values()]
     assert [("collection", 1), ("row_id", 1), ("state", 1)] in items
     assert [("source_horse_id", 1)] in runs
+
+
+def test_the_old_profile_is_never_cut_by_the_read_cap(client, on, moves, db, monkeypatch):
+    """The worker's list reads at most MAX_HORSES_PER_READ horses; the profile a held task came from comes first, so
+    the item the hold sends them to is always on their list."""
+    kept_has_a_plan(db)
+    db.horses.insert_one({"id": "h_other", "barn_id": BARN, "name": "Other", "status": "active"})
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup", urgent=True)
+    merge(client)
+    task(db, "t_other", "groom_a", horse="h_other")
+    monkeypatch.setattr(cir, "MAX_HORSES_PER_READ", 1)
+    db[cir.REVIEWS].delete_many({"worker_id": "groom_a"})   # nothing already open to carry the profile in
+    assert list(mine(db, "groom_a")) == ["h_dup"]
