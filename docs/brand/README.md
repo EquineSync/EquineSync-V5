@@ -258,13 +258,15 @@ here is rendered from the same paths and colours:
   and judges every remaining ink against the tile's colour, so an ink in the tile's colour
   fails at 1.00:1. The tile must render as its own solid fill, lie under every ink, and,
   with the artwork laid over it, reproduce the whole file; otherwise the file is refused.
+  Any tile must also be opaque for 8 pixels of the 1024px render around every ink, so what
+  an ink is judged against is also what shows around it: a backing cut to the ink's shape,
+  or a tile that is see-through except under the ink, is refused.
   A tile can also be a gradient (`fill="url(#id)"`, the kit's banners): then every ink
-  pixel is judged against the gradient's own pixel beneath it, the lowest ratio counts, and
-  the tile must still be opaque under every ink and reproduce the file with the artwork. The
-  rendered gradient must also be smooth: neighbouring pixels of the 1024px render may differ
-  by at most 3 levels in red, green or blue (the brand gradients change by 1 at most). So a
-  tile cannot be dark just where the ink sits; one with an edge in it (a band, a pattern, a
-  stop cut short) is refused, however its SVG is written.
+  pixel is judged against the gradient's own pixel beneath it and the lowest ratio counts.
+  Where it is opaque, the rendered gradient must be smooth: neighbouring pixels may differ by
+  at most 3 levels in red, green or blue (the brand gradients change by 1 at most). So a
+  tile with an edge inside it (a band, a pattern, a stop cut short) is refused; both checks
+  read the render, not the SVG source.
 - **Limits:** a shape thinner than one pixel of the 1024px render can vanish; SVG blend
   modes are not modelled; and live `<text>` keeps smoothed edges (so it fails, never passes,
   falsely: outline text first). Only a marked tile counts as an underlay: an ink drawn over
