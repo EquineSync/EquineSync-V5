@@ -21,7 +21,9 @@ Modes:
         tile may also be a gradient (fill="url(#id)"): then every ink pixel is
         judged against the gradient's own pixel beneath it, and the lowest
         ratio counts. The rendered gradient must be smooth (neighbouring pixels
-        within 3 levels), so it cannot be dark only under the ink.
+        within 3 levels). Any tile must be opaque for 8 pixels of the render
+        around every ink, so what an ink is judged against is also what shows
+        around it.
         This is exact and is what contrast.json gates on. Limits: a shape
         thinner than one pixel of the 1024px render can vanish; SVG blend
         modes (mix-blend-mode) are not modelled, since the file is rendered on
@@ -229,12 +231,16 @@ def split_tile(text: str):
 # A gradient tile's neighbouring pixels may differ by at most this many levels in any of
 # red, green and blue, in the 1024px render. The brand gradients change by 1 at most.
 GRADIENT_STEP = 3
+# Every pixel within this many pixels of an ink, in the 1024px render, must be opaque tile:
+# what the ink is judged against must also be what shows around it.
+TILE_MARGIN = 8
 
 
 def _check_smooth(tile_image):
-    """Refuse a gradient tile with an edge in it: judged under the ink, a tile could
-    otherwise be dark exactly there and light everywhere it shows. Checked on the
-    render, not the SVG source, so no spelling of the SVG gets past it."""
+    """Refuse a gradient tile with an edge inside it: judged under the ink, a tile could
+    otherwise be dark exactly there and light everywhere around it. Checked on the
+    render, not the SVG source. Only pairs of fully opaque pixels are compared; the
+    margin check in _check_tile covers the tile's own edge."""
     from PIL import ImageChops
 
     w, h = tile_image.size
@@ -255,8 +261,10 @@ def _check_tile(text, art_image, tile_image, tile):
     solid or gradient, must be opaque under every ink; and the artwork laid
     over the tile must reproduce the whole file (within rounding). That
     catches a tile hidden in <defs>, drawn over the ink, recoloured by CSS,
-    stroked, faded or moved by a group, and a see-through gradient. A gradient
-    tile must also be smooth (_check_smooth)."""
+    stroked, faded or moved by a group, and a see-through gradient. The tile
+    must also be opaque for TILE_MARGIN pixels around every ink, so it cannot be
+    a backing cut to the ink's shape, and a gradient tile must be smooth
+    (_check_smooth)."""
     from PIL import Image, ImageChops
 
     if tile is not None:
@@ -265,8 +273,18 @@ def _check_tile(text, art_image, tile_image, tile):
             raise ValueError("the tile does not render as its own solid fill")
     else:
         _check_smooth(tile_image)
-    if any(a and t != 255 for a, t in zip(art_image.tobytes()[3::4], tile_image.tobytes()[3::4])):
+    from PIL import ImageFilter
+
+    ink = art_image.getchannel("A").point(lambda v: 255 if v else 0)
+    near = ink
+    for _ in range(TILE_MARGIN):
+        near = near.filter(ImageFilter.MaxFilter(3))
+    see_through = tile_image.getchannel("A").point(lambda v: 0 if v == 255 else 255)
+    if ImageChops.multiply(ink, see_through).getextrema()[1]:
         raise ValueError("ink where the tile is missing or see-through; it would be judged against the wrong colour")
+    if ImageChops.multiply(near, see_through).getextrema()[1]:
+        raise ValueError(f"the tile is missing or see-through within {TILE_MARGIN} pixels of an ink; what the ink "
+                         "is judged against must also be what shows around it")
     composite = Image.alpha_composite(tile_image, art_image)
     if max(high for _, high in ImageChops.difference(composite, _crisp_rgba(text)).getextrema()) > 2:
         raise ValueError("the artwork over its tile does not reproduce the file; the tile is not what lies under the ink")

@@ -360,14 +360,53 @@ class SvgContrastTests(unittest.TestCase):
                     self.assertEqual(main(["file", str(path), "#FFFFFF"]), 2)
                 self.assertIn("neighbouring pixels", err.getvalue())
 
-    def test_a_smooth_gradient_is_judged_not_refused(self):
-        # The steepest gradient a file could carry over its whole height still passes the
-        # smoothness check: black to white over a 1024px render is a quarter level a pixel.
+    def test_a_backing_cut_to_the_ink_is_refused(self):
+        # The tile is dark under the ink but missing or see-through just around it, so the
+        # page shows there instead: what shows is about 1:1, though the ink reads 19.77:1
+        # against the tile beneath it. Solid tiles and gradient tiles alike.
+        ink = '<rect x="10" y="40" width="80" height="20" fill="#F8F8F8"/>'
+        black = ('<defs><linearGradient id="g"><stop offset="0" stop-color="#000000"/>'
+                 '<stop offset="1" stop-color="#000000"/></linearGradient></defs>')
+        pale = 'stop-color="#FFFFFF" stop-opacity="0.99"'
+        faded = ('<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">'
+                 f'<stop offset="0" {pale}/><stop offset="0.4" {pale}/>'
+                 '<stop offset="0.4" stop-color="#000000"/><stop offset="0.6" stop-color="#000000"/>'
+                 f'<stop offset="0.6" {pale}/><stop offset="1" {pale}/>'
+                 "</linearGradient></defs>")
+        cases = {
+            "a gradient tile the size of the ink":
+                black + '<rect x="10" y="40" width="80" height="20" fill="url(#g)" data-field="tile"/>' + ink,
+            "a gradient tile a pixel wider than the ink":
+                black + '<rect x="9.9" y="39.9" width="80.2" height="20.2" fill="url(#g)" data-field="tile"/>' + ink,
+            "a solid tile the size of the ink":
+                '<rect x="10" y="40" width="80" height="20" fill="#000000" data-field="tile"/>' + ink,
+            "a full tile, nearly see-through except under the ink":
+                faded + '<rect x="0" y="0" width="100" height="100" fill="url(#g)" data-field="tile"/>' + ink,
+        }
+        for name, body in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                path = self.write_svg(folder, body)
+                err = io.StringIO()
+                with redirect_stderr(err), redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(["file", str(path), "#FFFFFF"]), 2)
+                self.assertIn("pixels of an ink", err.getvalue())
+
+    def test_the_smoothness_limit_is_three_levels_a_pixel(self):
+        # Black to white across 10 units (102 render pixels, about 2.5 levels a pixel) is
+        # smooth; across 6.25 units (64 pixels, about 4 a pixel) it is an edge.
+        def tile(y2):
+            return (f'<defs><linearGradient id="g" x1="0" y1="40" x2="0" y2="{y2}" gradientUnits="userSpaceOnUse">'
+                    '<stop offset="0" stop-color="#000000"/><stop offset="1" stop-color="#FFFFFF"/></linearGradient></defs>'
+                    '<rect x="0" y="0" width="100" height="100" fill="url(#g)" data-field="tile"/>'
+                    '<rect x="10" y="5" width="80" height="10" fill="#FFFFFF"/>')
         with tempfile.TemporaryDirectory() as folder:
-            path = self.write_svg(folder, self.GRADIENT.format(a="") + '<rect x="10" y="5" width="80" height="10" '
-                                                                       'fill="#FFFFFF"/>')
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(main(["file", str(path), "#000000"]), 0)
+            gentle = self.write_svg(folder, tile(50), "gentle.svg")
+            steep = self.write_svg(folder, tile(46.25), "steep.svg")
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                self.assertEqual(main(["file", str(gentle), "#000000"]), 0)
+                self.assertEqual(main(["file", str(steep), "#000000"]), 2)
+        self.assertIn("neighbouring pixels", err.getvalue())
 
     def test_edges_are_not_smoothed(self):
         # A circle has curved edges; rendered crisp it is exactly one colour.
