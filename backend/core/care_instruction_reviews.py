@@ -73,9 +73,9 @@ RECORDED_GRACE = timedelta(days=1)
 OPEN, REVIEWED, SUPERSEDED, UNASSIGNED = "open", "reviewed", "superseded", "unassigned"
 # FF-06-R005 on these reviews (the lead, 12 Nov 2026). A merged profile keeps working while a task on it can still be
 # completed (merge moves off): needs open, reopen, carry and hold there as on any horse, and reviewing one is its
-# ending. A need closed on a merged profile records closed_reason "profile_merged", whether its worker's tasks left
-# with the merge or were cancelled or reassigned there; no read shows the label yet. A review with nothing to review
-# there sends the person to the kept horse.
+# ending. A need closed as unassigned on a merged profile records closed_reason "profile_merged", whether its
+# worker's tasks left with the merge or were cancelled or reassigned there (a superseded or fenced close does not);
+# no read shows the label yet. A review with nothing to review there sends the person to the kept horse.
 PROFILE_MERGED = "profile_merged"
 MERGED_NOTHING_TO_REVIEW = "there is nothing to review here"
 # Outcomes that say the care was done; a need for an urgent version blocks only these (C65).
