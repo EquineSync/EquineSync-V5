@@ -122,16 +122,20 @@ def test_a_departed_custodian_never_blocks_narrowing(client, db, on):
 
 
 def test_an_owner_who_stopped_counting_keeps_their_own_item_but_cannot_be_newly_named(client, db, on):
-    from core.active_barn import HEADER
+    from core.active_barn import HEADER, NOT_A_MEMBER
     db.account_memberships.insert_one({"id": "m_far", "user_id": "far_l", "barn_id": BARN, "account_id": BARN, "source": "invite",
                                        "account_type": "facility", "membership_status": "active", "role": "horse_owner"})
     named = profile(client, "eq_saddle", ownership="client", owner_user_id="far_l")
     assert named.status_code == 200
-    db.account_memberships.update_one({"id": "m_far"}, {"$unset": {"role": ""}})     # still acts here, no longer counts
+    db.account_memberships.update_one({"id": "m_far"}, {"$unset": {"role": ""}})     # no longer counts here
+    # A membership with no role is not one the person can act in (lead, 13 Nov 2026; #1465). This test used to show the
+    # owner still editing through it: that ran on their HOME role (core/active_barn's old fallback). Now the switch is
+    # refused like any non-member's, and the item still names its owner.
     saved = client.put(f"{ROOT}/items/eq_saddle", headers={**h("far_l", "barn_far"), HEADER: BARN},
                        json={"version": named.json()["version"], "loanable": True})
-    assert saved.status_code == 200, saved.text
-    assert saved.json()["loanable"] is True and saved.json()["owner"]["id"] == "far_l"
+    assert (saved.status_code, saved.json()["detail"]) == (403, NOT_A_MEMBER)
+    kept = next(i for i in client.get(f"{ROOT}/items", headers=h("mgr_l")).json() if i["item_id"] == "eq_saddle")
+    assert kept["owner"]["id"] == "far_l" and kept["version"] == named.json()["version"]
     assert profile(client, "eq_bridle", ownership="client", owner_user_id="far_l").status_code == 422
     assert profile(client, "eq_bridle", ownership="client").status_code == 422                # and an owner must be named
 
