@@ -487,6 +487,7 @@ def test_a_childs_login_a_guardian_manages_is_refused(client, isolated_app_datab
     assert refused.status_code == 403 and "parent or guardian" in refused.text
     [blocked] = list(db.audit_log.find({"action": "owner_invitation.accept_blocked"}, {"_id": 0}))
     assert blocked["metadata"]["reason_code"] == "guardian_managed"
+    assert blocked["barn_id"] == "platform"   # neither the child's home barn nor the inviting barn (lead, 13 Nov 2026)
     assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
 
 

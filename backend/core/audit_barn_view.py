@@ -39,13 +39,19 @@ MINOR_ID_KEYS = frozenset({"on_behalf_of"})
 
 HIDDEN_BY_ACTION = {"provider_client_request.created": frozenset({"owner_user_id", "awaiting_signup", "mail_status"}),
                     # R1(b): whether the person who accepted an invitation already had an account (lead, 13 Nov 2026).
-                    "invite.accepted": frozenset({"existing_user"})}
+                    "invite.accepted": frozenset({"existing_user", "filed_under"})}
 
 # Rows a barn reader is not served at all. Before P2 a minor's delivery_resolved row for a client request was filed
 # in the provider's workspace; its existence said the address was a minor's account. New ones are filed with the
 # platform; these are the ones already written (audit rows are never rewritten).
 ROWS_HIDDEN_FROM_BARN = (
     {"action": "minor_communication.delivery_resolved", "resource_type": "provider_client_request"},
+    # Before #1464 an invite.accepted row was filed under the accepting person's HOME barn, with their home role: it
+    # told those managers their member had joined another barn. New rows are filed under the inviting barn and marked
+    # filed_under; the older ones are left out (lead, 13 Nov 2026), except those known to be a new account's, which
+    # were always filed under the inviting barn (the account was made there) and say nothing about anyone's home.
+    {"action": "invite.accepted", "metadata.filed_under": {"$ne": "inviting_barn"},
+     "metadata.existing_user": {"$ne": False}},
 )
 
 

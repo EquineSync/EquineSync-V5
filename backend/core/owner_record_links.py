@@ -151,7 +151,11 @@ async def refuse_if_guardian_managed(db, user: Dict[str, Any], *, invitation: Di
     stored = await _home(db, user.get("id"))
     if await guardian_managed(db, stored):
         from core import audit
-        await audit.record(action="owner_invitation.accept_blocked", user=stored, resource_type="owner_invitation",
+        # Filed under the platform's own audit barn (lead, 13 Nov 2026, as invite.accept_blocked): under the child's
+        # home barn it told those managers the child tried to join another barn; under the inviting barn it would
+        # tell that barn the address is a child's account. The child's own export still reads it.
+        await audit.record(action="owner_invitation.accept_blocked", user=stored, barn_id=audit.PLATFORM_AUDIT_BARN_ID,
+                           resource_type="owner_invitation",
                            resource_id=invitation.get("id"), outcome="denied", status_code=403,
                            metadata={"reason_code": "guardian_managed"}, _db=db)
         raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)

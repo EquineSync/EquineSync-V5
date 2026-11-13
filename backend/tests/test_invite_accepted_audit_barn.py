@@ -166,3 +166,78 @@ def test_a_guardian_managed_childs_refused_accept_is_filed_under_the_platform_no
     assert exported.status_code == 200, exported.text
     mine = [r for r in exported.json()["audit_log_about_me"] if r["action"] == "invite.accept_blocked"]
     assert [r.get("resource_id") for r in mine] == ["inv_elsewhere"]
+
+
+# ---------------------------------------------------------------- the lead's follow-ups to #1464 (13 Nov 2026)
+
+def _accept(client, email, password, **extra):
+    made = client.post("/api/invites", headers=MANAGER, json={"email": email, "role": "horse_owner", "barn_id": BARN})
+    assert made.status_code in (200, 201), made.text
+    token = made.json()["dev_accept_url"].split("token=", 1)[1]
+    accepted = client.post("/api/invites/accept", json={"token": token, "password": password, **extra})
+    assert accepted.status_code == 200, accepted.text
+    return made.json()["id"], accepted.json()
+
+
+def test_the_inviting_barn_sees_the_same_row_for_a_new_and_an_existing_account(client, isolated_app_database):
+    """Field by field, what a manager of the inviting barn is served differs only in who the person is."""
+    db = isolated_app_database
+    _world(db, client)
+    before_home = db.audit_log.count_documents({"barn_id": OTHER})
+    _accept(client, KNOWN, "known-pass-123")
+    _accept(client, "brand-new@example.com", "brand-new-pass-1", full_name="Brand New", birthdate="1990-01-01")
+    assert db.audit_log.count_documents({"barn_id": OTHER}) == before_home     # nothing lands under the home barn
+    shown = sorted(_audit(client, "manager", BARN), key=lambda r: r["actor_email"])
+    person = {"id", "ts", "actor_user_id", "actor_email", "resource_id"}
+    new, known = ({k: v for k, v in r.items() if k not in person} for r in shown)
+    assert new == known and set(shown[0]) == set(shown[1])
+    assert new["metadata"] == {"role": "horse_owner"} and new["actor_role"] == "horse_owner"
+
+
+def test_older_rows_filed_under_a_home_barn_are_left_out_for_barn_readers_only(client, isolated_app_database):
+    """Before #1464 the row went to the person's home barn with their home role; audit rows are never rewritten, so
+    the older ones are left out for a barn reader. Rows known to be a new account's were always filed under the
+    inviting barn and stay. A platform reader is served every row."""
+    db = isolated_app_database
+    _world(db, client)
+    old = {"action": "invite.accepted", "resource_type": "invite", "outcome": "success", "ts": "2026-11-01T00:00:00+00:00"}
+    db.audit_log.insert_many([
+        {**old, "id": "old-existing", "barn_id": OTHER, "actor_user_id": "known-acct", "actor_role": "trainer",
+         "resource_id": "inv-a", "metadata": {"role": "horse_owner", "existing_user": True}},
+        {**old, "id": "old-unknown", "barn_id": OTHER, "actor_user_id": "known-acct", "actor_role": "trainer",
+         "resource_id": "inv-b", "metadata": {"role": "horse_owner"}},
+        {**old, "id": "old-new-account", "barn_id": BARN, "actor_user_id": "new-acct", "actor_role": "horse_owner",
+         "resource_id": "inv-c", "metadata": {"role": "horse_owner", "existing_user": False}},
+    ])
+    _accept(client, KNOWN, "known-pass-123")                                   # a new row, marked
+    assert _audit(client, "manager_b", OTHER) == []                            # the home barn: nothing
+    inviting = _audit(client, "manager", BARN)
+    assert sorted(r["id"] for r in inviting if r["id"].startswith("old-")) == ["old-new-account"]
+    assert len(inviting) == 2 and all("filed_under" not in r["metadata"] for r in inviting)
+    from core import audit_barn_view
+    from core.permissions import PLATFORM_ROLES
+    platform_reader = {"id": "staff", "role": "admin", "platform_role": sorted(PLATFORM_ROLES)[0]}
+    assert audit_barn_view.hidden_rows_clause(platform_reader) == []           # a platform reader is served every row
+    assert db.audit_log.count_documents({"id": {"$in": ["old-existing", "old-unknown"]}}) == 2   # nothing rewritten
+
+
+INVITE_KEYS_AFTER_ACCEPT = INVITE_KEYS | {"mail_available_at", "accepted_at", "accepted_user_id", "accepted_membership_id"}
+ACCEPT_KEYS = {"accepted_existing_user", "auto_launch_onboarding", "expires_in_seconds", "membership", "refresh_token",
+               "token", "user"}
+ACCEPT_MEMBERSHIP_KEYS = {"account_id", "account_type", "barn_id", "id", "is_primary", "membership_status",
+                          "relationship_type", "role"}
+
+
+def test_accept_the_list_after_it_and_revoke_answer_with_exactly_their_keys(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db, client)
+    invite_id, known = _accept(client, KNOWN, "known-pass-123")
+    _, new = _accept(client, "brand-new@example.com", "brand-new-pass-1", full_name="Brand New", birthdate="1990-01-01")
+    for body in (known, new):          # the same keys whether or not the person had an account
+        assert set(body) == ACCEPT_KEYS and set(body["membership"]) == ACCEPT_MEMBERSHIP_KEYS
+    listed = next(r for r in client.get("/api/invites", headers=MANAGER).json() if r["id"] == invite_id)
+    assert set(listed) == INVITE_KEYS_AFTER_ACCEPT
+    other = client.post("/api/invites", headers=MANAGER, json={"email": "revoked@example.com", "role": "horse_owner",
+                                                               "barn_id": BARN})
+    revoked = client.post(f"/api/invites/{other.json()['id']}/revoke", headers=MANAGER)
+    assert revoked.status_code == 200 and revoked.json() == {"ok": True}

@@ -513,7 +513,9 @@ def build_router(
                 action="invite.accepted", user=accepted_user, request=request, barn_id=invite_barn,
                 actor_role=membership.get("role") or inv["role"],
                 resource_type="invite", resource_id=inv["id"],
-                metadata={"role": inv["role"], "existing_user": accepted_existing_user},
+                # filed_under marks a row written since #1464, so core/audit_barn_view can tell it from an older row
+                # filed under the person's home barn; no barn reader is served it.
+                metadata={"role": inv["role"], "existing_user": accepted_existing_user, "filed_under": "inviting_barn"},
             )
             return {
                 "token": token,
