@@ -310,12 +310,50 @@ test("a held provider with no plan still gets the no-plan card, without the plan
   expect(screen.getByTestId("subscription-own-awaiting-payment").textContent).toBe("Your plan is not active yet");
 });
 
-test.each(["barn_manager", "horse_owner"])("for a %s, whose page shows usage and plans, a refused usage read is still an error", async (role) => {
+// CodeRabbit, 13 Nov 2026: the plan read decides the page for everyone. A failed usage or plan-list read is said, and
+// its section is left out, but it never takes the plan or Manage in Stripe away.
+test.each(["barn_manager", "horse_owner"])("for a %s a refused usage and plan-list read is said, and the plan and Manage in Stripe stay", async (role) => {
   mockUser = person(role);
   serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: role === "horse_owner" ? OWN : { scope: "barn" } },
     billingReads: "refused" });
+  await show();
+  expect(screen.getByTestId("subscription-load-error")).toHaveTextContent("Your account is awaiting review");
+  expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent("starter_barn");
+  expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
+  // No meter shows a zero that was never counted, and there is no empty plan grid.
+  expect(screen.queryByTestId("subscription-usage-grid")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
+});
+
+test("a manager whose usage read is refused still gets their own plan read and its card", async () => {
+  mockUser = person("barn_manager");
+  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } },
+    own: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson"), account: OWN }, billingReads: "refused" });
+  await show();
+  expect(api.get).toHaveBeenCalledWith("/subscriptions/me", expect.objectContaining({ params: { scope: "own" } }));
+  expect(screen.getByTestId("subscription-own-plan-card")).toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-plan-manage-btn")); });
+  expect(api.post.mock.calls[0][1]).toEqual({ origin_url: "http://localhost", scope: "own" });
+});
+
+test("when the plan itself cannot be read, a manager sees the error and nothing is offered", async () => {
+  mockUser = person("barn_manager");
+  api.get.mockImplementation((path) => (path === "/subscriptions/me"
+    ? Promise.reject({ response: { status: 503, data: { detail: "Service unavailable" } } })
+    : Promise.resolve({ data: path === "/billing/plans" ? PLANS : { plan_tier_code: "free", usage: {}, limits: {} } })));
   render(<MemoryRouter><SubscriptionBilling /></MemoryRouter>);
-  expect(await screen.findByTestId("subscription-load-error")).toHaveTextContent("Your account is awaiting review");
+  expect(await screen.findByTestId("subscription-load-error")).toHaveTextContent("Service unavailable");
+  expect(screen.queryByTestId("subscription-manage-stripe-btn")).not.toBeInTheDocument();
+  expect(api.get.mock.calls.filter(([, config]) => config?.params?.scope === "own")).toHaveLength(0);
+});
+
+test("with everything read, a manager sees usage and the plan grid and no error", async () => {
+  mockUser = person("barn_manager");
+  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } } });
+  await show();
+  expect(screen.getByTestId("subscription-usage-grid")).toBeInTheDocument();
+  expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-load-error")).not.toBeInTheDocument();
 });
 
 test("the Resume card on a person's own plan offers only what is there: no change of plan", async () => {

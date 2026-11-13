@@ -86,11 +86,14 @@ function SubscriptionBillingWorkspace() {
   const [ownMe, setOwnMe] = useState(null);    // a manager's own account (scope "own"), beside the barn's
   const [usage, setUsage] = useState(null);    // { plan_tier_code, usage, feature_flags }
   const [plans, setPlans] = useState([]);
-  const [plansUnread, setPlansUnread] = useState(false);   // the plan list was refused or failed (tolerated for an own-only reader)
+  // The plan read decides the page. Usage and the plan list are read beside it; when one fails, its section is left
+  // out and the failure is said, but the plan and Manage in Stripe stay.
+  const [usageUnread, setUsageUnread] = useState(false);
+  const [plansUnread, setPlansUnread] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [busyAction, setBusyAction] = useState(""); // "portal" | "checkout:<tier>:<cycle>" | "store:<tier>" | "restore" | "store-manage"
   const [params, setParams] = useSearchParams();
-  const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setOwnMe(null); setUsage(null); setPlans([]); setPlansUnread(false); });
+  const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setOwnMe(null); setUsage(null); setPlans([]); setUsageUnread(false); setPlansUnread(false); });
   useRefreshWhenPaid(me?.subscription?.status);
   const managesBilling = canManageBilling(user);   // booleans, so load() does not depend on the user object's identity
   const isHorseOwner = user?.role === "horse_owner";
@@ -108,17 +111,17 @@ function SubscriptionBillingWorkspace() {
       ]);
       if (!current()) return;
       if (meR.status === "rejected") throw meR.reason;
-      // Someone reading only their own plan is shown neither usage nor the plan grid, so a refusal of those two (an
-      // account held for review may read /subscriptions but not /billing) must not hide the plan or Manage in Stripe.
-      const ownOnlyReader = meR.value.data?.account?.scope === "own" && !isHorseOwner;
-      if (!ownOnlyReader) {
-        if (uR.status === "rejected") throw uR.reason;
-        if (pR.status === "rejected") throw pR.reason;
-      }
       setMe(meR.value.data);
       setUsage(uR.status === "fulfilled" ? uR.value.data : null);
+      setUsageUnread(uR.status === "rejected");
       setPlans(pR.status === "fulfilled" ? sortPlans(pR.value.data) : []);
       setPlansUnread(pR.status === "rejected");
+      // A refused or failed usage or plan-list read (an account held for review may read /subscriptions but not
+      // /billing) never hides the plan or Manage in Stripe. Someone reading only their own plan is shown neither
+      // section, so for them it is not an error at all; for everyone else it is said, and that section is left out.
+      const ownOnlyReader = meR.value.data?.account?.scope === "own" && !isHorseOwner;
+      const unread = ownOnlyReader ? null : [uR, pR].find((read) => read.status === "rejected");
+      if (unread) setErr(refusalWords(unread.reason, "Some billing details could not be loaded. Refresh to try again."));
     } catch (e) {
       if (!current()) return;
       setErr(refusalWords(e, "Could not load your subscription."));
@@ -649,7 +652,8 @@ function SubscriptionBillingWorkspace() {
       )}
 
       {!ownOnly && (<>
-      {/* USAGE METERS */}
+      {/* USAGE METERS: left out when usage could not be read, so no meter shows a zero that was never counted. */}
+      {!usageUnread && (<>
       <SectionEyebrow>Usage · Soft limits</SectionEyebrow>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-12" data-testid="subscription-usage-grid">
         <UsageMeter
@@ -671,14 +675,16 @@ function SubscriptionBillingWorkspace() {
           testid="usage-storage"
         />
       </div>
+      </>)}
 
       {/* G1 A15 (V5F-097): the add-on catalog, read-only. */}
       <AddOnCatalogCard className="mb-12" />
 
       {/* CHANGE PLAN — inside the native shell the priced tiers are bought
           through store billing; a web-bought subscription shows a neutral
-          note there, and a store-bought one shows the store note on the web. */}
-      {nativeShell ? (
+          note there, and a store-bought one shows the store note on the web.
+          Left out when the plan list could not be read: there is nothing to choose from. */}
+      {plansUnread ? null : nativeShell ? (
         webSourcedInShell ? (
           <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-native-plan-note">
             {NATIVE_BILLING_NOTE}
