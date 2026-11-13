@@ -279,6 +279,17 @@ function SubscriptionBillingWorkspace() {
   }
 
   const sub = me?.subscription || null;
+  const refreshButton = (
+    <button
+      onClick={refresh}
+      disabled={refreshing}
+      data-testid="subscription-refresh-btn"
+      className="inline-flex items-center gap-1.5 text-[11.5px] uppercase tracking-[0.2em] text-equine-icy/80 hover:text-equine-icyLight transition-colors px-3 py-1.5 rounded-full border border-equine-graphite/40 hover:border-equine-icy/50"
+    >
+      <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+      {refreshing ? "Refreshing…" : "Refresh"}
+    </button>
+  );
   // Someone reading their own account who is not a horse owner (a trainer, a provider, a rider): they see their own
   // plan and manage it in Stripe, with no barn usage and no plan grid. Horse owners keep the page they had.
   const ownOnly = me?.account?.scope === "own" && user?.role !== "horse_owner";
@@ -286,7 +297,7 @@ function SubscriptionBillingWorkspace() {
   if (!me && !managesBilling && user?.role !== "horse_owner") {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
-        <PageHeader eyebrow="Membership" title="Subscription" subtitle="Your own EquineSync plan." />
+        <PageHeader eyebrow="Membership" title="Subscription" subtitle="Your own EquineSync plan." action={refreshButton} />
         <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">
           <div className="flex items-start gap-3 text-equine-clay">
             <AlertTriangle className="w-4 h-4 mt-0.5" />
@@ -299,7 +310,7 @@ function SubscriptionBillingWorkspace() {
   if (ownOnly && !sub) {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
-        <PageHeader eyebrow="Membership" title="Subscription" subtitle="Your own EquineSync plan." />
+        <PageHeader eyebrow="Membership" title="Subscription" subtitle="Your own EquineSync plan." action={refreshButton} />
         {err && (
           <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">
             <div className="flex items-start gap-3 text-equine-clay">
@@ -312,6 +323,9 @@ function SubscriptionBillingWorkspace() {
           account={me.account}
           planName={plans.find((p) => p.tier_code === me.account.plan_awaiting_payment)?.name}
           barnName={user?.barn_name}
+          nativeShell={nativeShell}
+          restoring={busyAction === "restore"}
+          onRestore={restoreFromStore}
         />
       </div>
     );
@@ -359,17 +373,7 @@ function SubscriptionBillingWorkspace() {
         eyebrow="Membership"
         title="Subscription"
         subtitle="Manage your EquineSync plan, billing cycle, and usage. Barn invoices and trainer payments live on the separate Billing page."
-        action={
-          <button
-            onClick={refresh}
-            disabled={refreshing}
-            data-testid="subscription-refresh-btn"
-            className="inline-flex items-center gap-1.5 text-[11.5px] uppercase tracking-[0.2em] text-equine-icy/80 hover:text-equine-icyLight transition-colors px-3 py-1.5 rounded-full border border-equine-graphite/40 hover:border-equine-icy/50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
-            {refreshing ? "Refreshing…" : "Refresh"}
-          </button>
-        }
+        action={refreshButton}
       />
 
       {user?.payment_required === true && (
@@ -716,7 +720,8 @@ function SubscriptionBillingWorkspace() {
 // =============================================================================
 
 // A person with no plan of their own. Three cases, and each sentence has to be true of the person reading it.
-function OwnNoPlanCard({ account, planName, barnName }) {
+// Inside the app, Restore purchases stays reachable here: a plan bought in the store may not have reached us yet.
+function OwnNoPlanCard({ account, planName, barnName, nativeShell, restoring, onRestore }) {
   const awaiting = account?.plan_awaiting_payment;
   return (
     <Card hover={false} className="mb-10 max-w-2xl" data-testid="subscription-own-no-plan">
@@ -739,6 +744,16 @@ function OwnNoPlanCard({ account, planName, barnName }) {
               : "You don't have a plan of your own."}
           </p>
         </>
+      )}
+      {nativeShell && (
+        <button
+          onClick={onRestore}
+          disabled={restoring}
+          data-testid="subscription-store-restore-btn"
+          className="mt-4 text-[11.5px] uppercase tracking-[0.2em] text-equine-inkMuted hover:text-equine-ink transition-colors disabled:opacity-40"
+        >
+          {restoring ? "Restoring…" : "Restore purchases"}
+        </button>
       )}
     </Card>
   );

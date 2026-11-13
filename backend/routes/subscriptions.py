@@ -307,9 +307,11 @@ async def _billing_account(db, user: dict, scope: Optional[str] = None) -> tuple
 async def _own_account_view(db, user: dict, row: dict, subscription: Optional[dict]) -> dict:
     """What the Billing page needs to word a person's own account truthfully when there is no plan to show."""
     # barn_id is never empty on a signed-in user (a legacy account with none reads "primary"), so being in a barn
-    # means that barn exists, not merely that the id differs from their own account's.
+    # means that barn exists, not merely that the id differs from their own account's. find_barn_doc is the one
+    # existence check: it also finds a barn whose profile still lives in the older collection.
+    from core.tenancy import find_barn_doc
     barn_id = user.get("barn_id")
-    in_barn = bool(barn_id) and barn_id != row["id"] and bool(await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1}))
+    in_barn = bool(barn_id) and barn_id != row["id"] and bool(await find_barn_doc(db, barn_id, {"_id": 0, "id": 1}))
     awaiting = None
     chosen = normalize_plan_code(user.get("subscription_plan_code") or "")
     if (not subscription and (user.get("subscription_status") or "").strip().lower() == "pending_payment"

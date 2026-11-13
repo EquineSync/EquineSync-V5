@@ -450,6 +450,9 @@ def test_the_own_account_view_says_whether_they_are_in_a_barn_and_whether_a_chos
         # A legacy account with no barn reads barn_id "primary" (core.tenancy); with no such barn they are in none.
         assert await w.db.barns.count_documents({"id": "primary"}) == 0
         assert (await account(w, {**solo, "barn_id": "primary"}))["in_barn"] is False
+        # A barn whose profile still lives in the older collection exists all the same (core.tenancy.find_barn_doc).
+        await w.db.barn.insert_one({"id": "barn_unmigrated", "name": "Old Mill"})
+        assert (await account(w, {**solo, "barn_id": "barn_unmigrated"}))["in_barn"] is True
         # Once paid, the plan itself shows; the user row is never updated, and the page must not say "not active yet".
         sub_id = await w.buy(chose, solo_tier)
         paid = (await w.me(chose)).json()

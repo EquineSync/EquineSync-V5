@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom";
 import SubscriptionBilling from "./SubscriptionBilling";
 import { api } from "../lib/api";
+import { restoreStorePurchases } from "../native/storeBilling";
 
 // 13 Nov 2026 (lead's ruling): anyone who pays through Stripe for a plan on their own account manages it from this
 // page, and only that plan. A trainer, provider or rider used to get the Forbidden page here and 403 from the portal.
@@ -210,4 +211,43 @@ test.each(["trainer", "service_provider", "rider"])("when a %s's own account can
     expect(screen.queryByTestId(absent)).not.toBeInTheDocument();
   }
   expect(screen.queryByText("Why this matters")).not.toBeInTheDocument();
+});
+
+// Inside the app a plan bought in the store may not have reached the server yet: restore stays reachable there.
+test("on the web the no-plan card has no Restore purchases", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: { ...OWN, in_barn: true } } });
+  await show();
+  expect(screen.queryByTestId("subscription-store-restore-btn")).not.toBeInTheDocument();
+});
+
+test("inside the app Restore purchases on the no-plan card runs the store restore and reloads", async () => {
+  mockNative = true;
+  mockUser = person("trainer");
+  restoreStorePurchases.mockResolvedValue({ restored: false });
+  serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: { ...OWN, in_barn: true } } });
+  await show();
+  const reads = api.get.mock.calls.length;
+  await act(async () => { fireEvent.click(screen.getByTestId("subscription-store-restore-btn")); });
+  expect(restoreStorePurchases).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(api.get.mock.calls.length).toBeGreaterThan(reads));
+  expect(screen.getByTestId("subscription-own-no-plan")).toBeInTheDocument();
+});
+
+test("Refresh on the error view reads again and shows the plan once it loads", async () => {
+  mockUser = person("trainer");
+  api.get.mockRejectedValue({ response: { status: 503, data: { detail: "Service unavailable" } } });
+  render(<MemoryRouter><SubscriptionBilling /></MemoryRouter>);
+  await screen.findByTestId("subscription-load-error");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson"), account: OWN } });
+  await act(async () => { fireEvent.click(screen.getByTestId("subscription-refresh-btn")); });
+  expect(await screen.findByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-load-error")).not.toBeInTheDocument();
+});
+
+test("the no-plan view has Refresh too", async () => {
+  mockUser = person("rider");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: OWN } });
+  await show();
+  expect(screen.getByTestId("subscription-refresh-btn")).toBeInTheDocument();
 });
