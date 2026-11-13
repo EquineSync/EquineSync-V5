@@ -1070,6 +1070,185 @@ def test_an_update_that_read_the_row_before_it_ended_does_not_bring_the_plan_bac
     assert db.subscriptions.rows[0]["dunning_ended_owing"] is True
 
 
+def _two_plans_due_together(monkeypatch):
+    """One barn, two plans of its own. The first is a day from the day-60 restriction; the second has just gone
+    past due."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    _at(db, 59)
+    assert db.barns.rows[0]["dunning_stage"] == dunning.STAGE_SUSPENDED and not db.barns.rows[0]["dunning_restricted"]
+    db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_second", status="past_due"))
+    _invoice(db, "sub_second", "in_second_1")
+    return db
+
+
+def _sync_plan(db, subscription_id, day=61):
+    return dunning.sync_dunning_state(db, subscription_id=subscription_id, status="past_due",
+                                      now=START + timedelta(days=day))
+
+
+def test_two_plans_of_one_barn_writing_together_never_lower_its_stage(monkeypatch):
+    """#960 finding 7 (CodeRabbit; lead, 13 Nov 2026). The second plan's sync read the barn, the first plan's sync
+    then restricted it, and the second's write, made from what it had read, put the barn back to suspended and
+    unrestricted. Both rows already held their final stages, so no later tick repaired it. The barn's write is now
+    a compare-and-set on the mirrors it read, reloaded and merged again when another writer got there first."""
+    db = _two_plans_due_together(monkeypatch)
+    real, overlapped = db.barns.update_one, []
+
+    async def the_first_plan_lands_in_between(query, update, **kwargs):
+        if not overlapped and "dunning_stage" in (update.get("$set") or {}):
+            overlapped.append(True)
+            await _sync_plan(db, "sub_dunning_1")                    # day 61: restricted
+            assert db.barns.rows[0]["dunning_restricted"] is True
+        return await real(query, update, **kwargs)
+    db.barns.update_one = the_first_plan_lands_in_between
+    asyncio.run(_sync_plan(db, "sub_second"))                        # day 61: its first day past due, a warning
+    barn = db.barns.rows[0]
+    assert overlapped and (barn["dunning_stage"], barn["dunning_restricted"]) == (dunning.STAGE_RESTRICTED, True)
+    # In the other order too, and a second pass changes nothing.
+    db.barns.update_one = real
+    asyncio.run(_sync_plan(db, "sub_second", 62))
+    asyncio.run(_sync_plan(db, "sub_dunning_1", 62))
+    assert (barn["dunning_stage"], barn["dunning_restricted"]) == (dunning.STAGE_RESTRICTED, True)
+
+
+def test_a_barn_stage_that_cannot_be_written_is_an_error_not_silence(monkeypatch, caplog):
+    """Lead, 13 Nov 2026: bounded attempts, and when they run out it is logged with the barn and both stages.
+    Both rows hold their final stages by then, so nothing would ever repair it unseen."""
+    import logging
+
+    db = _two_plans_due_together(monkeypatch)
+    real, writes = db.barns.update_one, []
+
+    async def someone_else_always_gets_there_first(query, update, **kwargs):
+        if "dunning_stage" in (update.get("$set") or {}):
+            writes.append(dict(query))
+            db.barns.rows[0]["dunning_read_only"] = len(writes)   # the barn is never as it was read
+        return await real(query, update, **kwargs)
+    db.barns.update_one = someone_else_always_gets_there_first
+    with caplog.at_level(logging.ERROR, logger=dunning.logger.name):
+        result = asyncio.run(_sync_plan(db, "sub_second"))
+    assert len(writes) == dunning.BARN_STAMP_ATTEMPTS == 5
+    assert result["new_stage"] == dunning.STAGE_WARNING          # the plan's own stage is recorded regardless
+    errors = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+    assert len(errors) == 1 and "barn-dunning-1" in errors[0] and dunning.STAGE_WARNING in errors[0]
+
+
+def _paid_up_but_the_lift_fails(monkeypatch, times):
+    """A barn restricted by an old debt has re-subscribed and paid the fee; the last payment arrives and the barn's
+    lift raises ``times`` times before it works."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    fee = _restricted_with_fee(db)
+    _at(db, 62, "canceled")
+    _resubscribe(db)
+    _paid(db, "sub_new", fee)
+    assert db.barns.rows[0]["dunning_restricted"] is True
+    real, failures = dunning._relift_barn, []
+
+    async def lift(*args, **kwargs):
+        if len(failures) < times:
+            failures.append(True)
+            raise ConnectionError("the store did not answer")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(dunning, "_relift_barn", lift)
+    return db, failures
+
+
+@pytest.mark.parametrize("retried_by", ["the webhook's retry", "the tick"])
+def test_a_barn_that_has_paid_is_lifted_even_when_the_lift_failed_the_first_time(monkeypatch, retried_by):
+    """#960 finding 4 (CodeRabbit; lead, 13 Nov 2026). The settle committed and the lift after it raised. The
+    subscription was no longer ended-owing, so the retry found nothing to settle and no tick selected it: a barn
+    that had paid stayed restricted for good. The settle now leaves a mark that the lift is owed."""
+    db, failures = _paid_up_but_the_lift_fails(monkeypatch, times=1)
+    with pytest.raises(ConnectionError):
+        _paid(db, "sub_dunning_1")
+    old = db.subscriptions.rows[0]
+    assert old["dunning_ended_owing"] is False and old["dunning_lift_pending"] is True      # settled, lift owed
+    assert db.barns.rows[0]["dunning_restricted"] is True
+    if retried_by == "the tick":
+        asyncio.run(dunning.run_dunning_tick(db))
+    else:
+        assert asyncio.run(dunning.settle_if_paid(db, "sub_dunning_1")) is False        # nothing new to settle
+    barn = db.barns.rows[0]
+    assert (barn["dunning_restricted"], barn["dunning_stage"]) == (False, dunning.STAGE_NONE)
+    assert old["dunning_lift_pending"] is False and not old.get("dunning_lift_failed_at")
+    # Done once: a later tick lifts nothing again.
+    asyncio.run(dunning.run_dunning_tick(db))
+    assert len(failures) == 1 and old["dunning_lift_pending"] is False
+
+
+def test_a_lift_that_works_first_time_leaves_no_mark(monkeypatch):
+    db, _ = _paid_up_but_the_lift_fails(monkeypatch, times=0)
+    _paid(db, "sub_dunning_1")
+    old = db.subscriptions.rows[0]
+    assert db.barns.rows[0]["dunning_restricted"] is False and old["dunning_lift_pending"] is False
+
+
+def test_a_lift_that_keeps_failing_is_an_error_each_time_and_reaches_support_after_the_second(monkeypatch, caplog):
+    """Lead, 13 Nov 2026: a barn that has paid and is still restricted is the one case someone must be told about."""
+    import logging
+
+    db, failures = _paid_up_but_the_lift_fails(monkeypatch, times=3)
+    with caplog.at_level(logging.ERROR, logger=dunning.logger.name):
+        with pytest.raises(ConnectionError):
+            _paid(db, "sub_dunning_1")                               # the lift inside the settle
+        old = db.subscriptions.rows[0]
+        assert old["dunning_lift_failures"] == 1 and not old.get("dunning_lift_failed_at")
+        asyncio.run(dunning.run_dunning_tick(db))                    # the second failure: support is told
+        assert old["dunning_lift_failures"] == 2 and old["dunning_lift_failed_at"]
+        first_told = old["dunning_lift_failed_at"]
+        asyncio.run(dunning.run_dunning_tick(db))                    # a third: still an error, the stamp is kept
+        assert old["dunning_lift_failures"] == 3 and old["dunning_lift_failed_at"] == first_told
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR and "lift" in r.getMessage()]
+    assert len(errors) == 3 and all("sub_dunning_1" in e and "barn-dunning-1" in e for e in errors)
+    assert db.barns.rows[0]["dunning_restricted"] is True
+    asyncio.run(dunning.run_dunning_tick(db))                        # the store answers
+    assert db.barns.rows[0]["dunning_restricted"] is False
+    assert old["dunning_lift_pending"] is False and old["dunning_lift_failed_at"] is None
+
+
+def test_the_lift_after_a_settle_that_landed_during_a_sync_is_owed_too(monkeypatch):
+    """Lead, 13 Nov 2026. A sync wrote its stage onto the barn after a settle had already lifted it, saw the debt was
+    settled, and lifted again. If that second lift raised, the settle's own mark was long cleared. The sync sets
+    the mark before it lifts, so this one is re-run like any other."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    fee = _restricted_with_fee(db)
+    _at(db, 62, "canceled")
+    _resubscribe(db)
+    _paid(db, "sub_new", fee)
+    real_stamp, real_lift, state = dunning._stamp_barn, dunning._relift_barn, {"settled": False, "failed": False}
+
+    async def settle_lands_before_the_stamp(*args, **kwargs):
+        if not state["settled"]:
+            state["settled"] = True
+            _stripe().invoice_facts[f"in_sub_dunning_1_1"]["status"] = "paid"
+            assert await dunning.settle_if_paid(db, "sub_dunning_1") is True       # lifts, and clears its mark
+            assert db.barns.rows[0]["dunning_restricted"] is False
+        return await real_stamp(*args, **kwargs)
+
+    async def lift(*args, **kwargs):
+        if state["settled"] and not state["failed"] and db.barns.rows[0].get("dunning_restricted"):
+            state["failed"] = True
+            raise ConnectionError("the store did not answer")
+        return await real_lift(*args, **kwargs)
+    monkeypatch.setattr(dunning, "_stamp_barn", settle_lands_before_the_stamp)
+    monkeypatch.setattr(dunning, "_relift_barn", lift)
+    db.subscriptions.rows[0]["dunning_read_only"] = True      # so this sync has something to write
+    with pytest.raises(ConnectionError):
+        asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="canceled",
+                                               now=START + timedelta(days=63)))
+    assert state["failed"] and db.barns.rows[0]["dunning_restricted"] is True
+    assert db.subscriptions.rows[0]["dunning_lift_pending"] is True
+    asyncio.run(dunning.run_dunning_tick(db))
+    assert db.barns.rows[0]["dunning_restricted"] is False
+
+
 def test_an_operator_resync_of_an_ended_subscription_records_the_end(monkeypatch):
     """#960 re-review 9: the deleted webhook was lost; resyncing the subscription runs the same check."""
     from routes import subscriptions_webhook_handlers as handlers

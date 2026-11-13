@@ -62,6 +62,7 @@ _ALERTS_TAB_ROLES = {
 _BILLING_ADMIN_ALERT_KEYS = {
     "billing_webhook_retry", "payment_failure",
     "pending_subscription_email_stale", "deleted_owner_payment",
+    "paid_barn_still_restricted",
 }
 
 
@@ -232,6 +233,25 @@ def register(router, ctx) -> None:
                     "count": 1,
                     "oldest_at": r.get("owner_deleted_payment_at") or r.get("owner_deleted_cancel_failed_at"),
                     "newest_at": r.get("owner_deleted_cancel_failed_at") or r.get("owner_deleted_payment_at"),
+                    "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
+                })
+
+        # 5c) paid_barn_still_restricted: a debt was settled and the lift of its barn has failed at least twice
+        # (core/dunning._lift_owed; #960, lead 13 Nov 2026). The barn has paid and may still be restricted; every tick
+        # retries the lift and clears the stamp when it works, so the alert ends by itself or needs a person.
+        if (not scoped) or "paid_barn_still_restricted" in _BILLING_ADMIN_ALERT_KEYS:
+            rows = await db.subscriptions.find(
+                {"dunning_lift_pending": True, "dunning_lift_failed_at": {"$ne": None}},
+                {"_id": 1, "barn_id": 1, "dunning_lift_failed_at": 1, "dunning_lift_failures": 1},
+            ).sort("dunning_lift_failed_at", 1).to_list(length=500)
+            for r in rows:
+                alerts.append({
+                    "alert_ref": _alert_ref("paid_barn_still_restricted", [str(r["_id"])]),
+                    "key": "paid_barn_still_restricted",
+                    "severity": "critical",
+                    "facility_id": r.get("barn_id"), "facility_name": None,
+                    "count": int(r.get("dunning_lift_failures") or 0),
+                    "oldest_at": r.get("dunning_lift_failed_at"), "newest_at": r.get("dunning_lift_failed_at"),
                     "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
                 })
 

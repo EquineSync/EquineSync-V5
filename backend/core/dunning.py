@@ -244,6 +244,43 @@ async def _billing_barn(db, barn_id: str, owner_user_id: Optional[str]) -> Optio
     return await billing_barn_for(db, barn_id, owner_user_id)
 
 
+BARN_STAMP_ATTEMPTS = 5
+_BARN_MIRRORS = ("dunning_stage", "dunning_restricted", "dunning_read_only")
+
+
+async def _stamp_barn(db, barn_id: str, subscription_id: str, own: Dict[str, Any], *, new_stage: str,
+                      switched_on: bool, read_only: bool) -> bool:
+    """Writes a subscription's stage onto its barn, merged with what another of the barn's debts set there, as a
+    compare-and-set on the three mirrors as they were read (#960 finding 7). Two subscriptions of one barn can
+    sync together; a write made from an older read could lower the barn from restricted, and both rows would
+    already hold their final stages, so no later tick would repair it. When another writer got there first the
+    barn is read again and the merge redone: "keep the higher stage, keep restricted if either says so" gives the
+    same answer in either order. After ``BARN_STAMP_ATTEMPTS`` it is logged as an error, never passed over."""
+    wanted = dict(own)
+    for _ in range(BARN_STAMP_ATTEMPTS):
+        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, **{key: 1 for key in _BARN_MIRRORS}})
+        if barn is None:
+            return False   # no barn row to mirror onto, as before
+        stamp = dict(own)
+        if await _still_owed_elsewhere(db, barn_id, subscription_id):
+            # An old debt on another subscription keeps what it set (#960 review): this one only adds to it.
+            current = barn.get("dunning_stage") or STAGE_NONE
+            if stage_index(current) > stage_index(new_stage):
+                stamp["dunning_stage"] = current
+            stamp["dunning_restricted"] = stamp["dunning_restricted"] or bool(barn.get("dunning_restricted"))
+            if switched_on:
+                stamp["dunning_read_only"] = read_only or bool(barn.get("dunning_read_only"))
+        wanted = stamp
+        as_read = {key: (barn[key] if key in barn else {"$exists": False}) for key in _BARN_MIRRORS}
+        written = await db.barns.update_one({"id": barn_id, **as_read}, {"$set": stamp})
+        if written.matched_count:
+            return True
+    logger.error("dunning: the stage of barn %s could not be written in %d attempts (subscription %s at %s, wanting "
+                 "the barn at %s); another writer changed it each time", barn_id, BARN_STAMP_ATTEMPTS,
+                 subscription_id, new_stage, wanted.get("dunning_stage"))
+    return False
+
+
 async def _still_owed_elsewhere(db, barn_id: Optional[str], subscription_id: str) -> bool:
     """Another of the barn's own plans still owes: past due or unpaid, or ended still owing (marked when its
     cancel was processed, ``record_subscription_ended``; cleared when its invoices and fee are settled). Full
@@ -969,6 +1006,8 @@ async def settle_if_paid(db, subscription_id: str, *, now: Optional[datetime] = 
     sub = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id, "dunning_ended_owing": True},
                                           {"_id": 0})
     if not sub:
+        # Already settled. If the lift that followed it failed, it is still owed (#960 finding 4).
+        await _lift_owed(db, subscription_id, raise_errors=False)
         return False
     settled = await _debt_settled(db, sub)
     now_iso = (now or datetime.now(timezone.utc)).isoformat()
@@ -988,10 +1027,53 @@ async def _settle(db, sub: Dict[str, Any], now_iso: str) -> bool:
          "dunning_fee_checkout_session_id": sub.get("dunning_fee_checkout_session_id") or {"$in": [None]},
          "dunning_fee_invoice_item_id": sub.get("dunning_fee_invoice_item_id") or {"$in": [None]}},
         {"$set": {"dunning_stage": STAGE_NONE, "dunning_started_at": None, "dunning_read_only": False,
-                  "dunning_restored_at": now_iso, "dunning_ended_owing": False, "dunning_settled_at": now_iso}})
+                  "dunning_restored_at": now_iso, "dunning_ended_owing": False, "dunning_settled_at": now_iso,
+                  # The lift is owed from this write on (#960 finding 4): were it to fail, nothing else would
+                  # select this row again, and a barn that has paid would stay restricted.
+                  "dunning_lift_pending": True}})
     if settled.matched_count != 1:
         return False
-    await _relift_barn(db, sub.get("barn_id"), settled=sub, settled_id=subscription_id)
+    await _lift_owed(db, subscription_id, raise_errors=True)
+    return True
+
+
+LIFT_ALERT_AFTER = 2   # failed lifts of one settled debt before support is told (routes/admin_portal/alerts.py)
+
+
+async def _lift_owed(db, subscription_id: str, *, raise_errors: bool) -> bool:
+    """Lifts the barn of a settled subscription whose lift is still owed, and clears the mark only once the lift
+    has returned. Run by the settle itself, by a retry that finds the debt already settled, and by every tick, so
+    a lift that failed is tried again within the hour. It is safe to repeat: ``_relift_barn`` decides from what is
+    stored (the barn's pointer, what else is owed) and writes fixed values.
+
+    A failure is an error each time, naming the subscription and the barn; from the second one on the row carries
+    ``dunning_lift_failed_at``, which the admin alerts list as ``paid_barn_still_restricted``."""
+    row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id, "dunning_lift_pending": True},
+                                          {"_id": 0})
+    if not row:
+        return False
+    try:
+        await _relift_barn(db, row.get("barn_id"), settled=row, settled_id=subscription_id)
+    except Exception:
+        failures = int(row.get("dunning_lift_failures") or 0) + 1
+        logger.error("dunning: the lift of barn %s after subscription %s was settled failed (failure %d); the barn "
+                     "has paid and may still be restricted", row.get("barn_id"), subscription_id, failures,
+                     exc_info=True)
+        stamp: Dict[str, Any] = {"dunning_lift_failures": failures}
+        if failures >= LIFT_ALERT_AFTER and not row.get("dunning_lift_failed_at"):
+            stamp["dunning_lift_failed_at"] = datetime.now(timezone.utc).isoformat()
+        try:
+            await db.subscriptions.update_one(
+                {"stripe_subscription_id": subscription_id, "dunning_lift_pending": True}, {"$set": stamp})
+        except Exception:
+            logger.error("dunning: the failed lift of barn %s (subscription %s) could not be recorded",
+                         row.get("barn_id"), subscription_id, exc_info=True)
+        if raise_errors:
+            raise
+        return False
+    await db.subscriptions.update_one(
+        {"stripe_subscription_id": subscription_id, "dunning_lift_pending": True},
+        {"$set": {"dunning_lift_pending": False, "dunning_lift_failures": 0, "dunning_lift_failed_at": None}})
     return True
 
 
@@ -1212,20 +1294,17 @@ async def sync_dunning_state(
             "dunning_stage": new_stage,
             **({"dunning_read_only": read_only} if switched_on else {}),
         }
-        if await _still_owed_elsewhere(db, barn_id, subscription_id):
-            # An old debt on another subscription keeps what it set (#960 review): this one only adds to it.
-            barn = await db.barns.find_one({"id": barn_id}, {"_id": 0}) or {}
-            current = barn.get("dunning_stage") or STAGE_NONE
-            if stage_index(current) > stage_index(new_stage):
-                stamp["dunning_stage"] = current
-            stamp["dunning_restricted"] = stamp["dunning_restricted"] or bool(barn.get("dunning_restricted"))
-            if switched_on:
-                stamp["dunning_read_only"] = read_only or bool(barn.get("dunning_read_only"))
-        await db.barns.update_one({"id": barn_id}, {"$set": stamp})
+        await _stamp_barn(db, barn_id, subscription_id, stamp, new_stage=new_stage, switched_on=switched_on,
+                          read_only=read_only)
         if ended_owing and await db.subscriptions.find_one(
                 {"stripe_subscription_id": subscription_id, "dunning_ended_owing": True}, {"_id": 1}) is None:
-            # Settled between the write above and this stamp: the settle's lift is not overwritten.
-            await _relift_barn(db, barn_id, settled=sub, settled_id=subscription_id)
+            # Settled between the write above and this stamp: the settle's lift is not overwritten. That settle's
+            # own mark was cleared when its lift returned, so the mark is set again before this one: if this lift
+            # fails it is owed like any other and the tick re-runs it (#960 finding 4).
+            await db.subscriptions.update_one(
+                {"stripe_subscription_id": subscription_id, "dunning_ended_owing": {"$in": [None, False]}},
+                {"$set": {"dunning_lift_pending": True}})
+            await _lift_owed(db, subscription_id, raise_errors=True)
 
     if new_stage != old_stage:
         email_key = email_key_for_stage(new_stage)
@@ -1281,6 +1360,12 @@ async def run_dunning_tick(db) -> Dict[str, Any]:
     for row in rows:
         if row.get("stripe_subscription_id"):
             await settle_if_paid(db, row["stripe_subscription_id"])
+    # Settled subscriptions whose barn's lift is still owed (#960 finding 4): normally none. One query on the mark.
+    owed = await db.subscriptions.find({"dunning_lift_pending": True}, {"_id": 0, "stripe_subscription_id": 1}) \
+        .to_list(length=SETTLE_CHECKS_PER_TICK)
+    for row in owed:
+        if row.get("stripe_subscription_id"):
+            await _lift_owed(db, row["stripe_subscription_id"], raise_errors=False)
     return {"stats": stats, "transitions": transitions, "store_managed_skipped": store_managed_skipped}
 
 

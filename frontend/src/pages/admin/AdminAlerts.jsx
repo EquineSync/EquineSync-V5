@@ -18,6 +18,7 @@ const ALERT_LABEL = {
   denied_admin_access_pattern: "Denied admin access spike",
   rider_health_purge_failed: "Rider health purge failed (deleted account)",
   deleted_owner_payment: "A deleted account's plan needs support",
+  paid_barn_still_restricted: "A barn that has paid is still restricted",
 };
 
 const formatTs = (iso) => {
