@@ -397,8 +397,12 @@ def build_router(
                 if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
                     from core.guardian_managed_login import guardian_managed, GUARDIAN_MANAGED_MESSAGE
                     if await guardian_managed(db, existing_user):
+                        # Filed under the platform's own audit barn (lead, 13 Nov 2026): under the child's home barn it
+                        # told those managers the child tried to join another barn; under the inviting barn it would
+                        # tell that barn the address is a child's account. The child's own export still reads it.
                         await audit.record(
                             action="invite.accept_blocked", user=existing_user, request=request,
+                            barn_id=audit.PLATFORM_AUDIT_BARN_ID,
                             resource_type="invite", resource_id=inv["id"], outcome="denied", status_code=403,
                             metadata={"reason_code": "guardian_managed"},
                         )

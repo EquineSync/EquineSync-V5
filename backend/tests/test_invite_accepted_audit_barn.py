@@ -90,3 +90,56 @@ def test_each_invitation_route_answers_with_exactly_its_keys(client, isolated_ap
     reused = client.post("/api/student-profiles/stu_minor/guardian-invites", headers=MANAGER,
                          json={"email": "pinned-parent@example.com", "relationship": "parent"})
     assert set(reused.json()) == INVITE_KEYS | {"intended_student_profile_ids", "guardian_relationship", "updated_at"}
+
+
+# ---------------------------------------------------------------- A1: a refused child's attempt is filed under neither barn
+
+def test_a_guardian_managed_childs_refused_accept_is_filed_under_the_platform_not_either_barn(
+        client, isolated_app_database, monkeypatch):
+    """Lead, 13 Nov 2026. Under the child's home barn the row told those managers the child tried to join another barn;
+    under the inviting barn it would tell that barn the address is a child's account. The platform's own audit barn
+    holds it, and the child's own export still finds it. Behind ``under_13_guardian_profiles`` (off today)."""
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+    from core.audit import PLATFORM_AUDIT_BARN_ID
+    from routes.invites import hash_token
+    from test_c47_minor_sender_policy import BARN as HOME, _seed as seed_c47
+    from test_under_13_login_lock import PASSWORD, _kid
+
+    monkeypatch.setenv("IDENTITY_FEATURES", "under_13_guardian_profiles")
+    db = isolated_app_database
+    seed_c47(db, client)
+    _kid(db)
+    inviting = "barn_c47_inviting"
+    db.barns.insert_one({"id": inviting, "name": "Inviting Barn", "status": "active"})
+    db.users.insert_one({"id": "inviting_mgr", "email": "inviting_mgr@example.test", "full_name": "Inviting Manager",
+                         "role": "barn_manager", "barn_id": inviting, "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    token = uuid4().hex
+    db.invites.insert_one({"id": "inv_elsewhere", "token_hash": hash_token(token), "email": "c47_kid@example.test",
+                           "full_name": "Kid", "role": "rider", "barn_id": inviting, "status": "pending",
+                           "invited_by_id": "inviting_mgr", "invited_by": "Inviting Manager",
+                           "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
+
+    refused = client.post("/api/invites/accept", json={"token": token, "password": PASSWORD})
+    assert refused.status_code == 403, refused.text
+    stored = list(db.audit_log.find({"action": "invite.accept_blocked"}, {"_id": 0}))
+    assert [(r["barn_id"], r["resource_id"], r["actor_user_id"]) for r in stored] == [
+        (PLATFORM_AUDIT_BARN_ID, "inv_elsewhere", "c47_kid")]
+
+    def barn_view(uid, barn):
+        headers = {"Authorization": "Bearer " + create_token(uid, "barn_manager", barn)}
+        got = client.get("/api/audit-logs", headers=headers, params={"limit": 200, "action": "invite.accept_blocked"})
+        assert got.status_code == 200, got.text
+        return [r for r in got.json()["items"] if r["action"] == "invite.accept_blocked"]
+
+    assert barn_view("c47_admin", HOME) == [] and barn_view("inviting_mgr", inviting) == []
+
+    # The child's own export reads its rows under its home barn and the platform's. A locked child cannot sign in, so
+    # the export is read with the switch off, as it would be once the lock lifts.
+    monkeypatch.delenv("IDENTITY_FEATURES")
+    exported = client.get("/api/account/export",
+                          headers={"Authorization": "Bearer " + create_token("c47_kid", "rider", HOME)})
+    assert exported.status_code == 200, exported.text
+    mine = [r for r in exported.json()["audit_log_about_me"] if r["action"] == "invite.accept_blocked"]
+    assert [r.get("resource_id") for r in mine] == ["inv_elsewhere"]
