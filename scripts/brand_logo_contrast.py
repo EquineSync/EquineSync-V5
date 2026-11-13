@@ -203,7 +203,9 @@ def split_tile(text: str):
     lilac square, a banner's gradient) marks that one <rect> with
     data-field="tile" and either a solid #RRGGBB fill or a gradient,
     fill="url(#id)". For a gradient the tile colour is None and the tile-only
-    document keeps the file's <defs>, so the gradient renders."""
+    document keeps the file's <defs>, so the gradient renders. The gradient
+    must be monotone (see _check_gradient), so it cannot be dark only where
+    the ink happens to sit."""
     tiles = TILE.findall(text)
     if len(tiles) != text.count("data-field="):
         raise ValueError('data-field is allowed only as data-field="tile" on one self-closing <rect>')
@@ -219,8 +221,42 @@ def split_tile(text: str):
     root = re.search(r"<svg\b[^>]*>", text).group(0)
     if fill.group(1).startswith("#"):
         return text.replace(tile, "", 1), parse_hex(fill.group(1)), root + tile + "</svg>"
+    _check_gradient(text, fill.group(1)[5:-1])
     defs = "".join(re.findall(r"<defs\b.*?</defs>", text, re.S))
     return text.replace(tile, "", 1), None, root + defs + tile + "</svg>"
+
+
+def _check_gradient(text: str, gid: str):
+    """A gradient tile must change colour one way only, so a tile pixel under an
+    ink is no darker or lighter than the tile around it can be: one
+    <linearGradient> or <radialGradient> with that id, inheriting nothing (no
+    href), padded at its ends (no repeat or reflect), with two or more solid
+    #RRGGBB stops and no stop opacity or style, in which red, green and blue
+    each only rise or only fall from stop to stop. That refuses a pattern, a
+    hard-stopped band and a repeating gradient."""
+    if len(re.findall(rf'\bid="{re.escape(gid)}"', text)) != 1:
+        raise ValueError(f"the tile's gradient #{gid} must be defined exactly once")
+    found = re.search(rf'<(linearGradient|radialGradient)\b([^>]*\bid="{re.escape(gid)}"[^>]*)>(.*?)</\1>', text, re.S)
+    if not found:
+        raise ValueError(f"the tile's fill #{gid} is not a <linearGradient> or <radialGradient>")
+    attrs, body = found.group(2), found.group(3)
+    if re.search(r"href|style=", attrs) or re.search(r'spreadMethod="(?!pad")', attrs):
+        raise ValueError("the tile's gradient must not inherit (href), be styled or repeat (spreadMethod)")
+    stops = re.findall(r"<stop\b([^>]*)/?>", body)
+    if len(stops) < 2 or re.sub(r"<stop\b[^>]*/?>|</stop>", "", body).strip():
+        raise ValueError("the tile's gradient must hold two or more <stop> elements and nothing else")
+    colours = []
+    for stop in stops:
+        colour = re.search(r'\bstop-color="(#[0-9A-Fa-f]{6})"', stop)
+        if not colour or re.search(r"opacity|style=", stop):
+            raise ValueError("every stop of the tile's gradient needs a solid #RRGGBB stop-color and no opacity or style")
+        colours.append(parse_hex(colour.group(1)))
+    for channel in range(3):
+        values = [c[channel] for c in colours]
+        steps = {(b > a) - (b < a) for a, b in zip(values, values[1:])} - {0}
+        if len(steps) > 1:
+            raise ValueError("the tile's gradient turns back on itself; each of red, green and blue must only rise "
+                             "or only fall from stop to stop")
 
 
 def _check_tile(text, art_image, tile_image, tile):

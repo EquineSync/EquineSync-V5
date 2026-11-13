@@ -34,6 +34,7 @@
   "neutral": {"fill": "#ECEEF2", "text": "#4F5664", "marker": "Dot"}
  },
  "gradients": {
+  "about": "Colours from the guide. The guide gives no direction; angle 180 (first colour at the top) is the direction the brand kit draws them in.",
   "sidebar": {"name": "Sidebar", "from": "#232734", "to": "#2E3550", "angle": 180, "use": "Sidebar background, hero panels, premium cards, banners, launch screen"},
   "frost": {"name": "Frost", "from": "#F7F8FA", "to": "#ECEFF4", "angle": 180, "use": "Dashboard surfaces, cards, modals"},
   "lilacAtmosphere": {"name": "Lilac Atmosphere", "from": "#D8D2E3", "to": "#E8E3EF", "angle": 180, "use": "Premium highlights, onboarding, empty states"}

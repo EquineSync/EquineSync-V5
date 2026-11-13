@@ -47,20 +47,22 @@ SIGNATURE_PNG = logo.BRAND / "email/signature-lockup-512.png"
 SITE = "https://www.equine-sync.com"
 SHEET_DATE = time.strptime("2026-11-12", "%Y-%m-%d")  # the PDF's creation date (Pillow takes a struct_time)
 
-# Cover banners: (width, height, the area the platform leaves uncovered on every screen).
-# The covered areas are approximate, as the platforms showed them in November 2026: the
-# profile picture over the lower left, and the sides or top and bottom cropped on phones.
-# Check each platform's current guidance before uploading.
+# Cover banners: (width, height, the area the platform leaves uncovered on every screen,
+# the width the platform shows the banner at on a desktop page, in CSS pixels).
+# The covered areas and shown widths are approximate, as the platforms showed them in
+# November 2026: the profile picture over the lower left, the sides or top and bottom
+# cropped on phones, and the banner shown at about 40-50% of the file's width. Check each
+# platform's current guidance before uploading.
 BANNERS = {
-    "linkedin-cover-1584x396": (1584, 396, (600, 48, 1536, 348)),
-    "linkedin-company-cover-1128x191": (1128, 191, (300, 20, 1104, 171)),
-    "x-header-1500x500": (1500, 500, (440, 70, 1440, 430)),
-    "facebook-cover-1640x624": (1640, 624, (420, 60, 1375, 470)),
+    "linkedin-cover-1584x396": (1584, 396, (600, 48, 1536, 348), 792),
+    "linkedin-company-cover-1128x191": (1128, 191, (300, 20, 1104, 171), 564),
+    "x-header-1500x500": (1500, 500, (440, 70, 1440, 430), 600),
+    "facebook-cover-1640x624": (1640, 624, (420, 60, 1375, 470), 820),
 }
 AVATAR_SIZES = (1080, 400)
 BACKGROUND_SIZES = ((1920, 1080), (1080, 1080), (1080, 1920))
 # On-dark logos need the horse 42px tall, on-light 27px (docs/brand/README.md).
-MIN_HORSE = {"on-dark": 42, "on-light": 27, "mono-dark": 20, "mono-white": 20}
+MIN_HORSE = {"on-dark": 42, "on-light": 27, "mono-dark": 20, "mono-white": 20, "email": 20}
 
 
 def load_tokens() -> dict:
@@ -158,7 +160,7 @@ class Kit:
                                   ring_width=0.0293 * scale, horse_width=0.737 * scale)
 
         # The graphite horse on Smoky Lilac, 66% of the side wide: the corners of the horse's
-        # box stay within 46% of the side from the centre.
+        # box reach 38.5% of the side from the centre (refused past 46%, inside the crop's 50%).
         def lilac(px):
             width = 0.66 * px
             height = width * self.vb[3] / self.vb[2]
@@ -176,10 +178,13 @@ class Kit:
                 self.save(f"social/avatar-{name}-{px}.png", logo.render(doc(px)))
 
     def banners(self):
+        # The horse is one colour, Frost White, as in the email header (logo.EMAIL): shown at
+        # 40-50% of the file's width, the two-colour horse would be under its 42px minimum,
+        # and the one-colour horse holds 3:1 from 20px. The wordmark keeps the on-dark colours.
         sidebar = self.tokens["gradients"]["sidebar"]
-        version = logo.VERSIONS["on-dark"]
+        version = logo.EMAIL
         H = self.vb[3]
-        lpaths, lbox, _ = self.piece("lockup-horizontal", "on-dark")
+        lpaths, lbox, _ = self.piece("lockup-horizontal", version)
         word_left = self.vb[2] / self.vb[3] * H + 0.61 * H  # where the wordmark starts (compose)
         tsize = 0.36 * H
         tcap = self.tagline.cap * tsize / self.tagline.upem
@@ -187,7 +192,7 @@ class Kit:
         tpaths, tbox = self.text(self.tagline, " ".join(logo.TAGLINE), tsize, word_left, baseline, version["tagline"])
         paths = lpaths + tpaths
         box = (min(lbox[0], tbox[0]), lbox[1], max(lbox[2], tbox[2]), tbox[3])
-        for name, (w, h, safe) in BANNERS.items():
+        for name, (w, h, safe, shown) in BANNERS.items():
             # The logo with its clear space, as large as fits in 70% of the uncovered width
             # and 90% of its height, centred in it.
             sx0, sy0, sx1, sy1 = safe
@@ -195,8 +200,8 @@ class Kit:
                      (sx0 + sx1) / 2 + 0.35 * (sx1 - sx0), (sy0 + sy1) / 2 + 0.45 * (sy1 - sy0))
             q = 0.25 * H
             k, dx, dy = self.fit((box[0] - q, box[1] - q, box[2] + q, box[3] + q), inner)
-            if k * H < MIN_HORSE["on-dark"]:
-                raise ValueError(f"{name}: horse {k * H:.1f}px tall, under the on-dark minimum")
+            if k * H * shown / w < MIN_HORSE["email"]:
+                raise ValueError(f"{name}: horse {k * H * shown / w:.1f}px tall as shown, under the one-colour minimum")
             clear = 0.25 * k * H
             placed = (k * box[0] + dx - clear, k * box[1] + dy - clear, k * box[2] + dx + clear, k * box[3] + dy + clear)
             if placed[0] < sx0 or placed[1] < sy0 or placed[2] > sx1 or placed[3] > sy1:
@@ -225,9 +230,9 @@ class Kit:
                              width=2 * shown_width, height=2 * height)
         self.save(SIGNATURE_PNG.name, logo.render(sized), under=SIGNATURE_PNG.parent)
         url = f"{SITE}/brand/email/{SIGNATURE_PNG.name}"
-        ink, muted, link = (self.tokens["appText"]["ink"]["hex"], self.tokens["appText"]["inkMuted"]["hex"],
-                            self.tokens["logo"]["deepLilac"]["hex"])
-        for colour in (ink, muted, link):
+        ink, muted = self.tokens["appText"]["ink"]["hex"], self.tokens["appText"]["inkMuted"]["hex"]
+        link = muted  # underlined, so it reads as a link without a colour of its own
+        for colour in (ink, muted):
             self.check_text(colour, logo.WHITE, "signature")
         font = "'Source Sans 3', 'Helvetica Neue', Arial, sans-serif"
         html = f"""<!doctype html>
@@ -239,7 +244,8 @@ class Kit:
 <body style="margin:0;padding:24px;background:#FFFFFF;">
 <!-- Copy from the table below into the mail app's signature settings, then replace the
      bracketed text. The logo loads from {SITE}; with images off, its alt text shows. -->
-<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-family:{font};">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFF"
+  style="border-collapse:collapse;background-color:#FFFFFF;font-family:{font};">
   <tr>
     <td style="padding:0 0 8px 0;">
       <a href="{SITE}" style="text-decoration:none;"><img src="{url}"

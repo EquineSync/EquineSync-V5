@@ -51,8 +51,8 @@ founder approved darkening them on 11 Nov 2026, because the app's earlier Smoky 
 65% opacity measured 1.58:1 on white.
 
 On the Lilac Atmosphere gradient use mono dark, not on light: the on-light circuit lines are
-3.97:1 on its darker end as vectors, but only 2.67:1 there at screen sizes, where thin lines
-are smoothed. Each gradient runs between two colours whose red, green and blue all move the
+3.97:1 on its darker end as vectors, but 2.67:1 or less there at every horse height from 20
+to 64px except 60px, where thin lines are smoothed. Each gradient runs between two colours whose red, green and blue all move the
 same way, so measuring on both ends covers every colour between them.
 
 Don't put a dark-background version on a light background or the other way round, and
@@ -170,10 +170,10 @@ URL. `scripts/build_brand_kit.py` draws them all from the same master, fonts and
 | Piece | Files | Notes |
 |---|---|---|
 | Colour tokens | `docs/brand/brand-colors.json` | Every approved colour and gradient: the guide's palette, gradients and status labels, the logo colours, and the app's text colours (inkMuted on light, lavender on navy, clay for warnings). `scripts/tests/test_brand_colors.py` checks it against the guide, the logo build and `frontend/tailwind.config.js` |
-| Gradient backgrounds | `backgrounds/sidebar-gradient.svg`, `frost-gradient.svg`, `lilac-atmosphere-gradient.svg`, each also as PNG at 1920×1080, 1080×1080 and 1080×1920 | Top to bottom, as the guide lists them. Which logo goes on each: under "Colour versions" above (Sidebar: on dark or mono white; Frost: on light or mono dark; Lilac Atmosphere: mono dark only). In code, use CSS gradients from the tokens rather than these images |
-| Profile pictures | `social/avatar-medallion.svg` and `-1080.png`, `-400.png`; `social/avatar-lilac.svg` and `-1080.png`, `-400.png` | Square, for LinkedIn, Instagram, Facebook and X. Both stay whole inside a circular crop: the medallion's ring reaches 42% of the side from the centre, and the corners of the lilac picture's horse reach 38% |
-| Cover banners | `social/linkedin-cover-1584x396`, `social/linkedin-company-cover-1128x191`, `social/x-header-1500x500`, `social/facebook-cover-1640x624`, each `.svg` and `.png` | The on-dark lockup and the tagline on the Sidebar gradient, with clear space, inside the part of the banner each platform leaves uncovered. The covered parts (the profile picture over the lower left; sides or top and bottom cropped on phones) are approximate, as the platforms showed them in November 2026: check before uploading. The horse is at least 42px tall at each file's own size |
-| Email signature | `email/signature.html`; its logo `frontend/public/brand/email/signature-lockup-512.png` (2× of 256px wide), source `email/signature-lockup.svg` | Copy the table in the HTML into a mail app's signature settings and replace the bracketed text. The logo is the on-light lockup on a white tile with a quarter-height margin, so it stays readable when a mail app paints the message dark; with images off, its alt text "EquineSync" shows. It loads from `https://www.equine-sync.com/brand/email/…`, so it works once a production deploy includes this file. The horse is about 29.8px tall at 256px wide, above the on-light minimum of 27px |
+| Gradient backgrounds | `backgrounds/sidebar-gradient.svg`, `frost-gradient.svg`, `lilac-atmosphere-gradient.svg`, each also as PNG at 1920×1080, 1080×1080 and 1080×1920 | The guide's colours, first colour at the top (the guide gives no direction; the tokens record it as `angle` 180). Which logo goes on each: under "Colour versions" above (Sidebar: on dark or mono white; Frost: on light or mono dark; Lilac Atmosphere: mono dark only). In code, use CSS gradients from the tokens rather than these images |
+| Profile pictures | `social/avatar-medallion.svg` and `-1080.png`, `-400.png`; `social/avatar-lilac.svg` and `-1080.png`, `-400.png` | Square, for LinkedIn, Instagram, Facebook and X. Both stay whole inside a circular crop: the medallion's ring reaches 42% of the side from the centre, and the corners of the lilac picture's horse reach 38%. Shown at 48px or less, the medallion's two-colour horse is under its 42px minimum, as with the app icon; the lilac picture's horse is one colour |
+| Cover banners | `social/linkedin-cover-1584x396`, `social/linkedin-company-cover-1128x191`, `social/x-header-1500x500`, `social/facebook-cover-1640x624`, each `.svg` and `.png` | The horizontal lockup and the tagline on the Sidebar gradient, with clear space, inside the part of the banner each platform leaves uncovered. The horse is one colour, Frost White, as in the email header: the platforms show a banner at about 40–50% of the file's width, where the two-colour horse would be under its 42px minimum, and the one-colour horse holds 3:1 from 20px. The build refuses a banner whose horse, at the width the platform shows it, is under 20px. The covered parts (the profile picture over the lower left; sides or top and bottom cropped on phones) and the shown widths are approximate, as the platforms showed them in November 2026: check before uploading |
+| Email signature | `email/signature.html`; its logo `frontend/public/brand/email/signature-lockup-512.png` (2× of 256px wide), source `email/signature-lockup.svg` | Copy the table in the HTML into a mail app's signature settings and replace the bracketed text. The logo is the on-light lockup on a white tile with a quarter-height margin, so it stays readable when a mail app paints the message dark; with images off, its alt text "EquineSync" shows. It loads from `https://www.equine-sync.com/brand/email/…`, so it works once a production deploy includes this file. The horse is 29.87px tall at 256px wide, above the on-light minimum of 27px. The table carries its own white background, so the text stays readable too; the link is inkMuted, underlined |
 | Logo usage sheet | `logo-usage-sheet.svg` (vector), `.png` (300 dpi) and `.pdf` | One US Letter page, landscape, summarising this README: the pieces, colour versions, the gradients, clear space, minimum sizes and what not to do. Every logo on it is at or above its minimum size, except the "Don't" examples, which are wrong on purpose. Its text is ink, inkMuted or clay on white, and Frost White or lavender on the Sidebar gradient: 5.36:1 or better, checked by the build. The PDF holds the 300 dpi image; print from the SVG for vector output |
 
 **Contrast.** `docs/brand/kit/contrast.json` lists every kit SVG with a logo on it, on the
@@ -188,10 +188,10 @@ python scripts/brand_logo_contrast.py file --manifest docs/brand/kit/contrast.js
 |---|---|---|---|
 | `social/avatar-medallion.svg` | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88), #C5BDD6 (8.23), #9286B3 (4.45), #C4BCD5 (8.14), #9387B4 (4.51), #C3BBD5 (8.07), #9488B4 (4.56), #C2BAD4 (7.98), #9589B5 (4.62), 126 more under 1% each (lowest 4.49) | **3.88:1** |
 | `social/avatar-lilac.svg` | `#B8AECF` | #232734 (7.08) | **7.08:1** |
-| `social/linkedin-cover-1584x396.svg` | `#232734`, its gradient tile `#272B3D`–`#2A3147` under the ink | #F7F8FA (12.49), #B8AECF (6.31), #BCC9D6 (7.65), #B8AECF@65% (3.65) | **3.65:1** |
-| `social/linkedin-company-cover-1128x191.svg` | `#232734`, its gradient tile `#252A3A`–`#2C324A` under the ink | #F7F8FA (12.47), #B8AECF (6.30), #BCC9D6 (7.49), #B8AECF@65% (3.66) | **3.66:1** |
-| `social/x-header-1500x500.svg` | `#232734`, its gradient tile `#272C3E`–`#2A3046` under the ink | #F7F8FA (12.61), #B8AECF (6.38), #BCC9D6 (7.74), #B8AECF@65% (3.62) | **3.62:1** |
-| `social/facebook-cover-1640x624.svg` | `#232734`, its gradient tile `#262B3D`–`#292F43` under the ink | #F7F8FA (12.81), #B8AECF (6.48), #BCC9D6 (7.87), #B8AECF@65% (3.66) | **3.66:1** |
+| `social/linkedin-cover-1584x396.svg` | `#232734`, its gradient tile `#272B3D`–`#2A3147` under the ink | #F7F8FA (12.49), #B8AECF (6.31), #BCC9D6 (7.65) | **6.31:1** |
+| `social/linkedin-company-cover-1128x191.svg` | `#232734`, its gradient tile `#252A3A`–`#2C324A` under the ink | #F7F8FA (12.47), #B8AECF (6.30), #BCC9D6 (7.49) | **6.30:1** |
+| `social/x-header-1500x500.svg` | `#232734`, its gradient tile `#272C3E`–`#2A3046` under the ink | #F7F8FA (12.61), #B8AECF (6.38), #BCC9D6 (7.74) | **6.38:1** |
+| `social/facebook-cover-1640x624.svg` | `#232734`, its gradient tile `#262B3D`–`#292F43` under the ink | #F7F8FA (12.81), #B8AECF (6.48), #BCC9D6 (7.87) | **6.48:1** |
 | `email/signature-lockup.svg` | `#FFFFFF` | #2A2A32 (14.23), #6E5A99 (5.85), #232734 (14.88) | **5.85:1** |
 
 The banners carry a gradient tile, so their inks are judged against the gradient pixels
@@ -259,7 +259,10 @@ here is rendered from the same paths and colours:
   with the artwork laid over it, reproduce the whole file; otherwise the file is refused.
   A tile can also be a gradient (`fill="url(#id)"`, the kit's banners): then every ink
   pixel is judged against the gradient's own pixel beneath it, the lowest ratio counts, and
-  the tile must still be opaque under every ink and reproduce the file with the artwork.
+  the tile must still be opaque under every ink and reproduce the file with the artwork. The
+  gradient must change colour one way only (each of red, green and blue only rises or only
+  falls from stop to stop, solid stops, no repeat and no inherited stops), so it cannot be
+  dark just where the ink sits; a pattern or a hard-stopped band is refused.
 - **Limits:** a shape thinner than one pixel of the 1024px render can vanish; SVG blend
   modes are not modelled; and live `<text>` keeps smoothed edges (so it fails, never passes,
   falsely: outline text first). Only a marked tile counts as an underlay: an ink drawn over

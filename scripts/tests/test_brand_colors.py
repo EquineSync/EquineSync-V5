@@ -52,8 +52,10 @@ class BrandColourTokenTests(unittest.TestCase):
     def test_gradients_match_the_guide(self):
         lines = dict((name, (a, b)) for name, a, b in
                      re.findall(r"^- \*\*([A-Za-z ]+):\*\* `(#[0-9A-F]{6}) → (#[0-9A-F]{6})`", GUIDE, re.M))
-        self.assertEqual(len(TOKENS["gradients"]), 3)
-        for key, gradient in TOKENS["gradients"].items():
+        gradients = {k: v for k, v in TOKENS["gradients"].items() if k != "about"}
+        self.assertEqual(len(gradients), 3)
+        for key, gradient in gradients.items():
+            # The guide gives no direction; 180 is the kit's choice, recorded in "about".
             with self.subTest(key):
                 self.assertEqual(lines.get(gradient["name"]), (gradient["from"], gradient["to"]))
                 self.assertEqual(gradient["angle"], 180)
@@ -86,7 +88,7 @@ class BrandColourTokenTests(unittest.TestCase):
         self.assertIn(f'stop-color="{tokens["ringBottom"]["hex"]}"', builder)
 
     def test_gradient_ends_are_the_backgrounds_the_logos_are_measured_on(self):
-        g = TOKENS["gradients"]
+        g = {k: v for k, v in TOKENS["gradients"].items() if k != "about"}
         self.assertTrue({g["sidebar"]["from"], g["sidebar"]["to"]} <= set(logo.INTENDED["on-dark"]))
         self.assertTrue({g["frost"]["from"], g["frost"]["to"]} <= set(logo.INTENDED["on-light"]))
         self.assertTrue({g["lilacAtmosphere"]["from"], g["lilacAtmosphere"]["to"]} <= set(logo.INTENDED["mono-dark"]))
