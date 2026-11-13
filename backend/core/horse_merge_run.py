@@ -473,7 +473,7 @@ async def _moved_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
     return [row["row_id"] for row in rows]
 
 
-async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: str) -> Dict[Any, List[str]]:
+async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: Optional[str]) -> Dict[Any, List[str]]:
     """For Care's hold after a merge (design B): which profiles each of these rows was moved off, by any run, as
     {row_id: [source_horse_id, ...]}, oldest run first, so a row moved twice (S into K, then K into L) gives [S, K].
     A row no run moved is left out.
@@ -485,13 +485,13 @@ async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: st
     collection may hold string ``_id``s, so neither way of asking is safe without the barn. The answer is keyed by
     each way a row was asked, so a row asked for the other way is never read as unmoved, and a row whose ``_id`` is
     its own ``id`` is answered once; a profile is named once per key, at its oldest place. Pass an ``_id`` as it is
-    stored (an ObjectId, not its string). For a collection whose rows carry no barn (horse_merge_registry's no-barn
+    stored (an ObjectId, not its string); a key that can't be hashed (a list, a dict) names no row and is left out. For a collection whose rows carry no barn (horse_merge_registry's no-barn
     collections), pass ``barn_id=None``, which matches rows with no ``barn_id``.
 
     Run rows are never deleted (horse_merge_registry.STAYS; no code removes them), so a journal row whose run is
     missing should not happen; it is logged and left out. Reads only; the index (collection, row_id, state) is made in
     ensure_indexes."""
-    ids = list(dict.fromkeys(row_ids))
+    ids = list(dict.fromkeys(i for i in row_ids if isinstance(i, Hashable)))
     if not ids:
         return {}
     wanted = set(ids)

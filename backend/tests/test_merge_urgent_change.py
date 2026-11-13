@@ -1,0 +1,210 @@
+"""An urgent care change on a profile whose plan stays behind in a merge (the lead's ruling, 13 Nov 2026).
+
+When the kept horse keeps its own care plan, the other profile's plan stays on the old profile with its history, so
+people working on this horse's own tasks are never asked about the other's urgent change. The preview says so
+(``other_urgent_change``: what changed, why, and the barn's local date), and the merge waits for the tick
+(``urgent_change_read``), refusing 409 ``urgent_change_unread`` without it. The tick is recorded on the merge (who,
+when, which change by id and version) and in an audit row, never with the typed text.
+
+Behind HLC_FEATURES=merge_moves_records, like the rest of the moving merge. Real application, test DB; changes are made
+through the care-profile and care-plan-change routes with reviews on."""
+from __future__ import annotations
+
+import asyncio
+import os
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from core import barn_scope, care_instruction_reviews as cir
+from core import delegation, hlc_features, permissions
+from core.auth import create_token
+
+BARN = "barn_urg"
+USERS = (("urg_admin", "admin"), ("urg_owner", "barn_owner"), ("urg_mgr", "barn_manager"), ("urg_groom", "groom"))
+REASON = "Colic watch: soak all feed"
+
+
+def _headers(uid="urg_admin", role="admin"):
+    return {"Authorization": f"Bearer {create_token(uid, role, BARN)}"}
+
+
+@pytest.fixture(autouse=True)
+def switched_on(monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, "merge_moves_records")
+    monkeypatch.setenv(cir.ENV, "1")
+    monkeypatch.setattr(cir, "_indexed", set())
+
+
+def _seed(db, *, kept_plan=True, dup_plan=True):
+    db.barns.insert_one({"id": BARN, "name": "Urgent Change", "status": "active", "timezone": "America/Denver"})
+    db.users.insert_many([{"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                           "email_verified": True, "account_status": "active", "role_status": "active",
+                           "minor_status": "adult"} for uid, role in USERS])
+    db.horses.insert_many([{"id": "h_main", "barn_id": BARN, "name": "Comet", "status": "active"},
+                           {"id": "h_dup", "barn_id": BARN, "name": "comet", "status": "active"}])
+    if kept_plan:
+        db.horse_care_profiles.insert_one({"id": "hcp_main", "horse_id": "h_main", "barn_id": BARN, "feeding": {"amount": "1 qt"}})
+    if dup_plan:
+        db.horse_care_profiles.insert_one({"id": "hcp_dup", "horse_id": "h_dup", "barn_id": BARN, "feeding": {"amount": "2 qt"}})
+
+
+def _routine(client, horse, amount):
+    r = client.patch(f"/api/horse-ledger/{horse}/care-profile", headers=_headers("urg_mgr", "barn_manager"),
+                     json={"feeding": {"amount": amount}})
+    assert r.status_code == 200 and r.json()["instruction_review"]["recorded"] is True, r.text
+
+
+def _urgent(client, horse, reason=REASON):
+    r = client.post(f"/api/horse-ledger/{horse}/care-plan-changes", headers=_headers("urg_mgr", "barn_manager"),
+                    json={"reason": reason, "sections": {"feeding": {"soaking": True}}, "urgent": True})
+    assert r.status_code == 200, r.text
+
+
+def _stall_rest(client, horse):
+    r = client.post(f"/api/horses/{horse}/stall-rest", headers=_headers("urg_mgr", "barn_manager"),
+                    json={"reason": "Lame left fore", "turnout": "none"})
+    assert r.status_code in (200, 201), r.text
+
+
+def _preview(client):
+    got = client.get("/api/horses/h_main/merge-preview?source_horse_id=h_dup", headers=_headers())
+    assert got.status_code == 200, got.text
+    return got.json()
+
+
+def _merge(client, version, **extra):
+    return client.post("/api/horses/h_main/merge", headers=_headers(),
+                       json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": version, **extra})
+
+
+def test_the_preview_names_the_other_profiles_urgent_change_when_its_plan_stays(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _urgent(client, "h_dup")
+    change = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})
+    # 03:00 UTC on the 14th is still the 13th in Denver: the barn's local date, never UTC's.
+    db.care_instruction_changes.update_one({"_id": change["_id"]}, {"$set": {"created_at": "2026-11-14T03:00:00+00:00"}})
+    preview = _preview(client)
+    assert preview["own_care_plan_stays"] is True
+    assert preview["other_urgent_change"] == {"change_id": change["id"], "change_version": change["version"],
+                                              "what": "feeding", "reason": REASON, "changed_at": "2026-11-13"}
+
+
+@pytest.mark.parametrize("case", ["plan_moves", "head_moves", "no_urgent_change", "superseded_by_routine",
+                                  "from_before_the_other_profiles_arrival"])
+def test_the_field_is_null_in_every_other_case(client, isolated_app_database, case):
+    db = isolated_app_database
+    if case == "plan_moves":                     # this horse has no plan, only a history: the other plan comes across
+        _seed(db, kept_plan=False)
+        _stall_rest(client, "h_main")
+        _urgent(client, "h_dup")
+    elif case == "head_moves":                   # this horse has neither: the plan and its history come across
+        _seed(db, kept_plan=False)
+        _urgent(client, "h_dup")
+    elif case == "no_urgent_change":
+        _seed(db)
+        _routine(client, "h_dup", "3 qt")
+    elif case == "superseded_by_routine":
+        _seed(db)
+        _urgent(client, "h_dup")
+        _routine(client, "h_dup", "4 qt")
+    else:                                        # urgent, but from before the other profile itself arrived
+        _seed(db)
+        _urgent(client, "h_dup")
+        now = datetime.now(timezone.utc)
+        db.care_instruction_changes.update_many({"horse_id": "h_dup"}, {"$set": {"created_at": (now - timedelta(days=2)).isoformat()}})
+        db.horses.update_one({"id": "h_dup"}, {"$set": {"moved_at": (now - timedelta(days=1)).isoformat()}})
+    preview = _preview(client)
+    assert "other_urgent_change" in preview and preview["other_urgent_change"] is None
+    assert _merge(client, preview["version"]).status_code == 200   # no tick needed
+
+
+def test_without_the_tick_the_merge_is_refused_and_nothing_happens(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _urgent(client, "h_dup")
+    version = _preview(client)["version"]
+    for extra in ({}, {"urgent_change_read": False}):
+        refused = _merge(client, version, **extra)
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "urgent_change_unread", refused.text
+    assert db.horses.find_one({"id": "h_dup"}).get("lifecycle_state") != "merged"
+    assert db.horse_merges.count_documents({}) == 0
+
+
+def test_with_the_tick_the_merge_goes_ahead_and_records_who_read_which_change(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _urgent(client, "h_dup")
+    change = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})
+    made = _merge(client, _preview(client)["version"], urgent_change_read=True)
+    assert made.status_code == 200, made.text
+    merge = db.horse_merges.find_one({"source_horse_id": "h_dup"}, {"_id": 0})
+    read = merge["urgent_change_read"]
+    assert (read["by_user_id"], read["change_id"], read["change_version"]) == ("urg_admin", change["id"], change["version"])
+    assert read["at"] == merge["created_at"]
+    event = db.horse_lifecycle_events.find_one({"event_type": "horse.merge_applied"}, {"_id": 0})
+    assert event["payload"]["urgent_change_read"] == read
+    audit = db.audit_log.find_one({"action": "horse.merge.urgent_change_read"}, {"_id": 0})
+    assert audit["resource_id"] == "h_main"
+    assert audit["metadata"] == {"merge_id": merge["id"], "source_horse_id": "h_dup", "change_id": change["id"],
+                                 "change_version": change["version"]}
+    for row in (merge, event, audit):            # ids only: the typed text never goes into the record
+        assert REASON not in str(row) and "soaking" not in str(row)
+
+
+def test_a_change_made_after_the_preview_refuses_the_stale_merge(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _urgent(client, "h_dup")
+    version = _preview(client)["version"]
+    _urgent(client, "h_dup")                     # the same words again: a new change, so a new version
+    stale = _merge(client, version, urgent_change_read=True)
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "horse_merge_preview_stale", stale.text
+    assert db.horse_merges.count_documents({}) == 0
+
+
+def test_with_the_switch_off_nothing_changes_and_no_field_is_sent(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    _urgent(client, "h_dup")
+    monkeypatch.delenv(hlc_features.ENV_VAR, raising=False)
+    assert client.get("/api/horses/h_main/merge-preview?source_horse_id=h_dup", headers=_headers()).status_code == 404
+    made = client.post("/api/horses/h_main/merge", headers=_headers(), json={"source_horse_id": "h_dup", "reason": "Entered twice"})
+    assert made.status_code == 200, made.text
+    assert "other_urgent_change" not in made.text and "urgent_change_read" not in made.text
+    assert "urgent_change_read" not in db.horse_merges.find_one({"source_horse_id": "h_dup"})
+    assert db.audit_log.count_documents({"action": "horse.merge.urgent_change_read"}) == 0
+
+
+def test_everyone_who_may_merge_may_read_the_change_so_there_is_no_second_branch(client, isolated_app_database):
+    """Condition 1 of the ruling: the typed text is shown only to a reader today's read rule lets read the change
+    (care_instruction_reviews.horse_status: require_barn_lead, then the horse in the barn past the fence). The merge
+    needs barn:manage. Every role holding it is a barn lead (barn:manage matches the role exactly; the read rule
+    trims and lowercases it), and barn:manage cannot be delegated, so everyone who may merge passes the read rule."""
+    assert set(permissions.CAPABILITIES["barn:manage"]) <= barn_scope.BARN_LEAD_ROLES
+    assert all(barn_scope.is_barn_lead({"role": role}) for role in permissions.CAPABILITIES["barn:manage"])
+    assert "barn:manage" not in delegation.DELEGABLE_CAPABILITIES
+    db = isolated_app_database
+    _seed(db)
+    _urgent(client, "h_dup")
+
+    async def read_as(role):
+        from motor.motor_asyncio import AsyncIOMotorClient
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            user = {"id": f"urg_{role}", "role": role, "barn_id": BARN}
+            return await cir.horse_status(motor[db.name], user, BARN, "h_dup")
+        finally:
+            motor.close()
+
+    for role in sorted(permissions.CAPABILITIES["barn:manage"]):   # each of them can open the change on the old profile
+        status = asyncio.run(read_as(role))
+        assert status["current"]["reason"] == REASON and status["current"]["urgent"] is True
+    # A delegation row naming barn:manage never reaches a session: a groom given it still cannot open the preview.
+    now = datetime.now(timezone.utc)
+    db.delegations.insert_one({"id": "dg_urg", "barn_id": BARN, "from_user_id": "urg_mgr", "to_user_id": "urg_groom",
+                               "status": "active", "capabilities": ["barn:manage"],
+                               "starts_at": (now - timedelta(days=1)).isoformat(), "ends_at": (now + timedelta(days=1)).isoformat()})
+    groom = client.get("/api/horses/h_main/merge-preview?source_horse_id=h_dup", headers=_headers("urg_groom", "groom"))
+    assert groom.status_code == 403, groom.text

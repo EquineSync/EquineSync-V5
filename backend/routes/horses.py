@@ -124,6 +124,8 @@ class HorseMergeIn(BaseModel):
     source_horse_id: str
     reason: str
     preview_version: Optional[str] = None
+    # The other profile's urgent care change has been read (horse_merge_preview.other_urgent_change): the tick.
+    urgent_change_read: bool = False
 
 
 class HorseTransferIn(BaseModel):
@@ -170,11 +172,25 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if refused:
                 raise HTTPException(409, {"code": "horse_merge_refused", "message": refused[0]["message"], "refused": refused})
 
-    async def _refuse_a_stale_preview(target: Dict[str, Any], source: Dict[str, Any], version: Optional[str]) -> None:
-        """The person agreed to what the preview showed, so a change since then goes back to them."""
+    async def _refuse_a_stale_preview(target: Dict[str, Any], source: Dict[str, Any], version: Optional[str]) -> Optional[Dict[str, Any]]:
+        """The person agreed to what the preview showed, so a change since then goes back to them. Returns the preview
+        they agreed to (None with the switch off)."""
         from core import horse_merge_preview as preview
-        if preview.enabled() and version != (await preview.build(db, target=target, source=source))["version"]:
+        if not preview.enabled():
+            return None
+        current = await preview.build(db, target=target, source=source)
+        if version != current["version"]:
             raise HTTPException(409, {"code": "horse_merge_preview_stale", "message": "Something changed on these profiles. Check the preview again."})
+        return current
+
+    def _refuse_an_unread_urgent_change(agreed: Optional[Dict[str, Any]], body: HorseMergeIn) -> Optional[Dict[str, Any]]:
+        """The other profile's plan stays and its current change is urgent (the lead, 13 Nov 2026): the merge waits
+        for the tick. Returns the change read, to record on the merge."""
+        urgent = (agreed or {}).get("other_urgent_change")
+        if urgent and body.urgent_change_read is not True:
+            raise HTTPException(409, {"code": "urgent_change_unread",
+                                      "message": "The other profile has an urgent care change. Read it and tick the box before you merge."})
+        return urgent
 
     def _refuse_merged(horse: Dict[str, Any]) -> None:
         """FF-06-R005: a profile merged into another keeps its record as it was; nothing edits it afterwards."""
@@ -940,7 +956,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(409, "That horse was already merged")
         await _refuse_different_owners(target, source)
         await _refuse_what_a_preview_refuses(target, source)
-        await _refuse_a_stale_preview(target, source, body.preview_version)
+        urgent = _refuse_an_unread_urgent_change(await _refuse_a_stale_preview(target, source, body.preview_version), body)
         from core import horse_merge_preview, horse_merge_run
         from core.horse_owner_needed import a_minor_would_come_across, owners_to_copy
         moving = horse_merge_preview.enabled()
@@ -958,6 +974,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "created_at": now,
             "created_by_user_id": user.get("id"),
         }
+        if urgent:   # who ticked, when, and which change: ids only, never the typed text
+            merge["urgent_change_read"] = {"by_user_id": user.get("id"), "at": now, "change_id": urgent.get("change_id"),
+                                           "change_version": urgent.get("change_version")}
         event = {"id": new_id(), "barn_id": merge["barn_id"], "horse_id": target["id"],
                  "event_type": "horse.merge_applied", "payload": merge, "actor_user_id": user.get("id"),
                  "created_at": now}
@@ -1012,6 +1031,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                                      "before trying again."}) from None
             raise HTTPException(409, {"code": "horse_merge_retry",
                                       "message": "The merge was not saved. Check the horse, then try again."}) from None
+        if urgent:
+            await audit.record(action="horse.merge.urgent_change_read", user=user, resource_type="horse", resource_id=target["id"],
+                               metadata={"merge_id": merge["id"], "source_horse_id": source["id"], **{
+                                   k: merge["urgent_change_read"][k] for k in ("change_id", "change_version")}})
         if not moving:
             return clean(merge)
         try:

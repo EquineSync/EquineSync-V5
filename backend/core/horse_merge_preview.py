@@ -221,6 +221,33 @@ async def history_before_arrival(db, barn_id: str, history_horse_id: str, kept_i
     return not await db.care_instruction_changes.find_one(query, {"_id": 1})
 
 
+async def other_urgent_change(db, plan: Dict[str, bool], source: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The other profile's urgent care change, when its plan stays behind (the lead, 13 Nov 2026). Set only when this
+    horse keeps its own plan, so the other's stays on the old profile (``own_care_plan_stays``), and the other
+    profile's current change, by its own stay (care_instruction_reviews._current_change), is urgent: people working on
+    this horse's own tasks will not be asked about it, so the person merging reads it first. None in every other case.
+
+    Its id and version are part of the preview version, so a change made after the preview refuses the stale merge.
+    ``changed_at`` is the barn's local date. Shown with its typed text to everyone who may merge: they all pass today's
+    read rule for a care change (care_instruction_reviews.horse_status: a barn lead, in the horse's barn, past the
+    removed-custodian fence), which tests/test_merge_urgent_change.py pins."""
+    if not (plan["dup_plan"] and plan["kept_plan"]):
+        return None
+    from core import care_instruction_reviews as cir
+    other = await db.horses.find_one({"id": source["id"]}, cir._HORSE_FIELDS)
+    if not other or not other.get("barn_id"):
+        return None
+    change = await cir._current_change(db, other)
+    if not change or not change.get("urgent"):
+        return None
+    from core.barn_clock import barn_zone
+    at = datetime.fromisoformat(str(change.get("created_at")))
+    at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    return {"change_id": change.get("id"), "change_version": change.get("version"),
+            "what": cir._paths_label(change.get("paths") or []), "reason": change.get("reason"),
+            "changed_at": at.astimezone(await barn_zone(db, other["barn_id"])).date().isoformat()}
+
+
 def unit_query(collection: str, barn_id: str, horse_id: str, not_ids: Optional[List[Any]] = None) -> Dict[str, Any]:
     """A one-per-horse collection's rows for a horse: in any barn for those that are one per horse wherever written (a
     care plan keeps the barn it was last edited in), else in this barn."""
@@ -267,6 +294,8 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
         # Only while care-instruction reviews are on, and only if the plan holds anything someone carries out.
         "staff_asked_to_review": plan["record"] and care_instruction_reviews.enabled()
         and bool(await _instructions_in(db, care_instruction_reviews, source_id)),
+        # The other plan stays and its current change is urgent: the merge waits for the tick (urgent_change_read).
+        "other_urgent_change": await other_urgent_change(db, plan, source),
     }
     stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}
     running = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.RUNNING_MONEY.items()] if n}
