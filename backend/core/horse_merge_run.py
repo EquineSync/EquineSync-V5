@@ -472,12 +472,19 @@ async def _moved_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
     return [row["row_id"] for row in rows]
 
 
-async def moved_from(db, collection: str, row_ids: Iterable[Any]) -> Dict[Any, List[str]]:
+async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: str) -> Dict[Any, List[str]]:
     """For Care's hold after a merge (design B): which profiles each of these rows was moved off, by any run, as
     {row_id: [source_horse_id, ...]}, oldest run first, so a row moved twice (S into K, then K into L) gives [S, K].
-    A row no run moved is left out. The journal records rows by their own ``_id``; a row may be asked for by its
-    ``_id`` or by its ``id`` field (how a task names its template), and the answer is keyed by what was asked, so a
-    row asked for the other way is never read as unmoved. Reads only; the index (collection, row_id, state) is made in
+    A row no run moved is left out.
+
+    The journal records rows by their own ``_id``. A row may be asked for by its ``_id`` or by its ``id`` field (how a
+    task names its template), and the answer is keyed by each way it was asked, so a row asked for the other way is
+    never read as unmoved. An ``id`` is looked up only in ``barn_id``, the asking row's barn: nothing makes ``id``
+    unique across barns (tasks and task_templates have no index on it), so a row elsewhere sharing an ``id`` must not
+    answer for this one. Pass an ``_id`` as it is stored (an ObjectId, not its string).
+
+    Run rows are never deleted (horse_merge_registry.STAYS; no code removes them), so a journal row whose run is
+    missing should not happen; it is logged and left out. Reads only; the index (collection, row_id, state) is made in
     ensure_indexes."""
     ids = list(dict.fromkeys(row_ids))
     if not ids:
@@ -485,7 +492,7 @@ async def moved_from(db, collection: str, row_ids: Iterable[Any]) -> Dict[Any, L
     asked: Dict[Any, List[Any]] = {i: [i] for i in ids}   # journal row_id -> every key it was asked by
     named = [i for i in ids if isinstance(i, str)]
     if named:
-        for row in await db[collection].find({"id": {"$in": named}}, {"_id": 1, "id": 1}).to_list(None):
+        for row in await db[collection].find({"id": {"$in": named}, "barn_id": barn_id}, {"_id": 1, "id": 1}).to_list(None):
             keys = asked.setdefault(row["_id"], [])
             if row["id"] not in keys:   # a row whose _id is its own id is asked once, not twice
                 keys.append(row["id"])
@@ -496,6 +503,9 @@ async def moved_from(db, collection: str, row_ids: Iterable[Any]) -> Dict[Any, L
     runs = await db[COLLECTION].find({"id": {"$in": list({item["merge_id"] for item in items})}},
                                      {"_id": 0, "id": 1, "source_horse_id": 1, "created_at": 1}).to_list(None)
     by_merge = {run["id"]: run for run in runs}
+    orphans = sorted({i["merge_id"] for i in items if i["merge_id"] not in by_merge})
+    if orphans:
+        logger.warning("horse merge journal: moved rows whose run is missing, read as unmoved: %s", orphans)
     out: Dict[Any, List[str]] = {}
     for item in sorted((i for i in items if i["merge_id"] in by_merge),
                        key=lambda i: (str(by_merge[i["merge_id"]].get("created_at") or ""), i["merge_id"])):
@@ -506,7 +516,8 @@ async def moved_from(db, collection: str, row_ids: Iterable[Any]) -> Dict[Any, L
 
 async def moved_out_of(db, source_horse_id: str, collections: Iterable[str]) -> Dict[str, List[Any]]:
     """For Care's hold after a merge (design B): every row of these collections that any run moved off this profile,
-    as {collection: [row_id, ...]}, oldest run first; each collection asked for is present, empty if none moved. Reads
+    as {collection: [row_id, ...]}, oldest run first; each collection asked for is present, empty if none moved. The
+    row ids are the rows' own ``_id``s, as the journal records them: read the rows by ``_id``, never by ``id``. Reads
     only; the runs are found by source (index on source_horse_id), their rows by the journal's own (merge_id,
     collection, row_id) index."""
     wanted = list(dict.fromkeys(collections))

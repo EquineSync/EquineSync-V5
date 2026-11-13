@@ -65,6 +65,10 @@ def _ask(db, call):
     return asyncio.run(_with_motor(db.name, call))
 
 
+def _moved_from(mdb, collection, row_ids, barn_id=BARN):
+    return run_module.moved_from(mdb, collection, row_ids, barn_id=barn_id)
+
+
 def test_a_row_moved_twice_names_both_profiles_oldest_first(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
@@ -72,10 +76,10 @@ def test_a_row_moved_twice_names_both_profiles_oldest_first(client, isolated_app
     _merge(client, "h_l", "h_k")                                          # then K into L
     ids = {t["id"]: t["_id"] for t in db.tasks.find({}, {"id": 1})}
     assert db.tasks.find_one({"id": "t_s"})["linked_horse_ids"] == ["h_l"]
-    found = _ask(db, lambda mdb: run_module.moved_from(mdb, "tasks", [ids["t_s"], ids["t_k"], ids["t_l"], ids["t_s"]]))
+    found = _ask(db, lambda mdb: _moved_from(mdb, "tasks", [ids["t_s"], ids["t_k"], ids["t_l"], ids["t_s"]]))
     assert found == {ids["t_s"]: ["h_s", "h_k"], ids["t_k"]: ["h_k"]}    # never moved: left out; asked twice: once
-    assert _ask(db, lambda mdb: run_module.moved_from(mdb, "medications", [ids["t_s"]])) == {}   # its collection only
-    assert _ask(db, lambda mdb: run_module.moved_from(mdb, "tasks", [])) == {}
+    assert _ask(db, lambda mdb: _moved_from(mdb, "medications", [ids["t_s"]])) == {}   # its collection only
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", [])) == {}
 
 
 def test_a_row_asked_for_by_its_id_field_is_still_found(client, isolated_app_database):
@@ -86,8 +90,8 @@ def test_a_row_asked_for_by_its_id_field_is_still_found(client, isolated_app_dat
     _merge(client, "h_k", "h_s")
     _merge(client, "h_l", "h_k")
     oid = db.tasks.find_one({"id": "t_s"})["_id"]
-    assert _ask(db, lambda mdb: run_module.moved_from(mdb, "tasks", ["t_s"])) == {"t_s": ["h_s", "h_k"]}
-    assert _ask(db, lambda mdb: run_module.moved_from(mdb, "tasks", ["t_s", oid, "t_l", "nothing"])) == {
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", ["t_s"])) == {"t_s": ["h_s", "h_k"]}
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", ["t_s", oid, "t_l", "nothing"])) == {
         "t_s": ["h_s", "h_k"], oid: ["h_s", "h_k"]}
 
 
@@ -106,13 +110,32 @@ def test_the_rows_moved_off_a_profile_by_collection(client, isolated_app_databas
     assert _ask(db, lambda mdb: run_module.moved_out_of(mdb, "h_s", [])) == {}
 
 
+def test_an_id_is_looked_up_only_in_the_asking_barn(client, isolated_app_database):
+    """Nothing makes a task's id unique across barns: a row in another barn sharing a moved row's id is never answered
+    as moved, so no hold lands on it and no horse id from the other barn reaches the caller."""
+    db = isolated_app_database
+    _seed(db)
+    _merge(client, "h_k", "h_s")
+    db.tasks.insert_one({"id": "t_s", "barn_id": "barn_other", "linked_horse_ids": ["h_far"], "status": "pending"})
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", ["t_s"], barn_id="barn_other")) == {}
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", ["t_s"])) == {"t_s": ["h_s"]}
+
+
+def test_a_moved_row_whose_run_is_missing_is_logged(isolated_app_database, caplog):
+    db = isolated_app_database
+    db.horse_merge_move_items.insert_one({"merge_id": "m_gone", "collection": "tasks", "row_id": "t_y", "id": "i_y", "state": "moved"})
+    with caplog.at_level("WARNING", logger=run_module.logger.name):
+        assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", ["t_y"])) == {}
+    assert any("m_gone" in r.getMessage() for r in caplog.records)
+
+
 def test_a_row_whose_id_is_its_own_id_field_is_answered_once(isolated_app_database):
     """A string _id equal to the row's id field names one row: its sources are listed once, not once per way."""
     db = isolated_app_database
     db.horse_merge_runs.insert_one({"id": "m_x", "merge_id": "m_x", "source_horse_id": "h_s", "created_at": "2026-11-13T00:00:00+00:00"})
     db.tasks.insert_one({"_id": "t_x", "id": "t_x", "barn_id": BARN})
     db.horse_merge_move_items.insert_one({"merge_id": "m_x", "collection": "tasks", "row_id": "t_x", "id": "i_x", "state": "moved"})
-    assert _ask(db, lambda mdb: run_module.moved_from(mdb, "tasks", ["t_x"])) == {"t_x": ["h_s"]}
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", ["t_x"])) == {"t_x": ["h_s"]}
 
 
 def test_a_row_left_behind_is_not_moved(client, isolated_app_database):
@@ -123,7 +146,7 @@ def test_a_row_left_behind_is_not_moved(client, isolated_app_database):
     run = db.horse_merge_runs.find_one({"source_horse_id": "h_s"})
     db.horse_merge_move_items.insert_one({"merge_id": run["merge_id"], "barn_id": BARN, "collection": "tasks",
                                           "row_id": "kept_back", "id": "i_left", "state": "left", "changes": []})
-    assert _ask(db, lambda mdb: run_module.moved_from(mdb, "tasks", ["kept_back"])) == {}
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", ["kept_back"])) == {}
     assert "kept_back" not in _ask(db, lambda mdb: run_module.moved_out_of(mdb, "h_s", ["tasks"]))["tasks"]
 
 
