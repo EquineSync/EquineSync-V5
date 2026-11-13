@@ -29,8 +29,9 @@ class LessonCompletionNotApplied(HTTPException):
 class ModuleActionNotApplied(HTTPException):
     """Server-only witness for a workspace action refused before its write began (or, for a module, from inside its
     aborted transaction). The caller proves the order: routes/backlog.register_module_action and, for an invitation's
-    resend or withdrawal, routes/invites.register_invite_action. The receipt then says nothing was saved, so one refusal
-    no longer holds every later action on the page."""
+    resend or withdrawal, or a create or resend refused by the invitation mail limit (R1, core/outbound_invites: it
+    refuses before anything is written), routes/invites.register_invite_action. The receipt then says nothing was saved,
+    so one refusal no longer holds every later action on the page."""
     def __init__(self, proof, detail):
         super().__init__(409, detail)
         self.proof = proof

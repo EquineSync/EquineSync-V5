@@ -499,6 +499,7 @@ def build_router(
             to=email_l,
             subject="You're invited to join EquineSync as a guardian",
             template="onboarding_invite",
+            preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
             variables={
                 "barn_name": "EquineSync",
                 "invitee_name": (body.full_name or email_l.split("@")[0]).strip() or "guardian",

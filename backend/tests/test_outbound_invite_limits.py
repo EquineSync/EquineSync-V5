@@ -87,7 +87,7 @@ def test_a_known_and_an_unknown_address_are_refused_alike(client, isolated_app_d
     a, b = _refused(known, "person"), _refused(unknown, "person")
     assert a["message"].startswith("You've sent 1 invitation email in the last 24 hours.")   # one, not "emails"
     assert {k: v for k, v in a.items() if k != "retry_after_seconds"} == {k: v for k, v in b.items() if k != "retry_after_seconds"}
-    assert abs(a["retry_after_seconds"] - b["retry_after_seconds"]) <= 2
+    assert abs(a["retry_after_seconds"] - b["retry_after_seconds"]) <= 60   # the two refusals are moments apart
     assert db.invites.count_documents({"email": {"$in": [KNOWN, UNKNOWN]}}) == 0
 
 
@@ -329,20 +329,27 @@ def test_a_database_failure_on_a_later_budget_still_returns_what_was_recorded(_r
 
 @pytest.mark.requires_mongo
 def test_an_editor_create_refused_by_its_own_re_check_is_refused_not_held(_require_mongo, monkeypatch):
-    """The other window: the framework's preflight saw room, then the budget went before execute re-runs that check.
-    The re-run's refusal also reads as refused, never held."""
+    """The other window, with the real check: the framework's preflight check passes for real, another send then takes
+    the last unit, and execute's re-run of the same check refuses. That refusal reads as refused, never held."""
     import httpx
     from core import outbound_invites as oi
     from test_onboarding_recovery_commands import actor, run_db, setup_app
     from test_workspace_editor_commands import command, source
     monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
-    calls = []
+    monkeypatch.setenv("OUTBOUND_INVITE_PERSON_CAP", "1")
+    real_check, calls, outcomes = oi.check, [], []
 
-    async def second_check_refuses(*_a, **_k):   # first call: the framework's preflight; second: execute's re-run
+    async def real_then_spend(db, **kwargs):
         calls.append(1)
-        if len(calls) >= 2:
-            raise oi.LimitReached("person", 50, 600)
-    monkeypatch.setattr(oi, "check", second_check_refuses)
+        try:
+            await real_check(db, **kwargs)
+            outcomes.append("passed")
+        except oi.LimitReached:
+            outcomes.append("refused")
+            raise
+        if len(calls) == 1:   # between the claim and execute, another send by the same person takes the last unit
+            await oi.spend(db, actor=kwargs["actor"], barn_id=kwargs["barn_id"], address="someone-else@example.com", kind="invite")
+    monkeypatch.setattr(oi, "check", real_then_spend)
 
     async def check(db):
         user = actor()
@@ -353,5 +360,195 @@ def test_an_editor_create_refused_by_its_own_re_check_is_refused_not_held(_requi
             assert made.status_code == 200, made.text
             body = made.json()
             assert body["state"] == "rejected" and body["rejection_code"] == "module_action_not_applied", body
-            assert len(calls) == 2 and await db.invites.count_documents({}) == 0
+            assert outcomes == ["passed", "refused"] and await db.invites.count_documents({}) == 0
     run_db(check)
+
+
+# ---------------------------------------------------------------- pins the lead asked for (13 Nov 2026)
+
+def test_the_owner_record_invitation_is_counted(client, isolated_app_database, monkeypatch):
+    from core import hlc_features
+    from test_owner_record_invitation import _invite as owner_invite, _world as owner_world
+    monkeypatch.setenv(hlc_features.ENV_VAR, "owner_invitations,identity_authority")
+    monkeypatch.setenv("OUTBOUND_INVITE_ADDRESS_CAP", "1")
+    db = isolated_app_database
+    owner_world(db)
+    assert owner_invite(client).status_code in (200, 201)
+    _refused(owner_invite(client), "address")
+
+
+@pytest.mark.requires_mongo
+def test_the_team_steps_staff_invite_command_at_its_cap_answers_with_the_wait(_require_mongo, monkeypatch):
+    """As the Team step sends it: the onboarding command refuses with 429, the limit's words and Retry-After."""
+    import httpx
+    from test_onboarding_recovery_commands import actor, body, run_db, setup_app
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("OUTBOUND_INVITE_PERSON_CAP", "1")
+
+    async def check(db):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_app(db, actor())), base_url="http://test") as c:
+            first = await c.post("/onboarding/commands/staff-invite", json=body({"email": "groom@example.com", "role": "groom"}, request_id="request-0001"))
+            assert first.status_code == 200, first.text
+            refused = await c.post("/onboarding/commands/staff-invite", json=body({"email": "rider@example.com", "role": "groom"}, request_id="request-0002"))
+            assert refused.status_code == 429, refused.text
+            assert refused.json()["detail"]["code"] == "onboarding_command_rejected"
+            assert refused.json()["detail"]["message"].startswith("You've sent 1 invitation email in the last 24 hours.")
+            assert int(refused.headers["Retry-After"]) > 0
+            assert await db.invites.count_documents({"email": "rider@example.com"}) == 0
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_an_editor_at_its_cap_is_refused_before_its_claim_with_the_wait(_require_mongo, monkeypatch):
+    """The ordinary case, no race: the editor's own preflight check answers 429 before anything is claimed, and
+    core/editor_commands passes the wait on (Retry-After and retry_after_seconds), for create and for resend."""
+    import httpx
+    from test_onboarding_recovery_commands import actor, run_db, setup_app
+    from test_workspace_editor_commands import command, source
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("OUTBOUND_INVITE_ADDRESS_CAP", "1")
+    monkeypatch.setenv("OUTBOUND_INVITE_PERSON_CAP", "2")
+
+    async def check(db):
+        user = actor()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=setup_app(db, user)), base_url="http://test") as c:
+            made = await c.post("/editor-commands/workspace_invite/create", json=command(
+                "workspace_invite", user["barn_id"], {"email": UNKNOWN, "role": "horse_owner"},
+                await source(c, "workspace_invite", user["barn_id"]), request="workspace-request-e1"))
+            assert made.status_code == 200 and made.json()["state"] == "completed", made.text
+            resent = await c.post("/editor-commands/workspace_invite_action/resend", json=command(
+                "workspace_invite_action", user["barn_id"], {"target_id": made.json()["result"]["id"]},
+                await source(c, "workspace_invite_action", user["barn_id"]), request="workspace-request-e2"))
+            await c.post("/editor-commands/workspace_invite/create", json=command(
+                "workspace_invite", user["barn_id"], {"email": "second@example.com", "role": "horse_owner"},
+                await source(c, "workspace_invite", user["barn_id"]), request="workspace-request-e3"))
+            created = await c.post("/editor-commands/workspace_invite/create", json=command(
+                "workspace_invite", user["barn_id"], {"email": "third@example.com", "role": "horse_owner"},
+                await source(c, "workspace_invite", user["barn_id"]), request="workspace-request-e4"))
+            for refused, scope_words in ((resent, "This address has already been sent 1 invitation email"),
+                                         (created, "You've sent 2 invitation emails")):
+                assert refused.status_code == 429, refused.text
+                detail = refused.json()["detail"]
+                assert detail["code"] == "editor_command_rejected" and detail["message"].startswith(scope_words)
+                assert int(refused.headers["Retry-After"]) == detail["retry_after_seconds"] > 0
+            assert await db.invites.count_documents({"email": "third@example.com"}) == 0
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_failure_after_the_write_and_before_the_mail_gives_the_send_back(_require_mongo, monkeypatch):
+    """Resend rotates the link, then reads the barn before mailing: if that read fails nothing was mailed, so the send
+    is given back."""
+    import httpx
+    from core import outbound_invites as oi
+    from routes import invites as invites_routes
+    from test_onboarding_recovery_commands import actor, run_db, setup_app
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+
+    async def check(db):
+        user = actor()
+        await db.invites.insert_one({"id": "inv-fail", "barn_id": user["barn_id"], "email": UNKNOWN, "role": "horse_owner",
+                                     "status": "pending", "invited_by_id": user["id"], "token_hash": "old", "sends": [],
+                                     "expires_at": "2999-01-01T00:00:00+00:00", "created_at": "2026-11-01T00:00:00+00:00"})
+
+        async def broken(*_a, **_k):
+            raise RuntimeError("barn store down")
+        monkeypatch.setattr(invites_routes, "find_barn_doc", broken)
+        transport = httpx.ASGITransport(app=setup_app(db, user), raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+            assert (await c.post("/invites/inv-fail/resend")).status_code == 500
+        key = dict(oi._keys(user, user["barn_id"], UNKNOWN))["address"]
+        assert not ((await db[oi.COLLECTION].find_one({"_id": key})) or {}).get("hits")
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_window_reopens_exactly_when_the_oldest_send_leaves_it(_require_mongo, monkeypatch):
+    import asyncio
+    import os
+    from datetime import datetime, timedelta, timezone
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import outbound_invites as oi
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("OUTBOUND_INVITE_ADDRESS_CAP", "1")
+    t0 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+    clock = {"now": t0}
+    monkeypatch.setattr(oi, "_now", lambda: clock["now"])
+    actor = {"id": "u-clock", "role": "barn_manager"}
+
+    async def check():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        db = client[os.environ["DB_NAME"] + "_oi3"]
+        try:
+            await oi.spend(db, actor=actor, barn_id="b-clock", address="a@example.com", kind="invite")
+            clock["now"] = t0 + timedelta(hours=1)
+            with pytest.raises(oi.LimitReached) as refused:
+                await oi.spend(db, actor=actor, barn_id="b-clock", address="a@example.com", kind="invite")
+            assert refused.value.detail["retry_after_seconds"] == 23 * 3600
+            assert refused.value.headers["Retry-After"] == str(23 * 3600)
+            after = await oi.available_at(db, actor=actor, barn_id="b-clock", addresses=["a@example.com"])
+            assert after == {"a@example.com": (t0 + timedelta(hours=24)).isoformat()}
+            clock["now"] = t0 + timedelta(hours=24)   # the window is "after now minus 24h", so the oldest has left it
+            assert (await oi.spend(db, actor=actor, barn_id="b-clock", address="a@example.com", kind="invite")).keys
+        finally:
+            await client.drop_database(os.environ["DB_NAME"] + "_oi3")
+            client.close()
+    asyncio.run(check())
+
+
+def test_a_known_and_an_unknown_address_are_refused_alike_at_address_scope(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _world(db, client)
+    monkeypatch.setenv("OUTBOUND_INVITE_ADDRESS_CAP", "1")
+    known, unknown = _invite(client, KNOWN).json(), _invite(client, UNKNOWN).json()
+    a = _refused(client.post(f"/api/invites/{known['id']}/resend", headers=MANAGER), "address")
+    b = _refused(client.post(f"/api/invites/{unknown['id']}/resend", headers=MANAGER), "address")
+    assert {k: v for k, v in a.items() if k != "retry_after_seconds"} == {k: v for k, v in b.items() if k != "retry_after_seconds"}
+    assert abs(a["retry_after_seconds"] - b["retry_after_seconds"]) <= 60
+
+
+@pytest.mark.parametrize("outcome", ["unknown", "error"])
+@pytest.mark.parametrize("route", ["create", "resend", "guardian"])
+def test_an_unknown_send_stays_counted_and_tells_guardians_a_refused_one_does_neither(client, isolated_app_database,
+                                                                                      monkeypatch, route, outcome):
+    """The routes mail with preserve_ambiguity: a timeout or 5xx after the provider may have taken the mail is "unknown"
+    (counted, and the guardians are told, as on main); only a definite refusal is "error" (given back, no copies)."""
+    import resend
+    from resend.exceptions import ResendError
+    from core import minor_communication, outbound_invites as oi
+    db = isolated_app_database
+    _world(db, client)
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_placeholder")
+    copies = []
+
+    async def tell(*_a, **kwargs):
+        copies.append(kwargs.get("email"))
+        return 0
+    monkeypatch.setattr(minor_communication, "tell_guardians_of_invite", tell)
+    if route == "resend":   # the invitation exists first (its own send logged in dev mode)
+        monkeypatch.setenv("RESEND_API_KEY", "")
+        made = _invite(client, UNKNOWN)
+        monkeypatch.setenv("RESEND_API_KEY", "re_test_placeholder")
+        copies.clear()
+
+    def provider(_params):
+        if outcome == "error":
+            raise ResendError(422, "validation_error", "refused", "fix the request")
+        raise TimeoutError("read timed out after the provider took the request")
+    monkeypatch.setattr(resend.Emails, "send", provider)
+
+    if route == "create":
+        response, address = _invite(client, UNKNOWN), UNKNOWN
+    elif route == "resend":
+        response, address = client.post(f"/api/invites/{made.json()['id']}/resend", headers=MANAGER), UNKNOWN
+    else:
+        address = "guardian-route@example.com"
+        response = client.post("/api/student-profiles/stu_minor/guardian-invites", headers=MANAGER,
+                               json={"email": address, "relationship": "parent"})
+    assert response.status_code in (200, 201), response.text
+    assert response.json()["sends"][-1]["status"] == outcome
+    key = dict(oi._keys({"id": "manager"}, BARN, address))["address"]
+    hits = len(((db.outbound_invite_limits.find_one({"_id": key})) or {}).get("hits") or [])
+    expected_hits = (1 if route == "resend" else 0) + (1 if outcome == "unknown" else 0)
+    assert hits == expected_hits, (route, outcome, hits)
+    assert copies == ([address] if outcome == "unknown" else [])

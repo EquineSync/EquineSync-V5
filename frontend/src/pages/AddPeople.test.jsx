@@ -73,6 +73,28 @@ test("a pending invitation at its daily mail limit says when it can be sent agai
   expect(screen.queryByTestId("add-people-send-again-after-i3")).not.toBeInTheDocument();
 });
 
+// Reliability R1 (13 Nov 2026): a create the server refused before writing anything (another send took the last of the
+// day's invitation mail) is released on the screen with the limit's words, not left "awaiting a verified receipt".
+test("a create refused by the invitation mail limit is released with the limit's words", async () => {
+  mockUser = { id: "m1", role: "barn_manager", barn_id:"barn" };
+  const words = "You've sent 50 invitation emails in the last 24 hours. You can send more later.";
+  api.post.mockImplementation(async (url, b) => ({ data: url.endsWith("/workspace_invite/create")
+    ? { state: "rejected", request_id: b.request_id, adapter: "workspace_invite", action: "create",
+        rejection_code: "module_action_not_applied", requires_source_review: true, message: words }
+    : { state: "completed", request_id: b.request_id, result: { id: "x" } } }));
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  await waitFor(() => expect(screen.getByTestId("add-people-name")).toBeEnabled());
+  const listReads = () => api.get.mock.calls.filter(([url]) => url === "/invites").length;
+  const before = listReads();
+  await userEvent.type(screen.getByTestId("add-people-email"), "late@example.com");
+  await userEvent.click(screen.getByTestId("add-people-send"));
+  expect(await screen.findByText(words)).toBeInTheDocument();
+  expect(screen.queryByText(/awaiting a verified receipt/)).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.getByTestId("add-people-send")).toBeEnabled());
+  expect(screen.getByTestId("add-people-email")).toHaveValue("late@example.com");   // kept, to send later
+  await waitFor(() => expect(listReads()).toBeGreaterThan(before));
+});
+
 // Barn owners have no Staff menu entry (their menu and home are pinned), so this is their way to /staff.
 test.each(["admin", "barn_owner", "barn_manager"])("%s gets a link to Staff", async (role) => {
   mockUser = { id: "m1", role, barn_id:"barn" };

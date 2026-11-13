@@ -172,6 +172,7 @@ def build_router(
                 to=email_l,
                 subject=f"You're invited to {barn.get('name') or 'EquineSync'}",
                 template="onboarding_invite",
+                preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
                 variables={
                     "barn_name": barn.get("name") or "EquineSync",
                     "invitee_name": (body.full_name or email_l.split('@')[0]).strip() or "rider",
@@ -235,6 +236,7 @@ def build_router(
                 to=inv["email"],
                 subject=f"Reminder: your invitation to {barn.get('name') or 'EquineSync'}",
                 template="onboarding_invite",
+                preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
                 variables={
                     "barn_name": barn.get("name") or "EquineSync",
                     "invitee_name": (inv.get("full_name") or inv["email"].split('@')[0]),

@@ -41,7 +41,10 @@ export default function AddPeople() {
   // A completed action reads every editor's version before the list (the hook reads its own first), so neither base is
   // newer than the invitations shown: a change landing in between is refused, never acted on unseen.
   const editor = useWorkspaceEditor({ adapter: "workspace_invite", form, setForm, emptyForm: blank, label: "Invite a person",
-    onLock: () => setInvites([]), onSuccess: async result => { toast.success(`Invitation prepared · email ${result.mail_status || "status unavailable"}`); await actionEditor.refreshSource(); await load(); } });
+    onLock: () => setInvites([]), onSuccess: async result => { toast.success(`Invitation prepared · email ${result.mail_status || "status unavailable"}`); await actionEditor.refreshSource(); await load(); },
+    // A create refused before anything was written (R1: the daily invitation mail limit): the form is released with the
+    // typed name and address kept, and both editors' versions and the list are read again so the next action works.
+    onRejected: async () => { await editor.refreshSource(); await actionEditor.refreshSource(); await load(); } });
   const [actionForm, setActionForm] = useState({target_id:""});
   const actionEditor = useWorkspaceEditor({ adapter: "workspace_invite_action", form: actionForm, setForm: setActionForm, emptyForm: {target_id:""}, label: "Invitation action", onSuccess: async () => { await editor.refreshSource(); await load(); },
     // Released (nothing was saved), usually because the list changed: read both editors' versions, then the list, so

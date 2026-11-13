@@ -51,9 +51,9 @@ DEFAULTS = {
 }
 
 WORDS = {
-    "address": "This address has already been sent {cap} invitation {emails} in the last {hours} hours.",
-    "person": "You've sent {cap} invitation {emails} in the last {hours} hours.",
-    "barn": "Your barn has sent {cap} invitation {emails} in the last {hours} hours.",
+    "address": "This address has already been sent {cap} invitation {emails} in the last {window}.",
+    "person": "You've sent {cap} invitation {emails} in the last {window}.",
+    "barn": "Your barn has sent {cap} invitation {emails} in the last {window}.",
 }
 TRY_LATER = " You can send more later."
 
@@ -90,7 +90,8 @@ class LimitReached(HTTPException):
         wait = max(1, int(wait_seconds))
         super().__init__(429, {
             "code": "invitation_mail_limit", "scope": scope, "retry_after_seconds": wait,
-            "message": WORDS[scope].format(cap=cap, hours=hours, emails="email" if cap == 1 else "emails") + TRY_LATER,
+            "message": WORDS[scope].format(cap=cap, emails="email" if cap == 1 else "emails",
+                                           window="hour" if hours == 1 else f"{hours} hours") + TRY_LATER,
         }, headers={"Retry-After": str(wait)})
         self.scope = scope
 
@@ -123,6 +124,14 @@ async def _caps(db, actor: Mapping[str, Any], barn_id: Optional[str]) -> Dict[st
         if not paid:
             person, barn = min(person, never_paid), min(barn, never_paid)
     return {"address": _setting("OUTBOUND_INVITE_ADDRESS_CAP"), "person": person, "barn": barn}
+
+
+def _refused(scope: str, cap: int, wait: int, *, actor: Mapping[str, Any], barn_id: Optional[str], kind: str) -> LimitReached:
+    """The refusal, with one log line saying who was refused, where and for what: never the address (lead, 13 Nov 2026,
+    for the locked-account review). A refusal from ``check`` is logged too, as it is what the person saw."""
+    logger.warning("outbound_invites: refused scope=%s cap=%s actor=%s barn=%s kind=%s wait_seconds=%s",
+                   scope, cap, actor.get("id"), barn_id, kind, wait)
+    return LimitReached(scope, cap, wait)
 
 
 def _keys(actor: Mapping[str, Any], barn_id: Optional[str], address: str) -> List[Tuple[str, str]]:
@@ -214,7 +223,7 @@ async def check(db, *, actor: Mapping[str, Any], barn_id: Optional[str], address
             row = await db[COLLECTION].find_one({"_id": key}, {"hits": 1}) or {}
             hits = [h for h in row.get("hits") or [] if _aware(h) > now - timedelta(seconds=seconds)]
             if len(hits) >= caps[scope]:
-                raise LimitReached(scope, caps[scope], _wait(hits, caps[scope], seconds, now))
+                raise _refused(scope, caps[scope], _wait(hits, caps[scope], seconds, now), actor=actor, barn_id=barn_id, kind=kind)
     except LimitReached:
         raise
     except Exception:  # noqa: BLE001 - spend decides; a read failure here only skips the early answer
@@ -236,7 +245,7 @@ async def spend(db, *, actor: Mapping[str, Any], barn_id: Optional[str], address
             wait = await _spend_one(db, key, caps[scope], seconds, now)
             if wait is not None:
                 await _give_back(db, taken, now)
-                raise LimitReached(scope, caps[scope], wait)
+                raise _refused(scope, caps[scope], wait, actor=actor, barn_id=barn_id, kind=kind)
             taken.append(key)
         return Claim(taken, now)
     except LimitReached:
