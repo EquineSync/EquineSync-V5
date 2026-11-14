@@ -200,8 +200,9 @@ def _same_store_plan(sub: Dict[str, Any], target: Dict[str, Any], workspace: str
     """Whether the store row on the old account (``sub``) and the barn's store row (``target``) are one plan, so
     that the two are to be made one row.
 
-    - The barn's row came from this workspace (it records so): yes. That is the plan that moved, and ``sub`` is a
-      later event for it filed on the old account by a writer that read the buyer's row before the move.
+    - Two rows that each name a store purchase, and name different ones, are never one plan.
+    - Otherwise, the barn's row came from this workspace (it records so): yes. That is the plan that moved, and
+      ``sub`` is a later event for it filed on the old account by a writer that read the buyer's row before the move.
     - Otherwise the barn's row was written by the store webhook for the barn itself, and carries no such record.
       The two are one plan only if they are the same store purchase (``store_transaction_hash``, made from the
       purchase's original transaction id). Two events for one purchase, one that read the person before the move
@@ -215,10 +216,15 @@ def _same_store_plan(sub: Dict[str, Any], target: Dict[str, Any], workspace: str
     leaves such rows behind on purpose (the account pointed elsewhere, or the barn already had a plan), and one of
     those beside a barn row another manager bought is a different plan (second delta review). A row with no
     purchase identity (written before rows carried one) is never the same purchase: it is left where it is."""
+    ours, theirs = sub.get("store_transaction_hash"), target.get("store_transaction_hash")
+    if ours and theirs and ours != theirs:
+        # Two purchases, whatever else is so. The record of having come from this workspace stays on the barn's row
+        # for good (the store webhook writes over the row's other fields and leaves it): after the plan that moved
+        # has ended, another purchase written onto that row still carries it (third delta review, 14 Nov 2026).
+        return False
     if target.get("moved_from_account_id") == workspace:
         return True
-    same_purchase = bool(sub.get("store_transaction_hash")) and sub.get("store_transaction_hash") == target.get("store_transaction_hash")
-    if not same_purchase:
+    if not (ours and theirs):
         return False
     return status in MOVES or (sub.get("store_last_event_at_ms") or 0) >= (target.get("store_last_event_at_ms") or 0)
 

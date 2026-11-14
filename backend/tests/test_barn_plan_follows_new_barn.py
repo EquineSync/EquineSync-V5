@@ -1324,6 +1324,37 @@ def test_a_plan_in_force_left_on_the_old_account_is_not_taken_for_another_purcha
     _scenario(check, monkeypatch)
 
 
+def test_another_purchase_written_onto_the_row_that_moved_is_not_the_plan_that_moved(monkeypatch):
+    """Third delta review, 14 Nov 2026. The barn's row keeps its record of having come from the workspace for good.
+    The plan that moved ends; another store purchase is written onto the same row (a store row's id is its
+    account's); a row for the first purchase then appears on the old account. "It came from this workspace" alone
+    took the two for one plan: the barn's new purchase was overwritten and the other row deleted."""
+    monkeypatch.setenv("APP_ENV", "test")
+
+    async def check(w):
+        await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1763000000000))            # GPA.0
+        barn_id = await w.create_barn()
+        new_id, old_id = stores.store_subscription_row_id(barn_id), stores.store_subscription_row_id(w.workspace)
+        await SW.process_store_event(w.db, _store_event("EXPIRATION", 1764000000000, expiration_reason="UNSUBSCRIBE"))
+        await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1765000000000, transaction_id="GPA.7",
+                                                        original_transaction_id="GPA.7"))
+        barns = await w.db.subscriptions.find_one({"id": new_id}, {"_id": 0})
+        assert (barns["status"], barns["moved_from_account_id"]) == ("active", w.workspace)   # the record stays
+
+        async def read_before_the_barn(db, event, plan_code):
+            return w.workspace, OWNER
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(SW, "_resolve_account", read_before_the_barn)
+            code, body = await SW.process_store_event(w.db, _store_event("RENEWAL", 1766000000000, transaction_id="GPA.2"))
+        assert code == 200 and body["handled"], body
+        rows = {row["id"]: row for row in await w.db.subscriptions.find({}, {"_id": 0}).to_list(length=5)}
+        assert set(rows) == {new_id, old_id}
+        assert {key: value for key, value in rows[new_id].items() if key != "plan_mirrors_stale"} == \
+               {key: value for key, value in barns.items() if key != "plan_mirrors_stale"}
+        assert rows[new_id]["store_transaction_hash"] != rows[old_id]["store_transaction_hash"]
+    _scenario(check, monkeypatch)
+
+
 @pytest.mark.parametrize("ended_purchase, one_plan", [("GPA.0", True), ("GPA.9", False)],
                          ids=["the same purchase", "another purchase"])
 def test_an_end_filed_on_the_old_account_ends_the_barns_own_row_only_when_it_is_the_same_purchase(monkeypatch, ended_purchase, one_plan):
