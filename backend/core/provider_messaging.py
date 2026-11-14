@@ -85,7 +85,7 @@ async def members_of_barn(db, user_ids, barn_id: Optional[str]) -> set:
     if rest:
         first: Dict[str, Dict[str, Any]] = {}
         for m in _oldest_first(await db[_MEMBERSHIPS].find({"user_id": {"$in": rest}, "membership_status": "active",
-                                                            "account_type": "facility"}, None).to_list(None)):
+                                                            "account_type": "facility"}, None).sort("_id", 1).to_list(None)):
             here = m.get("barn_id") or m.get("account_id")
             uid = m.get("user_id")
             if (uid in current and here == barn_id and here != resolve_barn_id(current[uid])

@@ -27,10 +27,10 @@ _MEMBERSHIPS = "account_memberships"
 
 
 def _oldest_first(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Rows in _id order (an ObjectId's hex sorts as MongoDB sorts _id), stable for rows without one, and without the
-    _id itself. The oldest row for a barn decides, as core.barn_members.first_rows reads it."""
-    ordered = sorted(rows, key=lambda r: str(r.get("_id") or ""))
-    return [{k: v for k, v in r.items() if k != "_id"} for r in ordered]
+    """Rows as the store sorted them (by _id, in the query, as core.barn_members.first_rows reads them), without the _id
+    itself. The oldest row for a barn decides. Not re-sorted here: the text of an _id does not sort as MongoDB sorts
+    non-ObjectId ids ("10" before "9"); the store's order is the rule (lead, 14 Nov 2026)."""
+    return [{k: v for k, v in r.items() if k != "_id"} for r in rows]
 
 
 def _role_of(row: Dict[str, Any]) -> str:
@@ -92,7 +92,7 @@ async def barns_for(db, user: Dict[str, Any], *, strict: bool = False) -> List[D
     home = user.get("home_barn_id") or user.get("barn_id")
     entries = [{"barn_id": home, "role": user.get("home_role") or user.get("role"), "home": True}]
     probe = {**user, "barn_id": home}
-    entries += [{"barn_id": m["barn_id"], "role": m.get("role"), "home": False}
+    entries += [{"barn_id": m["barn_id"], "role": _role_of(m), "home": False}   # as apply_active_barn sets it
                 for m in await _other_memberships(db, probe, strict=strict)]
     out = []
     for entry in entries:
