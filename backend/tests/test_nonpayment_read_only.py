@@ -1447,8 +1447,15 @@ def test_a_debt_that_passes_the_suspended_day_unseen_is_still_charged_the_fee(mo
     assert _at(db, 61)["new_stage"] == dunning.STAGE_RESTRICTED
     row = db.subscriptions.rows[0]
     assert (row["dunning_fee_cents"], row["dunning_fee_invoice_item_id"]) == (FEE, "ii_test_1")
-    # Both emails go, the fee's first (lead, 13 Nov 2026): the dispatcher sends in this order.
-    assert row["pending_emails"][-2:] == [dunning.FEE_EMAIL, "dunning_restricted"]
+    # One email (lead, 13 Nov 2026): the restricted one, which names the fee and its amount. The fee's own email
+    # says "your access isn't fully restricted yet", which would be false the moment it arrived.
+    assert row["pending_emails"][-2:] == ["dunning_final_notice", "dunning_restricted"]
+    assert dunning.FEE_EMAIL not in row["pending_emails"]
+    from pathlib import Path
+    templates = Path(dunning.__file__).resolve().parents[1] / "email_templates"
+    for told_by in ("dunning_restricted.html", "dunning_read_only.html"):      # read-only replaces it with the switch on
+        assert "${reinstatement_fee} reinstatement fee" in (templates / told_by).read_text(), told_by
+    assert "restricted yet" in (templates / "dunning_suspended_fee.html").read_text()
 
 
 @pytest.mark.parametrize("stage", [dunning.STAGE_SUSPENDED, dunning.STAGE_RESTRICTED])
@@ -1589,6 +1596,99 @@ def test_support_is_shown_a_fee_that_cannot_be_assessed_until_it_is_or_is_marked
     assert len(listed()) == 1
     db.subscriptions.update_one({"id": "sub_fee_stuck"}, {"$set": {"dunning_stage": dunning.STAGE_NONE}})
     assert listed() == []                                           # or the debt is over: nothing is left to chase
+
+
+@pytest.mark.parametrize("each_debt", [True, False], ids=["each debt owes its own fee", "one fee in a subscription's life"])
+def test_a_second_debt_on_the_same_subscription_is_charged_only_while_each_debt_owes_its_own_fee(monkeypatch, each_debt):
+    """FOUNDER ITEM 21w (open, 13 Nov 2026). A plan recovers and, later, goes past due again. Before this, nothing
+    cleared the fee fields at recovery, so that second debt was never charged: one fee per subscription for life,
+    which nobody decided. The fee's fields now carry their debt, and ``FEE_FOR_EACH_DEBT`` is the whole choice."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    monkeypatch.setattr(dunning, "FEE_FOR_EACH_DEBT", each_debt)
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    _at(db, 46)
+    row = db.subscriptions.rows[0]
+    first = row["dunning_started_at"]
+    assert (row["dunning_fee_invoice_item_id"], row[dunning.FEE_DEBT_FIELD]) == ("ii_test_1", first)
+    _at(db, 50, "active")                                           # the first debt is over
+    assert row["dunning_stage"] == dunning.STAGE_NONE and row["dunning_fee_cents"] == FEE     # its fee stays on the row
+    row["pending_emails"] = []
+    _at(db, 100)                                                    # past due again: a second debt
+    second = row["dunning_started_at"]
+    assert second != first
+    _at(db, 146)                                                    # its own suspended day
+    assert row["dunning_stage"] == dunning.STAGE_SUSPENDED
+    if each_debt:
+        assert (row["dunning_fee_invoice_item_id"], row[dunning.FEE_DEBT_FIELD]) == ("ii_test_2", second)
+        assert _stripe().items_made == 2 and dunning.FEE_EMAIL in row["pending_emails"]
+        assert _stripe().item_facts["ii_test_2"]["metadata"][dunning.FEE_ITEM_DEBT] == second     # not the first's item
+    else:
+        assert (row["dunning_fee_invoice_item_id"], row[dunning.FEE_DEBT_FIELD]) == ("ii_test_1", first)
+        assert _stripe().items_made == 1 and dunning.FEE_EMAIL not in row["pending_emails"]
+        assert not row.get("dunning_fee_assessing")
+
+
+def test_each_debt_owes_its_own_fee_until_the_founder_rules_otherwise():
+    """FOUNDER ITEM 21w is open. The rule in force is the lead's recommendation, and it is one constant: a change to
+    "one fee in a subscription's life" is this line and nothing else (the test above runs both ways)."""
+    assert dunning.FEE_FOR_EACH_DEBT is True
+
+
+@pytest.mark.parametrize("no_item_because", ["the plan has no Stripe customer", "a live key without the dunning flag"])
+def test_a_fee_recorded_with_no_stripe_item_sends_no_fee_email(monkeypatch, no_item_because):
+    """Lead, 13 Nov 2026. The fee's email says "has been added to your next invoice", and that must be true when it
+    is sent. In these two cases the fee is recorded on the row only (so support can see it) and nothing is billed,
+    so nothing is said. The final notice before it and the restricted email after it still go."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    row = db.subscriptions.rows[0]
+    if no_item_because == "the plan has no Stripe customer":
+        row["stripe_customer_id"] = None
+    else:
+        monkeypatch.setenv("STRIPE_API_KEY", "sk_live_no_dunning_flag")
+        monkeypatch.delenv("STRIPE_LIVE_DUNNING_ENABLED", raising=False)
+    _at(db, 0)
+    _at(db, 31)
+    _at(db, 46)
+    assert row["dunning_stage"] == dunning.STAGE_SUSPENDED and row["dunning_fee_cents"] == FEE
+    assert not row.get("dunning_fee_invoice_item_id") and _stripe().items_made == 0
+    assert dunning.FEE_EMAIL not in row["pending_emails"] and row["pending_emails"][-1] == "dunning_final_notice"
+    _at(db, 61)
+    assert row["pending_emails"][-1] == "dunning_restricted"
+
+
+def test_only_this_debts_own_fee_item_is_ever_deleted(monkeypatch, caplog):
+    """Lead, 13 Nov 2026: deleting an item in Stripe is the one write here that removes something. It deletes only an
+    item that carries this debt's own metadata, never another pending item on that customer, whatever id it is
+    handed."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    row, real = db.subscriptions.rows[0], dunning._assess_reinstatement_fee
+    debt = row["dunning_started_at"]
+    others = {"ii_another_debts": {dunning.FEE_ITEM_FOR: "sub_dunning_1", dunning.FEE_ITEM_DEBT: "2025-05-01T00:00:00+00:00"},
+              "ii_another_plans": {dunning.FEE_ITEM_FOR: "sub_other", dunning.FEE_ITEM_DEBT: debt},
+              "ii_unrelated": {}}
+    for item_id, metadata in others.items():
+        _stripe().item_facts[item_id] = {"id": item_id, "invoice": None, "customer": "cus_dunning_1", "metadata": metadata}
+
+    async def support_marks_the_fee_paid_meanwhile(*args, **kwargs):
+        item = await real(*args, **kwargs)
+        row["dunning_fee_paid_at"] = START.isoformat()
+        return item
+    monkeypatch.setattr(dunning, "_assess_reinstatement_fee", support_marks_the_fee_paid_meanwhile)
+    _at(db, 46)
+    assert set(_stripe().item_facts) == set(others)                 # this debt's item went; the other three stayed
+    # Handed an id that is not this debt's item, it deletes nothing and says so.
+    with caplog.at_level("ERROR", logger="core.dunning"):
+        for item_id in others:
+            asyncio.run(dunning._drop_unrecorded_fee_item(db, dict(row), item_id, debt))
+    assert set(_stripe().item_facts) == set(others)
+    assert caplog.text.count("it is NOT deleted") == len(others)
 
 
 def _ended_owing_before_the_fee(monkeypatch, **sub):

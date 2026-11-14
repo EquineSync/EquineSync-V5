@@ -186,6 +186,20 @@ FEE_ITEM_DEBT = "dunning_fee_debt"            # ... and the debt (its ``dunning_
 
 FEE_EMAIL = "dunning_suspended_fee"   # says a fee was added: queued with the fee, never by the stage alone
 FEE_ALERT_AFTER = 2   # failed assessments of one fee before support is told (routes/admin_portal/alerts.py)
+# FOUNDER ITEM 21w (open, 13 Nov 2026). True: each debt owes its own fee, so a subscription that recovered and goes
+# past due again is charged again when that second debt reaches suspended. False: one fee in a subscription's life,
+# which is what the code did before this, by accident (recovery never cleared the fee fields; nobody decided it).
+# The fee's fields on a row carry the debt they belong to (``FEE_DEBT_FIELD``); this constant is the whole choice.
+FEE_FOR_EACH_DEBT = True
+FEE_DEBT_FIELD = "dunning_fee_debt_started_at"   # the ``dunning_started_at`` of the debt the fee fields are for
+
+
+def _fee_on_record(sub: Dict[str, Any], debt: str) -> bool:
+    """Whether a fee is already recorded, or marked paid, for this debt. With ``FEE_FOR_EACH_DEBT`` a fee left on the
+    row by an earlier debt of the same subscription is not this debt's; without it, any fee counts for every debt."""
+    if not (sub.get("dunning_fee_cents") or sub.get("dunning_fee_paid_at")):
+        return False
+    return not FEE_FOR_EACH_DEBT or sub.get(FEE_DEBT_FIELD) == debt
 
 
 def _fee_to_assess(sub: Dict[str, Any], old_stage: str, new_stage: str, debt: str) -> bool:
@@ -197,8 +211,9 @@ def _fee_to_assess(sub: Dict[str, Any], old_stage: str, new_stage: str, debt: st
     code first runs is left as it is, by any number of ticks: it got there under code that charged the fee on the
     move to suspended only, and a deploy must never be the thing that bills someone $50 for something that happened
     before it. That would be the founder's decision, not a side effect. It matches the 3 Nov ruling that a
-    subscription which ended before this code is not a debt."""
-    if sub.get("dunning_fee_cents") or sub.get("dunning_fee_paid_at"):
+    subscription which ended before this code is not a debt. A fee recorded before the fields carried their debt
+    is on a row that is already at suspended or later, which never crosses again, so it is never charged twice."""
+    if _fee_on_record(sub, debt):
         return False
     held = sub.get("dunning_fee_assessing")
     if isinstance(held, dict) and held.get("debt") == debt:
@@ -276,7 +291,19 @@ async def _assess_reinstatement_fee(db, sub: Dict[str, Any], *, now_iso: str, de
     return await asyncio.to_thread(_fee_item_for, client, customer_id, sub.get("currency") or "usd", metadata)
 
 
-async def _record_reserved_fee(db, sub: Dict[str, Any], reservation: Dict[str, Any], *, now_iso: str) -> bool:
+def _fee_email_due(fee_item_id: Optional[str], stage: str) -> bool:
+    """Whether ``FEE_EMAIL`` goes with a fee just recorded. Its sentences must be true when it is sent (lead, 13 Nov
+    2026):
+    - "has been added to your next invoice": only when a Stripe item was made. With no Stripe customer, or a live
+      key without the founder's dunning flag, the fee is recorded on the row and nothing is billed, so nothing is
+      said (a day-30 notice that does not mention a fee is a follow-up);
+    - "your access isn't fully restricted yet": only at suspended. A debt taken straight to restricted is sent the
+      restricted email alone, which names the fee and its amount."""
+    return bool(fee_item_id) and stage == STAGE_SUSPENDED
+
+
+async def _record_reserved_fee(db, sub: Dict[str, Any], reservation: Dict[str, Any], *, now_iso: str,
+                               stage: str) -> bool:
     """Assess the fee this sync reserved and record it, clearing the reservation in the same write. True when the
     fee is now recorded by this call.
 
@@ -287,8 +314,9 @@ async def _record_reserved_fee(db, sub: Dict[str, Any], reservation: Dict[str, A
     alerts list as ``reinstatement_fee_not_assessed`` (a fee that can never be assessed holds the debt unsettled
     until support marks the fee paid, and someone must be told).
 
-    The fee's email (``FEE_EMAIL``) is queued in the write that records the fee: a customer is never charged a fee
-    they were not told about, and never told about one that was not charged (lead, 13 Nov 2026)."""
+    The fee's email (``FEE_EMAIL``) is queued in the write that records the fee, when it is due
+    (``_fee_email_due``): a customer is never charged a fee they were not told about, and never told about one that
+    was not charged (lead, 13 Nov 2026)."""
     subscription_id = sub["stripe_subscription_id"]
     try:
         fee_item_id = await _assess_reinstatement_fee(db, sub, now_iso=now_iso, debt=reservation["debt"])
@@ -313,23 +341,28 @@ async def _record_reserved_fee(db, sub: Dict[str, Any], reservation: Dict[str, A
         {"stripe_subscription_id": subscription_id, "dunning_fee_assessing": reservation,
          "dunning_fee_cents": {"$in": [None, 0]}, "dunning_fee_paid_at": {"$in": [None]}},
         {"$set": {"dunning_fee_cents": REINSTATEMENT_FEE_CENTS, "dunning_fee_assessing": None,
+                  FEE_DEBT_FIELD: reservation["debt"],
                   "dunning_fee_assess_failures": 0, "dunning_fee_assess_failed_at": None,
                   **({"dunning_fee_invoice_item_id": fee_item_id} if fee_item_id else {})},
-         "$addToSet": {"pending_emails": FEE_EMAIL}})
+         **({"$addToSet": {"pending_emails": FEE_EMAIL}} if _fee_email_due(fee_item_id, stage) else {})})
     if recorded.matched_count != 1:
-        await _drop_unrecorded_fee_item(db, sub, fee_item_id)
+        await _drop_unrecorded_fee_item(db, sub, fee_item_id, reservation["debt"])
         return False
     return True
 
 
-async def _drop_unrecorded_fee_item(db, sub: Dict[str, Any], fee_item_id: Optional[str]) -> None:
+async def _drop_unrecorded_fee_item(db, sub: Dict[str, Any], fee_item_id: Optional[str], debt: str) -> None:
     """The fee write did not land. If the row now shows this debt needs no item from here (support marked the fee
     paid in that moment, or code from before the reservation recorded an item of its own mid-deploy), the item this
     sync obtained is deleted in Stripe: left pending, it would be billed on the customer's next invoice with no
     record and no email (second independent review, 13 Nov 2026).
 
     Not when the reservation was merely taken over: the sync that holds it finds this same item by its metadata and
-    records it. Then the row either names this item already or names none yet, and nothing is deleted."""
+    records it. Then the row either names this item already or names none yet, and nothing is deleted.
+
+    This is the one call here that removes something in Stripe, so the id is not trusted on its own: the item is
+    read back, and it is deleted only if it carries THIS debt's own metadata (the subscription and the debt). Any
+    other item on that customer, whatever it is, is left alone and reported."""
     subscription_id = sub["stripe_subscription_id"]
     row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0}) or {}
     named = row.get("dunning_fee_invoice_item_id")
@@ -340,6 +373,11 @@ async def _drop_unrecorded_fee_item(db, sub: Dict[str, Any], fee_item_id: Option
         return
     try:
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        held = (_as_dict(await asyncio.to_thread(client.v1.invoice_items.retrieve, fee_item_id)).get("metadata") or {})
+        if held.get(FEE_ITEM_FOR) != subscription_id or held.get(FEE_ITEM_DEBT) != debt:
+            logger.error("dunning: invoice item %s is not the fee item of subscription %s for the debt begun %s; it "
+                         "is NOT deleted", fee_item_id, subscription_id, debt)
+            return
         await asyncio.to_thread(client.v1.invoice_items.delete, fee_item_id)
         logger.warning("dunning: invoice item %s of subscription %s was deleted in Stripe: the fee was marked paid or "
                        "recorded as item %s while it was being assessed", fee_item_id, subscription_id, named)
@@ -1470,9 +1508,14 @@ async def sync_dunning_state(
     if reservation is not None:
         # One write: the stage and the reservation, on the reservation as read and on no fee being recorded.
         written = await db.subscriptions.update_one(
-            {**row, "dunning_fee_cents": {"$in": [None, 0]},
+            {**row, "dunning_fee_cents": sub.get("dunning_fee_cents") or {"$in": [None, 0]},
+             "dunning_fee_paid_at": sub.get("dunning_fee_paid_at") or {"$in": [None]},
              "dunning_fee_assessing": sub.get("dunning_fee_assessing") or {"$in": [None]}},
-            {"$set": {**set_doc, "dunning_fee_assessing": reservation}})
+            # From here the fee fields are this debt's. Anything in them was an earlier debt's (were it this
+            # one's, no fee would be due: ``_fee_on_record``), and goes, so every later check on them (recorded?
+            # marked paid? which item?) is about this debt without knowing of the others.
+            {"$set": {**set_doc, "dunning_fee_assessing": reservation, FEE_DEBT_FIELD: debt,
+                      "dunning_fee_cents": None, "dunning_fee_invoice_item_id": None, "dunning_fee_paid_at": None}})
         if written.matched_count != 1:
             reservation = None   # another sync holds it, the fee is recorded, or the debt was settled meanwhile
     if reservation is None:
@@ -1483,7 +1526,8 @@ async def sync_dunning_state(
         # Settled while this tick was running: nothing to advance, and the barn is not stamped again.
         return {"changed": False, "old_stage": old_stage, "new_stage": STAGE_NONE}
 
-    fee_recorded = reservation is not None and await _record_reserved_fee(db, sub, reservation, now_iso=now_iso)
+    fee_recorded = reservation is not None and await _record_reserved_fee(
+        db, sub, reservation, now_iso=now_iso, stage=new_stage)
 
     if barn_id and await _bills_barn(db, sub):
         # Only the barn's own plan mirrors its stage there (an ended-owing one too: a newer plan's clock
