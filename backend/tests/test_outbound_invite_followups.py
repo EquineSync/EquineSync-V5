@@ -107,16 +107,36 @@ def test_every_refusal_is_logged_without_the_address_and_an_hour_window_reads_as
     assert limiter and not any(UNKNOWN in line for line in limiter)
 
 
-def test_a_failed_write_after_the_count_gives_the_create_back(client, isolated_app_database, monkeypatch):
+@pytest.mark.parametrize("failure", ["uncertain", "reserve_409", "duplicate_insert"])
+def test_create_gives_the_send_back_only_when_nothing_was_written(client, isolated_app_database, monkeypatch, failure):
+    """Lead, 14 Nov 2026: a write that raised may still have written, so it stays counted; reserve's own 409 and an
+    insert refused as a duplicate wrote nothing, so the send is given back."""
+    from fastapi import HTTPException
+    from pymongo.errors import DuplicateKeyError
     from core import invitation_operations
     db = isolated_app_database
     _world(db, client)
-
-    async def broken(*_a, **_k):
-        raise RuntimeError("reservation store down")
-    monkeypatch.setattr(invitation_operations, "reserve", broken)
-    with pytest.raises(RuntimeError, match="reservation store down"):
-        _invite(client, UNKNOWN)
+    if failure == "uncertain":
+        async def broken(*_a, **_k):
+            raise RuntimeError("reservation store timed out")
+        monkeypatch.setattr(invitation_operations, "reserve", broken)
+        with pytest.raises(RuntimeError):
+            _invite(client, UNKNOWN)
+        assert _hits(db, UNKNOWN) == 1
+        return
+    if failure == "reserve_409":
+        async def refused(*_a, **_k):
+            raise HTTPException(409, "An invitation to this address is pending or awaiting a verified outcome.")
+        monkeypatch.setattr(invitation_operations, "reserve", refused)
+        assert _invite(client, UNKNOWN).status_code == 409
+    else:
+        async def reserved(*_a, **_k):
+            return None
+        monkeypatch.setattr(invitation_operations, "reserve", reserved)
+        db.invites.create_index("email", unique=True)
+        db.invites.insert_one({"id": "inv-already", "email": UNKNOWN, "barn_id": "elsewhere", "status": "pending"})
+        with pytest.raises(DuplicateKeyError):
+            _invite(client, UNKNOWN)
     assert _hits(db, UNKNOWN) == 0
 
 

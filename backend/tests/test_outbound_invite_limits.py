@@ -437,8 +437,8 @@ def test_an_editor_at_its_cap_is_refused_before_its_claim_with_the_wait(_require
 
 @pytest.mark.requires_mongo
 def test_a_failure_after_the_write_and_before_the_mail_gives_the_send_back(_require_mongo, monkeypatch):
-    """Resend rotates the link, then reads the barn before mailing: if that read fails nothing was mailed, so the send
-    is given back."""
+    """Resend reads the barn before it counts or rotates anything (lead, 14 Nov 2026): if that read fails, nothing was
+    counted and the old link still works."""
     import httpx
     from core import outbound_invites as oi
     from routes import invites as invites_routes

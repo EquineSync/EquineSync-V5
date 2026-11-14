@@ -172,10 +172,17 @@ def build_router(
             # R1: one mail to a typed address, counted before anything is written; given back if nothing goes.
             claim = await outbound_invites.spend(db, actor=user, barn_id=invite_barn_id, address=email_l, kind="invite")
             from core.invitation_operations import reserve
+            # Given back only when the write is KNOWN not to have happened (lead, 14 Nov 2026): reserve's own 409 wrote
+            # nothing, nor did an insert refused as a duplicate. Anything else may have written, so it stays counted.
             try:
                 await reserve(db, invite_barn_id, email_l, invite["id"])
+            except HTTPException as refused:
+                if refused.status_code == 409:
+                    await outbound_invites.release(db, claim)
+                raise
+            try:
                 await db.invites.insert_one(invite)
-            except BaseException:
+            except DuplicateKeyError:
                 await outbound_invites.release(db, claim)
                 raise
 
@@ -236,15 +243,19 @@ def build_router(
             expected = getattr(request.state, "editor_invite_version", None)
             if expected and commands.version({k: v for k, v in inv.items() if k not in RESPONSE_PROJECTION}) != expected:
                 raise HTTPException(409, "The invitation changed before the reminder could be sent.")
+            # The barn and the link are read before anything is counted or rotated (lead, 14 Nov 2026): a failure
+            # there leaves the old link working and nothing counted. The send is given back only when the token's
+            # compare-and-set is refused (its own 409: nothing was written); anything after it may have written.
+            barn = await find_barn_doc(db, inv.get("barn_id", "primary"), {"_id": 0, "name": 1}) or {}
+            accept_url = f"{base_url_from_request(request)}/accept-invite?token={raw_token}"
             claim = await outbound_invites.spend(db, actor=user, barn_id=inv.get("barn_id"), address=inv["email"],
                                                  kind="invite_resend")
-            try:   # everything up to the mail: a failure here sent nothing, so the send is given back
+            try:
                 await commands.cas_fields(db.invites, scope, inv, {"token_hash": token_hash,
                     "expires_at": _iso(expires_at), "updated_at": _iso(_now_utc())})
-                barn = await find_barn_doc(db, inv.get("barn_id", "primary"), {"_id": 0, "name": 1}) or {}
-                accept_url = f"{base_url_from_request(request)}/accept-invite?token={raw_token}"
-            except BaseException:
-                await outbound_invites.release(db, claim)
+            except HTTPException as refused:
+                if refused.status_code == 409:
+                    await outbound_invites.release(db, claim)
                 raise
             mail = await mailer_send(
                 to=inv["email"],

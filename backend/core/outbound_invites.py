@@ -98,7 +98,8 @@ class LimitReached(HTTPException):
 
 @dataclass
 class Claim:
-    """What one send recorded: the counter keys and the instant, so a mail the provider refuses gives them back."""
+    """What one send recorded: the counter keys and the instant, so a send known not to have happened can give them
+    back (see ``release``)."""
     keys: List[str] = field(default_factory=list)
     at: Optional[datetime] = None
 
@@ -256,7 +257,10 @@ async def spend(db, *, actor: Mapping[str, Any], barn_id: Optional[str], address
 
 
 async def release(db, claim: Optional[Claim]) -> None:
-    """The mail provider refused the send this claim recorded: give its hits back, so a failure never counts."""
+    """Give back the hits this claim recorded, ONLY when the send is known not to have happened (lead, 14 Nov 2026):
+    the provider definitely refused the mail (error, sandbox), or the write before it was refused without writing
+    (a compare-and-set's 409, a duplicate key, the reservation's own 409). A write or mail whose outcome is unknown
+    stays counted: it may have gone."""
     if claim and claim.at and claim.keys:
         await _give_back(db, claim.keys, claim.at)
 
