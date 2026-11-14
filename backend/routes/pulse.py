@@ -363,7 +363,8 @@ async def build_today_pulse(
     """
     # The request's active barn, under the role core.auth decided (lead, 13 Nov 2026): a named account that is not
     # that barn answers the generic 404. A context row only says whether this is an individual owner's workspace; it
-    # never supplies the barn or the role. A person in a barn with no matching row still reads that barn's pulse.
+    # never supplies the barn or the role. A person in a barn with no matching row still reads that barn's pulse,
+    # unless a row for it says their place there ended, was suspended or was rejected (_left_this_barn).
     barn_id = _pulse_barn(user, account_id)
     context = await resolve_active_context(db, user, requested_account_id=barn_id)
     active = context.get("active_context")

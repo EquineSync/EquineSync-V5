@@ -1,7 +1,7 @@
 """Lead's ruling, 13 Nov 2026: a read that names an account is served only from the request's active barn.
 
-The Build-Next-3C pilot reads (``GET /horses``, ``/horses/{id}``, ``/dashboard/summary``, ``/dashboard/barn-board``)
-and the pulse (``/pulse/today``, ``/pulse/visibility-policy``) took ``?account_id=`` and chose that barn themselves from
+Thirteen reads (the horses and dashboard pilot reads, the pulse, and seven task_engine reads; see READS) took
+``?account_id=`` and chose that barn themselves from
 the person's membership rows, with no role or role-status check, while the request kept the person's HOME role. So a
 person who is staff at home and holds any row in barn B read B as staff: the full record of every horse there, where as
 a rider in B they get only what each owner chose to share (FD-2026-10-02-43 item 7).
@@ -148,7 +148,7 @@ def test_a_private_workspace_person_and_a_privileged_platform_reader_read_as_bef
                          "barn_id": "ws_solo", "workspace": "private", "email_verified": True,
                          "account_status": "active", "role_status": "active", "minor_status": "adult"})
     solo = client.get("/api/pulse/today", headers={"Authorization": f"Bearer {create_token('solo', 'horse_owner', 'ws_solo')}"})
-    assert solo.status_code == 200 and solo.json()["scope"]["kind"] != "facility", solo.text
+    assert solo.status_code == 200 and solo.json()["scope"]["kind"] == "individual_owner", solo.text
     assert client.get("/api/pulse/visibility-policy",
                       headers={"Authorization": f"Bearer {create_token('solo', 'horse_owner', 'ws_solo')}"}).status_code == 404
     monkeypatch.setattr(privileged_session, "ok", lambda _user: True)
@@ -184,3 +184,55 @@ def test_an_ended_or_suspended_row_for_the_barn_is_not_the_same_as_no_row(client
         assert client.put("/api/pulse/visibility-policy", headers=_h("mgr"), json={"mode": "community"}).status_code == 403
         assert client.get("/api/pulse/today", headers=_h("mgr")).json()["scope"]["kind"] != "facility", status
     assert db.barn_visibility_policies.count_documents({"barn_id": HOME}) == 0
+
+
+
+def _private_owner(db, uid="solo_owner"):
+    db.users.insert_one({"id": uid, "email": f"{uid}@example.com", "full_name": "Private Owner", "role": "barn_owner",
+                         "barn_id": f"ws_{uid}", "workspace": "private", "email_verified": True,
+                         "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    return {"Authorization": f"Bearer {create_token(uid, 'barn_owner', f'ws_{uid}')}"}
+
+
+def test_a_private_workspace_owner_with_a_facility_row_gets_no_facility_pulse_or_policy(client, isolated_app_database):
+    """Lead's reviewer, 14 Nov 2026: the private-workspace check in routes/pulse.py _pulse_barn is load-bearing. A
+    private barn_owner holding a facility row elsewhere and no row of their own would otherwise pass the manager check
+    and read and write a policy keyed on their own workspace id."""
+    db = isolated_app_database
+    _seed(db)
+    headers = _private_owner(db)
+    db.account_memberships.insert_one({"id": "am_solo_b", "user_id": "solo_owner", "account_id": B, "barn_id": B,
+                                       "account_type": "facility", "source": "invite", "role": "rider",
+                                       "role_status": "active", "membership_status": "active"})
+    assert client.get("/api/pulse/visibility-policy", headers=headers).status_code == 404
+    assert client.put("/api/pulse/visibility-policy", headers=headers, json={"mode": "community"}).status_code == 404
+    assert client.get("/api/pulse/today", headers=headers).json()["scope"]["kind"] != "facility"
+    assert db.barn_visibility_policies.count_documents({}) == 0
+
+
+def test_an_ended_row_beside_a_current_row_for_the_same_barn_still_serves_the_member(client, isolated_app_database):
+    """core/barn_staff_end.py ends a staff row while a person may keep another row for the same barn: the current row
+    is the active context, so the ended one never locks them out."""
+    db = isolated_app_database
+    _seed(db)
+    db.account_memberships.insert_many([
+        {"id": "am_home_ended", "user_id": "mgr", "account_id": HOME, "barn_id": HOME, "account_type": "facility",
+         "source": "invite", "role": "groom", "role_status": "active", "membership_status": "ended"},
+        {"id": "am_home_now", "user_id": "mgr", "account_id": HOME, "barn_id": HOME, "account_type": "facility",
+         "source": "invite", "role": "barn_manager", "role_status": "active", "membership_status": "active"},
+    ])
+    scope = client.get("/api/pulse/today", headers=_h("mgr")).json()["scope"]
+    assert (scope["kind"], scope["barn_id"]) == ("facility", HOME)
+    assert client.get("/api/pulse/visibility-policy", headers=_h("mgr")).status_code == 200
+    wrote = client.put("/api/pulse/visibility-policy", headers=_h("mgr"), json={"mode": "community"})
+    assert wrote.status_code == 200 and wrote.json()["barn_id"] == HOME, wrote.text
+
+
+def test_writing_the_policy_while_naming_another_barn_is_not_found_and_writes_nothing(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    for who in ("mgr", "stranger"):
+        wrote = client.put("/api/pulse/visibility-policy", headers=_h(who), params={"account_id": B},
+                           json={"mode": "community"})
+        assert (wrote.status_code, wrote.json()["detail"]) == (404, "Resource not found"), (who, wrote.text)
+    assert db.barn_visibility_policies.count_documents({}) == 0
