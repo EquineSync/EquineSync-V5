@@ -19,7 +19,10 @@ from core.auth import create_token
 HOME, B = "barn_acct_home", "barn_acct_b"
 SECRET = "SECRET-VET-NOTE"
 READS = ("/api/horses", "/api/horses/h_b", "/api/dashboard/summary", "/api/dashboard/barn-board", "/api/pulse/today",
-         "/api/pulse/visibility-policy")
+         "/api/pulse/visibility-policy",
+         # task_engine.py: the same resolver, so the same gate (lead, 13 Nov 2026: thirteen reads in all)
+         "/api/task-templates", "/api/tasks", "/api/tasks/conflicts", "/api/tasks/today", "/api/horses/h_b/timeline",
+         "/api/staff/mgr/activity", "/api/tasks/analytics/summary")
 
 
 def _seed(db):
@@ -100,3 +103,57 @@ def test_a_role_less_row_never_reaches_the_pulse_under_the_home_role(client, iso
                client.get("/api/pulse/today", headers=switched)]
     assert [(a.status_code, a.json().get("detail")) for a in answers] == [(403, NOT_A_MEMBER)] * 3
     assert db.barn_visibility_policies.count_documents({"barn_id": B}) == 0      # the PUT changed nothing
+
+
+
+# ---------------------------------------------------------------- the pulse serves the active barn (lead, 13 Nov 2026)
+
+def test_at_home_with_no_home_row_the_pulse_is_the_home_barns_under_the_home_role(client, isolated_app_database):
+    """mgr holds a row in B and none for HOME (sign-up writes none; the startup backfill writes it later). The pulse
+    used to take its barn from a matching row, so at home it answered scope "none" and a 404 for the policy."""
+    db = isolated_app_database
+    _seed(db)
+    pulse = client.get("/api/pulse/today", headers=_h("mgr"))
+    assert pulse.status_code == 200, pulse.text
+    scope = pulse.json()["scope"]
+    assert (scope["kind"], scope["barn_id"], scope["role"]) == ("facility", HOME, "barn_manager")
+    read = client.get("/api/pulse/visibility-policy", headers=_h("mgr"))
+    assert read.status_code == 200 and read.json()["barn_id"] == HOME, read.text
+    wrote = client.put("/api/pulse/visibility-policy", headers=_h("mgr"), json={"mode": "community"})
+    assert wrote.status_code == 200 and wrote.json()["barn_id"] == HOME, wrote.text
+    assert db.barn_visibility_policies.count_documents({"barn_id": B}) == 0
+
+
+def test_a_row_naming_another_barn_never_serves_or_writes_that_barn(client, isolated_app_database):
+    """A row whose barn_id differs from its account_id (one exists in production, F-30-10) used to make the pulse
+    serve its barn_id under the active barn's role."""
+    db = isolated_app_database
+    _seed(db)
+    db.account_memberships.insert_one({"id": "am_skew", "user_id": "mgr", "account_id": HOME, "barn_id": B,
+                                       "account_type": "facility", "source": "invite", "role": "barn_manager",
+                                       "role_status": "active", "membership_status": "active"})
+    scope = client.get("/api/pulse/today", headers=_h("mgr")).json()["scope"]
+    assert (scope["barn_id"], scope["account_id"]) == (HOME, HOME)
+    wrote = client.put("/api/pulse/visibility-policy", headers=_h("mgr"), json={"mode": "community"})
+    assert wrote.status_code == 200 and wrote.json()["barn_id"] == HOME, wrote.text
+    assert db.barn_visibility_policies.count_documents({"barn_id": B}) == 0
+
+
+def test_a_private_workspace_person_and_a_privileged_platform_reader_read_as_before(client, isolated_app_database,
+                                                                                    monkeypatch):
+    from core import privileged_session
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "solo", "email": "solo@example.com", "full_name": "Solo Owner", "role": "horse_owner",
+                         "barn_id": "ws_solo", "workspace": "private", "email_verified": True,
+                         "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    solo = client.get("/api/pulse/today", headers={"Authorization": f"Bearer {create_token('solo', 'horse_owner', 'ws_solo')}"})
+    assert solo.status_code == 200 and solo.json()["scope"]["kind"] != "facility", solo.text
+    assert client.get("/api/pulse/visibility-policy",
+                      headers={"Authorization": f"Bearer {create_token('solo', 'horse_owner', 'ws_solo')}"}).status_code == 404
+    monkeypatch.setattr(privileged_session, "ok", lambda _user: True)
+    db.users.insert_one({"id": "staff", "email": "staff@example.com", "full_name": "Platform Staff", "role": "admin",
+                         "platform_role": "platform_admin", "barn_id": HOME, "workspace": "barn", "email_verified": True,
+                         "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    platform = client.get("/api/pulse/today", headers={"Authorization": f"Bearer {create_token('staff', 'admin', HOME)}"})
+    assert platform.status_code == 200 and platform.json()["scope"]["kind"] == "platform", platform.text

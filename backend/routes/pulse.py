@@ -149,14 +149,26 @@ def _require_visibility_policy_manager(context: Dict[str, Any]) -> None:
         raise HTTPException(403, "Barn visibility policy requires active facility membership.")
 
 
+def _pulse_barn(user: Dict[str, Any], account_id: Optional[str]) -> Optional[str]:
+    """The barn both pulse reads serve: the request's active barn, the value core.account_route_context's gate returns
+    (lead, 13 Nov 2026). A membership row never supplies it; a person in their private workspace has no facility."""
+    from core.barn_joining import in_private_workspace   # call time: barn_joining imports the app's store
+    barn_id = active_read_account(user, account_id)
+    return None if in_private_workspace(user) else barn_id
+
+
 async def _resolve_visibility_policy_barn(db, user: Dict[str, Any], account_id: Optional[str] = None) -> str:
-    # The request's active barn, under the role core.auth decided (lead, 13 Nov 2026): never another account's.
-    context = await resolve_active_context(db, user, requested_account_id=active_read_account(user, account_id))
-    active = context.get("active_context")
-    if not is_facility_context(active):
+    # The request's active barn, under the role core.auth decided (lead, 13 Nov 2026): never another account's, and
+    # never a barn a membership row names. A row for this barn, if there is one, can only narrow (its status).
+    barn_id = _pulse_barn(user, account_id)
+    if not barn_id:
         raise HTTPException(404, "Facility context not found.")
-    _require_visibility_policy_manager({**active, "role": user.get("role")})
-    barn_id = active.get("barn_id") or active.get("account_id")
+    context = await resolve_active_context(db, user, requested_account_id=barn_id)
+    active = context.get("active_context") or {}
+    if active and not is_facility_context(active):
+        raise HTTPException(404, "Facility context not found.")
+    _require_visibility_policy_manager({"role": user.get("role"),
+                                        "membership_status": active.get("membership_status") or "active"})
     if await _facility_disabled(db, barn_id):
         raise HTTPException(403, "Facility unavailable.")
     return barn_id
@@ -335,8 +347,10 @@ async def build_today_pulse(
     the contract without needing a live server.
     """
     # The request's active barn, under the role core.auth decided (lead, 13 Nov 2026): a named account that is not
-    # that barn answers the generic 404, and the context row never supplies a barn or a role of its own.
-    context = await resolve_active_context(db, user, requested_account_id=active_read_account(user, account_id))
+    # that barn answers the generic 404. A context row only says whether this is an individual owner's workspace; it
+    # never supplies the barn or the role. A person in a barn with no matching row still reads that barn's pulse.
+    barn_id = _pulse_barn(user, account_id)
+    context = await resolve_active_context(db, user, requested_account_id=barn_id)
     active = context.get("active_context")
     platform_role = context.get("platform_role")
     role = _clean(user.get("role"))
@@ -356,14 +370,13 @@ async def build_today_pulse(
         # the person is served as the ordinary member they also are.
         scope.update({"kind": "platform"})
         cards = await _build_platform_cards(db)
-    elif is_facility_context(active):
-        barn_id = active.get("barn_id") or active.get("account_id")
+    elif barn_id and not is_individual_owner_context(active):
         if await _facility_disabled(db, barn_id):
             raise HTTPException(403, "Facility unavailable.")
         effective_role = _clean(user.get("role"))
         scope.update({
             "kind": "facility",
-            "account_id": active.get("account_id"),
+            "account_id": barn_id,
             "barn_id": barn_id,
             "role": effective_role or None,
         })
