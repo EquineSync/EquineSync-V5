@@ -202,21 +202,25 @@ def _same_store_plan(sub: Dict[str, Any], target: Dict[str, Any], workspace: str
 
     - The barn's row came from this workspace (it records so): yes. That is the plan that moved, and ``sub`` is a
       later event for it filed on the old account by a writer that read the buyer's row before the move.
-    - Otherwise the barn's row was written by the store webhook for the barn itself, and carries no such record. It
-      is still the same plan when ``sub`` is in force or can be: a plan in that state at the moment the barn was
-      created moved with it, so one found on the old account afterwards can only be that late write. (Two events
-      for one purchase, one that read the person before the move and one after it, land this way; before 14 Nov
-      they were told apart by the record alone, and the purchase was left as two rows: independent review.)
-    - An ENDED row on the old account is the same plan only if it is the same store purchase
-      (``store_transaction_hash``) AND at least as new as the barn's row: an end filed late. An older ended row is
-      a plan that ended there, before the barn's own purchase, even when the store reuses the purchase's identity
-      for a re-subscription (Apple does)."""
+    - Otherwise the barn's row was written by the store webhook for the barn itself, and carries no such record.
+      The two are one plan only if they are the same store purchase (``store_transaction_hash``, made from the
+      purchase's original transaction id). Two events for one purchase, one that read the person before the move
+      and one after it, land this way; told apart by the record alone they were left as two rows (independent
+      review, 14 Nov 2026).
+    - And, for the same purchase, an ENDED row on the old account only if it is at least as new as the barn's row:
+      an end filed late. An older ended row is a plan that ended there before the barn's own purchase, even when the
+      store reuses the purchase's identity for a re-subscription (Apple does).
+
+    A row in force on the old account is NOT taken for the barn's plan merely for being in force: the first pass
+    leaves such rows behind on purpose (the account pointed elsewhere, or the barn already had a plan), and one of
+    those beside a barn row another manager bought is a different plan (second delta review). A row with no
+    purchase identity (written before rows carried one) is never the same purchase: it is left where it is."""
     if target.get("moved_from_account_id") == workspace:
         return True
-    if status in MOVES:
-        return True
     same_purchase = bool(sub.get("store_transaction_hash")) and sub.get("store_transaction_hash") == target.get("store_transaction_hash")
-    return same_purchase and (sub.get("store_last_event_at_ms") or 0) >= (target.get("store_last_event_at_ms") or 0)
+    if not same_purchase:
+        return False
+    return status in MOVES or (sub.get("store_last_event_at_ms") or 0) >= (target.get("store_last_event_at_ms") or 0)
 
 
 async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any]:

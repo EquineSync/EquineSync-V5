@@ -131,11 +131,10 @@ async def _not_created(db, user: Dict[str, Any], error: BaseException, barn_id: 
             raise error
         if cleared.matched_count != 1:
             raise error
-    elif isinstance(error, HTTPException):
-        # The plain route, refused inside its transaction: the refusal has its own status and words (the second of
-        # two overlapping requests is told the source changed, 409, not asked to try again).
-        raise error
     else:
+        # The second of two overlapping requests lands here too: refused inside its transaction (409, the source
+        # changed) because the person had already moved. Its row shows them in a barn, so its own refusal is what
+        # is raised, not "try again".
         from core import barn_plan
         try:
             placed = await barn_plan.where_the_person_is(db, user["id"])

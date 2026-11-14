@@ -16,11 +16,11 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted }) 
     onRestore:saved=>{setForm(saved.form||{name:'',kind:'boarding'});setBaseVersion(saved.baseVersion||'');setPending(saved.pendingCreate||null);},onLock:scope.lock,
     onSubmit:async()=>{setError('Review the facility name and use Create barn.');return false;},onDiscard:()=>{setForm({name:'',kind:'boarding'});setPending(null);}});
   const {capture,requestConfig,user,locked}=scope;
-  // `keep` is set when a creation is released: the sentence saying nothing was saved must stay on the screen through
-  // the reload of the source. It is used up by whichever load finishes next (one may already be in flight), and is
-  // not a parameter of `loadSource`, which is handed to a button and would be passed its event.
-  const keep=useRef(false);
-  const loadSource=useCallback(async()=>{if(!enabled||locked)return false;const current=capture();try{const r=await api.get('/editor-sources/care_editor_barn_create',{...requestConfig,params:{subject_id:user.id}});if(current()){setBaseVersion(r.data.source_version);if(!keep.current)setError('');keep.current=false;return true;}}catch{if(current()){keep.current=false;setError('Current account could not be checked. Your private input is retained.');}}return false;},[enabled,locked,capture,requestConfig,user.id]);
+  // `notice` is the sentence shown when a creation is released ("nothing was saved"). It is its own state, which no
+  // load of the source clears (a load clears `error`, and several can be in flight at once): it goes when the person
+  // next presses Create.
+  const [notice,setNotice]=useState('');
+  const loadSource=useCallback(async()=>{if(!enabled||locked)return false;const current=capture();try{const r=await api.get('/editor-sources/care_editor_barn_create',{...requestConfig,params:{subject_id:user.id}});if(current()){setBaseVersion(r.data.source_version);setError('');return true;}}catch{if(current())setError('Current account could not be checked. Your private input is retained.');}return false;},[enabled,locked,capture,requestConfig,user.id]);
   useEffect(()=>{if(enabled&&recovery.ready&&!baseVersion)loadSource();},[enabled,recovery.ready,baseVersion,loadSource]);
   // A creation the server KNOWS did not happen (core/barn_joining.py BarnNotCreated): its receipt says nothing was
   // saved. The attempt is let go, with a fresh source, so Create works again with a new request. Any other outcome
@@ -30,8 +30,8 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted }) 
     if(!current())return false;
     if(released(receipt,attempt)){
       await recovery.preserve({form,baseVersion:'',pendingCreate:null});if(!current())return false;
-      keep.current=true;setPending(null);setBaseVersion('');
-      setError(receipt.message||'Your barn was not created, and nothing was saved. Please try again.');
+      setPending(null);setBaseVersion('');
+      setNotice(receipt.message||'Your barn was not created, and nothing was saved. Please try again.');
       return false;
     }
     if(receipt?.adapter!=='care_editor_barn_create'||receipt?.action!=='create'||receipt?.request_id!==attempt.request_id||receipt?.state!=='completed'||!receipt.result?.id)throw new Error('The creation outcome is still awaiting confirmation.');
@@ -45,11 +45,11 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted }) 
   };
   const execute=async()=>{
     if(gate.current||scope.locked||!enabled||!recovery.ready||!baseVersion)return false;if(pending)return check();
-    gate.current=true;setBusy(true);setError('');const current=scope.capture();const attempt={request_id:globalThis.crypto?.randomUUID?.()||`barn-${Date.now()}-${Math.random().toString(36).slice(2)}`,action:'create',state:'unknown'};
+    gate.current=true;setBusy(true);setError('');setNotice('');const current=scope.capture();const attempt={request_id:globalThis.crypto?.randomUUID?.()||`barn-${Date.now()}-${Math.random().toString(36).slice(2)}`,action:'create',state:'unknown'};
     try{await recovery.preserve(value(attempt));if(!current())return false;setPending(attempt);
       const response=await api.post('/editor-commands/care_editor_barn_create/create',{request_id:attempt.request_id,base_version:baseVersion,context:{subject_id:scope.user.id,record_id:null,source_version:'everyday-editor:v1'},data:{name:form.name.trim(),facility_type:form.kind,timezone:browserZone()}},scope.requestConfig);
       return await finish(response.data,attempt,current);
     }catch(e){if(current()){if(e?.response?.data?.detail?.code==='editor_command_rejected'){await recovery.preserve(value(null));if(current())setPending(null);}setError(operationError(e));}return false;}finally{gate.current=false;if(current())setBusy(false);}
   };
-  return {...scope,recovery,busy,pending,error,execute,check,reviewSource:loadSource,disabled:scope.locked||busy||!!pending||!recovery.ready||!baseVersion};
+  return {...scope,recovery,busy,pending,error:error||notice,execute,check,reviewSource:loadSource,disabled:scope.locked||busy||!!pending||!recovery.ready||!baseVersion};
 }

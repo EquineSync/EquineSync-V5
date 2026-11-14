@@ -36,6 +36,22 @@ test('a creation the server says did not happen is let go, and Create works agai
   expect(second.base_version).toBe('after-release');
   await waitFor(()=>expect(accepted).toHaveBeenCalledWith({id:'new-barn'}));
 });
+// Second delta review, 14 Nov 2026: a load of the source already in flight when the creation is released (the Review
+// button's, say) must not wipe the sentence when it lands, whichever of the loads finishes last.
+test('the sentence saying nothing was saved survives every load of the source, and goes on the next press',async()=>{
+  api.post.mockImplementationOnce((path,body)=>Promise.resolve({data:notCreated(body.request_id)}));
+  let editor;function Probe(){const [form,setForm]=useState({name:'Oak Hill',kind:'boarding'});editor=useBarnCreation({form,setForm,enabled:true,onAccepted:accepted});return <><button disabled={editor.disabled} onClick={editor.execute}>Create</button><p>{editor.error}</p></>;}
+  render(<Probe/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.click(screen.getByText('Create'));
+  const sentence='Your barn was not created, and nothing was saved. Please try again.';
+  await screen.findByText(sentence);
+  await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  await act(async()=>{await editor.reviewSource();await editor.reviewSource();});   // two more loads land
+  expect(screen.getByText(sentence)).toBeInTheDocument();
+  fireEvent.click(screen.getByText('Create'));
+  await waitFor(()=>expect(accepted).toHaveBeenCalledWith({id:'new-barn'}));
+  expect(screen.queryByText(sentence)).not.toBeInTheDocument();
+});
 test('a lost response is let go when its receipt says the creation did not happen',async()=>{
   api.post.mockRejectedValueOnce(new Error('response lost'));
   render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());

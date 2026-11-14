@@ -240,6 +240,43 @@ def test_two_calls_at_once_move_it_once(monkeypatch):
     _scenario(check, monkeypatch)
 
 
+def test_two_calls_that_both_find_the_move_unaudited_write_one_audit_row(monkeypatch):
+    """A webhook and barn creation can both reach the audit step for one move, each having read it as unaudited.
+    The row is claimed in one write before the audit row is written, so one of them audits it. The calls are held
+    at that point by a gate, not by timing: the first to reach the audit writer waits until the other has finished
+    or has reached it too."""
+    async def check(w):
+        from core import audit
+        _params, sub_id = await w.buy()
+        await w.create_barn()
+        row = {"stripe_subscription_id": sub_id}
+        await w.db.audit_log.delete_many({"action": barn_plan.AUDIT_ACTION})
+        await w.db.subscriptions.update_one(row, {"$set": {"plan_move_audited_at": None},
+                                                  "$unset": {"plan_move_audit_claimed_at": ""}})
+        real, reached, go = audit.record_required, [], asyncio.Event()
+
+        async def gated(**kwargs):
+            reached.append(1)
+            if len(reached) == 1:
+                await asyncio.wait_for(go.wait(), 10)
+            else:
+                go.set()
+            return await real(**kwargs)
+
+        async def call():
+            try:
+                await barn_plan.after_commit(w.db, {"owner_user_id": OWNER, "moved": []})
+            finally:
+                go.set()
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(audit, "record_required", gated)
+            await asyncio.gather(call(), call())
+        assert len(reached) == 1
+        assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
+        assert (await w.db.subscriptions.find_one(row))["plan_move_audited_at"]
+    _scenario(check, monkeypatch)
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Which statuses, which plans, which barn
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1255,6 +1292,35 @@ def test_one_store_purchase_filed_on_both_accounts_around_the_move_is_made_one_r
         assert rows[0]["store_last_event_at_ms"] == 1765600000000          # the newer state is the one kept
         assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] == new_id
         assert "subscription_id" not in (await w.db.barns.find_one({"id": w.workspace}, {"_id": 0}) or {})
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_in_force_left_on_the_old_account_is_not_taken_for_another_purchase_on_the_barn(monkeypatch):
+    """Second delta review, 14 Nov 2026. A row in force on the old account is not always a late write of the barn's
+    plan: the move leaves one behind on purpose when the account pointed at another plan. With a different store
+    purchase on the barn (another manager's, say), "in force, so the same plan" deleted the first purchase's row,
+    wrote its fields over the barn's and re-keyed its facts. Only the same purchase is one plan."""
+    monkeypatch.setenv("APP_ENV", "test")
+
+    async def check(w):
+        barn_id = await w.create_barn()
+        new_id, old_id = stores.store_subscription_row_id(barn_id), stores.store_subscription_row_id(w.workspace)
+        await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1763000000000, transaction_id="GPA.7",
+                                                        original_transaction_id="GPA.7"))
+        barns = await w.db.subscriptions.find_one({"id": new_id}, {"_id": 0})
+        # Another purchase, in force, on the old account (filed there by a writer that read the buyer's row early).
+        async def read_before_the_barn(db, event, plan_code):
+            return w.workspace, OWNER
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(SW, "_resolve_account", read_before_the_barn)
+            code, body = await SW.process_store_event(w.db, _store_event("RENEWAL", 1765600000000, transaction_id="GPA.2"))
+        assert code == 200 and body["handled"], body
+        outcome = await barn_plan.settle(w.db, OWNER)
+        assert outcome["moved"] == [] and {"subscription_id": old_id, "reason": "barn_has_its_own_store_plan"} in outcome["left"]
+        rows = {row["id"]: row for row in await w.db.subscriptions.find({}, {"_id": 0}).to_list(length=5)}
+        assert set(rows) == {new_id, old_id}
+        assert rows[new_id] == barns                                      # the barn's own purchase: untouched
+        assert rows[old_id]["barn_id"] == w.workspace and rows[old_id]["status"] == "active"
     _scenario(check, monkeypatch)
 
 
