@@ -755,7 +755,7 @@ async def test_principal_alternate_denies_stale_ambiguous_or_unbound(monkeypatch
 
 
 @_run_async
-@pytest.mark.parametrize("role", ["missing", None, "", "   "])
+@pytest.mark.parametrize("role", ["missing", None, "", "   "], ids=["no_key", "null", "empty", "only_spaces"])
 async def test_principal_membership_with_no_role_refuses_and_never_takes_the_home_role(monkeypatch, role):
     """A membership with no role (no key, null, empty, only spaces: core/active_barn._role_of) is not one the person can
     act in (lead, 13 Nov 2026, with #1465): it refuses, where it once took the home role ("trainer" here)."""
