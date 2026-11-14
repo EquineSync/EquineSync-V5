@@ -110,20 +110,39 @@ class BarnNotCreated(Exception):
     could not confirm stays held."""
 
 
-async def _not_created(db, user: Dict[str, Any], error: BaseException) -> None:
-    """Clear the command's marker and raise ``BarnNotCreated``. If the marker cannot be shown to be cleared, the
-    original failure is raised instead and the outcome stays held: "nothing happened" is only said when it is so."""
+async def _not_created(db, user: Dict[str, Any], error: BaseException, barn_id: str) -> None:
+    """Raise ``BarnNotCreated``, once the person's own row shows it. "Nothing happened" is said only when it is so:
+    the failure's own account of itself is not enough (a commit can land and its error still carry no "unknown"
+    label, or the read that judges an unknown commit can fail in its turn; independent review, 14 Nov 2026). In
+    every other case the original failure is raised and the outcome stays held.
+
+    - Under a registered command: the marker is cleared with a filter that matches only a person still in their
+      private workspace and still carrying this command's marker. A creation that committed moved them and unset
+      it, so the clear matches nothing.
+    - On the plain route there is no marker: the person's row is read, and must show them still in their private
+      workspace and not in this barn."""
     marker = te.CURRENT.get()
     if marker:
-        cleared = await db.users.update_one(
-            {"id": user["id"], "workspace": WORKSPACE_PRIVATE, "pending_barn_create_id": marker},
-            {"$unset": {"pending_barn_create_id": "", "barn_creation_intent": ""}})
+        try:
+            cleared = await db.users.update_one(
+                {"id": user["id"], "workspace": WORKSPACE_PRIVATE, "pending_barn_create_id": marker},
+                {"$unset": {"pending_barn_create_id": "", "barn_creation_intent": ""}})
+        except Exception:
+            raise error
         if cleared.matched_count != 1:
             raise error
     elif isinstance(error, HTTPException):
         # The plain route, refused inside its transaction: the refusal has its own status and words (the second of
         # two overlapping requests is told the source changed, 409, not asked to try again).
         raise error
+    else:
+        from core import barn_plan
+        try:
+            placed = await barn_plan.where_the_person_is(db, user["id"])
+        except Exception:
+            raise error
+        if placed.get("workspace") != WORKSPACE_PRIVATE or placed.get("barn_id") == barn_id:
+            raise error
     logger.warning("barn creation for user %s did not happen (%s); nothing was saved and it may be tried again",
                    user.get("id"), type(error).__name__)
     raise BarnNotCreated() from error
@@ -182,7 +201,7 @@ async def create_own_barn(db, user: Dict[str, Any], *, name: str, facility_type:
     except Exception as error:
         if barn_plan.commit_unknown(error) or not barn_plan.transactional(db):
             raise          # not known: the outcome stays held, as before
-        await _not_created(db, user, error)
+        await _not_created(db, user, error, barn_id)
     if barn_plan.transactional(db):
         await barn_plan.finish(db, user["id"], plan)
     else:

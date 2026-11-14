@@ -621,6 +621,76 @@ def test_a_commit_mongodb_could_not_confirm_is_judged_by_where_the_person_is(mon
     _scenario(check, monkeypatch)
 
 
+def _commits_then_raises(error):
+    """A stand-in for the transaction wrapper: the transaction really commits, and then this error is raised."""
+    real = barn_plan._in_transaction
+
+    async def committed(db, work):
+        await real(db, work)
+        raise error
+    return committed
+
+
+async def _cannot_be_read(_db, _owner_user_id):
+    raise ConnectionError("the store did not answer")
+
+
+def test_an_unconfirmed_commit_whose_check_fails_too_is_still_unknown_never_nothing_was_saved(monkeypatch):
+    """Independent review, 14 Nov 2026. MongoDB cannot confirm the commit, so the person's row is read to judge it,
+    and that read fails in the same outage. Raised as the read's own failure it carried no "unknown" label, and
+    the route answered 503 "nothing was saved" to a person who was in the barn with the plan moved."""
+    async def check(w):
+        _params, sub_id = await w.buy()
+        unknown = PyMongoError("no answer to the commit", error_labels=["UnknownTransactionCommitResult"])
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(barn_plan, "_in_transaction", _commits_then_raises(unknown))
+            patch.setattr(barn_plan, "where_the_person_is", _cannot_be_read)
+            with pytest.raises(PyMongoError) as raised:
+                await w.c.post("/api/barn-access/create", json={"name": "Oak Hill"})
+        assert raised.value is unknown
+        person = await w.user()
+        assert person["workspace"] == "barn"                      # it had committed
+        assert (await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}))["barn_id"] == person["barn_id"]
+    _scenario(check, monkeypatch)
+
+
+@pytest.mark.parametrize("readable", [True, False], ids=["the row shows them in the barn", "the row cannot be read"])
+def test_a_commit_that_landed_behind_an_unlabelled_error_is_never_called_nothing_was_saved(monkeypatch, readable):
+    """Not every failed commit says of itself that it is unknown (a write-concern error with a code the driver does
+    not label, for one). The plain route has no marker to judge by, so it reads the person's row: in the barn, or
+    unreadable, the original failure is raised. Only a row that shows them still in their private workspace is
+    "nothing was saved"."""
+    async def check(w):
+        await w.buy()
+        unlabelled = OperationFailure("waiting for replication timed out", code=100)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(barn_plan, "_in_transaction", _commits_then_raises(unlabelled))
+            if not readable:
+                patch.setattr(barn_plan, "where_the_person_is", _cannot_be_read)
+            with pytest.raises(OperationFailure) as raised:
+                await w.c.post("/api/barn-access/create", json={"name": "Oak Hill"})
+        assert raised.value is unlabelled
+        assert (await w.user())["workspace"] == "barn"
+    _scenario(check, monkeypatch)
+
+
+def test_a_failed_creation_whose_check_cannot_be_read_is_not_called_nothing_was_saved(monkeypatch):
+    """The other side of the same rule: the transaction did fail, but the read that would show it cannot be made.
+    The original failure is raised; 503 is said only on what the row shows."""
+    async def check(w):
+        await w.buy()
+
+        async def fails(*_args, **_kwargs):
+            raise RuntimeError("the store failed before the commit")
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(barn_plan, "_settle_in", fails)
+            patch.setattr(barn_plan, "where_the_person_is", _cannot_be_read)
+            with pytest.raises(RuntimeError):
+                await w.c.post("/api/barn-access/create", json={"name": "Oak Hill"})
+        assert (await w.user())["workspace"] == "private"
+    _scenario(check, monkeypatch)
+
+
 def test_the_old_accounts_mirrors_are_removed_even_when_the_first_attempt_failed(monkeypatch):
     """The mirrors and the audit row hang on one mark, so a failure between them is finished by the next call."""
     async def check(w):
@@ -936,12 +1006,12 @@ def test_nothing_happened_is_said_only_when_the_commands_marker_is_shown_to_be_c
         try:
             await w.db.users.update_one({"id": OWNER}, {"$set": {"pending_barn_create_id": "another-command"}})
             with pytest.raises(RuntimeError):
-                await bj._not_created(w.db, person, failure)
+                await bj._not_created(w.db, person, failure, "barn_x")
             assert (await w.user())["pending_barn_create_id"] == "another-command"
             await w.db.users.update_one({"id": OWNER}, {"$set": {"pending_barn_create_id": "this-command",
                                                                  "barn_creation_intent": {"barn_id": "barn_x"}}})
             with pytest.raises(bj.BarnNotCreated):
-                await bj._not_created(w.db, person, failure)
+                await bj._not_created(w.db, person, failure, "barn_x")
             cleared = await w.user()
             assert "pending_barn_create_id" not in cleared and "barn_creation_intent" not in cleared
         finally:
@@ -1083,7 +1153,9 @@ def test_a_store_renewal_filed_on_the_old_account_after_the_move_leaves_one_row_
     _scenario(check, monkeypatch)
 
 
-def test_a_store_plan_that_ended_on_the_workspace_is_not_taken_for_the_barns_own_later_store_plan(monkeypatch):
+@pytest.mark.parametrize("bought_again_as", ["GPA.5", "GPA.0"],
+                         ids=["a new purchase", "the store reuses the first purchase's identity"])
+def test_a_store_plan_that_ended_on_the_workspace_is_not_taken_for_the_barns_own_later_store_plan(monkeypatch, bought_again_as):
     """Lead's review, 14 Nov 2026. A store row's id is made from its account, so the id the old row would have on
     the barn is the id of ANY store row there. Three steps: a store barn plan expires on the workspace; the person
     creates the barn; they subscribe again in the store. The barn's new row was taken for the old plan "already
@@ -1102,8 +1174,10 @@ def test_a_store_plan_that_ended_on_the_workspace_is_not_taken_for_the_barns_own
         assert ended["status"] == "canceled" and old_facts >= 1
         barn_id = await w.create_barn()
         assert (await w.db.subscriptions.find_one({"id": old_id}))["barn_id"] == w.workspace   # ended: it stays
+        # Apple keeps the original transaction id when someone subscribes again; Google makes a new one. Either way
+        # the plan that ended is older than the barn's own, and stays where it ended.
         code, body = await SW.process_store_event(w.db, _store_event(
-            "INITIAL_PURCHASE", 1766000000000, transaction_id="GPA.5", original_transaction_id="GPA.5"))
+            "INITIAL_PURCHASE", 1766000000000, transaction_id="GPA.5", original_transaction_id=bought_again_as))
         assert code == 200 and body["handled"], body
         new_id = stores.store_subscription_row_id(barn_id)
 
@@ -1152,6 +1226,65 @@ def test_a_store_event_older_than_the_barns_row_filed_on_the_old_account_changes
         assert rows[0]["current_period_end"] == newest["current_period_end"] and rows[0]["status"] == newest["status"]
         assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] == new_id
         assert "subscription_id" not in (await w.db.barns.find_one({"id": w.workspace}, {"_id": 0}) or {})
+    _scenario(check, monkeypatch)
+
+
+def test_one_store_purchase_filed_on_both_accounts_around_the_move_is_made_one_row(monkeypatch):
+    """Independent review, 14 Nov 2026. Two events for one purchase: the first read the buyer's row before the barn
+    existed and is written after it (on the old account); the second read it after, and the store webhook made the
+    barn's row, which carries no record of having moved. Told apart by that record alone, the purchase was left as
+    two active rows and the old account kept its pointer and paid limits. A plan in force on the old account after
+    the barn exists can only be that late write: the two are one plan."""
+    monkeypatch.setenv("APP_ENV", "test")
+
+    async def check(w):
+        barn_id = await w.create_barn()
+        new_id = stores.store_subscription_row_id(barn_id)
+        await SW.process_store_event(w.db, _store_event("RENEWAL", 1765600000000, transaction_id="GPA.2"))
+        barns_row = await w.db.subscriptions.find_one({"id": new_id}, {"_id": 0})
+        assert barns_row["barn_id"] == barn_id and "moved_from_account_id" not in barns_row
+
+        async def read_before_the_barn(db, event, plan_code):
+            return w.workspace, OWNER
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(SW, "_resolve_account", read_before_the_barn)
+            code, body = await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1763000000000))
+        assert code == 200 and body["handled"], body
+        rows = await w.db.subscriptions.find({}, {"_id": 0}).to_list(length=5)
+        assert [(row["id"], row["barn_id"]) for row in rows] == [(new_id, barn_id)]
+        assert rows[0]["store_last_event_at_ms"] == 1765600000000          # the newer state is the one kept
+        assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] == new_id
+        assert "subscription_id" not in (await w.db.barns.find_one({"id": w.workspace}, {"_id": 0}) or {})
+    _scenario(check, monkeypatch)
+
+
+@pytest.mark.parametrize("ended_purchase, one_plan", [("GPA.0", True), ("GPA.9", False)],
+                         ids=["the same purchase", "another purchase"])
+def test_an_end_filed_on_the_old_account_ends_the_barns_own_row_only_when_it_is_the_same_purchase(monkeypatch, ended_purchase, one_plan):
+    """The barn's row was made by the store webhook for the barn itself. An end written on the old account
+    afterwards, newer than that row, is this plan's end only if it is the same store purchase."""
+    monkeypatch.setenv("APP_ENV", "test")
+
+    async def check(w):
+        barn_id = await w.create_barn()
+        new_id = stores.store_subscription_row_id(barn_id)
+        await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1763000000000))
+
+        async def read_before_the_barn(db, event, plan_code):
+            return w.workspace, OWNER
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(SW, "_resolve_account", read_before_the_barn)
+            code, body = await SW.process_store_event(w.db, _store_event(
+                "EXPIRATION", 1765600000000, expiration_reason="UNSUBSCRIBE", original_transaction_id=ended_purchase))
+        assert code == 200 and body["handled"], body
+        rows = {row["id"]: row for row in await w.db.subscriptions.find({}, {"_id": 0}).to_list(length=5)}
+        barn = await w.db.barns.find_one({"id": barn_id}, {"_id": 0})
+        if one_plan:
+            assert set(rows) == {new_id} and rows[new_id]["status"] == "canceled"
+            assert barn.get("subscription_id") is None
+        else:
+            assert set(rows) == {new_id, stores.store_subscription_row_id(w.workspace)}
+            assert rows[new_id]["status"] == "active" and barn["subscription_id"] == new_id
     _scenario(check, monkeypatch)
 
 
@@ -1434,3 +1567,20 @@ def test_the_editor_command_whose_commit_could_not_be_confirmed_stays_held(clien
     assert person["pending_barn_create_id"]
     assert db.subscriptions.find_one({"id": sub_id})["barn_id"] == workspace
     assert (_receipts(db, user, "pending"), _receipts(db, user, "rejected"), _receipts(db, user, "completed")) == (1, 0, 0)
+
+
+def test_the_editor_command_whose_commit_landed_behind_an_unlabelled_error_is_held_not_released(client, isolated_app_database,
+                                                                                               monkeypatch):
+    """The worst outcome would be a person told nothing was saved while they are in the barn. Under the command the
+    marker decides: a creation that committed moved the person and unset it, so the clear matches nothing, the
+    original failure is raised, and the receipt is not released."""
+    db = isolated_app_database
+    user, headers, workspace, sub_id = _app_barn_owner(client, db)
+    unlabelled = OperationFailure("waiting for replication timed out", code=100)
+    monkeypatch.setattr(barn_plan, "_in_transaction", _commits_then_raises(unlabelled))
+    with pytest.raises(OperationFailure):
+        _editor_create(client, user, headers, "create-plan-5")
+    person = db.users.find_one({"id": user["id"]}, {"_id": 0})
+    assert person["workspace"] == "barn" and person["barn_id"] != workspace
+    assert db.subscriptions.find_one({"id": sub_id})["barn_id"] == person["barn_id"]
+    assert _receipts(db, user, "rejected") == 0

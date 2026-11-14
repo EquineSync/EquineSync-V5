@@ -196,6 +196,29 @@ def _mark() -> str:
     return uuid4().hex
 
 
+def _same_store_plan(sub: Dict[str, Any], target: Dict[str, Any], workspace: str, status: str) -> bool:
+    """Whether the store row on the old account (``sub``) and the barn's store row (``target``) are one plan, so
+    that the two are to be made one row.
+
+    - The barn's row came from this workspace (it records so): yes. That is the plan that moved, and ``sub`` is a
+      later event for it filed on the old account by a writer that read the buyer's row before the move.
+    - Otherwise the barn's row was written by the store webhook for the barn itself, and carries no such record. It
+      is still the same plan when ``sub`` is in force or can be: a plan in that state at the moment the barn was
+      created moved with it, so one found on the old account afterwards can only be that late write. (Two events
+      for one purchase, one that read the person before the move and one after it, land this way; before 14 Nov
+      they were told apart by the record alone, and the purchase was left as two rows: independent review.)
+    - An ENDED row on the old account is the same plan only if it is the same store purchase
+      (``store_transaction_hash``) AND at least as new as the barn's row: an end filed late. An older ended row is
+      a plan that ended there, before the barn's own purchase, even when the store reuses the purchase's identity
+      for a re-subscription (Apple does)."""
+    if target.get("moved_from_account_id") == workspace:
+        return True
+    if status in MOVES:
+        return True
+    same_purchase = bool(sub.get("store_transaction_hash")) and sub.get("store_transaction_hash") == target.get("store_transaction_hash")
+    return same_purchase and (sub.get("store_last_event_at_ms") or 0) >= (target.get("store_last_event_at_ms") or 0)
+
+
 async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any]:
     """The move itself, inside the caller's transaction. Returns what moved, what was put right, and what was left,
     with reasons.
@@ -226,11 +249,11 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
         barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1, "last_inactive_subscription_id": 1},
                                        session=session) or {}
         target = await db.subscriptions.find_one({"id": new_id}, session=session) if store else None
-        if target is not None and target.get("moved_from_account_id") != workspace:
+        if target is not None and not _same_store_plan(sub, target, workspace, status):
             # A store row's id is made from its account, so the barn's store row has this id whatever plan it is.
-            # One that did not come from this workspace is the barn's own purchase, made after the barn existed: a
-            # different plan. The row here is left where it is (an ended plan stays on the account it ended on), and
-            # the barn's own plan is not touched (lead's review, 14 Nov 2026).
+            # This one is the barn's own purchase, made after the barn existed: a different plan. The row here is
+            # left where it is (an ended plan stays on the account it ended on), and the barn's own plan is not
+            # touched (lead's review, 14 Nov 2026).
             outcome["left"].append({"subscription_id": name, "reason": "barn_has_its_own_store_plan"})
             continue
         known = ids + [new_id]
@@ -457,6 +480,11 @@ async def _in_transaction(db, work):
             attempt += 1
 
 
+async def where_the_person_is(db, owner_user_id: str) -> Dict[str, Any]:
+    """The person's barn and workspace as stored now: what decides an outcome nothing else can."""
+    return await db.users.find_one({"id": owner_user_id}, {"_id": 0, "barn_id": 1, "workspace": 1}) or {}
+
+
 async def move_into_barn(db, owner_user_id: str, barn_id: str, write_user_row) -> Optional[Dict[str, Any]]:
     """Barn creation's commit point: ``write_user_row(session)`` puts the person in their new barn, and their barn
     plan moves with them, in one transaction. Either both happened or neither did.
@@ -471,8 +499,15 @@ async def move_into_barn(db, owner_user_id: str, barn_id: str, write_user_row) -
     except PyMongoError as error:
         if not commit_unknown(error):
             raise
-        person = await db.users.find_one({"id": owner_user_id}, {"_id": 0, "barn_id": 1})
-        if (person or {}).get("barn_id") != barn_id:
+        try:
+            placed = await where_the_person_is(db, owner_user_id)
+        except Exception:
+            # The read that would have settled it failed too (the same outage, most likely). The outcome is still
+            # unknown, and must be raised as that: raised as the read's own failure it would carry no label, and
+            # the creation would be told "nothing was saved" when it may have committed (independent review,
+            # 14 Nov 2026).
+            raise error
+        if placed.get("barn_id") != barn_id:
             raise
         logger.warning("barn plan: the commit that created barn %s was not confirmed, and the person is in it", barn_id)
         return {**_NOTHING, "owner_user_id": owner_user_id}
