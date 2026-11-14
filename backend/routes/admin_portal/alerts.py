@@ -62,6 +62,7 @@ _ALERTS_TAB_ROLES = {
 _BILLING_ADMIN_ALERT_KEYS = {
     "billing_webhook_retry", "payment_failure",
     "pending_subscription_email_stale", "deleted_owner_payment",
+    "paid_checkout_not_confirmed",
 }
 
 
@@ -233,6 +234,31 @@ def register(router, ctx) -> None:
                     "oldest_at": r.get("owner_deleted_payment_at") or r.get("owner_deleted_cancel_failed_at"),
                     "newest_at": r.get("owner_deleted_cancel_failed_at") or r.get("owner_deleted_payment_at"),
                     "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
+                })
+
+        # 5e) paid_checkout_not_confirmed: a person paid at Checkout and, ten minutes after this app first saw the
+        # session complete, no subscription is stored for it: its webhook has not been processed (lead, 13 Nov 2026;
+        # core/checkout_in_flight). They have paid and cannot get in, and the checkout route refuses to sell them a
+        # second plan. The webhook clears the memory when it lands, so the alert ends by itself; until then it needs a
+        # person (resend the event from Stripe). The memory sits on the person's row; the session id is in the error
+        # the checkout route logs, and is not shown here, as no Stripe id is.
+        if (not scoped) or "paid_checkout_not_confirmed" in _BILLING_ADMIN_ALERT_KEYS:
+            from core.checkout_in_flight import FIELD as _CHECKOUT, STUCK_AFTER as _STUCK_AFTER
+            since = (now - _STUCK_AFTER).isoformat()
+            rows = await db.users.find(
+                {f"{_CHECKOUT}.complete_seen_at": {"$ne": None, "$lte": since}},
+                {"_id": 0, "id": 1, _CHECKOUT: 1},
+            ).sort(f"{_CHECKOUT}.complete_seen_at", 1).to_list(length=500)
+            for r in rows:
+                memory = r.get(_CHECKOUT) or {}
+                alerts.append({
+                    "alert_ref": _alert_ref("paid_checkout_not_confirmed", [r["id"]]),
+                    "key": "paid_checkout_not_confirmed",
+                    "severity": "critical",
+                    "facility_id": memory.get("account_id"), "facility_name": None,
+                    "count": 1,
+                    "oldest_at": memory.get("complete_seen_at"), "newest_at": memory.get("complete_seen_at"),
+                    "drill_in": {"kind": "user", "admin_ref": r["id"]},
                 })
 
         # 6) rider_health_purge_failed (NOT in billing_admin scope): a deleted account whose rider-health readings
