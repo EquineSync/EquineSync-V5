@@ -73,6 +73,7 @@ async def members_of_barn(db, user_ids, barn_id: Optional[str]) -> set:
     them all; the grant check runs only for provider accounts not otherwise
     members (bounded by MessageIn's cap)."""
     from core.account_memberships import principal_is_current
+    from core.active_barn import _oldest_first, _role_of
     from core.tenancy import resolve_barn_id
     ids = sorted({str(u).strip() for u in user_ids or [] if str(u or "").strip()})
     if not ids or not barn_id:
@@ -82,14 +83,18 @@ async def members_of_barn(db, user_ids, barn_id: Optional[str]) -> set:
     members = {uid for uid, r in current.items() if resolve_barn_id(r) == barn_id}
     rest = [uid for uid in current if uid not in members]
     if rest:
-        for m in await db[_MEMBERSHIPS].find({"user_id": {"$in": rest}, "membership_status": "active",
-                                              "account_type": "facility"}, {"_id": 0}).to_list(None):
+        first: Dict[str, Dict[str, Any]] = {}
+        for m in _oldest_first(await db[_MEMBERSHIPS].find({"user_id": {"$in": rest}, "membership_status": "active",
+                                                            "account_type": "facility"}, None).to_list(None)):
             here = m.get("barn_id") or m.get("account_id")
             uid = m.get("user_id")
             if (uid in current and here == barn_id and here != resolve_barn_id(current[uid])
                     and m.get("source") != "users_mirror"
                     and str(m.get("role_status") or "active").strip().lower() == "active"):
-                members.add(uid)
+                first.setdefault(uid, m)
+        # The oldest current row decides, as core.active_barn reads it: one with no role is not a membership
+        # (lead, 13 Nov 2026; #1465).
+        members.update(uid for uid, m in first.items() if _role_of(m))
     from core.provider_access import is_provider_user, provider_grants
     for uid in [u for u in rest if u not in members and is_provider_user(current[u])]:
         if any(g.get("barn_id") == barn_id for g in await provider_grants(db, current[uid])):
