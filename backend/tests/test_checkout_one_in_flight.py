@@ -418,9 +418,11 @@ def test_a_caller_with_no_stored_user_row_is_remembered_on_the_account_alone(mon
         assert held == {"url": made["url"], "id": made["id"]}
         # A person who HAS a row and already has one in flight is still the loser of the race.
         other = w.stripe.v1.checkout.sessions.create(params={"metadata": {}})
+        await w.db.barns.insert_one({"id": PROVIDER["barn_id"]})           # their account remembers nothing; they do
         await w.db.users.update_one({"id": PROVIDER["id"]}, {"$set": {checkout_in_flight.FIELD: {"session_id": "cs_theirs"}}})
         assert not await checkout_in_flight.remember(w.db, user=PROVIDER, account={"id": PROVIDER["barn_id"]}, session_id=other["id"],
                                                      plan_tier_code="service_provider_premium", billing_cycle="monthly", wanted=wanted)
+        assert await w.memory("barns", PROVIDER["barn_id"]) is None
     _scenario(check, monkeypatch)
 
 
