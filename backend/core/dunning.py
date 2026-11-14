@@ -1514,8 +1514,11 @@ async def sync_dunning_state(
             # From here the fee fields are this debt's. Anything in them was an earlier debt's (were it this
             # one's, no fee would be due: ``_fee_on_record``), and goes, so every later check on them (recorded?
             # marked paid? which item?) is about this debt without knowing of the others.
+            # Only a field the row holds is written: a first debt's row has none of them, and stays without them
+            # (readers and tests tell "never set" from "set" by the key).
             {"$set": {**set_doc, "dunning_fee_assessing": reservation, FEE_DEBT_FIELD: debt,
-                      "dunning_fee_cents": None, "dunning_fee_invoice_item_id": None, "dunning_fee_paid_at": None}})
+                      **{field: None for field in ("dunning_fee_cents", "dunning_fee_invoice_item_id", "dunning_fee_paid_at")
+                         if sub.get(field) is not None}}})
         if written.matched_count != 1:
             reservation = None   # another sync holds it, the fee is recorded, or the debt was settled meanwhile
     if reservation is None:
