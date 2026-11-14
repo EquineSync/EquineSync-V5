@@ -261,9 +261,9 @@ async def sources_of(db, barn_id: str, rows: Iterable[Mapping[str, Any]], collec
     return out
 
 
-async def _moved_work(db, horse: Mapping[str, Any], now: datetime) -> List[Dict[str, Any]]:
-    """The tasks in the horse's barn that came from this merged profile and are still worked: moved off it, or an
-    occurrence of a template moved off it. Read by the journal's own ``_id``s."""
+async def _moved_work(db, horse: Mapping[str, Any], now: datetime) -> Optional[Dict[str, Any]]:
+    """The query for the tasks in the horse's barn that came from this merged profile and are still worked: moved off
+    it, or an occurrence of a template moved off it, read by the journal's own ``_id``s. None when nothing moved."""
     from core import horse_merge_run as journal
     barn_id = horse["barn_id"]
     moved = await journal.moved_out_of(db, horse["id"], MOVED_WORK)
@@ -277,10 +277,8 @@ async def _moved_work(db, horse: Mapping[str, Any], now: datetime) -> List[Dict[
         if names:
             clauses.append({"template_id": {"$in": names}})
     if not clauses:
-        return []
-    return await db.tasks.find(
-        {"barn_id": barn_id, "$and": [{"$or": clauses}, _still_worked(now)], "archived_at": {"$exists": False}},
-        {"_id": 0, "assignee_user_id": 1, "assignee_role": 1}).to_list(500)
+        return None
+    return {"barn_id": barn_id, "$and": [{"$or": clauses}, _still_worked(now)], "archived_at": {"$exists": False}}
 
 
 async def affected_workers(db, horse: Mapping[str, Any], now: Optional[datetime] = None) -> List[str]:
@@ -290,14 +288,18 @@ async def affected_workers(db, horse: Mapping[str, Any], now: Optional[datetime]
     is never asked."""
     from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
     barn_id, now = horse["barn_id"], now or _now()
-    tasks = await db.tasks.find(
-        {"barn_id": barn_id, "linked_horse_ids": horse["id"], **_worked(now), "archived_at": {"$exists": False}},
-        {"_id": 0, "assignee_user_id": 1, "assignee_role": 1}).to_list(500)
+    queries = [{"barn_id": barn_id, "linked_horse_ids": horse["id"], **_worked(now), "archived_at": {"$exists": False}}]
     if horse.get("lifecycle_state") == "merged" and _moves_on():
-        tasks += await _moved_work(db, horse, now)
-    people = [t["assignee_user_id"] for t in tasks if isinstance(t.get("assignee_user_id"), str)]
-    roles = sorted({t["assignee_role"] for t in tasks
-                    if isinstance(t.get("assignee_role"), str) and t["assignee_role"] in STAFF_ASSIGNMENT_TARGET_ROLES})
+        queries.append(await _moved_work(db, horse, now))
+    # Distinct assignees and roles from the database, not a capped read of tasks: moved work has no due-date window,
+    # so a horse can have far more matching tasks than any cap, and a worker left out would be closed as unassigned.
+    people: List[str] = []
+    roles: set = set()
+    for query in (q for q in queries if q):
+        people += [p for p in await db.tasks.distinct("assignee_user_id", query) if isinstance(p, str)]
+        roles |= {r for r in await db.tasks.distinct("assignee_role", query)
+                  if isinstance(r, str) and r in STAFF_ASSIGNMENT_TARGET_ROLES}
+    roles = sorted(roles)
     found = (await _current_people(db, barn_id, people, STAFF_ASSIGNMENT_TARGET_ROLES)
              + await _role_holders(db, barn_id, roles))
     removed = _removed(horse)

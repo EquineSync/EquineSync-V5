@@ -517,3 +517,16 @@ def test_completing_the_moved_task_first_is_held_without_any_list_read(client, o
     assert db[cir.REVIEWS].find_one({"horse_id": "h_dup", "worker_id": "groom_a", "version": version}) is None
     assert "h_dup" in held_on(complete(client, "groom_a", "t_a"))
     assert db[cir.REVIEWS].find_one({"horse_id": "h_dup", "worker_id": "groom_a", "version": version})["status"] == "open"
+
+
+def test_no_cap_leaves_out_a_worker_on_moved_work(client, on, moves, db):
+    """Moved work has no due-date window, so a horse can carry many more matching tasks than a capped read returns;
+    the one worker whose task is past them is still asked (CodeRabbit on #1468)."""
+    kept_has_a_plan(db)
+    for i in range(520):
+        task(db, f"t_many_{i:03d}", "groom_a", due_in=timedelta(days=1, minutes=i))
+    task(db, "t_last", "groom_b", due_in=timedelta(days=30))
+    change(client, "h_dup", urgent=True)
+    merge(client)
+    assert mine(db, "groom_b")["h_dup"]["urgent"] is True
+    assert need(db, "h_dup", "groom_a")["status"] == "open"
