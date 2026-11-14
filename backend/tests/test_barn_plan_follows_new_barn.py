@@ -1352,6 +1352,14 @@ def test_another_purchase_written_onto_the_row_that_moved_is_not_the_plan_that_m
         assert {key: value for key, value in rows[new_id].items() if key != "plan_mirrors_stale"} == \
                {key: value for key, value in barns.items() if key != "plan_mirrors_stale"}
         assert rows[new_id]["store_transaction_hash"] != rows[old_id]["store_transaction_hash"]
+        # The purchase left on the old account keeps its money facts too: the row and its payments stay together.
+        # (The barn's row is one that moved, so the put-right pass looks at it; it re-filed every store fact on the
+        # old account to the barn, leaving this purchase's row there and its payment on the barn.)
+        its_facts = await w.db[LEDGER].count_documents({"account_id": w.workspace, "source": "store"})
+        assert its_facts >= 1
+        outcome = await barn_plan.settle(w.db, OWNER)
+        assert outcome["moved"] == [] and outcome["refiled"] == []
+        assert await w.db[LEDGER].count_documents({"account_id": w.workspace, "source": "store"}) == its_facts
     _scenario(check, monkeypatch)
 
 

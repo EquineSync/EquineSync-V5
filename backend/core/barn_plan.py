@@ -357,13 +357,30 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
         if cleared:
             await db.barns.update_one({"id": workspace}, {"$unset": {key: "" for key in cleared}}, session=session)
             personal = {key: value for key, value in personal.items() if key not in cleared}
-        counts = await _refile(db, sub, workspace, barn_id,
-                               {"moved_from_account_id": workspace, "moved_at": _now()}, session)
+        if is_store_subscription(sub) and await _store_plan_stays(db, workspace, owner_user_id, session):
+            # A store barn plan of this person's is on the old account still: the first pass left it there (another
+            # purchase than this row's, or one that ended there). A store fact names its plan's tier, not its
+            # purchase, so the store facts on that account cannot be told from that plan's own: they stay with it.
+            # Re-filed, a purchase left on the old account had its payments booked to the barn (review of the last
+            # commit, 14 Nov 2026).
+            counts = {"invoices": 0, "payments": 0, "ledger_facts": 0}
+        else:
+            counts = await _refile(db, sub, workspace, barn_id,
+                                   {"moved_from_account_id": workspace, "moved_at": _now()}, session)
         if cleared or any(counts.values()):
             await db.subscriptions.update_one({"_id": sub["_id"]}, {"$set": {"plan_mirrors_stale": _mark()}}, session=session)
             outcome["refiled"].append({"subscription_id": name, "row_id": sub.get("id"), "from_account_id": workspace,
                                        "to_account_id": barn_id, "account_fields_cleared": sorted(cleared), **counts})
     return outcome
+
+
+async def _store_plan_stays(db, workspace: str, owner_user_id: str, session) -> bool:
+    """Whether a store-bought barn plan of this person's is on their old account now (read inside the move's
+    transaction, after its first pass)."""
+    rows = await db.subscriptions.find({"barn_id": workspace, "owner_user_id": owner_user_id},
+                                       session=session).to_list(length=50)
+    return any(is_store_subscription(row) and (row.get("plan_tier_code") or "").strip().lower() in BARN_TIERS
+               for row in rows)
 
 
 async def _refresh_mirrors(db, owner_user_id: str) -> None:
