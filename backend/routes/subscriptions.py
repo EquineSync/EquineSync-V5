@@ -333,6 +333,15 @@ async def _billing_account(db, user: dict, scope: Optional[str] = None) -> tuple
     return row, subscription, True
 
 
+def _held_for_review(user: dict) -> bool:
+    """An account awaiting review, or rejected (``core.auth.pending_account_blocked``): it reaches this router and
+    nothing of the product. Nothing is sold to a person who cannot use it (lead, 13 Nov 2026): a Checkout would start
+    a trial and charge the card at day 14 while every product route still answered "awaiting review", and a rejected
+    account could subscribe. Managing or cancelling a plan they already have stays open: that is the portal."""
+    from core.auth import pending_account_blocked
+    return pending_account_blocked(user, None)
+
+
 async def _own_account_view(db, user: dict, row: dict, subscription: Optional[dict]) -> dict:
     """What the Billing page needs to word a person's own account truthfully when there is no plan to show."""
     # barn_id is never empty on a signed-in user (a legacy account with none reads "primary"), so being in a barn
@@ -349,6 +358,9 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
         # Chosen at sign-up and never paid for: no subscription has ever existed on this account.
         awaiting = chosen
     view = {"scope": OWN_SCOPE, "in_barn": in_barn, "plan_awaiting_payment": awaiting}
+    if awaiting and _held_for_review(user):
+        # Checkout refuses this account (below), so the page offers no pay button and says why.
+        view["awaiting_review"] = True
     if awaiting:
         # The trial the Checkout for it will carry, by checkout's own rule, so the pay button can say whether today
         # is charged. No earlier row exists (counted above), so only an invited provider gets none. When the invite
@@ -718,6 +730,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def create_subscription_checkout(body: CheckoutBody, user=Depends(get_current_user)):
         from core.billing_access import require_not_minor
         require_not_minor(user)
+        if _held_for_review(user):
+            # Before anything is read or created: no account row, no Stripe customer, no session.
+            from core.auth import PENDING_REFUSAL
+            raise HTTPException(403, PENDING_REFUSAL)
         tier = normalize_plan_code(body.plan_tier_code)
         cycle = (body.billing_cycle or "").strip().lower()
         if tier in CONTACT_SALES_TIERS:

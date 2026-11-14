@@ -498,6 +498,77 @@ def test_the_own_account_view_says_whether_they_are_in_a_barn_and_whether_a_chos
     _scenario(check, monkeypatch)
 
 
+async def _checkout_as(w, person, tier):
+    """POST /subscriptions/checkout as the page's pay button sends it. Returns the response and what Stripe was asked."""
+    w.actor = person
+    before = len(w.stripe.sessions)
+    response = await w.c.post("/api/subscriptions/checkout", json={"plan_tier_code": tier, "billing_cycle": "monthly", **ORIGIN})
+    return response, w.stripe.sessions[before:]
+
+
+def _chose_at_sign_up(person, tier, **extra):
+    return {**person, "subscription_status": "pending_payment", "subscription_plan_code": tier, **extra}
+
+
+@pytest.mark.parametrize("role_status", ["pending_review", "rejected"])
+def test_an_account_awaiting_review_or_rejected_is_sold_nothing_and_the_page_is_told(monkeypatch, role_status):
+    """Lead, 13 Nov 2026. A held or rejected account reaches this router and nothing of the product
+    (core.auth.pending_account_blocked). The pay button's Checkout would have started a trial and charged the card at
+    day 14 while every product route still answered "awaiting review", and a rejected account could subscribe.
+    Checkout refuses before anything is created, and /subscriptions/me tells the page so it offers no button."""
+    from core.auth import PENDING_REFUSAL
+    provider, tier = PEOPLE["solo provider"]
+    held = _chose_at_sign_up(provider, tier, role_status=role_status)
+
+    async def check(w):
+        account = (await w.me(held)).json()["account"]
+        assert account["plan_awaiting_payment"] == tier and account["awaiting_review"] is True
+        refused, asked = await _checkout_as(w, held, tier)
+        assert refused.status_code == 403 and refused.json()["detail"] == PENDING_REFUSAL and asked == []
+        assert await w.db.barns.count_documents({"id": w.workspace(held)}) == 0     # no account row, so no customer either
+        # Approved, the same person is told nothing about a review and is sold the plan.
+        approved = {**held, "role_status": "active"}
+        assert "awaiting_review" not in (await w.me(approved)).json()["account"]
+        await w.buy(approved, tier)
+        # Held again with a plan they already have: managing or cancelling it stays open (the portal, as for #1456).
+        opened, customer = await w.portal(held)
+        assert opened.status_code == 200 and customer == await w.customer(w.workspace(held))
+        again, asked = await _checkout_as(w, held, tier)
+        assert again.status_code == 403 and asked == []                              # and still nothing new is sold
+    _scenario(check, monkeypatch)
+
+
+@pytest.mark.parametrize("who", ["a trainer who signed up", "a provider someone invited", "a founder proof on a live key"])
+def test_the_trial_the_page_is_told_is_the_trial_checkout_gives(monkeypatch, who):
+    """Lead's reviewer, 13 Nov 2026. The words beside the pay button come from /subscriptions/me; the trial comes
+    from the checkout route. Both are asked here for the same person, and must agree with each other and with what
+    Stripe is sent. Without this, a trial rule added to checkout alone passes every other test."""
+    trainer, provider = PEOPLE["solo trainer"][0], PEOPLE["solo provider"][0]
+    person, tier, expected = {
+        "a trainer who signed up": (_chose_at_sign_up(trainer, "trainer_lesson_15"), "trainer_lesson_15", S.TRIAL_DAYS),
+        "a provider someone invited": (_chose_at_sign_up(provider, "service_provider_premium", via_invite_id="inv_1"),
+                                       "service_provider_premium", 0),
+        "a founder proof on a live key": (_chose_at_sign_up(trainer, "trainer_lesson_15", platform_role="super_admin"),
+                                          "trainer_lesson_15", 0),
+    }[who]
+
+    async def check(w):
+        with pytest.MonkeyPatch.context() as patch:
+            if who == "a founder proof on a live key":
+                patch.setenv("STRIPE_API_KEY", "sk_live_never_called")
+                patch.setenv("STRIPE_LIVE_CHECKOUT_ENABLED", "true")
+                patch.setenv("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED", "true")
+                patch.setattr(S.privileged_session, "ok", lambda user: True)
+            told = (await w.me(person)).json()["account"]["awaiting_trial_days"]
+            response, asked = await _checkout_as(w, person, tier)
+        assert response.status_code == 200, response.text
+        given = response.json()["trial_days"] or 0
+        assert told == given == expected
+        sent = (asked[0].get("subscription_data") or {}).get("trial_period_days") or 0
+        assert sent == expected
+    _scenario(check, monkeypatch)
+
+
 def test_each_portal_session_opened_is_audited_with_its_scope_and_account_and_no_stripe_id(monkeypatch):
     """Lead's condition, 13 Nov 2026: who, own or barn scope, the account; never a customer id. A person's own session
     is filed under their own account, so it does not appear in the barn's audit view."""

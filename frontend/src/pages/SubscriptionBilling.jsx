@@ -787,7 +787,13 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
           <p className="mt-2 text-[13.5px] text-equine-inkMuted leading-relaxed">
             You chose this plan when you signed up. It has not been paid for, so it is not active.
           </p>
-          {nativeShell ? (
+          {account?.awaiting_review ? (
+            // Checkout refuses an account awaiting review or rejected, so no button is offered, on the web or in
+            // the app: a trial would run and a card be charged for a product the account cannot open.
+            <p className="mt-3 text-[13px] text-equine-inkMuted" data-testid="subscription-own-pay-after-review">
+              You can pay for this plan once your account has been approved.
+            </p>
+          ) : nativeShell ? (
             <button
               onClick={() => onPay(awaiting, "monthly")}
               disabled={Boolean(busyAction)}

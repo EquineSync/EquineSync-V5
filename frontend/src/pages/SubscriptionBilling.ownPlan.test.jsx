@@ -465,6 +465,9 @@ describe("a plan chosen at sign-up and never paid for", () => {
     expect(api.post.mock.calls[0][1]).toMatchObject({ plan_tier_code: "trainer_no_lesson", billing_cycle: "annual" });
   });
 
+  // Changed with the lead's review of 13 Nov 2026. This test used to stand for an account held for review, which is
+  // refused /billing/plans; such an account is now offered no button at all (the tests below). What it pins now is
+  // the plan list failing to load for someone who may pay.
   test("with the plan list unread there is still a way to pay, and no price is made up", async () => {
     mockUser = person("service_provider");
     serve({ mine: awaiting("service_provider_premium", 14), billingReads: "refused" });
@@ -472,6 +475,59 @@ describe("a plan chosen at sign-up and never paid for", () => {
     expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent).toBe("14-day free trial. You are not charged today.");
     await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly")); });
     expect(api.post.mock.calls[0][1]).toMatchObject({ plan_tier_code: "service_provider_premium", billing_cycle: "monthly" });
+  });
+
+  test("with the plan list unread and no trial, the words say today is charged and name no amount", async () => {
+    mockUser = person("service_provider");
+    serve({ mine: awaiting("service_provider_premium", 0), billingReads: "refused" });
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent).toBe("You are charged today.");
+  });
+
+  test("when the server says nothing about a trial at all, nothing is promised either way", async () => {
+    mockUser = person("service_provider");
+    const mine = awaiting("service_provider_premium", 14);
+    delete mine.account.awaiting_trial_days;          // absent, not null: an older server, or a field renamed
+    serve({ mine });
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent)
+      .toBe("Checkout shows what you pay today before you confirm.");
+  });
+
+  // Lead, 13 Nov 2026: an account awaiting review, or rejected, reaches this page and nothing of the product. Checkout
+  // refuses it, so the page offers no button: a trial would run and a card be charged for a product it cannot open.
+  test.each([["on the web", false], ["inside the app", true]])(
+    "an account awaiting review is offered no pay button %s, and is told when it can pay", async (_where, native) => {
+      mockNative = native;
+      mockStoreBilling = native;
+      mockUser = person("service_provider");
+      const mine = awaiting("service_provider_premium", 14);
+      mine.account.awaiting_review = true;
+      serve({ mine, billingReads: "refused" });
+      await show();
+      expect(screen.getByTestId("subscription-own-awaiting-payment")).toBeInTheDocument();
+      expect(screen.getByTestId("subscription-own-pay-after-review").textContent)
+        .toBe("You can pay for this plan once your account has been approved.");
+      expect(screen.queryByTestId("subscription-own-pay")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("subscription-own-pay-btn-monthly")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("subscription-own-pay-store-btn")).not.toBeInTheDocument();
+      expect(screen.getByTestId("subscription-own-no-plan").textContent).not.toMatch(/free trial|charged/i);
+      expect(api.post).not.toHaveBeenCalled();
+    });
+
+  test("on the web a second press while Checkout is opening starts nothing, on either cycle's button", async () => {
+    mockUser = person("trainer");
+    api.post.mockReturnValue(new Promise(() => {}));        // the first request is still in flight
+    api.get.mockImplementation((path) => Promise.resolve({ data: path === "/billing/plans"
+      ? [{ tier_code: "trainer_no_lesson", name: "Trainer", monthly_price_cents: 2900, annual_price_cents: 29000, has_monthly: true, has_annual: true }]
+      : path === "/subscriptions/me" ? awaiting("trainer_no_lesson", 14) : { plan_tier_code: "free", usage: {}, limits: {} } }));
+    await show();
+    await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly")); });
+    expect(screen.getByTestId("subscription-own-pay-btn-monthly")).toBeDisabled();
+    expect(screen.getByTestId("subscription-own-pay-btn-annual")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("subscription-own-pay-btn-annual"));
+    fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly"));
+    expect(api.post).toHaveBeenCalledTimes(1);
   });
 
   test("a plan that cannot be bought online yet has no button that would fail, and says who to ask", async () => {
