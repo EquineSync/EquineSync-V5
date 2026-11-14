@@ -1076,11 +1076,20 @@ async def _restore_and_record(db, client, subscription_id: str, token: str, fiel
     return None
 
 
+def _every(listing) -> list:
+    """Every entry of a Stripe list, all pages: ``limit`` bounds one page, not the list."""
+    paged = getattr(listing, "auto_paging_iter", None)
+    return list(paged()) if callable(paged) else list(_as_dict(listing).get("data") or [])
+
+
 def _claim_sessions(client, customer_id: Optional[str], token: str) -> list:
+    """The Checkout sessions that carry this claim's token, on any page of the customer's sessions: one missed on
+    a later page would read as "no session", and a fee that session had been paid for would be restored and
+    billed again (CodeRabbit, 14 Nov 2026)."""
     if not customer_id:
         return []
-    page = _as_dict(client.v1.checkout.sessions.list(params={"customer": customer_id, "limit": 100}))
-    return [_as_dict(s) for s in page.get("data") or []
+    listing = client.v1.checkout.sessions.list(params={"customer": customer_id, "limit": 100})
+    return [_as_dict(s) for s in _every(listing)
             if ((_as_dict(s).get("metadata") or {}).get("dunning_fee_claim") == token)]
 
 
@@ -1192,8 +1201,12 @@ async def record_invoice_paid(db, invoice: Dict[str, Any], *, subscription_id: O
     if items:
         for row in await db.subscriptions.find({"dunning_fee_invoice_item_id": {"$in": sorted(items)}},
                                                {"_id": 0, "stripe_subscription_id": 1}).to_list(20):
-            await db.subscriptions.update_one({"stripe_subscription_id": row["stripe_subscription_id"]},
-                                              {"$set": {"dunning_fee_paid_at": now_iso}})
+            # Only while the row still names an item that was on this invoice. Each debt has its own fee item
+            # (``FEE_FOR_EACH_DEBT``): a sync that reserved a later debt's fee between the read above and this
+            # write has reset the fee fields, and that fee is not the one this invoice paid (CodeRabbit, 14 Nov).
+            await db.subscriptions.update_one(
+                {"stripe_subscription_id": row["stripe_subscription_id"], "dunning_fee_invoice_item_id": {"$in": sorted(items)}},
+                {"$set": {"dunning_fee_paid_at": now_iso}})
             check.add(row["stripe_subscription_id"])
     fee_for = _checkout_fee_for(invoice)
     if fee_for and await _checkout_fee_paid(db, fee_for):
@@ -1532,6 +1545,15 @@ async def sync_dunning_state(
     fee_recorded = reservation is not None and await _record_reserved_fee(
         db, sub, reservation, now_iso=now_iso, stage=new_stage)
 
+    if reservation is not None and not ended_owing and await _stage_now(db, subscription_id) != new_stage:
+        # The fee's Stripe call takes time, and the stage was written before it. A plan that recovered meanwhile
+        # (or a later sync) has written its own stage, and has lifted or stamped the barn itself: this sync's
+        # stage is stale. Stamped now it would put a paid barn back under restriction, with a subscription at
+        # stage "none" that no tick selects again (CodeRabbit, 14 Nov 2026). Its stage email is not sent either.
+        logger.info("dunning: subscription %s changed stage while its fee was being assessed; the barn is left "
+                    "as that change left it", subscription_id)
+        return {"changed": True, "old_stage": old_stage, "new_stage": await _stage_now(db, subscription_id)}
+
     if barn_id and await _bills_barn(db, sub):
         # Only the barn's own plan mirrors its stage there (an ended-owing one too: a newer plan's clock
         # started later, so its stage is never ahead of this debt's); a personal plan attached to a
@@ -1559,6 +1581,14 @@ async def sync_dunning_state(
                 {"stripe_subscription_id": subscription_id, "dunning_ended_owing": {"$in": [None, False]}},
                 {"$set": {"dunning_lift_pending": True}})
             await _lift_owed(db, subscription_id, raise_errors=True)
+        elif not ended_owing and new_stage != STAGE_NONE and await _stage_now(db, subscription_id) == STAGE_NONE:
+            # Recovered between the check above and the stamp: the same case, a moment later. Recovery's own
+            # lift ran before this stamp and was overwritten by it, so it is made again, by recovery's rule.
+            latest = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0}) or sub
+            if await _barn_now_paid(db, barn_id, latest, subscription_id):
+                await db.barns.update_one({"id": barn_id}, {"$set": {
+                    "dunning_restricted": False, "dunning_read_only": False, "dunning_stage": STAGE_NONE}})
+            return {"changed": True, "old_stage": old_stage, "new_stage": STAGE_NONE}
 
     if new_stage != old_stage:
         email_key = email_key_for_stage(new_stage)
@@ -1576,6 +1606,12 @@ async def sync_dunning_state(
         await settle_if_paid(db, subscription_id, now=now)
 
     return {"changed": new_stage != old_stage or bool(set_doc), "old_stage": old_stage, "new_stage": new_stage}
+
+
+async def _stage_now(db, subscription_id: str) -> str:
+    """The subscription's stage as stored at this moment."""
+    row = await db.subscriptions.find_one({"stripe_subscription_id": subscription_id}, {"_id": 0, "dunning_stage": 1})
+    return (row or {}).get("dunning_stage") or STAGE_NONE
 
 
 async def run_dunning_tick(db) -> Dict[str, Any]:
