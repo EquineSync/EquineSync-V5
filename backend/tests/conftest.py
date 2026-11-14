@@ -122,6 +122,9 @@ TEST_ENV_DEFAULTS = {
     "DISABLE_RETENTION_JOB": "true",
     "DISABLE_COMMUNITY_HELP_ESCALATION": "true",
     "DISABLE_SALE_ARRIVAL_SWEEP": "true",   # tests run the sweep themselves; a background pass would race them
+    # Same: with HLC_FEATURES=merge_moves_records on in a test, a pass every minute claims an open merge run for
+    # CLAIM_SECONDS, and the test's own /continue calls get the run back unworked (core/horse_merge_run.advance).
+    "DISABLE_HORSE_MERGE_SWEEP": "true",
     "DISABLE_RIDER_HEALTH_PURGE_RETRY": "true",  # same: it would change deleted test accounts mid-run
     "DISABLE_DELETION_REMOVAL_RETRY": "true",    # same
     # Inline AI originals now require explicit encrypted custody before dispatch.
