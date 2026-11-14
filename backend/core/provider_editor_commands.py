@@ -71,22 +71,33 @@ def register_create(router,db,get_current_user,adapter,model,callback):
             if await db[care.COLLECTION].find_one({'provider_user_id':user['id'],'horse_id':body.horse_id,'kind':body.kind,'active':True}):raise HTTPException(409,'An active schedule already exists for this horse and care type.')
     async def execute(body,request,user,context,base,request_id):
         from core import outbound_invites
-        try:
-            await preflight(body,user,context,base)   # its limit check only reads
-            token=active_command.set({'id':version([user['id'],adapter,request_id]),'request_id':request_id})
-            try:
-                result=await callback(body,request,user)
-                return {'id':result['id'],'status':result.get('status','saved')}   # P2: no mail result for a client request
-            finally:active_command.reset(token)
-        except outbound_invites.LimitReached as refusal:
-            # R1: the mail limit was spent after the framework's own preflight, so this re-run's check, or the spend in
-            # create_request (before the address is looked up or the request written), refused. Nothing was saved: the
-            # receipt reads as refused with the limit's fixed words, never held (core/editor_commands
-            # RELEASED_WORKSPACE_ADAPTERS). Only a client request spends; no other adapter here can raise it.
+        def not_applied(refusal):
+            # Nothing was saved: the receipt reads as refused with the refusal's fixed words, never held
+            # (core/editor_commands RELEASED_WORKSPACE_ADAPTERS holds provider_client_editor only).
             from core.editor_commands import ModuleActionNotApplied
             from core.tenancy import resolve_barn_id
-            raise ModuleActionNotApplied({'actor_id':user['id'],'barn_id':resolve_barn_id(user),'request_id':request_id,
-                'action':'create','subject_id':context['subject_id'],'target_id':None,'effect':'not_recorded'},refusal.detail) from refusal
+            return ModuleActionNotApplied({'actor_id':user['id'],'barn_id':resolve_barn_id(user),'request_id':request_id,
+                'action':'create','subject_id':context['subject_id'],'target_id':None,'effect':'not_recorded'},refusal.detail)
+        try:
+            await preflight(body,user,context,base)
+        except outbound_invites.LimitReached as refusal:
+            # R1: the mail limit was spent after the framework's own preflight; this re-run's check refused.
+            raise not_applied(refusal) from refusal
+        except HTTPException as refusal:
+            # A client request's preflight only reads and refuses with fixed words that name no one (a pending duplicate,
+            # the provider's own address, a changed source), so a refusal on this re-run saved nothing, as
+            # routes/invites.register_invite_action releases its own. Another adapter's refusal stays as it was.
+            if adapter=='provider_client_editor' and 400<=refusal.status_code<500:raise not_applied(refusal) from refusal
+            raise
+        token=active_command.set({'id':version([user['id'],adapter,request_id]),'request_id':request_id})
+        try:
+            result=await callback(body,request,user)
+            return {'id':result['id'],'status':result.get('status','saved')}   # P2: no mail result for a client request
+        except outbound_invites.LimitReached as refusal:
+            # R1: create_request's spend refused, before the address is looked up or the request written. Only a client
+            # request spends; no other adapter here can raise it.
+            raise not_applied(refusal) from refusal
+        finally:active_command.reset(token)
     async def reconcile(user,context,receipt):
         row=await db[COLLECTIONS[adapter]].find_one({'id':version([user['id'],adapter,receipt['request_id']]),'provider_user_id':user['id']})
         if not row:return None
