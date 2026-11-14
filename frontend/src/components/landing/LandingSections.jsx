@@ -1,11 +1,10 @@
 // The body of the public landing page: what the company stands for, the
-// product working, everything it covers, how it differs, and why it exists.
+// product working, everything it covers, and how it differs.
 // Words come from lib/landingContent.js; this file is layout only.
 import React from "react";
-import { Link } from "react-router-dom";
-import { ArrowRight, BookOpen, Check, Eye, HeartHandshake, WifiOff, X } from "lucide-react";
+import { BookOpen, Check, Eye, HeartHandshake, WifiOff, X } from "lucide-react";
 import {
-  DIFFERENCES, FEATURE_GROUPS, FOUNDER_TEASER, PRINCIPLES, SHOWCASE_NOTE,
+  DIFFERENCES, FEATURE_GROUPS, PRINCIPLES, SHOWCASE_NOTE,
 } from "../../lib/landingContent";
 import { BrowserFrame, PhoneFrame } from "./DeviceFrame";
 import heroJpg from "../../assets/landing/hero.jpg";
@@ -228,26 +227,6 @@ export function LandingDifferences() {
             </div>
           ))}
         </div>
-      </div>
-    </section>
-  );
-}
-
-export function LandingFounderNote() {
-  return (
-    <section className="border-b border-equine-hairline bg-equine-tertiary text-equine-ink" data-testid="landing-founder-note">
-      <div className="max-w-4xl mx-auto px-6 md:px-12 py-20 md:py-24">
-        <div className={EYEBROW_LIGHT}>{FOUNDER_TEASER.eyebrow}</div>
-        <h2 className="es-hero text-4xl md:text-5xl text-equine-ink">{FOUNDER_TEASER.title}</h2>
-        <p className="mt-6 text-base md:text-lg leading-relaxed text-equine-inkMuted">{FOUNDER_TEASER.body}</p>
-        <Link
-          to="/our-story"
-          className="group mt-8 inline-flex items-center gap-2 rounded-full bg-equine-navy px-7 py-3.5 text-[14px] tracking-wide font-medium text-white hover:bg-equine-navyDeep transition-colors"
-          data-testid="landing-our-story-link"
-        >
-          {FOUNDER_TEASER.link}
-          <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" aria-hidden="true" />
-        </Link>
       </div>
     </section>
   );

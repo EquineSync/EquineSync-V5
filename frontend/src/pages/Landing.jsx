@@ -13,7 +13,7 @@ import { PUBLIC_CAPABILITY_MATRIX } from "../lib/businessWorkflow";
 import { HERO_FEATURES } from "../lib/landingContent";
 import { PhoneFrame } from "../components/landing/DeviceFrame";
 import {
-  HERO_CAPTURE, LandingDifferences, LandingFeatures, LandingFounderNote, LandingPrinciples, LandingShowcase,
+  HERO_CAPTURE, LandingDifferences, LandingFeatures, LandingPrinciples, LandingShowcase,
 } from "../components/landing/LandingSections";
 import ownerJpg from "../assets/landing/owner.jpg";
 import ownerWebp from "../assets/landing/owner.webp";
@@ -42,14 +42,14 @@ const ROLE_CARDS = [
   {
     id: "service_provider",
     label: "Service Provider",
-    blurb: "Create a reviewed profile for vet, farrier, bodywork, and care services with scoped client access.",
+    blurb: "Create a profile for vet, farrier, bodywork, and care services with scoped client access.",
     image: providerJpg,
     imageWebp: providerWebp,
   },
   {
     id: "trainer",
     label: "Trainer",
-    blurb: "Start with reviewed trainer intake, assigned-horse visibility, training notes, plans, and lesson workflows.",
+    blurb: "Start with trainer intake, assigned-horse visibility, training notes, plans, and lesson workflows.",
     image: trainerJpg,
     imageWebp: trainerWebp,
   },
@@ -313,13 +313,6 @@ export default function Landing() {
           >
             How it works
           </a>
-          <Link
-            to="/our-story"
-            className="hidden md:inline text-[13px] tracking-wide text-white/70 hover:text-white transition-colors"
-            data-testid="nav-our-story"
-          >
-            Our story
-          </Link>
           <a
             href="#pricing"
             className="hidden sm:inline text-[13px] tracking-wide text-white/70 hover:text-white transition-colors"
@@ -427,7 +420,6 @@ export default function Landing() {
       <LandingShowcase />
       <LandingFeatures />
       <LandingDifferences />
-      <LandingFounderNote />
 
       {/* Public capability matrix */}
       <section className="border-b border-white/10 bg-equine-navyDeep text-white">
@@ -704,7 +696,6 @@ export default function Landing() {
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-[12px] tracking-wide text-white/65">
           <div>© EquineSync · Built by horse owners and equestrians for the people and facilities who care for horses</div>
           <div className="flex gap-6">
-            <Link to="/our-story" className="hover:text-white transition-colors" data-testid="footer-our-story">Our story</Link>
             <Link to="/login" className="hover:text-white transition-colors" data-testid="footer-signin">Sign in</Link>
             <button onClick={() => goToEnrollment()} className="hover:text-white transition-colors" data-testid="footer-join">Join</button>
           </div>

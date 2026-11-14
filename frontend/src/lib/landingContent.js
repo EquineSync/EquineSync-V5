@@ -1,4 +1,5 @@
-// Copy for the public landing page and the founder's story.
+// Copy for the public landing page. (The founder's story is held until the
+// founder has drafted it; that text is on branch claude/founder-story-page.)
 //
 // It lives here, apart from the JSX, for two reasons. The backend copy guards
 // (backend/tests/test_landing_horse_passport_copy.py) read these words as text
@@ -146,7 +147,7 @@ export const FEATURE_GROUPS = [
     points: [
       "Providers see only the horses they have been granted",
       "Visits prepared in advance, results recorded per horse",
-      "Reviewed public profiles that clients can find and book",
+      "Public profiles that clients can find and book",
     ],
   },
   {
@@ -199,52 +200,3 @@ export const FEATURE_GROUPS = [
 // "See it work". Each item is a real screen of a sample barn, never a mock-up
 // (FF-45-R004: a demonstration says plainly that its data is synthetic).
 export const SHOWCASE_NOTE = "Every screen here is EquineSync itself, showing a sample barn. The people and horses are not real.";
-
-// The founder's story (told to us 11 Nov 2026). Every fact here is the
-// founder's. Nothing is added: no name, date, number or scene, no "first", and
-// nothing about other owners or about what the horses' previous keepers knew.
-// The only words that are ours join one fact to the next. An independent
-// review of 571868ed found earlier wording that went further than that, and it
-// was removed. The text is still the founder's to approve.
-export const FOUNDER_TEASER = {
-  // No brand name here: the eyebrow style is uppercase, and the name is never
-  // set in capitals.
-  eyebrow: "Why we built it",
-  title: "Three horses, and what each of them needed.",
-  body: "Two were bought sight unseen and were not the horses described. The third, an off-the-track Thoroughbred who had earned six figures racing, arrived with a Coggins and a travel approval, and nothing else. Reconstructing what each of them needed is where EquineSync began.",
-  link: "Read the founder's story",
-};
-
-export const FOUNDER_STORY = {
-  eyebrow: "Our story",
-  title: ["Three horses, and ", "what each of them needed", "."],
-  intro: "EquineSync started with three horses, and with the work of reconstructing what each of them needed.",
-  sections: [
-    {
-      heading: "Two horses, bought sight unseen",
-      paragraphs: [
-        "We bought two horses sight unseen. Neither turned out to be the horse that had been described to us.",
-      ],
-    },
-    {
-      heading: "A six-figure racehorse, a Coggins and a travel approval",
-      paragraphs: [
-        "Then we bought a third: an off-the-track Thoroughbred who had earned six figures racing.",
-        "Despite that record, the horse arrived with a Coggins and a travel approval. Nothing else.",
-      ],
-    },
-    {
-      heading: "Reconstructing what each horse needed",
-      paragraphs: [
-        "We reconstructed their training. We reconstructed what each of them needed for shoeing and for diet. We learned what they wanted, what they liked, and what kind of living situation suited each of them best.",
-        "Today all three are ridden daily, by me, by my daughter or by our trainer.",
-        "That experience is why I built EquineSync.",
-      ],
-    },
-  ],
-  // The band under the story is the company speaking, not the founder: its
-  // cards are product copy. The intro restates the aims the founder gave.
-  beliefsHeading: "What EquineSync stands for",
-  beliefsIntro: "More openness and better communication between a horse's owner and the barn, trainer and care providers who look after it. The horse first. The horse's story and record kept intact. A product that holds up in real barn life.",
-  signature: "Founder, EquineSync",
-};

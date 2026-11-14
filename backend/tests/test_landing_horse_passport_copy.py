@@ -1,4 +1,4 @@
-"""Copy guardrails for the public landing page and the founder's story.
+"""Copy guardrails for the public landing page.
 
 Rewritten 11 Nov 2026 with the page itself. The founder's direction that day:
 the landing page leads with the product and its features, states what the
@@ -7,6 +7,10 @@ the horse's story kept intact, built for real barn life), shows the product
 working, and tells the founder's story on its own page. Marketing copy is
 written against the build plan, on the assumption that everything in it is
 available.
+
+The founder's story is held (founder, 14 Nov 2026: "place founder story on hold
+until I can fully draft"). The page ships without it, and a test below keeps
+the page from linking to a story page that is not there.
 
 What stays guarded, as before: the horse ledger and horse passport are named;
 the sign-up boundary is stated exactly; no line claims a gated capability "is
@@ -21,7 +25,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "frontend" / "src"
 LANDING = SRC / "pages" / "Landing.jsx"
-STORY = SRC / "pages" / "OurStory.jsx"
 SECTIONS = SRC / "components" / "landing" / "LandingSections.jsx"
 CONTENT = SRC / "lib" / "landingContent.js"
 APP = SRC / "App.js"
@@ -42,7 +45,7 @@ def _rendered(path: Path) -> str:
 
 
 def _public_copy() -> str:
-    return " ".join(_rendered(path) for path in (LANDING, SECTIONS, CONTENT, STORY))
+    return " ".join(_rendered(path) for path in (LANDING, SECTIONS, CONTENT))
 
 
 def test_landing_hero_leads_with_the_product_and_names_the_ledger_and_passport():
@@ -85,37 +88,16 @@ def test_product_captures_say_their_data_is_a_sample():
     assert "SHOWCASE_NOTE" in SECTIONS.read_text(encoding="utf-8")
 
 
-def test_founder_story_has_its_own_page_and_keeps_to_the_facts_given():
-    assert '<Route path="/our-story" element={<OurStory />} />' in APP.read_text(encoding="utf-8")
-    assert 'to="/our-story"' in LANDING.read_text(encoding="utf-8")
-
-    story = _rendered(CONTENT)
-    for phrase in [
-        "sight unseen",
-        "Neither turned out to be the horse that had been described to us.",
-        "an off-the-track Thoroughbred who had earned six figures racing",
-        "arrived with a Coggins and a travel approval. Nothing else.",
-        "We reconstructed their training.",
-        "Today all three are ridden daily, by me, by my daughter or by our trainer.",
-        "That experience is why I built EquineSync.",
-    ]:
-        assert phrase in story
-
-    # The independent review of 571868ed found wording that went past what the
-    # founder said. None of it may come back: no "first", no claim about other
-    # owners, no span of years, no invented scene or document count.
-    for invented in [
-        "our first two horses",
-        "Plenty of horse owners",
-        "not an unusual story",
-        "years of careful",
-        "two pieces of paper",
-        "No feed chart",
-        "That knowledge existed",
-        "barn aisle",
-        "questions nobody could answer",
-    ]:
-        assert invented not in story
+def test_founder_story_is_held_until_the_founder_has_written_it():
+    # Founder, 14 Nov 2026: the story waits until they have drafted it
+    # themselves. Until then there is no story page, so nothing on the public
+    # pages may link to one or carry story text. Remove this test in the change
+    # that brings the story back.
+    assert "/our-story" not in APP.read_text(encoding="utf-8")
+    assert not (SRC / "pages" / "OurStory.jsx").exists()
+    public = _public_copy()
+    for held in ["/our-story", "Our story", "FOUNDER_STORY", "FOUNDER_TEASER", "sight unseen", "Coggins"]:
+        assert held not in public
 
 
 def test_landing_keeps_the_signup_boundary():

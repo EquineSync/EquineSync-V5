@@ -2,11 +2,10 @@ import React from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import {
-  LandingDifferences, LandingFeatures, LandingFounderNote, LandingPrinciples, LandingShowcase,
+  LandingDifferences, LandingFeatures, LandingPrinciples, LandingShowcase,
 } from "../components/landing/LandingSections";
 import { PhoneFrame } from "../components/landing/DeviceFrame";
-import OurStory from "./OurStory";
-import { DIFFERENCES, FEATURE_GROUPS, FOUNDER_STORY, PRINCIPLES } from "../lib/landingContent";
+import { DIFFERENCES, FEATURE_GROUPS, PRINCIPLES } from "../lib/landingContent";
 
 jest.mock("../components/Logo", () => ({ Logo: () => <span>EquineSync</span> }));
 
@@ -102,24 +101,4 @@ test("every loop in the showcase has its own button name", () => {
 test("a capture that is only a still has no pause button", () => {
   render(<PhoneFrame still="still.jpg" alt="A capture" />);
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
-});
-
-test("the founder note links to the story page", () => {
-  page(<LandingFounderNote />);
-  expect(screen.getByTestId("landing-our-story-link")).toHaveAttribute("href", "/our-story");
-});
-
-test("the story page tells the story, restates the principles and signs off", () => {
-  page(<OurStory />);
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Three horses, and what each of them needed.");
-  FOUNDER_STORY.sections.forEach((section) => {
-    expect(screen.getByRole("heading", { level: 2, name: section.heading })).toBeInTheDocument();
-    section.paragraphs.forEach((paragraph) => expect(screen.getByText(paragraph)).toBeInTheDocument());
-  });
-  PRINCIPLES.forEach((principle) => expect(screen.getByTestId(`story-principle-${principle.id}`)).toHaveTextContent(principle.title));
-  expect(screen.getByTestId("story-signature")).toHaveTextContent("Founder, EquineSync");
-  // The signature closes the founder's own words; the band below is the company's.
-  expect(screen.getByRole("article")).toContainElement(screen.getByTestId("story-signature"));
-  expect(screen.getByTestId("story-join-cta")).toHaveAttribute("href", "/enroll");
-  expect(document.title).toBe("Our story | EquineSync");
 });

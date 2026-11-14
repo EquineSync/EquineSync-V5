@@ -18,7 +18,6 @@ import LoginRedirect from "./components/LoginRedirect";
 import Landing from "./pages/Landing";
 import Signup from "./pages/Signup";
 import LegalPage from "./pages/LegalPage";
-import OurStory from "./pages/OurStory";
 import Enrollment from "./pages/Enrollment";
 import Forbidden from "./pages/Forbidden";
 import Horses from "./pages/Horses";
@@ -325,7 +324,6 @@ function App() {
             <Route path="/signup" element={<Signup />} />
             <Route path="/signup/success" element={<Navigate to="/billing/success" replace />} />
             <Route path="/login" element={<Login />} />
-            <Route path="/our-story" element={<OurStory />} />
             <Route path="/terms" element={<LegalPage doc="terms" />} />
             <Route path="/privacy" element={<LegalPage doc="privacy" />} />
             <Route path="/accept-invite" element={<AcceptInvite />} />
