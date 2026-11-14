@@ -383,7 +383,7 @@ def test_a_person_who_paid_and_is_still_not_confirmed_is_sent_to_support_and_sup
         assert "support@equine-sync.com" in stuck.json()["detail"]["message"] and len(w.stripe.made) == 1
     with caplog.at_level("ERROR", logger=checkout_in_flight.logger.name):
         _scenario(check, monkeypatch)
-    assert any("was paid and has had no subscription stored" in r.getMessage() and TRAINER["barn_id"] in r.getMessage()
+    assert any("was completed and has had no subscription stored" in r.getMessage() and TRAINER["barn_id"] in r.getMessage()
                for r in caplog.records)
 
 
