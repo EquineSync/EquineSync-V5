@@ -214,6 +214,97 @@ def test_a_paid_checkout_whose_webhook_was_processed_no_longer_holds_the_account
     _scenario(check, monkeypatch)
 
 
+def test_a_plan_stored_while_the_request_was_reading_stripe_is_not_sold_a_second_trial(monkeypatch):
+    """Independent review, 14 Nov 2026. The route counts the account's plans (for the trial), then reads the session
+    in flight from Stripe. The webhook of the payment just made can store the plan between the two: the guard then
+    finds the session complete with its plan stored and lets the request go on, with a trial decided before the plan
+    existed. The original fault, in a window one Stripe read wide: just when someone back from the success page
+    presses again."""
+    async def check(w):
+        first = await w.press(TRAINER)
+        session_id = first.json()["session_id"]
+        assert first.json()["trial_days"] == S.TRIAL_DAYS
+        w.stripe.pay(session_id)
+        real = checkout_in_flight.in_flight
+
+        async def the_webhook_lands_first(*args, **kwargs):
+            await w.webhook(session_id)      # after the route counted the account's plans, before Stripe is read
+            return await real(*args, **kwargs)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(checkout_in_flight, "in_flight", the_webhook_lands_first)
+            again = await w.press(TRAINER)
+        assert again.status_code == 409 and again.json()["detail"] == checkout_in_flight.JUST_CONFIRMED, again.text
+        assert w.stripe.made == [session_id]                           # no second session, with or without a trial
+        assert await w.memory("person", TRAINER["id"]) is None and await w.memory("account", TRAINER["barn_id"]) is None
+        assert await w.db.subscriptions.count_documents({"barn_id": TRAINER["barn_id"]}) == 1
+    _scenario(check, monkeypatch)
+
+
+def test_another_manager_is_not_told_the_checkout_being_confirmed_was_theirs(monkeypatch, caplog):
+    """One manager paid; the webhook has not landed. The other manager is refused too, in words that are true for
+    someone who paid nothing, at once and after ten minutes."""
+    async def check(w):
+        first = await w.press(MANAGER_A, "starter_barn")
+        w.stripe.pay(first.json()["session_id"])
+        payer, other = await w.press(MANAGER_A, "starter_barn"), await w.press(MANAGER_B, "starter_barn")
+        assert payer.status_code == 409 and payer.json()["detail"] == checkout_in_flight.CONFIRMING
+        assert other.status_code == 409 and other.json()["detail"] == checkout_in_flight.CONFIRMING_FOR_ACCOUNT
+        long_ago = (datetime.now(timezone.utc) - checkout_in_flight.STUCK_AFTER - timedelta(minutes=1)).isoformat()
+        await w.db[checkout_in_flight.COLLECTION].update_many({}, {"$set": {"complete_seen_at": long_ago}})
+        payer, other = await w.press(MANAGER_A, "starter_barn"), await w.press(MANAGER_B, "starter_barn")
+        assert payer.json()["detail"] == checkout_in_flight.NOT_CONFIRMED
+        assert other.json()["detail"] == checkout_in_flight.NOT_CONFIRMED_FOR_ACCOUNT
+        assert len(w.stripe.made) == 1
+    _scenario(check, monkeypatch)
+
+
+def test_the_loser_of_the_race_whose_own_session_cannot_be_expired_is_refused_and_the_session_is_named(monkeypatch, caplog):
+    """The loser made a session at Stripe and could not take it back. It answers 503, never the winner's checkout,
+    and the session it left open, which nothing remembers, is logged as an error by its id."""
+    async def check(w):
+        real, state = checkout_in_flight.remember, {}
+
+        async def the_other_tab_gets_there_first(db, **kwargs):
+            if not state:
+                state["first"] = True
+                state["winner"] = await w.press(TRAINER)
+                w.stripe.fail_expire = True
+            return await real(db, **kwargs)
+        monkeypatch.setattr(checkout_in_flight, "remember", the_other_tab_gets_there_first)
+        with caplog.at_level("ERROR", logger=checkout_in_flight.logger.name):
+            loser = await w.press(TRAINER)
+        winner = state["winner"].json()["session_id"]
+        assert loser.status_code == 503 and loser.json()["detail"] == checkout_in_flight.UNREADABLE
+        stray = [sid for sid in w.stripe.made if sid != winner]
+        assert len(stray) == 1 and sorted(w.stripe.open_ones()) == sorted([winner, stray[0]])
+        assert (await w.memory("person", TRAINER["id"]))["session_id"] == winner
+        assert any(stray[0] in record.getMessage() and "NOT remembered" in record.getMessage() for record in caplog.records)
+    _scenario(check, monkeypatch)
+
+
+def test_a_webhook_whose_clear_fails_still_stores_the_plan_and_the_next_press_clears_it(monkeypatch, caplog):
+    """The clear is never a reason to fail the event: the plan is stored, the failure is logged, and the checkout
+    route clears the memory itself when it next finds the session complete with its plan stored."""
+    async def check(w):
+        first = await w.press(TRAINER)
+        session_id = first.json()["session_id"]
+        plan_id = w.stripe.pay(session_id)
+        real = checkout_in_flight.forget
+
+        async def cannot_clear(*_args, **_kwargs):
+            raise ConnectionError("the store did not answer")
+        with pytest.MonkeyPatch.context() as patch, caplog.at_level("ERROR"):
+            patch.setattr(checkout_in_flight, "forget", cannot_clear)
+            await w.webhook(session_id)                                   # asserts the event answered 200
+        assert await w.db.subscriptions.count_documents({"stripe_subscription_id": plan_id}) == 1
+        assert (await w.memory("person", TRAINER["id"]))["session_id"] == session_id
+        assert any("could not be cleared" in record.getMessage() for record in caplog.records)
+        assert checkout_in_flight.forget is real
+        await w.press(TRAINER, cycle="annual")
+        assert (await w.memory("person", TRAINER["id"]) or {}).get("session_id") != session_id
+    _scenario(check, monkeypatch)
+
+
 def test_an_expired_checkout_is_replaced(monkeypatch):
     async def check(w):
         first = await w.press(TRAINER)
@@ -465,13 +556,34 @@ def test_an_open_checkout_is_handed_back_only_to_the_person_who_opened_it(monkey
     first manager may be paying on it, so it is not expired); once it is old it is expired and replaced."""
     async def check(w):
         first = await w.press(MANAGER_B, "starter_barn")
+        window = checkout_in_flight.OTHERS_OPEN_FOR             # the one place the 30 minutes are written
+        whole = int(window.total_seconds() // 60)
+
+        async def opened(ago):
+            await w.db[checkout_in_flight.COLLECTION].update_many(
+                {"session_id": first.json()["session_id"]},
+                {"$set": {"created_at": (datetime.now(timezone.utc) - ago).isoformat()}})
+        # Lead, 14 Nov 2026: the refusal says when they can start one, and names no other person.
         other = await w.press(MANAGER_A, "starter_barn")
-        assert other.status_code == 409 and other.json()["detail"] == checkout_in_flight.ANOTHER_OPEN
+        said = other.json()["detail"]
+        assert other.status_code == 409 and said["code"] == "checkout_already_open"
+        assert said["message"] == ("A checkout is already open for this account. If it is not finished, a new one can "
+                                   f"be started here in about {whole} minutes.") and said["retry_after_seconds"] == whole * 60
+        assert MANAGER_B["id"] not in str(said) and MANAGER_B["email"] not in str(said)
+        # Just inside the window: still refused, and the time left is said.
+        await opened(window - timedelta(seconds=30))
+        nearly = await w.press(MANAGER_A, "starter_barn")
+        assert nearly.status_code == 409 and nearly.json()["detail"]["message"].endswith("in about 1 minute.")
         assert w.stripe.open_ones() == [first.json()["session_id"]] and len(w.stripe.made) == 1
-        long_ago = (datetime.now(timezone.utc) - checkout_in_flight.OTHERS_OPEN_FOR - timedelta(seconds=1)).isoformat()
-        await w.db[checkout_in_flight.COLLECTION].update_many({"session_id": first.json()["session_id"]},
-                                                              {"$set": {"created_at": long_ago}})
+        # Just past it: the old session is expired at Stripe before the new one is made. If it cannot be expired,
+        # nothing is made.
+        await opened(window + timedelta(seconds=1))
+        w.stripe.fail_expire = True
+        refused = await w.press(MANAGER_A, "starter_barn")
+        assert refused.status_code == 503 and len(w.stripe.made) == 1
+        w.stripe.fail_expire = False
         later = await w.press(MANAGER_A, "starter_barn")
+        assert w.stripe.sessions[first.json()["session_id"]]["status"] == "expired"
         assert later.status_code == 200 and later.json()["session_id"] != first.json()["session_id"]
         assert w.stripe.open_ones() == [later.json()["session_id"]]
         assert w.stripe.sessions[later.json()["session_id"]]["params"]["metadata"]["owner_user_id"] == MANAGER_A["id"]

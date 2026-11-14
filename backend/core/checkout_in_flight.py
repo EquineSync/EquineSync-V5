@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -67,6 +68,24 @@ NOT_CONFIRMED = {
     "code": "checkout_not_confirmed",
     "message": "Your checkout was completed, but we have not been able to confirm it yet. You do not need to do it "
                "again. Contact support@equine-sync.com and we will put it right.",
+}
+# The same two refusals for someone who did not open that checkout (another manager of the account): it is not
+# "their" checkout, and they have nothing to do again (independent review, 14 Nov 2026). Same codes.
+CONFIRMING_FOR_ACCOUNT = {
+    "code": "checkout_being_confirmed",
+    "message": "A checkout for this account is being confirmed. This usually takes a few seconds. Refresh this page "
+               "in a moment.",
+}
+NOT_CONFIRMED_FOR_ACCOUNT = {
+    "code": "checkout_not_confirmed",
+    "message": "A checkout for this account was completed, but we have not been able to confirm it yet. Please do "
+               "not pay again. Contact support@equine-sync.com and we will put it right.",
+}
+# A plan was stored for the account while this request was reading Stripe: what the request decided (its trial) was
+# decided before that. Said to whoever pressed, payer or not.
+JUST_CONFIRMED = {
+    "code": "checkout_plan_just_confirmed",
+    "message": "A plan for this account has just been confirmed. Refresh this page to see it.",
 }
 ANOTHER_OPEN = {
     "code": "checkout_already_open",
@@ -100,6 +119,20 @@ def _older_than(stamp: Any, age: timedelta) -> bool:
         return _now() - datetime.fromisoformat(str(stamp).replace("Z", "+00:00")) >= age
     except Exception:
         return True
+
+
+def others_open(memory: Dict[str, Any]) -> Dict[str, Any]:
+    """The refusal for another person's open session on this account, while it is recent: it says when a new one
+    can be started here, not only that one is open (lead, 14 Nov 2026). It names no one. The time is given as
+    minutes from now, which is true in any time zone; the same number of seconds rides in the detail."""
+    try:
+        opened = datetime.fromisoformat(str(memory.get("created_at")).replace("Z", "+00:00"))
+        minutes = max(1, math.ceil((opened + OTHERS_OPEN_FOR - _now()).total_seconds() / 60))
+    except Exception:
+        minutes = math.ceil(OTHERS_OPEN_FOR.total_seconds() / 60)
+    return {"code": ANOTHER_OPEN["code"], "retry_after_seconds": minutes * 60,
+            "message": "A checkout is already open for this account. If it is not finished, a new one can be started "
+                       f"here in about {minutes} minute{'' if minutes == 1 else 's'}."}
 
 
 def _key(holder: str, holder_id: str) -> str:
@@ -144,10 +177,10 @@ async def _write_where_empty(db, memory: Dict[str, Any]) -> Dict[str, bool]:
     return landed
 
 
-async def _refuse_unconfirmed(db, memory: Dict[str, Any], plan_id: Optional[str]) -> None:
+async def _refuse_unconfirmed(db, memory: Dict[str, Any], plan_id: Optional[str], *, mine: bool) -> None:
     """Completed, and its subscription is not stored yet. The first time this is seen is stamped on the memory, with
     the subscription Stripe made for it; from ``STUCK_AFTER`` after that the person is sent to support and the
-    admin alert lists them."""
+    admin alert lists them. ``mine``: whether the person asking opened that checkout; the words differ."""
     session_id = memory["session_id"]
     seen = memory.get("complete_seen_at")
     if not seen:
@@ -158,8 +191,8 @@ async def _refuse_unconfirmed(db, memory: Dict[str, Any], plan_id: Optional[str]
         logger.error("checkout: session %s for account %s (user %s) was completed and has had no subscription stored "
                      "for over %d minutes; its webhook has not been processed", session_id, memory.get("account_id"),
                      memory.get("user_id"), STUCK_AFTER.total_seconds() // 60)
-        raise HTTPException(409, dict(NOT_CONFIRMED))
-    raise HTTPException(409, dict(CONFIRMING))
+        raise HTTPException(409, dict(NOT_CONFIRMED if mine else NOT_CONFIRMED_FOR_ACCOUNT))
+    raise HTTPException(409, dict(CONFIRMING if mine else CONFIRMING_FOR_ACCOUNT))
 
 
 async def _expire(client, session_id: str) -> None:
@@ -212,7 +245,7 @@ async def in_flight(db, client, *, user: Dict[str, Any], account: Dict[str, Any]
     # A refusal first: nothing is handed back or expired while a checkout is being confirmed for this account or
     # this person, whichever of them remembers it.
     for memory, plan_id in unconfirmed:
-        await _refuse_unconfirmed(db, memory, plan_id)
+        await _refuse_unconfirmed(db, memory, plan_id, mine=memory.get("user_id") == user["id"])
     held = None
     for found in opened:
         memory, session_id = found["memory"], found["memory"]["session_id"]
@@ -223,7 +256,7 @@ async def in_flight(db, client, *, user: Dict[str, Any], account: Dict[str, Any]
         if not replace or (not mine and not _older_than(memory.get("created_at"), OTHERS_OPEN_FOR)):
             # Another person's recent session on this account: they may be paying on it, and handing it over would
             # make them the buyer of a plan this person paid for. Or this request may not replace anything.
-            raise HTTPException(409, dict(ANOTHER_OPEN))
+            raise HTTPException(409, dict(ANOTHER_OPEN) if mine else others_open(memory))
         await _expire(client, session_id)
         await forget(db, session_id)
     if held is None:
