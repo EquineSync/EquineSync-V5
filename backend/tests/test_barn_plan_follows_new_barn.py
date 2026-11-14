@@ -1667,6 +1667,46 @@ def test_a_move_whose_audit_row_was_written_and_whose_stamp_was_lost_gets_no_sec
     _scenario(check, monkeypatch)
 
 
+class _AuditLogUnreadable:
+    """The database, with an audit log that cannot be read."""
+    def __init__(self, db):
+        self._db = db
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    def __getitem__(self, name):
+        return self._db[name]
+
+    @property
+    def audit_log(self):
+        class _Unreadable:
+            async def find_one(self, *_args, **_kwargs):
+                raise ConnectionError("the store did not answer")
+        return _Unreadable()
+
+
+def test_a_move_whose_audit_lookup_fails_gives_the_claim_back(monkeypatch):
+    """CodeRabbit, 14 Nov 2026. The look for an existing audit row came after the claim and outside the guard that
+    gives the claim back: when it failed, the row stayed claimed, and the next call skipped it for ten minutes."""
+    async def check(w):
+        _params, sub_id = await w.buy()
+        await w.create_barn()
+        row = {"stripe_subscription_id": sub_id}
+        await w.db.audit_log.delete_many({"action": barn_plan.AUDIT_ACTION})
+        await w.db.subscriptions.update_one(row, {"$set": {"plan_move_audited_at": None},
+                                                  "$unset": {"plan_move_audit_claimed_at": ""}})
+        with pytest.raises(ConnectionError):
+            await barn_plan.after_commit(_AuditLogUnreadable(w.db), {"owner_user_id": OWNER, "moved": []})
+        stored = await w.db.subscriptions.find_one(row)
+        assert "plan_move_audit_claimed_at" not in stored and not stored.get("plan_move_audited_at")
+        # So the very next call audits it, with no wait.
+        await barn_plan.after_commit(w.db, {"owner_user_id": OWNER, "moved": []})
+        assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
+        assert (await w.db.subscriptions.find_one(row))["plan_move_audited_at"]
+    _scenario(check, monkeypatch)
+
+
 def _app_barn_owner(client, db, status="trialing"):
     """A barn owner made by POST /auth/signup with a barn plan in force on their own workspace, as the webhook
     writer leaves it."""

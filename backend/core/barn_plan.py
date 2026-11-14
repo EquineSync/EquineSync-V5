@@ -478,20 +478,21 @@ async def after_commit(db, outcome: Optional[Dict[str, Any]]) -> None:
             {"$set": {"plan_move_audit_claimed_at": _now()}})
         if claimed.modified_count != 1:
             continue
-        if await db.audit_log.find_one({"action": AUDIT_ACTION, "resource_id": name}, {"_id": 1}):
-            # The audit row was written and the stamp after it was lost (a crash between the two). Stamped now;
-            # written again it would be a second row for one move (CodeRabbit, 14 Nov 2026).
-            await db.subscriptions.update_one({"_id": sub["_id"]}, {"$set": {"plan_move_audited_at": _now()}})
-            continue
         try:
-            await audit.record_required(
-                action=AUDIT_ACTION, user={"id": owner_user_id}, barn_id=sub.get("barn_id"),
-                resource_type="subscription", resource_id=name, outcome="success",
-                metadata={"from_account_id": sub.get("moved_from_account_id"), "to_account_id": sub.get("barn_id"),
-                          "plan_tier_code": sub.get("plan_tier_code"), "moved_at": sub.get("moved_at"),
-                          # None when this row is being audited by a later call than the one that moved it.
-                          "rows_moved": counts},
-                _db=db)
+            # An audit row already there means it was written and the stamp after it was lost (a crash between the
+            # two): written again it would be a second row for one move (CodeRabbit, 14 Nov 2026). The look is
+            # inside the same guard as the write: if either fails the claim is given back, so the next call can
+            # audit at once and need not wait out AUDIT_CLAIM_STALE.
+            already = await db.audit_log.find_one({"action": AUDIT_ACTION, "resource_id": name}, {"_id": 1})
+            if not already:
+                await audit.record_required(
+                    action=AUDIT_ACTION, user={"id": owner_user_id}, barn_id=sub.get("barn_id"),
+                    resource_type="subscription", resource_id=name, outcome="success",
+                    metadata={"from_account_id": sub.get("moved_from_account_id"), "to_account_id": sub.get("barn_id"),
+                              "plan_tier_code": sub.get("plan_tier_code"), "moved_at": sub.get("moved_at"),
+                              # None when this row is being audited by a later call than the one that moved it.
+                              "rows_moved": counts},
+                    _db=db)
         except BaseException:
             await db.subscriptions.update_one({"_id": sub["_id"]}, {"$unset": {"plan_move_audit_claimed_at": ""}})
             raise
