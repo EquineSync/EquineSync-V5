@@ -730,6 +730,19 @@ def test_with_a_plan_in_force_choosing_another_plan_starts_no_second_subscriptio
     _scenario(check, monkeypatch)
 
 
+def test_the_page_and_the_server_say_the_one_sentence_about_a_plan_in_force():
+    """Lead, 14 Nov 2026: the sentence changes in one place once the Stripe portal's plan switching is confirmed. It
+    is said by the server (the 409) and by the Billing page (where the plan grid was); this holds the two equal."""
+    import re
+    from pathlib import Path
+    source = (Path(__file__).resolve().parents[2] / "frontend/src/lib/subscriptionBilling.js").read_text(encoding="utf-8")
+    said = re.search(r'export const PLAN_IN_FORCE_NOTE = "([^"]+)";', source)
+    assert said, "the page's sentence is no longer a plain string constant"
+    assert said.group(1) == S.PLAN_IN_FORCE["message"]
+    page = (Path(__file__).resolve().parents[2] / "frontend/src/pages/SubscriptionBilling.jsx").read_text(encoding="utf-8")
+    assert "{PLAN_IN_FORCE_NOTE}" in page and "second one cannot be started" not in page   # no second copy on the page
+
+
 def test_the_refusal_comes_before_anything_in_flight_is_touched(monkeypatch):
     """A plan is in force and an open Checkout for other terms is remembered. The guard would expire that session to
     replace it; the refusal comes first, so nothing at Stripe is expired or made for a request that is refused."""

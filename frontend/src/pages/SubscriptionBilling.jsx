@@ -51,7 +51,7 @@ import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
-  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES,
+  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE,
   SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
   isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
   CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
@@ -747,9 +747,7 @@ function SubscriptionBillingWorkspace() {
         <>
         <SectionEyebrow>Change plan</SectionEyebrow>
         <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-plan-in-force-note">
-          This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in
-          Stripe on this page. To change to a different plan, contact{" "}
-          <a href="mailto:support@equine-sync.com" className="text-equine-lavenderDeep underline">support@equine-sync.com</a>.
+          {PLAN_IN_FORCE_NOTE}
         </p>
         </>
       ) : (
