@@ -268,8 +268,9 @@ def test_active_canonical_membership_retains_current_role_without_home_profile_g
 
 @pytest.mark.parametrize("empty", [None, "", "   "], ids=["null", "empty", "spaces"])
 def test_a_membership_with_no_role_is_no_contact_and_never_carries_the_home_role(empty):
-    """Lead, 13 Nov 2026 (#1465's rule, here for horse-addressed messages): a membership with no role is not one the
-    person holds in this barn. It used to take the home role (here barn_manager, so also "barn management")."""
+    """The route offers no contact for a person whose only row in this barn has no role. (This held before the
+    rule in members() too: the route leaves such a person out before members() decides; the function test below is
+    what pins the rule.)"""
     db, client = world()
     trainer = next(row for row in db.users.rows if row["id"] == "trainer")
     trainer.update({"barn_id": "barn-2", "role": "barn_manager"})
@@ -280,6 +281,25 @@ def test_a_membership_with_no_role_is_no_contact_and_never_carries_the_home_role
                                "assignee_user_id": "trainer", "status": "scheduled"})
     contacts = {contact["user_id"]: contact for contact in preview(client)["contacts"]}
     assert "trainer" not in contacts, contacts.get("trainer")
+
+
+@pytest.mark.parametrize("empty", [None, "", "   "], ids=["null", "empty", "spaces"])
+def test_members_never_gives_a_role_less_membership_the_home_role(empty):
+    """Lead, 13 Nov 2026 (#1465's rule): members() decides who a named person is in this barn. A membership with no
+    role used to come back with the person's HOME role (``membership.get("role") or row.get("role")``); now the person
+    is not a member here at all."""
+    import asyncio
+    from core import message_recipients as recipients
+    db, _client = world()
+    trainer = next(row for row in db.users.rows if row["id"] == "trainer")
+    trainer.update({"barn_id": "barn-2", "role": "barn_manager"})
+    db.account_memberships.rows = [{"user_id": "trainer", "membership_status": "active", "account_type": "facility",
+                                    "barn_id": "barn-1", "role": empty}]
+    found = asyncio.run(recipients.members(db, "barn-1", named_ids=["trainer"], care_roles=[]))
+    assert "trainer" not in found, found.get("trainer")
+    db.account_memberships.rows[0]["role"] = " trainer "
+    found = asyncio.run(recipients.members(db, "barn-1", named_ids=["trainer"], care_roles=[]))
+    assert found["trainer"]["role"] == "trainer"                      # the role held here, never barn_manager
 
 
 def test_private_workspace_mirror_and_pending_membership_never_grant_facility_contact():
