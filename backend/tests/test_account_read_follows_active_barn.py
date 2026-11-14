@@ -157,3 +157,14 @@ def test_a_private_workspace_person_and_a_privileged_platform_reader_read_as_bef
                          "account_status": "active", "role_status": "active", "minor_status": "adult"})
     platform = client.get("/api/pulse/today", headers={"Authorization": f"Bearer {create_token('staff', 'admin', HOME)}"})
     assert platform.status_code == 200 and platform.json()["scope"]["kind"] == "platform", platform.text
+
+
+def test_a_row_for_the_active_barn_can_only_narrow_the_policy(client, isolated_app_database):
+    """A home manager whose row for the home barn is still pending review is refused the visibility policy: the
+    request's role decides who may manage it, and a row for that barn can only take that away."""
+    db = isolated_app_database
+    _seed(db)
+    db.account_memberships.insert_one({"id": "am_home_pending", "user_id": "mgr", "account_id": HOME, "barn_id": HOME,
+                                       "account_type": "facility", "source": "invite", "role": "barn_manager",
+                                       "role_status": "active", "membership_status": "pending_review"})
+    assert client.get("/api/pulse/visibility-policy", headers=_h("mgr")).status_code == 403

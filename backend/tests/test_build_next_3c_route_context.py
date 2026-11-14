@@ -223,3 +223,12 @@ def test_bn3c_pilot_routes_only_and_mutations_stay_legacy_scoped():
     assert "_active=Depends(enforce_active_facility)" in horses_src
     assert "build_task_engine_router" in server_src
     assert "account_barn_filter" not in server_src
+
+
+def test_a_request_with_no_active_barn_is_not_found_even_with_facility_rows():
+    """Lead, 13 Nov 2026: no membership row chooses a barn when the request has none (get_current_user always sets one,
+    so this is the gate's floor, not a path a person reaches)."""
+    rows = [_membership(account_id="barn_a", barn_id="barn_a"), _membership(id="am_b", account_id="barn_b", barn_id="barn_b")]
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(resolve_read_facility_barn_id(FakeDb(rows), {"id": "u_1", "role": "barn_manager", "barn_id": None}))
+    assert (exc.value.status_code, exc.value.detail) == (404, "Resource not found")
