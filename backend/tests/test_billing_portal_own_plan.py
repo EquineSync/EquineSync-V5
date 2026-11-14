@@ -34,7 +34,7 @@ DENIED = "Owner / Barn Manager access required"
 class _Stripe:
     """Records what the product asks Stripe for; answers with ids."""
     def __init__(self):
-        self.sessions, self.portals = [], []
+        self.sessions, self.portals, self.by_id = [], [], {}
         outer = self
 
         class _Customers:
@@ -44,7 +44,17 @@ class _Stripe:
         class _CheckoutSessions:
             def create(self, params=None, **_):
                 outer.sessions.append(params)
-                return {"id": f"cs_{uuid.uuid4().hex[:8]}", "url": "https://stripe.test/checkout"}
+                made = {"id": f"cs_{uuid.uuid4().hex[:8]}", "url": "https://stripe.test/checkout", "status": "open",
+                        "subscription": None}
+                outer.by_id[made["id"]] = made
+                return dict(made)
+
+            def retrieve(self, session_id, **_):     # read by the one-Checkout-in-flight guard
+                return dict(outer.by_id[session_id])
+
+            def expire(self, session_id, **_):
+                outer.by_id[session_id]["status"] = "expired"
+                return dict(outer.by_id[session_id])
 
         class _PortalSessions:
             def create(self, params=None, **_):
@@ -104,10 +114,12 @@ class _World:
         params = self.stripe.sessions[-1]
         sub_id = f"sub_{uuid.uuid4().hex[:10]}"
         self._held[sub_id] = {"status": status, "metadata": params["metadata"]}
+        session_id = bought.json()["session_id"]
+        self.stripe.by_id[session_id].update(status="complete", subscription=sub_id)     # paid
         status_code, _ = await H.process_event(self.db, {
             "id": f"evt_{uuid.uuid4().hex[:10]}", "type": "checkout.session.completed",
-            "data": {"object": {"mode": "subscription", "subscription": sub_id, "customer": params["customer"],
-                                "metadata": params["metadata"]}}})
+            "data": {"object": {"id": session_id, "mode": "subscription", "subscription": sub_id,
+                                "customer": params["customer"], "metadata": params["metadata"]}}})
         assert status_code == 200
         return sub_id
 

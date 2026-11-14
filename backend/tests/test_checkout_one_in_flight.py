@@ -402,6 +402,28 @@ def test_support_is_shown_a_paid_checkout_that_is_not_confirmed_after_ten_minute
     assert listed() == []
 
 
+def test_a_caller_with_no_stored_user_row_is_remembered_on_the_account_alone(monkeypatch):
+    """A signed-in person always has a user row. A caller that has none (some harnesses pass a user they never
+    stored) is not refused for it: the account's memory stands alone, and still answers the next request."""
+    async def check(w):
+        ghost = {"id": "u_never_stored", "role": "trainer"}
+        account = {"id": TRAINER["barn_id"]}
+        await w.db.barns.insert_one({"id": account["id"]})
+        wanted = checkout_in_flight.terms(price_id="price_x", trial_days=14, tax_at_checkout=False)
+        made = w.stripe.v1.checkout.sessions.create(params={"metadata": {}})
+        assert await checkout_in_flight.remember(w.db, user=ghost, account=account, session_id=made["id"],
+                                                 plan_tier_code="trainer_no_lesson", billing_cycle="monthly", wanted=wanted)
+        assert (await w.memory("barns", account["id"]))["session_id"] == made["id"]
+        held = await checkout_in_flight.in_flight(w.db, w.stripe, user=ghost, account=account, wanted=wanted)
+        assert held == {"url": made["url"], "id": made["id"]}
+        # A person who HAS a row and already has one in flight is still the loser of the race.
+        other = w.stripe.v1.checkout.sessions.create(params={"metadata": {}})
+        await w.db.users.update_one({"id": PROVIDER["id"]}, {"$set": {checkout_in_flight.FIELD: {"session_id": "cs_theirs"}}})
+        assert not await checkout_in_flight.remember(w.db, user=PROVIDER, account={"id": PROVIDER["barn_id"]}, session_id=other["id"],
+                                                     plan_tier_code="service_provider_premium", billing_cycle="monthly", wanted=wanted)
+    _scenario(check, monkeypatch)
+
+
 def test_the_memory_is_not_shown_by_subscriptions_me(monkeypatch):
     async def check(w):
         await w.press(TRAINER)

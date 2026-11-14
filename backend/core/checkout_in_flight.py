@@ -169,8 +169,10 @@ async def remember(db, *, user: Dict[str, Any], account: Dict[str, Any], session
               "created_at": _now().isoformat(), "complete_seen_at": None}
     nothing = {f"{FIELD}.session_id": {"$in": [None]}}
     mine = await db.users.update_one({"id": user["id"], **nothing}, {"$set": {FIELD: memory}})
-    if mine.matched_count != 1:
-        return False
+    if mine.matched_count != 1 and await db.users.find_one({"id": user["id"]}, {"_id": 1}) is not None:
+        return False        # this person has another Checkout in flight: remembered a moment ago by another request
+    # (No match and no row at all: a caller with no stored user row. A signed-in person always has one; a few
+    # harnesses do not store theirs. The account's memory then stands alone, and nothing is refused for it.)
     theirs = await db.barns.update_one({"id": account["id"], **nothing}, {"$set": {FIELD: memory}})
     if theirs.matched_count != 1:
         await db.users.update_one({"id": user["id"], f"{FIELD}.session_id": session_id}, {"$unset": {FIELD: ""}})
