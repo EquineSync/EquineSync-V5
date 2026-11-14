@@ -247,7 +247,9 @@ async def other_urgent_change(db, own_plan_stays: bool, source: Dict[str, Any], 
     and a care change write no document in common, so nothing conflicts (and the merge does not write Care's head to
     make one: a care write must never fail because of a merge beside it). Its change lands on the other profile and stays there, whichever way the plan went: on its own
     head when that stayed, or on a fresh head when the whole history moved (a run that has finished takes no more
-    passes). Management is told at once (care_instruction_reviews.record_change, urgent). Workers are asked only
+    passes). Management is told at once (care_instruction_reviews.record_change, urgent), once #1468's fix is on main: until then,
+    when the whole history moved, the fresh head's change shares its id with the moved one and its notice is dropped as
+    a duplicate (the lead, 14 Nov 2026). Workers are asked only
     by Care's hold after a merge (design B, #1468): the request's own reconcile reads the profile as it was before
     the merge, and the work it would find has moved to the kept horse. So merge_moves_records does not go on
     without #1468 (the promotion checklist).

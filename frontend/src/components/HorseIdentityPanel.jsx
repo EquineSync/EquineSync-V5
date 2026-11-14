@@ -11,6 +11,7 @@ import { Link } from "react-router-dom";
 import { BookOpen, GitMerge, History } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
+import { isNativeShell } from "../lib/nativeShell";
 import { Card, StatusPill } from "./Primitives";
 import HorsePassportView from "./HorsePassportView";
 
@@ -232,8 +233,9 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRea
       {preview.other_urgent_change && (
         <div className="space-y-1" data-testid="merge-urgent-change">
           <p role="alert">{urgentChangeSentence(preview.other_urgent_change)}</p>
-          {/* Read it before ticking: the other profile's care plan opens in a new tab, so this form is kept. */}
-          <p><a href={`/horses/${encodeURIComponent(sourceId)}?tab=care`} target="_blank" rel="noopener noreferrer" data-testid="merge-urgent-change-open-plan" className="underline">Open the other profile's care plan</a> (opens in a new tab)</p>
+          {/* Read it before ticking. On the web it opens in a new tab; in the native shell in-app (never a WebView's
+              new tab, which can open a signed-out browser), and this form's draft comes back on return (useCareEditor). */}
+          <p><OtherPlanLink sourceId={sourceId} /></p>
           <label className="flex items-start gap-2"><input type="checkbox" checked={urgentRead === true} onChange={(e) => onUrgentRead(e.target.checked)} data-testid="merge-urgent-change-read" className="mt-0.5" /><span>I've read the urgent change, and this horse's plan covers it.</span></label>
         </div>
       )}
@@ -245,6 +247,13 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRea
       <p className="text-equine-inkMuted">{preview.name_only_note}</p>
     </div>
   );
+}
+
+function OtherPlanLink({ sourceId }) {
+  const to = `/horses/${encodeURIComponent(sourceId)}?tab=care`;
+  const label = "Open the other profile's care plan";
+  if (isNativeShell()) return <Link to={to} data-testid="merge-urgent-change-open-plan" className="underline">{label}</Link>;
+  return <><a href={to} target="_blank" rel="noopener noreferrer" data-testid="merge-urgent-change-open-plan" className="underline">{label}</a> (opens in a new tab)</>;
 }
 
 // The other profile's urgent care change, when its plan stays behind (the lead's wording, 13 Nov 2026). changed_at is
