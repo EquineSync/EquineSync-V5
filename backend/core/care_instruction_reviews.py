@@ -280,16 +280,49 @@ async def _moved_work(db, horse: Mapping[str, Any], now: datetime) -> Optional[D
 
 async def _my_moved_work(db, barn_id: str, who: List[Dict[str, Any]], now: datetime) -> Dict[str, List[str]]:
     """{merged profile: [task id, ...]}: this worker's tasks (theirs, or their role's) still worked that came from a
-    profile merged in this barn. Looked up from each merged profile's journal, never from a capped read of the
-    worker's own tasks, so no number of other tasks can push one out. A chain names each profile it came from."""
-    out: Dict[str, List[str]] = {}
-    async for merged in db.horses.find({"barn_id": barn_id, "lifecycle_state": "merged"}, {"_id": 0, "id": 1, "barn_id": 1}):
-        query = await _moved_work(db, merged, now)
-        if query:
-            ids = sorted(i for i in await db.tasks.distinct("id", {"$and": [query, {"$or": who}]}) if isinstance(i, str))
-            if ids:
-                out[merged["id"]] = ids
-    return out
+    profile merged in this barn. Looked up from the journal's side, never from a capped read of the worker's own
+    tasks, so no number of other tasks can push one out; and in one pass for every merged profile in the barn (a runs
+    read on the source index, a journal read, a templates read and a tasks read), however many there are, since the
+    worker's list is read on every focus. The runs and journal rows are read with the filters moved_out_of uses
+    (core/horse_merge_run, its own collections, read only). A chain names each profile it came from."""
+    from core import horse_merge_run as journal
+    merged = [h["id"] for h in await db.horses.find({"barn_id": barn_id, "lifecycle_state": "merged"},
+                                                     {"_id": 0, "id": 1}).to_list(None) if isinstance(h.get("id"), str)]
+    if not merged:
+        return {}
+    runs = {r["id"]: r["source_horse_id"] for r in await db[journal.COLLECTION].find(
+        {"source_horse_id": {"$in": merged}}, {"_id": 0, "id": 1, "source_horse_id": 1}).to_list(None)}
+    if not runs:
+        return {}
+    moved_tasks: Dict[Any, set] = {}
+    moved_templates: Dict[Any, set] = {}
+    for item in await db[journal.ITEMS].find(
+            {"merge_id": {"$in": list(runs)}, "collection": {"$in": list(MOVED_WORK)}, "state": "moved"},
+            {"_id": 0, "merge_id": 1, "collection": 1, "row_id": 1}).to_list(None):
+        into = moved_tasks if item["collection"] == "tasks" else moved_templates
+        into.setdefault(item["row_id"], set()).add(runs[item["merge_id"]])
+    by_name: Dict[str, set] = {}
+    if moved_templates:
+        for t in await db.task_templates.find({"_id": {"$in": list(moved_templates)}, "barn_id": barn_id},
+                                              {"_id": 1, "id": 1}).to_list(None):
+            if isinstance(t.get("id"), str) and t["id"]:
+                by_name.setdefault(t["id"], set()).update(moved_templates[t["_id"]])
+    clauses: List[Dict[str, Any]] = []
+    if moved_tasks:
+        clauses.append({"_id": {"$in": list(moved_tasks)}})
+    if by_name:
+        clauses.append({"template_id": {"$in": sorted(by_name)}})
+    if not clauses:
+        return {}
+    out: Dict[str, set] = {}
+    async for t in db.tasks.find({"tenant_id": TASKS_TENANT, "barn_id": barn_id, "archived_at": {"$exists": False},
+                                  "$and": [{"$or": clauses}, _still_worked(now), {"$or": who}]},
+                                 {"_id": 1, "id": 1, "template_id": 1}):
+        if not isinstance(t.get("id"), str):
+            continue
+        for source in moved_tasks.get(t["_id"], set()) | by_name.get(t.get("template_id"), set()):
+            out.setdefault(source, set()).add(t["id"])
+    return {source: sorted(ids) for source, ids in out.items()}
 
 
 async def affected_workers(db, horse: Mapping[str, Any], now: Optional[datetime] = None) -> List[str]:

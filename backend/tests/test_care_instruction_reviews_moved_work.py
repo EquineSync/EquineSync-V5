@@ -264,7 +264,9 @@ def test_only_task_templates_among_the_generators_writes_tasks():
     backend = Path(cir.__file__).resolve().parents[1]
     direct = re.compile(r"""(?:\.|\[["'])(?:feed_)?tasks(?:["']\])?\.(?:insert_one|insert_many|bulk_write|replace_one)"""
                         r"""|(?:feed_)?tasks\b[^\n]*upsert=True""")
-    generic = re.compile(r"""\[\s*([A-Za-z_][\w.]*)\s*\]\s*\.\s*(?:insert_one|insert_many|bulk_write|replace_one)\(""")
+    generic = re.compile(r"""\[\s*([A-Za-z_][\w.]*)\s*\]\s*\.\s*(?:insert_one|insert_many|bulk_write|replace_one)\("""
+                         r"""|\[\s*([A-Za-z_][\w.]*)\s*\]\s*\.\s*(?:update_one|update_many|find_one_and_update|"""
+                         r"""find_one_and_replace)\((?:(?!\n\s*\n).){0,600}?upsert\s*=\s*True""", re.S)
     writers = {}
     for path in backend.rglob("*.py"):
         rel = path.relative_to(backend)
@@ -280,7 +282,7 @@ def test_only_task_templates_among_the_generators_writes_tasks():
             continue
         assert not direct.search(text), name
         module = importlib.import_module(name[:-3].replace("/", "."))
-        for variable in set(generic.findall(text)):
+        for variable in {v for pair in generic.findall(text) for v in pair if v}:
             collection = eval(variable, vars(module))   # a module-level name, or the module fails here
             assert collection not in ("tasks", "feed_tasks"), (name, variable)
 
@@ -643,3 +645,18 @@ def test_the_in_flight_change_tells_its_worker_and_management_even_when_its_vers
     told = db.notifications.count_documents({"user_id": "groom_a", "event_type": f"{cir.NOTICE_CATEGORY}.review_needed",
                                              "event_id": recorded["change_id"]})
     assert told == 1
+
+
+def test_the_workers_list_reads_the_journal_once_however_many_profiles_were_merged(client, on, moves, db, monkeypatch):
+    """The worker's list is read on every focus: finding their moved work costs the same few reads whether the barn
+    has merged one profile or thirty, and never one journal lookup per merged profile."""
+    kept_has_a_plan(db)
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup", urgent=True)
+    merge(client)
+    db.horses.insert_many([{"id": f"h_old_{i:02d}", "barn_id": BARN, "name": f"Old {i}", "status": "active",
+                            "lifecycle_state": "merged", "merged_into_horse_id": "h_kept"} for i in range(30)])
+    spy = Spy(monkeypatch)
+    item = mine(db, "groom_a")["h_dup"]
+    assert item["task_ids"] == ["t_a"]
+    assert spy.calls.count("moved_out_of") <= 1   # only the profile this worker's list settles, not thirty
