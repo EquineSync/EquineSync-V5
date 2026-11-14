@@ -266,6 +266,19 @@ def test_active_canonical_membership_retains_current_role_without_home_profile_g
     assert client.post("/api/messages", json=send_body(scope, ["trainer"])).status_code == 200
 
 
+@pytest.mark.parametrize("empty", [None, "", "   "], ids=["null", "empty", "spaces"])
+def test_a_membership_with_no_role_is_no_contact_and_never_carries_the_home_role(empty):
+    """Lead, 13 Nov 2026 (#1465's rule, here for horse-addressed messages): a membership with no role is not one the
+    person holds in this barn. It used to take the home role (here barn_manager, so also "barn management")."""
+    db, client = world()
+    trainer = next(row for row in db.users.rows if row["id"] == "trainer")
+    trainer.update({"barn_id": "barn-2", "role": "barn_manager"})
+    db.account_memberships.rows = [{"user_id": "trainer", "membership_status": "active", "account_type": "facility",
+                                    "barn_id": "barn-1", "role": empty}]
+    contacts = {contact["user_id"]: contact for contact in preview(client)["contacts"]}
+    assert "trainer" not in contacts, contacts.get("trainer")
+
+
 def test_private_workspace_mirror_and_pending_membership_never_grant_facility_contact():
     db, client = world()
     next(row for row in db.users.rows if row["id"] == "owner")["workspace"] = "private"

@@ -85,7 +85,13 @@ async def members(db, barn_id, *, named_ids, care_roles):
         matching = next((membership for membership in relevant or current
                          if membership.get("role") == row.get("role")), None)
         membership = matching or (relevant or current)[0]
-        active[uid] = {**row, "role": membership.get("role") or row.get("role")}
+        # The role held in this barn is the membership's own; one with no role (missing, null, empty or spaces) is not
+        # a membership here and never takes the home role (lead, 13 Nov 2026; core/active_barn, #1465).
+        held = membership.get("role")
+        held = held.strip() if isinstance(held, str) else ""
+        if not held:
+            continue
+        active[uid] = {**row, "role": held}
     return active
 
 
