@@ -132,7 +132,14 @@ async def _refile(db, sub: Dict[str, Any], workspace: str, barn_id: str, stamp: 
     goes with the account's one store row when that row moves. Known limit (fourth independent review, 13 Nov 2026):
     that row is rewritten when its product changes, so if it was a personal plan before it became this barn plan,
     the earlier plan's facts go to the barn too. No new fact is like this: the store webhook returns on an unknown
-    product before it records one, so every fact written from now on names its plan."""
+    product before it records one, so every fact written from now on names its plan.
+
+    Second known limit (reviews of 14 Nov 2026): a store fact names its plan's tier, not its purchase. While another
+    store barn plan of this person's is on the old account (``_store_plan_stays``), the put-right pass re-files no
+    store fact from there, because it cannot tell that plan's facts from a late fact of the plan that moved. Such a
+    late fact, filed on the old account without rewriting the row there, stays on the old account for as long as
+    that other row does: the barn's ledger is short of it, and nothing here repairs it. The fix is the store
+    webhook recording the purchase's identity on each fact; it is a follow-up."""
     counts = {"invoices": 0, "payments": 0, "ledger_facts": 0}
     if is_store_subscription(sub):
         facts = {"account_id": workspace, "source": "store",
