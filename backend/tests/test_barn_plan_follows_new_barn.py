@@ -1292,6 +1292,12 @@ def test_one_store_purchase_filed_on_both_accounts_around_the_move_is_made_one_r
         assert rows[0]["store_last_event_at_ms"] == 1765600000000          # the newer state is the one kept
         assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] == new_id
         assert "subscription_id" not in (await w.db.barns.find_one({"id": w.workspace}, {"_id": 0}) or {})
+        # The event filed on the old account wrote that account's mirrors too. The barn's row was made by the
+        # webhook and names no account it came from, so nothing said whose mirrors to take down: the old account
+        # went on reading as holding a plan (CodeRabbit, 14 Nov 2026).
+        assert await w.db.account_subscriptions.count_documents({"account_id": w.workspace}) == 0
+        assert await w.db.account_usage_limits.count_documents({"account_id": w.workspace}) == 0
+        assert barn_plan.MIRRORS_OF not in rows[0] and not rows[0]["plan_mirrors_stale"]
     _scenario(check, monkeypatch)
 
 
@@ -1397,6 +1403,36 @@ def test_an_end_filed_on_the_old_account_ends_the_barns_own_row_only_when_it_is_
         else:
             assert set(rows) == {new_id, stores.store_subscription_row_id(w.workspace)}
             assert rows[new_id]["status"] == "active" and barn["subscription_id"] == new_id
+    _scenario(check, monkeypatch)
+
+
+def test_an_older_store_state_on_the_old_account_does_not_bring_its_limits_to_the_barn(monkeypatch):
+    """CodeRabbit, 14 Nov 2026. The barn's row is the newer one, so it is kept as it is. The old account "held" the
+    stray row (the webhook pointed it there), and its limits were copied onto the barn all the same: an older
+    state's limits on a barn whose plan is the newer state."""
+    monkeypatch.setenv("APP_ENV", "test")
+
+    async def check(w):
+        await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1763000000000))
+        barn_id = await w.create_barn()
+        await SW.process_store_event(w.db, _store_event("RENEWAL", 1765600000000, transaction_id="GPA.2"))
+        paid = (await w.db.barns.find_one({"id": barn_id}))["subscription_entitlements"]
+        assert paid
+
+        async def read_before_the_move(db, event, plan_code):
+            return w.workspace, OWNER
+
+        async def not_yet(*_args, **_kwargs):
+            return dict(barn_plan._NOTHING)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(SW, "_resolve_account", read_before_the_move)
+            patch.setattr(barn_plan, "settle", not_yet)              # the older event is filed; nothing settles it yet
+            await SW.process_store_event(w.db, _store_event("RENEWAL", 1764000000000, transaction_id="GPA.1b"))
+        # What the old account holds for that older state is not what the barn's newer state is entitled to.
+        await w.db.barns.update_one({"id": w.workspace}, {"$set": {"subscription_entitlements": {"horse_limit": 1}}})
+        outcome = await barn_plan.settle(w.db, OWNER)
+        assert len(outcome["moved"]) == 1
+        assert (await w.db.barns.find_one({"id": barn_id}))["subscription_entitlements"] == paid
     _scenario(check, monkeypatch)
 
 
@@ -1547,6 +1583,61 @@ def test_a_mark_set_while_the_mirrors_were_being_re_derived_is_kept(monkeypatch)
             assert (await w.db.subscriptions.find_one(row))["plan_mirrors_stale"] == "a newer mark"
             await barn_plan._refresh_mirrors(w.db, OWNER)             # the newer mark's own call finishes it
         assert (await w.db.subscriptions.find_one(row))["plan_mirrors_stale"] is False
+    _scenario(check, monkeypatch)
+
+
+def test_a_long_history_of_ended_plans_does_not_hide_the_plan_in_force(monkeypatch):
+    """CodeRabbit, 14 Nov 2026. The person's rows were read fifty at a time, once. With fifty ended plans before it,
+    the plan in force was never looked at, on this call or any later one."""
+    async def check(w):
+        await w.db.subscriptions.insert_many([
+            {"id": f"sub_old_{n}", "stripe_subscription_id": f"sub_old_{n}", "barn_id": w.workspace, "owner_user_id": OWNER,
+             "status": "canceled", "plan_tier_code": "starter_barn"} for n in range(55)])
+        params, sub_id = await w.buy(status="active")
+        barn_id = await w.create_barn()
+        assert (await w.facts(sub_id, barn_id))["plan's account"] == barn_id
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_of_their_own_stored_while_the_old_accounts_mirrors_were_taken_down_keeps_its_mirrors(monkeypatch):
+    """CodeRabbit, 14 Nov 2026. The old account is found to hold no plan, so its mirrors are deleted. A plan of the
+    person's own stored in between (its webhook writes the account's pointer, then its mirrors) lost its mirrors
+    to that delete, and nothing derived them again."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        await w.create_barn()
+        row = {"stripe_subscription_id": sub_id}
+        await w.db.subscriptions.update_one(row, {"$set": {"plan_mirrors_stale": "to be redone"}})
+        real, landed = barn_plan._plan_the_account_holds, []
+
+        async def their_own_plan_lands_after_the_look(db, account_id):
+            if not landed:
+                landed.append(True)
+                await _a_plan_of_their_own(w, params)        # pointer and mirrors, by the real webhook writer
+                return None                                  # what the look saw: no plan yet
+            return await real(db, account_id)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(barn_plan, "_plan_the_account_holds", their_own_plan_lands_after_the_look)
+            await barn_plan._refresh_mirrors(w.db, OWNER)
+        mirror = await w.db.account_subscriptions.find_one({"account_id": w.workspace})
+        assert mirror and mirror["subscription_status"] == "active"
+        assert await w.db.account_usage_limits.count_documents({"account_id": w.workspace}) == 1
+    _scenario(check, monkeypatch)
+
+
+def test_a_move_whose_audit_row_was_written_and_whose_stamp_was_lost_gets_no_second_audit_row(monkeypatch):
+    """CodeRabbit, 14 Nov 2026 (and the lead's follow-up list). A crash between the audit insert and the stamp that
+    says it was made left the row unstamped; ten minutes later the next call audited the same move again."""
+    async def check(w):
+        _params, sub_id = await w.buy()
+        await w.create_barn()
+        row = {"stripe_subscription_id": sub_id}
+        assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
+        await w.db.subscriptions.update_one(row, {"$set": {"plan_move_audited_at": None},
+                                                  "$unset": {"plan_move_audit_claimed_at": ""}})
+        await barn_plan.after_commit(w.db, {"owner_user_id": OWNER, "moved": []})
+        assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
+        assert (await w.db.subscriptions.find_one(row))["plan_move_audited_at"]
     _scenario(check, monkeypatch)
 
 

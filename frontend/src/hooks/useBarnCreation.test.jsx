@@ -57,6 +57,19 @@ test('the sentence saying nothing was saved survives every load of the source, a
   await act(async()=>{answer();});
   await waitFor(()=>expect(accepted).toHaveBeenCalledWith({id:'new-barn'}));
 });
+// CodeRabbit, 14 Nov 2026: a load of the source started earlier and finishing later must not put its older version back.
+test('an earlier load of the source that finishes last does not replace the later one',async()=>{
+  let editor;function Probe(){const [form,setForm]=useState({name:'Oak Hill',kind:'boarding'});editor=useBarnCreation({form,setForm,enabled:true,onAccepted:accepted});return <button disabled={editor.disabled} onClick={editor.execute}>Create</button>;}
+  render(<Probe/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  const answers=[];api.get.mockImplementation(()=>new Promise(resolve=>answers.push(version=>resolve({data:{source_version:version}}))));
+  let earlier,later;
+  await act(async()=>{earlier=editor.reviewSource();later=editor.reviewSource();});
+  await act(async()=>{answers[1]('the later read');await later;});
+  await act(async()=>{answers[0]('the earlier read');await earlier;});
+  fireEvent.click(screen.getByText('Create'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][1].base_version).toBe('the later read');
+});
 test('a lost response is let go when its receipt says the creation did not happen',async()=>{
   api.post.mockRejectedValueOnce(new Error('response lost'));
   render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());

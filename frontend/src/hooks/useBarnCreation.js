@@ -20,7 +20,11 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted }) 
   // load of the source clears (a load clears `error`, and several can be in flight at once): it goes when the person
   // next presses Create.
   const [notice,setNotice]=useState('');
-  const loadSource=useCallback(async()=>{if(!enabled||locked)return false;const current=capture();try{const r=await api.get('/editor-sources/care_editor_barn_create',{...requestConfig,params:{subject_id:user.id}});if(current()){setBaseVersion(r.data.source_version);setError('');return true;}}catch{if(current())setError('Current account could not be checked. Your private input is retained.');}return false;},[enabled,locked,capture,requestConfig,user.id]);
+  // Loads of the source are numbered here: only the latest one started may set the version. One started before a
+  // creation was released, and finishing after the reload that followed it, would otherwise put an older version
+  // back, and the next Create would be sent with it (CodeRabbit, 14 Nov 2026).
+  const loads=useRef(0);
+  const loadSource=useCallback(async()=>{if(!enabled||locked)return false;const current=capture();const mine=++loads.current;const latest=()=>current()&&mine===loads.current;try{const r=await api.get('/editor-sources/care_editor_barn_create',{...requestConfig,params:{subject_id:user.id}});if(latest()){setBaseVersion(r.data.source_version);setError('');return true;}}catch{if(latest())setError('Current account could not be checked. Your private input is retained.');}return false;},[enabled,locked,capture,requestConfig,user.id]);
   useEffect(()=>{if(enabled&&recovery.ready&&!baseVersion)loadSource();},[enabled,recovery.ready,baseVersion,loadSource]);
   // A creation the server KNOWS did not happen (core/barn_joining.py BarnNotCreated): its receipt says nothing was
   // saved. The attempt is let go, with a fresh source, so Create works again with a new request. Any other outcome
