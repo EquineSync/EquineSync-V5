@@ -26,6 +26,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field
+from pymongo.errors import DuplicateKeyError
 
 from core import audit
 from core import outbound_invites
@@ -180,8 +181,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         email = await pcr.check_can_send(db, user, body.email, now)
         # R1 (lead, 13 Nov 2026): the request's mail is counted before anything is written, against this provider's
         # own budgets (no barn: per provider and address, and per provider), before the address is looked up, so a
-        # refusal is the same for an address with an account and one without. Given back only if nothing is written
-        # (never for the mail's outcome: see _deliver).
+        # refusal is the same for an address with an account and one without. Given back only when the request is
+        # known not to have been written: a failure before the insert, or an insert refused as a duplicate key. Any
+        # other insert failure may have written the row, so it stays counted; never for the mail's outcome (_deliver).
         claim = await outbound_invites.spend(db, actor=user, barn_id=None, address=email, kind=KIND)
         try:
             owner = await db.users.find_one({"email": email}, {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1,
@@ -197,10 +199,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             row = pcr.new_request(provider=user, owner=owner or {"email": email}, message=body.message, now=now)
             from core.provider_editor_commands import stamp
             stamp(row)
-            await db[pcr.COLLECTION].insert_one(dict(row))
         except BaseException:
             await outbound_invites.release(db, claim)
             raise
+        try:
+            await db[pcr.COLLECTION].insert_one(dict(row))
+        except DuplicateKeyError as taken:
+            # Known not written: the id is taken. An editor command replayed under another resolved barn reaches this
+            # (stamp's id has no barn; the receipt key does).
+            await outbound_invites.release(db, claim)
+            raise pcr.RequestNotWritten() from taken
         await audit.record(
             action="provider_client_request.created", user=user, request=request,
             resource_type="provider_client_request", resource_id=row["id"],
