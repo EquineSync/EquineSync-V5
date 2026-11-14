@@ -63,6 +63,12 @@ const LOCAL_FREE_TIERS = new Set(["free", "service_provider_free"]);
 
 // A refusal's words: detail is a string on most routes and {code, message} on the coded ones (a store-managed plan,
 // a billing account that needs review). Never hand an object to a toast or to JSX.
+// Checkout refusals that mean this page is showing something no longer true.
+const REREAD_AFTER = new Set(["checkout_terms_changed", "plan_already_in_force", "checkout_plan_just_confirmed"]);
+// A Stripe-billed paid plan in these statuses is in force: checkout starts no second one (routes/subscriptions.py,
+// PLAN_IN_FORCE), so the page offers no Checkout button.
+const IN_FORCE_STATUSES = new Set(["active", "trialing", "past_due"]);
+
 const refusalWords = (error, fallback) => {
   const detail = error?.response?.data?.detail;
   if (typeof detail === "string" && detail) return detail;
@@ -258,7 +264,9 @@ function SubscriptionBillingWorkspace() {
     launchStorePurchase(storeTierParam);
   }, [loading, storeTierParam, nativeShell, launchStorePurchase, setParams]);
 
-  const launchCheckout = useCallback(async (tier, cycle) => {
+  // `expectedTrialDays`: the trial the pay card told the person this Checkout carries. Checkout refuses if that is
+  // no longer so (another tab completed a trial since this page loaded), and the page then reads again.
+  const launchCheckout = useCallback(async (tier, cycle, expectedTrialDays) => {
     const current = capture();
     if (!current()) return;
     if (nativeShell) {
@@ -272,14 +280,17 @@ function SubscriptionBillingWorkspace() {
         plan_tier_code: tier,
         billing_cycle: cycle,
         origin_url: window.location.origin,
+        ...(Number.isInteger(expectedTrialDays) ? { expected_trial_days: expectedTrialDays } : {}),
       }, requestConfig);
       if (current()) window.location.assign(data.url);
     } catch (e) {
       if (!current()) return;
       toast.error(refusalWords(e, "Could not start checkout."));
       setBusyAction("");
+      // What the page said is out of date (the terms changed, or a plan is in force now): show what is true.
+      if (REREAD_AFTER.has(e?.response?.data?.detail?.code)) load();
     }
-  }, [nativeShell, launchStorePurchase, capture, requestConfig]);
+  }, [nativeShell, launchStorePurchase, capture, requestConfig, load]);
 
   // Phase 15.C — guard against a 500 from /subscriptions/checkout when the
   // backend `plans` row is missing its STRIPE_PRICE_* IDs. Surface a
@@ -723,11 +734,22 @@ function SubscriptionBillingWorkspace() {
         <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-store-managed-plan-note">
           {storeManagedNote(sub?.manage_through)}
         </p>
+      ) : canManageStripe && IN_FORCE_STATUSES.has(sub?.status) ? (
+        // Lead, 14 Nov 2026: with a paid plan in force a second Checkout would bill both, so none is offered and
+        // the server refuses one. True of today's code only: how a plan change should work is with the founder.
+        <>
+        <SectionEyebrow>Change plan</SectionEyebrow>
+        <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-plan-in-force-note">
+          This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in
+          Stripe on this page. To change to a different plan, contact{" "}
+          <a href="mailto:support@equine-sync.com" className="text-equine-lavenderDeep underline">support@equine-sync.com</a>.
+        </p>
+        </>
       ) : (
       <>
       <SectionEyebrow>Change plan</SectionEyebrow>
       <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed">
-        Switching plans starts a new Stripe Checkout. Six-month and annual cycles use the
+        Choosing a plan starts a Stripe Checkout. Six-month and annual cycles use the
         catalog price. Invited owner access stays separate from self-paid individual-owner memberships.
       </p>
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5" data-testid="subscription-plan-grid">
@@ -809,7 +831,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
                 return (
                   <div key={cycle} className="flex flex-wrap items-center gap-x-4 gap-y-2">
                     <button
-                      onClick={() => onPay(awaiting, cycle)}
+                      onClick={() => onPay(awaiting, cycle, trialDays)}
                       disabled={Boolean(busyAction)}
                       data-testid={`subscription-own-pay-btn-${cycle}`}
                       className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"

@@ -40,6 +40,7 @@ from core.permissions import has_platform_role, require
 from core.store_subscriptions import (
     SubscriptionSourceConflict,
     assert_no_active_source_conflict,
+    is_active,
     is_store_subscription,
     manage_through_for,
     subscription_provider,
@@ -150,6 +151,38 @@ class CheckoutBody(BaseModel):
     plan_tier_code: str
     billing_cycle: str                # "monthly" | "six_month" | "annual" (core.billing_provisioning.BILLING_CYCLES)
     origin_url: str                   # frontend origin for success/cancel URLs
+    # The trial the page told the person this Checkout carries (the pay card's "You are not charged today"); the
+    # request is refused if that is no longer so. Omitted by callers that told the person nothing.
+    expected_trial_days: Optional[int] = None
+
+
+# While a Stripe-billed paid plan is in force on the account, checkout starts no second one (lead, 14 Nov 2026).
+# Before this, "Change plan" opened a new Checkout, the webhook pointed the account at the new subscription, and
+# nothing ended the first: both billed, and the app stopped showing the first. How a change of plan should work is
+# the founder's (item 21x); until then these words say only what is true of today's code.
+PLAN_IN_FORCE = {
+    "code": "plan_already_in_force",
+    "message": "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage "
+               "in Stripe on the Billing page. To change to a different plan, contact support@equine-sync.com.",
+}
+# What the page said this Checkout does today is no longer so (another tab completed a trial Checkout since it loaded).
+TERMS_CHANGED = {
+    "code": "checkout_terms_changed",
+    "message": "What you pay today for this plan has changed since this page loaded. The page now shows what "
+               "applies. Check it and press again.",
+}
+
+
+async def _stripe_plan_in_force(db, account_id: Optional[str]) -> bool:
+    """Whether a Stripe-billed paid plan is in force on the account: active, trialing or past due. One set to end
+    at the period's end is still in force until it ends. Read from the account's subscription rows, not only the
+    one it points at: a plan in force that the account has lost its pointer to must not be sold beside either."""
+    if not account_id:
+        return False
+    from core import paywall_gate
+    rows = await db.subscriptions.find({"barn_id": account_id}, {"_id": 0}).to_list(50)
+    return any(row.get("stripe_subscription_id") and subscription_provider(row) == "stripe" and is_active(row)
+               and normalize_plan_code(row.get("plan_tier_code")) not in paywall_gate.FREE_PLANS for row in rows)
 
 
 class PortalBody(BaseModel):
@@ -818,6 +851,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await assert_no_active_source_conflict(db, await _resolve_barn(db, user, tier=tier), "stripe")
         except SubscriptionSourceConflict as conflict:
             raise HTTPException(409, conflict.detail)
+        # The same for Stripe itself: one paid plan in force, no second Checkout. Read-only, before any Stripe call.
+        if await _stripe_plan_in_force(db, (await _resolve_barn(db, user, tier=tier) or {}).get("id")):
+            raise HTTPException(409, dict(PLAN_IN_FORCE))
         origin = (body.origin_url or "").rstrip("/")
         normalized_origin = _validate_origin_or_400(origin)
 
@@ -861,6 +897,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # keeps its trial whatever the flag reads.
         if founder_proof_session:
             trial_days = None
+        # The pay card's words are true when the page loads, not when the button is pressed: with Billing open in
+        # two tabs, a trial Checkout completed in one leaves the other saying "You are not charged today" over a
+        # button whose Checkout now charges today. The button sends the trial it was told; a different answer is
+        # refused before anything is made, and the page reads again (lead, 14 Nov 2026).
+        if body.expected_trial_days is not None and int(body.expected_trial_days) != int(trial_days or 0):
+            raise HTTPException(409, dict(TERMS_CHANGED))
         # Decided once, here: the terms the guard compares and the session's own parameters read this one value.
         tax_at_checkout = _tax_added_at_checkout(is_live_session)
 
@@ -882,7 +924,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # answer, and the session about to be made would carry a second trial. Refused once; the next press starts
         # from the plan that is there (independent review, 14 Nov 2026).
         if await db.subscriptions.count_documents({"barn_id": barn["id"]}) != prior_sub_count:
-            raise HTTPException(409, dict(checkout_in_flight.JUST_CONFIRMED))
+            raise HTTPException(409, dict(PLAN_IN_FORCE if await _stripe_plan_in_force(db, barn["id"])
+                                          else checkout_in_flight.JUST_CONFIRMED))
         customer_id = await _ensure_stripe_customer(db, user, barn, client=client)
 
         success_url = f"{normalized_origin}/billing/success?session_id={{CHECKOUT_SESSION_ID}}"

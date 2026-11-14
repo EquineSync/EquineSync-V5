@@ -139,7 +139,8 @@ test("a horse owner reading their own account keeps the page they had, plan grid
   await show();
   expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
   expect(screen.getByTestId("subscription-usage-grid")).toBeInTheDocument();
-  expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();
+  // 14 Nov 2026: with a paid plan in force the grid gives way to the note (a second Checkout would bill both).
+  expect(screen.getByTestId("subscription-plan-in-force-note")).toBeInTheDocument();
   expect(screen.queryByTestId("subscription-own-no-plan")).not.toBeInTheDocument();
 });
 
@@ -355,7 +356,7 @@ test("with everything read, a manager sees usage and the plan grid and no error"
   serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } } });
   await show();
   expect(screen.getByTestId("subscription-usage-grid")).toBeInTheDocument();
-  expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();
+  expect(screen.getByTestId("subscription-plan-in-force-note")).toBeInTheDocument();   // a plan in force: no grid
   expect(screen.queryByTestId("subscription-load-error")).not.toBeInTheDocument();
 });
 
@@ -413,10 +414,41 @@ describe("a plan chosen at sign-up and never paid for", () => {
       .toBe("14-day free trial, then $29 / mo. You are not charged today.");
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue to monthly payment" })); });
     expect(api.post).toHaveBeenCalledTimes(1);
+    // The button sends the trial its words stated, so checkout can refuse if that is no longer so.
     expect(api.post).toHaveBeenCalledWith("/subscriptions/checkout",
-      { plan_tier_code: "trainer_no_lesson", billing_cycle: "monthly", origin_url: "http://localhost" }, expect.anything());
+      { plan_tier_code: "trainer_no_lesson", billing_cycle: "monthly", origin_url: "http://localhost", expected_trial_days: 14 }, expect.anything());
     await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("https://stripe.test/checkout"));
   });
+
+  // Lead, 14 Nov 2026. The words are true when the page loads. With Billing open in two tabs, a trial Checkout
+  // completed in one leaves the other saying "You are not charged today" over a button that would charge today.
+  test("a button whose words are out of date is refused, and the page reads again", async () => {
+    mockUser = person("trainer");
+    serve({ mine: awaiting("trainer_no_lesson", 14) });
+    await show();
+    const reads = () => api.get.mock.calls.filter(([path, config]) => path === "/subscriptions/me" && !config?.params?.scope).length;
+    const before = reads();
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "checkout_terms_changed",
+      message: "What you pay today for this plan has changed since this page loaded. The page now shows what applies. Check it and press again." } } } });
+    serve({ mine: awaiting("trainer_no_lesson", 0) });               // what the server says now
+    await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly")); });
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("has changed since this page loaded"));
+    expect(window.location.assign).not.toHaveBeenCalled();
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent)
+      .toBe("You are charged $29 today, then $29 / mo."));
+  });
+
+  test.each([[0, { expected_trial_days: 0 }], [null, {}], [undefined, {}]])(
+    "the trial the button sends is the one it was told (%p), and nothing when it was told none", async (told, sent) => {
+      mockUser = person("trainer");
+      api.post.mockResolvedValue({ data: { url: "https://stripe.test/checkout" } });
+      serve({ mine: awaiting("trainer_no_lesson", told) });
+      await show();
+      await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly")); });
+      expect(api.post).toHaveBeenCalledWith("/subscriptions/checkout",
+        { plan_tier_code: "trainer_no_lesson", billing_cycle: "monthly", origin_url: "http://localhost", ...sent }, expect.anything());
+    });
 
   test("with no trial: the words say today is charged, and promise no free days", async () => {
     mockUser = person("service_provider");
@@ -594,5 +626,39 @@ describe("a plan chosen at sign-up and never paid for", () => {
     expect(screen.queryByTestId("subscription-own-pay")).not.toBeInTheDocument();
     expect(screen.queryByTestId("subscription-own-pay-store-btn")).not.toBeInTheDocument();
     expect(screen.queryByTestId("subscription-own-pay-unavailable")).not.toBeInTheDocument();
+  });
+});
+
+
+// Lead, 14 Nov 2026. "Change plan" opened a second Stripe Checkout beside a plan in force, and both billed. Until the
+// founder decides how a change of plan works, the page offers no Checkout button there, and says what can be done.
+describe("a paid Stripe plan in force", () => {
+  test.each(["active", "trialing", "past_due"])("with a %s plan there is no plan grid, and the note says what can be done", async (status) => {
+    mockUser = person("horse_owner");
+    serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("individual_owner", { status }), account: OWN } });
+    await show();
+    expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("plan-cta-trainer_no_lesson")).not.toBeInTheDocument();
+    expect(screen.getByTestId("subscription-plan-in-force-note").textContent).toBe(
+      "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on this page. "
+      + "To change to a different plan, contact support@equine-sync.com.");
+  });
+
+  test("a plan set to end at the period's end is still in force: no grid", async () => {
+    mockUser = person("horse_owner");
+    serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("individual_owner", { cancel_at_period_end: true }), account: OWN } });
+    await show();
+    expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
+    expect(screen.getByTestId("subscription-plan-in-force-note")).toBeInTheDocument();
+  });
+
+  test.each([
+    ["an ended plan", stripePlan("individual_owner", { status: "canceled" })],
+    ["a comped plan", stripePlan("individual_owner", { billing_provider: "comped" })],
+  ])("%s is not a plan in force here: the grid stays", async (_name, subscription) => {
+    mockUser = person("horse_owner");
+    serve({ mine: { barn_id: "acct_owner_x", subscription, account: OWN } });
+    await show();
+    expect(screen.queryByTestId("subscription-plan-in-force-note")).not.toBeInTheDocument();
   });
 });

@@ -101,11 +101,13 @@ class _World:
     def __init__(self, client, db, stripe):
         self.c, self.db, self.stripe, self.actor = client, db, stripe, None
 
-    async def press(self, person, tier="trainer_no_lesson", cycle="monthly", origin=None):
-        """POST /subscriptions/checkout as the page sends it. Returns the response."""
+    async def press(self, person, tier="trainer_no_lesson", cycle="monthly", origin=None, told_trial=None):
+        """POST /subscriptions/checkout as the page sends it. Returns the response. ``told_trial``: the trial the
+        pay card stated, which its button sends."""
         self.actor = person
         return await self.c.post("/api/subscriptions/checkout", json={
-            "plan_tier_code": tier, "billing_cycle": cycle, "origin_url": origin or ORIGIN["origin_url"]})
+            "plan_tier_code": tier, "billing_cycle": cycle, "origin_url": origin or ORIGIN["origin_url"],
+            **({"expected_trial_days": told_trial} if told_trial is not None else {})})
 
     async def webhook(self, session_id):
         """checkout.session.completed for a paid session, to the real webhook writer."""
@@ -207,14 +209,22 @@ def test_a_paid_checkout_whose_webhook_was_processed_no_longer_holds_the_account
         lost = {"session_id": first.json()["session_id"], "account_id": TRAINER["barn_id"], "user_id": TRAINER["id"]}
         await w.db[checkout_in_flight.COLLECTION].insert_one({"_id": f"person:{TRAINER['id']}", "holder": "person", **lost})
         assert await w.db.subscriptions.count_documents({"stripe_subscription_id": plan_id}) == 1
+        # While that plan is in force no second one is started (14 Nov 2026; before, this press opened a second
+        # Checkout beside it). The stale memory holds nobody meanwhile.
+        refused = await w.press(TRAINER, cycle="annual")
+        assert refused.status_code == 409 and refused.json()["detail"] == S.PLAN_IN_FORCE and len(w.stripe.made) == 1
+        # Once the plan has ended, a press goes on as it did before this guard: the memory is cleared, a new
+        # Checkout opens, and it carries no second trial.
+        await w.db.subscriptions.update_one({"stripe_subscription_id": plan_id}, {"$set": {"status": "canceled"}})
         again = await w.press(TRAINER, cycle="annual")
         assert again.status_code == 200 and again.json()["session_id"] != first.json()["session_id"]
-        assert again.json()["trial_days"] is None                   # a plan exists now: no second trial, as before
+        assert again.json()["trial_days"] is None
         assert (await w.memory("person", TRAINER["id"]))["session_id"] == again.json()["session_id"]
     _scenario(check, monkeypatch)
 
 
-def test_a_plan_stored_while_the_request_was_reading_stripe_is_not_sold_a_second_trial(monkeypatch):
+@pytest.mark.parametrize("stored_as, said", [("trialing", "PLAN_IN_FORCE"), ("incomplete", "JUST_CONFIRMED")])
+def test_a_plan_stored_while_the_request_was_reading_stripe_is_not_sold_a_second_trial(monkeypatch, stored_as, said):
     """Independent review, 14 Nov 2026. The route counts the account's plans (for the trial), then reads the session
     in flight from Stripe. The webhook of the payment just made can store the plan between the two: the guard then
     finds the session complete with its plan stored and lets the request go on, with a trial decided before the plan
@@ -228,12 +238,15 @@ def test_a_plan_stored_while_the_request_was_reading_stripe_is_not_sold_a_second
         real = checkout_in_flight.in_flight
 
         async def the_webhook_lands_first(*args, **kwargs):
-            await w.webhook(session_id)      # after the route counted the account's plans, before Stripe is read
+            plan_id = await w.webhook(session_id)      # after the route counted the account's plans, before Stripe is read
+            await w.db.subscriptions.update_one({"stripe_subscription_id": plan_id}, {"$set": {"status": stored_as}})
             return await real(*args, **kwargs)
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(checkout_in_flight, "in_flight", the_webhook_lands_first)
             again = await w.press(TRAINER)
-        assert again.status_code == 409 and again.json()["detail"] == checkout_in_flight.JUST_CONFIRMED, again.text
+        # In force: the words every later press gets. Stored but not in force yet: the plan has just been confirmed.
+        expected = S.PLAN_IN_FORCE if said == "PLAN_IN_FORCE" else checkout_in_flight.JUST_CONFIRMED
+        assert again.status_code == 409 and again.json()["detail"] == expected, again.text
         assert w.stripe.made == [session_id]                           # no second session, with or without a trial
         assert await w.memory("person", TRAINER["id"]) is None and await w.memory("account", TRAINER["barn_id"]) is None
         assert await w.db.subscriptions.count_documents({"barn_id": TRAINER["barn_id"]}) == 1
@@ -300,7 +313,8 @@ def test_a_webhook_whose_clear_fails_still_stores_the_plan_and_the_next_press_cl
         assert (await w.memory("person", TRAINER["id"]))["session_id"] == session_id
         assert any("could not be cleared" in record.getMessage() for record in caplog.records)
         assert checkout_in_flight.forget is real
-        await w.press(TRAINER, cycle="annual")
+        await w.db.subscriptions.update_one({"stripe_subscription_id": plan_id}, {"$set": {"status": "canceled"}})
+        await w.press(TRAINER, cycle="annual")          # the plan has ended, so the press reaches the guard
         assert (await w.memory("person", TRAINER["id"]) or {}).get("session_id") != session_id
     _scenario(check, monkeypatch)
 
@@ -671,3 +685,110 @@ def test_the_loser_of_two_tabs_never_expires_the_winners_checkout_when_it_chose_
         assert loser.status_code == 409 and loser.json()["detail"] == checkout_in_flight.ANOTHER_OPEN
         assert w.stripe.open_ones() == [state["winner"].json()["session_id"]]
     _scenario(check, monkeypatch)
+
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# No second Stripe plan while one is in force (lead, 14 Nov 2026)
+# ---------------------------------------------------------------------------------------------------------------------
+async def _a_plan(w, person=TRAINER, tier="trainer_no_lesson", **changes):
+    """A plan bought through the real route and stored by the real webhook, then put in the state under test."""
+    first = await w.press(person, tier)
+    plan_id = w.stripe.pay(first.json()["session_id"])
+    await w.webhook(first.json()["session_id"])
+    if changes:
+        await w.db.subscriptions.update_one({"stripe_subscription_id": plan_id}, {"$set": changes})
+    return plan_id
+
+
+def test_with_a_plan_in_force_choosing_another_plan_starts_no_second_subscription(monkeypatch):
+    """The fault, on main: "Change plan" opened a new Checkout beside the plan in force. Its webhook pointed the
+    account at the new subscription, and nothing ended the first: the customer was billed for both, and the app
+    stopped showing the first. Until the founder decides how a change of plan works, none is started here."""
+    async def check(w):
+        plan_id = await _a_plan(w, status="active")
+        made = len(w.stripe.made)
+        for tier, cycle in (("trainer_lesson_15", "monthly"), ("trainer_no_lesson", "annual")):   # another plan; this plan's other cycle
+            refused = await w.press(TRAINER, tier, cycle)
+            assert refused.status_code == 409 and refused.json()["detail"] == S.PLAN_IN_FORCE, refused.text
+        assert len(w.stripe.made) == made and w.stripe.open_ones() == []
+        rows = await w.db.subscriptions.find({"barn_id": TRAINER["barn_id"]}, {"_id": 0}).to_list(length=5)
+        assert [row["stripe_subscription_id"] for row in rows] == [plan_id]
+        # The words promise only what is true today: no second plan here, cancelling in Stripe, a change by support.
+        said = S.PLAN_IN_FORCE["message"]
+        assert "cannot be started here" in said and "Manage in Stripe" in said and "support@equine-sync.com" in said
+        assert "upgrade" not in said.lower() and "switch" not in said.lower()
+    _scenario(check, monkeypatch)
+
+
+@pytest.mark.parametrize("state, in_force", [
+    ({"status": "active"}, True), ({"status": "trialing"}, True), ({"status": "past_due"}, True),
+    ({"status": "active", "cancel_at_period_end": True}, True),          # set to end at the period's end: in force until then
+    ({"status": "canceled"}, False), ({"status": "unpaid"}, False), ({"status": "incomplete_expired"}, False),
+    ({"status": "incomplete"}, False), ({"status": "paused"}, False),
+    ({"status": "active", "billing_provider": "comped", "stripe_subscription_id": None}, False),   # nobody is billed for it
+    ({"status": "active", "plan_tier_code": "free"}, False),
+], ids=lambda value: " ".join(f"{k}={v}" for k, v in value.items()) if isinstance(value, dict) else None)
+def test_which_plans_count_as_in_force(monkeypatch, state, in_force):
+    async def check(w):
+        await w.db.subscriptions.insert_one({"id": "sub_state", "stripe_subscription_id": "sub_state", "barn_id": TRAINER["barn_id"],
+                                             "owner_user_id": TRAINER["id"], "plan_tier_code": "trainer_no_lesson",
+                                             "stripe_customer_id": "cus_state", **state})
+        pressed = await w.press(TRAINER, "trainer_lesson_15")
+        if in_force:
+            assert pressed.status_code == 409 and pressed.json()["detail"] == S.PLAN_IN_FORCE and w.stripe.made == []
+        else:
+            assert pressed.status_code == 200 and len(w.stripe.made) == 1, pressed.text
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_in_force_the_account_no_longer_points_at_is_still_not_sold_beside(monkeypatch):
+    """The rule reads the account's subscription rows, not only its pointer: an account that has lost the pointer to
+    a plan in force (a plan that went unpaid and recovered did, before that was put right) is still paying for it."""
+    async def check(w):
+        await _a_plan(w, status="active")
+        await w.db.barns.update_one({"id": TRAINER["barn_id"]}, {"$set": {"subscription_id": None}})
+        refused = await w.press(TRAINER, "trainer_lesson_15")
+        assert refused.status_code == 409 and refused.json()["detail"] == S.PLAN_IN_FORCE
+    _scenario(check, monkeypatch)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The button sends the trial it was told (lead, 14 Nov 2026)
+# ---------------------------------------------------------------------------------------------------------------------
+def test_a_button_that_was_told_a_trial_is_refused_once_the_trial_no_longer_applies(monkeypatch):
+    """Billing is open in two tabs, both saying "14-day free trial ... You are not charged today". A trial Checkout
+    is completed in one and then ends. The other tab's button still says the same, and its Checkout would charge
+    today. It sends the trial it was told; checkout refuses, and creates nothing."""
+    chose_at_signup = _solo("u_two_tabs", "trainer", subscription_plan_code="trainer_no_lesson",
+                            subscription_status="pending_payment")
+
+    async def check(w):
+        await w.db.users.insert_one(dict(chose_at_signup))
+        told = (await _me(w, chose_at_signup))["account"]
+        assert (told["plan_awaiting_payment"], told["awaiting_trial_days"]) == ("trainer_no_lesson", S.TRIAL_DAYS)
+        await _a_plan(w, chose_at_signup, status="canceled")              # the other tab's trial, since ended
+        made = len(w.stripe.made)
+        stale = await w.press(chose_at_signup, told_trial=told["awaiting_trial_days"])   # as the stale tab's button sends it
+        assert stale.status_code == 409 and stale.json()["detail"] == S.TERMS_CHANGED, stale.text
+        assert len(w.stripe.made) == made and w.stripe.open_ones() == []
+        # The same press with no stated trial is the plan grid's, which promised nothing: it opens a Checkout, and
+        # that Checkout carries no second trial.
+        grid = await w.press(chose_at_signup)
+        assert grid.status_code == 200 and grid.json()["trial_days"] is None
+    _scenario(check, monkeypatch)
+
+
+@pytest.mark.parametrize("who, tier, told", [(TRAINER, "trainer_no_lesson", "the trial"), (PROVIDER, "service_provider_premium", 0),
+                                             (TRAINER, "trainer_no_lesson", None)],
+                         ids=["a trial that still applies", "no trial, as told", "a caller that was told nothing"])
+def test_a_button_whose_words_are_still_true_opens_checkout(monkeypatch, who, tier, told):
+    async def check(w):
+        pressed = await w.press(who, tier, told_trial=S.TRIAL_DAYS if told == "the trial" else told)
+        assert pressed.status_code == 200 and len(w.stripe.made) == 1, pressed.text
+    _scenario(check, monkeypatch)
+
+
+async def _me(w, person):
+    w.actor = person
+    return (await w.c.get("/api/subscriptions/me")).json()
