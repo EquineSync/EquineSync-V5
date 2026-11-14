@@ -164,3 +164,26 @@ def test_the_owner_record_route_gives_back_a_failed_write_or_a_refused_send_and_
     else:
         assert response.status_code in (200, 201), response.text
         assert counted == (1 if failure == "unknown" else 0), (failure, counted)
+
+
+def test_a_reservation_whose_invitation_never_appeared_is_taken_over_once_it_is_stale(client, isolated_app_database):
+    """Lead, 14 Nov 2026: reserve() writes the barn-and-address claim naming the new invitation; if the invitation's
+    own insert then fails, the claim names an invitation that does not exist, and every later invitation to that
+    address answered 409 for good. A claim whose invitation never appeared is now taken over once it is stale (a
+    fresh one may still be a write in flight, and keeps its slot)."""
+    from datetime import datetime, timedelta, timezone
+    from pymongo.errors import WriteError
+    db = isolated_app_database
+    _world(db, client)
+    db.create_collection("invites", validator={"never_written": {"$exists": True}}) if "invites" not in db.list_collection_names() \
+        else db.command("collMod", "invites", validator={"never_written": {"$exists": True}})
+    with pytest.raises(WriteError):
+        _invite(client, UNKNOWN)
+    db.command("collMod", "invites", validator={})
+    assert db.invites.count_documents({"email": UNKNOWN}) == 0
+    assert _invite(client, UNKNOWN).status_code == 409                      # fresh: may still be in flight
+    db.invitation_destination_claims.update_many({}, {"$set": {
+        "reserved_at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()}})
+    retried = _invite(client, UNKNOWN)
+    assert retried.status_code in (200, 201), retried.text
+    assert db.invites.count_documents({"email": UNKNOWN}) == 1
