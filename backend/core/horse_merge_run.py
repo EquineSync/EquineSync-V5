@@ -437,7 +437,9 @@ async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
     if head_moved and not await preview.history_before_arrival(db, run["barn_id"], target, target, moved):
         return   # it came with its history, and the moved head's current version opens the kept horse's needs
     kept = await db.horses.find_one({"id": target}, cir._HORSE_FIELDS)
-    # Looked for in any barn: the kept horse may have moved barns since an earlier pass recorded it.
+    # Looked for in any barn: the kept horse may have moved barns since an earlier pass recorded it. A fast path only:
+    # the unique indexes on a merge's own change (cic_merge_once, cic_merge_once_any_barn) decide, and a second record
+    # they refuse is taken as recorded (the DuplicateKeyError below).
     if not kept or await db[cir.CHANGES].find_one({"horse_id": target, "source": "merge_care_plan", "source_id": merge_id},
                                                   {"_id": 1}):
         return
@@ -446,18 +448,24 @@ async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
     if not paths:
         return   # only descriptive fields came across: nothing for anyone to carry out
     other = await db.horses.find_one({"id": source}, cir._HORSE_FIELDS)
-    if head_moved:   # the other profile's changes are on the kept horse now; its current one, by its own stay
+    # With the head moved, the other profile's changes and their review needs are on the kept horse now, so its
+    # current one is read here by its own stay, and only its own flag counts. Not yet urgent_change_held's carried
+    # case (a need moved with its head): a condition on the switch (the lead, 13 Nov 2026).
+    if head_moved:
         current = (await db[cir.CHANGES].find({"_id": {"$in": moved}, "horse_id": target, "barn_id": run["barn_id"],
                                                **cir._this_stay(other or {})},
                                               {"_id": 0, "urgent": 1}).sort("version", -1).limit(1).to_list(1) or [None])[0]
-    else:
-        current = await cir._current_change(db, other) if other else None
+        urgent = bool((current or {}).get("urgent"))
+    else:   # the tick's own definition (care_instruction_reviews.urgent_change_held): urgent, or still held for one.
+        # Any change it returns means someone is held, whatever that change's own flag (its fallback is the current,
+        # routine change, carried), so the brought-across change is urgent exactly when the tick would be asked.
+        urgent = bool(await cir.urgent_change_held(db, other)) if other else False
     by = (run.get("started_by") or {}).get("id")
     person = await db.users.find_one({"id": by}, {"_id": 0, "id": 1, "full_name": 1}) if by else None
     try:
         await cir.record_change(db, horse=kept, actor=person or {"id": by}, source="merge_care_plan", source_id=merge_id,
                                 paths=paths, reason=f"Care plan brought across from {(other or {}).get('name') or 'the merged profile'} in a merge",
-                                urgent=bool((current or {}).get("urgent")))
+                                urgent=urgent)
     except DuplicateKeyError:
         return   # another worker recorded it first
 
@@ -473,7 +481,7 @@ async def _moved_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
     return [row["row_id"] for row in rows]
 
 
-async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: str) -> Dict[Any, List[str]]:
+async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: Optional[str]) -> Dict[Any, List[str]]:
     """For Care's hold after a merge (design B): which profiles each of these rows was moved off, by any run, as
     {row_id: [source_horse_id, ...]}, oldest run first, so a row moved twice (S into K, then K into L) gives [S, K].
     A row no run moved is left out.
@@ -485,13 +493,13 @@ async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: st
     collection may hold string ``_id``s, so neither way of asking is safe without the barn. The answer is keyed by
     each way a row was asked, so a row asked for the other way is never read as unmoved, and a row whose ``_id`` is
     its own ``id`` is answered once; a profile is named once per key, at its oldest place. Pass an ``_id`` as it is
-    stored (an ObjectId, not its string). For a collection whose rows carry no barn (horse_merge_registry's no-barn
+    stored (an ObjectId, not its string); a key that can't be hashed (a list, a dict) names no row and is left out. For a collection whose rows carry no barn (horse_merge_registry's no-barn
     collections), pass ``barn_id=None``, which matches rows with no ``barn_id``.
 
     Run rows are never deleted (horse_merge_registry.STAYS; no code removes them), so a journal row whose run is
     missing should not happen; it is logged and left out. Reads only; the index (collection, row_id, state) is made in
     ensure_indexes."""
-    ids = list(dict.fromkeys(row_ids))
+    ids = list(dict.fromkeys(i for i in row_ids if isinstance(i, Hashable)))
     if not ids:
         return {}
     wanted = set(ids)
