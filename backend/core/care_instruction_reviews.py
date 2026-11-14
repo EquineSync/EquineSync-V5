@@ -341,8 +341,11 @@ def _paths_label(paths: Iterable[str]) -> str:
 
 # ---------------- versions and needs ----------------
 
-def _need_id(horse_id: str, barn_id: str, worker_id: str, version: int) -> str:
-    return "cir_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{horse_id}|{barn_id}|{worker_id}|{version}").hex
+def _need_id(change_id: str, worker_id: str) -> str:
+    """One worker's need for one change. Taken from the change's own id, never from the horse and version: a merge
+    moves needs by rewriting their horse (core/horse_merge_run), and the profile it left can number a fresh version 1,
+    so a horse-and-version id would be shared by the moved need and the new one (the lead's blocker, 14 Nov 2026)."""
+    return "cir_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{change_id}|{worker_id}").hex
 
 
 def _digest(changes: Iterable[Mapping[str, Any]]) -> str:
@@ -448,7 +451,7 @@ async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = N
         if row is None:
             try:
                 await db[REVIEWS].insert_one({
-                    "id": _need_id(horse["id"], horse["barn_id"], uid, version), **_scope(horse),
+                    "id": _need_id(change["id"], uid), **_scope(horse),
                     "worker_id": uid, "version": version, "change_id": change["id"], "status": OPEN,
                     "urgent": bool(change.get("urgent")), "urgent_carried": False,
                     "urgent_since": change["created_at"] if change.get("urgent") else None,
@@ -459,7 +462,8 @@ async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = N
             except DuplicateKeyError:
                 continue   # another reader opened it
         elif row["status"] == UNASSIGNED:
-            done = await db[REVIEWS].update_one({"id": row["id"], "status": UNASSIGNED},
+            done = await db[REVIEWS].update_one({**_scope(horse), "worker_id": uid, "version": version,
+                                                 "id": row["id"], "status": UNASSIGNED},
                                                 {"$set": {"status": OPEN, "closed_at": None, "reopened_at": at},
                                                  # keyed on the horse this request read, not the row read
                                                  # earlier, so a label written meanwhile is dropped too when the
@@ -469,7 +473,8 @@ async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = N
     ended = {"closed_reason": PROFILE_MERGED} if merged else {}
     for uid, row in rows.items():
         if uid not in workers and row["status"] == OPEN:
-            done = await db[REVIEWS].update_one({"id": row["id"], "status": OPEN, "version": version},
+            done = await db[REVIEWS].update_one({**_scope(horse), "worker_id": uid, "version": version,
+                                                 "id": row["id"], "status": OPEN},
                                                 {"$set": {"status": UNASSIGNED, "closed_at": at, **ended}})
             closed += done.modified_count
     newest = await _current_change(db, horse) or change
@@ -500,10 +505,12 @@ async def record_change(db, *, horse: Mapping[str, Any], actor: Mapping[str, Any
     now = now or _now()
     head = await db[HEADS].find_one_and_update(
         _scope(horse), {"$inc": {"version": 1}}, upsert=True, return_document=ReturnDocument.AFTER,
-        projection={"_id": 0, "version": 1})
+        projection={"_id": 1, "version": 1})
     version = int(head["version"])
     change = {
-        "id": "cic_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{horse['id']}|{horse['barn_id']}|{version}").hex,
+        # From the counter row's own _id, never the horse: a head moved in a merge keeps its _id, and the profile it
+        # left starts a fresh one at version 1, so the two version 1s never share an id (or their notices' keys).
+        "id": "cic_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{head['_id']}|{version}").hex,
         **_scope(horse), "version": version, "source": source,
         "source_id": source_id, "paths": sorted(paths), "reason": (reason or "")[:1000] or None,
         "urgent": bool(urgent), "created_by": actor.get("id"), "created_by_name": actor.get("full_name"),
