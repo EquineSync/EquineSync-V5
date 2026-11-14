@@ -207,3 +207,27 @@ def test_a_reservation_whose_invitation_never_appeared_is_taken_over_once_it_is_
     retried = _invite(client, UNKNOWN)
     assert retried.status_code in (200, 201), retried.text
     assert db.invites.count_documents({"email": UNKNOWN}) == 1
+
+
+def test_failing_open_is_counted_and_shown_on_the_readiness_read(monkeypatch):
+    """Lead, 14 Nov 2026: the limiter fails open on a store fault, but not silently: each time is counted and the
+    readiness snapshot (served by /api/health/ready) shows it."""
+    import asyncio
+    from core import outbound_invites as oi, runtime_state
+
+    class Down:
+        def __getitem__(self, _name):
+            return self
+
+        async def find_one_and_update(self, *_a, **_k):
+            raise RuntimeError("limits collection unreachable")
+
+        async def create_index(self, *_a, **_k):
+            return None
+
+    runtime_state.reset_for_tests()
+    claim = asyncio.run(oi.spend(Down(), actor={"id": "manager"}, barn_id=BARN, address=UNKNOWN, kind="invite"))
+    assert claim.keys == []                                   # nothing was recorded, and the send goes
+    degraded = runtime_state.snapshot()["degraded"]["outbound_invite_limits"]
+    assert degraded["count"] == 1 and degraded["last_at"]
+    runtime_state.reset_for_tests()

@@ -21,7 +21,14 @@ A refusal is a 429 with ``Retry-After`` in seconds and words that never depend o
 address with an account as for one without, and the server never prints a clock time (the screen formats the wait in
 the person's own zone). The counters hold only a keyed hash of the address (``auth_abuse.identifier_tag``), in Mongo
 with a TTL, one atomic update per budget, so they hold across restarts and instances. A database failure is logged and
-the mail goes, as the recovery limits do: a blip must not stop a barn inviting its people.
+the mail goes, as the recovery limits do: a blip must not stop a barn inviting its people. It is not silent: each time,
+``runtime_state.mark_degraded("outbound_invite_limits")`` counts it, and the readiness read (``/api/health/ready``,
+``degraded``) shows the count and the last time. A dead store fails the invitation's own write too, so nothing is
+mailed then; failing open matters only for a fault on this collection alone.
+
+Known limit (lead, 14 Nov 2026): plus-aliases and other provider-specific forms of one inbox count as separate
+addresses. The person and barn budgets still bound them; normalising by provider could merge two real people's
+addresses.
 """
 from __future__ import annotations
 
@@ -127,6 +134,14 @@ async def _caps(db, actor: Mapping[str, Any], barn_id: Optional[str]) -> Dict[st
     return {"address": _setting("OUTBOUND_INVITE_ADDRESS_CAP"), "person": person, "barn": barn}
 
 
+def _mark_degraded() -> None:
+    try:
+        from core import runtime_state   # call time; counting must never stop the send
+        runtime_state.mark_degraded("outbound_invite_limits")
+    except Exception:  # noqa: BLE001
+        logger.warning("outbound_invites: could not count a degraded send", exc_info=True)
+
+
 def _refused(scope: str, cap: int, wait: int, *, actor: Mapping[str, Any], barn_id: Optional[str], kind: str) -> LimitReached:
     """The refusal, with one log line saying who was refused, where and for what: never the address (lead, 13 Nov 2026,
     for the locked-account review). A refusal from ``check`` is logged too, as it is what the person saw."""
@@ -229,6 +244,7 @@ async def check(db, *, actor: Mapping[str, Any], barn_id: Optional[str], address
         raise
     except Exception:  # noqa: BLE001 - spend decides; a read failure here only skips the early answer
         logger.warning("outbound_invites: check unavailable", exc_info=True)
+        _mark_degraded()
 
 
 async def spend(db, *, actor: Mapping[str, Any], barn_id: Optional[str], address: str, kind: str) -> Claim:
@@ -253,6 +269,7 @@ async def spend(db, *, actor: Mapping[str, Any], barn_id: Optional[str], address
         raise
     except Exception:  # noqa: BLE001 - a database blip must not stop a barn inviting its people
         logger.warning("outbound_invites: limits unavailable; sending", exc_info=True)
+        _mark_degraded()
         return Claim(taken, now)   # what was recorded before the failure, so a refused mail still gives it back
 
 

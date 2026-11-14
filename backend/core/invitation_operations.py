@@ -17,7 +17,11 @@ COLLECTION = 'invitation_destination_claims'
 RESPONSE_PROJECTION = {'_id': 0, 'token_hash': 0, 'existing_user_id': 0, 'accepted_existing_user': 0}
 
 # A claim whose invitation never appeared (its insert failed after the claim was written) is taken over once it is
-# this old: younger, it may still be the write in flight, and keeps its slot (lead, 14 Nov 2026).
+# this old: younger, it may still be the write in flight, and keeps its slot (lead, 14 Nov 2026). Against the request:
+# the invitation's insert follows the claim within the same request, and the Mongo client waits at most 30 seconds to
+# select a server (Motor's default; core/db sets no other timeout). No socket timeout is set, so a write hung on a dead
+# connection could in principle outlast ten minutes; then a takeover leaves two pending invitations from the same barn
+# to the same address (a duplicate, never another barn's slot).
 STALE_CLAIM = timedelta(minutes=10)
 
 

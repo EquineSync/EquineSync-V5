@@ -77,6 +77,10 @@ _started_monotonic: Optional[float] = None
 # SKIPPED = disabled by configuration (nothing to ensure).
 _index_blocks: Dict[str, object] = {name: None for name in INDEX_BLOCKS}
 _job_failures: Dict[str, Dict[str, object]] = {}
+# Request-path features that fail open on purpose (a store fault must not stop the work) but must not do so silently:
+# each time one does, it is counted here and shown on the readiness read (lead, 14 Nov 2026).
+DEGRADED_NAMES = ("outbound_invite_limits",)
+_degraded: Dict[str, Dict[str, object]] = {}
 
 
 def mark_started() -> None:
@@ -93,6 +97,15 @@ def mark_job_failure(name: str) -> None:
     row = _job_failures.setdefault(name, {"count": 0, "last_failed_at": None})
     row["count"] = int(row["count"]) + 1
     row["last_failed_at"] = datetime.now(timezone.utc).isoformat()
+
+
+def mark_degraded(name: str) -> None:
+    """Count one time a request-path feature failed open. Never raises for a known name."""
+    if name not in DEGRADED_NAMES:
+        raise KeyError(f"unknown degraded feature: {name!r}")
+    row = _degraded.setdefault(name, {"count": 0, "last_at": None})
+    row["count"] = int(row["count"]) + 1
+    row["last_at"] = datetime.now(timezone.utc).isoformat()
 
 
 def mark_index_block(name: str, ok: bool) -> None:
@@ -151,6 +164,7 @@ def reset_for_tests() -> None:
     for name in INDEX_BLOCKS:
         _index_blocks[name] = None
     _job_failures.clear()
+    _degraded.clear()
 
 
 def snapshot() -> dict:
@@ -166,4 +180,5 @@ def snapshot() -> dict:
         "index_blocks_skipped": skipped_index_blocks(),
         "index_blocks_pending": [name for name in INDEX_BLOCKS if _index_blocks[name] is None],
         "job_failures": {name: dict(row) for name, row in sorted(_job_failures.items())},
+        "degraded": {name: dict(row) for name, row in sorted(_degraded.items())},
     }
