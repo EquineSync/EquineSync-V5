@@ -423,6 +423,32 @@ def test_another_custodian_may_initiate_but_only_the_owner_finalises(_quiet_audi
     assert r.status_code == 200 and r.json()["removal"]["target_role"] == "barn_manager"
 
 
+def test_a_removal_never_tells_the_facility_where_else_the_owner_stands(_quiet_audit):
+    """An owner whose access rests on a membership elsewhere: the request a home-barn custodian sees names neither
+    that account nor that it is another barn, reads the same as any owner whose access doesn't rest on the facility,
+    and a request stored before this reads the same (the lead, 13 Nov 2026; FF-07)."""
+    db = _db()
+    db.account_memberships.rows.append({"id": "am-elsewhere", "user_id": "owner-dep", "account_type": "barn",
+                                        "barn_id": "barn-elsewhere", "membership_status": "active"})
+    r = _removal(db, MANAGER, horse="h-duke", target_user_id="trainer-1", reason="Leaving the barn")
+    assert r.status_code == 200, r.text
+    row = r.json()["removal"]
+    assert row["account_standing"] == {"dependent_on_facility": False, "basis": hlg.STANDING_APART, "remedy": None}
+    assert "barn-elsewhere" not in r.text and "another" not in r.text
+    stored = next(x for x in db[hlg.REMOVAL_COLLECTION].rows if x["id"] == row["id"])
+    assert "barn-elsewhere" not in str(stored) and "another" not in str(stored["account_standing"])
+    assert not any("barn-elsewhere" in str(a.get("metadata")) for a in _quiet_audit)
+    # Olive's own Horse Owner account reads exactly the same, so the reason can't be told by elimination.
+    olive = _removal(db, OWNER, target_user_id="trainer-1", reason="Moving to a dressage program").json()["removal"]
+    assert olive["account_standing"] == row["account_standing"]
+    # A request stored before this, naming the other account, reads the same through every view.
+    stored["account_standing"] = {"dependent_on_facility": False, "remedy": None,
+                                  "basis": "membership in another account (barn-elsewhere)"}
+    assert hlg.removal_view(stored)["account_standing"]["basis"] == hlg.STANDING_APART
+    listed = _client(db, MANAGER).get("/api/horses/h-duke/ledger-access")
+    assert listed.status_code == 200 and "barn-elsewhere" not in listed.text, listed.text
+
+
 def test_a_facility_dependent_owner_must_fix_account_standing_first(_quiet_audit):
     db = _db()
     r = _removal(db, DEP_OWNER, horse="h-duke", target_user_id="trainer-1", reason="Leaving the barn")
