@@ -50,13 +50,18 @@ test.each([
   ["a sentence", "This plan is not available.", "This plan is not available."],
   ["a detail with no words", { code: "something" }, "Could not start checkout."],
 ])("a refused checkout at sign-up shows its words: %s", async (_name, detail, words) => {
+  // A plan that can be bought online, so the plan step's button is live.
+  api.get.mockImplementation(async (url) => ({ data: url === "/billing/plans" ? PLANS.map((plan) => ({ ...plan, has_monthly: true })) : [] }));
   await toPlanStep("/signup?role=horse_owner");
   api.post.mockImplementation(async (url) => {
     if (url === "/subscriptions/checkout") throw { response: { status: 409, data: { detail } } };
     return { data: {} };
   });
-  fireEvent.click(await screen.findByTestId("signup-start-trial"));
+  fireEvent.click(await screen.findByTestId("signup-tier-individual_owner"));
+  await waitFor(() => expect(screen.getByTestId("signup-start-trial")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("signup-start-trial"));
   await waitFor(() => expect(screen.getByTestId("signup-error")).toHaveTextContent(words));
+  expect(api.post).toHaveBeenCalledWith("/subscriptions/checkout", expect.objectContaining({ plan_tier_code: "individual_owner" }));
 });
 
 test("the plan step offers a horse owner no free card", async () => {

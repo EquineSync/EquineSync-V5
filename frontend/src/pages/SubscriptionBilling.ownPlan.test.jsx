@@ -171,7 +171,9 @@ test.each([
   serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } }, own });
   await show();
   expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
-  expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();
+  // 14 Nov 2026: the barn's plan is in force, so where the plan grid was the page says a second plan cannot be
+  // started here. The rest of the barn's page is as before.
+  expect(screen.getByTestId("subscription-plan-in-force-note")).toBeInTheDocument();
   expect(screen.queryByTestId("subscription-own-plan-card")).not.toBeInTheDocument();
   expect(screen.queryByTestId("subscription-load-error")).not.toBeInTheDocument();
 });

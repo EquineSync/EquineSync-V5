@@ -97,6 +97,13 @@ MANAGER_A = {"id": "u_one_mgr_a", "role": "barn_manager", "barn_id": FACILITY, "
 MANAGER_B = {"id": "u_one_mgr_b", "role": "barn_owner", "barn_id": FACILITY, "minor_status": "adult", "email": "b@example.test"}
 
 
+# What another manager is told while a checkout opened a moment ago stands on the account (lead, 14 Nov 2026).
+_WINDOW_MINUTES = int(checkout_in_flight.OTHERS_OPEN_FOR.total_seconds() // 60)
+_OPENED_JUST_NOW = {"code": "checkout_already_open", "retry_after_seconds": _WINDOW_MINUTES * 60,
+                    "message": "A checkout is already open for this account. If it is not finished, a new one can be "
+                               f"started here in about {_WINDOW_MINUTES} minutes."}
+
+
 class _World:
     def __init__(self, client, db, stripe):
         self.c, self.db, self.stripe, self.actor = client, db, stripe, None
@@ -443,7 +450,8 @@ def test_two_managers_of_one_barn_pressing_at_once_open_one_checkout(monkeypatch
         loser = await w.press(MANAGER_A, "starter_barn")
         winner = state["winner"]
         assert winner.status_code == 200
-        assert loser.status_code == 409 and loser.json()["detail"] == checkout_in_flight.ANOTHER_OPEN
+        # The other manager's session was opened a moment ago: the loser is told when one can be started here.
+        assert loser.status_code == 409 and loser.json()["detail"] == _OPENED_JUST_NOW
         assert w.stripe.open_ones() == [winner.json()["session_id"]] and len(w.stripe.made) == 2
         assert (await w.memory("account", FACILITY))["session_id"] == winner.json()["session_id"]
         assert await w.memory("person", MANAGER_A["id"]) is None               # the loser remembers nothing of its own
@@ -462,7 +470,8 @@ def test_the_loser_of_that_race_never_expires_the_winners_checkout_when_it_wante
             return await real(db, **kwargs)
         monkeypatch.setattr(checkout_in_flight, "remember", the_other_manager_gets_there_first)
         loser = await w.press(MANAGER_A, "starter_barn", cycle="monthly")
-        assert loser.status_code == 409 and loser.json()["detail"] == checkout_in_flight.ANOTHER_OPEN
+        # The other manager's session was opened a moment ago: the loser is told when one can be started here.
+        assert loser.status_code == 409 and loser.json()["detail"] == _OPENED_JUST_NOW
         assert w.stripe.open_ones() == [state["winner"].json()["session_id"]]      # someone may be paying on it
     _scenario(check, monkeypatch)
 
