@@ -80,12 +80,10 @@ def register_create(router,db,get_current_user,adapter,model,callback):
                 'action':'create','subject_id':context['subject_id'],'target_id':None,'effect':'not_recorded'},refusal.detail)
         try:
             await preflight(body,user,context,base)
-        except outbound_invites.LimitReached as refusal:
-            # R1: the mail limit was spent after the framework's own preflight; this re-run's check refused.
-            raise not_applied(refusal) from refusal
         except HTTPException as refusal:
             # A client request's preflight only reads and refuses with fixed words that name no one (a pending duplicate,
-            # the provider's own address, a changed source), so a refusal on this re-run saved nothing, as
+            # the provider's own address, a changed source, or R1's mail limit, LimitReached being a 429 spent after the
+            # framework's own preflight), so a refusal on this re-run saved nothing, as
             # routes/invites.register_invite_action releases its own. Another adapter's refusal stays as it was.
             if adapter=='provider_client_editor' and 400<=refusal.status_code<500:raise not_applied(refusal) from refusal
             raise
