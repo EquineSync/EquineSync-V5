@@ -1376,6 +1376,32 @@ def test_another_purchase_written_onto_the_row_that_moved_is_not_the_plan_that_m
     _scenario(check, monkeypatch)
 
 
+def test_a_newer_event_of_one_store_purchase_filed_on_the_old_account_leaves_no_mirrors_there(monkeypatch):
+    """The other order of the same two events: the one filed on the old account is the NEWER state. The barn's row
+    takes it, and the old account's mirrors, written when that event was filed there, are taken down."""
+    monkeypatch.setenv("APP_ENV", "test")
+
+    async def check(w):
+        barn_id = await w.create_barn()
+        new_id = stores.store_subscription_row_id(barn_id)
+        await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1763000000000))
+        assert "moved_from_account_id" not in await w.db.subscriptions.find_one({"id": new_id}, {"_id": 0})
+
+        async def read_before_the_barn(db, event, plan_code):
+            return w.workspace, OWNER
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(SW, "_resolve_account", read_before_the_barn)
+            code, body = await SW.process_store_event(w.db, _store_event("RENEWAL", 1765600000000, transaction_id="GPA.2"))
+        assert code == 200 and body["handled"], body
+        rows = await w.db.subscriptions.find({}, {"_id": 0}).to_list(length=5)
+        assert [(row["id"], row["barn_id"]) for row in rows] == [(new_id, barn_id)]
+        assert rows[0]["store_last_event_at_ms"] == 1765600000000          # the newer state, from the old account's row
+        assert await w.db.account_subscriptions.count_documents({"account_id": w.workspace}) == 0
+        assert await w.db.account_usage_limits.count_documents({"account_id": w.workspace}) == 0
+        assert barn_plan.MIRRORS_OF not in rows[0] and not rows[0]["plan_mirrors_stale"]
+    _scenario(check, monkeypatch)
+
+
 @pytest.mark.parametrize("ended_purchase, one_plan", [("GPA.0", True), ("GPA.9", False)],
                          ids=["the same purchase", "another purchase"])
 def test_an_end_filed_on_the_old_account_ends_the_barns_own_row_only_when_it_is_the_same_purchase(monkeypatch, ended_purchase, one_plan):

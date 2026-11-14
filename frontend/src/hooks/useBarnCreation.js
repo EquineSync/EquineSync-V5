@@ -34,6 +34,9 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted }) 
     if(!current())return false;
     if(released(receipt,attempt)){
       await recovery.preserve({form,baseVersion:'',pendingCreate:null});if(!current())return false;
+      // Any load of the source already in flight is from before the release: it may not set the version. (The reload
+      // this starts is numbered later, but only once its effect runs.)
+      loads.current++;
       setPending(null);setBaseVersion('');
       setNotice(receipt.message||'Your barn was not created, and nothing was saved. Please try again.');
       return false;
