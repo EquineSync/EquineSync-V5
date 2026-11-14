@@ -83,3 +83,20 @@ def test_the_person_still_reads_their_home_barn_with_or_without_naming_it(client
         got = client.get("/api/horses", headers=_h("mgr"), params=params)
         assert got.status_code == 200 and [h["id"] for h in got.json()] == ["h_home"], got.text
         assert got.json()[0]["vet_notes"] == "home"                                       # staff at home: the record
+
+
+def test_a_role_less_row_never_reaches_the_pulse_under_the_home_role(client, isolated_app_database):
+    """With #1465 and this PR together (lead, 13 Nov 2026): the pulse trusts the role core.auth decided, and core.auth
+    never decides the home role for a membership with no role. A home manager whose only row in barn B has no role is
+    refused at the switch, before the visibility policy or the pulse is reached. On this PR without #1465 the switch
+    carried the home role and the manager check passed."""
+    from core.active_barn import NOT_A_MEMBER
+    db = isolated_app_database
+    _seed(db)
+    db.account_memberships.update_one({"id": "am_mgr_b"}, {"$set": {"role": None}})
+    switched = _h("mgr", **{HEADER: B})
+    answers = [client.get("/api/pulse/visibility-policy", headers=switched),
+               client.put("/api/pulse/visibility-policy", headers=switched, json={"mode": "community"}),
+               client.get("/api/pulse/today", headers=switched)]
+    assert [(a.status_code, a.json().get("detail")) for a in answers] == [(403, NOT_A_MEMBER)] * 3
+    assert db.barn_visibility_policies.count_documents({"barn_id": B}) == 0      # the PUT changed nothing
