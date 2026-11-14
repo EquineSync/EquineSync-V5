@@ -1321,6 +1321,13 @@ def test_a_plan_in_force_left_on_the_old_account_is_not_taken_for_another_purcha
         assert set(rows) == {new_id, old_id}
         assert rows[new_id] == barns                                      # the barn's own purchase: untouched
         assert rows[old_id]["barn_id"] == w.workspace and rows[old_id]["status"] == "active"
+        # A row written before rows named their purchase names none. In force or not, it is not known to be the
+        # barn's purchase, so it is left too: nothing is merged on a guess.
+        await w.db.subscriptions.update_one({"id": old_id}, {"$unset": {"store_transaction_hash": ""}})
+        outcome = await barn_plan.settle(w.db, OWNER)
+        assert outcome["moved"] == [] and {"subscription_id": old_id, "reason": "barn_has_its_own_store_plan"} in outcome["left"]
+        rows = {row["id"]: row for row in await w.db.subscriptions.find({}, {"_id": 0}).to_list(length=5)}
+        assert set(rows) == {new_id, old_id} and rows[new_id] == barns
     _scenario(check, monkeypatch)
 
 
