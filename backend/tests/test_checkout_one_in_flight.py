@@ -335,6 +335,7 @@ def test_the_loser_of_that_race_never_expires_the_winners_checkout_when_it_wante
 
         async def the_other_manager_gets_there_first(db, **kwargs):
             if not state:
+                state["first"] = True
                 state["winner"] = await w.press(MANAGER_B, "starter_barn", cycle="annual")
                 w.actor = MANAGER_A
             return await real(db, **kwargs)
