@@ -153,6 +153,27 @@ def test_a_key_naming_no_row_is_never_answered_through_a_missing_id_field(isolat
     assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", [None, "t_n", 5, "t_five"])) == {"t_n": ["h_s"], "t_five": ["h_s"]}
 
 
+def test_a_profile_named_by_two_rows_keeps_its_oldest_place(isolated_app_database):
+    """Two rows answer "x" (one by _id, one by id). The newest run names a profile an older run already named: it is
+    listed once, where it first came, so the order stays oldest first."""
+    db = isolated_app_database
+    db.horse_merge_runs.insert_many([{"id": m, "merge_id": m, "source_horse_id": h, "created_at": at} for m, h, at in (
+        ("m_1", "h_s", "2026-11-01T00:00:00+00:00"), ("m_2", "h_k", "2026-11-02T00:00:00+00:00"),
+        ("m_3", "h_s", "2026-11-03T00:00:00+00:00"))])
+    db.tasks.insert_many([{"_id": "x", "barn_id": BARN}, {"_id": "t_y", "id": "x", "barn_id": BARN}])
+    db.horse_merge_move_items.insert_many([{"merge_id": m, "collection": "tasks", "row_id": r, "id": f"i_{m}", "state": "moved"}
+                                           for m, r in (("m_1", "x"), ("m_2", "t_y"), ("m_3", "t_y"))])
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", ["x"])) == {"x": ["h_s", "h_k"]}
+
+
+def test_a_key_that_cannot_be_hashed_names_no_row(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _merge(client, "h_k", "h_s")
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", [["t_s"], {"id": "t_s"}, "t_s"])) == {"t_s": ["h_s"]}
+    assert _ask(db, lambda mdb: _moved_from(mdb, "tasks", [["t_s"]])) == {}
+
+
 def test_a_moved_row_whose_run_is_missing_is_logged(isolated_app_database, caplog):
     db = isolated_app_database
     db.tasks.insert_one({"_id": "t_y", "id": "t_y", "barn_id": BARN})
