@@ -133,8 +133,6 @@ def test_a_correction_the_other_way_is_never_held(client, on, db):
 def test_a_correction_to_partial_is_held_and_between_covered_or_uncovered_outcomes_is_not(client, on, db, monkeypatch):
     skipped = record(client, "skipped", "corr-skip-0002")
     change(client)
-    # Recorded after the change: the device time does not excuse it.
-    db.task_completions.update_one({"id": skipped.json()["completion"]["id"]}, {"$set": {"completed_at": at()}})
     cid = skipped.json()["completion"]["id"]
     status, body = correct(db, cid, "partial")
     assert status == 409 and body["detail"]["code"] == "instruction_review_required", body
@@ -145,12 +143,14 @@ def test_a_correction_to_partial_is_held_and_between_covered_or_uncovered_outcom
     assert status == 200, body
 
 
-def test_an_outcome_recorded_on_the_device_before_the_change_is_corrected_to_done_unheld(client, on, db):
-    skipped = record(client, "skipped", "corr-skip-0003", completed_at=at(minutes=-30))   # inside the task's window
+def test_a_correction_carries_no_device_time_so_it_is_held_even_for_an_outcome_recorded_before_the_change(client, on, db):
+    """The device-time exception reads a time the request reports for what it records; a correction reports none, so,
+    like a completion sent without one, it has no exception, whenever the outcome it corrects was first recorded."""
+    skipped = record(client, "skipped", "corr-skip-0003", completed_at=at(minutes=-30))   # device time, before the change
     assert skipped.status_code == 200, skipped.text
-    change(client)                                              # urgent from now: after that work was recorded
+    change(client)
     status, body = correct(db, skipped.json()["completion"]["id"], "done")
-    assert status == 200 and body["task_status"] == "completed", body
+    assert status == 409 and body["detail"]["code"] == "instruction_review_required", body
 
 
 def test_reviews_off_a_correction_is_as_before(client, db, monkeypatch):

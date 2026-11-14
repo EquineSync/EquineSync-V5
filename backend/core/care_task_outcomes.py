@@ -221,13 +221,16 @@ async def _settle_status(db, engine, task: Dict[str, Any], barn_id: str, stamp: 
     return status
 
 
-async def _meet_the_hold(db, user: Dict[str, Any], barn_id: str, task_id: str, completion: Dict[str, Any],
-                         before: Optional[str], after: str) -> None:
+async def _meet_the_hold(db, user: Dict[str, Any], barn_id: str, task_id: str, before: Optional[str],
+                         after: str) -> None:
     """C65 (the lead's ruling of 13 Nov 2026): a correction that turns an outcome the urgent-instruction hold does not
-    cover into one it does (done, partial) meets the hold exactly as recording that outcome would, with the same
-    device-time exception (the time the outcome was first recorded on the device) and the same 409
-    ``instruction_review_required``. A correction the other way, or between two covered outcomes, is never held. The
-    task is read with its stored ``_id`` for the hold, so work a merge moved off a profile counts too (design B)."""
+    cover into one it does (done, partial) meets the hold exactly as recording that outcome would, with the same 409
+    ``instruction_review_required``. The device-time exception is the same rule: it reads a time the request reports
+    for the act it records, and a correction reports none (it is made now, online), so like a completion sent without
+    one it has no exception. The stored ``completed_at`` is not used: it falls back to the server's time when no device
+    sent one, which would excuse a correction made after the change. A correction the other way, or between two
+    covered outcomes, is never held. The task is read with its stored ``_id`` for the hold, so work a merge moved off a
+    profile counts too (design B)."""
     from core import care_instruction_reviews as cir
     if after not in cir.COMPLETING_OUTCOMES or (before or "done") in cir.COMPLETING_OUTCOMES or not cir.enabled():
         return
@@ -235,8 +238,7 @@ async def _meet_the_hold(db, user: Dict[str, Any], barn_id: str, task_id: str, c
                                    {"_id": 1, "id": 1, "template_id": 1, "linked_horse_ids": 1, "window_start": 1,
                                     "scheduled_at": 1})
     if task:
-        await cir.require_reviewed(db, user, barn_id, task.get("linked_horse_ids") or [], after,
-                                   completion.get("completed_at"), task)
+        await cir.require_reviewed(db, user, barn_id, task.get("linked_horse_ids") or [], after, None, task)
 
 
 async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: str, body: CorrectionIn,
@@ -275,7 +277,7 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
             raise HTTPException(409, {"code": "care_correction_no_change",
                                       "message": f"It is already recorded as {before}."})
         care_dose_outcomes.check_correction(task, before, body.outcome)   # C58: only what the record can still say
-        await _meet_the_hold(db, user, barn_id, task_id, completion, before, body.outcome)
+        await _meet_the_hold(db, user, barn_id, task_id, before, body.outcome)
         was_progress = bool(completion.get(PROGRESS_FIELD))
         becomes_progress = leaves_open(body.outcome)
         if was_progress and not becomes_progress and await db.task_completions.find_one(
