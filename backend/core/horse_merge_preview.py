@@ -249,8 +249,12 @@ async def other_urgent_change(db, own_plan_stays: bool, source: Dict[str, Any], 
     if not own_plan_stays:
         return None
     from core import care_instruction_reviews as cir
-    other = await db.horses.find_one({"id": source["id"]}, cir._HORSE_FIELDS, session=session)
-    if not other or not other.get("barn_id"):
+    # Read again only in the barn the caller was allowed to read it in (``source`` is the caller's own read): a horse
+    # moved to another barn since gives None, never that barn's typed care text, and the merge then refuses as stale.
+    if not source.get("barn_id"):
+        return None
+    other = await db.horses.find_one({"id": source["id"], "barn_id": source["barn_id"]}, cir._HORSE_FIELDS, session=session)
+    if not other:
         return None
     rows = await db[cir.CHANGES].find({**cir._scope(other), **cir._this_stay(other)}, {"_id": 0},
                                       session=session).sort("version", -1).limit(1).to_list(1)
@@ -266,6 +270,16 @@ async def other_urgent_change(db, own_plan_stays: bool, source: Dict[str, Any], 
         day = None
     return {"change_id": change.get("id"), "change_version": change.get("version"),
             "what": cir._paths_label(change.get("paths") or []), "reason": change.get("reason"), "changed_at": day}
+
+
+async def own_plan_stays_now(db, barn_id: str, source_id: str, target_id: str, session=None) -> bool:
+    """``own_care_plan_stays`` from reads made now (in the merge's transaction, with its session), by the preview's
+    own condition (care_plan_decision: both profiles have a plan): a plan the kept horse gains after the preview
+    check changes the answer, so the other profile's urgent change is looked for again and the merge refuses as stale."""
+    async def has(horse_id: str) -> bool:
+        return bool(await db.horse_care_profiles.find_one(unit_query("horse_care_profiles", barn_id, horse_id),
+                                                          {"_id": 1}, session=session))
+    return await has(source_id) and await has(target_id)
 
 
 def urgent_change_key(change: Optional[Dict[str, Any]]) -> Optional[Tuple[Any, Any]]:

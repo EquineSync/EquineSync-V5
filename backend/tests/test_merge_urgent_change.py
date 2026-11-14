@@ -195,6 +195,49 @@ def test_an_urgent_change_made_after_the_check_and_before_the_merge_commits_refu
     assert db.horse_merges.count_documents({}) == 0
 
 
+def test_a_horse_moved_to_another_barn_between_the_reads_shows_none_of_that_barns_text(client, isolated_app_database, monkeypatch):
+    """The reload is tied to the barn the caller was allowed to read the other profile in (CodeRabbit on 5111f2dc):
+    a horse moved away after the route's own read gives no urgent change, never the other barn's typed reason."""
+    from core import horse_merge_preview
+    db = isolated_app_database
+    _seed(db)
+    db.care_instruction_changes.insert_one({"id": "cic_far", "horse_id": "h_dup", "barn_id": "barn_far", "version": 1,
+                                            "source": "care_plan_change", "paths": ["feeding.amount"], "urgent": True,
+                                            "reason": "Far barn's own words", "created_at": "2026-11-13T18:00:00+00:00"})
+    real = horse_merge_preview.care_plan_decision
+
+    async def moved_away(db_, barn_id, source_id, target_id):      # after the route's read, before the reload
+        decision = await real(db_, barn_id, source_id, target_id)
+        await db_.horses.update_one({"id": "h_dup"}, {"$set": {"barn_id": "barn_far"}})
+        return decision
+    monkeypatch.setattr(horse_merge_preview, "care_plan_decision", moved_away)
+    got = client.get("/api/horses/h_main/merge-preview?source_horse_id=h_dup", headers=_headers())
+    assert got.status_code == 200, got.text
+    assert got.json()["other_urgent_change"] is None and "Far barn" not in got.text
+
+
+def test_a_plan_the_kept_horse_gains_before_the_merge_commits_brings_the_urgent_change_back(client, isolated_app_database, monkeypatch):
+    """The transaction works out whether the other plan stays from its own reads (CodeRabbit on 5111f2dc): the preview
+    said the plan moves, so no tick; the kept horse gains a plan before the transaction, so the plan now stays and the
+    other profile's urgent change is not covered by any tick. The merge is refused as stale."""
+    from core import horse_merge_run
+    db = isolated_app_database
+    _seed(db, kept_plan=False)
+    _urgent(client, "h_dup")
+    preview = _preview(client)
+    assert preview["own_care_plan_stays"] is False and preview["other_urgent_change"] is None
+    real = horse_merge_run.ensure_indexes
+
+    async def gains_a_plan(db_):                                   # after the preview check, before the transaction
+        await db_.horse_care_profiles.insert_one({"id": "hcp_late", "horse_id": "h_main", "barn_id": BARN,
+                                                  "feeding": {"amount": "5 qt"}})
+        return await real(db_)
+    monkeypatch.setattr(horse_merge_run, "ensure_indexes", gains_a_plan)
+    raced = _merge(client, preview["version"])
+    assert raced.status_code == 409 and raced.json()["detail"]["code"] == "horse_merge_preview_stale", raced.text
+    assert db.horse_merges.count_documents({}) == 0
+
+
 def test_a_change_whose_time_cannot_be_read_shows_no_date_and_never_fails_the_preview(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
