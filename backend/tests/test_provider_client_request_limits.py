@@ -20,6 +20,8 @@ from core import outbound_invites
 from core import provider_client_requests as pcr
 from core.auth import create_token
 from core.editor_commands import identity
+from motor.motor_asyncio import AsyncIOMotorCollection
+from pymongo.errors import AutoReconnect, DuplicateKeyError
 from routes import provider_client_requests as route_module
 
 BARN = "pcl-limit-barn"
@@ -105,8 +107,7 @@ def test_a_known_an_unknown_and_a_held_address_are_refused_alike(client, isolate
     _same(answers[0], answers[2])
     assert answers[0]["message"].startswith("You've sent 1 invitation email in the last 24 hours.")
     assert db.provider_client_requests.count_documents({"owner_email": {"$in": [KNOWN, UNKNOWN, HELD]}}) == 0
-    # Nothing reached the known owner either: the refusal comes before the address is looked up.
-    assert db.notifications.count_documents({"user_id": "pcl-known"}) == 0
+    assert db.notifications.count_documents({"user_id": "pcl-known"}) == 0   # nothing reached the known owner
 
 
 def test_each_address_gets_three_requests_a_day_whether_or_not_it_has_an_account_or_its_mail_is_held(
@@ -152,7 +153,8 @@ def test_a_request_stays_counted_whatever_its_mail_does_for_every_address(client
 
 
 def test_the_limit_is_spent_before_the_address_is_looked_up(client, isolated_app_database, monkeypatch):
-    """So a refusal, and how long it takes, cannot depend on whether the address has an account."""
+    """So a refusal, and how long it takes, cannot depend on whether the address has an account. The lookup is marked
+    at the users read itself, so moving that read above the spend fails here."""
     db = isolated_app_database
     _world(db)
     events = []
@@ -162,16 +164,54 @@ def test_the_limit_is_spent_before_the_address_is_looked_up(client, isolated_app
         events.append("spend")
         return await real_spend(*args, **kwargs)
 
-    from core import config
-    real_proven = config.inbox_proven
+    real_find_one = AsyncIOMotorCollection.find_one
 
-    def proven(user):
-        events.append("lookup")
-        return real_proven(user)
+    def find_one(self, filter=None, *args, **kwargs):
+        if self.name == "users" and isinstance(filter, dict) and filter.get("email") == KNOWN:
+            events.append("lookup")
+        return real_find_one(self, filter, *args, **kwargs)
     monkeypatch.setattr(outbound_invites, "spend", spend)
-    monkeypatch.setattr(config, "inbox_proven", proven)
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
     assert _send(client, KNOWN).status_code == 200
     assert events == ["spend", "lookup"]
+
+
+def _insert_fails(monkeypatch, error, *, written):
+    """The client-request insert raises ``error``, having written the row first when ``written``."""
+    real_insert_one = AsyncIOMotorCollection.insert_one
+
+    async def insert_one(self, document, *args, **kwargs):
+        if self.name != pcr.COLLECTION:
+            return await real_insert_one(self, document, *args, **kwargs)
+        if written:
+            await real_insert_one(self, document, *args, **kwargs)
+        raise error
+    monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", insert_one)
+
+
+def test_an_insert_refused_as_a_duplicate_key_is_given_back(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _world(db)
+    monkeypatch.setenv("OUTBOUND_INVITE_PROVIDER_CAP", "1")
+    with monkeypatch.context() as patch:
+        _insert_fails(patch, DuplicateKeyError("synthetic: the id is taken"), written=False)
+        with pytest.raises(pcr.RequestNotWritten):
+            _send(client, UNKNOWN)
+    assert db.provider_client_requests.count_documents({}) == 0
+    assert _send(client, "pcl-second@example.com").status_code == 200   # known not written: given back
+
+
+def test_an_insert_that_may_have_written_stays_counted(client, isolated_app_database, monkeypatch):
+    """A lost acknowledgement (here the row was written) is not known not to have written, so it is not given back."""
+    db = isolated_app_database
+    _world(db)
+    monkeypatch.setenv("OUTBOUND_INVITE_PROVIDER_CAP", "1")
+    with monkeypatch.context() as patch:
+        _insert_fails(patch, AutoReconnect("synthetic: written, acknowledgement lost"), written=True)
+        with pytest.raises(AutoReconnect):
+            _send(client, UNKNOWN)
+    assert db.provider_client_requests.count_documents({"owner_email": UNKNOWN}) == 1
+    _refused(_send(client, "pcl-second@example.com"), "person")
 
 
 def test_a_request_that_fails_before_it_is_written_is_given_back(client, isolated_app_database, monkeypatch):
@@ -259,3 +299,118 @@ def test_editor_send_spends_once(monkeypatch):
         counters = {row["_id"].split(":")[0]: len(row["hits"]) async for row in db.outbound_invite_limits.find()}
         assert counters == {"address": 1, "person": 1}   # no barn: per provider and address, and per provider
     scenario(run)
+
+
+def test_editor_refuses_the_fourth_request_to_one_address_at_its_check(monkeypatch):
+    """The address budget through the editor, as the dashboard sends it: three requests to one address, each cancelled,
+    then the fourth is refused before a receipt is claimed."""
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        form = {"email": "repeat@example.com", "message": ""}
+        for n in range(3):
+            sent = await command(c, ADAPTER, "create", form, f"repeat-{n}")
+            assert sent.status_code == 200 and sent.json()["state"] == "completed", sent.text
+            cancelled = await c.post(f"/api/service-provider/client-requests/{sent.json()['result']['id']}/cancel", json={})
+            assert cancelled.status_code == 200, cancelled.text
+        refused = await command(c, ADAPTER, "create", form, "repeat-3")
+        assert refused.status_code == 429, refused.text
+        detail = refused.json()["detail"]
+        assert detail["code"] == "editor_command_rejected"
+        assert detail["message"] == ("This address has already been sent 3 invitation emails in the last 24 hours. "
+                                     "You can send more later.")
+        assert await _receipt(db, actor, "repeat-3") is None
+    scenario(run)
+
+
+@pytest.mark.parametrize("race", ["own_address", "source_changed"])
+def test_editor_refused_by_its_rerun_check_reads_as_nothing_saved(monkeypatch, race):
+    """The framework's preflight passes; then, before execute re-runs it, the provider's own address changes to the one
+    typed, or another of their requests is saved (another tab). The re-run refuses with its fixed words and nothing was
+    written, so the receipt reads as refused, not held. (A pending duplicate cannot be reached on the re-run: a new
+    pending row changes the source first, which is the second case.)"""
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        real_check, calls = outbound_invites.check, []
+
+        async def check_then_race(db_, **kwargs):
+            calls.append(kwargs)
+            await real_check(db_, **kwargs)
+            if len(calls) == 1:
+                if race == "own_address":
+                    actor["email"] = "typed@example.com"
+                else:
+                    other = await command(c, ADAPTER, "create", {"email": "other-tab@example.com", "message": ""}, "other-tab")
+                    assert other.status_code == 200, other.text
+        monkeypatch.setattr(outbound_invites, "check", check_then_race)
+        response = await command(c, ADAPTER, "create", {"email": "typed@example.com", "message": ""}, "raced-request")
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["state"] == "rejected" and body["rejection_code"] == "module_action_not_applied", body
+        assert body["message"] == {"own_address": pcr.OWN_ADDRESS_MESSAGE,
+                                   "source_changed": "Provider records changed. Refresh the current source before submitting."}[race]
+        assert (await _receipt(db, actor, "raced-request"))["state"] == "rejected"
+        assert await db.provider_client_requests.count_documents({"owner_email": "typed@example.com"}) == 0
+    scenario(run)
+
+
+def test_editor_replayed_under_another_barn_is_given_back_when_its_id_is_taken(monkeypatch):
+    """stamp's id has no barn and the receipt key does: the same request id sent again after the provider's resolved
+    barn changed claims a new receipt, passes the checks (a new address), and its insert meets a duplicate key. Known
+    not written: the mail it spent is given back, and the receipt reads as nothing saved. Held, it would reconcile to
+    the earlier row and say the new address was saved."""
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        first = await command(c, ADAPTER, "create", {"email": "first@example.com", "message": ""}, "replayed")
+        assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+        actor["barn_id"] = "another-barn"
+        spends = []
+        real_spend = outbound_invites.spend
+
+        async def spend(*args, **kwargs):
+            spends.append(kwargs["address"])
+            return await real_spend(*args, **kwargs)
+        monkeypatch.setattr(outbound_invites, "spend", spend)
+        again = await command(c, ADAPTER, "create", {"email": "second@example.com", "message": ""}, "replayed")
+        assert again.status_code == 200, again.text
+        body = again.json()
+        assert body["state"] == "rejected" and body["rejection_code"] == "module_action_not_applied", body
+        assert body["message"] == pcr.NOT_WRITTEN_MESSAGE
+        assert spends == ["second@example.com"]   # it reached the spend, and so the insert
+        stored = await _receipt(db, actor, "replayed")   # the barn-B receipt
+        assert stored["state"] == "rejected" and stored["no_effect_proof"]["barn_id"] == "another-barn"
+        read = await c.get(f"/api/editor-commands/{ADAPTER}/create/replayed")
+        assert read.json()["state"] == "rejected"   # never reconciled to the earlier row
+        person = await db.outbound_invite_limits.find_one({"_id": "person:" + actor["id"]})
+        assert len(person["hits"]) == 1   # only the first request is counted
+        assert await db.provider_client_requests.count_documents({}) == 1
+        assert await db.provider_client_requests.count_documents({"owner_email": "second@example.com"}) == 0
+    scenario(run)
+
+
+def test_editor_receipt_left_pending_under_another_barn_never_completes_as_the_earlier_request(monkeypatch):
+    """Round 2 of the review: any barn-B receipt left pending (here the spend fails with an error that is not the
+    limit's, so execute stops before the insert) must not reconcile, by the barn-less id, to barn A's row."""
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        first = await command(c, ADAPTER, "create", {"email": "first@example.com", "message": ""}, "replayed")
+        assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+        actor["barn_id"] = "another-barn"
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("synthetic: the counters could not be reached")
+        monkeypatch.setattr(outbound_invites, "spend", broken)
+        try:
+            again = await command(c, ADAPTER, "create", {"email": "second@example.com", "message": ""}, "replayed")
+            assert again.status_code >= 500, again.text
+        except RuntimeError:
+            pass   # the app's exception reaches the test client
+        assert (await _receipt(db, actor, "replayed"))["state"] == "pending"
+        read = await c.get(f"/api/editor-commands/{ADAPTER}/create/replayed")
+        assert read.json().get("state") != "completed", read.text
+        assert first.json()["result"]["id"] not in read.text
+        assert (await _receipt(db, actor, "replayed"))["state"] == "pending"   # held, not completed
+        actor["barn_id"] = "barn"   # the original receipt still reconciles to its own row
+        original = await c.get(f"/api/editor-commands/{ADAPTER}/create/replayed")
+        assert original.json()["state"] == "completed", original.text
+    scenario(run)
+
