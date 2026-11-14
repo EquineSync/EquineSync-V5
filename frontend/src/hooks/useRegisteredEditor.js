@@ -186,8 +186,10 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       if (current()) setError(receipt.message || "Completion not recorded. Review the current lesson before another action.");
       return null;
     }
-    // workspace_invite (R1, 13 Nov 2026): a create refused by the invitation mail limit before anything was written.
-    if (receipt.state === "rejected" && (adapter === "workspace_module" || adapter === "workspace_invite" || adapter === "workspace_invite_action")
+    // workspace_invite and provider_client_editor (R1, 13 Nov 2026): a create refused by the invitation mail limit before
+    // anything was written.
+    if (receipt.state === "rejected" && (adapter === "workspace_module" || adapter === "workspace_invite" || adapter === "workspace_invite_action"
+        || adapter === "provider_client_editor")
         && receipt.rejection_code === "module_action_not_applied" && receipt.requires_source_review === true) {
       // The base stays the version the person last read: a stale one is refused before any claim, never written over.
       // The page's onRejected reads the version and then its rows again, so the two stay together. A review-required
