@@ -195,7 +195,7 @@ def test_an_insert_refused_as_a_duplicate_key_is_given_back(client, isolated_app
     monkeypatch.setenv("OUTBOUND_INVITE_PROVIDER_CAP", "1")
     with monkeypatch.context() as patch:
         _insert_fails(patch, DuplicateKeyError("synthetic: the id is taken"), written=False)
-        with pytest.raises(DuplicateKeyError):
+        with pytest.raises(pcr.RequestNotWritten):
             _send(client, UNKNOWN)
     assert db.provider_client_requests.count_documents({}) == 0
     assert _send(client, "pcl-second@example.com").status_code == 200   # known not written: given back
@@ -356,19 +356,32 @@ def test_editor_refused_by_its_rerun_check_reads_as_nothing_saved(monkeypatch, r
 def test_editor_replayed_under_another_barn_is_given_back_when_its_id_is_taken(monkeypatch):
     """stamp's id has no barn and the receipt key does: the same request id sent again after the provider's resolved
     barn changed claims a new receipt, passes the checks (a new address), and its insert meets a duplicate key. Known
-    not written, so the mail it spent is given back."""
+    not written: the mail it spent is given back, and the receipt reads as nothing saved. Held, it would reconcile to
+    the earlier row and say the new address was saved."""
     async def run(c, db, actor):
         await world(c, db, actor, monkeypatch)
         first = await command(c, ADAPTER, "create", {"email": "first@example.com", "message": ""}, "replayed")
         assert first.status_code == 200 and first.json()["state"] == "completed", first.text
         actor["barn_id"] = "another-barn"
-        try:
-            again = await command(c, ADAPTER, "create", {"email": "second@example.com", "message": ""}, "replayed")
-            assert again.status_code >= 400 or again.json()["state"] != "completed", again.text
-        except DuplicateKeyError:
-            pass   # the app's exception reaches the test client; nothing was written
+        spends = []
+        real_spend = outbound_invites.spend
+
+        async def spend(*args, **kwargs):
+            spends.append(kwargs["address"])
+            return await real_spend(*args, **kwargs)
+        monkeypatch.setattr(outbound_invites, "spend", spend)
+        again = await command(c, ADAPTER, "create", {"email": "second@example.com", "message": ""}, "replayed")
+        assert again.status_code == 200, again.text
+        body = again.json()
+        assert body["state"] == "rejected" and body["rejection_code"] == "module_action_not_applied", body
+        assert body["message"] == pcr.NOT_WRITTEN_MESSAGE
+        assert spends == ["second@example.com"]   # it reached the spend, and so the insert
+        stored = await _receipt(db, actor, "replayed")   # the barn-B receipt
+        assert stored["state"] == "rejected" and stored["no_effect_proof"]["barn_id"] == "another-barn"
+        read = await c.get(f"/api/editor-commands/{ADAPTER}/create/replayed")
+        assert read.json()["state"] == "rejected"   # never reconciled to the earlier row
         person = await db.outbound_invite_limits.find_one({"_id": "person:" + actor["id"]})
         assert len(person["hits"]) == 1   # only the first request is counted
         assert await db.provider_client_requests.count_documents({}) == 1
+        assert await db.provider_client_requests.count_documents({"owner_email": "second@example.com"}) == 0
     scenario(run)
-

@@ -204,11 +204,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise
         try:
             await db[pcr.COLLECTION].insert_one(dict(row))
-        except DuplicateKeyError:
+        except DuplicateKeyError as taken:
             # Known not written: the id is taken. An editor command replayed under another resolved barn reaches this
             # (stamp's id has no barn; the receipt key does).
             await outbound_invites.release(db, claim)
-            raise
+            raise pcr.RequestNotWritten() from taken
         await audit.record(
             action="provider_client_request.created", user=user, request=request,
             resource_type="provider_client_request", resource_id=row["id"],

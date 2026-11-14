@@ -71,13 +71,14 @@ def register_create(router,db,get_current_user,adapter,model,callback):
             if await db[care.COLLECTION].find_one({'provider_user_id':user['id'],'horse_id':body.horse_id,'kind':body.kind,'active':True}):raise HTTPException(409,'An active schedule already exists for this horse and care type.')
     async def execute(body,request,user,context,base,request_id):
         from core import outbound_invites
-        def not_applied(refusal):
-            # Nothing was saved: the receipt reads as refused with the refusal's fixed words, never held
-            # (core/editor_commands RELEASED_WORKSPACE_ADAPTERS holds provider_client_editor only).
+        def not_applied(detail):
+            # Nothing was saved: the receipt reads as refused with these fixed words, never held (provider_client_editor
+            # is in core/editor_commands RELEASED_WORKSPACE_ADAPTERS; provider_reminder_editor is not).
             from core.editor_commands import ModuleActionNotApplied
             from core.tenancy import resolve_barn_id
             return ModuleActionNotApplied({'actor_id':user['id'],'barn_id':resolve_barn_id(user),'request_id':request_id,
-                'action':'create','subject_id':context['subject_id'],'target_id':None,'effect':'not_recorded'},refusal.detail)
+                'action':'create','subject_id':context['subject_id'],'target_id':None,'effect':'not_recorded'},detail)
+        from core import provider_client_requests as clients
         try:
             await preflight(body,user,context,base)
         except HTTPException as refusal:
@@ -85,7 +86,7 @@ def register_create(router,db,get_current_user,adapter,model,callback):
             # the provider's own address, a changed source, or R1's mail limit, LimitReached being a 429 spent after the
             # framework's own preflight), so a refusal on this re-run saved nothing, as
             # routes/invites.register_invite_action releases its own. Another adapter's refusal stays as it was.
-            if adapter=='provider_client_editor' and 400<=refusal.status_code<500:raise not_applied(refusal) from refusal
+            if adapter=='provider_client_editor' and 400<=refusal.status_code<500:raise not_applied(refusal.detail) from refusal
             raise
         token=active_command.set({'id':version([user['id'],adapter,request_id]),'request_id':request_id})
         try:
@@ -94,7 +95,11 @@ def register_create(router,db,get_current_user,adapter,model,callback):
         except outbound_invites.LimitReached as refusal:
             # R1: create_request's spend refused, before the address is looked up or the request written. Only a client
             # request spends; no other adapter here can raise it.
-            raise not_applied(refusal) from refusal
+            raise not_applied(refusal.detail) from refusal
+        except clients.RequestNotWritten as refusal:
+            # The insert met a duplicate key (a replay under another resolved barn): this request wrote nothing, and the
+            # row holding the id is an earlier request's, so the receipt must not reconcile to it as this one's.
+            raise not_applied(clients.NOT_WRITTEN_MESSAGE) from refusal
         finally:active_command.reset(token)
     async def reconcile(user,context,receipt):
         row=await db[COLLECTIONS[adapter]].find_one({'id':version([user['id'],adapter,receipt['request_id']]),'provider_user_id':user['id']})
