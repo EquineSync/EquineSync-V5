@@ -455,14 +455,17 @@ async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
         current = (await db[cir.CHANGES].find({"_id": {"$in": moved}, "horse_id": target, "barn_id": run["barn_id"],
                                                **cir._this_stay(other or {})},
                                               {"_id": 0, "urgent": 1}).sort("version", -1).limit(1).to_list(1) or [None])[0]
-    else:   # the tick's own definition (care_instruction_reviews.urgent_change_held): urgent, or still held for one
-        current = await cir.urgent_change_held(db, other) if other else None
+        urgent = bool((current or {}).get("urgent"))
+    else:   # the tick's own definition (care_instruction_reviews.urgent_change_held): urgent, or still held for one.
+        # Any change it returns means someone is held, whatever that change's own flag (its fallback is the current,
+        # routine change, carried), so the brought-across change is urgent exactly when the tick would be asked.
+        urgent = bool(await cir.urgent_change_held(db, other)) if other else False
     by = (run.get("started_by") or {}).get("id")
     person = await db.users.find_one({"id": by}, {"_id": 0, "id": 1, "full_name": 1}) if by else None
     try:
         await cir.record_change(db, horse=kept, actor=person or {"id": by}, source="merge_care_plan", source_id=merge_id,
                                 paths=paths, reason=f"Care plan brought across from {(other or {}).get('name') or 'the merged profile'} in a merge",
-                                urgent=bool((current or {}).get("urgent")))
+                                urgent=urgent)
     except DuplicateKeyError:
         return   # another worker recorded it first
 

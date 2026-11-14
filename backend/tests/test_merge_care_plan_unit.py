@@ -594,6 +594,21 @@ def test_a_superseded_urgent_change_is_urgent_across_only_while_care_still_holds
     assert brought["urgent"] is (not groom_read_it)
 
 
+def test_the_brought_across_change_is_urgent_whenever_care_holds_someone_even_with_no_urgent_change_found(client, isolated_app_database):
+    """urgent_change_held's fallback (correction A): someone is held but no urgent change is found in the stay, so it
+    returns the current, routine change, carried. The brought-across change follows the tick: urgent (independent
+    review of 8d507c40)."""
+    db = isolated_app_database
+    _seed(db)
+    _change(client, "h_dup", "3 qt")                                     # routine only
+    current = db.care_instruction_changes.find_one({"horse_id": "h_dup"}, sort=[("version", -1)])
+    db.care_instruction_reviews.update_one({"horse_id": "h_dup", "worker_id": "cpu_groom", "version": current["version"]},
+                                           {"$set": {"urgent": True}})      # held, with no urgent change to name
+    _stall_rest(client, "h_main")
+    _merge(client, _preview(client)["version"])
+    assert db.care_instruction_changes.find_one({"horse_id": "h_main", "source": "merge_care_plan"})["urgent"] is True
+
+
 def test_two_workers_recording_at_once_record_one_change(client, isolated_app_database, monkeypatch):
     """Both workers find no change (the second's look is made before the first's insert lands, simulated here by hiding
     it), both insert, and the database refuses the second: one change, two versions taken."""
