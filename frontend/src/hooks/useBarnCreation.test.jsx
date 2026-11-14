@@ -48,9 +48,14 @@ test('the sentence saying nothing was saved survives every load of the source, a
   await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
   await act(async()=>{await editor.reviewSource();await editor.reviewSource();});   // two more loads land
   expect(screen.getByText(sentence)).toBeInTheDocument();
+  // The next press: while that request is in flight the old sentence is gone. (Checked here, not after the answer:
+  // a confirmed creation shows its own words over anything, which would hide a sentence that was never cleared.)
+  let answer;api.post.mockImplementationOnce((path,body)=>new Promise(resolve=>{answer=()=>resolve({data:{adapter:'care_editor_barn_create',action:'create',state:'completed',request_id:body.request_id,result:{id:'new-barn'}}});}));
   fireEvent.click(screen.getByText('Create'));
-  await waitFor(()=>expect(accepted).toHaveBeenCalledWith({id:'new-barn'}));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
   expect(screen.queryByText(sentence)).not.toBeInTheDocument();
+  await act(async()=>{answer();});
+  await waitFor(()=>expect(accepted).toHaveBeenCalledWith({id:'new-barn'}));
 });
 test('a lost response is let go when its receipt says the creation did not happen',async()=>{
   api.post.mockRejectedValueOnce(new Error('response lost'));
