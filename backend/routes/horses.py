@@ -388,7 +388,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if not h:
                 raise HTTPException(404, "Horse not found")
             return provider_horse_view(h, grants)  # FD-27 redactions, no barn access lists
-        # BN3C pilot: scope read by id + selected facility account; cross-account ids 404.
+        # Scope is the request's active barn (core.account_route_context.active_read_account: a named account that is not it answers 404).
         h = await db.horses.find_one(await account_horse_read_filter(db, user, account_id=account_id, extra={"id": horse_id}), {"_id": 0})
         if not h:
             raise HTTPException(404, "Horse not found")
