@@ -919,15 +919,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return {"url": held["url"], "session_id": held["id"], "tier": tier, "billing_cycle": cycle,
                     "trial_days": trial_days}
         held = await checkout_in_flight.in_flight(db, client, user=user, account=barn, wanted=wanted)
-        if held:
-            return answer(held)
         # The trial above was decided from a count made before Stripe was read. A plan stored for this account in
         # between (the webhook of a payment just made landing while this request read its session) changes that
-        # answer, and the session about to be made would carry a second trial. Refused once; the next press starts
-        # from the plan that is there (independent review, 14 Nov 2026).
+        # answer, and the session about to be made, or an open one about to be handed back, would carry a second
+        # trial. Refused once; the next press starts from the plan that is there (independent reviews, 14 Nov 2026).
         if await db.subscriptions.count_documents({"barn_id": barn["id"]}) != prior_sub_count:
             raise HTTPException(409, dict(PLAN_IN_FORCE if await _stripe_plan_in_force(db, barn["id"])
                                           else checkout_in_flight.JUST_CONFIRMED))
+        if held:
+            return answer(held)
         customer_id = await _ensure_stripe_customer(db, user, barn, client=client)
 
         success_url = f"{normalized_origin}/billing/success?session_id={{CHECKOUT_SESSION_ID}}"

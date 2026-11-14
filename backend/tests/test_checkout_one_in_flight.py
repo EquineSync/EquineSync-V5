@@ -730,6 +730,44 @@ def test_with_a_plan_in_force_choosing_another_plan_starts_no_second_subscriptio
     _scenario(check, monkeypatch)
 
 
+def test_the_refusal_comes_before_anything_in_flight_is_touched(monkeypatch):
+    """A plan is in force and an open Checkout for other terms is remembered. The guard would expire that session to
+    replace it; the refusal comes first, so nothing at Stripe is expired or made for a request that is refused."""
+    async def check(w):
+        opened = await w.press(TRAINER)
+        session_id = opened.json()["session_id"]
+        await w.db.subscriptions.insert_one({"id": "sub_in_force", "stripe_subscription_id": "sub_in_force", "barn_id": TRAINER["barn_id"],
+                                             "owner_user_id": TRAINER["id"], "plan_tier_code": "trainer_no_lesson",
+                                             "stripe_customer_id": "cus_x", "status": "active"})
+        refused = await w.press(TRAINER, cycle="annual")                 # other terms: the guard would replace the session
+        assert refused.status_code == 409 and refused.json()["detail"] == S.PLAN_IN_FORCE
+        assert w.stripe.sessions[session_id]["status"] == "open" and w.stripe.made == [session_id]
+        assert (await w.memory("person", TRAINER["id"]))["session_id"] == session_id
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_stored_while_stripe_was_read_is_not_handed_an_open_checkout_with_a_trial_either(monkeypatch):
+    """Independent review, 14 Nov 2026. The count after the guard came after the hand-back: an open session carrying
+    a trial was returned to its opener although a plan had been stored for the account meanwhile."""
+    async def check(w):
+        opened = await w.press(TRAINER)
+        assert opened.json()["trial_days"] == S.TRIAL_DAYS
+        real = checkout_in_flight.in_flight
+
+        async def a_plan_is_stored_meanwhile(*args, **kwargs):
+            held = await real(*args, **kwargs)
+            await w.db.subscriptions.insert_one({"id": "sub_meanwhile", "stripe_subscription_id": "sub_meanwhile",
+                                                 "barn_id": TRAINER["barn_id"], "owner_user_id": TRAINER["id"],
+                                                 "plan_tier_code": "trainer_no_lesson", "stripe_customer_id": "cus_x",
+                                                 "status": "trialing"})
+            return held
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(checkout_in_flight, "in_flight", a_plan_is_stored_meanwhile)
+            again = await w.press(TRAINER)                               # the same terms: it would be handed back
+        assert again.status_code == 409 and again.json()["detail"] == S.PLAN_IN_FORCE, again.text
+    _scenario(check, monkeypatch)
+
+
 @pytest.mark.parametrize("state, in_force", [
     ({"status": "active"}, True), ({"status": "trialing"}, True), ({"status": "past_due"}, True),
     ({"status": "active", "cancel_at_period_end": True}, True),          # set to end at the period's end: in force until then

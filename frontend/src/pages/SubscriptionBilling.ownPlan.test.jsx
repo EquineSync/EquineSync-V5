@@ -391,13 +391,31 @@ test("when the plan list cannot be read, the Resume card says so and does not cl
   expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();     // the plan can still be managed
 });
 
-test("with the plan list read, a person's own past-due plan offers its cycles", async () => {
+test.each(["canceled", "unpaid", "incomplete_expired"])("with the plan list read, a person's own %s plan offers its cycles", async (status) => {
   mockUser = person("trainer");
-  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN } });
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status }), account: OWN } });
   await show();
   expect(screen.getByTestId("subscription-resume-card")).not.toHaveTextContent("could not be loaded");
   expect(screen.getByTestId("subscription-resume-trainer_no_lesson-monthly")).toBeEnabled();
   expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
+});
+
+// Independent review, 14 Nov 2026. Past due is still in force, and checkout now refuses a second plan beside a plan in
+// force. This card offered "Resume" Checkout buttons for it all the same: every press was refused, under words that
+// said to pick a cycle. (Until this change the test above pinned that button, for past due.)
+test("a past-due Stripe plan is sent to its payment method, with no Checkout button that would be refused", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN } });
+  await show();
+  const card = screen.getByTestId("subscription-resume-card");
+  expect(card).toHaveTextContent("Your subscription payment is past due.");
+  expect(screen.getByTestId("subscription-resume-words").textContent).toBe(
+    "Your trainer_no_lesson plan is Payment past due. Update your payment method in Manage in Stripe on this page. "
+    + "A new checkout cannot be started while this plan is in force.");
+  expect(screen.queryByTestId("subscription-resume-trainer_no_lesson-monthly")).not.toBeInTheDocument();
+  expect(card).not.toHaveTextContent(/pick a cycle|change plans/i);
+  expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
 });
 
 // Lead, 13 Nov 2026 (founder item 21m): a plan chosen at sign-up and never paid for said "not active yet" and offered
@@ -424,13 +442,14 @@ describe("a plan chosen at sign-up and never paid for", () => {
 
   // Lead, 14 Nov 2026. The words are true when the page loads. With Billing open in two tabs, a trial Checkout
   // completed in one leaves the other saying "You are not charged today" over a button that would charge today.
-  test("a button whose words are out of date is refused, and the page reads again", async () => {
+  test.each(["checkout_terms_changed", "plan_already_in_force", "checkout_plan_just_confirmed"])(
+    "a button whose words are out of date is refused (%s), and the page reads again", async (code) => {
     mockUser = person("trainer");
     serve({ mine: awaiting("trainer_no_lesson", 14) });
     await show();
     const reads = () => api.get.mock.calls.filter(([path, config]) => path === "/subscriptions/me" && !config?.params?.scope).length;
     const before = reads();
-    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "checkout_terms_changed",
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code,
       message: "What you pay today for this plan has changed since this page loaded. The page now shows what applies. Check it and press again." } } } });
     serve({ mine: awaiting("trainer_no_lesson", 0) });               // what the server says now
     await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly")); });
@@ -439,6 +458,18 @@ describe("a plan chosen at sign-up and never paid for", () => {
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
     await waitFor(() => expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent)
       .toBe("You are charged $29 today, then $29 / mo."));
+  });
+
+  test("a refusal that says nothing about the page being out of date does not read it again", async () => {
+    mockUser = person("trainer");
+    serve({ mine: awaiting("trainer_no_lesson", 14) });
+    await show();
+    const reads = () => api.get.mock.calls.filter(([path, config]) => path === "/subscriptions/me" && !config?.params?.scope).length;
+    const before = reads();
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "checkout_being_confirmed", message: "Your checkout is being confirmed." } } } });
+    await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly")); });
+    expect(toast.error).toHaveBeenCalledWith("Your checkout is being confirmed.");
+    expect(reads()).toBe(before);
   });
 
   test.each([[0, { expected_trial_days: 0 }], [null, {}], [undefined, {}]])(

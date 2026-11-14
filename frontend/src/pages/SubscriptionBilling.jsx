@@ -384,6 +384,9 @@ function SubscriptionBillingWorkspace() {
   const storeSourced = Boolean(sub && STORE_PROVIDERS.has(sub.billing_provider));
   const webSourcedInShell = nativeShell && Boolean(sub) && !storeSourced && !manualOrFreeSubscription;
   const canManageStripe = Boolean(sub && !manualOrFreeSubscription && !storeSourced);
+  // A paid Stripe plan in force: checkout starts no second one (routes/subscriptions.py, PLAN_IN_FORCE), so nothing
+  // on this page offers a Checkout for it: not the plan grid, and not the Resume card of a past-due plan.
+  const planInForce = canManageStripe && IN_FORCE_STATUSES.has(sub?.status);
   const manualAccessNote = (
     <div
       data-testid="subscription-manual-access-note"
@@ -448,12 +451,16 @@ function SubscriptionBillingWorkspace() {
             </div>
             <div className="flex-1 min-w-[220px]">
               <div className="font-display text-xl text-equine-ink mb-1">
-                Resume your membership
+                {planInForce ? "Your subscription payment is past due." : "Resume your membership"}
               </div>
-              <p className="text-[13.5px] text-equine-inkMuted leading-relaxed">
+              <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-resume-words">
                 Your <span className="font-medium capitalize">{planTier}</span> plan is{" "}
                 <span className="font-medium">{STATUS_LABEL[sub.status] || sub.status}</span>.
-                {resumeUnread
+                {planInForce
+                  // Past due is still in force: a Checkout for it would be a second plan, which the server refuses.
+                  // The way to pay is the payment method on the plan it has.
+                  ? " Update your payment method in Manage in Stripe on this page. A new checkout cannot be started while this plan is in force."
+                  : resumeUnread
                   ? " The options to restart it could not be loaded. Refresh to try again."
                   : ownOnly
                     ? " Pick a cycle to restart the same plan."
@@ -481,7 +488,7 @@ function SubscriptionBillingWorkspace() {
                   {storeManagedNote(sub?.manage_through)}
                 </div>
               )}
-              {!nativeShell && !storeSourced && SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && !resumeUnread && (
+              {!nativeShell && !storeSourced && !planInForce && SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && !resumeUnread && (
                 <>
                   {resumeCycles.map((c, i) => {
                     const ok = isPlanCheckoutable(currentPlan, c);
@@ -504,7 +511,7 @@ function SubscriptionBillingWorkspace() {
                   })}
                 </>
               )}
-              {!nativeShell && !storeSourced && resumePending && (
+              {!nativeShell && !storeSourced && !planInForce && resumePending && (
                 <div
                   data-testid="subscription-resume-billing-setup-pending"
                   className="text-[12px] text-equine-ink bg-equine-amber/10 border border-equine-amber/30 rounded-full px-4 py-2 inline-flex items-center gap-1.5"
@@ -734,7 +741,7 @@ function SubscriptionBillingWorkspace() {
         <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-store-managed-plan-note">
           {storeManagedNote(sub?.manage_through)}
         </p>
-      ) : canManageStripe && IN_FORCE_STATUSES.has(sub?.status) ? (
+      ) : planInForce ? (
         // Lead, 14 Nov 2026: with a paid plan in force a second Checkout would bill both, so none is offered and
         // the server refuses one. True of today's code only: how a plan change should work is with the founder.
         <>
