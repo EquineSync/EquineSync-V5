@@ -526,6 +526,20 @@ def test_a_dependent_standing_passes_through_unchanged(_quiet_audit):
     assert [h.get("basis") for h in shown["history"] if h.get("event") == "blocked"] == [hlg.ONLY_THIS_FACILITY]
 
 
+def test_the_view_passes_a_dependent_standing_only_with_an_allowed_basis_and_only_its_three_keys():
+    """Fail closed both ways (CodeRabbit on c2a44e7c): a standing marked dependent with any other basis reads exactly as
+    STANDING_APART, and an allowed dependent standing loses every key but the three."""
+    apart = {"dependent_on_facility": False, "basis": hlg.STANDING_APART, "remedy": None}
+    for basis in (OLD_TEXT, "anything else", None):
+        row = {"account_standing": {"dependent_on_facility": True, "basis": basis, "remedy": hlg.ACCOUNT_STANDING_REMEDY}}
+        assert hlg.removal_view(row)["account_standing"] == apart
+    for basis in hlg.DEPENDENT_BASES:
+        row = {"account_standing": {"dependent_on_facility": True, "basis": basis, "remedy": hlg.ACCOUNT_STANDING_REMEDY,
+                                    "account": "barn-elsewhere"}}
+        assert hlg.removal_view(row)["account_standing"] == {"dependent_on_facility": True, "basis": basis,
+                                                             "remedy": hlg.ACCOUNT_STANDING_REMEDY}
+
+
 def test_a_standalone_owner_reads_the_same_at_rest_and_in_the_view(_quiet_audit):
     db = _db()
     db.users.rows.append({"id": "owner-solo", "role": "horse_owner", "barn_id": None, "email": "solo@x.test", "full_name": "Sol"})
