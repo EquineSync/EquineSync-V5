@@ -161,6 +161,108 @@ def test_an_urgent_change_a_worker_has_not_read_still_asks_for_the_tick_after_a_
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "urgent_change_unread", refused.text
 
 
+def _groom_off(db, horse="h_dup"):
+    db.tasks.update_one({"id": f"t_{horse}"}, {"$set": {"status": "cancelled"}})
+
+
+def _groom_back(db, horse="h_dup"):
+    db.tasks.update_one({"id": f"t_{horse}"}, {"$set": {"status": "scheduled"}})
+
+
+def _care(db, call):
+    """One of Care's own calls on the other profile, as Care's reads make it (a settle, a review)."""
+    async def run():
+        from motor.motor_asyncio import AsyncIOMotorClient
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            mdb = motor[db.name]
+            return await call(mdb, await mdb.horses.find_one({"id": "h_dup"}, cir._HORSE_FIELDS))
+        finally:
+            motor.close()
+    return asyncio.run(run())
+
+
+def _asks_naming(client, change):
+    preview = _preview(client)
+    shown = preview["other_urgent_change"]
+    assert shown and (shown["change_id"], shown["followed_by_later_change"]) == (change["id"], True), preview
+    refused = _merge(client, preview["version"])
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "urgent_change_unread", refused.text
+
+
+def _asks_nothing(client):
+    preview = _preview(client)
+    assert preview["other_urgent_change"] is None, preview
+    assert _merge(client, preview["version"]).status_code == 200
+
+
+def test_a_worker_off_the_work_when_a_routine_change_landed_is_still_owed_the_urgent_one(client, isolated_app_database):
+    """The lead's wider rule (13 Nov): the groom's urgent need was superseded unread while they were off the tasks,
+    so there is no open need on the current version; Care would hold them as soon as they are back, so the tick is
+    asked and names the urgent change."""
+    db = isolated_app_database
+    _seed(db)
+    _groom_on(db)
+    _urgent(client, "h_dup")
+    urgent = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})
+    _groom_off(db)
+    _routine(client, "h_dup", "3 qt")
+    assert not db.care_instruction_reviews.find_one({"horse_id": "h_dup", "status": "open"})
+    _asks_naming(client, urgent)
+
+
+def test_off_for_the_middle_change_and_back_for_the_next_is_still_asked(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _groom_on(db)
+    _urgent(client, "h_dup")
+    urgent = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})
+    _groom_off(db)
+    _routine(client, "h_dup", "3 qt")
+    _groom_back(db)
+    _routine(client, "h_dup", "4 qt")
+    _asks_naming(client, urgent)
+
+
+def test_a_worker_who_reviewed_a_later_version_is_owed_nothing(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _groom_on(db)
+    _urgent(client, "h_dup")
+    _groom_off(db)
+    _routine(client, "h_dup", "3 qt")
+    _groom_back(db)
+    _routine(client, "h_dup", "4 qt")
+    latest = db.care_instruction_changes.find_one({"horse_id": "h_dup"}, sort=[("version", -1)])["version"]
+    _read_by_groom(db, "h_dup", latest)
+    _asks_nothing(client)
+
+
+def test_a_need_closed_as_unassigned_before_the_routine_change_is_owed_nothing(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _groom_on(db)
+    _urgent(client, "h_dup")
+    _groom_off(db)
+    _care(db, lambda mdb, horse: cir.settle(mdb, horse))           # a read closes the groom's need as unassigned
+    assert db.care_instruction_reviews.find_one({"horse_id": "h_dup", "worker_id": "urg_groom"})["status"] == "unassigned"
+    _routine(client, "h_dup", "3 qt")
+    _asks_nothing(client)
+
+
+def test_an_urgent_need_from_an_earlier_stay_is_owed_nothing(client, isolated_app_database):
+    """The horse moved away and came back: the groom's superseded urgent need belongs to the earlier stay."""
+    db = isolated_app_database
+    _seed(db)
+    _groom_on(db)
+    _urgent(client, "h_dup")
+    _groom_off(db)
+    _routine(client, "h_dup", "3 qt")
+    db.horses.update_one({"id": "h_dup"}, {"$set": {"moved_at": datetime.now(timezone.utc).isoformat()}})
+    _routine(client, "h_dup", "4 qt")                              # this stay's own change
+    _asks_nothing(client)
+
+
 def test_once_every_worker_has_read_the_urgent_change_a_routine_one_after_it_asks_for_nothing(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)

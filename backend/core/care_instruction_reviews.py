@@ -283,13 +283,39 @@ def _this_stay(horse: Mapping[str, Any]) -> Dict[str, Any]:
     return {"created_at": {"$gte": arrived}} if isinstance(arrived, str) and arrived else {}
 
 
-async def _current_change(db, horse: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+async def _current_change(db, horse: Mapping[str, Any], session=None) -> Optional[Dict[str, Any]]:
     """The newest recorded change for the horse in this barn during its current stay. Read from the changes, not
     the counter, so a version number taken by a writer that failed before recording it is skipped rather than
-    leaving the horse stuck."""
+    leaving the horse stuck. ``session``: read at a transaction's snapshot (urgent_change_held)."""
     rows = await db[CHANGES].find({**_scope(horse), **_this_stay(horse)},
-                                  {"_id": 0}).sort("version", -1).limit(1).to_list(1)
+                                  {"_id": 0}, session=session).sort("version", -1).limit(1).to_list(1)
     return rows[0] if rows else None
+
+
+def _needs_this_stay(horse: Mapping[str, Any]) -> Dict[str, Any]:
+    """Needs opened in the horse's current stay (_close_earlier_stay closes only open ones, so a superseded row from
+    an earlier stay would otherwise still match)."""
+    arrived = horse.get("moved_at")
+    return {**_scope(horse), **({"opened_at": {"$gte": arrived}} if isinstance(arrived, str) and arrived else {})}
+
+
+async def _unread_urgent_workers(db, horse: Mapping[str, Any], version: int, session=None) -> List[str]:
+    """Workers Care would hold for an urgent change on this horse in its current stay, now or as soon as they are back
+    on its work: an open urgent need on ``version`` (the current one), or a superseded urgent need they have reviewed
+    neither at its version nor at any later one. A need closed as unassigned does not count. Reads only."""
+    stay = _needs_this_stay(horse)
+    held = {r["worker_id"] for r in await db[REVIEWS].find(
+        {**stay, "version": version, "status": OPEN, "urgent": True}, {"_id": 0, "worker_id": 1},
+        session=session).to_list(None)}
+    superseded = await db[REVIEWS].find({**stay, "status": SUPERSEDED, "urgent": True},
+                                        {"_id": 0, "worker_id": 1, "version": 1}, session=session).to_list(None)
+    if superseded:
+        reviewed: Dict[str, int] = {}
+        for r in await db[REVIEWS].find({**stay, "status": REVIEWED, "worker_id": {"$in": sorted({s["worker_id"] for s in superseded})}},
+                                        {"_id": 0, "worker_id": 1, "version": 1}, session=session).to_list(None):
+            reviewed[r["worker_id"]] = max(reviewed.get(r["worker_id"], 0), r["version"])
+        held |= {s["worker_id"] for s in superseded if reviewed.get(s["worker_id"], 0) < s["version"]}
+    return sorted(held)
 
 
 async def urgent_change_held(db, horse: Mapping[str, Any], session=None) -> Optional[Dict[str, Any]]:
@@ -298,25 +324,25 @@ async def urgent_change_held(db, horse: Mapping[str, Any], session=None) -> Opti
 
     - The current change (``_current_change``'s rule: the newest version in the horse's barn during its stay) when it
       is itself urgent: returned with ``carried`` False.
-    - Otherwise, while an open need on the current version is still urgent (a worker who had not read an urgent change
-      that a later, routine one superseded: ``_apply_carry``), the newest change of the stay that was itself urgent:
-      returned with ``carried`` True, because a later change followed it.
+    - Otherwise, while Care would hold anyone for an urgent change there, now or as soon as they are back on its work
+      (``_unread_urgent_workers``: an open urgent need on the current version, or a superseded urgent need never
+      reviewed at its version or later; the lead's wider rule, 13 Nov 2026), the newest change of the stay that was
+      itself urgent, returned with ``carried`` True because a later change followed it; the current change, carried,
+      when none is found, so it is never None while someone is held.
 
     The one definition for anyone outside this module who must know whether Care is still holding people for an
     urgent change (a merge's tick, a care plan brought across in a merge: core/horse_merge_preview, horse_merge_run)."""
     stay = {**_scope(horse), **_this_stay(horse)}
-    rows = await db[CHANGES].find(stay, {"_id": 0}, session=session).sort("version", -1).limit(1).to_list(1)
-    current = rows[0] if rows else None
+    current = await _current_change(db, horse, session=session)
     if not current:
         return None
     if current.get("urgent"):
         return {**current, "carried": False}
-    if not await db[REVIEWS].find_one({**_scope(horse), "version": current.get("version"), "status": OPEN, "urgent": True},
-                                      {"_id": 1}, session=session):
+    if not await _unread_urgent_workers(db, horse, current["version"], session=session):
         return None
-    earlier = await db[CHANGES].find({**stay, "urgent": True, "version": {"$lt": current.get("version")}}, {"_id": 0},
+    earlier = await db[CHANGES].find({**stay, "urgent": True, "version": {"$lt": current["version"]}}, {"_id": 0},
                                      session=session).sort("version", -1).limit(1).to_list(1)
-    return {**earlier[0], "carried": True} if earlier else None
+    return {**(earlier[0] if earlier else current), "carried": True}   # (A): never None while someone is held
 
 
 async def _close_earlier_stay(db, horse: Mapping[str, Any], at: str) -> None:
