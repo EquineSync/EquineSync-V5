@@ -300,22 +300,22 @@ def _needs_this_stay(horse: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 async def _unread_urgent_workers(db, horse: Mapping[str, Any], version: int, session=None) -> List[str]:
-    """Workers Care would hold for an urgent change on this horse in its current stay, now or as soon as they are back
-    on its work: an open urgent need on ``version`` (the current one), or a superseded urgent need they have reviewed
-    neither at its version nor at any later one. A need closed as unassigned does not count. Reads only."""
+    """Workers Care would hold for an urgent change on this horse in its current stay, now or at the next settle: an
+    urgent need up to ``version`` (the current one), open (not yet superseded: record_change's supersede is not
+    transactional, and after_write never raises) or superseded, that they have reviewed neither at its version nor at
+    any later one. A need closed as unassigned does not count. Reads only."""
     stay = _needs_this_stay(horse)
-    held = {r["worker_id"] for r in await db[REVIEWS].find(
-        {**stay, "version": version, "status": OPEN, "urgent": True}, {"_id": 0, "worker_id": 1},
-        session=session).to_list(None)}
-    superseded = await db[REVIEWS].find({**stay, "status": SUPERSEDED, "urgent": True},
-                                        {"_id": 0, "worker_id": 1, "version": 1}, session=session).to_list(None)
-    if superseded:
-        reviewed: Dict[str, int] = {}
-        for r in await db[REVIEWS].find({**stay, "status": REVIEWED, "worker_id": {"$in": sorted({s["worker_id"] for s in superseded})}},
-                                        {"_id": 0, "worker_id": 1, "version": 1}, session=session).to_list(None):
-            reviewed[r["worker_id"]] = max(reviewed.get(r["worker_id"], 0), r["version"])
-        held |= {s["worker_id"] for s in superseded if reviewed.get(s["worker_id"], 0) < s["version"]}
-    return sorted(held)
+    urgent = await db[REVIEWS].find(
+        {**stay, "status": {"$in": [OPEN, SUPERSEDED]}, "urgent": True, "version": {"$lte": version}},
+        {"_id": 0, "worker_id": 1, "version": 1}, session=session).to_list(None)
+    if not urgent:
+        return []
+    reviewed: Dict[str, int] = {}
+    for r in await db[REVIEWS].find(
+            {**stay, "status": REVIEWED, "worker_id": {"$in": sorted({u["worker_id"] for u in urgent})}},
+            {"_id": 0, "worker_id": 1, "version": 1}, session=session).to_list(None):
+        reviewed[r["worker_id"]] = max(reviewed.get(r["worker_id"], 0), r["version"])
+    return sorted({u["worker_id"] for u in urgent if reviewed.get(u["worker_id"], 0) < u["version"]})
 
 
 async def urgent_change_held(db, horse: Mapping[str, Any], session=None) -> Optional[Dict[str, Any]]:

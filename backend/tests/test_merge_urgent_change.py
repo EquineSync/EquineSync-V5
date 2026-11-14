@@ -263,6 +263,41 @@ def test_an_urgent_need_from_an_earlier_stay_is_owed_nothing(client, isolated_ap
     _asks_nothing(client)
 
 
+def _routine_without_its_supersede(db):
+    """A routine change recorded with no supersede after it (record_change's supersede is not transactional, and
+    after_write never raises): the groom's urgent need on the earlier version is left OPEN."""
+    was = db.care_instruction_changes.find_one({"horse_id": "h_dup"}, {"_id": 0}, sort=[("version", -1)])
+    db.care_instruction_changes.insert_one({**was, "id": "cic_unsuperseded", "version": was["version"] + 1, "urgent": False,
+                                            "reason": "More hay", "created_at": datetime.now(timezone.utc).isoformat()})
+    return was["version"] + 1
+
+
+def test_an_urgent_need_left_open_on_an_earlier_version_asks_for_the_tick(client, isolated_app_database):
+    """The lead, 14 Nov 2026: Care would hold the groom at the next settle, which supersedes and carries it."""
+    db = isolated_app_database
+    _seed(db)
+    _groom_on(db)
+    _urgent(client, "h_dup")
+    urgent = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})
+    _routine_without_its_supersede(db)
+    assert db.care_instruction_reviews.find_one({"horse_id": "h_dup", "worker_id": "urg_groom", "version": urgent["version"]})["status"] == "open"
+    _asks_naming(client, urgent)
+
+
+def test_an_urgent_need_left_open_but_reviewed_at_a_later_version_asks_for_nothing(client, isolated_app_database):
+    """Its counterpart (Care): the groom already reviewed the later version, so the next settle carries nothing."""
+    db = isolated_app_database
+    _seed(db)
+    _groom_on(db)
+    _urgent(client, "h_dup")
+    later = _routine_without_its_supersede(db)
+    db.care_instruction_reviews.insert_one({"id": "cir_reviewed_later", "horse_id": "h_dup", "barn_id": BARN,
+                                            "worker_id": "urg_groom", "version": later, "status": "reviewed",
+                                            "urgent": False, "opened_at": datetime.now(timezone.utc).isoformat(),
+                                            "reviewed_at": datetime.now(timezone.utc).isoformat()})
+    _asks_nothing(client)
+
+
 def test_once_every_worker_has_read_the_urgent_change_a_routine_one_after_it_asks_for_nothing(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
