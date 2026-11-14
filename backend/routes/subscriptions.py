@@ -813,13 +813,27 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      "Nothing was charged; please try again in a moment.")
         trial_days: Optional[int] = trial_days_for(user, tier, prior_sub_count, invited=invited)
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        customer_id = await _ensure_stripe_customer(db, user, barn, client=client)
         # A founder proof (Directive 23, FD-2026-09-23-31) must produce one
         # real charge, so a live session opened by a platform billing role
         # while the proof flag is on carries no trial. A customer's session
         # keeps its trial whatever the flag reads.
         if founder_proof_session:
             trial_days = None
+        tax_at_checkout = is_live_session and stripe_env_flag_enabled("STRIPE_LIVE_AUTOMATIC_TAX_ENABLED")
+
+        # One Checkout in flight for the account, and for the person (core.checkout_in_flight). Before anything is
+        # created at Stripe: an open session carrying these same terms is handed back, a payment still being
+        # confirmed is refused, and anything else in flight is expired first.
+        from core import checkout_in_flight
+        wanted = checkout_in_flight.terms(price_id=price_id, trial_days=trial_days, tax_at_checkout=tax_at_checkout)
+
+        def answer(held: dict) -> dict:
+            return {"url": held["url"], "session_id": held["id"], "tier": tier, "billing_cycle": cycle,
+                    "trial_days": trial_days}
+        held = await checkout_in_flight.in_flight(db, client, user=user, account=barn, wanted=wanted)
+        if held:
+            return answer(held)
+        customer_id = await _ensure_stripe_customer(db, user, barn, client=client)
 
         success_url = f"{normalized_origin}/billing/success?session_id={{CHECKOUT_SESSION_ID}}"
         cancel_url = f"{normalized_origin}/billing/subscription?cancelled=1"
@@ -860,7 +874,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         }
         # Automatic tax is a separate, explicitly-flagged activation step —
         # never bundled in by default even once live checkout itself is on.
-        if is_live_session and stripe_env_flag_enabled("STRIPE_LIVE_AUTOMATIC_TAX_ENABLED"):
+        if tax_at_checkout:
             checkout_params["automatic_tax"] = {"enabled": True}
             checkout_params["customer_update"] = {"address": "auto"}
             checkout_params["billing_address_collection"] = "required"
@@ -869,6 +883,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except stripe.error.StripeError as ex:
             logger.exception("subscriptions.checkout create failed")
             raise HTTPException(502, f"Could not start checkout: {ex}")
+        if not await checkout_in_flight.remember(db, user=user, account=barn, session_id=session["id"],
+                                                 plan_tier_code=tier, billing_cycle=cycle, wanted=wanted):
+            # Another request for this account or this person remembered its session first (two tabs, or two
+            # managers of one barn). This one's session is withdrawn, and the answer is the winner's if it is the
+            # same offer; the winner's session is never expired from here.
+            await checkout_in_flight.withdraw(client, session["id"])
+            held = await checkout_in_flight.in_flight(db, client, user=user, account=barn, wanted=wanted, replace=False)
+            if held:
+                return answer(held)
+            raise HTTPException(409, dict(checkout_in_flight.ANOTHER_OPEN))
         return {
             "url": session["url"],
             "session_id": session["id"],
