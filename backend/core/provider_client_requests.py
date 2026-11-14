@@ -128,13 +128,13 @@ def declined_summary(row: Dict[str, Any]) -> str:
 
 DUPLICATE_MESSAGE = "You already have a pending request with this client."
 NOT_WRITTEN_MESSAGE = "This request was not saved. Send it again."
+OWN_ADDRESS_MESSAGE = "That is your own address."
 
 
 class RequestNotWritten(Exception):
     """The request's insert met a duplicate key: its id was taken by an earlier row, so this request wrote nothing
     (routes/provider_client_requests.create_request has already given its mail count back). The editor reads it as
     nothing saved (core/provider_editor_commands.register_create); the earlier row is not this request."""
-OWN_ADDRESS_MESSAGE = "That is your own address."
 
 
 async def check_can_send(db, provider: Dict[str, Any], email: str, now: Optional[datetime] = None) -> str:

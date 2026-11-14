@@ -104,6 +104,11 @@ def register_create(router,db,get_current_user,adapter,model,callback):
     async def reconcile(user,context,receipt):
         row=await db[COLLECTIONS[adapter]].find_one({'id':version([user['id'],adapter,receipt['request_id']]),'provider_user_id':user['id']})
         if not row:return None
+        if adapter=='provider_client_editor':
+            # The row's id has no barn and the receipt key does: a receipt claimed under another resolved barn (the same
+            # request id replayed after a barn switch) and left pending must not complete as the earlier request.
+            from core.tenancy import PRIMARY_BARN_ID
+            if (row.get('provider_barn_id') or PRIMARY_BARN_ID)!=receipt.get('barn_id'):return None
         await recovery.validate_references(db,user,{'form':row},adapter)
         return {'state':'completed','result':{'id':row['id'],'status':row.get('status','saved')}}
     register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action='create',model=model,authorize=recovery.authorize,preflight=preflight,execute=execute,reconcile=reconcile)

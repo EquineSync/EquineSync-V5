@@ -385,3 +385,32 @@ def test_editor_replayed_under_another_barn_is_given_back_when_its_id_is_taken(m
         assert await db.provider_client_requests.count_documents({}) == 1
         assert await db.provider_client_requests.count_documents({"owner_email": "second@example.com"}) == 0
     scenario(run)
+
+
+def test_editor_receipt_left_pending_under_another_barn_never_completes_as_the_earlier_request(monkeypatch):
+    """Round 2 of the review: any barn-B receipt left pending (here the spend fails with an error that is not the
+    limit's, so execute stops before the insert) must not reconcile, by the barn-less id, to barn A's row."""
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        first = await command(c, ADAPTER, "create", {"email": "first@example.com", "message": ""}, "replayed")
+        assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+        actor["barn_id"] = "another-barn"
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("synthetic: the counters could not be reached")
+        monkeypatch.setattr(outbound_invites, "spend", broken)
+        try:
+            again = await command(c, ADAPTER, "create", {"email": "second@example.com", "message": ""}, "replayed")
+            assert again.status_code >= 500, again.text
+        except RuntimeError:
+            pass   # the app's exception reaches the test client
+        assert (await _receipt(db, actor, "replayed"))["state"] == "pending"
+        read = await c.get(f"/api/editor-commands/{ADAPTER}/create/replayed")
+        assert read.json().get("state") != "completed", read.text
+        assert first.json()["result"]["id"] not in read.text
+        assert (await _receipt(db, actor, "replayed"))["state"] == "pending"   # held, not completed
+        actor["barn_id"] = "barn"   # the original receipt still reconciles to its own row
+        original = await c.get(f"/api/editor-commands/{ADAPTER}/create/replayed")
+        assert original.json()["state"] == "completed", original.text
+    scenario(run)
+
