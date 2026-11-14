@@ -187,3 +187,40 @@ test("the same receipt for another adapter is not trusted: the action stays held
   expect(screen.getByText("pending")).toBeInTheDocument();
 });
 
+
+// R1 (13 Nov 2026): a provider's client request refused by the shared mail limit before anything was written is
+// released on the screen with the limit's words, not left "awaiting a verified receipt"; the typed address stays.
+function ClientRequestHarness() {
+  const [form, setForm] = useState({ email: "late@example.com", message: "" });
+  const editor = useRegisteredEditor({ adapter: "provider_client_editor", subjectId: "provider-dashboard", form, setForm,
+    emptyForm: { email: "", message: "" }, label: "Provider client request", onSuccess: done });
+  return <><output data-testid="raw">{JSON.stringify(form)}</output><p>{editor.error}</p><p>{editor.pending ? "pending" : "clear"}</p>
+    <button onClick={() => editor.execute("create", form)}>Submit</button></>;
+}
+test("a client request refused by the mail limit before any write is released with the limit's words", async () => {
+  const words = "You've sent 20 invitation emails in the last 24 hours. You can send more later.";
+  api.post.mockImplementation((url, body) => Promise.resolve({ data: { state: "rejected", request_id: body.request_id,
+    adapter: "provider_client_editor", action: "create", rejection_code: "module_action_not_applied",
+    requires_source_review: true, message: words } }));
+  render(<ClientRequestHarness />);
+  fireEvent.click(screen.getByText("Submit"));
+  await screen.findByText(words);
+  expect(api.post).toHaveBeenCalledWith("/editor-commands/provider_client_editor/create", expect.any(Object), expect.any(Object));
+  expect(screen.getByText("clear")).toBeInTheDocument();
+  expect(screen.queryByText(/awaiting a verified receipt/)).not.toBeInTheDocument();
+  expect(screen.getByTestId("raw")).toHaveTextContent("late@example.com");   // kept, to send later
+  expect(recovery.preserve).toHaveBeenLastCalledWith(expect.objectContaining({ pendingCreate: null }));
+  expect(done).not.toHaveBeenCalled();
+});
+test("a client request refused by the mail limit at its check is released, with the limit's words and the time", async () => {
+  // The shape core/editor_commands sends for a refusal before the claim: the limit's words and its wait, nothing else.
+  api.post.mockRejectedValue({ response: { status: 429, headers: { "retry-after": "3600" }, data: { detail: {
+    code: "editor_command_rejected", retry_after_seconds: 3600,
+    message: "You've sent 20 invitation emails in the last 24 hours. You can send more later." } } } });
+  render(<ClientRequestHarness />);
+  fireEvent.click(screen.getByText("Submit"));
+  await screen.findByText(/^You've sent 20 invitation emails in the last 24 hours\. You can send more after .+\.$/);
+  expect(screen.queryByText(/\[object Object\]/)).not.toBeInTheDocument();
+  expect(screen.getByText("clear")).toBeInTheDocument();
+  expect(screen.getByTestId("raw")).toHaveTextContent("late@example.com");
+});
