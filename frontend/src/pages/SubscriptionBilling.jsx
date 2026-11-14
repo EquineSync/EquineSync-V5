@@ -55,7 +55,7 @@ import { BrandLoader } from "../components/BrandLoader";
 import {
   STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES,
   SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
-  isPlanCheckoutable, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
+  isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
   CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
 } from "../lib/subscriptionBilling";
 
@@ -376,11 +376,14 @@ function SubscriptionBillingWorkspace() {
         />
         <OwnNoPlanCard
           account={me.account}
-          planName={plans.find((p) => p.tier_code === me.account.plan_awaiting_payment)?.name}
+          plan={plans.find((p) => p.tier_code === me.account.plan_awaiting_payment)}
+          plansUnread={plansUnread}
           barnName={user?.barn_name}
           nativeShell={nativeShell}
           restoring={busyAction === "restore"}
           onRestore={restoreFromStore}
+          busyAction={busyAction}
+          onPay={launchCheckout}
         />
       </div>
     );
@@ -825,8 +828,25 @@ function SubscriptionBillingWorkspace() {
 
 // A person with no plan of their own. Three cases, and each sentence has to be true of the person reading it.
 // Inside the app, Restore purchases stays reachable here: a plan bought in the store may not have reached us yet.
-function OwnNoPlanCard({ account, planName, barnName, nativeShell, restoring, onRestore }) {
+// A plan chosen at sign-up and never paid for gets the way to pay for it (lead, 13 Nov 2026: before this the card said
+// "not active yet" and offered nothing). On the web it is Stripe Checkout, one button per cycle the plan can be bought
+// on, each saying what that Checkout does today. Inside the app it is the store's own sheet, which states its price
+// and any trial itself, so the card claims neither.
+function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, restoring, onRestore, busyAction, onPay }) {
   const awaiting = account?.plan_awaiting_payment;
+  const planName = plan?.name;
+  const trialDays = account?.awaiting_trial_days;
+  // With the plan list unread there is no price or cycle to show: one button, and Checkout states the amount.
+  const cycles = plan ? checkoutableCycles(plan) : (plansUnread ? ["monthly"] : []);
+  const payWords = (cycle) => {
+    const price = plan ? priceCentsForCycle(plan, cycle) : null;
+    const amount = price != null ? `${formatCents(price)} ${CYCLE_SUFFIX[cycle]}` : null;
+    // The prices shown are before tax; when Checkout will add it, that is said (as the balance card says it).
+    const tax = account?.awaiting_tax_at_checkout ? " Any tax is added at checkout." : "";
+    if (trialDays > 0) return `${trialDays}-day free trial${amount ? `, then ${amount}` : ""}. You are not charged today.${tax}`;
+    if (trialDays === 0) return `${amount ? `You are charged ${formatCents(price)} today, then ${amount}.` : "You are charged today."}${tax}`;
+    return "Checkout shows what you pay today before you confirm.";
+  };
   return (
     <Card hover={false} className="mb-10 max-w-2xl" data-testid="subscription-own-no-plan">
       <div className="label-eyebrow mb-2">Your plan</div>
@@ -838,6 +858,47 @@ function OwnNoPlanCard({ account, planName, barnName, nativeShell, restoring, on
           <p className="mt-2 text-[13.5px] text-equine-inkMuted leading-relaxed">
             You chose this plan when you signed up. It has not been paid for, so it is not active.
           </p>
+          {account?.awaiting_review ? (
+            // Checkout refuses an account awaiting review or rejected, so no button is offered, on the web or in
+            // the app: a trial would run and a card be charged for a product the account cannot open.
+            <p className="mt-3 text-[13px] text-equine-inkMuted" data-testid="subscription-own-pay-after-review">
+              You can pay for this plan once your account has been approved.
+            </p>
+          ) : nativeShell ? (
+            <button
+              onClick={() => onPay(awaiting, "monthly")}
+              disabled={Boolean(busyAction)}
+              data-testid="subscription-own-pay-store-btn"
+              className="mt-4 px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+            >
+              {busyAction === `store:${awaiting}` ? "Opening…" : `Choose ${planName || "this plan"}`} <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          ) : cycles.length > 0 ? (
+            <div className="mt-4 space-y-3" data-testid="subscription-own-pay">
+              {cycles.map((cycle) => {
+                const busy = busyAction === `checkout:${awaiting}:${cycle}`;
+                return (
+                  <div key={cycle} className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <button
+                      onClick={() => onPay(awaiting, cycle)}
+                      disabled={Boolean(busyAction)}
+                      data-testid={`subscription-own-pay-btn-${cycle}`}
+                      className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+                    >
+                      {busy ? "Opening…" : `Continue to ${CYCLE_SENTENCE[cycle]} payment`} <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="text-[13px] text-equine-inkMuted" data-testid={`subscription-own-pay-words-${cycle}`}>
+                      {payWords(cycle)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="mt-3 text-[13px] text-equine-inkMuted" data-testid="subscription-own-pay-unavailable">
+              This plan can&apos;t be paid for online yet. Contact EquineSync support and we&apos;ll set it up.
+            </p>
+          )}
         </>
       ) : (
         <>
@@ -852,7 +913,9 @@ function OwnNoPlanCard({ account, planName, barnName, nativeShell, restoring, on
       {nativeShell && (
         <button
           onClick={onRestore}
-          disabled={restoring}
+          // One store operation at a time: a restore that finished first would clear the busy state and let the
+          // purchase be started twice while its sheet is still open (CodeRabbit, #1463).
+          disabled={restoring || Boolean(busyAction)}
           data-testid="subscription-store-restore-btn"
           className="mt-4 text-[11.5px] uppercase tracking-[0.2em] text-equine-inkMuted hover:text-equine-ink transition-colors disabled:opacity-40"
         >

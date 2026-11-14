@@ -1079,7 +1079,8 @@ async def owner_account_standing(db, owner: Optional[Dict[str, Any]], facility_b
     for row in rows:
         if row.get("barn_id") and row.get("barn_id") != facility_barn_id \
                 and (row.get("membership_status") or "active") == "active":
-            return {"dependent_on_facility": False, "basis": f"membership in another account ({row.get('barn_id')})",
+            # Never which account, nor that it is another barn's: the request is shown to this facility's people.
+            return {"dependent_on_facility": False, "basis": "a membership that does not rest on this facility",
                     "remedy": None}
     return {"dependent_on_facility": True, "basis": "only membership is the horse's facility",
             "remedy": ACCOUNT_STANDING_REMEDY}
@@ -1200,8 +1201,22 @@ REMOVAL_VIEW_KEYS = ("id", "barn_id", "horse_id", "owner_user_id", "target_user_
                      "undone_by_user_id")
 
 
+# What a removal request says about an owner whose access does not rest on the facility, whatever the reason: the
+# view is read by the facility's own custodians, so it never tells them how the owner stands elsewhere (and the
+# reasons can't be told apart by elimination). Rows stored before this, which named the other account, read the same.
+STANDING_APART = "the owner's account does not rest on this facility"
+
+
+def _standing_view(standing: Any) -> Any:
+    if isinstance(standing, dict) and standing.get("dependent_on_facility") is False:
+        return {**standing, "basis": STANDING_APART}
+    return standing
+
+
 def removal_view(row: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: row.get(k) for k in REMOVAL_VIEW_KEYS}
+    view = {k: row.get(k) for k in REMOVAL_VIEW_KEYS}
+    view["account_standing"] = _standing_view(view.get("account_standing"))
+    return view
 
 
 async def request_removal(db, *, horse: Dict[str, Any], initiator: Dict[str, Any], initiator_role: str,

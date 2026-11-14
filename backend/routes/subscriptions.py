@@ -340,6 +340,15 @@ async def _billing_account(db, user: dict, scope: Optional[str] = None) -> tuple
     return row, subscription, True
 
 
+def _held_for_review(user: dict) -> bool:
+    """An account awaiting review, or rejected (``core.auth.pending_account_blocked``): it reaches this router and
+    nothing of the product. Nothing is sold to a person who cannot use it (lead, 13 Nov 2026): a Checkout would start
+    a trial and charge the card at day 14 while every product route still answered "awaiting review", and a rejected
+    account could subscribe. Managing or cancelling a plan they already have stays open: that is the portal."""
+    from core.auth import pending_account_blocked
+    return pending_account_blocked(user, None)
+
+
 async def _own_account_view(db, user: dict, row: dict, subscription: Optional[dict]) -> dict:
     """What the Billing page needs to word a person's own account truthfully when there is no plan to show."""
     # barn_id is never empty on a signed-in user (a legacy account with none reads "primary"), so being in a barn
@@ -356,6 +365,23 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
         # Chosen at sign-up and never paid for: no subscription has ever existed on this account.
         awaiting = chosen
     view = {"scope": OWN_SCOPE, "in_barn": in_barn, "plan_awaiting_payment": awaiting}
+    if awaiting and _held_for_review(user):
+        # Checkout refuses this account (below), so the page offers no pay button and says why.
+        view["awaiting_review"] = True
+    if awaiting:
+        # The trial the Checkout for it will carry, by checkout's own rule, so the pay button can say whether today
+        # is charged. No earlier row exists (counted above), so only an invited provider gets none. When the invite
+        # cannot be read it is None, and the page then promises nothing about a trial.
+        try:
+            invited = await provider_was_invited(db, user) if awaiting == "service_provider_premium" else False
+            view["awaiting_trial_days"] = trial_days_for(user, awaiting, 0, invited=invited) or 0
+        except TrialEligibilityUnavailable:
+            view["awaiting_trial_days"] = None
+        # The two things checkout changes on a live session, by its own predicates: a founder proof carries no
+        # trial, and automatic tax adds to the price the page shows.
+        if _live_key_in_use() and _founder_proof_applies(user):
+            view["awaiting_trial_days"] = 0
+        view["awaiting_tax_at_checkout"] = _tax_added_at_checkout(_live_key_in_use())
     if subscription and subscription.get(_OWNER_UNCONFIRMED_MARK):
         view["owner_unconfirmed"] = True      # shown, but not manageable online: the portal refuses it
     return view
@@ -484,6 +510,24 @@ def _integration_identifier() -> str:
     return f"equinesync_checkout_{suffix}"
 
 
+def _live_key_in_use() -> bool:
+    return stripe_key_mode(os.environ.get("STRIPE_API_KEY")) in {"restricted_live", "secret_live"}
+
+
+def _founder_proof_applies(user: dict) -> bool:
+    """A founder proof (Directive 23, FD-2026-09-23-31) must produce one real charge: while the proof flag is on, a
+    live session opened by a platform billing role carries no trial. One predicate, for the checkout that drops the
+    trial and for the page that says whether today is charged."""
+    return (stripe_env_flag_enabled("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED")
+            and has_platform_role(user, *_BILLING_PLATFORM_ROLES)
+            and privileged_session.ok(user))  # P01-D (D-03)
+
+
+def _tax_added_at_checkout(is_live_session: bool) -> bool:
+    """Automatic tax is a separate, explicitly flagged step, and only ever on a live session."""
+    return bool(is_live_session and stripe_env_flag_enabled("STRIPE_LIVE_AUTOMATIC_TAX_ENABLED"))
+
+
 def _require_stripe_session_guard(session_kind: str) -> bool:
     """Gate a live-money Stripe session behind founder readiness approval.
 
@@ -494,7 +538,7 @@ def _require_stripe_session_guard(session_kind: str) -> bool:
     when a live session isn't readiness-approved — never silently downgrades
     a live request to a no-op.
     """
-    if not _live_stripe_key():
+    if not _live_key_in_use():
         return False
     # FD-2026-10-07-51: STRIPE_LIVE_CHECKOUT_ENABLED (or _PORTAL_) is the one
     # kill switch for a live session. Who may buy which plan is the role
@@ -514,14 +558,11 @@ CHECKOUT_RETRY = "We couldn't prepare your checkout. Nothing was charged; please
 PLAN_STILL_SETTING_UP = "Your new subscription is still being set up. Nothing was charged; please try again in a few minutes."
 
 
-def _live_stripe_key() -> bool:
-    return stripe_key_mode(os.environ.get("STRIPE_API_KEY")) in {"restricted_live", "secret_live"}
-
-
 def _automatic_tax_params(is_live_session: bool) -> dict:
-    # Automatic tax is a separate, explicitly-flagged activation step —
-    # never bundled in by default even once live checkout itself is on.
-    if is_live_session and stripe_env_flag_enabled("STRIPE_LIVE_AUTOMATIC_TAX_ENABLED"):
+    """What a session carries when tax is added at checkout. Whether it is, is ``_tax_added_at_checkout``: the one
+    predicate the plan Checkout, the fee Checkout and the page's words all read (#1463 lifted it out of the route;
+    #960 had its own copy of the same rule here, and of ``_live_key_in_use``)."""
+    if _tax_added_at_checkout(is_live_session):
         return {"automatic_tax": {"enabled": True}, "customer_update": {"address": "auto"},
                 "billing_address_collection": "required"}
     return {}
@@ -802,6 +843,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def create_subscription_checkout(body: CheckoutBody, user=Depends(get_current_user)):
         from core.billing_access import require_not_minor
         require_not_minor(user)
+        if _held_for_review(user):
+            # Before anything is read or created: no account row, no Stripe customer, no session.
+            from core.auth import PENDING_REFUSAL
+            raise HTTPException(403, PENDING_REFUSAL)
         tier = normalize_plan_code(body.plan_tier_code)
         cycle = (body.billing_cycle or "").strip().lower()
         if tier in CONTACT_SALES_TIERS:
@@ -912,12 +957,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # the founder-proof mode below is the one place platform billing
         # authority still matters.
         is_live_session = _require_stripe_session_guard("checkout")
-        founder_proof_session = (
-            is_live_session
-            and stripe_env_flag_enabled("STRIPE_LIVE_FOUNDER_CHECKOUT_PROOF_ENABLED")
-            and has_platform_role(user, *_BILLING_PLATFORM_ROLES)
-            and privileged_session.ok(user)  # P01-D (D-03)
-        )
+        founder_proof_session = is_live_session and _founder_proof_applies(user)
 
         # Mutating endpoint — barn row may need to be created so we can
         # attach the Stripe customer + subscription references.
@@ -979,6 +1019,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "integration_identifier": _integration_identifier(),
             "metadata": session_metadata,
         }
+        # Automatic tax is a separate, explicitly-flagged activation step, never bundled in by default even once
+        # live checkout itself is on (``_tax_added_at_checkout``).
         checkout_params.update(_automatic_tax_params(is_live_session))
         # #960 (founder decision, 3 Nov): a barn re-subscribing while an old debt is ended owing pays the $50
         # reinstatement fee on this Checkout, as a one-time line (core.dunning.claim_checkout_fee).
@@ -1158,7 +1200,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             extra["debt"] = {"fee_cents": debt["fee_cents"], "fee_next_cents": debt["fee_next_cents"],
                              "fee_confirmed": debt["fee_confirmed"], "balance_cents": debt["balance_cents"],
                              "invoice_urls": debt["invoice_urls"], "fee_only": debt["live_plan"],
-                             "tax_at_checkout": bool(_automatic_tax_params(_live_stripe_key()))}
+                             "tax_at_checkout": _tax_added_at_checkout(_live_key_in_use())}
         if not sub:
             return {"barn_id": barn["id"], "subscription": None, "account": account, **extra}
         # An allowlist, not a list of what to strip: the row's own id IS the raw Stripe subscription id, and rows

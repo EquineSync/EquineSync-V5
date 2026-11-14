@@ -4930,5 +4930,5 @@ def test_the_page_is_told_when_tax_is_added_at_checkout(monkeypatch):
     assert client.get("/api/subscriptions/me").json()["debt"]["tax_at_checkout"] is False
     monkeypatch.setenv("STRIPE_LIVE_AUTOMATIC_TAX_ENABLED", "true")
     assert client.get("/api/subscriptions/me").json()["debt"]["tax_at_checkout"] is False  # a test key has none
-    monkeypatch.setattr("routes.subscriptions._live_stripe_key", lambda: True)
+    monkeypatch.setattr("routes.subscriptions._live_key_in_use", lambda: True)
     assert client.get("/api/subscriptions/me").json()["debt"]["tax_at_checkout"] is True
