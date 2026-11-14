@@ -825,7 +825,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # created at Stripe: an open session carrying these same terms is handed back, a payment still being
         # confirmed is refused, and anything else in flight is expired first.
         from core import checkout_in_flight
-        wanted = checkout_in_flight.terms(price_id=price_id, trial_days=trial_days, tax_at_checkout=tax_at_checkout)
+        wanted = checkout_in_flight.terms(price_id=price_id, trial_days=trial_days, tax_at_checkout=tax_at_checkout,
+                                          origin=normalized_origin)
 
         def answer(held: dict) -> dict:
             return {"url": held["url"], "session_id": held["id"], "tier": tier, "billing_cycle": cycle,

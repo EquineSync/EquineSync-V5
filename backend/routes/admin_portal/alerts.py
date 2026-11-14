@@ -236,29 +236,30 @@ def register(router, ctx) -> None:
                     "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
                 })
 
-        # 5e) paid_checkout_not_confirmed: a person paid at Checkout and, ten minutes after this app first saw the
+        # 5e) paid_checkout_not_confirmed: a person completed Checkout and, ten minutes after this app first saw the
         # session complete, no subscription is stored for it: its webhook has not been processed (lead, 13 Nov 2026;
-        # core/checkout_in_flight). They have paid and cannot get in, and the checkout route refuses to sell them a
-        # second plan. The webhook clears the memory when it lands, so the alert ends by itself; until then it needs a
-        # person (resend the event from Stripe). The memory sits on the person's row; the session id is in the error
-        # the checkout route logs, and is not shown here, as no Stripe id is.
+        # core/checkout_in_flight). They have paid, or started their trial, and cannot get in, and the checkout route
+        # refuses to sell them a second plan. The webhook clears the memory when it lands, so the alert ends by
+        # itself; until then it needs a person (resend the event from Stripe). The session id is in the error the
+        # checkout route logs, and is not shown here, as no Stripe id is.
         if (not scoped) or "paid_checkout_not_confirmed" in _BILLING_ADMIN_ALERT_KEYS:
-            from core.checkout_in_flight import FIELD as _CHECKOUT, STUCK_AFTER as _STUCK_AFTER
+            from core.checkout_in_flight import COLLECTION as _CHECKOUTS, STUCK_AFTER as _STUCK_AFTER
             since = (now - _STUCK_AFTER).isoformat()
-            rows = await db.users.find(
-                {f"{_CHECKOUT}.complete_seen_at": {"$ne": None, "$lte": since}},
-                {"_id": 0, "id": 1, _CHECKOUT: 1},
-            ).sort(f"{_CHECKOUT}.complete_seen_at", 1).to_list(length=500)
+            rows = await db[_CHECKOUTS].find(
+                {"holder": "person", "complete_seen_at": {"$ne": None, "$lte": since}}, {"_id": 0},
+            ).sort("complete_seen_at", 1).to_list(length=500)
             for r in rows:
-                memory = r.get(_CHECKOUT) or {}
+                plan_id = r.get("subscription_id")
+                if plan_id and await db.subscriptions.find_one({"stripe_subscription_id": plan_id}, {"_id": 1}):
+                    continue      # its subscription is stored after all: only the clear of the memory was lost
                 alerts.append({
-                    "alert_ref": _alert_ref("paid_checkout_not_confirmed", [r["id"]]),
+                    "alert_ref": _alert_ref("paid_checkout_not_confirmed", [str(r.get("user_id"))]),
                     "key": "paid_checkout_not_confirmed",
                     "severity": "critical",
-                    "facility_id": memory.get("account_id"), "facility_name": None,
+                    "facility_id": r.get("account_id"), "facility_name": None,
                     "count": 1,
-                    "oldest_at": memory.get("complete_seen_at"), "newest_at": memory.get("complete_seen_at"),
-                    "drill_in": {"kind": "user", "admin_ref": r["id"]},
+                    "oldest_at": r.get("complete_seen_at"), "newest_at": r.get("complete_seen_at"),
+                    "drill_in": {"kind": "user", "admin_ref": r.get("user_id")},
                 })
 
         # 6) rider_health_purge_failed (NOT in billing_admin scope): a deleted account whose rider-health readings

@@ -27,6 +27,11 @@ ORIGIN = {"origin_url": "http://localhost:3000"}
 FACILITY = "barn_one_checkout"
 
 
+class _NoSuchSession(Exception):
+    """As Stripe answers for a session id it does not know (another key or mode, a restored database)."""
+    code = "resource_missing"
+
+
 class _Stripe:
     """Checkout sessions with a status, as Stripe keeps them: open until paid or expired."""
 
@@ -50,6 +55,8 @@ class _Stripe:
             def retrieve(self, session_id, **_):
                 if outer.unreadable:
                     raise ConnectionError("Stripe unreachable")
+                if session_id not in outer.sessions:
+                    raise _NoSuchSession(session_id)
                 return dict(outer.sessions[session_id])
 
             def expire(self, session_id, **_):
@@ -94,10 +101,11 @@ class _World:
     def __init__(self, client, db, stripe):
         self.c, self.db, self.stripe, self.actor = client, db, stripe, None
 
-    async def press(self, person, tier="trainer_no_lesson", cycle="monthly"):
+    async def press(self, person, tier="trainer_no_lesson", cycle="monthly", origin=None):
         """POST /subscriptions/checkout as the page sends it. Returns the response."""
         self.actor = person
-        return await self.c.post("/api/subscriptions/checkout", json={"plan_tier_code": tier, "billing_cycle": cycle, **ORIGIN})
+        return await self.c.post("/api/subscriptions/checkout", json={
+            "plan_tier_code": tier, "billing_cycle": cycle, "origin_url": origin or ORIGIN["origin_url"]})
 
     async def webhook(self, session_id):
         """checkout.session.completed for a paid session, to the real webhook writer."""
@@ -110,8 +118,9 @@ class _World:
         assert status == 200
         return session["subscription"]
 
-    async def memory(self, collection, key):
-        return (await self.db[collection].find_one({"id": key}) or {}).get(checkout_in_flight.FIELD)
+    async def memory(self, holder, key):
+        """What is remembered for an "account" or a "person"."""
+        return checkout_in_flight._memory(await self.db[checkout_in_flight.COLLECTION].find_one({"_id": f"{holder}:{key}"}))
 
 
 def _scenario(check, monkeypatch):
@@ -155,10 +164,14 @@ def test_a_second_press_while_the_first_checkout_is_open_gets_the_same_checkout(
         assert again.json() == first.json()                       # the same URL, session and trial
         assert len(w.stripe.made) == 1
         assert first.json()["trial_days"] == S.TRIAL_DAYS
-        # Remembered on the account and on the person, with nothing of Stripe's but the session id.
-        account, person = await w.memory("barns", TRAINER["barn_id"]), await w.memory("users", TRAINER["id"])
+        # Remembered for the account and for the person.
+        account, person = await w.memory("account", TRAINER["barn_id"]), await w.memory("person", TRAINER["id"])
         assert account == person and account["session_id"] == first.json()["session_id"]
-        assert account["terms"] == {"price_id": "price_trainer_no_lesson", "trial_days": S.TRIAL_DAYS, "tax_at_checkout": False}
+        assert account["terms"] == {"price_id": "price_trainer_no_lesson", "trial_days": S.TRIAL_DAYS,
+                                    "tax_at_checkout": False, "origin": ORIGIN["origin_url"]}
+        # ... and nowhere on the person's row or the account's, which other routes return to the browser.
+        for collection, key in ((w.db.users, TRAINER["id"]), (w.db.barns, TRAINER["barn_id"])):
+            assert first.json()["session_id"] not in str(await collection.find_one({"id": key}))
     _scenario(check, monkeypatch)
 
 
@@ -169,6 +182,7 @@ def test_after_paying_and_before_the_webhook_a_second_press_sells_nothing(monkey
     invited provider, who has none, was charged twice the same day."""
     async def check(w):
         first = await w.press(who, tier)
+        assert first.json()["trial_days"] == (S.TRIAL_DAYS if who is TRAINER else None)   # the invited provider pays today
         w.stripe.pay(first.json()["session_id"])
         again = await w.press(who, tier)
         assert again.status_code == 409 and again.json()["detail"] == checkout_in_flight.CONFIRMING
@@ -176,7 +190,7 @@ def test_after_paying_and_before_the_webhook_a_second_press_sells_nothing(monkey
         assert await w.db.subscriptions.count_documents({}) == 0
         # The webhook lands: the memory is cleared where it was written, and the page's next read shows the plan.
         await w.webhook(first.json()["session_id"])
-        assert await w.memory("barns", who["barn_id"]) is None and await w.memory("users", who["id"]) is None
+        assert await w.memory("account", who["barn_id"]) is None and await w.memory("person", who["id"]) is None
         w.actor = who
         assert (await w.c.get("/api/subscriptions/me")).json()["subscription"]["plan_tier_code"] == tier
     _scenario(check, monkeypatch)
@@ -191,12 +205,12 @@ def test_a_paid_checkout_whose_webhook_was_processed_no_longer_holds_the_account
         await w.webhook(first.json()["session_id"])
         # As if the webhook's own clear had been lost.
         lost = {"session_id": first.json()["session_id"], "account_id": TRAINER["barn_id"], "user_id": TRAINER["id"]}
-        await w.db.users.update_one({"id": TRAINER["id"]}, {"$set": {checkout_in_flight.FIELD: lost}})
+        await w.db[checkout_in_flight.COLLECTION].insert_one({"_id": f"person:{TRAINER['id']}", "holder": "person", **lost})
         assert await w.db.subscriptions.count_documents({"stripe_subscription_id": plan_id}) == 1
         again = await w.press(TRAINER, cycle="annual")
         assert again.status_code == 200 and again.json()["session_id"] != first.json()["session_id"]
         assert again.json()["trial_days"] is None                   # a plan exists now: no second trial, as before
-        assert (await w.memory("users", TRAINER["id"]))["session_id"] == again.json()["session_id"]
+        assert (await w.memory("person", TRAINER["id"]))["session_id"] == again.json()["session_id"]
     _scenario(check, monkeypatch)
 
 
@@ -207,7 +221,7 @@ def test_an_expired_checkout_is_replaced(monkeypatch):
         again = await w.press(TRAINER)
         assert again.status_code == 200 and again.json()["session_id"] != first.json()["session_id"]
         assert w.stripe.open_ones() == [again.json()["session_id"]]
-        assert (await w.memory("barns", TRAINER["barn_id"]))["session_id"] == again.json()["session_id"]
+        assert (await w.memory("account", TRAINER["barn_id"]))["session_id"] == again.json()["session_id"]
     _scenario(check, monkeypatch)
 
 
@@ -236,7 +250,8 @@ def test_an_open_checkout_is_handed_back_only_while_it_carries_todays_terms(monk
         assert w.stripe.sessions[first.json()["session_id"]]["status"] == "expired"
         sent = w.stripe.sessions[again.json()["session_id"]]["params"]["subscription_data"]
         assert "trial_period_days" not in sent
-        # Tax is a term too.
+        # Tax is a term too. (A live key is the only way to turn tax on. Real Stripe would not know a test-mode
+        # session under it, and the request would forget that session and make a new one: the same outcome.)
         with pytest.MonkeyPatch.context() as patch:
             patch.setenv("STRIPE_API_KEY", "sk_live_never_called")
             patch.setenv("STRIPE_LIVE_CHECKOUT_ENABLED", "true")
@@ -254,7 +269,7 @@ def test_when_stripe_cannot_be_read_nothing_is_created(monkeypatch):
         refused = await w.press(TRAINER)
         assert refused.status_code == 503 and refused.json()["detail"] == checkout_in_flight.UNREADABLE
         assert len(w.stripe.made) == 1
-        assert (await w.memory("users", TRAINER["id"]))["session_id"] == first.json()["session_id"]     # still remembered
+        assert (await w.memory("person", TRAINER["id"]))["session_id"] == first.json()["session_id"]     # still remembered
         # With nothing remembered there is nothing to read, and a first press is not held up by this guard.
         w.stripe.unreadable = False
         assert (await w.press(PROVIDER, "service_provider_premium")).status_code == 200
@@ -277,7 +292,7 @@ def test_an_open_checkout_that_cannot_be_expired_refuses_and_is_confirmed_on_the
         other = await w.press(PROVIDER, "service_provider_premium")
         w.stripe.fail_expire = True
         assert (await w.press(PROVIDER, "service_provider_premium", cycle="annual")).status_code == 503
-        assert (await w.memory("users", PROVIDER["id"]))["session_id"] == other.json()["session_id"]
+        assert (await w.memory("person", PROVIDER["id"]))["session_id"] == other.json()["session_id"]
     _scenario(check, monkeypatch)
 
 
@@ -292,7 +307,7 @@ def test_a_barn_owner_who_paid_and_then_created_their_barn_is_not_sold_a_second_
         # They create their barn (what core.barn_joining.create_own_barn leaves on their row).
         await w.db.barns.insert_one({"id": "barn_new", "name": "Oak Hill", "created_by": OWNER["id"], "source": "self_serve_signup"})
         await w.db.users.update_one({"id": OWNER["id"]}, {"$set": {"barn_id": "barn_new", "role": "barn_manager", "workspace": "barn"}})
-        assert await w.memory("barns", "barn_new") is None
+        assert await w.memory("account", "barn_new") is None
         again = await w.press(OWNER, "starter_barn")
         assert again.status_code == 409 and again.json()["detail"] == checkout_in_flight.CONFIRMING
         assert len(w.stripe.made) == 1
@@ -302,13 +317,14 @@ def test_a_barn_owner_who_paid_and_then_created_their_barn_is_not_sold_a_second_
         moved = await w.press(OWNER, "starter_barn")
         assert moved.status_code == 200 and moved.json()["session_id"] != first.json()["session_id"]
         assert w.stripe.open_ones() == [moved.json()["session_id"]]
-        assert (await w.memory("barns", "barn_new"))["session_id"] == moved.json()["session_id"]
+        assert (await w.memory("account", "barn_new"))["session_id"] == moved.json()["session_id"]
     _scenario(check, monkeypatch)
 
 
 def test_two_managers_of_one_barn_pressing_at_once_open_one_checkout(monkeypatch):
     """The memory is written only where nothing is remembered. Of two requests that both found nothing in flight,
-    one loses: its session is expired and it answers with the winner's, which is never expired from there."""
+    one loses: its session is expired, and it is told another checkout is open. It is not handed the winner's
+    session, which names the other manager as its buyer, and it never expires it."""
     async def check(w):
         real, state = checkout_in_flight.remember, {}
 
@@ -321,11 +337,11 @@ def test_two_managers_of_one_barn_pressing_at_once_open_one_checkout(monkeypatch
         monkeypatch.setattr(checkout_in_flight, "remember", the_other_manager_gets_there_first)
         loser = await w.press(MANAGER_A, "starter_barn")
         winner = state["winner"]
-        assert winner.status_code == 200 and loser.status_code == 200
-        assert loser.json()["session_id"] == winner.json()["session_id"] and loser.json()["url"] == winner.json()["url"]
+        assert winner.status_code == 200
+        assert loser.status_code == 409 and loser.json()["detail"] == checkout_in_flight.ANOTHER_OPEN
         assert w.stripe.open_ones() == [winner.json()["session_id"]] and len(w.stripe.made) == 2
-        assert (await w.memory("barns", FACILITY))["session_id"] == winner.json()["session_id"]
-        assert await w.memory("users", MANAGER_A["id"]) is None                # the loser remembers nothing of its own
+        assert (await w.memory("account", FACILITY))["session_id"] == winner.json()["session_id"]
+        assert await w.memory("person", MANAGER_A["id"]) is None               # the loser remembers nothing of its own
     _scenario(check, monkeypatch)
 
 
@@ -354,14 +370,14 @@ def test_a_person_who_paid_and_is_still_not_confirmed_is_sent_to_support_and_sup
         first = await w.press(TRAINER)
         w.stripe.pay(first.json()["session_id"])
         assert (await w.press(TRAINER)).json()["detail"] == checkout_in_flight.CONFIRMING
-        seen = (await w.memory("users", TRAINER["id"]))["complete_seen_at"]
-        assert seen and (await w.memory("barns", TRAINER["barn_id"]))["complete_seen_at"] == seen
+        seen = (await w.memory("person", TRAINER["id"]))["complete_seen_at"]
+        assert seen and (await w.memory("account", TRAINER["barn_id"]))["complete_seen_at"] == seen
+        assert (await w.memory("person", TRAINER["id"]))["subscription_id"] == f"sub_{first.json()['session_id']}"
         assert (await w.press(TRAINER)).json()["detail"] == checkout_in_flight.CONFIRMING      # still inside ten minutes
-        assert (await w.memory("users", TRAINER["id"]))["complete_seen_at"] == seen                # stamped once
+        assert (await w.memory("person", TRAINER["id"]))["complete_seen_at"] == seen                # stamped once
         long_ago = (datetime.now(timezone.utc) - checkout_in_flight.STUCK_AFTER - timedelta(seconds=1)).isoformat()
-        for collection in (w.db.users, w.db.barns):
-            await collection.update_many({f"{checkout_in_flight.FIELD}.session_id": first.json()["session_id"]},
-                                         {"$set": {f"{checkout_in_flight.FIELD}.complete_seen_at": long_ago}})
+        await w.db[checkout_in_flight.COLLECTION].update_many({"session_id": first.json()["session_id"]},
+                                                              {"$set": {"complete_seen_at": long_ago}})
         stuck = await w.press(TRAINER)
         assert stuck.status_code == 409 and stuck.json()["detail"] == checkout_in_flight.NOT_CONFIRMED
         assert "support@equine-sync.com" in stuck.json()["detail"]["message"] and len(w.stripe.made) == 1
@@ -371,9 +387,10 @@ def test_a_person_who_paid_and_is_still_not_confirmed_is_sent_to_support_and_sup
                for r in caplog.records)
 
 
-def test_support_is_shown_a_paid_checkout_that_is_not_confirmed_after_ten_minutes(client, isolated_app_database):
+def test_support_is_shown_a_checkout_that_is_not_confirmed_after_ten_minutes(client, isolated_app_database):
     """The alert, through the admin route: not before ten minutes, listed after, and gone when the webhook clears
-    the memory. It names the account; no Stripe id is shown, as nowhere in the admin portal."""
+    the memory or when the subscription turns out to be stored after all (only the clear was lost). It names the
+    account and the person; no Stripe id is shown, as nowhere in the admin portal."""
     from core.auth import hash_pwd
     from privileged_session_support import establish_privileged_session
 
@@ -383,60 +400,162 @@ def test_support_is_shown_a_paid_checkout_that_is_not_confirmed_after_ten_minute
                          "platform_role": "billing_admin", "barn_id": None, "password_hash": hash_pwd("securepass1"),
                          "email_verified": True})
     token = establish_privileged_session(db, admin_id)
+    memories = db[checkout_in_flight.COLLECTION]
 
     def listed():
         alerts = client.get("/api/admin/portal/alerts", headers={"Authorization": f"Bearer {token}"}).json()
         items = alerts.get("items", alerts) if isinstance(alerts, dict) else alerts
         return [a for a in items if a["key"] == "paid_checkout_not_confirmed"]
-    now = datetime.now(timezone.utc)
-    memory = {"session_id": "cs_stuck_1", "account_id": "acct_stuck", "user_id": "u_stuck", "complete_seen_at": None}
-    db.users.insert_one({"id": "u_stuck", "email": "stuck@example.test", "role": "trainer", checkout_in_flight.FIELD: memory})
+
+    def seen(minutes_ago):
+        memories.update_many({"session_id": "cs_stuck_1"}, {"$set": {
+            "complete_seen_at": (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat()}})
+    memory = {"session_id": "cs_stuck_1", "account_id": "acct_stuck", "user_id": "u_stuck", "complete_seen_at": None,
+              "subscription_id": "sub_stuck_1"}
+    memories.insert_many([{"_id": "person:u_stuck", "holder": "person", **memory},
+                          {"_id": "account:acct_stuck", "holder": "account", **memory}])
     assert listed() == []                                               # open, or not yet seen complete
-    db.users.update_one({"id": "u_stuck"}, {"$set": {f"{checkout_in_flight.FIELD}.complete_seen_at": (now - timedelta(minutes=9)).isoformat()}})
-    assert listed() == []                                               # paid nine minutes ago: the webhook may be on its way
-    db.users.update_one({"id": "u_stuck"}, {"$set": {f"{checkout_in_flight.FIELD}.complete_seen_at": (now - timedelta(minutes=11)).isoformat()}})
-    [alert] = listed()
+    seen(9)
+    assert listed() == []                                               # nine minutes: the webhook may be on its way
+    seen(11)
+    [alert] = listed()                                                  # one alert for the person, not one per document
     assert (alert["severity"], alert["facility_id"], alert["drill_in"]) == ("critical", "acct_stuck", {"kind": "user", "admin_ref": "u_stuck"})
-    assert "cs_stuck_1" not in str(alert)
-    db.users.update_one({"id": "u_stuck"}, {"$unset": {checkout_in_flight.FIELD: ""}})      # as the webhook's clear leaves it
+    assert "cs_stuck_1" not in str(alert) and "sub_stuck_1" not in str(alert)
+    db.subscriptions.insert_one({"id": "sub_stuck_1", "stripe_subscription_id": "sub_stuck_1", "barn_id": "acct_stuck"})
+    assert listed() == []                                               # stored after all: nobody is stuck
+    db.subscriptions.delete_one({"id": "sub_stuck_1"})
+    assert len(listed()) == 1
+    memories.delete_many({"session_id": "cs_stuck_1"})                   # as the webhook's clear leaves it
     assert listed() == []
 
 
-def test_a_caller_with_no_stored_user_row_is_remembered_on_the_account_alone(monkeypatch):
-    """A signed-in person always has a user row. A caller that has none (some harnesses pass a user they never
-    stored) is not refused for it: the account's memory stands alone, and still answers the next request."""
+def test_a_checkout_in_flight_is_never_on_a_row_the_browser_is_sent(monkeypatch):
+    """Independent review, 13 Nov 2026. User rows are returned to the browser (/auth/me, sign-in) with a list of
+    fields to leave out, so the memory is not kept on them: nothing is added to the person's row or the account's."""
     async def check(w):
-        ghost = {"id": "u_never_stored", "role": "trainer"}
-        account = {"id": TRAINER["barn_id"]}
-        await w.db.barns.insert_one({"id": account["id"]})
-        wanted = checkout_in_flight.terms(price_id="price_x", trial_days=14, tax_at_checkout=False)
-        made = w.stripe.v1.checkout.sessions.create(params={"metadata": {}})
-        assert await checkout_in_flight.remember(w.db, user=ghost, account=account, session_id=made["id"],
-                                                 plan_tier_code="trainer_no_lesson", billing_cycle="monthly", wanted=wanted)
-        assert (await w.memory("barns", account["id"]))["session_id"] == made["id"]
-        held = await checkout_in_flight.in_flight(w.db, w.stripe, user=ghost, account=account, wanted=wanted)
-        assert held == {"url": made["url"], "id": made["id"]}
-        # A person who HAS a row and already has one in flight is still the loser of the race.
-        other = w.stripe.v1.checkout.sessions.create(params={"metadata": {}})
-        await w.db.barns.insert_one({"id": PROVIDER["barn_id"]})           # their account remembers nothing; they do
-        await w.db.users.update_one({"id": PROVIDER["id"]}, {"$set": {checkout_in_flight.FIELD: {"session_id": "cs_theirs"}}})
-        assert not await checkout_in_flight.remember(w.db, user=PROVIDER, account={"id": PROVIDER["barn_id"]}, session_id=other["id"],
-                                                     plan_tier_code="service_provider_premium", billing_cycle="monthly", wanted=wanted)
-        assert await w.memory("barns", PROVIDER["barn_id"]) is None
-    _scenario(check, monkeypatch)
-
-
-def test_the_memory_is_not_shown_by_subscriptions_me(monkeypatch):
-    async def check(w):
-        await w.press(TRAINER)
+        before = (await w.db.users.find_one({"id": TRAINER["id"]}), await w.db.barns.find_one({"id": TRAINER["barn_id"]}))
+        first = await w.press(TRAINER)
+        after_user = await w.db.users.find_one({"id": TRAINER["id"]})
+        after_account = await w.db.barns.find_one({"id": TRAINER["barn_id"]})
+        assert after_user == before[0]
+        assert first.json()["session_id"] not in str(after_account) and "last_checkout" not in after_account
         w.actor = TRAINER
-        body = (await w.c.get("/api/subscriptions/me")).json()
-        assert checkout_in_flight.FIELD not in str(body) and "cs_" not in str(body)
+        assert first.json()["session_id"] not in str((await w.c.get("/api/subscriptions/me")).json())
     _scenario(check, monkeypatch)
 
 
-def test_the_plan_grid_and_the_pay_button_send_the_request_this_guard_answers():
-    """One place covers both: the page has one function that posts a checkout, and both controls call it."""
-    from pathlib import Path
-    page = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "SubscriptionBilling.jsx").read_text()
-    assert page.count('api.post("/subscriptions/checkout"') == 1
+def test_a_payment_being_confirmed_is_never_hidden_by_an_open_checkout_on_the_account(monkeypatch):
+    """Independent review, 13 Nov 2026. Everything remembered is read before anything is answered, and a refusal
+    comes first. A person paid for their own plan and is not yet confirmed; a barn they manage has an open checkout
+    someone else started. Asking for the barn, they must be refused, not handed the barn's open session, and that
+    other manager's session must be left alone."""
+    async def check(w):
+        own = await w.press(MANAGER_A, "trainer_no_lesson")              # their own plan, on their own workspace
+        w.stripe.pay(own.json()["session_id"])
+        theirs = await w.press(MANAGER_B, "starter_barn")                  # the other manager opens one for the barn
+        refused = await w.press(MANAGER_A, "starter_barn")
+        assert refused.status_code == 409 and refused.json()["detail"] == checkout_in_flight.CONFIRMING
+        assert w.stripe.open_ones() == [theirs.json()["session_id"]] and len(w.stripe.made) == 2
+    _scenario(check, monkeypatch)
+
+
+def test_an_open_checkout_is_handed_back_only_to_the_person_who_opened_it(monkeypatch):
+    """Independent review, 13 Nov 2026. A session names its buyer: the subscription it creates is recorded as
+    theirs. Another manager of the same barn is not handed it. While it is recent they are told one is open (the
+    first manager may be paying on it, so it is not expired); once it is old it is expired and replaced."""
+    async def check(w):
+        first = await w.press(MANAGER_B, "starter_barn")
+        other = await w.press(MANAGER_A, "starter_barn")
+        assert other.status_code == 409 and other.json()["detail"] == checkout_in_flight.ANOTHER_OPEN
+        assert w.stripe.open_ones() == [first.json()["session_id"]] and len(w.stripe.made) == 1
+        long_ago = (datetime.now(timezone.utc) - checkout_in_flight.OTHERS_OPEN_FOR - timedelta(seconds=1)).isoformat()
+        await w.db[checkout_in_flight.COLLECTION].update_many({"session_id": first.json()["session_id"]},
+                                                              {"$set": {"created_at": long_ago}})
+        later = await w.press(MANAGER_A, "starter_barn")
+        assert later.status_code == 200 and later.json()["session_id"] != first.json()["session_id"]
+        assert w.stripe.open_ones() == [later.json()["session_id"]]
+        assert w.stripe.sessions[later.json()["session_id"]]["params"]["metadata"]["owner_user_id"] == MANAGER_A["id"]
+    _scenario(check, monkeypatch)
+
+
+def test_a_remembered_session_stripe_does_not_know_holds_nobody(monkeypatch):
+    """Independent review, 13 Nov 2026. A session id written under another Stripe key or mode (a cutover, a database
+    restored elsewhere) can never be read. Answering 503 for it would refuse that person, and that account, for good.
+    It is forgotten, and the request goes on. A Stripe that cannot be reached is still a 503."""
+    async def check(w):
+        gone = {"session_id": "cs_from_another_key", "account_id": TRAINER["barn_id"], "user_id": TRAINER["id"]}
+        await w.db[checkout_in_flight.COLLECTION].insert_many([
+            {"_id": f"person:{TRAINER['id']}", "holder": "person", **gone},
+            {"_id": f"account:{TRAINER['barn_id']}", "holder": "account", **gone}])
+        pressed = await w.press(TRAINER)
+        assert pressed.status_code == 200 and len(w.stripe.made) == 1
+        assert (await w.memory("person", TRAINER["id"]))["session_id"] == pressed.json()["session_id"]
+    _scenario(check, monkeypatch)
+
+
+def test_a_memory_written_for_the_person_and_lost_for_the_account_is_completed_when_handed_back(monkeypatch):
+    """Independent review, 13 Nov 2026. The two writes are not one. If the second is lost (the process dies), the
+    person remembers an open session the account does not, and another manager would be sold a second one. Handing
+    the session back writes the missing half."""
+    async def check(w):
+        first = await w.press(MANAGER_B, "starter_barn")
+        await w.db[checkout_in_flight.COLLECTION].delete_one({"_id": f"account:{FACILITY}"})        # the lost write
+        again = await w.press(MANAGER_B, "starter_barn")
+        assert again.json() == first.json()
+        assert (await w.memory("account", FACILITY))["session_id"] == first.json()["session_id"]
+        other = await w.press(MANAGER_A, "starter_barn")
+        assert other.status_code == 409 and len(w.stripe.made) == 1
+    _scenario(check, monkeypatch)
+
+
+def test_a_checkout_opened_from_another_origin_is_not_handed_back(monkeypatch):
+    """A session returns the person to the origin it was opened from. Asked for from another allowed origin, it is
+    replaced, or paying would land them where they may not be signed in."""
+    monkeypatch.setenv("ALLOWED_BILLING_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
+
+    async def check(w):
+        first = await w.press(TRAINER)
+        other = await w.press(TRAINER, origin="http://127.0.0.1:3000")
+        assert other.status_code == 200, other.text
+        assert other.json()["session_id"] != first.json()["session_id"]
+        assert w.stripe.open_ones() == [other.json()["session_id"]]
+        assert w.stripe.sessions[other.json()["session_id"]]["params"]["success_url"].startswith("http://127.0.0.1:3000/")
+    _scenario(check, monkeypatch)
+
+
+def test_the_same_person_pressing_in_two_tabs_at_once_opens_one_checkout(monkeypatch):
+    """The other way to lose the race: the person's own memory is taken first. The loser's session is expired and it
+    answers with the winner's."""
+    async def check(w):
+        real, state = checkout_in_flight.remember, {}
+
+        async def the_other_tab_gets_there_first(db, **kwargs):
+            if not state:
+                state["first"] = True
+                state["winner"] = await w.press(TRAINER)
+            return await real(db, **kwargs)
+        monkeypatch.setattr(checkout_in_flight, "remember", the_other_tab_gets_there_first)
+        loser = await w.press(TRAINER)
+        assert loser.status_code == 200 and loser.json() == state["winner"].json()
+        assert w.stripe.open_ones() == [state["winner"].json()["session_id"]] and len(w.stripe.made) == 2
+        for holder, key in (("person", TRAINER["id"]), ("account", TRAINER["barn_id"])):
+            assert (await w.memory(holder, key))["session_id"] == state["winner"].json()["session_id"]
+    _scenario(check, monkeypatch)
+
+
+def test_the_loser_of_two_tabs_never_expires_the_winners_checkout_when_it_chose_another_cycle(monkeypatch):
+    """The request that lost the race only looks. The winner's session is this same person's, and a request that
+    could replace it would expire it; the loser must not, because the other tab may be paying on it."""
+    async def check(w):
+        real, state = checkout_in_flight.remember, {}
+
+        async def the_other_tab_gets_there_first(db, **kwargs):
+            if not state:
+                state["first"] = True
+                state["winner"] = await w.press(TRAINER, cycle="annual")
+            return await real(db, **kwargs)
+        monkeypatch.setattr(checkout_in_flight, "remember", the_other_tab_gets_there_first)
+        loser = await w.press(TRAINER, cycle="monthly")
+        assert loser.status_code == 409 and loser.json()["detail"] == checkout_in_flight.ANOTHER_OPEN
+        assert w.stripe.open_ones() == [state["winner"].json()["session_id"]]
+    _scenario(check, monkeypatch)
