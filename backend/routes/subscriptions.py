@@ -851,9 +851,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await assert_no_active_source_conflict(db, await _resolve_barn(db, user, tier=tier), "stripe")
         except SubscriptionSourceConflict as conflict:
             raise HTTPException(409, conflict.detail)
-        # The same for Stripe itself: one paid plan in force, no second Checkout. Read-only, before any Stripe call.
-        if await _stripe_plan_in_force(db, (await _resolve_barn(db, user, tier=tier) or {}).get("id")):
-            raise HTTPException(409, dict(PLAN_IN_FORCE))
         origin = (body.origin_url or "").rstrip("/")
         normalized_origin = _validate_origin_or_400(origin)
 
@@ -884,6 +881,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # 14-day trial only if this barn has no prior subscription. Decided
         # before any Stripe call, so an unreadable invite leaves nothing behind.
         prior_sub_count = await db.subscriptions.count_documents({"barn_id": barn["id"]})
+        # One paid Stripe plan in force, no second Checkout (PLAN_IN_FORCE; the cross-source rule above is the same
+        # rule for a store plan). Asked only of an account that has a subscription row, and before any Stripe call:
+        # nothing is created or expired for a refused request.
+        if prior_sub_count and await _stripe_plan_in_force(db, barn["id"]):
+            raise HTTPException(409, dict(PLAN_IN_FORCE))
         try:
             invited = await provider_was_invited(db, user) if tier == "service_provider_premium" else False
         except TrialEligibilityUnavailable:
