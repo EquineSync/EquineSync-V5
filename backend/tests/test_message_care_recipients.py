@@ -275,6 +275,9 @@ def test_a_membership_with_no_role_is_no_contact_and_never_carries_the_home_role
     trainer.update({"barn_id": "barn-2", "role": "barn_manager"})
     db.account_memberships.rows = [{"user_id": "trainer", "membership_status": "active", "account_type": "facility",
                                     "barn_id": "barn-1", "role": empty}]
+    # Named on the horse's open care, so the row is read at all (unnamed people are found only through a care role).
+    db.tasks.rows.append({"id": "trainer-task", "barn_id": "barn-1", "linked_horse_ids": ["horse"],
+                               "assignee_user_id": "trainer", "status": "scheduled"})
     contacts = {contact["user_id"]: contact for contact in preview(client)["contacts"]}
     assert "trainer" not in contacts, contacts.get("trainer")
 
