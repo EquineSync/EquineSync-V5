@@ -240,6 +240,11 @@ test("the other profile's urgent change: the sentence, the tick, and the merge w
   const day = new Date(2026, 10, 13).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
   expect(box).toHaveTextContent(`The other profile has an urgent care change from ${day}: feeding, "Colic watch: soak all feed". It stays on the old profile with its plan, so people working on this horse's own tasks will not be asked about it. Make sure this horse's plan covers it before you merge.`);
   expect(box).toHaveTextContent("I've read the urgent change, and this horse's plan covers it.");
+  const link = screen.getByTestId("merge-urgent-change-open-plan");   // something to read it in, without losing the form
+  expect(link).toHaveAttribute("href", "/horses/h2?tab=care");
+  expect(link).toHaveAttribute("target", "_blank");
+  const tick = screen.getByTestId("merge-urgent-change-read");        // the tick comes before Merge in page order
+  expect(tick.compareDocumentPosition(screen.getByTestId("horse-reconcile-submit")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await userEvent.type(screen.getByTestId("horse-reconcile-reason"), "Twice");
   expect(screen.getByTestId("horse-reconcile-submit")).toBeDisabled();
   await userEvent.click(screen.getByTestId("merge-urgent-change-read"));
@@ -277,4 +282,16 @@ test("a preview read again takes the tick away, so it is given for the change no
   await waitFor(() => expect(screen.getByTestId("merge-urgent-change-read")).not.toBeChecked());
   expect(screen.getByTestId("horse-reconcile-submit")).toBeDisabled();
   expect(screen.getByTestId("merge-urgent-change")).not.toHaveTextContent('feeding, "');   // no reason: no quotation
+});
+
+
+test("an urgent change a later one followed says so, and names the urgent one", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  const urgent = { change_id: "cic_1", change_version: 2, what: "feeding", reason: "Colic watch", changed_at: "2026-11-13", followed_by_later_change: true };
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: {}, refused: [], version: "v5", other_urgent_change: urgent } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  const box = await screen.findByTestId("merge-urgent-change");
+  expect(box).toHaveTextContent('feeding, "Colic watch". A later change followed it, but staff there haven\'t all read the urgent one yet.');
 });

@@ -567,16 +567,31 @@ def test_row_nothing_and_plan_the_plan_comes_across_and_starts_this_horses_histo
     assert db.care_instruction_changes.find_one({"horse_id": "h_main"})["source"] == "merge_care_plan"
 
 
-def test_a_superseded_urgent_change_does_not_make_the_brought_across_change_urgent(client, isolated_app_database):
+@pytest.mark.parametrize("groom_read_it", [False, True])
+def test_a_superseded_urgent_change_is_urgent_across_only_while_care_still_holds_someone_for_it(client, isolated_app_database, groom_read_it):
+    """The lead's ruling (13 Nov): the brought-across change is urgent by the same definition as the tick
+    (care_instruction_reviews.urgent_change_held): the other profile's current change is urgent, or a routine one
+    superseded an urgent one that a worker there has not read. Once the groom has read it, nobody is held."""
     db = isolated_app_database
     _seed(db)
     r = client.post("/api/horse-ledger/h_dup/care-plan-changes", headers=_headers("cpu_mgr", "barn_manager"),
                     json={"reason": "Colic watch", "sections": {"feeding": {"soaking": True}}, "urgent": True})
     assert r.status_code == 200, r.text
+    if groom_read_it:
+        version = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})["version"]
+        async def review():   # Care's own review (its routes are mounted only when reviews are on at boot)
+            from motor.motor_asyncio import AsyncIOMotorClient
+            motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+            try:
+                return await cir.review(motor[db.name], {"id": "cpu_groom", "role": "groom", "barn_id": BARN}, BARN, "h_dup", version)
+            finally:
+                motor.close()
+        assert asyncio.run(review())["review"]["status"] == "reviewed"
     _change(client, "h_dup", "3 qt")                                     # a later, routine change is the current one
     _stall_rest(client, "h_main")
     _merge(client, _preview(client)["version"])
-    assert db.care_instruction_changes.find_one({"horse_id": "h_main", "source": "merge_care_plan"})["urgent"] is False
+    brought = db.care_instruction_changes.find_one({"horse_id": "h_main", "source": "merge_care_plan"})
+    assert brought["urgent"] is (not groom_read_it)
 
 
 def test_two_workers_recording_at_once_record_one_change(client, isolated_app_database, monkeypatch):

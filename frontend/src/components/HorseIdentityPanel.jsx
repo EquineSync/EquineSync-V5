@@ -232,6 +232,8 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRea
       {preview.other_urgent_change && (
         <div className="space-y-1" data-testid="merge-urgent-change">
           <p role="alert">{urgentChangeSentence(preview.other_urgent_change)}</p>
+          {/* Read it before ticking: the other profile's care plan opens in a new tab, so this form is kept. */}
+          <p><a href={`/horses/${encodeURIComponent(sourceId)}?tab=care`} target="_blank" rel="noopener noreferrer" data-testid="merge-urgent-change-open-plan" className="underline">Open the other profile's care plan</a> (opens in a new tab)</p>
           <label className="flex items-start gap-2"><input type="checkbox" checked={urgentRead === true} onChange={(e) => onUrgentRead(e.target.checked)} data-testid="merge-urgent-change-read" className="mt-0.5" /><span>I've read the urgent change, and this horse's plan covers it.</span></label>
         </div>
       )}
@@ -251,7 +253,8 @@ export function urgentChangeSentence(change) {
   const [y, m, d] = String(change.changed_at || "").split("-").map(Number);
   const date = y && m && d ? new Date(y, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "recently";
   const why = change.reason ? `, "${change.reason}"` : "";
-  return `The other profile has an urgent care change from ${date}: ${change.what}${why}. It stays on the old profile with its plan, so people working on this horse's own tasks will not be asked about it. Make sure this horse's plan covers it before you merge.`;
+  const later = change.followed_by_later_change === true ? " A later change followed it, but staff there haven't all read the urgent one yet." : "";
+  return `The other profile has an urgent care change from ${date}: ${change.what}${why}.${later} It stays on the old profile with its plan, so people working on this horse's own tasks will not be asked about it. Make sure this horse's plan covers it before you merge.`;
 }
 
 // The other profile's care plan comes across to a horse with none (the lead, 12 Nov 2026). Each part is the server's own
@@ -312,8 +315,9 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
             <select disabled={editor.busy || editor.pending || editor.locked} value={sourceId} onChange={(e) => setSourceId(e.target.value)} data-testid="horse-reconcile-source" className={input}><option value="">Choose a horse…</option>{options.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}</select>
           </label>
           <label className="block"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="horse-reconcile-reason" className={input} /></label>
-          <div className="flex items-end"><button type="submit" disabled={!canSubmit} data-testid="horse-reconcile-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Reconciling…" : `Merge into ${horse.name || "this profile"}`}</button></div>
+          {/* The preview (and its tick) comes before the button, so a keyboard user ticks and then reaches Merge. */}
           <div className="md:col-span-3"><MergePreview horseId={horseId} sourceId={sourceId} read={read} onRefused={previewed} readAgain={readAgain} urgentRead={urgentRead} onUrgentRead={setUrgentRead} /></div>
+          <div className="flex items-end md:col-start-3"><button type="submit" disabled={!canSubmit} data-testid="horse-reconcile-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Reconciling…" : `Merge into ${horse.name || "this profile"}`}</button></div>
         </form>
       )}
       {mergedFrom.length > 0 && (

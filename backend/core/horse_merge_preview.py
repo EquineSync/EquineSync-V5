@@ -223,18 +223,23 @@ async def history_before_arrival(db, barn_id: str, history_horse_id: str, kept_i
 
 async def other_urgent_change(db, own_plan_stays: bool, source: Dict[str, Any], session=None) -> Optional[Dict[str, Any]]:
     """The other profile's urgent care change, when its plan stays behind (the lead, 13 Nov 2026). Set only when this
-    horse keeps its own plan, so the other's stays on the old profile (``own_care_plan_stays``), and the other
-    profile's current change, by its own stay (care_instruction_reviews._current_change), is urgent: people working on
-    this horse's own tasks will not be asked about it, so the person merging reads it first. None in every other case.
+    horse keeps its own plan, so the other's stays on the old profile (``own_care_plan_stays``), and Care is still
+    asking about an urgent change there (care_instruction_reviews.urgent_change_held, Care's one definition): the
+    other profile's current change, by its own stay, is urgent; or a later, routine change superseded an urgent one
+    that a worker there has not read, so Care still holds them for it (then the urgent change is shown, with
+    ``followed_by_later_change``). People working on this horse's own tasks will not be asked about it, so the person
+    merging reads it first. None in every other case.
 
     Its id and version are part of the preview version, so a change made after the preview refuses the stale merge.
     ``changed_at`` is the barn's local date. Shown with its typed text to everyone who may merge: they all pass today's
     read rule for a care change (care_instruction_reviews.horse_status: a barn lead, in the horse's barn, past the
-    removed-custodian fence), which tests/test_merge_urgent_change.py pins.
+    removed-custodian fence). In tests/test_merge_urgent_change.py, condition 1's test pins the roles and that
+    barn:manage can't be delegated; the fenced-manager test pins the fence (the other profile is read through
+    horse_read_filter, so a custodian removed from it gets 404).
 
     ``session``: read inside the merge's own transaction, so a change committed after the preview check and before
-    the transaction's snapshot (its first read) is seen there too. The current change is read as Care reads it (care_instruction_reviews.
-    _current_change: newest version in the horse's barn during its current stay).
+    the transaction's snapshot (its first read) is seen there too, by the same definition (urgent_change_held takes
+    the session).
 
     What the tick cannot cover (the lead, 13 Nov 2026): a care request in flight across the merge, which read the
     other profile before the merge committed and records its change after. That is the length of a request, not of
@@ -245,31 +250,38 @@ async def other_urgent_change(db, own_plan_stays: bool, source: Dict[str, Any], 
     passes). Management is told at once (care_instruction_reviews.record_change, urgent). Workers are asked only
     by Care's hold after a merge (design B, #1468): the request's own reconcile reads the profile as it was before
     the merge, and the work it would find has moved to the kept horse. So merge_moves_records does not go on
-    without #1468 (the promotion checklist)."""
+    without #1468 (the promotion checklist).
+
+    Nor can it cover a plan the kept horse gains after the merge commits (the lead, 13 Nov 2026, a condition on the
+    switch): the run reads the plan decision afresh on each pass (horse_merge_run._move_unit), so a plan gained then
+    leaves the other plan and its urgent change behind though the preview said the plan comes across. The run's own
+    check keeps the unit whole (tests C9), but nobody is told the urgent change stayed behind; longer when more than one
+    pass is needed (PASS_SIZE rows)."""
     if not own_plan_stays:
         return None
     from core import care_instruction_reviews as cir
     # Read again only in the barn the caller was allowed to read it in (``source`` is the caller's own read): a horse
-    # moved to another barn since gives None, never that barn's typed care text, and the merge then refuses as stale.
+    # moved to another barn since gives None, never that barn's typed care text. The merge is then refused: as stale
+    # when an urgent change had been shown, otherwise because the horse is no longer where it was read ("That horse
+    # was already merged", routes/horses.py, when its update matches nothing).
     if not source.get("barn_id"):
         return None
     other = await db.horses.find_one({"id": source["id"], "barn_id": source["barn_id"]}, cir._HORSE_FIELDS, session=session)
     if not other:
         return None
-    rows = await db[cir.CHANGES].find({**cir._scope(other), **cir._this_stay(other)}, {"_id": 0},
-                                      session=session).sort("version", -1).limit(1).to_list(1)
-    change = rows[0] if rows else None
-    if not change or not change.get("urgent"):
+    change = await cir.urgent_change_held(db, other, session=session)
+    if not change:
         return None
     from core.barn_clock import barn_zone
     try:
         at = datetime.fromisoformat(str(change.get("created_at")))
         at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
         day = at.astimezone(await barn_zone(db, other["barn_id"])).date().isoformat()
-    except ValueError:   # a change always carries created_at; one that can't be read shows no date, never a 500
+    except (ValueError, OverflowError):   # a change always carries created_at; one that can't be read shows no date
         day = None
     return {"change_id": change.get("id"), "change_version": change.get("version"),
-            "what": cir._paths_label(change.get("paths") or []), "reason": change.get("reason"), "changed_at": day}
+            "what": cir._paths_label(change.get("paths") or []), "reason": change.get("reason"), "changed_at": day,
+            "followed_by_later_change": bool(change.get("carried"))}
 
 
 async def own_plan_stays_now(db, barn_id: str, source_id: str, target_id: str, session=None) -> bool:

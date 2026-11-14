@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field, FiniteFloat, field_validator
+from pydantic import BaseModel, Field, FiniteFloat, StrictBool, field_validator
 
 from core.account_route_context import account_barn_filter
 from core import limited_trial
@@ -125,7 +125,7 @@ class HorseMergeIn(BaseModel):
     reason: str
     preview_version: Optional[str] = None
     # The other profile's urgent care change has been read (horse_merge_preview.other_urgent_change): the tick.
-    urgent_change_read: bool = False
+    urgent_change_read: StrictBool = False   # only a real true: "yes", "on" or 1 is not a tick
 
 
 class HorseTransferIn(BaseModel):
@@ -1312,7 +1312,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if target and source:
             await _refuse_different_owners(target, source)
             await _refuse_what_a_preview_refuses(target, source)
-            await _refuse_a_stale_preview(target, source, parsed.preview_version)
+            # The tick too, before the receipt is held, so the form is left free (founder C91's rule for this check).
+            _refuse_an_unread_urgent_change(await _refuse_a_stale_preview(target, source, parsed.preview_version), parsed)
 
     editors.bind(router, db, get_current_user, "reconcile", "merge", merge_horse, model=HorseMergeIn, arguments={"horse_id": "subject_id"},
                  validator=merge_preflight, dependencies=[Depends(enforce_active_facility)])

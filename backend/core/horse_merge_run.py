@@ -448,12 +448,15 @@ async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
     if not paths:
         return   # only descriptive fields came across: nothing for anyone to carry out
     other = await db.horses.find_one({"id": source}, cir._HORSE_FIELDS)
-    if head_moved:   # the other profile's changes are on the kept horse now; its current one, by its own stay
+    # With the head moved, the other profile's changes and their review needs are on the kept horse now, so its
+    # current one is read here by its own stay, and only its own flag counts. Not yet urgent_change_held's carried
+    # case (a need moved with its head): a condition on the switch (the lead, 13 Nov 2026).
+    if head_moved:
         current = (await db[cir.CHANGES].find({"_id": {"$in": moved}, "horse_id": target, "barn_id": run["barn_id"],
                                                **cir._this_stay(other or {})},
                                               {"_id": 0, "urgent": 1}).sort("version", -1).limit(1).to_list(1) or [None])[0]
-    else:
-        current = await cir._current_change(db, other) if other else None
+    else:   # the tick's own definition (care_instruction_reviews.urgent_change_held): urgent, or still held for one
+        current = await cir.urgent_change_held(db, other) if other else None
     by = (run.get("started_by") or {}).get("id")
     person = await db.users.find_one({"id": by}, {"_id": 0, "id": 1, "full_name": 1}) if by else None
     try:

@@ -91,7 +91,7 @@ def test_the_preview_names_the_other_profiles_urgent_change_when_its_plan_stays(
                                               "what": "feeding", "reason": REASON, "changed_at": "2026-11-13"}
 
 
-@pytest.mark.parametrize("case", ["plan_moves", "head_moves", "no_urgent_change", "superseded_by_routine",
+@pytest.mark.parametrize("case", ["plan_moves", "head_moves", "no_urgent_change", "superseded_by_routine_nobody_held",
                                   "from_before_the_other_profiles_arrival"])
 def test_the_field_is_null_in_every_other_case(client, isolated_app_database, case):
     db = isolated_app_database
@@ -105,7 +105,7 @@ def test_the_field_is_null_in_every_other_case(client, isolated_app_database, ca
     elif case == "no_urgent_change":
         _seed(db)
         _routine(client, "h_dup", "3 qt")
-    elif case == "superseded_by_routine":
+    elif case == "superseded_by_routine_nobody_held":   # no worker on the other profile: nobody is held
         _seed(db)
         _urgent(client, "h_dup")
         _routine(client, "h_dup", "4 qt")
@@ -118,6 +118,132 @@ def test_the_field_is_null_in_every_other_case(client, isolated_app_database, ca
     preview = _preview(client)
     assert "other_urgent_change" in preview and preview["other_urgent_change"] is None
     assert _merge(client, preview["version"]).status_code == 200   # no tick needed
+
+
+def _groom_on(db, horse="h_dup"):
+    """A groom with an open task on the horse, so Care opens (and carries) a review need for them."""
+    due = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    db.tasks.insert_one({"id": f"t_{horse}", "tenant_id": "default", "barn_id": BARN, "category": "custom", "title": "Feed",
+                         "linked_horse_ids": [horse], "assignee_user_id": "urg_groom", "scheduled_at": due,
+                         "window_start": due, "window_end": due, "status": "scheduled", "priority": "standard",
+                         "created_at": due, "updated_at": due})
+
+
+def _read_by_groom(db, horse, version):
+    """The groom reviews it, through Care's own review (its routes are mounted only when reviews are on at boot)."""
+    async def call():
+        from motor.motor_asyncio import AsyncIOMotorClient
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await cir.review(motor[db.name], {"id": "urg_groom", "role": "groom", "barn_id": BARN}, BARN, horse, version)
+        finally:
+            motor.close()
+    assert asyncio.run(call())["review"]["status"] == "reviewed"
+
+
+def test_an_urgent_change_a_worker_has_not_read_still_asks_for_the_tick_after_a_routine_one(client, isolated_app_database):
+    """The lead's ruling (13 Nov): Care still holds the groom for the urgent change a routine one superseded
+    (care_instruction_reviews: urgent_carried), so the merge waits for the tick and the preview names the urgent
+    change, saying a later change followed it."""
+    db = isolated_app_database
+    _seed(db)
+    _groom_on(db)
+    _urgent(client, "h_dup")
+    urgent = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})
+    _routine(client, "h_dup", "3 qt")
+    assert db.care_instruction_reviews.find_one({"horse_id": "h_dup", "worker_id": "urg_groom", "status": "open"})["urgent"] is True
+    preview = _preview(client)
+    shown = preview["other_urgent_change"]
+    assert (shown["change_id"], shown["change_version"], shown["reason"], shown["what"]) == (urgent["id"], urgent["version"], REASON, "feeding")
+    assert shown["followed_by_later_change"] is True
+    refused = _merge(client, preview["version"])
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "urgent_change_unread", refused.text
+
+
+def test_once_every_worker_has_read_the_urgent_change_a_routine_one_after_it_asks_for_nothing(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _groom_on(db)
+    _urgent(client, "h_dup")
+    _read_by_groom(db, "h_dup", db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})["version"])
+    _routine(client, "h_dup", "3 qt")
+    preview = _preview(client)
+    assert preview["other_urgent_change"] is None
+    assert _merge(client, preview["version"]).status_code == 200
+
+
+def test_a_routine_change_landing_before_the_commit_keeps_the_tick_for_the_urgent_change_it_carries(client, isolated_app_database, monkeypatch):
+    """The tick was given for the urgent change; a routine change committed between the check and the transaction
+    leaves the groom held for it (carried), so the transaction still finds that urgent change and the tick stands."""
+    from core import horse_merge_run
+    db = isolated_app_database
+    _seed(db)
+    _groom_on(db)
+    _urgent(client, "h_dup")
+    urgent = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})
+    preview = _preview(client)
+    real = horse_merge_run.ensure_indexes
+
+    async def routine_meanwhile(db_):
+        other = await db_.horses.find_one({"id": "h_dup"}, cir._HORSE_FIELDS)
+        await cir.record_change(db_, horse=other, actor={"id": "urg_mgr"}, source="care_profile_edit", source_id="late",
+                                paths=["feeding.amount"], reason="More hay")
+        return await real(db_)
+    monkeypatch.setattr(horse_merge_run, "ensure_indexes", routine_meanwhile)
+    made = _merge(client, preview["version"], urgent_change_read=True)
+    assert made.status_code == 200, made.text
+    read = db.horse_merges.find_one({"source_horse_id": "h_dup"})["urgent_change_read"]
+    assert (read["change_id"], read["change_version"]) == (urgent["id"], urgent["version"])
+
+
+def _editor_merge(client, request_id, version, **extra):
+    from core.recovery_care_editors import SOURCE_VERSION
+    source = client.get("/api/editor-sources/care_editor_reconcile", headers=_headers(), params={"subject_id": "h_main"}).json()
+    return client.post("/api/editor-commands/care_editor_reconcile/merge", headers=_headers(), json={
+        "request_id": request_id, "context": {"subject_id": "h_main", "record_id": None, "source_version": SOURCE_VERSION},
+        "base_version": source["source_version"],
+        "data": {"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": version, **extra}})
+
+
+def test_through_the_screens_editor_no_tick_is_refused_before_a_receipt_is_held_and_the_tick_merges(client, isolated_app_database):
+    """As the form sends it (/editor-commands/care_editor_reconcile/merge): the refusal comes in the early check, so
+    the form is left free (editor_command_rejected, no receipt), and with the tick the merge commits and the receipt
+    completes."""
+    from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
+    db = isolated_app_database
+    _seed(db)
+    _urgent(client, "h_dup")
+    version = _preview(client)["version"]
+    refused = _editor_merge(client, "urg-no-tick", version)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "editor_command_rejected", refused.text
+    assert db[COMMAND_RECEIPTS].count_documents({}) == 0
+    assert db.horse_merges.count_documents({}) == 0
+    done = _editor_merge(client, "urg-tick", version, urgent_change_read=True)
+    assert done.status_code == 200, done.text
+    assert [r["state"] for r in db[COMMAND_RECEIPTS].find({})] == ["completed"]
+    assert db.horse_merges.find_one({"source_horse_id": "h_dup"})["urgent_change_read"]["by_user_id"] == "urg_admin"
+
+
+@pytest.mark.parametrize("not_a_tick", ["yes", "on", 1, "true"])
+def test_only_a_real_true_is_a_tick(client, isolated_app_database, not_a_tick):
+    db = isolated_app_database
+    _seed(db)
+    _urgent(client, "h_dup")
+    refused = _merge(client, _preview(client)["version"], urgent_change_read=not_a_tick)
+    assert refused.status_code == 422, refused.text
+    assert db.horse_merges.count_documents({}) == 0
+
+
+def test_a_manager_fenced_out_of_the_other_profile_gets_no_preview(client, isolated_app_database):
+    """The read rule's fence: the other profile is read through horse_read_filter, so a custodian its owner removed
+    from it gets 404, never its urgent change (condition 1's test pins roles and delegation; this pins the fence)."""
+    from core.horse_scope import REMOVED_FIELD
+    db = isolated_app_database
+    _seed(db)
+    _urgent(client, "h_dup")
+    db.horses.update_one({"id": "h_dup"}, {"$set": {REMOVED_FIELD: ["urg_mgr"]}})
+    got = client.get("/api/horses/h_main/merge-preview?source_horse_id=h_dup", headers=_headers("urg_mgr", "barn_manager"))
+    assert got.status_code == 404 and REASON not in got.text, got.text
 
 
 def test_without_the_tick_the_merge_is_refused_and_nothing_happens(client, isolated_app_database):

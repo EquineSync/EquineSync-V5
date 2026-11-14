@@ -292,6 +292,33 @@ async def _current_change(db, horse: Mapping[str, Any]) -> Optional[Dict[str, An
     return rows[0] if rows else None
 
 
+async def urgent_change_held(db, horse: Mapping[str, Any], session=None) -> Optional[Dict[str, Any]]:
+    """The urgent change Care is still asking about on this horse in its current stay, or None. Reads only (it never
+    settles), with ``session`` when given, so a caller inside a transaction reads it at that transaction's snapshot.
+
+    - The current change (``_current_change``'s rule: the newest version in the horse's barn during its stay) when it
+      is itself urgent: returned with ``carried`` False.
+    - Otherwise, while an open need on the current version is still urgent (a worker who had not read an urgent change
+      that a later, routine one superseded: ``_apply_carry``), the newest change of the stay that was itself urgent:
+      returned with ``carried`` True, because a later change followed it.
+
+    The one definition for anyone outside this module who must know whether Care is still holding people for an
+    urgent change (a merge's tick, a care plan brought across in a merge: core/horse_merge_preview, horse_merge_run)."""
+    stay = {**_scope(horse), **_this_stay(horse)}
+    rows = await db[CHANGES].find(stay, {"_id": 0}, session=session).sort("version", -1).limit(1).to_list(1)
+    current = rows[0] if rows else None
+    if not current:
+        return None
+    if current.get("urgent"):
+        return {**current, "carried": False}
+    if not await db[REVIEWS].find_one({**_scope(horse), "version": current.get("version"), "status": OPEN, "urgent": True},
+                                      {"_id": 1}, session=session):
+        return None
+    earlier = await db[CHANGES].find({**stay, "urgent": True, "version": {"$lt": current.get("version")}}, {"_id": 0},
+                                     session=session).sort("version", -1).limit(1).to_list(1)
+    return {**earlier[0], "carried": True} if earlier else None
+
+
 async def _close_earlier_stay(db, horse: Mapping[str, Any], at: str) -> None:
     """A need opened before the horse's current stay began (it left and came back) is closed as ``unassigned``:
     that stay's changes are no longer current, so it can neither be reviewed nor hold anyone."""
