@@ -72,8 +72,8 @@ test("an urgent change says it must be reviewed before the horse's tasks are mar
 
 // ---------------- design B: a profile merged into another, whose change still applies to work that moved ----------------
 
-const URGENT_LINE = "This profile's care instructions changed before it was merged. That change still applies to the work you have from it. Review it before you mark that work done.";
-const ROUTINE_LINE = "This profile's care instructions changed before it was merged. That change still applies to the work you have from it.";
+const URGENT_LINE = "This profile was merged into another horse, and its care instructions changed. That change still applies to the work you have from it. Review it before you mark that work done.";
+const ROUTINE_LINE = "This profile was merged into another horse, and its care instructions changed. That change still applies to the work you have from it.";
 const mergedItem = (extra = {}) => item({ horse_id: "h_dup", horse_name: "Dupe", version: 1, changes: [change(1)],
   merged_into: { id: "h_comet", name: "Comet" }, task_ids: ["t_moved"], ...extra });
 

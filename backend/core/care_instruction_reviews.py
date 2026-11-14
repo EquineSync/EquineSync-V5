@@ -73,9 +73,9 @@ RECORDED_GRACE = timedelta(days=1)
 OPEN, REVIEWED, SUPERSEDED, UNASSIGNED = "open", "reviewed", "superseded", "unassigned"
 # FF-06-R005 on these reviews (the lead, 12 Nov 2026). A merged profile keeps working while a task on it can still be
 # completed (merge moves off): needs open, reopen, carry and hold there as on any horse, and reviewing one is its
-# ending. A need closed as unassigned on a merged profile records closed_reason "profile_merged", whether its
-# worker's tasks left with the merge or were cancelled or reassigned there (a superseded or fenced close does not);
-# no read shows the label yet. A review with nothing to review there sends the person to the kept horse.
+# ending. A need closed as unassigned on a merged profile records closed_reason "profile_merged" once its worker has
+# no task left on it and none still worked that a merge moved off it (design B, below) (a superseded or fenced close
+# does not); no read shows the label yet. A review with nothing to review there sends the person to the kept horse.
 PROFILE_MERGED = "profile_merged"
 MERGED_NOTHING_TO_REVIEW = "there is nothing to review here"
 # Outcomes that say the care was done; a need for an urgent version blocks only these (C65).
@@ -213,14 +213,12 @@ async def _role_holders(db, barn_id: str, roles: List[str]) -> List[str]:
 # The lead's ruling of 13 Nov 2026. With HLC_FEATURES=merge_moves_records on, a merge moves a profile's open tasks
 # and its task templates to the kept horse, journalled by core/horse_merge_run. A task moved off profile S, or an
 # occurrence of a template moved off S, is still S's work: its worker is asked to review S's current change and held
-# on S's urgent one, as on a task of S's own. Off, no merge writes the journal, so nothing here is looked up.
+# on S's urgent one, as on a task of S's own. The hold follows the journal, not the merge switch (the lead, 14 Nov
+# 2026): with reviews on, these lookups read it whatever HLC_FEATURES says, so turning merge moves off after a merge
+# ran never releases anyone held on work that already moved. A journal with nothing in it changes nothing.
 
 MOVED_WORK = ("tasks", "task_templates")
-
-
-def _moves_on() -> bool:
-    from core import horse_merge_preview
-    return horse_merge_preview.enabled()
+TASKS_TENANT = "default"   # the task engine's one tenant (task_engine.DEFAULT_TENANT_ID); every tasks index leads with it
 
 
 def _still_worked(now: datetime) -> Dict[str, Any]:
@@ -237,9 +235,7 @@ def _still_worked(now: datetime) -> Dict[str, Any]:
 
 async def sources_of(db, barn_id: str, rows: Iterable[Mapping[str, Any]], collection: str = "tasks") -> Dict[str, List[str]]:
     """{source profile id: [row id, ...]}: the merged profiles each of these rows (as stored, with ``_id``) came from,
-    by its own move or, for a task, its template's. ``barn_id`` is the rows' barn. Nothing is read with moves off."""
-    if not _moves_on():
-        return {}
+    by its own move or, for a task, its template's. ``barn_id`` is the rows' barn."""
     from core import horse_merge_run as journal
     rows = [r for r in rows if r.get("_id") is not None]
     out: Dict[str, List[str]] = {}
@@ -278,7 +274,22 @@ async def _moved_work(db, horse: Mapping[str, Any], now: datetime) -> Optional[D
             clauses.append({"template_id": {"$in": names}})
     if not clauses:
         return None
-    return {"barn_id": barn_id, "$and": [{"$or": clauses}, _still_worked(now)], "archived_at": {"$exists": False}}
+    return {"tenant_id": TASKS_TENANT, "barn_id": barn_id, "$and": [{"$or": clauses}, _still_worked(now)],
+            "archived_at": {"$exists": False}}
+
+
+async def _my_moved_work(db, barn_id: str, who: List[Dict[str, Any]], now: datetime) -> Dict[str, List[str]]:
+    """{merged profile: [task id, ...]}: this worker's tasks (theirs, or their role's) still worked that came from a
+    profile merged in this barn. Looked up from each merged profile's journal, never from a capped read of the
+    worker's own tasks, so no number of other tasks can push one out. A chain names each profile it came from."""
+    out: Dict[str, List[str]] = {}
+    async for merged in db.horses.find({"barn_id": barn_id, "lifecycle_state": "merged"}, {"_id": 0, "id": 1, "barn_id": 1}):
+        query = await _moved_work(db, merged, now)
+        if query:
+            ids = sorted(i for i in await db.tasks.distinct("id", {"$and": [query, {"$or": who}]}) if isinstance(i, str))
+            if ids:
+                out[merged["id"]] = ids
+    return out
 
 
 async def affected_workers(db, horse: Mapping[str, Any], now: Optional[datetime] = None) -> List[str]:
@@ -288,18 +299,22 @@ async def affected_workers(db, horse: Mapping[str, Any], now: Optional[datetime]
     is never asked."""
     from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
     barn_id, now = horse["barn_id"], now or _now()
-    queries = [{"barn_id": barn_id, "linked_horse_ids": horse["id"], **_worked(now), "archived_at": {"$exists": False}}]
-    if horse.get("lifecycle_state") == "merged" and _moves_on():
-        queries.append(await _moved_work(db, horse, now))
-    # Distinct assignees and roles from the database, not a capped read of tasks: moved work has no due-date window,
-    # so a horse can have far more matching tasks than any cap, and a worker left out would be closed as unassigned.
-    people: List[str] = []
-    roles: set = set()
-    for query in (q for q in queries if q):
-        people += [p for p in await db.tasks.distinct("assignee_user_id", query) if isinstance(p, str)]
-        roles |= {r for r in await db.tasks.distinct("assignee_role", query)
-                  if isinstance(r, str) and r in STAFF_ASSIGNMENT_TARGET_ROLES}
-    roles = sorted(roles)
+    queries = [{"tenant_id": TASKS_TENANT, "linked_horse_ids": horse["id"], "barn_id": barn_id, **_worked(now),
+                "archived_at": {"$exists": False}}]
+    if horse.get("lifecycle_state") == "merged":
+        moved = await _moved_work(db, horse, now)
+        if moved:
+            queries.append(moved)
+    # One pass, assignees and roles gathered in the database, not a capped read of tasks: moved work has no due-date
+    # window, so a horse can have far more matching tasks than any cap, and a worker left out would be closed as
+    # unassigned. Each branch leads with the tenant, as every tasks index does.
+    found_rows = await db.tasks.aggregate([
+        {"$match": queries[0] if len(queries) == 1 else {"$or": queries}},
+        {"$group": {"_id": None, "people": {"$addToSet": "$assignee_user_id"}, "roles": {"$addToSet": "$assignee_role"}}},
+    ]).to_list(1)
+    seen = found_rows[0] if found_rows else {}
+    people = sorted(p for p in seen.get("people") or [] if isinstance(p, str))
+    roles = sorted({r for r in seen.get("roles") or [] if isinstance(r, str) and r in STAFF_ASSIGNMENT_TARGET_ROLES})
     found = (await _current_people(db, barn_id, people, STAFF_ASSIGNMENT_TARGET_ROLES)
              + await _role_holders(db, barn_id, roles))
     removed = _removed(horse)
@@ -619,12 +634,7 @@ async def _my_horse_ids(db, user: Mapping[str, Any], barn_id: str, now: datetime
             {"barn_id": barn_id, "$and": [_worked(now), {"$or": who}], "archived_at": {"$exists": False}},
             {"_id": 0, "linked_horse_ids": 1}).limit(1000):
         ids.extend(h for h in t.get("linked_horse_ids") or [] if isinstance(h, str))
-    came_from: Dict[str, List[str]] = {}
-    if _moves_on():
-        mine_any_date = await db.tasks.find(
-            {"barn_id": barn_id, "$and": [_still_worked(now), {"$or": who}], "archived_at": {"$exists": False}},
-            {"_id": 1, "id": 1, "template_id": 1}).sort("scheduled_at", 1).to_list(1000)   # the nearest work first
-        came_from = await sources_of(db, barn_id, mine_any_date)
+    came_from = await _my_moved_work(db, barn_id, who, now)   # from the journal side: no cap can drop one
     return list(dict.fromkeys(list(came_from) + ids))[:MAX_HORSES_PER_READ], came_from
 
 
@@ -655,7 +665,7 @@ async def mine(db, user: Mapping[str, Any], barn_id: str, now: Optional[datetime
         item = {"horse_id": r["horse_id"], "horse_name": horse.get("name"), "version": r["version"],
                 "urgent": r.get("urgent", False), "opened_at": r["opened_at"],
                 "changes": [_change_view(c) for c in await _shown_changes(db, horse, uid, r["version"])]}
-        if horse.get("lifecycle_state") == "merged" and _moves_on():
+        if horse.get("lifecycle_state") == "merged":
             # Design B: where the profile went (named only when the worker can read it), and the worker's tasks
             # that came from it, which a screen holds as it holds this horse's own.
             item["merged_into"] = await _merged_into(db, user, horse)
@@ -760,7 +770,7 @@ async def require_reviewed(db, user: Mapping[str, Any], barn_id: str, horse_ids:
     held = [r for r in held if not (done_at and _instant(r.get("urgent_since")) and done_at < _instant(r["urgent_since"]))]
     if held:
         raise _refuse(409, "instruction_review_required",
-                      "This horse's care instructions changed urgently. Review the change before recording this "
+                      "The care instructions for this task changed urgently. Review the change before recording this "
                       "task as done.", horse_ids=sorted({r["horse_id"] for r in held}),
                       versions={r["horse_id"]: r["version"] for r in held})
 

@@ -178,32 +178,35 @@ def test_reviews_off_nothing_is_looked_up(client, db, moves, monkeypatch):
 
 
 def test_moves_off_adds_no_lookup_result_and_holds_as_before(client, on, db, monkeypatch):
+    """With moves off no merge writes the journal, so the lookups (which run whatever the merge switch says) find
+    nothing, and the merged profile's own task is held there as before B."""
     monkeypatch.delenv(hlc_features.ENV_VAR, raising=False)
     task(db, "t_a", "groom_a")
     change(client, "h_dup", urgent=True)
     r = client.post("/api/horses/h_kept/merge", headers=h("admin_b"), json={"source_horse_id": "h_dup", "reason": "Twice"})
     assert r.status_code == 200 and not r.json().get("run"), r.text   # nothing moves, nothing is journalled
-    spy = Spy(monkeypatch, refuse=True)
-    assert "merged_into" not in mine(db, "groom_a")["h_dup"]
+    assert db[journal.ITEMS].count_documents({}) == 0
     assert held_on(complete(client, "groom_a", "t_a")) == ["h_dup"]   # its own task, held there as before
-    assert spy.calls == []
 
 
 def test_moves_off_a_merged_profile_holds_its_own_tasks_as_today(client, on, db, monkeypatch):
-    """With moves off, the worker's item on the merged profile reads as it did before B: no merged words or task ids."""
+    """With moves off, the worker's item on the merged profile names where it went and no moved task; reviewing it
+    there is its ending, as before B."""
     monkeypatch.delenv(hlc_features.ENV_VAR, raising=False)
     task(db, "t_a", "groom_a")
     change(client, "h_dup", urgent=True)
     client.post("/api/horses/h_kept/merge", headers=h("admin_b"), json={"source_horse_id": "h_dup", "reason": "Twice"})
     item = mine(db, "groom_a")["h_dup"]
-    assert set(item) == {"horse_id", "horse_name", "version", "urgent", "opened_at", "changes"} and item["urgent"] is True
+    assert item["urgent"] is True and item["merged_into"] == {"id": "h_kept", "name": "Comet"} and item["task_ids"] == []
     status, body = review(db, "groom_a", "h_dup", 1)
     assert status == 200 and body["review"]["status"] == "reviewed", body
     assert complete(client, "groom_a", "t_a").status_code == 200
 
 
 @pytest.mark.parametrize("reviews_on,moves_on", [(False, False), (True, False), (False, True), (True, True)])
-def test_b_follows_the_existing_switches_only(client, db, monkeypatch, reviews_on, moves_on):
+def test_the_hold_follows_the_journal_not_the_merge_switch(client, db, monkeypatch, reviews_on, moves_on):
+    """The lead, 14 Nov 2026: turning merge moves off after a merge ran never releases anyone held on work that already
+    moved; with reviews off nothing is looked up. B has no switch of its own."""
     monkeypatch.setattr(cir, "_indexed", set())
     monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.MERGE_MOVES_RECORDS)   # the merge itself moves the task
     monkeypatch.setenv(cir.ENV, "1")
@@ -218,15 +221,35 @@ def test_b_follows_the_existing_switches_only(client, db, monkeypatch, reviews_o
             monkeypatch.delenv(name, raising=False)
     spy = Spy(monkeypatch)
     response = complete(client, "groom_a", "t_a")
-    if reviews_on and moves_on:
+    if reviews_on:
         assert held_on(response) == ["h_dup"] and spy.calls
     else:
         assert response.status_code == 200 and spy.calls == [], response.text
-    # No switch of its own: the module's one environment read is its own switch, and moves are asked of HLC's.
-    source = Path(cir.__file__).read_text()
-    assert re.findall(r"environ|getenv", source) == ["environ"]
-    assert "(env if env is not None else os.environ).get(ENV)" in source
-    assert re.findall(r"hlc_features|horse_merge_preview\.\w+", source) == ["horse_merge_preview.enabled"]
+
+
+def test_role_assigned_moved_work_asks_and_holds_each_holder_of_the_role(client, on, moves, db):
+    kept_has_a_plan(db)
+    task(db, "t_role", None, assignee_role="groom")
+    change(client, "h_dup", urgent=True)
+    merge(client)
+    for groom in ("groom_a", "groom_b"):
+        item = mine(db, groom)["h_dup"]
+        assert item["urgent"] is True and item["task_ids"] == ["t_role"], (groom, item)
+        assert held_on(complete(client, groom, "t_role")) == ["h_dup"]
+
+
+def test_a_worker_taken_off_moved_work_and_put_back_is_reopened_and_held(client, on, moves, db):
+    kept_has_a_plan(db)
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup", urgent=True)
+    merge(client)
+    assert mine(db, "groom_a")["h_dup"]["urgent"] is True
+    db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_b"}})
+    assert "h_dup" not in mine(db, "groom_a")
+    assert need(db, "h_dup", "groom_a")["status"] == "unassigned"
+    db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_a"}})
+    assert held_on(complete(client, "groom_a", "t_a")) == ["h_dup"]   # reopened through the moved work, then held
+    assert need(db, "h_dup", "groom_a")["status"] == "open"
 
 
 # ---------------- what the other generators produce after a move ----------------
@@ -234,20 +257,32 @@ def test_b_follows_the_existing_switches_only(client, db, monkeypatch, reviews_o
 def test_only_task_templates_among_the_generators_writes_tasks():
     """provider_care_schedules drive the owner's reminders and recurring_orders the owner's purchase orders: neither
     writes tasks or feed tasks, so neither can make work that needs holding. Every module that writes tasks or feed
-    tasks is checked, so a later writer that reads either generator fails here."""
+    tasks by name, or writes any collection through a variable name (db[collection]: core/care_instruction_versions
+    stages tasks that way), is a possible writer; one that reads either generator must name its variable collections,
+    and none may be tasks or feed tasks. A later writer that reads either generator fails here."""
+    import importlib
     backend = Path(cir.__file__).resolve().parents[1]
-    writes = re.compile(r"""(?:\.|\[["'])(?:feed_)?tasks(?:["']\])?\.(?:insert_one|insert_many|bulk_write|replace_one)"""
+    direct = re.compile(r"""(?:\.|\[["'])(?:feed_)?tasks(?:["']\])?\.(?:insert_one|insert_many|bulk_write|replace_one)"""
                         r"""|(?:feed_)?tasks\b[^\n]*upsert=True""")
+    generic = re.compile(r"""\[\s*([A-Za-z_][\w.]*)\s*\]\s*\.\s*(?:insert_one|insert_many|bulk_write|replace_one)\(""")
     writers = {}
     for path in backend.rglob("*.py"):
-        if "tests" in path.relative_to(backend).parts:
+        rel = path.relative_to(backend)
+        if "tests" in rel.parts or "scripts" in rel.parts:
             continue
         text = path.read_text(errors="ignore")
-        if writes.search(text):
-            writers[path.relative_to(backend).as_posix()] = text
-    assert "task_engine.py" in writers   # the scan finds the template engine, so it is looking in the right place
+        if direct.search(text) or generic.search(text):
+            writers[rel.as_posix()] = text
+    # It looks in the right places: the template engine by name, the staged hay writer through a variable.
+    assert "task_engine.py" in writers and "core/care_instruction_versions.py" in writers
     for name, text in writers.items():
-        assert "provider_care_schedules" not in text and "recurring_orders" not in text, name
+        if "provider_care_schedules" not in text and "recurring_orders" not in text:
+            continue
+        assert not direct.search(text), name
+        module = importlib.import_module(name[:-3].replace("/", "."))
+        for variable in set(generic.findall(text)):
+            collection = eval(variable, vars(module))   # a module-level name, or the module fails here
+            assert collection not in ("tasks", "feed_tasks"), (name, variable)
 
 
 # ---------------- real runs, merge moves on ----------------
@@ -519,17 +554,50 @@ def test_completing_the_moved_task_first_is_held_without_any_list_read(client, o
     assert db[cir.REVIEWS].find_one({"horse_id": "h_dup", "worker_id": "groom_a", "version": version})["status"] == "open"
 
 
+def _occurrences(db, count, user, *, template="tpl_many", start=None):
+    """``count`` occurrences of a moved template, made after the merge (so the merge moves none of them)."""
+    due = start or datetime.now(timezone.utc) + timedelta(days=1)
+    db.tasks.insert_many([{"id": f"t_{template}_{user}_{i:04d}", "tenant_id": "default", "barn_id": BARN,
+                           "category": "custom", "title": "Soak hay", "template_id": template,
+                           "linked_horse_ids": ["h_kept"], "assignee_user_id": user, "assignee_role": None,
+                           "scheduled_at": (due + timedelta(minutes=i)).isoformat(), "status": "scheduled",
+                           "created_at": at(), "updated_at": at()} for i in range(count)])
+
+
+def _moved_template(db):
+    db.task_templates.insert_one({"id": "tpl_many", "tenant_id": "default", "barn_id": BARN, "title": "Soak hay",
+                                  "category": "custom", "linked_horse_ids": ["h_dup"], "active": False,
+                                  "created_at": at(), "updated_at": at()})
+
+
 def test_no_cap_leaves_out_a_worker_on_moved_work(client, on, moves, db):
     """Moved work has no due-date window, so a horse can carry many more matching tasks than a capped read returns;
-    the one worker whose task is past them is still asked (CodeRabbit on #1468)."""
+    the one worker whose occurrence comes after all of them is still asked (CodeRabbit on #1468)."""
     kept_has_a_plan(db)
-    for i in range(520):
-        task(db, f"t_many_{i:03d}", "groom_a", due_in=timedelta(days=1, minutes=i))
-    task(db, "t_last", "groom_b", due_in=timedelta(days=30))
+    _moved_template(db)
     change(client, "h_dup", urgent=True)
     merge(client)
+    _occurrences(db, 520, "groom_a")
+    _occurrences(db, 1, "groom_b", start=datetime.now(timezone.utc) + timedelta(days=30))
     assert mine(db, "groom_b")["h_dup"]["urgent"] is True
     assert need(db, "h_dup", "groom_a")["status"] == "open"
+
+
+def test_the_workers_list_names_the_old_profile_past_a_thousand_of_their_own_tasks(client, on, moves, db):
+    """The lead's fix 3: the worker's list finds the profile a moved task came from on the journal's side, so no number
+    of the worker's other tasks (stale ones, sorted first) can push it out."""
+    kept_has_a_plan(db)
+    db.horses.insert_one({"id": "h_other", "barn_id": BARN, "name": "Other", "status": "active"})
+    _moved_template(db)
+    change(client, "h_dup", urgent=True)
+    merge(client)
+    db.tasks.insert_many([{"id": f"t_stale_{i:04d}", "tenant_id": "default", "barn_id": BARN, "category": "custom",
+                           "title": "Old", "linked_horse_ids": ["h_other"], "assignee_user_id": "groom_a",
+                           "assignee_role": None, "scheduled_at": at(days=-30, minutes=i), "status": "overdue",
+                           "created_at": at(days=-31), "updated_at": at(days=-31)} for i in range(1100)])
+    _occurrences(db, 1, "groom_a", start=datetime.now(timezone.utc) + timedelta(days=2))
+    item = mine(db, "groom_a")["h_dup"]
+    assert item["urgent"] is True and item["task_ids"] == ["t_tpl_many_groom_a_0000"]
 
 
 @pytest.mark.parametrize("first_urgent", [False, True], ids=["first_routine", "first_urgent"])

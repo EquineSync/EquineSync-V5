@@ -85,7 +85,7 @@ function ChangeList({ changes }) {
 }
 
 // The approved words for a review item on a merged profile; urgency is said in words, not by colour alone.
-export const MERGED_LINE = "This profile's care instructions changed before it was merged. That change still applies to the work you have from it.";
+export const MERGED_LINE = "This profile was merged into another horse, and its care instructions changed. That change still applies to the work you have from it.";
 export const MERGED_URGENT = "Review it before you mark that work done.";
 
 function ReviewCard({ item, lead, onDone }) {
