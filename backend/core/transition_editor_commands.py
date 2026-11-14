@@ -19,10 +19,21 @@ async def update_one_in_session(db,collection,query,updates,session):
     plan that moves with it, core.barn_plan). An existing row only.
 
     A function of its own, as the access editor's session branch is: ``ce.update_one`` refuses a ``session``
-    argument, and that refusal is relied on (tests/test_access_editor_command_sessions.py). The reviewed source is
-    read without being consumed (``ce.guarded_source``), so a transaction that MongoDB retries is held to the same
-    source as its first attempt."""
-    if ce._guard.get() is None:return await db[collection].update_one(query,updates,session=session)
+    argument, and that refusal is relied on (tests/test_access_editor_command_sessions.py).
+
+    What holds the write to its source: the query itself (for barn creation, the person still in their private
+    workspace and still carrying this command's marker), and, under a registered command, a filter on every field
+    of the row as it is read inside the transaction (``ce.snapshot_filter``). The command's reviewed copy of the
+    person's row is NOT what is compared here: the marker write before this one already consumed it
+    (``ce.update_one`` pops it), so ``ce.guarded_source`` returns the row just read. A transaction MongoDB retries
+    reads the row again and applies the same two checks.
+
+    Exactly one row must match, on either path: a second, overlapping creation finds the person already moved, and
+    stops inside its transaction."""
+    if ce._guard.get() is None:
+        result=await db[collection].update_one(query,updates,session=session)
+        if result.matched_count!=1:raise HTTPException(409,'The transition source changed.')
+        return result
     before=await db[collection].find_one(query,session=session)
     if before is None:raise HTTPException(409,'The transition source changed.')
     result=await db[collection].update_one(ce.snapshot_filter(query,ce.guarded_source(collection,before),updates),updates,session=session)
@@ -92,7 +103,14 @@ def register_barn(router,db,get_current_user,namespace):
                     kwargs['request']=request
                     if name=='barn_join_review':kwargs['request_id']=context['subject_id']
                     if model:kwargs['body']=model(**{k:v for k,v in body.items() if k not in {'request_id','confirmed'}})
-                result=await callback(**kwargs)
+                try:result=await callback(**kwargs)
+                except bj.BarnNotCreated as error:
+                    # Known not to have happened (core.barn_joining): the receipt is released as not applied, so the
+                    # person can create their barn on the next try. The framework checks this witness field by field.
+                    from core.editor_commands import ModuleActionNotApplied
+                    raise ModuleActionNotApplied({'actor_id':user['id'],'barn_id':user.get('barn_id'),'request_id':request_id,'action':action,
+                                                  'subject_id':context.get('subject_id'),'target_id':(body or {}).get('target_id'),
+                                                  'effect':'not_recorded'},bj.NOT_CREATED) from error
                 if name=='barn_create':return {'id':result['barn']['id'],'role':result['role'],'status':'created'}
                 return {'id':result['id'],'status':result['status']}
             finally:CURRENT.reset(token);COMMAND_CONTEXT.reset(context_token)

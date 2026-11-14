@@ -14,3 +14,40 @@ test('verified creation retains the original private input without claiming it w
 test('a new barn is sent the zone of the browser creating it',async()=>{const spy=jest.spyOn(Intl,'DateTimeFormat').mockReturnValue({resolvedOptions:()=>({timeZone:'America/Denver'})});render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());fireEvent.change(screen.getByLabelText('Name'),{target:{value:'Hollow Oak'}});fireEvent.click(screen.getByText('Create'));await waitFor(()=>expect(api.post).toHaveBeenCalled());expect(api.post.mock.calls[0][1].data).toEqual({name:'Hollow Oak',facility_type:'boarding',timezone:'America/Denver'});spy.mockRestore();});
 test('unknown creation checks its actor receipt without repeating the create action',async()=>{api.post.mockRejectedValue(new Error('response lost'));render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());fireEvent.click(screen.getByText('Create'));await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));const request=api.post.mock.calls[0][1].request_id;api.get.mockResolvedValue({data:{adapter:'care_editor_barn_create',action:'create',state:'completed',request_id:request,result:{id:'new-barn'}}});await act(async()=>fireEvent.click(screen.getByText('Check')));expect(api.post).toHaveBeenCalledTimes(1);expect(accepted).toHaveBeenCalledTimes(1);});
 test('restoring a creation draft does not create a facility',async()=>{render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());act(()=>options.onRestore({form:{name:'Draft facility',kind:'training'},baseVersion:'old',pendingCreate:null}));expect(screen.getByLabelText('Name')).toHaveValue('Draft facility');expect(api.post).not.toHaveBeenCalled();});
+// Lead, 14 Nov 2026. A creation the server knows did not happen must not lock the person out: before this, the form
+// stayed pending for good and every later attempt was refused.
+const notCreated=request=>({adapter:'care_editor_barn_create',action:'create',state:'rejected',request_id:request,rejection_code:'module_action_not_applied',requires_source_review:true,message:'Your barn was not created, and nothing was saved. Please try again.'});
+test('a creation the server says did not happen is let go, and Create works again with a new request and a fresh source',async()=>{
+  api.post.mockImplementationOnce((path,body)=>Promise.resolve({data:notCreated(body.request_id)}));
+  api.get.mockResolvedValueOnce({data:{source_version:'initial'}}).mockResolvedValue({data:{source_version:'after-release'}});
+  render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'Oak Hill'}});fireEvent.click(screen.getByText('Create'));
+  await screen.findByText('Your barn was not created, and nothing was saved. Please try again.');
+  expect(accepted).not.toHaveBeenCalled();
+  expect(preserve).toHaveBeenLastCalledWith(expect.objectContaining({pendingCreate:null}));
+  expect(screen.getByLabelText('Name')).toHaveValue('Oak Hill');
+  await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.click(screen.getByText('Create'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
+  const [first,second]=api.post.mock.calls.map(call=>call[1]);
+  expect(second.request_id).not.toBe(first.request_id);
+  expect(second.base_version).toBe('after-release');
+  await waitFor(()=>expect(accepted).toHaveBeenCalledWith({id:'new-barn'}));
+});
+test('a lost response is let go when its receipt says the creation did not happen',async()=>{
+  api.post.mockRejectedValueOnce(new Error('response lost'));
+  render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.click(screen.getByText('Create'));await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
+  const request=api.post.mock.calls[0][1].request_id;
+  api.get.mockImplementation(path=>Promise.resolve({data:path.includes('/editor-commands/')?notCreated(request):{source_version:'after-release'}}));
+  await act(async()=>fireEvent.click(screen.getByText('Check')));
+  await screen.findByText('Your barn was not created, and nothing was saved. Please try again.');
+  await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+});
+test('a receipt that is neither a confirmed creation nor a release stays held',async()=>{
+  api.post.mockImplementationOnce((path,body)=>Promise.resolve({data:{...notCreated(body.request_id),rejection_code:'something_else'}}));
+  render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.click(screen.getByText('Create'));
+  await screen.findByText('The creation outcome is still awaiting confirmation.');
+  expect(screen.getByText('Create')).toBeDisabled();
+});

@@ -18,8 +18,18 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted }) 
   const {capture,requestConfig,user,locked}=scope;
   const loadSource=useCallback(async()=>{if(!enabled||locked)return false;const current=capture();try{const r=await api.get('/editor-sources/care_editor_barn_create',{...requestConfig,params:{subject_id:user.id}});if(current()){setBaseVersion(r.data.source_version);setError('');return true;}}catch{if(current())setError('Current account could not be checked. Your private input is retained.');}return false;},[enabled,locked,capture,requestConfig,user.id]);
   useEffect(()=>{if(enabled&&recovery.ready&&!baseVersion)loadSource();},[enabled,recovery.ready,baseVersion,loadSource]);
+  // A creation the server KNOWS did not happen (core/barn_joining.py BarnNotCreated): its receipt says nothing was
+  // saved. The attempt is let go, with a fresh source, so Create works again with a new request. Any other outcome
+  // that is not a confirmed creation stays held, as before.
+  const released=(receipt,attempt)=>receipt?.adapter==='care_editor_barn_create'&&receipt?.action==='create'&&receipt?.request_id===attempt.request_id&&receipt?.state==='rejected'&&receipt?.rejection_code==='module_action_not_applied'&&receipt?.requires_source_review===true;
   const finish=async(receipt,attempt,current)=>{
     if(!current())return false;
+    if(released(receipt,attempt)){
+      await recovery.preserve({form,baseVersion:'',pendingCreate:null});if(!current())return false;
+      setPending(null);setBaseVersion('');
+      setError(receipt.message||'Your barn was not created, and nothing was saved. Please try again.');
+      return false;
+    }
     if(receipt?.adapter!=='care_editor_barn_create'||receipt?.action!=='create'||receipt?.request_id!==attempt.request_id||receipt?.state!=='completed'||!receipt.result?.id)throw new Error('The creation outcome is still awaiting confirmation.');
     // Do not complete/purge an old-facility draft after the account moves.
     setError('Facility creation is confirmed. The original private input remains retained.');

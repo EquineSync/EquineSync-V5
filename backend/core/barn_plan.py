@@ -66,7 +66,10 @@ _PLAN_FIELDS = ("subscription_id", "subscription_entitlements", "subscription_ti
 _ROW_IDENTITY = frozenset({"_id", "id", "barn_id", "created_at", "moved_from_account_id", "moved_at",
                            "plan_move_audited_at", "plan_move_audit_claimed_at", "plan_mirrors_stale"})
 _DUNNING_MIRRORS = ("dunning_stage", "dunning_restricted", "dunning_read_only")
-TRANSIENT_ATTEMPTS = 4
+# The waits between tries of a transaction another writer conflicted with: about five seconds in all. A person creating
+# their barn at the moment their payment's webhook lands should wait a little, not be refused (lead, 14 Nov 2026).
+TRANSIENT_WAITS = (0.1, 0.2, 0.4, 0.8, 1.5, 2.0)
+_NAMESPACE_EXISTS = 48
 _NOTHING: Dict[str, Any] = {"owner_user_id": None, "moved": [], "refiled": [], "left": []}
 AUDIT_CLAIM_STALE = timedelta(minutes=10)
 _ensured: set = set()
@@ -88,13 +91,17 @@ async def ensure_collections(db) -> None:
     key = (id(db.client), db.name)
     if key in _ensured:
         return
-    existing = set(await db.list_collection_names())
     for name in COLLECTIONS:
-        if name not in existing:
-            try:
-                await db.create_collection(name)
-            except (CollectionInvalid, OperationFailure):   # made by someone else meanwhile
-                pass
+        # Asked for outright, as core/arena_admission does: no listing first (that needs listCollections, and a
+        # failure there would fail every barn creation). Only "it already exists" is passed over; anything else is
+        # a real failure and is raised.
+        try:
+            await db.create_collection(name, check_exists=False)
+        except CollectionInvalid:
+            pass
+        except OperationFailure as error:
+            if error.code != _NAMESPACE_EXISTS:
+                raise
     _ensured.add(key)
 
 
@@ -218,6 +225,14 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
         status = normalize_subscription_status(sub.get("status"))
         barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1, "last_inactive_subscription_id": 1},
                                        session=session) or {}
+        target = await db.subscriptions.find_one({"id": new_id}, session=session) if store else None
+        if target is not None and target.get("moved_from_account_id") != workspace:
+            # A store row's id is made from its account, so the barn's store row has this id whatever plan it is.
+            # One that did not come from this workspace is the barn's own purchase, made after the barn existed: a
+            # different plan. The row here is left where it is (an ended plan stays on the account it ended on), and
+            # the barn's own plan is not touched (lead's review, 14 Nov 2026).
+            outcome["left"].append({"subscription_id": name, "reason": "barn_has_its_own_store_plan"})
+            continue
         known = ids + [new_id]
         # The barn already holds it (points at it, or let it go last): it was moved, and a write made from an older
         # read put the row back on the old account.
@@ -236,7 +251,6 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
             outcome["left"].append({"subscription_id": name, "reason": "barn_already_has_a_plan"})
             continue
         stamp = {"moved_from_account_id": workspace, "moved_at": _now()}
-        target = await db.subscriptions.find_one({"id": new_id}, session=session) if store else None
         state = sub
         if target is not None:
             # A store event filed on the old account after the move made a second row there. One plan, one row: the
@@ -260,7 +274,11 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
                 outcome["left"].append({"subscription_id": name, "reason": "changed_while_moving"})
                 continue
         status = normalize_subscription_status(state.get("status"))
-        customer = None if store else (sub.get("stripe_customer_id") or personal.get("stripe_customer_id"))
+        # The Stripe customer that pays for this plan goes with it. The row's own, or for a Stripe-billed row that
+        # carries none, the account's. A comped or manual plan is billed to nobody: the account's customer (there
+        # as soon as any paid checkout was opened, even an abandoned one) is not this plan's and stays.
+        customer = None if store else (sub.get("stripe_customer_id")
+                                       or (personal.get("stripe_customer_id") if sub.get("stripe_subscription_id") else None))
         mirrors = {key: personal[key] for key in _DUNNING_MIRRORS if key in personal} if held_here else {}
         # The barn points at its plan unless the plan is one an account lets go of (the webhook clears the pointer
         # of an unpaid or ended plan and remembers it as the last): then the barn remembers it the same way, under
@@ -414,6 +432,13 @@ async def settle(db, owner_user_id: Optional[str], *, session=None) -> Dict[str,
     return outcome
 
 
+def commit_unknown(error: BaseException) -> bool:
+    """Whether a failure leaves it unknown whether the transaction committed: MongoDB could not confirm the commit.
+    Every other failure of a transaction is known: it raised before committing, or was aborted, and nothing in it
+    was written."""
+    return isinstance(error, PyMongoError) and error.has_error_label("UnknownTransactionCommitResult")
+
+
 async def _in_transaction(db, work):
     """Run ``work(session)`` in one snapshot transaction. A transient conflict (another writer touched the same
     plan or account row) is tried again a few times: nothing was committed, so the whole of it is safe to repeat."""
@@ -426,10 +451,10 @@ async def _in_transaction(db, work):
                                                      write_concern=WriteConcern("majority"), max_commit_time_ms=10000):
                     return await work(session)
         except PyMongoError as error:
-            attempt += 1
-            if attempt >= TRANSIENT_ATTEMPTS or not error.has_error_label("TransientTransactionError"):
+            if commit_unknown(error) or attempt >= len(TRANSIENT_WAITS) or not error.has_error_label("TransientTransactionError"):
                 raise
-            await asyncio.sleep(0.05 * attempt)
+            await asyncio.sleep(TRANSIENT_WAITS[attempt])
+            attempt += 1
 
 
 async def move_into_barn(db, owner_user_id: str, barn_id: str, write_user_row) -> Optional[Dict[str, Any]]:
@@ -444,7 +469,7 @@ async def move_into_barn(db, owner_user_id: str, barn_id: str, write_user_row) -
     try:
         return await _in_transaction(db, work)
     except PyMongoError as error:
-        if not error.has_error_label("UnknownTransactionCommitResult"):
+        if not commit_unknown(error):
             raise
         person = await db.users.find_one({"id": owner_user_id}, {"_id": 0, "barn_id": 1})
         if (person or {}).get("barn_id") != barn_id:

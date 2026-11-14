@@ -42,7 +42,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # Founder, 10 Nov 2026: an owner with no paid plan in force cannot leave the gate by creating a barn.
         if await paywall_gate.payment_required(db, user):
             raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
-        out = await bj.create_own_barn(db, user, name=body.name, facility_type=body.facility_type, timezone_name=body.timezone)
+        try:
+            out = await bj.create_own_barn(db, user, name=body.name, facility_type=body.facility_type, timezone_name=body.timezone)
+        except bj.BarnNotCreated as error:
+            # Known not to have happened: nothing was saved, and the same request may be sent again.
+            raise HTTPException(status_code=503, detail=bj.NOT_CREATED, headers={"Retry-After": "2"}) from error
         await audit.record(action="barn.created_by_signup", user=user, request=request, resource_type="barn", resource_id=out["barn"]["id"],
                            barn_id=out["barn"]["id"], outcome="success", status_code=201,
                            metadata={"from_role": user.get("role"), "to_role": out["role"]}, _db=db)
