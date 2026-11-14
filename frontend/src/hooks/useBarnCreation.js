@@ -16,8 +16,12 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted }) 
     onRestore:saved=>{setForm(saved.form||{name:'',kind:'boarding'});setBaseVersion(saved.baseVersion||'');setPending(saved.pendingCreate||null);},onLock:scope.lock,
     onSubmit:async()=>{setError('Review the facility name and use Create barn.');return false;},onDiscard:()=>{setForm({name:'',kind:'boarding'});setPending(null);}});
   const {capture,requestConfig,user,locked}=scope;
-  const loadSource=useCallback(async()=>{if(!enabled||locked)return false;const current=capture();try{const r=await api.get('/editor-sources/care_editor_barn_create',{...requestConfig,params:{subject_id:user.id}});if(current()){setBaseVersion(r.data.source_version);setError('');return true;}}catch{if(current())setError('Current account could not be checked. Your private input is retained.');}return false;},[enabled,locked,capture,requestConfig,user.id]);
-  useEffect(()=>{if(enabled&&recovery.ready&&!baseVersion)loadSource();},[enabled,recovery.ready,baseVersion,loadSource]);
+  // `keepMessage` is for the reload after a released creation: the sentence saying nothing was saved must stay on
+  // the screen. It is not a parameter of `loadSource`, which is handed to a button and would be passed its event.
+  const load=useCallback(async keepMessage=>{if(!enabled||locked)return false;const current=capture();try{const r=await api.get('/editor-sources/care_editor_barn_create',{...requestConfig,params:{subject_id:user.id}});if(current()){setBaseVersion(r.data.source_version);if(!keepMessage)setError('');return true;}}catch{if(current())setError('Current account could not be checked. Your private input is retained.');}return false;},[enabled,locked,capture,requestConfig,user.id]);
+  const loadSource=useCallback(()=>load(false),[load]);
+  const keep=useRef(false);
+  useEffect(()=>{if(enabled&&recovery.ready&&!baseVersion){const keepMessage=keep.current;keep.current=false;load(keepMessage);}},[enabled,recovery.ready,baseVersion,load]);
   // A creation the server KNOWS did not happen (core/barn_joining.py BarnNotCreated): its receipt says nothing was
   // saved. The attempt is let go, with a fresh source, so Create works again with a new request. Any other outcome
   // that is not a confirmed creation stays held, as before.
@@ -26,7 +30,7 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted }) 
     if(!current())return false;
     if(released(receipt,attempt)){
       await recovery.preserve({form,baseVersion:'',pendingCreate:null});if(!current())return false;
-      setPending(null);setBaseVersion('');
+      keep.current=true;setPending(null);setBaseVersion('');
       setError(receipt.message||'Your barn was not created, and nothing was saved. Please try again.');
       return false;
     }

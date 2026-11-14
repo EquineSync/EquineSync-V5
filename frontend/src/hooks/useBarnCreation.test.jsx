@@ -27,6 +27,8 @@ test('a creation the server says did not happen is let go, and Create works agai
   expect(preserve).toHaveBeenLastCalledWith(expect.objectContaining({pendingCreate:null}));
   expect(screen.getByLabelText('Name')).toHaveValue('Oak Hill');
   await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  // The fresh source has loaded by now (Create is enabled again), and the sentence is still on the screen.
+  expect(screen.getByText('Your barn was not created, and nothing was saved. Please try again.')).toBeInTheDocument();
   fireEvent.click(screen.getByText('Create'));
   await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
   const [first,second]=api.post.mock.calls.map(call=>call[1]);
@@ -44,10 +46,19 @@ test('a lost response is let go when its receipt says the creation did not happe
   await screen.findByText('Your barn was not created, and nothing was saved. Please try again.');
   await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
 });
-test('a receipt that is neither a confirmed creation nor a release stays held',async()=>{
-  api.post.mockImplementationOnce((path,body)=>Promise.resolve({data:{...notCreated(body.request_id),rejection_code:'something_else'}}));
+// Every part of the release is required: anything else that is not a confirmed creation stays held.
+test.each([
+  ['another rejection code',{rejection_code:'something_else'}],
+  ['another request',{request_id:'not-this-request'}],
+  ['no source review',{requires_source_review:false}],
+  ['another adapter',{adapter:'workspace_module'}],
+  ['another action',{action:'request'}],
+  ['still pending',{state:'pending'}],
+])('a receipt that is neither a confirmed creation nor its release stays held: %s',async(_name,change)=>{
+  api.post.mockImplementationOnce((path,body)=>Promise.resolve({data:{...notCreated(body.request_id),...change}}));
   render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
   fireEvent.click(screen.getByText('Create'));
   await screen.findByText('The creation outcome is still awaiting confirmation.');
   expect(screen.getByText('Create')).toBeDisabled();
+  expect(preserve).not.toHaveBeenCalledWith(expect.objectContaining({pendingCreate:null}));
 });

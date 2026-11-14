@@ -45,6 +45,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         try:
             out = await bj.create_own_barn(db, user, name=body.name, facility_type=body.facility_type, timezone_name=body.timezone)
         except bj.BarnNotCreated as error:
+            if bj.te.CURRENT.get():
+                # Called by the registered command (this function is its callback): the command releases its own
+                # receipt as not applied (core.transition_editor_commands). A 503 here would leave it pending.
+                raise
             # Known not to have happened: nothing was saved, and the same request may be sent again.
             raise HTTPException(status_code=503, detail=bj.NOT_CREATED, headers={"Retry-After": "2"}) from error
         await audit.record(action="barn.created_by_signup", user=user, request=request, resource_type="barn", resource_id=out["barn"]["id"],

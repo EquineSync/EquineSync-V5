@@ -20,8 +20,11 @@ import httpx
 import motor.motor_asyncio
 import pytest
 from fastapi import FastAPI
+from pymongo.errors import CollectionInvalid, OperationFailure, PyMongoError
 
+from core import barn_joining as bj
 from core import barn_plan, billing_workspace, paywall_gate
+from core import transition_editor_commands as te
 from core import store_subscription_events as store_events
 from core import store_subscriptions as stores
 from core.subscription_payment_ledger import COLLECTION as LEDGER
@@ -667,14 +670,32 @@ def test_a_comped_barn_plan_moves_and_takes_none_of_the_accounts_other_money_row
         await w.db.subscriptions.insert_one({"id": "comp_1", "stripe_subscription_id": None, "barn_id": w.workspace,
                                              "owner_user_id": OWNER, "status": "active", "plan_tier_code": "starter_barn",
                                              "billing_provider": "comped", "entitlements_snapshot": {"horse_limit": 20}})
-        await w.db.barns.insert_one({"id": w.workspace, "subscription_id": "comp_1", "owner_user_id": OWNER})
+        # The account has a Stripe customer of its own, as any account that once opened a paid checkout does. It is
+        # not the comped plan's: nobody is billed for that (lead's review, 14 Nov 2026).
+        await w.db.barns.insert_one({"id": w.workspace, "subscription_id": "comp_1", "owner_user_id": OWNER,
+                                     "stripe_customer_id": "cus_an_abandoned_checkout"})
         await _own_money_rows(w)
         barn_id = await w.create_barn()
         assert (await w.db.subscriptions.find_one({"id": "comp_1"}))["barn_id"] == barn_id
-        assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] == "comp_1"
+        barn = await w.db.barns.find_one({"id": barn_id}, {"_id": 0})
+        assert barn["subscription_id"] == "comp_1" and not barn.get("stripe_customer_id")
+        assert (await w.db.barns.find_one({"id": w.workspace}))["stripe_customer_id"] == "cus_an_abandoned_checkout"
         assert await _still_on_their_own_account(w) == (1, 1, 1)
         await barn_plan.settle(w.db, OWNER)
         assert await _still_on_their_own_account(w) == (1, 1, 1)
+    _scenario(check, monkeypatch)
+
+
+def test_a_stripe_billed_plan_whose_row_names_no_customer_takes_the_accounts(monkeypatch):
+    """The other side of the comped rule: a row Stripe bills is paid for by the account's customer when the row
+    itself names none, and that customer goes to the barn with the plan."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        await w.db.subscriptions.update_one({"stripe_subscription_id": sub_id}, {"$unset": {"stripe_customer_id": ""}})
+        assert (await w.db.barns.find_one({"id": w.workspace}))["stripe_customer_id"] == params["customer"]
+        barn_id = await w.create_barn()
+        assert (await w.db.barns.find_one({"id": barn_id}))["stripe_customer_id"] == params["customer"]
+        assert "stripe_customer_id" not in await w.db.barns.find_one({"id": w.workspace})
     _scenario(check, monkeypatch)
 
 
@@ -823,8 +844,12 @@ def test_a_failure_while_the_plan_moves_leaves_the_person_and_the_plan_where_the
             raise RuntimeError("the store failed before the commit")
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(barn_plan, "_settle_in", fails_at_the_end)
-            with pytest.raises(RuntimeError):
-                await w.c.post("/api/barn-access/create", json={"name": "Oak Hill"})
+            refused = await w.c.post("/api/barn-access/create", json={"name": "Oak Hill"})
+        # Known not to have happened (lead, 14 Nov 2026): it is said, with a wait, and the request may be sent again.
+        assert (refused.status_code, refused.json()["detail"]) == (503, bj.NOT_CREATED), refused.text
+        assert refused.headers["retry-after"] == "2"
+        # The barn's own record is in the same transaction: no barn is left for anyone to find or ask to join.
+        assert await w.db.barns.count_documents({"created_by": OWNER}) == 0
         person = await w.user()
         assert (person["barn_id"], person["role"], person["workspace"]) == (w.workspace, "barn_owner", "private")
         assert await w.facts(sub_id, "none") == before
@@ -836,14 +861,137 @@ def test_a_failure_while_the_plan_moves_leaves_the_person_and_the_plan_where_the
     _scenario(check, monkeypatch)
 
 
+def test_two_overlapping_creations_make_one_barn_and_the_second_is_refused(monkeypatch):
+    """Lead's review, 14 Nov 2026. Both requests read the person in their private workspace. The second matched the
+    person by id alone, moved them on to a second barn and answered 201: the plan stayed on the first barn, which
+    nobody was in. Now the second finds the person already moved, inside its transaction, and stops there."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        real, arrived, both = barn_plan.move_into_barn, [], asyncio.Event()
+
+        async def together(*args, **kwargs):
+            arrived.append(1)
+            if len(arrived) == 2:
+                both.set()
+            await asyncio.wait_for(both.wait(), 10)   # neither starts its transaction until both have read the person
+            return await real(*args, **kwargs)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(barn_plan, "move_into_barn", together)
+            answers = await asyncio.gather(*[w.c.post("/api/barn-access/create", json={"name": name})
+                                             for name in ("Oak Hill", "Elm Hill")])
+        assert sorted(answer.status_code for answer in answers) == [201, 409], [answer.text for answer in answers]
+        made = next(answer for answer in answers if answer.status_code == 201).json()["barn"]["id"]
+        person = await w.user()
+        assert (person["barn_id"], person["workspace"], person["role"]) == (made, "barn", "barn_manager")
+        # One barn: the refused request wrote none, and took no membership in one.
+        assert [barn["id"] async for barn in w.db.barns.find({"created_by": OWNER})] == [made]
+        assert await w.db.account_memberships.distinct("barn_id", {"user_id": OWNER, "role": "barn_manager"}) == [made]
+        assert await w.facts(sub_id, made) == w.on_the_barn(sub_id, made, params["customer"])
+        assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
+    _scenario(check, monkeypatch)
+
+
+def test_a_conflicted_move_is_tried_again_for_seconds_and_an_unknown_commit_is_never_tried_again(monkeypatch):
+    """Lead, 14 Nov 2026: a person creating their barn at the moment their payment's webhook lands waits a little;
+    0.3 s in all refused them on a slow machine. A commit MongoDB could not confirm is not repeated: it may have
+    happened."""
+    waits = len(barn_plan.TRANSIENT_WAITS)
+    assert sum(barn_plan.TRANSIENT_WAITS) >= 4 and waits >= 5
+
+    def work_that_fails(times, *labels):
+        calls = []
+
+        async def work(_session):
+            calls.append(1)
+            if len(calls) <= times:
+                raise PyMongoError("stand-in", error_labels=list(labels))
+            return "done"
+        return work, calls
+
+    async def check(w):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(barn_plan, "TRANSIENT_WAITS", (0.001,) * waits)
+            work, calls = work_that_fails(waits, "TransientTransactionError")
+            assert await barn_plan._in_transaction(w.db, work) == "done" and len(calls) == waits + 1
+            work, calls = work_that_fails(waits + 1, "TransientTransactionError")
+            with pytest.raises(PyMongoError):
+                await barn_plan._in_transaction(w.db, work)
+            assert len(calls) == waits + 1
+            # Not repeated whatever else the error says of itself.
+            for labels in (["UnknownTransactionCommitResult"], ["UnknownTransactionCommitResult", "TransientTransactionError"]):
+                work, calls = work_that_fails(1, *labels)
+                with pytest.raises(PyMongoError):
+                    await barn_plan._in_transaction(w.db, work)
+                assert len(calls) == 1, labels
+    _scenario(check, monkeypatch)
+
+
+def test_nothing_happened_is_said_only_when_the_commands_marker_is_shown_to_be_cleared(monkeypatch):
+    """A registered command leaves its marker on the person's row before the commit point. "Your barn was not
+    created" is said once that marker is cleared; if the row no longer carries it (another command's is there, or
+    the person has moved), the original failure is raised and the outcome stays held."""
+    async def check(w):
+        person, failure = await w.user(), RuntimeError("the store failed before the commit")
+        token = te.CURRENT.set("this-command")
+        try:
+            await w.db.users.update_one({"id": OWNER}, {"$set": {"pending_barn_create_id": "another-command"}})
+            with pytest.raises(RuntimeError):
+                await bj._not_created(w.db, person, failure)
+            assert (await w.user())["pending_barn_create_id"] == "another-command"
+            await w.db.users.update_one({"id": OWNER}, {"$set": {"pending_barn_create_id": "this-command",
+                                                                 "barn_creation_intent": {"barn_id": "barn_x"}}})
+            with pytest.raises(bj.BarnNotCreated):
+                await bj._not_created(w.db, person, failure)
+            cleared = await w.user()
+            assert "pending_barn_create_id" not in cleared and "barn_creation_intent" not in cleared
+        finally:
+            te.CURRENT.reset(token)
+    _scenario(check, monkeypatch)
+
+
 def test_the_collections_the_move_touches_exist_before_its_transaction_starts(monkeypatch):
     async def check(w):
         barn_plan._ensured.clear()
         assert LEDGER not in await w.db.list_collection_names()
         await barn_plan.ensure_collections(w.db)
         assert set(barn_plan.COLLECTIONS) <= set(await w.db.list_collection_names())
-        await barn_plan.ensure_collections(w.db)                 # and again, with them all there
+        await barn_plan.ensure_collections(w.db)                 # and again, remembered as done
+        barn_plan._ensured.clear()
+        await barn_plan.ensure_collections(w.db)                 # and asked of MongoDB again, with them all there
     _scenario(check, monkeypatch)
+
+
+class _CollectionsOnly:
+    """A database that answers ``create_collection`` and nothing else: ``ensure_collections`` may not list first."""
+    name = "stand_in"
+
+    def __init__(self, error=None):
+        self.client, self.error, self.asked = object(), error, []
+
+    async def create_collection(self, name, **kwargs):
+        self.asked.append((name, kwargs))
+        if self.error:
+            raise self.error
+
+
+@pytest.mark.parametrize("already", [None, OperationFailure("NamespaceExists", code=48), CollectionInvalid("exists")],
+                         ids=["made", "namespace exists", "collection invalid"])
+def test_each_collection_is_asked_for_outright_and_one_that_exists_is_passed_over(monkeypatch, already):
+    """Lead's review, 14 Nov 2026. Listing first needs listCollections, and a failure there failed every barn
+    creation. The repo's pattern: ask for each outright (core/arena_admission.py)."""
+    monkeypatch.setattr(barn_plan, "_ensured", set())
+    db = _CollectionsOnly(already)
+    asyncio.run(barn_plan.ensure_collections(db))
+    assert db.asked == [(name, {"check_exists": False}) for name in barn_plan.COLLECTIONS]
+
+
+def test_a_collection_that_cannot_be_made_for_another_reason_is_a_failure_and_is_asked_for_again(monkeypatch):
+    monkeypatch.setattr(barn_plan, "_ensured", set())
+    db = _CollectionsOnly(OperationFailure("not authorized on this database", code=13))
+    for _ in range(2):                                           # not remembered as done
+        with pytest.raises(OperationFailure):
+            asyncio.run(barn_plan.ensure_collections(db))
+    assert len(db.asked) == 2
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -932,6 +1080,78 @@ def test_a_store_renewal_filed_on_the_old_account_after_the_move_leaves_one_row_
         assert "subscription_id" not in own
         assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] == new_id
         assert await w.db[LEDGER].count_documents({"account_id": w.workspace}) == 0
+    _scenario(check, monkeypatch)
+
+
+def test_a_store_plan_that_ended_on_the_workspace_is_not_taken_for_the_barns_own_later_store_plan(monkeypatch):
+    """Lead's review, 14 Nov 2026. A store row's id is made from its account, so the id the old row would have on
+    the barn is the id of ANY store row there. Three steps: a store barn plan expires on the workspace; the person
+    creates the barn; they subscribe again in the store. The barn's new row was taken for the old plan "already
+    moved": the old row was deleted, the barn's entitlements were overwritten with the free limits while its plan
+    was active, the old plan's facts were re-keyed to the barn, and no audit row said any of it."""
+    monkeypatch.setenv("APP_ENV", "test")
+
+    async def check(w):
+        await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1763000000000))
+        code, body = await SW.process_store_event(w.db, _store_event("EXPIRATION", 1765600000000,
+                                                                     expiration_reason="UNSUBSCRIBE"))
+        assert code == 200 and body["handled"], body
+        old_id = stores.store_subscription_row_id(w.workspace)
+        ended = await w.db.subscriptions.find_one({"id": old_id}, {"_id": 0})
+        old_facts = await w.db[LEDGER].count_documents({"account_id": w.workspace})
+        assert ended["status"] == "canceled" and old_facts >= 1
+        barn_id = await w.create_barn()
+        assert (await w.db.subscriptions.find_one({"id": old_id}))["barn_id"] == w.workspace   # ended: it stays
+        code, body = await SW.process_store_event(w.db, _store_event(
+            "INITIAL_PURCHASE", 1766000000000, transaction_id="GPA.5", original_transaction_id="GPA.5"))
+        assert code == 200 and body["handled"], body
+        new_id = stores.store_subscription_row_id(barn_id)
+
+        async def as_it_must_be():
+            rows = {row["id"]: row for row in await w.db.subscriptions.find({}, {"_id": 0}).to_list(length=5)}
+            assert set(rows) == {old_id, new_id}, sorted(rows)
+            assert rows[old_id] == ended                                    # the ended plan: where and as it ended
+            assert rows[new_id]["status"] == "active" and "moved_from_account_id" not in rows[new_id]
+            barn = await w.db.barns.find_one({"id": barn_id}, {"_id": 0})
+            assert barn["subscription_id"] == new_id
+            assert (await w.me())["subscription"]["plan_tier_code"] == "starter_barn"
+            assert await w.db[LEDGER].count_documents({"account_id": w.workspace}) == old_facts
+            assert await w.db[LEDGER].count_documents({"moved_from_account_id": {"$exists": True}}) == 0
+            assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 0
+            return barn
+        after_the_webhook = await as_it_must_be()                # the store webhook settles on its own
+        outcome = await barn_plan.settle(w.db, OWNER)
+        assert outcome["moved"] == [] and outcome["refiled"] == []
+        assert outcome["left"] == [{"subscription_id": old_id, "reason": "barn_has_its_own_store_plan"}]
+        assert await as_it_must_be() == after_the_webhook
+    _scenario(check, monkeypatch)
+
+
+def test_a_store_event_older_than_the_barns_row_filed_on_the_old_account_changes_nothing_and_its_row_goes(monkeypatch):
+    """The other stray: an event that resolved the old account before the move, applied after it, and OLDER than
+    what the barn's row already holds. The barn's row already says what is true; the stray row goes."""
+    monkeypatch.setenv("APP_ENV", "test")
+
+    async def check(w):
+        await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1763000000000))
+        barn_id = await w.create_barn()
+        new_id = stores.store_subscription_row_id(barn_id)
+        await SW.process_store_event(w.db, _store_event("RENEWAL", 1765600000000, transaction_id="GPA.2"))
+        newest = await w.db.subscriptions.find_one({"id": new_id}, {"_id": 0})
+        assert newest["store_last_event_at_ms"] == 1765600000000
+
+        async def read_before_the_move(db, event, plan_code):
+            return w.workspace, OWNER
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(SW, "_resolve_account", read_before_the_move)
+            code, body = await SW.process_store_event(w.db, _store_event("RENEWAL", 1764000000000, transaction_id="GPA.1b"))
+        assert code == 200 and body["handled"], body
+        rows = await w.db.subscriptions.find({}, {"_id": 0}).to_list(length=5)
+        assert [(row["id"], row["barn_id"]) for row in rows] == [(new_id, barn_id)]
+        assert rows[0]["store_last_event_at_ms"] == 1765600000000
+        assert rows[0]["current_period_end"] == newest["current_period_end"] and rows[0]["status"] == newest["status"]
+        assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] == new_id
+        assert "subscription_id" not in (await w.db.barns.find_one({"id": w.workspace}, {"_id": 0}) or {})
     _scenario(check, monkeypatch)
 
 
@@ -1132,10 +1352,12 @@ def test_the_editor_command_moves_the_plan_with_the_person_and_a_replay_moves_no
     assert "subscription_id" not in own and "stripe_customer_id" not in own
     assert db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
     # The same command sent again answers from its receipt: no second barn, no second move, no second audit row.
+    # (Sent as the screen sends it. With an X-Active-Barn header naming the workspace they left, auth answers 403
+    # and the command is never reached: the first version of this test passed on that. Lead's review, 14 Nov 2026.)
     moved_at = stored["moved_at"]
-    again = client.post("/api/editor-commands/care_editor_barn_create/create", json=body,
-                        headers={"Authorization": headers["Authorization"], "X-Active-Barn": workspace})
-    assert again.status_code < 500, again.text
+    again = client.post("/api/editor-commands/care_editor_barn_create/create", json=body, headers=headers)
+    assert again.status_code == 200, again.text
+    assert (again.json()["state"], again.json()["result"]["id"]) == ("completed", barn_id)
     assert db.barns.count_documents({"created_by": user["id"]}) == 1
     assert db.subscriptions.find_one({"id": sub_id})["moved_at"] == moved_at
     assert db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
@@ -1144,23 +1366,71 @@ def test_the_editor_command_moves_the_plan_with_the_person_and_a_replay_moves_no
     assert mine["barn_id"] == barn_id and mine["subscription"]["plan_tier_code"] == "starter_barn"
 
 
-def test_the_editor_command_failing_at_the_commit_leaves_the_person_the_plan_and_a_held_receipt(client, isolated_app_database,
-                                                                                               monkeypatch):
-    """What a crash at the commit point leaves: the person in their private workspace with the pending marker the
-    command set, the plan untouched, and the receipt not completed. Nothing says the facility was made."""
+def _receipts(db, user, state):
+    return db.registered_editor_command_receipts.count_documents({"actor_id": user["id"], "state": state})
+
+
+def test_the_editor_command_failing_before_its_commit_is_released_and_the_next_try_creates_the_barn(
+        client, isolated_app_database, monkeypatch):
+    """Lead, 14 Nov 2026. The screen creates a barn only through this command. A creation whose transaction is KNOWN
+    not to have committed is a verified outcome: nothing happened. Before, the marker the command set stayed on the
+    person's row, the receipt stayed pending, and every later attempt answered 409: the person could never create
+    their barn. Now the marker is cleared, the receipt says nothing was saved, and the next try from the screen (a
+    new request id, a fresh source) creates the barn and moves the plan."""
     db = isolated_app_database
     user, headers, workspace, sub_id = _app_barn_owner(client, db)
+    real, failed = barn_plan._settle_in, []
 
-    async def fails(*_args, **_kwargs):
-        raise RuntimeError("the store failed before the commit")
-    monkeypatch.setattr(barn_plan, "_settle_in", fails)
-    with pytest.raises(RuntimeError):
-        _editor_create(client, user, headers, "create-plan-2")
+    async def fails_once(*args, **kwargs):
+        if not failed:
+            failed.append(True)
+            raise RuntimeError("the store failed before the commit")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(barn_plan, "_settle_in", fails_once)
+    first, _ = _editor_create(client, user, headers, "create-plan-2")
+    assert first.status_code == 200, first.text
+    said = first.json()
+    assert (said["state"], said["rejection_code"], said["requires_source_review"], said["message"]) == (
+        "rejected", "module_action_not_applied", True, bj.NOT_CREATED)
     person = db.users.find_one({"id": user["id"]}, {"_id": 0})
     assert (person["barn_id"], person["role"], person["workspace"]) == (workspace, "barn_owner", "private")
-    assert person["pending_barn_create_id"]                      # set before the commit point; the outcome is unverified
+    assert "pending_barn_create_id" not in person and "barn_creation_intent" not in person
     stored = db.subscriptions.find_one({"id": sub_id}, {"_id": 0})
     assert stored["barn_id"] == workspace and "moved_from_account_id" not in stored
     assert db.barns.find_one({"id": workspace})["subscription_id"] == sub_id
-    assert db.registered_editor_command_receipts.count_documents({"actor_id": user["id"], "state": "completed"}) == 0
+    assert db.barns.count_documents({"created_by": user["id"]}) == 0          # no barn was left behind
+    assert (_receipts(db, user, "rejected"), _receipts(db, user, "pending"), _receipts(db, user, "completed")) == (1, 0, 0)
     assert db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 0
+    # A screen that lost the response reads the same from the receipt.
+    read = client.get("/api/editor-commands/care_editor_barn_create/create/create-plan-2", headers=headers)
+    assert read.status_code == 200 and read.json() == said, read.text
+    # The next try, as the screen sends it.
+    second, _ = _editor_create(client, user, headers, "create-plan-3")
+    assert second.status_code in (200, 201), second.text
+    person = db.users.find_one({"id": user["id"]}, {"_id": 0})
+    barn_id = person["barn_id"]
+    assert (second.json()["state"], second.json()["result"]["id"]) == ("completed", barn_id)
+    assert (person["role"], person["workspace"]) == ("barn_manager", "barn") and "pending_barn_create_id" not in person
+    stored, barn = db.subscriptions.find_one({"id": sub_id}, {"_id": 0}), db.barns.find_one({"id": barn_id}, {"_id": 0})
+    assert (stored["barn_id"], stored["moved_from_account_id"]) == (barn_id, workspace)
+    assert (barn["subscription_id"], barn["stripe_customer_id"]) == (sub_id, "cus_editor")
+    assert db.barns.count_documents({"created_by": user["id"]}) == 1
+    assert db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
+
+
+def test_the_editor_command_whose_commit_could_not_be_confirmed_stays_held(client, isolated_app_database, monkeypatch):
+    """The one outcome that is not known. Nothing says the barn was made and nothing says it was not: the marker
+    stays, the receipt stays pending, and the screen keeps checking it."""
+    db = isolated_app_database
+    user, headers, workspace, sub_id = _app_barn_owner(client, db)
+
+    async def unconfirmed(*_args, **_kwargs):
+        raise PyMongoError("the commit could not be confirmed", error_labels=["UnknownTransactionCommitResult"])
+    monkeypatch.setattr(barn_plan, "_settle_in", unconfirmed)
+    with pytest.raises(PyMongoError):
+        _editor_create(client, user, headers, "create-plan-4")
+    person = db.users.find_one({"id": user["id"]}, {"_id": 0})
+    assert (person["barn_id"], person["role"], person["workspace"]) == (workspace, "barn_owner", "private")
+    assert person["pending_barn_create_id"]
+    assert db.subscriptions.find_one({"id": sub_id})["barn_id"] == workspace
+    assert (_receipts(db, user, "pending"), _receipts(db, user, "rejected"), _receipts(db, user, "completed")) == (1, 0, 0)

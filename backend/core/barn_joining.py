@@ -120,6 +120,10 @@ async def _not_created(db, user: Dict[str, Any], error: BaseException) -> None:
             {"$unset": {"pending_barn_create_id": "", "barn_creation_intent": ""}})
         if cleared.matched_count != 1:
             raise error
+    elif isinstance(error, HTTPException):
+        # The plain route, refused inside its transaction: the refusal has its own status and words (the second of
+        # two overlapping requests is told the source changed, 409, not asked to try again).
+        raise error
     logger.warning("barn creation for user %s did not happen (%s); nothing was saved and it may be tried again",
                    user.get("id"), type(error).__name__)
     raise BarnNotCreated() from error
@@ -156,18 +160,25 @@ async def create_own_barn(db, user: Dict[str, Any], *, name: str, facility_type:
                 **({"pending_barn_create_id": te.CURRENT.get()} if te.CURRENT.get() else {})}
     change = {"$set": update, "$unset": {"pending_barn_create_id": ""}}
     plan = None
+    profile = {
+        "name": name, "facility_type": kind, "disciplines": [], "address": "",
+        **chosen_zone,
+        "contact_email": user.get("email") or "", "contact_phone": "", "logo_url": "", "banner_url": "",
+        "status": "active", "created_by": user.get("id"), "created_at": now, "source": "self_serve_signup",
+    }
+
+    async def moved(session):
+        # The person first: a request that finds them already moved stops before it writes a barn.
+        await te.update_one_in_session(db, "users", moved_in, change, session)
+        await write_barn_profile(db, barn_id, profile, session=session)
     try:
-        await write_barn_profile(db, barn_id, {
-            "name": name, "facility_type": kind, "disciplines": [], "address": "",
-            **chosen_zone,
-            "contact_email": user.get("email") or "", "contact_phone": "", "logo_url": "", "banner_url": "",
-            "status": "active", "created_by": user.get("id"), "created_at": now, "source": "self_serve_signup",
-        })
-        # The commit point. A barn plan this person bought before the barn existed becomes the barn's in the same
-        # transaction (core.barn_plan): they are in the new barn with its plan, or neither happened.
+        # The commit point. The barn's own record, the person's move into it, and a barn plan this person bought
+        # before the barn existed (core.barn_plan) are one transaction: all of it happened, or none of it did. The
+        # barn's record is inside it so a creation that does not commit leaves no barn for anyone to find.
         if barn_plan.transactional(db):
-            plan = await barn_plan.move_into_barn(
-                db, user["id"], barn_id, lambda session: te.update_one_in_session(db, "users", moved_in, change, session))
+            plan = await barn_plan.move_into_barn(db, user["id"], barn_id, moved)
+        else:
+            await write_barn_profile(db, barn_id, profile)
     except Exception as error:
         if barn_plan.commit_unknown(error) or not barn_plan.transactional(db):
             raise          # not known: the outcome stays held, as before
