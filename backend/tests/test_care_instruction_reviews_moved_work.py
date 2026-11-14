@@ -530,3 +530,48 @@ def test_no_cap_leaves_out_a_worker_on_moved_work(client, on, moves, db):
     merge(client)
     assert mine(db, "groom_b")["h_dup"]["urgent"] is True
     assert need(db, "h_dup", "groom_a")["status"] == "open"
+
+
+@pytest.mark.parametrize("first_urgent", [False, True], ids=["first_routine", "first_urgent"])
+def test_a_need_moved_to_the_kept_horse_never_stands_in_for_the_old_profiles_own(client, on, moves, db, first_urgent):
+    """The lead's six steps (14 Nov 2026). The kept horse had neither plan nor head, so the merge moved S's need to K;
+    a change in flight then gave S a fresh version 1, and the worker's need there. Taken off both tasks and put back
+    on one, the worker is reopened and held on S, never by reopening the need that moved to K."""
+    task(db, "t_a", "groom_a")
+    task(db, "t_far", "groom_a", due_in=timedelta(days=10))
+    change(client, "h_dup", urgent=first_urgent)                        # (1) S's v1: need A
+    stale = db.horses.find_one({"id": "h_dup"}, cir._HORSE_FIELDS)
+    merge(client)                                                       # (2) A moves to K
+    assert need(db, "h_kept", "groom_a") is not None and need(db, "h_dup", "groom_a") is None
+    _in_flight(db, stale, urgent=True)                                  # S's fresh v1, urgent
+    mine(db, "groom_a")                                                 # need B on S
+    a, b = need(db, "h_kept", "groom_a"), need(db, "h_dup", "groom_a")
+    assert b["status"] == "open" and b["urgent"] is True
+    assert a["id"] != b["id"]                                           # no two needs share an id after a move
+    db.tasks.update_many({"id": {"$in": ["t_a", "t_far"]}}, {"$set": {"assignee_user_id": "groom_b"}})   # (3)
+    mine(db, "groom_a")
+    assert need(db, "h_kept", "groom_a")["status"] == "unassigned"
+    assert need(db, "h_dup", "groom_a")["status"] == "unassigned"
+    db.tasks.update_one({"id": "t_far"}, {"$set": {"assignee_user_id": "groom_a"}})   # (4) back on one, no list read
+    assert held_on(complete(client, "groom_a", "t_far")) == ["h_dup"]    # (5)-(6): held on S
+    assert need(db, "h_dup", "groom_a")["status"] == "open"
+    assert need(db, "h_kept", "groom_a")["status"] == "unassigned"      # not K's worker: t_far is beyond K's window
+
+
+def test_the_in_flight_change_tells_its_worker_and_management_even_when_its_version_number_was_used_before(client, on, moves, db):
+    """S's own v1 (urgent) moved to K with its notices; the in-flight change is S's fresh v1, a different change, so
+    its own notices are written, not dropped as repeats."""
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup", urgent=True)
+    stale = db.horses.find_one({"id": "h_dup"}, cir._HORSE_FIELDS)
+    merge(client)
+    before = db.notifications.count_documents({"event_type": f"{cir.NOTICE_CATEGORY}.urgent_change"})
+    recorded = _in_flight(db, stale, urgent=True)
+    assert recorded["escalated"] >= 1
+    assert db.notifications.count_documents({"event_type": f"{cir.NOTICE_CATEGORY}.urgent_change"}) == before + recorded["escalated"]
+    moved = db[cir.CHANGES].find_one({"horse_id": "h_kept", "version": 1})
+    assert moved["id"] != recorded["change_id"]
+    mine(db, "groom_a")
+    told = db.notifications.count_documents({"user_id": "groom_a", "event_type": f"{cir.NOTICE_CATEGORY}.review_needed",
+                                             "event_id": recorded["change_id"]})
+    assert told == 1
