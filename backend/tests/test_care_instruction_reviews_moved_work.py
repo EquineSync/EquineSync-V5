@@ -292,6 +292,7 @@ def test_only_task_templates_among_the_generators_writes_tasks():
 def test_a_moved_task_is_held_until_its_worker_reviews_on_the_old_profile(client, on, moves, db):
     kept_has_a_plan(db)
     task(db, "t_a", "groom_a")
+    task(db, "t_b", "groom_b")                                       # another worker's moved task: never in groom_a's list
     change(client, "h_dup", urgent=True)
     merge(client)
     assert db.tasks.find_one({"id": "t_a"})["linked_horse_ids"] == ["h_kept"]
