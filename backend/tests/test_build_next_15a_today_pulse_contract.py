@@ -250,7 +250,7 @@ def test_unknown_platform_role_does_not_grant_platform_pulse_counts():
     assert '"facilities": 1' not in serialized
 
 
-def test_unknown_requested_context_returns_safe_none_scope():
+def test_an_unknown_named_account_answers_the_generic_404():
     db = FakeDb(account_memberships=[_membership(account_id="barn_a", barn_id="barn_a")])
     user = {"id": "u_manager", "role": "barn_manager", "barn_id": "barn_a"}
 

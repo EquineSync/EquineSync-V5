@@ -23,7 +23,13 @@ def active_read_account(user: Dict[str, Any], account_id: Optional[str] = None) 
     A read that names any other account answers the generic 404 a non-member gets (lead, 13 Nov 2026). This path used
     to choose a barn of its own from the person's membership rows, with no role or role-status check, and the request
     then ran there under the person's home role: staff at home holding any row in barn B read B's full records.
-    No client sends ``account_id`` on these reads; the switcher sends ``X-Active-Barn``."""
+    No client sends ``account_id`` on these reads; the switcher sends ``X-Active-Barn``.
+
+    The thirteen reads behind it: routes/horses.py ``GET /horses`` and ``/horses/{id}``; routes/dashboard.py
+    ``/dashboard/summary`` and ``/dashboard/barn-board``; routes/pulse.py ``/pulse/today`` and ``GET``/``PUT
+    /pulse/visibility-policy`` (through pulse's own reads of this value); task_engine.py ``/task-templates``,
+    ``/tasks``, ``/tasks/conflicts``, ``/tasks/today``, ``/horses/{id}/timeline``, ``/staff/{id}/activity`` and
+    ``/tasks/analytics/summary``. A spaces-only ``account_id`` reads as none."""
     active = str((user or {}).get("barn_id") or "").strip()
     requested = str(account_id or "").strip()
     if requested and requested != active:

@@ -170,7 +170,7 @@ def test_visibility_policy_denies_global_manager_on_requested_owner_only_members
         raise AssertionError("Owner-only membership must not inherit manager powers from another facility")
 
 
-def test_visibility_policy_allows_membership_manager_even_when_global_role_is_owner():
+def test_visibility_policy_serves_a_manager_switched_into_their_barn_from_an_owner_home():
     db = FakeDb(
         account_memberships=[
             _membership(id="m_owner", account_id="barn_owner", barn_id="barn_owner", user_id="u_multi", role="horse_owner", relationship_type="owner", is_primary=True),
@@ -193,7 +193,7 @@ def test_visibility_policy_allows_membership_manager_even_when_global_role_is_ow
     assert barn_id == "barn_manager"
 
 
-def test_today_pulse_uses_requested_owner_only_membership_role_not_global_manager_role():
+def test_today_pulse_in_a_barn_switched_to_as_owner_uses_that_role_not_the_home_manager_role():
     db = FakeDb(
         account_memberships=[
             _membership(id="m_manager", account_id="barn_manager", barn_id="barn_manager", user_id="u_multi", role="barn_manager", is_primary=True),
@@ -248,7 +248,7 @@ def test_today_pulse_uses_requested_owner_only_membership_role_not_global_manage
     assert "private note" not in serialized
 
 
-def test_today_pulse_uses_requested_manager_membership_role_not_global_owner_role():
+def test_today_pulse_in_a_barn_switched_to_as_manager_uses_that_role_not_the_home_owner_role():
     db = FakeDb(
         account_memberships=[
             _membership(id="m_owner", account_id="barn_owner", barn_id="barn_owner", user_id="u_multi", role="horse_owner", relationship_type="owner", is_primary=True),

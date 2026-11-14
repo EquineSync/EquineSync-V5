@@ -283,7 +283,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             grants = await provider_grants(db, user)
             rows = await list_collection("horses", {**grant_horse_filter(grants), **live})
             return [provider_horse_view(h, grants) for h in rows]  # FD-27 redactions, no barn access lists
-        # BN3C pilot: read scope can use selected account context; writes remain legacy-scoped.
+        # Read scope is the request's active barn (core.account_route_context.active_read_account: a named account
+        # that is not it answers 404); writes remain legacy-scoped.
         rows = await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id, extra=dict(live)))
         return await _for_reader(user, rows)
 
