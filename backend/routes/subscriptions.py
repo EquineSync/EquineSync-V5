@@ -555,6 +555,20 @@ def _require_stripe_session_guard(session_kind: str) -> bool:
 
 
 CHECKOUT_RETRY = "We couldn't prepare your checkout. Nothing was charged; please try again in a moment."
+# A Checkout carrying the reinstatement fee got no answer from Stripe and could not be checked: the fee is held until
+# it can be (core.dunning.settle_uncertain_fee_checkout), and "in a moment" would be untrue.
+FEE_CHECKOUT_HELD = ("We couldn't confirm your checkout with our payment processor, so we are checking it before "
+                     "another can be started. Nothing was charged. Please try again in about {wait}.")
+
+
+def _fee_unavailable(held_for_seconds: Optional[int] = None) -> HTTPException:
+    """The 503 for a fee that cannot go on a Checkout now. Held as unconfirmed: it says nothing was charged and when
+    to try again, with the same wait in ``Retry-After``. Otherwise the ordinary "try again in a moment"."""
+    if not held_for_seconds:
+        return HTTPException(503, CHECKOUT_RETRY)
+    minutes = max(1, -(-int(held_for_seconds) // 60))
+    return HTTPException(503, FEE_CHECKOUT_HELD.format(wait="1 minute" if minutes == 1 else f"{minutes} minutes"),
+                         headers={"Retry-After": str(int(held_for_seconds))})
 PLAN_STILL_SETTING_UP = "Your new subscription is still being set up. Nothing was charged; please try again in a few minutes."
 
 
@@ -587,13 +601,20 @@ async def _tax_fee_line_like(db, client, fee_claim: dict, price_id: Optional[str
 async def _create_checkout_session(db, client, params: dict, fee_claim: Optional[dict]):
     """Creates the session; with a fee on it, a failure puts the fee back, and a claim lost meanwhile expires
     the session so it can't be paid."""
-    from core.dunning import attach_checkout_fee, release_checkout_fee
+    from core.dunning import (FEE_CLAIM_ABANDONED_AFTER, attach_checkout_fee, create_known_not_to_have_happened,
+                              release_checkout_fee, settle_uncertain_fee_checkout)
     try:
         session = await asyncio.to_thread(client.v1.checkout.sessions.create, params=params)
     except Exception as ex:
         logger.exception("subscriptions.checkout create failed")
         if fee_claim:
-            await release_checkout_fee(db, fee_claim, client=client)
+            if create_known_not_to_have_happened(ex):
+                # Stripe refused: nothing was created, and the fee goes back at once.
+                await release_checkout_fee(db, fee_claim, client=client)
+            elif await settle_uncertain_fee_checkout(db, fee_claim, client=client) == "held":
+                # No answer, and the session it may have made could not be checked: the fee is not given back
+                # blind. The person is told nothing was charged and when to try again.
+                raise _fee_unavailable(int(FEE_CLAIM_ABANDONED_AFTER.total_seconds())) from ex
         if isinstance(ex, stripe.error.StripeError):
             raise HTTPException(502, f"Could not start checkout: {ex}")
         raise HTTPException(502, "Could not start checkout.")
@@ -1028,8 +1049,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                   release_checkout_fee, unseen_stripe_plan)
         try:
             fee_claim = await claim_checkout_fee(db, barn["id"], client=client)
-        except CheckoutFeeUnavailable:
-            raise HTTPException(503, CHECKOUT_RETRY)
+        except CheckoutFeeUnavailable as unavailable:
+            raise _fee_unavailable(unavailable.held_for_seconds)
         if fee_claim and fee_claim["fee_only"]:
             # The barn already has a live plan: the fee alone, on a Checkout of its own, never a second plan.
             # That Checkout opens on the ended plan's customer, so it is checked as the fee route checks it.
@@ -1097,8 +1118,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         try:
             fee_claim = await claim_checkout_fee(db, barn["id"], client=client)
-        except CheckoutFeeUnavailable:
-            raise HTTPException(503, CHECKOUT_RETRY)
+        except CheckoutFeeUnavailable as unavailable:
+            raise _fee_unavailable(unavailable.held_for_seconds)
         if not fee_claim:
             raise HTTPException(409, "There is no reinstatement fee left to pay.")
         if not fee_claim["fee_only"]:

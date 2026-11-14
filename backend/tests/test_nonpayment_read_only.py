@@ -24,6 +24,13 @@ class _Missing(Exception):
     code = "resource_missing"
 
 
+class _StripeAnswered(Exception):
+    """An error Stripe answered with, carrying its HTTP status as the SDK's errors do."""
+    def __init__(self, http_status):
+        super().__init__(f"Stripe answered {http_status}")
+        self.http_status = http_status
+
+
 class _Stripe:
     """Stripe as dunning reads and writes it: a subscription's invoices (listed two to a page, so the
     paging is exercised), invoice items and invoices, and Checkout sessions (retrieve, expire).
@@ -38,6 +45,9 @@ class _Stripe:
         self.lose_create_response, self.unreadable_after_delete = False, False
         self.fail_list, self.poisoned, self.fail_lines, self.blind_after_create = False, set(), False, False
         self.in_flight, self.plan_facts = set(), []
+        # How a Checkout create ends: None (it answers), "refused" (Stripe says no: 400, nothing made), "no_answer"
+        # (no connection: nothing made), "lost" (made, and the answer is lost), "server_error" (made, then a 500).
+        self.session_create = None
         self.v1 = self
         stripe = self
 
@@ -104,11 +114,19 @@ class _Stripe:
         class Sessions:
             def create(self, params):
                 stripe.calls.append({"kind": "checkout_session", "params": params})
+                if stripe.session_create == "refused":
+                    raise _StripeAnswered(400)
+                if stripe.session_create == "no_answer":
+                    raise ConnectionError("no answer from Stripe; nothing was created")
                 session_id = f"cs_made_{len(stripe.session_facts)}"
                 stripe.session_facts[session_id] = {"id": session_id, "url": f"https://stripe.invalid/{session_id}",
                                                     "status": "open", "payment_status": "unpaid", "lines": [],
                                                     "customer": params.get("customer"), "mode": params.get("mode"),
                                                     "subscription": None, "metadata": params.get("metadata") or {}}
+                if stripe.session_create == "lost":
+                    raise ConnectionError("the session was created; its answer was lost")
+                if stripe.session_create == "server_error":
+                    raise _StripeAnswered(500)
                 return dict(stripe.session_facts[session_id])
 
             def retrieve(self, session_id):
@@ -5032,3 +5050,125 @@ def test_the_page_is_told_when_tax_is_added_at_checkout(monkeypatch):
     assert client.get("/api/subscriptions/me").json()["debt"]["tax_at_checkout"] is False  # a test key has none
     monkeypatch.setattr("routes.subscriptions._live_key_in_use", lambda: True)
     assert client.get("/api/subscriptions/me").json()["debt"]["tax_at_checkout"] is True
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A Checkout create that gets no definite answer (CodeRabbit, and the lead's ruling, 14 Nov 2026)
+# ---------------------------------------------------------------------------------------------------------------------
+def _fee_session_params(claim):
+    return {"customer": "cus_dunning_1", "mode": "subscription", "metadata": {"dunning_fee_claim": claim["token"]}}
+
+
+def _create_through_the_route(db, claim):
+    from routes import subscriptions as S
+    return asyncio.run(S._create_checkout_session(db, _stripe(), _fee_session_params(claim), claim))
+
+
+def _fee_is_back_as_a_pending_item(db):
+    row = db.subscriptions.rows[0]
+    return (not str(row.get("dunning_fee_checkout_session_id") or "").startswith("claiming:")
+            and row.get("dunning_fee_invoice_item_id") in _stripe().item_facts)
+
+
+@pytest.mark.parametrize("status, definite", [(400, True), (402, True), (404, True), (429, True), (499, True),
+                                              (500, False), (502, False), (503, False), (None, False)])
+def test_only_an_answer_from_stripe_that_refuses_is_a_definite_no(status, definite):
+    """The one definition. A 4xx is Stripe saying no: nothing was created. A 5xx, a timeout and a dropped connection
+    are not that: the session may exist."""
+    error = _StripeAnswered(status) if status is not None else ConnectionError("no answer")
+    assert dunning.create_known_not_to_have_happened(error) is definite
+    assert dunning.create_known_not_to_have_happened(TimeoutError("timed out")) is False
+
+
+@pytest.mark.parametrize("answer", ["lost", "server_error"])
+def test_a_fee_checkout_whose_create_got_no_definite_answer_is_expired_before_the_fee_goes_back(monkeypatch, answer):
+    """The session was created and its answer never arrived (or came back a 500). It carries the fee line and is
+    payable for an hour. Before, the fee was put back at once: a pending item beside a payable session, two ways to
+    be charged one fee. Now the session is found by the claim's token and expired first."""
+    from fastapi import HTTPException
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    _stripe().session_create = answer
+    with pytest.raises(HTTPException) as refused:
+        _create_through_the_route(db, claim)
+    assert refused.value.status_code == 502
+    assert [session["status"] for session in _stripe().session_facts.values()] == ["expired"]
+    assert _fee_is_back_as_a_pending_item(db) and not db.subscriptions.rows[0].get(dunning.FEE_CLAIM_HELD)
+
+
+@pytest.mark.parametrize("answer", ["no_answer", "refused"])
+def test_a_fee_checkout_that_was_never_created_gives_the_fee_back_at_once(monkeypatch, answer):
+    """Nothing was created: after looking (no answer), or without needing to (Stripe refused)."""
+    from fastapi import HTTPException
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    _stripe().session_create = answer
+    looked = []
+    real = dunning._claim_sessions
+    monkeypatch.setattr(dunning, "_claim_sessions", lambda *args: looked.append(1) or real(*args))
+    with pytest.raises(HTTPException) as refused:
+        _create_through_the_route(db, claim)
+    assert refused.value.status_code == 502 and _stripe().session_facts == {}
+    assert _fee_is_back_as_a_pending_item(db)
+    assert looked == ([] if answer == "refused" else [1])      # a definite refusal releases without a lookup
+
+
+def test_a_fee_checkout_that_cannot_be_checked_is_held_for_recovery_and_the_person_is_told_when(monkeypatch):
+    """No answer, and the lookup fails too: nothing is known, so the fee is not given back blind. The person is not
+    left at a dead end: they are told nothing was charged and when to try again, at once and on every press until
+    the existing recovery of an abandoned claim does the same work."""
+    from fastapi import HTTPException
+    from routes import subscriptions as S
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    _stripe().session_create = "lost"
+    _stripe().unreadable = True
+    with pytest.raises(HTTPException) as held:
+        _create_through_the_route(db, claim)
+    wait = int(dunning.FEE_CLAIM_ABANDONED_AFTER.total_seconds())
+    assert held.value.status_code == 503 and held.value.headers == {"Retry-After": str(wait)}
+    assert held.value.detail == ("We couldn't confirm your checkout with our payment processor, so we are checking it "
+                                 f"before another can be started. Nothing was charged. Please try again in about {wait // 60} minutes.")
+    row = db.subscriptions.rows[0]
+    assert _marker(db) == claim["token"] and row[dunning.FEE_CLAIM_HELD]
+    assert [session["status"] for session in _stripe().session_facts.values()] == ["open"]
+    # The next press, with Stripe readable again: still held, and told how long is left.
+    _stripe().unreadable = False
+    _stripe().session_create = None
+    with pytest.raises(dunning.CheckoutFeeUnavailable) as again:
+        _claim(db)
+    assert 60 <= again.value.held_for_seconds <= wait
+    said = S._fee_unavailable(again.value.held_for_seconds)
+    assert said.status_code == 503 and "Nothing was charged" in said.detail and "minute" in said.detail
+    # Once the claim counts as abandoned, recovery expires the session and a new claim is taken.
+    _abandon(db)
+    fresh = _claim(db)
+    assert fresh and fresh["token"] != claim["token"]
+    assert [session["status"] for session in _stripe().session_facts.values()] == ["expired"]
+    assert not db.subscriptions.rows[0].get(dunning.FEE_CLAIM_HELD)
+
+
+def test_another_checkout_moving_the_fee_right_now_is_still_try_again_in_a_moment(monkeypatch):
+    """A claim that is not held as unconfirmed (a double press) says nothing about minutes."""
+    from routes import subscriptions as S
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _claim(db)
+    with pytest.raises(dunning.CheckoutFeeUnavailable) as busy:
+        _claim(db)
+    assert busy.value.held_for_seconds is None
+    assert S._fee_unavailable(None).detail == S.CHECKOUT_RETRY and S._fee_unavailable(None).headers is None
+
+
+def test_a_lost_fee_checkout_found_completed_is_attached_to_the_debt_not_expired_or_given_back(monkeypatch):
+    """It should not be reachable (its URL was in the answer that never arrived), and it is checked all the same: a
+    session found complete is not expired, and the fee is not put back as unpaid. The debt's row is pointed at it,
+    as if the create had answered, and the paid-in-full check every completed fee session gets judges it."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    made = _stripe().items_made
+    _session("cs_paid_unseen", "complete", "paid", claim=claim["token"])
+    outcome = asyncio.run(dunning.settle_uncertain_fee_checkout(db, claim, client=_stripe()))
+    row = db.subscriptions.rows[0]
+    assert outcome == "attached" and _marker(db) == "cs_paid_unseen" and row["dunning_fee_owed_cents"] == claim["owed"]
+    assert _stripe().session_facts["cs_paid_unseen"]["status"] == "complete" and _stripe().items_made == made
+    assert not row.get(dunning.FEE_CLAIM_HELD)

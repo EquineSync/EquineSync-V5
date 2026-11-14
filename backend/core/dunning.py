@@ -606,7 +606,77 @@ def _invoice_item_ids(invoice: Dict[str, Any]) -> set:
 
 
 class CheckoutFeeUnavailable(Exception):
-    """The pending fee could not be moved onto the re-subscribe Checkout (its delete failed): no session."""
+    """The pending fee could not be moved onto the re-subscribe Checkout (its delete failed): no session.
+
+    ``held_for_seconds``: set when the fee is held because an earlier Checkout could not be confirmed with Stripe
+    (``settle_uncertain_fee_checkout``): how long until it is recovered and a new one can be started."""
+    def __init__(self, subscription_id=None, *, held_for_seconds: Optional[int] = None):
+        super().__init__(subscription_id)
+        self.held_for_seconds = held_for_seconds
+
+
+FEE_CLAIM_HELD = "dunning_fee_claim_held_at"   # on the row: this claim's Checkout could not be confirmed with Stripe
+
+
+def create_known_not_to_have_happened(error: BaseException) -> bool:
+    """Whether a failed Stripe create is KNOWN to have created nothing: Stripe answered, and refused (a 4xx). A
+    timeout, a connection error and a 5xx are not that: Stripe may have created the session, and only its answer
+    was lost. The one definition (lead, 14 Nov 2026: a claim is given back only when the write is known not to have
+    happened)."""
+    status = getattr(error, "http_status", None)
+    return isinstance(status, int) and not isinstance(status, bool) and 400 <= status < 500
+
+
+def _held_seconds_left(sub: Dict[str, Any]) -> Optional[int]:
+    """For a claim held as unconfirmed: the seconds until it counts as abandoned and is recovered. None for any other
+    claim (another request moving the fee right now, which is over in a moment)."""
+    if not sub.get(FEE_CLAIM_HELD):
+        return None
+    try:
+        claimed_at = datetime.fromisoformat(str(sub.get("dunning_fee_claimed_at")).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return 60
+    left = FEE_CLAIM_ABANDONED_AFTER - (datetime.now(timezone.utc) - claimed_at)
+    return max(60, int(left.total_seconds()) + 1)
+
+
+async def settle_uncertain_fee_checkout(db, claim: Dict[str, Any], *, client) -> str:
+    """Creating the session failed with no definite answer from Stripe: the session may exist, carrying the fee line
+    and this claim's token, and be payable until it expires. Releasing the claim blind would put the fee item back
+    beside it (CodeRabbit, 14 Nov 2026). So the session is settled first, by the token in its metadata:
+
+    - none found: nothing was created. The claim is released at once. ``"released"``
+    - found open: it is expired, then the claim is released. ``"released"``
+    - found complete: it was paid (its URL was in the answer that never arrived, so this should not happen; it is
+      checked). It is not expired and the fee is not put back as unpaid: the debt's row is pointed at it, exactly as
+      if the create had answered, and the paid-in-full check every completed fee session gets judges it. ``"attached"``
+    - the lookup or the expiry fails: nothing is known. The claim is left in place and marked held; the existing
+      recovery of an abandoned claim (after ``FEE_CLAIM_ABANDONED_AFTER``) does this same work then. ``"held"``"""
+    subscription_id, token = claim["subscription_id"], claim["token"]
+    try:
+        sessions = await asyncio.to_thread(_claim_sessions, client, claim.get("customer"), token)
+        for session in sessions:
+            status = session.get("status")
+            if status == "complete":
+                attached = await db.subscriptions.update_one(
+                    {"stripe_subscription_id": subscription_id, "dunning_fee_checkout_session_id": token},
+                    {"$set": {"dunning_fee_checkout_session_id": session["id"], "dunning_fee_owed_cents": claim["owed"]}})
+                if attached.matched_count == 1:
+                    logger.error("dunning: a fee Checkout (%s) whose create got no answer was found completed for "
+                                 "subscription %s; it is attached to the debt", session["id"], subscription_id)
+                    return "attached"
+                raise RuntimeError("the claim changed while its session was being settled")
+            if status == "open":
+                await asyncio.to_thread(client.v1.checkout.sessions.expire, session["id"])
+    except Exception as error:
+        logger.warning("dunning: the fee Checkout of subscription %s got no answer from Stripe and could not be "
+                       "settled (%s); the claim is held for recovery", subscription_id, type(error).__name__)
+        await db.subscriptions.update_one(
+            {"stripe_subscription_id": subscription_id, "dunning_fee_checkout_session_id": token},
+            {"$set": {FEE_CLAIM_HELD: datetime.now(timezone.utc).isoformat()}})
+        return "held"
+    await release_checkout_fee(db, claim, client=client)
+    return "released"
 
 
 _FEE_CLAIMING = "claiming:"
@@ -664,7 +734,9 @@ async def _claim_fee(db, sub: Dict[str, Any], client, *, recovered: bool = False
     previous = sub.get("dunning_fee_checkout_session_id")
     if previous and previous.startswith(_FEE_CLAIMING):
         if recovered or not _claim_abandoned(sub):
-            raise CheckoutFeeUnavailable(subscription_id)  # another checkout is moving the fee right now
+            # Another checkout is moving the fee right now, or this claim is held as unconfirmed (then it says for
+            # how long).
+            raise CheckoutFeeUnavailable(subscription_id, held_for_seconds=None if recovered else _held_seconds_left(sub))
         fresh = await _recover_abandoned_claim(db, sub, client)
         return await _claim_fee(db, fresh, client, recovered=True)
     owed = _fee_owed(sub)
@@ -702,7 +774,7 @@ async def _claim_fee(db, sub: Dict[str, Any], client, *, recovered: bool = False
                   "dunning_fee_claimed_at": datetime.now(timezone.utc).isoformat(),
                   # What a recovery needs if this claim is abandoned after deleting the item.
                   "dunning_fee_claim_item": item_id, "dunning_fee_claim_previous": previous,
-                  "dunning_fee_claim_owed": owed}})
+                  "dunning_fee_claim_owed": owed, **({FEE_CLAIM_HELD: None} if sub.get(FEE_CLAIM_HELD) else {})}})
     if claimed.matched_count != 1:
         raise CheckoutFeeUnavailable(subscription_id)
     claim = {"subscription_id": subscription_id, "token": token, "previous": previous, "deleted_item": None,
