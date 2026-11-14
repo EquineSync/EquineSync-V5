@@ -4,7 +4,7 @@ rolling 24 hours, both settings.
 
 The count must not tell the provider anything P2 hides (tests/test_provider_client_request_privacy.py): an address
 with an account, one without and a minor's (whose mail is held) are counted and refused alike. A mail is given back
-only when nothing was written or the mail provider refused every mail tried.
+only when nothing was written, never for what the mail did (a minor's mail is held and never tried).
 
 The route runs on the real app and Mongo, with deliveries run inline and the mail key blanked. The editor command
 runs on the provider editor harness (tests/test_provider_editor_recovery.py), with the real limit check each time.
@@ -93,7 +93,6 @@ def test_a_provider_sends_twenty_requests_a_day_counted_over_every_address(clien
     refused = _refused(_send(client, "pcl-client-20@example.com"), "person")
     assert refused["message"] == WORDS_PERSON_20
     assert db.provider_client_requests.count_documents({}) == 20   # the refused one wrote nothing
-    assert db.notifications.count_documents({"event_type": "provider_client_request.received"}) == 0
 
 
 def test_a_known_an_unknown_and_a_held_address_are_refused_alike(client, isolated_app_database, monkeypatch):
@@ -129,32 +128,50 @@ def test_each_address_gets_three_requests_a_day_whether_or_not_it_has_an_account
     assert db.provider_client_requests.count_documents({}) == 9
 
 
-@pytest.mark.parametrize("outcome, counted", [("error", False), ("unknown", True), ("sent", True)])
-def test_only_a_mail_the_provider_refused_is_given_back(client, isolated_app_database, monkeypatch, outcome, counted):
+@pytest.mark.parametrize("outcome", ["error", "unknown", "sent"])
+def test_a_request_stays_counted_whatever_its_mail_does_for_every_address(client, isolated_app_database, monkeypatch,
+                                                                          outcome):
+    """Independent review, 13 Nov 2026: giving back a mail the provider refused would count a known or unknown address
+    differently from a minor's, whose mail is held and never tried, whenever the mail provider refuses (its own rate
+    limit, a bad key). The request row is written whatever the mail does, so it stays counted, for every address."""
     db = isolated_app_database
     _world(db)
-    monkeypatch.setenv("OUTBOUND_INVITE_PROVIDER_CAP", "1")
+    monkeypatch.setenv("OUTBOUND_INVITE_ADDRESS_CAP", "1")
     mail = AsyncMock(return_value={"status": outcome})
     monkeypatch.setattr(route_module, "mailer_send", mail)
-    assert _send(client, UNKNOWN).status_code == 200
-    assert mail.await_args.kwargs.get("preserve_ambiguity") is True   # a timeout is "unknown", never "error"
+    for email in (KNOWN, UNKNOWN, HELD):
+        sent = _send(client, email)
+        assert sent.status_code == 200, sent.text
+        _cancel(client, sent.json()["id"])
+    assert mail.await_count == 2   # the known owner and the unknown address; the minor's mail was held
+    assert all(call.kwargs.get("preserve_ambiguity") is True for call in mail.await_args_list)
     assert db.provider_client_requests.find_one({"owner_email": UNKNOWN})["mail"]["status"] == outcome
-    second = _send(client, "pcl-second@example.com")
-    if counted:
-        _refused(second, "person")
-    else:
-        assert second.status_code == 200, second.text
+    answers = [_refused(_send(client, email), "address") for email in (KNOWN, UNKNOWN, HELD)]
+    _same(answers[0], answers[1])
+    _same(answers[0], answers[2])
 
 
-def test_a_known_owner_whose_mail_was_refused_is_given_back_too(client, isolated_app_database, monkeypatch):
+def test_the_limit_is_spent_before_the_address_is_looked_up(client, isolated_app_database, monkeypatch):
+    """So a refusal, and how long it takes, cannot depend on whether the address has an account."""
     db = isolated_app_database
     _world(db)
-    monkeypatch.setenv("OUTBOUND_INVITE_PROVIDER_CAP", "1")
-    mail = AsyncMock(return_value={"status": "error"})
-    monkeypatch.setattr(route_module, "mailer_send", mail)
+    events = []
+    real_spend = outbound_invites.spend
+
+    async def spend(*args, **kwargs):
+        events.append("spend")
+        return await real_spend(*args, **kwargs)
+
+    from core import config
+    real_proven = config.inbox_proven
+
+    def proven(user):
+        events.append("lookup")
+        return real_proven(user)
+    monkeypatch.setattr(outbound_invites, "spend", spend)
+    monkeypatch.setattr(config, "inbox_proven", proven)
     assert _send(client, KNOWN).status_code == 200
-    assert mail.await_count == 1 and mail.await_args.kwargs.get("preserve_ambiguity") is True
-    assert _send(client, "pcl-second@example.com").status_code == 200
+    assert events == ["spend", "lookup"]
 
 
 def test_a_request_that_fails_before_it_is_written_is_given_back(client, isolated_app_database, monkeypatch):

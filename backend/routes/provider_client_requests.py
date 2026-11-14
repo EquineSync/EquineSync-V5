@@ -97,19 +97,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await require_provider_capability(db, user, pcr.CAPABILITY, request=request,
                                           resource_type="provider_client_request", resource_id=resource_id)
 
-    async def _deliver(row: Dict[str, Any], owner: Optional[Dict[str, Any]], user, request: Request, now,
-                       claim: Optional[outbound_invites.Claim] = None) -> None:
+    async def _deliver(row: Dict[str, Any], owner: Optional[Dict[str, Any]], user, request: Request, now) -> None:
         """The inbox row and the mail for a new request. Mail is a courtesy; the inbox row (known owner) or the
         waiting request (unknown address) is the record, and the result is kept on the row for the owner side and
         platform staff, never shown to the provider (core/provider_client_requests.provider_view).
 
-        R1: ``claim`` is the request's one counted mail. It is given back only when every mail tried was refused by
-        the mail provider (``error``). A held recipient (no mail tried) and an ``unknown`` outcome stay counted, so the
-        count is the same for every address the provider types."""
+        R1: the request's counted mail is never given back here. A held recipient (a minor's address) tries no mail,
+        so giving back a mail the provider refused would count a known or unknown address differently from a held
+        one whenever the mail provider refuses (its own rate limit, a bad key), and the count would tell the provider
+        which address was a minor's. The request row is written whatever the mail does: the count is per request."""
         category_label = {"vet": "veterinarian", "farrier": "farrier"}.get(row["provider_category"], "care provider")
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
         mail: Dict[str, Any] = {"status": "not_sent", "deliveries": 0, "held": 0}
-        outcomes: List[str] = []
         try:
             if owner:
                 await notify_inbox(
@@ -137,7 +136,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         d["address"],
                         f"{row['provider_name']} would like to see your horse's records on EquineSync",
                         template="provider_client_request",
-                        preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
+                        preserve_ambiguity=True,   # a timeout after the provider took it is "unknown", never "error"
                         variables={
                             "owner_name": owner.get("full_name") or "there",
                             "provider_name": row["provider_name"],
@@ -149,7 +148,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     )
                     mail["deliveries"] += 1
                     mail["status"] = (sent or {}).get("status") or "sent"
-                    outcomes.append(mail["status"])
             else:
                 # Phase B: no account, so no user to resolve. A signup notice to
                 # an address, the same class as onboarding_invite; its template is
@@ -158,7 +156,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     row["owner_email"],
                     f"{row['provider_name']} invited you to EquineSync",
                     template="provider_client_request_signup",
-                    preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
+                    preserve_ambiguity=True,   # a timeout after the provider took it is "unknown", never "error"
                     variables={
                         "provider_name": row["provider_name"],
                         "category_label": category_label,
@@ -169,12 +167,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 )
                 mail["deliveries"] = 1
                 mail["status"] = (sent or {}).get("status") or "sent"
-                outcomes.append(mail["status"])
         except Exception as ex:
             mail.update({"status": "error", "error_class": type(ex).__name__})
-            outcomes.append("unknown")   # a failure part way through may follow a send: it stays counted
-        if outcomes and all(outcome == "error" for outcome in outcomes):
-            await outbound_invites.release(db, claim)   # the mail provider refused every mail: nothing went
         await db[pcr.COLLECTION].update_one({"id": row["id"]}, {"$set": {"mail": mail}})
 
     @router.post("/service-provider/client-requests")
@@ -186,7 +180,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         email = await pcr.check_can_send(db, user, body.email, now)
         # R1 (lead, 13 Nov 2026): the request's mail is counted before anything is written, against this provider's
         # own budgets (no barn: per provider and address, and per provider), before the address is looked up, so a
-        # refusal is the same for an address with an account and one without. Given back if nothing is written.
+        # refusal is the same for an address with an account and one without. Given back only if nothing is written
+        # (never for the mail's outcome: see _deliver).
         claim = await outbound_invites.spend(db, actor=user, barn_id=None, address=email, kind=KIND)
         try:
             owner = await db.users.find_one({"email": email}, {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1,
@@ -214,7 +209,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         # The inbox row and the mail go after the answer, so how long the provider waits does not depend on whether
         # the address has an account (or a guardian, or a held recipient).
-        await after_response(_deliver(row, owner, user, request, now, claim))
+        await after_response(_deliver(row, owner, user, request, now))
         return pcr.provider_view(row)
 
     @router.get("/service-provider/client-requests")
