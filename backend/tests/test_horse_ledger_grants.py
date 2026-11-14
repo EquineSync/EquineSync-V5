@@ -449,6 +449,116 @@ def test_a_removal_never_tells_the_facility_where_else_the_owner_stands(_quiet_a
     assert listed.status_code == 200 and "barn-elsewhere" not in listed.text, listed.text
 
 
+def _barn_ids(value) -> set:
+    """Every barn_id anywhere in an answer."""
+    if isinstance(value, dict):
+        return {v for k, v in value.items() if k == "barn_id"} | set().union(*(_barn_ids(v) for v in value.values()))
+    if isinstance(value, list):
+        return set().union(*(_barn_ids(v) for v in value)) if value else set()
+    return set()
+
+
+def _elsewhere(db):
+    db.account_memberships.rows.append({"id": "am-elsewhere", "user_id": "owner-dep", "account_type": "barn",
+                                        "barn_id": "barn-elsewhere", "membership_status": "active"})
+
+
+OLD_TEXT = "membership in another account (barn-elsewhere)"
+
+
+def _as_stored_before(db, removal_id):
+    """A request stored before #1473: the old basis, and a history entry carrying it."""
+    row = next(x for x in db[hlg.REMOVAL_COLLECTION].rows if x["id"] == removal_id)
+    row["account_standing"] = {"dependent_on_facility": False, "basis": OLD_TEXT, "remedy": None, "account": "barn-elsewhere"}
+    row["history"] = list(row.get("history") or []) + [{"event": "noted", "basis": OLD_TEXT}]
+
+
+def _names_no_other_barn(answer):
+    assert answer.status_code == 200, answer.text
+    assert "barn-elsewhere" not in answer.text and "another" not in answer.text
+    assert _barn_ids(answer.json()) <= {"barn-1"}
+
+
+@pytest.mark.parametrize("stored_before", [False, True])
+def test_approve_and_undo_answers_never_name_where_else_the_owner_stands(_quiet_audit, monkeypatch, stored_before):
+    from core import hlc_features
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.REMOVAL_UNDO)
+    db = _db()
+    _elsewhere(db)
+    made = _removal(db, MANAGER, horse="h-duke", target_user_id="trainer-1", reason="Leaving the barn")
+    _names_no_other_barn(made)
+    rid = made.json()["removal"]["id"]
+    if stored_before:
+        _as_stored_before(db, rid)
+    approved = _client(db, DEP_OWNER).post(f"/api/horses/h-duke/custodian-removals/{rid}/approve",
+                                           json={"successor_user_id": "trainer-2"})
+    _names_no_other_barn(approved)
+    assert approved.json()["removal"]["account_standing"] == {"dependent_on_facility": False, "basis": hlg.STANDING_APART,
+                                                              "remedy": None}
+    _names_no_other_barn(_client(db, DEP_OWNER).post(f"/api/horses/h-duke/custodian-removals/{rid}/undo"))
+    _names_no_other_barn(_client(db, MANAGER).get("/api/horses/h-duke/ledger-access"))
+
+
+@pytest.mark.parametrize("stored_before", [False, True])
+def test_a_cancel_answer_never_names_where_else_the_owner_stands(_quiet_audit, stored_before):
+    db = _db()
+    _elsewhere(db)
+    made = _removal(db, MANAGER, horse="h-duke", target_user_id="trainer-1", reason="Leaving the barn")
+    rid = made.json()["removal"]["id"]
+    if stored_before:
+        _as_stored_before(db, rid)
+    _names_no_other_barn(_client(db, DEP_OWNER).post(f"/api/horses/h-duke/custodian-removals/{rid}/cancel", json={}))
+
+
+def test_a_dependent_standing_passes_through_unchanged(_quiet_audit):
+    """Fail closed must not hide the one case the facility needs to read: the owner's access rests on it."""
+    db = _db()
+    made = _removal(db, MANAGER, horse="h-duke", target_user_id="trainer-1", reason="Leaving the barn")
+    row = made.json()["removal"]
+    want = {"dependent_on_facility": True, "basis": hlg.ONLY_THIS_FACILITY, "remedy": hlg.ACCOUNT_STANDING_REMEDY}
+    assert row["account_standing"] == want
+    refused = _client(db, DEP_OWNER).post(f"/api/horses/h-duke/custodian-removals/{row['id']}/approve",
+                                          json={"successor_user_id": "trainer-2"})
+    assert refused.status_code == 409
+    listed = _client(db, MANAGER).get("/api/horses/h-duke/ledger-access").json()
+    shown = next(r for r in listed["custodian_removals"] if r["id"] == row["id"])
+    assert shown["account_standing"] == want
+    assert [h.get("basis") for h in shown["history"] if h.get("event") == "blocked"] == [hlg.ONLY_THIS_FACILITY]
+
+
+def test_a_standalone_owner_reads_the_same_at_rest_and_in_the_view(_quiet_audit):
+    db = _db()
+    db.users.rows.append({"id": "owner-solo", "role": "horse_owner", "barn_id": None, "email": "solo@x.test", "full_name": "Sol"})
+    db.horses.rows.append({"id": "h-solo", "barn_id": "barn-1", "name": "Solo", "owner_id": "owner-solo", "trainer_id": "trainer-1"})
+    made = _removal(db, MANAGER, horse="h-solo", target_user_id="trainer-1", reason="Leaving the barn")
+    assert made.status_code == 200, made.text
+    rid = made.json()["removal"]["id"]
+    assert made.json()["removal"]["account_standing"]["basis"] == hlg.STANDING_APART
+    stored = next(x for x in db[hlg.REMOVAL_COLLECTION].rows if x["id"] == rid)
+    assert stored["account_standing"]["basis"] == hlg.STANDING_APART            # one constant at rest, too
+
+
+def test_the_listing_names_people_without_their_home_barn(_quiet_audit):
+    """_named gives a name and a role only: the barn's staff never read where a named person belongs."""
+    db = _db()
+    _elsewhere(db)
+    _grant(db, TRAINER, user_id="vet-1")
+    _removal(db, MANAGER, horse="h-duke", target_user_id="trainer-1", reason="Leaving the barn", successor_user_id="trainer-2")
+    for horse in ("h-bella", "h-duke"):
+        listed = _client(db, MANAGER).get(f"/api/horses/{horse}/ledger-access")
+        assert listed.status_code == 200, listed.text
+        body = listed.json()
+        assert _barn_ids(body) <= {"barn-1"} and "barn-elsewhere" not in listed.text
+        for removal in body["custodian_removals"]:
+            assert removal["account_standing"]["basis"] in (hlg.STANDING_APART, *hlg.DEPENDENT_BASES)
+            for who in (removal.get("target"), removal.get("successor")):
+                assert who is None or set(who) == {"full_name", "role"}
+        for grant in body["items"]:
+            assert grant.get("grantee") is None or "barn_id" not in grant["grantee"]
+    duke = _client(db, MANAGER).get("/api/horses/h-duke/ledger-access").json()["custodian_removals"][0]
+    assert duke["account_standing"]["basis"] == hlg.STANDING_APART
+
+
 def test_a_facility_dependent_owner_must_fix_account_standing_first(_quiet_audit):
     db = _db()
     r = _removal(db, DEP_OWNER, horse="h-duke", target_user_id="trainer-1", reason="Leaving the barn")

@@ -138,9 +138,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def _named(user_id: Optional[str]) -> Optional[Dict[str, Any]]:
         if not user_id:
             return None
-        who = await db.users.find_one({"id": user_id}, {"_id": 0, "full_name": 1, "role": 1, "barn_id": 1})
-        return {"full_name": (who or {}).get("full_name"), "role": (who or {}).get("role"),
-                "barn_id": (who or {}).get("barn_id")} if who else None
+        # A name and a role only: never the person's home barn, which would tell this barn where an outside trainer,
+        # or a manager here by membership, belongs (custodian_candidates' entry leaves it out the same way).
+        who = await db.users.find_one({"id": user_id}, {"_id": 0, "full_name": 1, "role": 1})
+        return {"full_name": who.get("full_name"), "role": who.get("role")} if who else None
 
     # ---- read for grantors -------------------------------------------------------------------
 
