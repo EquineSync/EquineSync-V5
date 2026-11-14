@@ -9,8 +9,8 @@ The rule is the read path's (core/active_barn.py), so nobody is told about what 
 home barn their home role decides; at another barn the person's first active row there decides, oldest first, and
 only by its own role (a person with two rows acts by the first, not whichever matches). account_id places a row only
 when it has no barn_id: a corrected row belongs to its barn_id (F-30-10). A row mirroring the home barn, or one whose
-role isn't active, doesn't count. A role-less first row tells nobody: the read path would fall back to the home role,
-a leniency that shouldn't widen a notice. Pending, suspended, rejected and ended accounts are never
+role isn't active, doesn't count. A role-less first row tells nobody and is no membership: the read path refuses it
+too, and never falls back to the home role (#1465). Pending, suspended, rejected and ended accounts are never
 included (principal_is_current), nor are a closed account or a suspended role, which that check lets through and
 care's missed-care notice never told (C79). Everyone is read: a cap here would silently leave people out.
 Self-contained on purpose: callers import it at call time, so harnesses that stub other core modules still load.
