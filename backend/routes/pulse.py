@@ -157,6 +157,19 @@ def _pulse_barn(user: Dict[str, Any], account_id: Optional[str]) -> Optional[str
     return None if in_private_workspace(user) else barn_id
 
 
+async def _left_this_barn(db, user: Dict[str, Any], barn_id: str) -> bool:
+    """With no selectable row for the active barn: whether a row for it says the person's place there ended, was
+    suspended or was rejected. No row at all (sign-up writes none until the startup backfill) is not that; such a
+    person still reads their barn under the request's role. A row can only narrow (CodeRabbit on #1467)."""
+    row = await db["account_memberships"].find_one({
+        "user_id": user.get("id"), "account_type": "facility",
+        "$or": [{"barn_id": barn_id}, {"account_id": barn_id}],
+        "$nor": [{"membership_status": {"$in": ["active", "pending_review"]},
+                  "role_status": {"$in": [None, "", "active"]}}],
+    }, {"_id": 0, "id": 1})
+    return bool(row)
+
+
 async def _resolve_visibility_policy_barn(db, user: Dict[str, Any], account_id: Optional[str] = None) -> str:
     # The request's active barn, under the role core.auth decided (lead, 13 Nov 2026): never another account's, and
     # never a barn a membership row names. A row for this barn, if there is one, can only narrow (its status).
@@ -167,6 +180,8 @@ async def _resolve_visibility_policy_barn(db, user: Dict[str, Any], account_id: 
     active = context.get("active_context") or {}
     if active and not is_facility_context(active):
         raise HTTPException(404, "Facility context not found.")
+    if not active and await _left_this_barn(db, user, barn_id):
+        raise HTTPException(403, "Barn visibility policy requires active facility membership.")
     _require_visibility_policy_manager({"role": user.get("role"),
                                         "membership_status": active.get("membership_status") or "active"})
     if await _facility_disabled(db, barn_id):
@@ -370,7 +385,7 @@ async def build_today_pulse(
         # the person is served as the ordinary member they also are.
         scope.update({"kind": "platform"})
         cards = await _build_platform_cards(db)
-    elif barn_id and not is_individual_owner_context(active):
+    elif barn_id and not is_individual_owner_context(active) and (active or not await _left_this_barn(db, user, barn_id)):
         if await _facility_disabled(db, barn_id):
             raise HTTPException(403, "Facility unavailable.")
         effective_role = _clean(user.get("role"))

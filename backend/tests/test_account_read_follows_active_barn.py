@@ -168,3 +168,19 @@ def test_a_row_for_the_active_barn_can_only_narrow_the_policy(client, isolated_a
                                        "account_type": "facility", "source": "invite", "role": "barn_manager",
                                        "role_status": "active", "membership_status": "pending_review"})
     assert client.get("/api/pulse/visibility-policy", headers=_h("mgr")).status_code == 403
+
+
+def test_an_ended_or_suspended_row_for_the_barn_is_not_the_same_as_no_row(client, isolated_app_database):
+    """CodeRabbit on #1467: with no selectable row, a person whose row for this barn ended or was suspended is refused
+    the policy and gets no facility pulse there; one with no row at all still reads it."""
+    db = isolated_app_database
+    _seed(db)
+    for status in ("ended", "suspended"):
+        db.account_memberships.delete_many({"id": "am_home_left"})
+        db.account_memberships.insert_one({"id": "am_home_left", "user_id": "mgr", "account_id": HOME, "barn_id": HOME,
+                                           "account_type": "facility", "source": "invite", "role": "barn_manager",
+                                           "role_status": "active", "membership_status": status})
+        assert client.get("/api/pulse/visibility-policy", headers=_h("mgr")).status_code == 403, status
+        assert client.put("/api/pulse/visibility-policy", headers=_h("mgr"), json={"mode": "community"}).status_code == 403
+        assert client.get("/api/pulse/today", headers=_h("mgr")).json()["scope"]["kind"] != "facility", status
+    assert db.barn_visibility_policies.count_documents({"barn_id": HOME}) == 0
