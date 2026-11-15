@@ -84,6 +84,8 @@ def test_off_every_route_answers_as_before(on_mongo, monkeypatch):
         made = await call(db, "mgr", "post", "/api/document-signatures/templates",
                           json={"document_type": "media_photo_release"})
         assert made.status_code == 200, made.text
+        assert "consent" not in made.json()
+        assert made.json()["required_for_roles"] == ["horse_owner", "parent", "rider"]
         stored = await db[TEMPLATES].find_one({"id": made.json()["id"]}, {"_id": 0})
         assert "consent" not in stored and stored["required_for_roles"] == ["horse_owner", "parent", "rider"]
     on_mongo(scenario)
@@ -148,7 +150,8 @@ def test_on_owners_and_managers_see_required_and_optional_apart(on_mongo, monkey
                                            "data": {"status": "sent", "form_name": "Arena rules"}})
         # A row that itself says "required" is still read by its type; a lease is required of no one.
         await db[REQUESTS].update_one({"id": "req-media"}, {"$set": {"consent": "required"}})
-        await db[REQUESTS].insert_one(request_row("req-lease", document_type="lease_agreement", updated_at="2026-10-30"))
+        await db[REQUESTS].insert_one(request_row("req-lease", document_type="lease_agreement",
+                                                  updated_at="2026-10-30"))
         owner = (await call(db, "owner")).json()
         assert owner["optional_consents"] is True
         rows = {doc["id"]: doc for doc in owner["documents"]}

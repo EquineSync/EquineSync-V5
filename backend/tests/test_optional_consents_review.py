@@ -42,7 +42,8 @@ def test_on_a_template_stored_with_media_release_required_is_read_as_optional(on
         [media] = result["optional_items"]
         assert media["document_type"] == "media_photo_release" and media["consent"] == "optional"
         # Never a "gap": not giving an optional consent is a choice, not something owed.
-        assert "finding" not in media and (media["state"], media["reason"]) == ("awaiting", "request_awaiting_completion")
+        assert "finding" not in media
+        assert (media["state"], media["reason"]) == ("awaiting", "request_awaiting_completion")
     on_mongo(scenario)
 
 
@@ -62,13 +63,14 @@ def test_on_saying_no_to_the_media_release_changes_nothing_that_is_required(on_m
                 for r in (declined, given, never_asked)]
         assert rest[0] == rest[1] == rest[2]
         assert declined["summary"] == {"required": 1, "matched": 1, "gaps": 0, "unsettled": 0, "with_uncertainty": 0}
-        assert [(i["state"], i["reason"]) for i in declined["optional_items"]] == [("not_given", "request_not_completed")]
+        assert [(i["state"], i["reason"]) for i in declined["optional_items"]] == [
+            ("not_given", "request_not_completed")]
         assert [i["state"] for i in given["optional_items"]] == ["given"]
         assert never_asked["optional_items"] == []
     on_mongo(scenario)
 
 
-def test_on_an_optional_type_is_listed_only_where_it_was_asked_or_once_required(on_mongo, monkeypatch):
+def test_on_an_optional_type_is_listed_only_where_it_was_asked(on_mongo, monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", ON)
 
     async def scenario(db):
@@ -84,4 +86,44 @@ def test_on_an_optional_type_is_listed_only_where_it_was_asked_or_once_required(
         assert (media["state"], media["consent"]) == ("given", "optional")
         assert result["items"] == [] and result["summary"] == {
             "required": 0, "matched": 0, "gaps": 0, "unsettled": 0, "with_uncertainty": 0}
+    on_mongo(scenario)
+
+
+# Each way an optional consent can stand, in its own words. Fixed dates against NOW (25 Oct 2026); no clock reads.
+STATE_CASES = [
+    ("lapsed: given more than the template's term ago",
+     [template("t-m", "media_photo_release", expires_after_days=365)],
+     [request("r-m", "t-m", "media_photo_release", "completed", provider_status_changed_at="2025-09-01T00:00:00Z")],
+     "lapsed", "completed_request_older_than_template_term"),
+    ("lapsed: given only on a version since replaced",
+     [template("t-m1", "media_photo_release", status="retired"), template("t-m2", "media_photo_release", version=2)],
+     [request("r-m", "t-m1", "media_photo_release", "completed")], "lapsed", "completed_only_on_superseded_version"),
+    ("awaiting: an open request past its own expiry date", [template("t-m", "media_photo_release")],
+     [request("r-m", "t-m", "media_photo_release", "sent", expires_at="2026-10-01T00:00:00+00:00")],
+     "awaiting", "request_past_its_expiry_date"),
+    ("awaiting: an open request on a version since replaced",
+     [template("t-m1", "media_photo_release", status="retired"), template("t-m2", "media_photo_release", version=2)],
+     [request("r-m", "t-m1", "media_photo_release", "sent")], "awaiting", "no_request"),
+    ("not_given: a request on a version since replaced that ended",
+     [template("t-m1", "media_photo_release", status="retired"), template("t-m2", "media_photo_release", version=2)],
+     [request("r-m", "t-m1", "media_photo_release", "voided")], "not_given", "no_request"),
+    ("unsettled: given on a template whose version is unknown", [template("t-m", "media_photo_release", version=2)],
+     [request("r-m", "t-gone", "media_photo_release", "completed")], "unsettled",
+     "completed_on_template_of_unknown_version"),
+]
+
+
+def test_on_each_way_an_optional_consent_stands_has_its_own_word(on_mongo, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db):
+        for label, templates, requests, state, reason in STATE_CASES:
+            await db.document_templates.delete_many({})
+            await db.document_requests.delete_many({})
+            await db.document_templates.insert_many([dict(t) for t in templates])
+            await db.document_requests.insert_many([dict(r) for r in requests])
+            result = await run_review(db)
+            [media] = result["optional_items"]
+            assert (media["state"], media["reason"]) == (state, reason), label
+            assert result["items"] == [] and result["summary"]["required"] == 0, label
     on_mongo(scenario)

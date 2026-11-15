@@ -116,15 +116,29 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
     return {**item, "finding": "gap", "reason": "no_request"}
 
 
-# How an optional consent stands, in its own words (FF-30-R002): never "gap", which means something owed.
-OPTIONAL_AWAITING = frozenset({"request_awaiting_completion", "request_past_its_expiry_date"})
+# How an optional consent stands, in its own words (FF-30-R002), never "gap", which means something owed:
+# given; awaiting (a request is still open); lapsed (it was given, but on a version or term that is no longer
+# current); not_given (every request ended without it); unsettled (the records cannot decide).
+OPTIONAL_STATES = {
+    "request_awaiting_completion": "awaiting",
+    "request_past_its_expiry_date": "awaiting",
+    "completed_request_older_than_template_term": "lapsed",
+    "completed_only_on_superseded_version": "lapsed",
+    "request_not_completed": "not_given",
+}
 
 
-def _optional_item(item: Dict[str, Any]) -> Dict[str, Any]:
+def _optional_item(item: Dict[str, Any], requests: List[Dict[str, Any]]) -> Dict[str, Any]:
     finding = item.pop("finding")
-    state = {"match": "given", "unsettled": "unsettled"}.get(finding)
-    if state is None:
-        state = "awaiting" if item.get("reason") in OPTIONAL_AWAITING else "not_given"
+    if finding == "match":
+        state = "given"
+    elif finding == "unsettled":
+        state = "unsettled"
+    elif item.get("reason") in OPTIONAL_STATES:
+        state = OPTIONAL_STATES[item["reason"]]
+    else:
+        # "no_request" here means every request was made on a template version that is no longer current.
+        state = "awaiting" if any(_status(r) in PENDING for r in requests) else "not_given"
     return {**item, "consent": "optional", "state": state}
 
 
@@ -162,7 +176,7 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
         for key in sorted(k for k in current if optional_consents.is_optional(k)):
             mine = [r for r in requests if r.get("document_type") == key]
             if mine:
-                optional_items.append(_optional_item(match(current[key], mine, versions, minor_status, now)))
+                optional_items.append(_optional_item(match(current[key], mine, versions, minor_status, now), mine))
         required = {key: rows for key, rows in required.items() if not optional_consents.is_optional(key)}
     items = []
     for key in sorted(required):
