@@ -195,7 +195,12 @@ async def _holds_data(db, subject_user_id: str, data_type: str) -> bool:
     """Whether readings of this type collected for the person may still be stored."""
     if data_type == "workout":
         return bool(await db[SESSIONS].find_one({"user_id": subject_user_id}, {"_id": 1}))
-    return bool(await db[SAMPLES].find_one({"user_id": subject_user_id, "data_type": data_type}, {"_id": 1}))
+    if await db[SAMPLES].find_one({"user_id": subject_user_id, "data_type": data_type}, {"_id": 1}):
+        return True
+    # Figures a confirmed ride copied from these readings are this type's data too (FF-48-R005): while any remain,
+    # the grant that authorized them is still relied on and its retention clock does not start.
+    return bool(await db[SESSIONS].find_one({"user_id": subject_user_id,
+                                             f"confirmed_ride.values.{data_type}": {"$exists": True}}, {"_id": 1}))
 
 
 async def _stamp_retention_from(db, key: Dict[str, Any], *, at: str) -> None:
@@ -337,9 +342,12 @@ def _permissions(session: Dict[str, Any]) -> Dict[str, Any]:
     """The latest status the device reported for each type, and every report in order. Separate from consent: a
     permission is what iOS lets the app read; consent is what the rider agreed EquineSync may store."""
     latest: Dict[str, Dict[str, Any]] = {}
-    for report in session.get("source_permissions") or []:
+    for report in session.get("source_permissions") or []:  # arrival order
         for data_type, status in report["statuses"].items():
-            latest[data_type] = {"status": status, "reported_at": report["reported_at"]}
+            # By when the device reported it, not when it arrived: a delayed older report never replaces a newer
+            # one. Equal times: the later arrival wins.
+            if data_type not in latest or report["reported_at"] >= latest[data_type]["reported_at"]:
+                latest[data_type] = {"status": status, "reported_at": report["reported_at"]}
     return {"latest": latest, "reports": list(session.get("source_permissions") or [])}
 
 
@@ -726,9 +734,14 @@ async def confirm_ride(db, person, session_id: str, *, request_id: str, version:
     session = await own_session(db, person, session_id)
     prior = session.get("confirmed_ride") or {}
     if prior.get("request_id") == request_id:
-        if prior.get("draft_version") == version:
-            return {"confirmed_ride": prior, "label": CONFIRMED_RIDE_LABEL}  # exact replay
-        fail("rider_health_request_conflict", "This request id was used for a different confirmation.")
+        if prior.get("draft_version") != version:
+            fail("rider_health_request_conflict", "This request id was used for a different confirmation.")
+        # Exact replay. A failure between the earlier write and its recheck (a database error, a restart) may have
+        # left a deleted type's figures: take those back now. Readings only, not consent: a revoke after confirming
+        # keeps the figures (lead, 15 Nov 2026).
+        await _take_back(db, person, session_id, request_id, sorted(set(prior.get("values") or {}) & SAMPLE_TYPES),
+                         check_consent=False)
+        return await _stored_confirmation(db, person, session_id)
     await require_consent(db, person["id"], ["workout"])
     draft = await ride_draft(db, person, session_id)
     if draft["version"] != version:
@@ -749,21 +762,36 @@ async def confirm_ride(db, person, session_id: str, *, request_id: str, version:
     # A deletion or a revoke that landed during the confirmation wins, as in add_samples: a deletion never changes
     # updated_at, so the guard above cannot see it. Recheck each copied type now and take back any whose consent is
     # no longer in force or whose readings in this session are gone.
-    copied = sorted(set(values) & SAMPLE_TYPES)
-    if copied:
-        still = {c["data_type"] for c in await consent_states(db, person["id"]) if c["effective"]}
-        gone = [t for t in copied if t not in still
-                or not await db[SAMPLES].find_one({"user_id": person["id"], "session_id": session_id,
-                                                   "data_type": t}, {"_id": 1})]
-        if gone:
-            await db[SESSIONS].update_one(
-                {"id": session_id, "user_id": person["id"], "confirmed_ride.request_id": request_id},
-                {"$unset": {f"confirmed_ride.values.{t}": "" for t in gone},
-                 "$addToSet": {"confirmed_ride.left_out": {"$each": gone}}})
-            stored = (await own_session(db, person, session_id)).get("confirmed_ride") or {}
-            if stored.get("request_id") == request_id:
-                confirmed = stored
-    return {"confirmed_ride": confirmed, "label": CONFIRMED_RIDE_LABEL}
+    await _take_back(db, person, session_id, request_id, sorted(set(values) & SAMPLE_TYPES), check_consent=True)
+    return await _stored_confirmation(db, person, session_id)
+
+
+async def _take_back(db, person, session_id: str, request_id: str, types: List[str], *, check_consent: bool) -> None:
+    """Unset from this confirmation the copied types whose readings in this session are gone (and, with
+    ``check_consent``, whose consent is no longer in force), recording them in ``left_out``. Pinned to the request
+    id, so a newer confirmation is never touched."""
+    if not types:
+        return
+    still = ({c["data_type"] for c in await consent_states(db, person["id"]) if c["effective"]}
+             if check_consent else set(types))
+    gone = [t for t in types if t not in still
+            or not await db[SAMPLES].find_one({"user_id": person["id"], "session_id": session_id, "data_type": t},
+                                              {"_id": 1})]
+    if gone:
+        await db[SESSIONS].update_one(
+            {"id": session_id, "user_id": person["id"], "confirmed_ride.request_id": request_id},
+            {"$unset": {f"confirmed_ride.values.{t}": "" for t in gone},
+             "$addToSet": {"confirmed_ride.left_out": {"$each": gone}}})
+
+
+async def _stored_confirmation(db, person, session_id: str) -> Dict[str, Any]:
+    """What is stored now, which may be a newer confirmation. A ride deleted while it was being saved answers 410:
+    nothing of it is kept."""
+    row = await db[SESSIONS].find_one({"id": session_id, "user_id": person["id"]}, {"_id": 0, "confirmed_ride": 1})
+    if not row:
+        fail("rider_health_session_deleted", "This ride was deleted while it was being saved. Nothing of it is kept.",
+             410)
+    return {"confirmed_ride": row.get("confirmed_ride"), "label": CONFIRMED_RIDE_LABEL}
 
 async def delete_data(db, person, *, request_id: str, data_types: List[str]) -> Dict[str, Any]:
     """Explicit deletion. Sample types delete their samples; workout deletes

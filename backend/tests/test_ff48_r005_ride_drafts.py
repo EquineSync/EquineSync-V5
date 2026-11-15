@@ -505,6 +505,123 @@ def test_another_rider_cannot_correct_or_report_on_a_session_that_is_not_theirs(
     run(go())
 
 
+def _on_call(monkeypatch, actions):
+    """Wrap rh.consent_states: before returning call N, run actions[N] (an awaitable factory); a factory may raise."""
+    original, calls = rh.consent_states, []
+
+    async def wrapped(db, user_id):
+        result = await original(db, user_id)
+        calls.append(True)
+        action = actions.get(len(calls))
+        if action:
+            await action()
+        return result
+    monkeypatch.setattr(rh, "consent_states", wrapped)
+    return lambda: monkeypatch.setattr(rh, "consent_states", original)
+
+
+def test_a_failure_between_the_write_and_its_recheck_is_repaired_by_the_replay(monkeypatch):
+    # Lead's review (15 Nov 2026): a deletion lands after the confirmation's consent read, then the process fails
+    # before the recheck. The figures are written; the exact replay must take them back.
+    import pytest
+
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                me = await rh.own_account(h.db, ADULT)
+
+                async def delete_heart_rate():
+                    await rh.delete_data(h.db, me, request_id="crash_delete_hr", data_types=["heart_rate"])
+
+                async def crash():
+                    raise RuntimeError("synthetic failure before the recheck")
+                restore = _on_call(monkeypatch, {2: delete_heart_rate, 3: crash})
+                with pytest.raises(RuntimeError):
+                    await _confirm(h, sid, version)
+                stored = (await h.db[rh.SESSIONS].find_one({"id": sid}))["confirmed_ride"]["values"]
+                assert "heart_rate" in stored, "the failure left the deleted figures written"
+                assert await rh._holds_data(h.db, ADULT["id"], "heart_rate"), "so the type is still stored"
+                restore()
+                again = await _confirm(h, sid, version)
+                assert again.status_code == 200, again.text
+                ride = again.json()["confirmed_ride"]
+                assert "heart_rate" not in ride["values"] and "heart_rate" in ride["left_out"]
+                export = await rh.export_for_account(h.db, ADULT["id"])
+                assert "heart_rate" not in export["sessions"][0]["confirmed_ride"]["values"]
+                assert not await rh._holds_data(h.db, ADULT["id"], "heart_rate")
+    run(go())
+
+
+def test_confirmed_figures_count_as_stored_for_the_ledgers_retention_clock():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                await h.db[rh.SAMPLES].delete_many({"user_id": ADULT["id"], "data_type": "heart_rate"})
+                assert not await rh._holds_data(h.db, ADULT["id"], "heart_rate")
+                await h.db[rh.SESSIONS].update_one({"id": sid}, {"$set": {"confirmed_ride": {
+                    "request_id": "seeded_conf_01", "values": {"heart_rate": {"count": 2}}}}})
+                assert await rh._holds_data(h.db, ADULT["id"], "heart_rate")
+    run(go())
+
+
+def test_a_ride_deleted_while_being_saved_answers_410_not_a_saved_ride(monkeypatch):
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                me = await rh.own_account(h.db, ADULT)
+
+                async def delete_rides():
+                    await rh.delete_data(h.db, me, request_id="race_delete_wk1", data_types=["workout"])
+                _on_call(monkeypatch, {3: delete_rides})
+                gone = await _confirm(h, sid, version)
+                assert gone.status_code == 410 and gone.json()["detail"]["code"] == "rider_health_session_deleted"
+                assert await h.db[rh.SESSIONS].count_documents({"user_id": ADULT["id"]}) == 0
+    run(go())
+
+
+def test_a_type_revoked_before_the_confirmation_is_never_written_even_if_the_recheck_never_runs(monkeypatch):
+    # Mutant M03 (15 Nov 2026): the post-write recheck hid a missing pre-write consent filter. With a failure before
+    # the recheck, only the filter keeps a revoked type's figures from being written at all.
+    import pytest
+
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                await h.grant("heart_rate", action="revoke", version=None)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+
+                async def crash():
+                    raise RuntimeError("synthetic failure before the recheck")
+                _on_call(monkeypatch, {3: crash})
+                with pytest.raises(RuntimeError):
+                    await _confirm(h, sid, version)
+                stored = (await h.db[rh.SESSIONS].find_one({"id": sid}))["confirmed_ride"]
+                assert "heart_rate" not in stored["values"] and stored["left_out"] == ["heart_rate"]
+    run(go())
+
+
+def test_a_delayed_older_permission_report_never_replaces_a_newer_one():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                url = f"/api/rider-health/sessions/{sid}/source-permissions"
+                await h.http.post(url, json={"reported_at": END, "statuses": {"heart_rate": "granted"}})
+                late = await h.http.post(url, json={"reported_at": START, "statuses": {"heart_rate": "denied"}})
+                latest = late.json()["session"]["source_permissions"]["latest"]
+                assert latest["heart_rate"] == {"status": "granted", "reported_at": END}
+                assert len(late.json()["session"]["source_permissions"]["reports"]) == 2, "both kept in history"
+                tie = await h.http.post(url, json={"reported_at": END, "statuses": {"heart_rate": "not_determined"}})
+                assert tie.json()["session"]["source_permissions"]["latest"]["heart_rate"]["status"] == "not_determined"
+    run(go())
+
+
 def test_no_model_provider_is_reachable_from_the_rider_health_store():
     # The ride draft is arithmetic over the rider's own readings: the module imports no AI client at all.
     source = (Path(rh.__file__)).read_text()
