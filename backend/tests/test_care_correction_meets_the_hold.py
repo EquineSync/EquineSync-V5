@@ -208,3 +208,29 @@ def test_voiding_and_recording_again_as_done_is_held(client, on, db):
     assert r.status_code == 200, r.text
     again = record(client, "done", "corr-done-0003")
     assert again.status_code == 409 and again.json()["detail"]["code"] == "instruction_review_required", again.text
+
+
+def test_a_correction_to_done_on_a_task_a_merge_moved_is_held_on_the_old_profile(client, on, db, monkeypatch):
+    """Design B (#1468): a task moved off profile S still follows S's urgent change. The correction reads the task
+    with its stored _id, so correcting the moved task to done meets S's hold, as completing it would."""
+    from core import hlc_features
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.MERGE_MOVES_RECORDS)
+    db.horses.insert_one({"id": "h_kept", "barn_id": BARN, "name": "juniper", "status": "active"})
+    db.horse_care_profiles.insert_one({"id": "hcp_kept", "horse_id": "h_kept", "barn_id": BARN,
+                                       "feeding": {"grain_feed_type": "Timothy", "amount": "1 qt"}})
+    change(client)                                                    # urgent, on S (h_c)
+    version = client.get("/api/horses/h_kept/merge-preview?source_horse_id=h_c", headers=h("mgr_c")).json()["version"]
+    r = client.post("/api/horses/h_kept/merge", headers=h("mgr_c"),
+                    json={"source_horse_id": "h_c", "reason": "Entered twice", "preview_version": version,
+                          "urgent_change_read": True})
+    assert r.status_code == 200, r.text
+    run_id = r.json()["run"]["id"]
+    for _ in range(20):
+        if client.post(f"/api/horses/h_kept/merge-runs/{run_id}/continue", headers=h("mgr_c")).json()["state"] != "running":
+            break
+    assert db.tasks.find_one({"id": "t_c"})["linked_horse_ids"] == ["h_kept"]   # the task moved
+    skipped = record(client, "skipped", "corr-skip-0009")
+    assert skipped.status_code == 200, skipped.text
+    status, body = correct(db, skipped.json()["completion"]["id"], "done")
+    assert status == 409 and body["detail"]["code"] == "instruction_review_required", body
+    assert body["detail"]["horse_ids"] == ["h_c"]
