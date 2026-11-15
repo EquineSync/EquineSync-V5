@@ -351,6 +351,28 @@ def test_last_representative_rule_freezes_the_practice_to_restricted(monkeypatch
 # Membership status rules
 # ---------------------------------------------------------------------------
 
+def test_an_invitation_answers_the_same_for_no_account_and_an_account_that_is_not_a_provider(monkeypatch):
+    """Lead's ruling, 13 Nov 2026: a 404 for no account and a 409 for a non-provider account told a practice manager
+    whether any address they typed had an EquineSync account. Both now get one 404 with the same words."""
+    _on(monkeypatch)
+    db = _DB()
+    rider = {"id": "rider-1", "role": "horse_owner", "barn_id": "barn-1", "email": "rider@example.test",
+             "full_name": "Riley Rider"}
+    _seed_users(db, VET, rider)
+    pid = _create(db)
+    owner = _client(build_practice_router, VET, db)
+    members = f"/api/service-provider/practices/{pid}/members"
+    by_email = [owner.post(members, json={"email": email, "role": "billing"})
+                for email in ("nobody@example.test", "RIDER@example.test")]
+    by_id = [owner.post(members, json={"user_id": uid, "role": "billing"}) for uid in ("no-such-user", rider["id"])]
+    for no_account, not_a_provider in (by_email, by_id):
+        assert (no_account.status_code, no_account.json()) == (not_a_provider.status_code, not_a_provider.json())
+        assert no_account.status_code == 404
+        assert no_account.json() == {"detail": "No provider account matches that invitation"}
+    assert [m["user_id"] for m in db.provider_practice_memberships.rows] == [VET["id"]]   # nobody invited
+    assert not [n for n in db.notifications.rows if n.get("user_id") == rider["id"]]
+
+
 def test_membership_status_rules(monkeypatch):
     """Required: membership status rules. invited -> active only by the
     invitee; managers suspend/reactivate/re-role/remove; members leave; the
@@ -365,7 +387,7 @@ def test_membership_status_rules(monkeypatch):
 
     # Invitations: manager only, provider users only, never the representative role.
     assert _invite(db, pid, VET2, by=VET2).status_code == 403
-    assert _invite(db, pid, OWNER).status_code == 409
+    assert _invite(db, pid, OWNER).status_code == 404   # the same answer as no account at all
     assert _client(build_practice_router, VET, db).post(
         f"/api/service-provider/practices/{pid}/members", json={"user_id": "vet-2", "role": "authorized_representative"}
     ).status_code == 422

@@ -567,16 +567,46 @@ def test_row_nothing_and_plan_the_plan_comes_across_and_starts_this_horses_histo
     assert db.care_instruction_changes.find_one({"horse_id": "h_main"})["source"] == "merge_care_plan"
 
 
-def test_a_superseded_urgent_change_does_not_make_the_brought_across_change_urgent(client, isolated_app_database):
+@pytest.mark.parametrize("groom_read_it", [False, True])
+def test_a_superseded_urgent_change_is_urgent_across_only_while_care_still_holds_someone_for_it(client, isolated_app_database, groom_read_it):
+    """The lead's ruling (13 Nov): the brought-across change is urgent by the same definition as the tick
+    (care_instruction_reviews.urgent_change_held): the other profile's current change is urgent, or a routine one
+    superseded an urgent one that a worker there has not read. Once the groom has read it, nobody is held."""
     db = isolated_app_database
     _seed(db)
     r = client.post("/api/horse-ledger/h_dup/care-plan-changes", headers=_headers("cpu_mgr", "barn_manager"),
                     json={"reason": "Colic watch", "sections": {"feeding": {"soaking": True}}, "urgent": True})
     assert r.status_code == 200, r.text
+    if groom_read_it:
+        version = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})["version"]
+        async def review():   # Care's own review (its routes are mounted only when reviews are on at boot)
+            from motor.motor_asyncio import AsyncIOMotorClient
+            motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+            try:
+                return await cir.review(motor[db.name], {"id": "cpu_groom", "role": "groom", "barn_id": BARN}, BARN, "h_dup", version)
+            finally:
+                motor.close()
+        assert asyncio.run(review())["review"]["status"] == "reviewed"
     _change(client, "h_dup", "3 qt")                                     # a later, routine change is the current one
     _stall_rest(client, "h_main")
     _merge(client, _preview(client)["version"])
-    assert db.care_instruction_changes.find_one({"horse_id": "h_main", "source": "merge_care_plan"})["urgent"] is False
+    brought = db.care_instruction_changes.find_one({"horse_id": "h_main", "source": "merge_care_plan"})
+    assert brought["urgent"] is (not groom_read_it)
+
+
+def test_the_brought_across_change_is_urgent_whenever_care_holds_someone_even_with_no_urgent_change_found(client, isolated_app_database):
+    """urgent_change_held's fallback (correction A): someone is held but no urgent change is found in the stay, so it
+    returns the current, routine change, carried. The brought-across change follows the tick: urgent (independent
+    review of 8d507c40)."""
+    db = isolated_app_database
+    _seed(db)
+    _change(client, "h_dup", "3 qt")                                     # routine only
+    current = db.care_instruction_changes.find_one({"horse_id": "h_dup"}, sort=[("version", -1)])
+    db.care_instruction_reviews.update_one({"horse_id": "h_dup", "worker_id": "cpu_groom", "version": current["version"]},
+                                           {"$set": {"urgent": True}})      # held, with no urgent change to name
+    _stall_rest(client, "h_main")
+    _merge(client, _preview(client)["version"])
+    assert db.care_instruction_changes.find_one({"horse_id": "h_main", "source": "merge_care_plan"})["urgent"] is True
 
 
 def test_two_workers_recording_at_once_record_one_change(client, isolated_app_database, monkeypatch):
@@ -672,3 +702,63 @@ def test_a_store_that_cannot_build_the_cross_barn_backstop_still_takes_care_chan
     _change(client, "h_dup", "3 qt")                                     # recorded, with the index build failing
     names = [i["name"] for i in db.care_instruction_changes.list_indexes()]
     assert "cic_merge_once_any_barn" not in names and "cic_merge_once" in names
+
+
+def _between_the_read_and_the_write(monkeypatch, disturb):
+    """Run ``disturb`` once, after the unit's decision and rows are read and before its transaction writes: the run's
+    commit for the care unit only (horse_merge_run._move_unit), never another collection's."""
+    real = run_module._commit
+    done = []
+
+    async def commit(db_, apply):
+        if "_move_unit" in getattr(apply, "__qualname__", "") and not done:
+            done.append(True)
+            await disturb(db_)
+        return await real(db_, apply)
+    monkeypatch.setattr(run_module, "_commit", commit)
+    return done
+
+
+def test_a_plan_the_kept_horse_gains_while_only_the_plan_moves_keeps_the_unit_whole(client, isolated_app_database, monkeypatch):
+    """The transaction's own check (mutant C9, the lead 13 Nov): the kept horse has only a history, so the other plan
+    moves alone; a plan written on the kept horse after the read is seen inside the transaction and every row stays,
+    for that reason, not the unique index's."""
+    db = isolated_app_database
+    _seed(db)
+    _change(client, "h_dup", "3 qt")
+    _stall_rest(client, "h_main")                                  # a head, no plan: the plan moves without its head
+    preview = _preview(client)
+    assert preview["care_plan_comes_across"] is True
+
+    async def gain_a_plan(db_):
+        await db_.horse_care_profiles.insert_one({"id": "hcp_gained", "horse_id": "h_main", "barn_id": BARN,
+                                                  "feeding": {"amount": "5 qt"}})
+    done = _between_the_read_and_the_write(monkeypatch, gain_a_plan)
+    run = _merge(client, preview["version"])
+    assert done and run["state"] == "completed_with_items_left", run
+    assert db.horse_care_profiles.find_one({"id": "hcp_dup"})["horse_id"] == "h_dup"
+    assert db.horse_care_profiles.find_one({"id": "hcp_gained"})["horse_id"] == "h_main"
+    left = list(db.horse_merge_move_items.find({"state": "left", "collection": "horse_care_profiles"}, {"_id": 0, "reason": 1}))
+    assert [r["reason"] for r in left] == ["the kept horse gained its own care plan while this one moved"]
+    assert db.care_instruction_changes.count_documents({"source": "merge_care_plan"}) == 0
+
+
+def test_a_row_of_the_unit_changed_while_it_moves_keeps_the_unit_whole(client, isolated_app_database, monkeypatch):
+    """The transaction's write count (mutant C10): a change of the history reassigned after the rows were read means
+    part of the unit changed, so nothing of it moves and every row is journalled left with why."""
+    db = isolated_app_database
+    _seed(db)
+    _change(client, "h_dup", "3 qt")                               # the kept horse has neither: plan and history move
+    preview = _preview(client)
+    change = db.care_instruction_changes.find_one({"horse_id": "h_dup"})
+
+    async def reassign(db_):
+        await db_.care_instruction_changes.update_one({"_id": change["_id"]}, {"$set": {"horse_id": "h_elsewhere"}})
+    done = _between_the_read_and_the_write(monkeypatch, reassign)
+    run = _merge(client, preview["version"])
+    assert done and run["state"] == "completed_with_items_left", run
+    assert db.horse_care_profiles.find_one({"id": "hcp_dup"})["horse_id"] == "h_dup"
+    assert db.care_instruction_heads.count_documents({"horse_id": "h_dup"}) == 1
+    left = list(db.horse_merge_move_items.find({"state": "left", "collection": {"$in": list(PAIR)}}, {"_id": 0, "reason": 1}))
+    assert left and {r["reason"] for r in left} == {"part of it changed while it was moving"}
+    assert db.horse_merge_move_items.count_documents({"state": "moved", "collection": {"$in": list(PAIR)}}) == 0

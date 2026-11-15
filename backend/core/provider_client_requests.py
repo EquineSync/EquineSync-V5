@@ -127,14 +127,21 @@ def declined_summary(row: Dict[str, Any]) -> str:
 
 
 DUPLICATE_MESSAGE = "You already have a pending request with this client."
+NOT_WRITTEN_MESSAGE = "This request was not saved. Send it again."
 OWN_ADDRESS_MESSAGE = "That is your own address."
+
+
+class RequestNotWritten(Exception):
+    """The request's insert met a duplicate key: its id was taken by an earlier row, so this request wrote nothing
+    (routes/provider_client_requests.create_request has already given its mail count back). The editor reads it as
+    nothing saved (core/provider_editor_commands.register_create); the earlier row is not this request."""
 
 
 async def check_can_send(db, provider: Dict[str, Any], email: str, now: Optional[datetime] = None) -> str:
     """Refuse a request this provider may not send, the same way for every address: their own address (422), or a
     live pending request to the same address (409). Reads only this provider's own rows, never whether the address
-    has an account. Returns the normalised address. (A cap on mail to typed addresses comes from the shared
-    outbound-invite limiter, wired here once it lands; the lead, 12 Nov 2026.)"""
+    has an account. Returns the normalised address. The cap on mail to typed addresses is the shared outbound-invite
+    limiter (core/outbound_invites), spent by the route after this check."""
     current = now or now_utc()
     email = (email or "").strip().lower()
     if email == (provider.get("email") or "").strip().lower():

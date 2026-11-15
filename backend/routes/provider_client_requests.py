@@ -26,8 +26,10 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, EmailStr, Field
+from pymongo.errors import DuplicateKeyError
 
 from core import audit
+from core import outbound_invites
 from core import provider_client_requests as pcr
 from core import provider_features
 from core.provider_access import is_provider_user
@@ -52,6 +54,9 @@ class DecisionIn(BaseModel):
 
 
 logger = logging.getLogger(__name__)
+
+# R1: the shared outbound-invite limiter's kind for a provider's client request (core/outbound_invites.KINDS).
+KIND = "provider_client_request"
 
 # Deliveries started by a create and not yet finished. A reference is held so a running delivery is not collected.
 _PENDING: set = set()
@@ -96,7 +101,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def _deliver(row: Dict[str, Any], owner: Optional[Dict[str, Any]], user, request: Request, now) -> None:
         """The inbox row and the mail for a new request. Mail is a courtesy; the inbox row (known owner) or the
         waiting request (unknown address) is the record, and the result is kept on the row for the owner side and
-        platform staff, never shown to the provider (core/provider_client_requests.provider_view)."""
+        platform staff, never shown to the provider (core/provider_client_requests.provider_view).
+
+        R1: the request's counted mail is never given back here. A held recipient (a minor's address) tries no mail,
+        so giving back a mail the provider refused would count a known or unknown address differently from a held
+        one whenever the mail provider refuses (its own rate limit, a bad key), and the count would tell the provider
+        which address was a minor's. The request row is written whatever the mail does: the count is per request."""
         category_label = {"vet": "veterinarian", "farrier": "farrier"}.get(row["provider_category"], "care provider")
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
         mail: Dict[str, Any] = {"status": "not_sent", "deliveries": 0, "held": 0}
@@ -127,6 +137,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         d["address"],
                         f"{row['provider_name']} would like to see your horse's records on EquineSync",
                         template="provider_client_request",
+                        preserve_ambiguity=True,   # a timeout after the provider took it is "unknown", never "error"
                         variables={
                             "owner_name": owner.get("full_name") or "there",
                             "provider_name": row["provider_name"],
@@ -146,6 +157,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     row["owner_email"],
                     f"{row['provider_name']} invited you to EquineSync",
                     template="provider_client_request_signup",
+                    preserve_ambiguity=True,   # a timeout after the provider took it is "unknown", never "error"
                     variables={
                         "provider_name": row["provider_name"],
                         "category_label": category_label,
@@ -167,20 +179,36 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # P2 (lead, 12 Nov 2026): every refusal reads only this provider's own rows, so it is the same for an address
         # with an account and one without.
         email = await pcr.check_can_send(db, user, body.email, now)
-        owner = await db.users.find_one({"email": email}, {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1,
-                                                           "email_verified": 1})
-        from core.config import inbox_proven
-        if owner and not inbox_proven(owner):
-            owner = None   # an account that hasn't verified this email: the request waits for whoever verifies it
-        if owner:
-            owner.pop("email_verified", None)
-        # Phase B (FD-2026-09-28-38 item 3): a client not yet on EquineSync gets a
-        # request that waits for them and an email with a signup link; the request
-        # attaches to their account when they sign up with this email.
-        row = pcr.new_request(provider=user, owner=owner or {"email": email}, message=body.message, now=now)
-        from core.provider_editor_commands import stamp
-        stamp(row)
-        await db[pcr.COLLECTION].insert_one(dict(row))
+        # R1 (lead, 13 Nov 2026): the request's mail is counted before anything is written, against this provider's
+        # own budgets (no barn: per provider and address, and per provider), before the address is looked up, so a
+        # refusal is the same for an address with an account and one without. Given back only when the request is
+        # known not to have been written: a failure before the insert, or an insert refused as a duplicate key. Any
+        # other insert failure may have written the row, so it stays counted; never for the mail's outcome (_deliver).
+        claim = await outbound_invites.spend(db, actor=user, barn_id=None, address=email, kind=KIND)
+        try:
+            owner = await db.users.find_one({"email": email}, {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1,
+                                                               "email_verified": 1})
+            from core.config import inbox_proven
+            if owner and not inbox_proven(owner):
+                owner = None   # an account that hasn't verified this email: the request waits for whoever verifies it
+            if owner:
+                owner.pop("email_verified", None)
+            # Phase B (FD-2026-09-28-38 item 3): a client not yet on EquineSync gets a
+            # request that waits for them and an email with a signup link; the request
+            # attaches to their account when they sign up with this email.
+            row = pcr.new_request(provider=user, owner=owner or {"email": email}, message=body.message, now=now)
+            from core.provider_editor_commands import stamp
+            stamp(row)
+        except BaseException:
+            await outbound_invites.release(db, claim)
+            raise
+        try:
+            await db[pcr.COLLECTION].insert_one(dict(row))
+        except DuplicateKeyError as taken:
+            # Known not written: the id is taken. An editor command replayed under another resolved barn reaches this
+            # (stamp's id has no barn; the receipt key does).
+            await outbound_invites.release(db, claim)
+            raise pcr.RequestNotWritten() from taken
         await audit.record(
             action="provider_client_request.created", user=user, request=request,
             resource_type="provider_client_request", resource_id=row["id"],
