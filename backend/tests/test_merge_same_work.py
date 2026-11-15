@@ -455,3 +455,27 @@ def test_a_start_time_that_cannot_be_read_on_the_barns_clock_never_stops_the_mov
     assert [p["why"] for p in _preview(client)["same_work"]["check"]] == ["differs"]
     assert _merged(client)["state"] == "completed"
     assert db.task_templates.find_one({"id": "dup"})["linked_horse_ids"] == ["h_main"]
+
+
+# -- mutants M1 and M11 survived (15 Nov 2026): pins --------------------------------------------------------------------
+
+def test_a_feed_double_whose_horses_have_different_names_still_ends(client, isolated_app_database):
+    """Feed is paired by the meal, never the title, which names each horse (feed_schedule.task_template_doc)."""
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_feed("kept", "h_main", "Comet"), _feed("dup", "h_dup", "Comet (old profile)")])
+    _merged(client)
+    assert db.task_templates.find_one({"id": "dup"})["duplicate_of"] == "kept"
+
+
+def test_tasks_of_two_near_double_templates_on_one_slot_follow_their_templates(client, isolated_app_database):
+    """The templates differ (daily and weekly), so both stay. Their tasks on the same slot look alike but follow their
+    template: the merged profile's moves, and is never cancelled on its own."""
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup", rrule="FREQ=WEEKLY")])
+    at = _soon(2)
+    db.tasks.insert_many([_task("k_i", "h_main", at, template_id="kept"), _task("d_i", "h_dup", at, template_id="dup")])
+    _merged(client)
+    moved = db.tasks.find_one({"id": "d_i"})
+    assert (moved["status"], moved["linked_horse_ids"]) == ("scheduled", ["h_main"]) and "duplicate_of" not in moved
