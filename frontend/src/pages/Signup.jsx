@@ -514,7 +514,10 @@ export default function Signup() {
       }
       navigate("/dashboard");
     } catch (e) {
-      setErr(e?.response?.data?.detail || "Could not start checkout.");
+      // A refusal's detail is a sentence, or {code, message} (the checkout-in-flight 409s): an object rendered as
+      // a child would take the page down.
+      const detail = e?.response?.data?.detail;
+      setErr((typeof detail === "string" && detail) || (typeof detail?.message === "string" && detail.message) || "Could not start checkout.");
     } finally {
       setSubmitting(false);
     }

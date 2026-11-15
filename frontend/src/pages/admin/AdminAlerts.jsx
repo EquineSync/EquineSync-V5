@@ -20,6 +20,7 @@ const ALERT_LABEL = {
   deleted_owner_payment: "A deleted account's plan needs support",
   paid_barn_still_restricted: "A barn that has paid is still restricted",
   reinstatement_fee_not_assessed: "A reinstatement fee could not be added in Stripe. The debt cannot be settled until it is, or until the fee is marked paid",
+  paid_checkout_not_confirmed: "A person has paid and their plan is not confirmed. Resend the checkout event from Stripe",
   gmail_held_revoke_failed: "Gmail access not ended (deleted account under a legal hold)",
 };
 

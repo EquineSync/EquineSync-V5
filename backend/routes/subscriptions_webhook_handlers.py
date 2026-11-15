@@ -602,6 +602,15 @@ async def process_event(db, event: dict) -> tuple[int, dict]:
             raise HTTPException(status_code=502, detail="Webhook handler transient failure; retry expected.")
 
     # ---------- 5. Success ----------
+    if event_type == "checkout.session.completed":
+        # That Checkout is no longer in flight (core.checkout_in_flight): its memory is cleared where it was written,
+        # the account the session named and the person who opened it. Never a reason to fail the event: the checkout
+        # route clears it too, when it finds the session complete with its subscription stored.
+        try:
+            from core import checkout_in_flight
+            await checkout_in_flight.forget(db, ((event.get("data") or {}).get("object") or {}).get("id"))
+        except Exception:
+            logger.exception("billing_events: the checkout memory of event %s could not be cleared", event_id)
     await _finalize(db, event_id, STATUS_OK, summary=_summary(event_type, *summary_parts), barn_id=barn_id)
     return 200, {"received": True, "handled": True, "type": event_type, "idempotent": False}
 

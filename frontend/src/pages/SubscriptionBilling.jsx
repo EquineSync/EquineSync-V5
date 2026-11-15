@@ -53,7 +53,7 @@ import SubscriptionDebtCard from "../components/SubscriptionDebtCard";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
-  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES,
+  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, SUPPORT_EMAIL,
   SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
   isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
   CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
@@ -65,6 +65,9 @@ const LOCAL_FREE_TIERS = new Set(["free", "service_provider_free"]);
 
 // A refusal's words: detail is a string on most routes and {code, message} on the coded ones (a store-managed plan,
 // a billing account that needs review). Never hand an object to a toast or to JSX.
+// Checkout refusals that mean this page is showing something no longer true.
+const REREAD_AFTER = new Set(["checkout_terms_changed", "plan_already_in_force", "checkout_plan_just_confirmed"]);
+
 const refusalWords = (error, fallback) => {
   const detail = error?.response?.data?.detail;
   if (typeof detail === "string" && detail) return detail;
@@ -280,7 +283,9 @@ function SubscriptionBillingWorkspace() {
     }
   }, [capture, requestConfig]);
 
-  const launchCheckout = useCallback(async (tier, cycle) => {
+  // `expectedTrialDays`: the trial the pay card told the person this Checkout carries. Checkout refuses if that is
+  // no longer so (another tab completed a trial since this page loaded), and the page then reads again.
+  const launchCheckout = useCallback(async (tier, cycle, expectedTrialDays) => {
     const current = capture();
     if (!current()) return;
     if (nativeShell) {
@@ -294,14 +299,17 @@ function SubscriptionBillingWorkspace() {
         plan_tier_code: tier,
         billing_cycle: cycle,
         origin_url: window.location.origin,
+        ...(Number.isInteger(expectedTrialDays) ? { expected_trial_days: expectedTrialDays } : {}),
       }, requestConfig);
       if (current()) window.location.assign(data.url);
     } catch (e) {
       if (!current()) return;
       toast.error(refusalWords(e, "Could not start checkout."));
       setBusyAction("");
+      // What the page said is out of date (the terms changed, or a plan is in force now): show what is true.
+      if (REREAD_AFTER.has(e?.response?.data?.detail?.code)) load();
     }
-  }, [nativeShell, launchStorePurchase, capture, requestConfig]);
+  }, [nativeShell, launchStorePurchase, capture, requestConfig, load]);
 
   // Phase 15.C — guard against a 500 from /subscriptions/checkout when the
   // backend `plans` row is missing its STRIPE_PRICE_* IDs. Surface a
@@ -352,6 +360,15 @@ function SubscriptionBillingWorkspace() {
       </div>
     );
   }
+  // What checkout would refuse, as the SERVER says it (routes/subscriptions.py, GET /subscriptions/me): the page keeps
+  // no rule of its own. accountInForce: a paid Stripe plan is in force on the account shown. refusedTiers: the tiers a
+  // press would be refused for, whichever account each bills (a manager's grid sells for the barn and for themselves).
+  const accountInForce = Boolean(me?.stripe_plan_in_force);
+  const refusedTiers = new Set(me?.plan_in_force_tiers || []);
+  // The one sentence (lib/subscriptionBilling.js), with its support address made a link.
+  const inForceNote = PLAN_IN_FORCE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
+    ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-lavenderDeep underline">{SUPPORT_EMAIL}</a>, part]
+    : [part]));
   if (ownOnly && !sub) {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
@@ -374,6 +391,14 @@ function SubscriptionBillingWorkspace() {
           onPayFee={() => payReinstatementFee()}
           plansHere={false}
         />
+        {accountInForce ? (
+          // The account has lost its pointer to a plan that is in force and billed: say so, never "no plan".
+          <Card hover={false} className="mb-6" data-testid="subscription-own-plan-in-force">
+            <p className="text-[13.5px] text-equine-inkMuted max-w-2xl leading-relaxed" data-testid="subscription-plan-in-force-note">
+              {inForceNote}
+            </p>
+          </Card>
+        ) : (
         <OwnNoPlanCard
           account={me.account}
           plan={plans.find((p) => p.tier_code === me.account.plan_awaiting_payment)}
@@ -385,6 +410,7 @@ function SubscriptionBillingWorkspace() {
           busyAction={busyAction}
           onPay={launchCheckout}
         />
+        )}
       </div>
     );
   }
@@ -411,6 +437,19 @@ function SubscriptionBillingWorkspace() {
   const storeSourced = Boolean(sub && STORE_PROVIDERS.has(sub.billing_provider));
   const webSourcedInShell = nativeShell && Boolean(sub) && !storeSourced && !manualOrFreeSubscription;
   const canManageStripe = Boolean(sub && !manualOrFreeSubscription && !storeSourced);
+  // A paid Stripe plan in force: checkout starts no second one (routes/subscriptions.py, PLAN_IN_FORCE), so nothing
+  // on this page offers a Checkout the server would refuse: not a plan card, and not the Resume card.
+  // The Resume buttons restart the tier shown, so they are refused exactly when that tier is.
+  const resumeRefused = refusedTiers.has(planTier);
+  // The plan shown is itself in force, Stripe-billed and behind on payment: its card says so, and how to pay.
+  const pastDueInForce = resumeRefused && canManageStripe && sub?.status === "past_due";
+  // The plans this person can start a Checkout for, and whether any is left out because of a plan in force.
+  const sold = plans.filter((p) => p.tier_code !== "free");
+  const openPlans = sold.filter((p) => !refusedTiers.has(p.tier_code));
+  const someRefused = openPlans.length < sold.length;
+  // Nothing a Checkout sells is left. The catalog also lists plans sold by contact and a free provider plan, which no
+  // plan in force refuses; alone they are not a grid to choose from, so the note stands where the grid was.
+  const noneLeft = someRefused && !openPlans.some((p) => SUBSCRIBABLE_TIERS.has(p.tier_code));
   const manualAccessNote = (
     <div
       data-testid="subscription-manual-access-note"
@@ -492,10 +531,18 @@ function SubscriptionBillingWorkspace() {
           />
         </div>
       )}
+      {/* The plan shown has ended while another plan is in force on the account: no Resume card (its buttons would be
+          refused). A person reading only their own account has no plan section below to carry the note, and nobody
+          has one while the plan list is unread, so it is said here; otherwise it is read where the plan grid is. */}
+      {(ownOnly || plansUnread) && isResumable && resumeRefused && !pastDueInForce && (
+        <p className="text-[13.5px] text-equine-inkMuted mb-6 max-w-2xl leading-relaxed" data-testid="subscription-plan-in-force-note">
+          {inForceNote}
+        </p>
+      )}
 
       {/* RESUME CTA — primary placement when the subscription is canceled,
           past_due, unpaid, or incomplete_expired. Soft-warn, not blocking. */}
-      {isResumable && (
+      {isResumable && (!resumeRefused || pastDueInForce) && (
         <Card
           hover={false}
           className="mb-6 border-equine-clay/40 bg-none bg-equine-clay/10"
@@ -507,12 +554,19 @@ function SubscriptionBillingWorkspace() {
             </div>
             <div className="flex-1 min-w-[220px]">
               <div className="font-display text-xl text-equine-ink mb-1">
-                Resume your membership
+                {pastDueInForce ? "Your subscription payment is past due." : "Resume your membership"}
               </div>
-              <p className="text-[13.5px] text-equine-inkMuted leading-relaxed">
+              <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-resume-words">
                 Your <span className="font-medium capitalize">{planTier}</span> plan is{" "}
                 <span className="font-medium">{STATUS_LABEL[sub.status] || sub.status}</span>.
-                {resumeUnread
+                {pastDueInForce
+                  // Past due is still in force: a Checkout for it would be a second plan, which the server refuses.
+                  // The way to pay is the payment method on the plan it has. The button is named only where this
+                  // page shows it: not inside the native app, which shows its own note below instead.
+                  ? (canManageStripe && !nativeShell
+                    ? " Update your payment method in Manage in Stripe on this page. A new checkout cannot be started while this plan is in force."
+                    : " A new checkout cannot be started while this plan is in force.")
+                  : resumeUnread
                   ? " The options to restart it could not be loaded. Refresh to try again."
                   : ownOnly
                     ? " Pick a cycle to restart the same plan."
@@ -540,7 +594,7 @@ function SubscriptionBillingWorkspace() {
                   {storeManagedNote(sub?.manage_through)}
                 </div>
               )}
-              {!nativeShell && !storeSourced && SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && !resumeUnread && (
+              {!nativeShell && !storeSourced && !resumeRefused && SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && !resumeUnread && (
                 <>
                   {resumeCycles.map((c, i) => {
                     const ok = isPlanCheckoutable(currentPlan, c);
@@ -563,7 +617,7 @@ function SubscriptionBillingWorkspace() {
                   })}
                 </>
               )}
-              {!nativeShell && !storeSourced && resumePending && (
+              {!nativeShell && !storeSourced && !resumeRefused && resumePending && (
                 <div
                   data-testid="subscription-resume-billing-setup-pending"
                   className="text-[12px] text-equine-ink bg-equine-amber/10 border border-equine-amber/30 rounded-full px-4 py-2 inline-flex items-center gap-1.5"
@@ -758,7 +812,9 @@ function SubscriptionBillingWorkspace() {
           note there, and a store-bought one shows the store note on the web.
           Left out when the plan list could not be read: there is nothing to choose from. */}
       {plansUnread ? null : nativeShell ? (
-        webSourcedInShell ? (
+        // A Stripe plan in force on the account shown is a web-bought plan even when the account has lost its pointer
+        // to it: the app's note, never a store purchase beside it (CodeRabbit, 15 Nov 2026).
+        webSourcedInShell || accountInForce ? (
           <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-native-plan-note">
             {NATIVE_BILLING_NOTE}
           </p>
@@ -775,6 +831,7 @@ function SubscriptionBillingWorkspace() {
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5" data-testid="subscription-store-plan-grid">
               {plans
                 .filter((p) => SUBSCRIBABLE_TIERS.has(p.tier_code))
+                .filter((p) => !refusedTiers.has(p.tier_code))
                 .map((plan) => (
                   <PlanPickerCard
                     key={plan.tier_code}
@@ -793,16 +850,33 @@ function SubscriptionBillingWorkspace() {
         <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-store-managed-plan-note">
           {storeManagedNote(sub?.manage_through)}
         </p>
+      ) : noneLeft ? (
+        // Lead, 14 Nov 2026: with a paid plan in force a second Checkout would bill both, so none is offered and
+        // the server refuses one. True of today's code only: how a plan change should work is with the founder.
+        <>
+        <SectionEyebrow>Change plan</SectionEyebrow>
+        <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-plan-in-force-note">
+          {inForceNote}
+        </p>
+        </>
       ) : (
       <>
       <SectionEyebrow>Change plan</SectionEyebrow>
+      {someRefused && accountInForce && (
+        // Some plans are left out: the account they bill already has a plan in force. The rest can still be bought
+        // (a manager's own plans beside the barn's, or the barn's beside their own). The sentence is about the
+        // account this page shows, so it is said only when that is the one with the plan; a manager whose OWN
+        // plan is the one in force reads that plan in its own card, and their own tiers are simply not offered.
+        <p className="text-[13.5px] text-equine-inkMuted mb-3 max-w-2xl leading-relaxed" data-testid="subscription-plan-in-force-note">
+          {inForceNote}
+        </p>
+      )}
       <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed">
-        Switching plans starts a new Stripe Checkout. Six-month and annual cycles use the
+        Choosing a plan starts a Stripe Checkout. Six-month and annual cycles use the
         catalog price. Invited owner access stays separate from self-paid individual-owner memberships.
       </p>
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5" data-testid="subscription-plan-grid">
-        {plans
-          .filter((p) => p.tier_code !== "free")
+        {openPlans
           .map((plan) => (
             <PlanPickerCard
               key={plan.tier_code}
@@ -880,7 +954,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
                 return (
                   <div key={cycle} className="flex flex-wrap items-center gap-x-4 gap-y-2">
                     <button
-                      onClick={() => onPay(awaiting, cycle)}
+                      onClick={() => onPay(awaiting, cycle, trialDays)}
                       disabled={Boolean(busyAction)}
                       data-testid={`subscription-own-pay-btn-${cycle}`}
                       className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"

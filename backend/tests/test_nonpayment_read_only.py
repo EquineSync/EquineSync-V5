@@ -4152,11 +4152,18 @@ def test_an_ended_plan_at_stripe_is_no_obstacle(monkeypatch):
 
 
 def test_a_plan_our_rows_show_live_is_no_obstacle(monkeypatch):
-    """A barn that once had a debt, with its plan live on our rows, can still change plan as any barn does."""
-    for status in ("active", "trialing", "past_due", "unpaid"):
+    """A barn that once had a debt, with its plan on our rows, is answered as any barn is: the read of Stripe for a
+    plan our rows can't show is no obstacle (never the 503 above). What any barn is answered changed on 14 Nov 2026
+    (lead's ruling, #1477): a plan in force refuses a second Checkout, with its own words. Before that this test
+    expected a second Checkout to open. An unpaid plan is not in force, and a plan can be bought."""
+    for status, expected in (("active", 409), ("trialing", 409), ("past_due", 409), ("unpaid", 200)):
         db = _settled_with_a_plan_our_rows_cant_show(monkeypatch)
         db.subscriptions.rows.append(_sub_row(stripe_subscription_id="sub_unseen", status=status))
-        assert _plan_checkout(_on_the_routes(monkeypatch, db)).status_code == 200, status
+        response = _plan_checkout(_on_the_routes(monkeypatch, db))
+        assert response.status_code == expected, status
+        if expected == 409:
+            assert response.json()["detail"]["code"] == "plan_already_in_force", status
+            assert _sessions_made() == [], status
 
 
 def test_a_row_behind_stripe_is_no_row_at_all(monkeypatch):

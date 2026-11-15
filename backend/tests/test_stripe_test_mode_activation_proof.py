@@ -195,6 +195,7 @@ class _FakeDB:
         self.account_subscriptions = _Collection([])
         self.subscription_payment_ledger = _Collection([])
         self.account_memberships = _Collection([])  # the Provider trial's invite read (FF-35-R002)
+        self.checkout_in_flight = _Collection([])   # the checkout route's memory of a Checkout in flight
     def __getitem__(self, name):
         return getattr(self, name)
 

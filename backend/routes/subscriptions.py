@@ -42,6 +42,7 @@ from core.permissions import has_platform_role, require
 from core.store_subscriptions import (
     SubscriptionSourceConflict,
     assert_no_active_source_conflict,
+    is_active,
     is_store_subscription,
     manage_through_for,
     subscription_provider,
@@ -152,6 +153,63 @@ class CheckoutBody(BaseModel):
     plan_tier_code: str
     billing_cycle: str                # "monthly" | "six_month" | "annual" (core.billing_provisioning.BILLING_CYCLES)
     origin_url: str                   # frontend origin for success/cancel URLs
+    # The trial the page told the person this Checkout carries (the pay card's "You are not charged today"); the
+    # request is refused if that is no longer so. Omitted by callers that told the person nothing.
+    expected_trial_days: Optional[int] = None
+
+
+# While a Stripe-billed paid plan is in force on the account, checkout starts no second one (lead, 14 Nov 2026).
+# Before this, "Change plan" opened a new Checkout, the webhook pointed the account at the new subscription, and
+# nothing ended the first: both billed, and the app stopped showing the first. How a change of plan should work is
+# the founder's (item 21x: Stripe's portal, 14 Nov 2026), but whether the portal offers a change of plan is a Dashboard
+# setting nobody has confirmed, so these words say only what is true of today's code: a change of plan goes to
+# support. THE ONE SENTENCE: the Subscription page shows the same words (frontend/src/lib/subscriptionBilling.js,
+# PLAN_IN_FORCE_NOTE), and tests/test_checkout_one_in_flight.py holds the two equal. Change both together.
+PLAN_IN_FORCE = {
+    "code": "plan_already_in_force",
+    # It names the page by its own title ("Subscription", /billing/subscription; "the Billing page" is another page,
+    # /billing), and it is true where no Manage in Stripe button is shown: inside the native app, and for an account
+    # that has lost its pointer to the plan (independent review, 15 Nov 2026).
+    "message": "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage "
+               "in Stripe on the Subscription page. If that button is not shown, or to change to a different plan, "
+               "contact support@equine-sync.com.",
+}
+# What the page said this Checkout does today is no longer so (another tab completed a trial Checkout since it loaded).
+TERMS_CHANGED = {
+    "code": "checkout_terms_changed",
+    "message": "What you pay today for this plan has changed since this page loaded. The page now shows what "
+               "applies. Check it and press again.",
+}
+
+
+async def _stripe_plan_in_force(db, account_id: Optional[str]) -> bool:
+    """Whether a Stripe-billed paid plan is in force on the account: active, trialing or past due. One set to end
+    at the period's end is still in force until it ends. Read from the account's subscription rows, not only the
+    one it points at: a plan in force that the account has lost its pointer to must not be sold beside either."""
+    if not account_id:
+        return False
+    from core import paywall_gate
+    # Every row: an account with a long history of ended plans must not hide the one in force (CodeRabbit, 15 Nov
+    # 2026; the same fault #1466 fixed in the move).
+    rows = await db.subscriptions.find({"barn_id": account_id}, {"_id": 0}).to_list(length=None)
+    return any(row.get("stripe_subscription_id") and subscription_provider(row) == "stripe" and is_active(row)
+               and normalize_plan_code(row.get("plan_tier_code")) not in paywall_gate.FREE_PLANS for row in rows)
+
+
+async def _tiers_a_plan_in_force_refuses(db, user: dict, known: Optional[dict] = None) -> list:
+    """The tiers for which POST /subscriptions/checkout would answer PLAN_IN_FORCE to this person. A tier bills one
+    account (``_billing_workspace_id``, the resolver checkout itself uses): a barn tier bills the barn a manager
+    manages, a personal tier bills the buyer's own workspace, a manager's included. So a manager's plan grid sells for
+    two accounts, and one answer for "the account" cannot be right for both (independent review, 15 Nov 2026). At
+    most two accounts are read; ``known`` carries answers the caller already has, so none is read twice."""
+    asked, refused = dict(known or {}), []
+    for tier in sorted(SUBSCRIBABLE_TIERS):
+        account_id = _billing_workspace_id(user, tier)
+        if account_id not in asked:
+            asked[account_id] = await _stripe_plan_in_force(db, account_id)
+        if asked[account_id]:
+            refused.append(tier)
+    return refused
 
 
 class PortalBody(BaseModel):
@@ -967,6 +1025,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # 14-day trial only if this barn has no prior subscription. Decided
         # before any Stripe call, so an unreadable invite leaves nothing behind.
         prior_sub_count = await db.subscriptions.count_documents({"barn_id": barn["id"]})
+        # One paid Stripe plan in force, no second Checkout (PLAN_IN_FORCE; the cross-source rule above is the same
+        # rule for a store plan). Asked only of an account that has a subscription row, and before any Stripe call:
+        # nothing is created or expired for a refused request.
+        # #960, the one kind of request that goes on: a barn with an ended plan that still owes. It is answered
+        # below, by what it owes: its reinstatement fee alone on a Checkout that sells no plan (the claim,
+        # ``fee_only``), or the sentence that says what is still owed (``debt_refusal``). ``plan_in_force`` lets
+        # nothing else come of the request: no plan session is looked for, made or handed back.
+        plan_in_force = bool(prior_sub_count) and await _stripe_plan_in_force(db, barn["id"])
+        if plan_in_force and not await barn_debt(db, barn["id"]):
+            raise HTTPException(409, dict(PLAN_IN_FORCE))
         try:
             invited = await provider_was_invited(db, user) if tier == "service_provider_premium" else False
         except TrialEligibilityUnavailable:
@@ -974,13 +1042,45 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      "Nothing was charged; please try again in a moment.")
         trial_days: Optional[int] = trial_days_for(user, tier, prior_sub_count, invited=invited)
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        customer_id = await _ensure_stripe_customer(db, user, barn, client=client)
         # A founder proof (Directive 23, FD-2026-09-23-31) must produce one
         # real charge, so a live session opened by a platform billing role
         # while the proof flag is on carries no trial. A customer's session
         # keeps its trial whatever the flag reads.
         if founder_proof_session:
             trial_days = None
+        # The pay card's words are true when the page loads, not when the button is pressed: with Billing open in
+        # two tabs, a trial Checkout completed in one leaves the other saying "You are not charged today" over a
+        # button whose Checkout now charges today. The button sends the trial it was told; a different answer is
+        # refused before anything is made, and the page reads again (lead, 14 Nov 2026).
+        if body.expected_trial_days is not None and int(body.expected_trial_days) != int(trial_days or 0):
+            raise HTTPException(409, dict(TERMS_CHANGED))
+        # Decided once, here: the terms the guard compares and the session's own parameters read this one value.
+        tax_at_checkout = _tax_added_at_checkout(is_live_session)
+
+        # One Checkout in flight for the account, and for the person (core.checkout_in_flight). Before anything is
+        # created at Stripe: an open session carrying these same terms is handed back, a payment still being
+        # confirmed is refused, and anything else in flight is expired first.
+        from core import checkout_in_flight
+        wanted = checkout_in_flight.terms(price_id=price_id, trial_days=trial_days, tax_at_checkout=tax_at_checkout,
+                                          origin=normalized_origin)
+
+        def answer(held: dict) -> dict:
+            return {"url": held["url"], "session_id": held["id"], "tier": tier, "billing_cycle": cycle,
+                    "trial_days": trial_days}
+        held = None if plan_in_force else await checkout_in_flight.in_flight(db, client, user=user, account=barn, wanted=wanted)
+        # The trial above was decided from a count made before Stripe was read. A plan stored for this account in
+        # between (the webhook of a payment just made landing while this request read its session) changes that
+        # answer, and the session about to be made, or an open one about to be handed back, would carry a second
+        # trial. Refused once; the next press starts from the plan that is there (independent reviews, 14 Nov 2026).
+        # In force is asked again whatever the count says: a plan stored earlier as incomplete is already counted,
+        # and turns active without a new row (independent review, 15 Nov 2026).
+        if not plan_in_force and await _stripe_plan_in_force(db, barn["id"]):
+            raise HTTPException(409, dict(PLAN_IN_FORCE))
+        if await db.subscriptions.count_documents({"barn_id": barn["id"]}) != prior_sub_count:
+            raise HTTPException(409, dict(checkout_in_flight.JUST_CONFIRMED))
+        if held:
+            return answer(held)
+        customer_id = await _ensure_stripe_customer(db, user, barn, client=client)
 
         success_url = f"{normalized_origin}/billing/success?session_id={{CHECKOUT_SESSION_ID}}"
         cancel_url = f"{normalized_origin}/billing/subscription?cancelled=1"
@@ -1020,7 +1120,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "metadata": session_metadata,
         }
         # Automatic tax is a separate, explicitly-flagged activation step, never bundled in by default even once
-        # live checkout itself is on (``_tax_added_at_checkout``).
+        # live checkout itself is on (``_tax_added_at_checkout``, decided once above as ``tax_at_checkout``).
         checkout_params.update(_automatic_tax_params(is_live_session))
         # #960 (founder decision, 3 Nov): a barn re-subscribing while an old debt is ended owing pays the $50
         # reinstatement fee on this Checkout, as a one-time line (core.dunning.claim_checkout_fee).
@@ -1033,6 +1133,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if fee_claim and fee_claim["fee_only"]:
             # The barn already has a live plan: the fee alone, on a Checkout of its own, never a second plan.
             # That Checkout opens on the ended plan's customer, so it is checked as the fee route checks it.
+            # It is not a plan Checkout, so it is not remembered as the account's one in flight
+            # (core.checkout_in_flight): the claim on the debt's row is what keeps it to one live session.
             await _refuse_fee_on_a_shared_customer(db, user, barn, fee_claim, client=client)
             session = await _open_fee_only_checkout(db, client, fee_claim, metadata=session_metadata, origin=normalized_origin,
                                                     tax_price_id=price_id, is_live_session=is_live_session)
@@ -1047,6 +1149,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if debt and debt["live_plan"]:
                 # A plan is live and the old debt stands: nothing here may sell a second plan.
                 raise HTTPException(409, debt_refusal(debt))
+        if plan_in_force:
+            # A plan is in force and what was claimed is not the fee alone (the debt's fee is billed elsewhere, or the
+            # plan in force sits on another customer than the debt's): the fee goes back and no second plan is sold.
+            if fee_claim:
+                await release_checkout_fee(db, fee_claim, client=client)
+            raise HTTPException(409, dict(PLAN_IN_FORCE))
         # What our rows can't show: a plan paid for whose webhook never landed. Unreadable counts as there.
         try:
             plan_unseen = await unseen_stripe_plan(db, barn["id"], customer_id, client=client)
@@ -1068,6 +1176,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # A promotion code could discount the fee; any discount on it is support's call (#960 review).
             checkout_params["allow_promotion_codes"] = False
         session = await _create_checkout_session(db, client, checkout_params, fee_claim)
+        # From here the session exists, and a fee on it is attached to it. When the lines below withdraw the session
+        # (it lost the race to be the one remembered, or a plan was stored meanwhile), nothing is put back by hand:
+        # a session that expires unpaid leaves the fee owed, and the next Checkout's claim adds the line again
+        # (core.dunning.claim_checkout_fee).
+        if not await checkout_in_flight.remember(db, user=user, account=barn, session_id=session["id"],
+                                                 plan_tier_code=tier, billing_cycle=cycle, wanted=wanted):
+            # Another request for this account or this person remembered its session first (two tabs, or two
+            # managers of one barn). This one's session is withdrawn, and the answer is the winner's if it is the
+            # same offer; the winner's session is never expired from here.
+            await checkout_in_flight.withdraw(client, session["id"])
+            held = await checkout_in_flight.in_flight(db, client, user=user, account=barn, wanted=wanted, replace=False)
+            if held:
+                return answer(held)
+            raise HTTPException(409, dict(checkout_in_flight.ANOTHER_OPEN))
+        # Asked once more, now that the session exists: a plan stored for this account while Stripe was making it
+        # (another payment's webhook landing in that window) was not there at the last look. The session is
+        # withdrawn and forgotten and the request refused, as it would have been a moment later (CodeRabbit, 15 Nov
+        # 2026). A plan stored after this line still meets an open session; that is the known limit.
+        stored_meanwhile = await _stripe_plan_in_force(db, barn["id"])
+        if stored_meanwhile:
+            await checkout_in_flight.take_back(db, client, session["id"])
+            raise HTTPException(409, dict(PLAN_IN_FORCE))
         return {
             "url": session["url"],
             "session_id": session["id"],
@@ -1191,10 +1321,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # period, trial info, and entitlements snapshot.
         barn, sub, own = await _billing_account(db, user, scope)
         account = await _own_account_view(db, user, barn, sub) if own else {"scope": "barn"}
+        # What checkout would refuse, by the functions checkout itself asks: the page offers no Checkout button from
+        # these answers, and keeps no rule of its own (independent review, 15 Nov 2026: judged from the pointed row's
+        # status, the page offered buttons the server refused every time). ``stripe_plan_in_force`` is about the
+        # account shown; ``plan_in_force_tiers`` is every tier a press would be refused for, whichever account it bills.
+        shown = await _stripe_plan_in_force(db, barn["id"])
+        extra = {"stripe_plan_in_force": shown,
+                 "plan_in_force_tiers": await _tiers_a_plan_in_force_refuses(db, user, {barn["id"]: shown})}
         # #960: what an ended plan still owes, for whoever may pay it. Nothing is added when nothing is owed. It is the
         # debt of the account just resolved: the barn for its management, a person's own account for everyone else.
         from core.dunning import barn_debt
-        extra = {}
         debt = await barn_debt(db, barn["id"], fresh_links=True)
         if debt and await billing_workspace.may_bill_barn(db, user, barn.get("id")):
             extra["debt"] = {"fee_cents": debt["fee_cents"], "fee_next_cents": debt["fee_next_cents"],
