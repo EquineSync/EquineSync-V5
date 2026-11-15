@@ -532,3 +532,68 @@ def test_undoing_the_link_hands_waiting_requests_back_to_who_decides_now(client,
     assert client.post("/api/owners/own_rec/unlink", headers=_admin()).status_code == 200
     assert _told(db, "r002_maker", rid), "the profile's manager decides again, and is told"
     assert db.horse_identity_requests.find_one({"id": rid})["notification"].get("via") == "profile_manager"
+
+
+def _join_requests(db):
+    """Pat's own request to join this barn, Pat's to another barn, and someone else's to this barn, all pending."""
+    db.barn_join_requests.insert_many([
+        {"id": "bjr_pat_here", "user_id": PAT, "barn_id": BARN, "status": "pending", "requested_role": "horse_owner"},
+        {"id": "bjr_pat_other", "user_id": PAT, "barn_id": "other_barn", "status": "pending", "requested_role": "horse_owner"},
+        {"id": "bjr_someone", "user_id": "someone_else", "barn_id": BARN, "status": "pending", "requested_role": "rider"},
+    ])
+
+
+def _status(db, rid):
+    return db.barn_join_requests.find_one({"id": rid}, {"_id": 0, "status": 1, "decided_at": 1})
+
+
+def test_joining_by_an_owner_invitation_withdraws_the_persons_own_request_to_that_barn(client, isolated_app_database):
+    """The lead, 15 Nov 2026, after 21n (#1479): accepting answers the person's own request to join that barn, so it does
+    not linger, as a barn's invitation now does. Their request to another barn, and anyone else's, stay as they are."""
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    _join_requests(db)
+    assert _accept(client, _token(_invite(client))).json()["joined_barn"] is True
+    here = _status(db, "bjr_pat_here")
+    assert here["status"] == "withdrawn" and here["decided_at"]
+    assert _status(db, "bjr_pat_other")["status"] == "pending"
+    assert _status(db, "bjr_someone")["status"] == "pending"
+
+
+def test_an_account_in_another_barn_gaining_this_one_withdraws_its_request_here_too(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)   # Pat's account belongs to "pat_home"; this barn is added
+    _join_requests(db)
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    assert _status(db, "bjr_pat_here")["status"] == "withdrawn"
+    assert _status(db, "bjr_pat_other")["status"] == "pending"
+
+
+def test_an_earlier_decided_request_to_that_barn_is_left_as_it_was(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    db.barn_join_requests.insert_one({"id": "bjr_pat_declined", "user_id": PAT, "barn_id": BARN, "status": "declined",
+                                      "decided_at": "2026-10-01T00:00:00+00:00", "requested_role": "horse_owner"})
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    assert _status(db, "bjr_pat_declined") == {"status": "declined", "decided_at": "2026-10-01T00:00:00+00:00"}
+
+
+def test_a_failed_withdrawal_never_fails_the_acceptance(client, isolated_app_database, monkeypatch):
+    """Withdrawing the stale request is clean-up: if it fails, the person stays linked and a member, the invitation is
+    accepted, and the request is simply left pending (an independent review of #1487)."""
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    _join_requests(db)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("join requests store unavailable")
+
+    monkeypatch.setattr(links, "withdraw_own_join_requests", broken)
+    accepted = _accept(client, _token(_invite(client)))
+    assert accepted.status_code == 200 and accepted.json()["joined_barn"] is True
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") == PAT
+    assert db[links.COLLECTION].find_one({"owner_record_id": "own_rec"})["status"] == links.ACCEPTED
+    assert _status(db, "bjr_pat_here")["status"] == "pending"
