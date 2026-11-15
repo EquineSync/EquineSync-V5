@@ -1022,8 +1022,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # 2026). A plan stored after this line still meets an open session; that is the known limit.
         stored_meanwhile = await _stripe_plan_in_force(db, barn["id"])
         if stored_meanwhile:
-            await checkout_in_flight.withdraw(client, session["id"])
-            await checkout_in_flight.forget(db, session["id"])
+            await checkout_in_flight.take_back(db, client, session["id"])
             raise HTTPException(409, dict(PLAN_IN_FORCE))
         return {
             "url": session["url"],

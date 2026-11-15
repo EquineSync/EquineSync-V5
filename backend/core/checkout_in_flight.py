@@ -294,6 +294,14 @@ async def remember(db, *, user: Dict[str, Any], account: Dict[str, Any], session
     return False
 
 
+async def take_back(db, client, session_id: str) -> None:
+    """Expire a session this request made AND remembered, and forget it: a plan came into force for the account while
+    the session was being made. If it cannot be expired the request is refused (503) and the memory stays, so the
+    session is still accounted for."""
+    await _expire(client, session_id)
+    await forget(db, session_id)
+
+
 async def withdraw(client, session_id: str) -> None:
     """Expire a session this request made and lost the race to remember. If it cannot be expired the request is
     refused, and the session is named as an error: it is open at Stripe and nothing here remembers it."""
