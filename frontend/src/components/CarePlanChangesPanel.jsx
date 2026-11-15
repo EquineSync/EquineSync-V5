@@ -71,6 +71,16 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
     load();
     return () => { historyRequest.current += 1; };
   }, [load]);
+  // The merge form links here as ?tab=care#care-plan-changes, where the other profile's urgent change is listed
+  // (CareLedgerTab's #care-plan is the tab's top). The changes load after the ledger, so land on the card once they have,
+  // and only once: a reload after a save must not jump the page.
+  const landed = useRef(false);
+  const ready = history?.phase === "ready";
+  useEffect(() => {
+    if (!ready || landed.current || window.location.hash !== "#care-plan-changes") return;
+    landed.current = true;
+    document.getElementById("care-plan-changes")?.scrollIntoView?.({ block: "start" });
+  }, [ready]);
   const fields = FIELDS[section] || [];
 
   const submit = async (e) => {
@@ -95,7 +105,7 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
     : phase === "unavailable" ? (data ? "Could not refresh care-plan history. Showing the last successfully loaded history; it may be out of date." : "Care-plan history is unavailable. Try again.")
     : null;
   return (
-    <Card className={className} data-testid="care-plan-changes">
+    <Card id="care-plan-changes" className={className} data-testid="care-plan-changes">
       <div className="label-eyebrow mb-1">Care plan</div>
       <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><ClipboardList className="w-5 h-5 text-equine-lilac" /> Care-plan changes</h3>
       <p className="text-[12.5px] text-equine-inkMuted mt-1 mb-3">{ownerView ? "Changes the barn made to this horse's routine, with the reason and the date they took effect." : "A change with its reason and effective date; what it replaced stays on the record, and the owner can be told."}</p>

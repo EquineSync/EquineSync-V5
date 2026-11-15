@@ -238,7 +238,7 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRea
           {/* Read it before ticking. On the web it opens in a new tab; in the native shell in-app (never a WebView's
               new tab, which can open a signed-out browser), and this form's draft comes back on return (useCareEditor). */}
           <p><OtherPlanLink sourceId={sourceId} /></p>
-          <label className="flex items-start gap-2"><input type="checkbox" checked={urgentRead === true} onChange={(e) => onUrgentRead(e.target.checked)} data-testid="merge-urgent-change-read" className="mt-0.5" /><span>I've read the urgent change, and this horse's plan covers it.</span></label>
+          <label className="flex items-start gap-2"><input type="checkbox" checked={urgentRead === true} onChange={(e) => onUrgentRead(e.target.checked)} data-testid="merge-urgent-change-read" className="mt-0.5" /><span>{preview.other_urgent_change.urgent === false ? "I've read the other profile's care plan, and this horse's plan covers it." : "I've read the urgent change, and this horse's plan covers it."}</span></label>
         </div>
       )}
       {preview.own_care_plan_stays === true && <p data-testid="merge-care-plan-stays">The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from "Reconciled into this profile" on this page.</p>}
@@ -252,7 +252,8 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRea
 }
 
 function OtherPlanLink({ sourceId }) {
-  const to = `/horses/${encodeURIComponent(sourceId)}?tab=care`;
+  // #care-plan-changes is CarePlanChangesPanel's card, where the change is listed; it scrolls itself into view once loaded.
+  const to = `/horses/${encodeURIComponent(sourceId)}?tab=care#care-plan-changes`;
   const label = "Open the other profile's care plan";
   if (isNativeShell()) return <Link to={to} data-testid="merge-urgent-change-open-plan" className="underline">{label}</Link>;
   return <><a href={to} target="_blank" rel="noopener noreferrer" data-testid="merge-urgent-change-open-plan" className="underline">{label}</a> (opens in a new tab)</>;
@@ -264,6 +265,11 @@ export function urgentChangeSentence(change) {
   const [y, m, d] = String(change.changed_at || "").split("-").map(Number);
   const date = y && m && d ? new Date(y, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "recently";
   const why = change.reason ? `, "${change.reason}"` : "";
+  // urgent false is Care's fallback: someone there is held for an urgent change, none is found, and the change shown is
+  // the current routine one. Never call that one urgent. A missing field (an older server) keeps the urgent wording.
+  if (change.urgent === false) {
+    return `Staff on the other profile still have an urgent care change to read. Its latest change is from ${date}: ${change.what}${why}. The plan stays on the old profile, so people working on this horse's own tasks will not be asked about it. Read the other profile's plan and make sure this horse's plan covers it before you merge.`;
+  }
   const later = change.followed_by_later_change === true ? " A later change followed it, but staff there haven't all read the urgent one yet." : "";
   return `The other profile has an urgent care change from ${date}: ${change.what}${why}.${later} It stays on the old profile with its plan, so people working on this horse's own tasks will not be asked about it. Make sure this horse's plan covers it before you merge.`;
 }

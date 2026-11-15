@@ -32,3 +32,12 @@ test("no anchor, no scroll", async () => {
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/horse-ledger/h1", expect.anything()));
   expect(scrolled).toEqual([]);
 });
+
+// #1469 B items (15 Nov 2026): the merge form links to the plan's changes by their own anchor, so #care-plan stays one
+// element, the tab's top.
+test("the plan's changes have their own anchor beside #care-plan, each id once", async () => {
+  render(<MemoryRouter><CareLedgerTab horseId="h1" /></MemoryRouter>);
+  await waitFor(() => expect(document.getElementById("care-plan-changes")).not.toBeNull());
+  expect(document.querySelectorAll("#care-plan")).toHaveLength(1);
+  expect(document.querySelectorAll("#care-plan-changes")).toHaveLength(1);
+});

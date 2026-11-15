@@ -241,7 +241,7 @@ test("the other profile's urgent change: the sentence, the tick, and the merge w
   expect(box).toHaveTextContent(`The other profile has an urgent care change from ${day}: feeding, "Colic watch: soak all feed". It stays on the old profile with its plan, so people working on this horse's own tasks will not be asked about it. Make sure this horse's plan covers it before you merge.`);
   expect(box).toHaveTextContent("I've read the urgent change, and this horse's plan covers it.");
   const link = screen.getByTestId("merge-urgent-change-open-plan");   // something to read it in, without losing the form
-  expect(link).toHaveAttribute("href", "/horses/h2?tab=care#care-plan");   // lands on the plan's changes, not the tab's top
+  expect(link).toHaveAttribute("href", "/horses/h2?tab=care#care-plan-changes");   // lands on the plan's changes, not the tab's top
   expect(link).toHaveAttribute("target", "_blank");
   const tick = screen.getByTestId("merge-urgent-change-read");        // the tick comes before Merge in page order
   expect(tick.compareDocumentPosition(screen.getByTestId("horse-reconcile-submit")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -311,7 +311,7 @@ test("held with no urgent change to name, the sentence does not call the change 
   expect(box).not.toHaveTextContent("has an urgent care change from");
   expect(box).not.toHaveTextContent("A later change followed it");
   expect(box).toHaveTextContent("I've read the other profile's care plan, and this horse's plan covers it.");
-  expect(screen.getByTestId("merge-urgent-change-open-plan")).toHaveAttribute("href", "/horses/h2?tab=care#care-plan");
+  expect(screen.getByTestId("merge-urgent-change-open-plan")).toHaveAttribute("href", "/horses/h2?tab=care#care-plan-changes");
 });
 
 test("an older server with no urgent field keeps the urgent wording", () => {
