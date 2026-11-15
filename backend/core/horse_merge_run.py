@@ -534,8 +534,9 @@ async def _settle_brought_across(db, run: Dict[str, Any]) -> None:
 async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
     """When this run brought the other profile's care plan across without its head, or with a head whose history is all
     from before the kept horse arrived in the barn (so not current there, preview.history_before_arrival), record that
-    once on the kept horse as a change for its staff to review (urgent if the other profile's current change was
-    urgent). Only while care-instruction reviews are on. Exactly once: a change with this merge as its source is looked for first, and the
+    once on the kept horse as a change for its staff to review. It is urgent, with a moved head, if the newest moved
+    change was urgent; otherwise if an urgent change is still in play on the other profile (urgent_change_held: its
+    current change is urgent, or someone is held for an earlier one, or held with none found). Only while care-instruction reviews are on. Exactly once: a change with this merge as its source is looked for first, and the
     database refuses a second (care_instruction_reviews' cic_merge_once index) if two workers get here together.
     Raising leaves the run running, so the next pass tries again."""
     from core import care_instruction_reviews as cir
@@ -571,7 +572,7 @@ async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
                                               {"_id": 0, "urgent": 1}).sort("version", -1).limit(1).to_list(1) or [None])[0]
         urgent = bool((current or {}).get("urgent"))
     else:   # the tick's own definition (care_instruction_reviews.urgent_change_held): urgent, or still held for one.
-        # Any change it returns means someone is held, whatever that change's own flag (its fallback is the current,
+        # Any change it returns means the tick is asked, whatever that change's own flag (its fallback is the current,
         # routine change, carried), so the brought-across change is urgent exactly when the tick would be asked.
         urgent = bool(await cir.urgent_change_held(db, other)) if other else False
     by = (run.get("started_by") or {}).get("id")

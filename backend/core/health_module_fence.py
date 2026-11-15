@@ -29,7 +29,12 @@ ID_FIELDS: Tuple[str, ...] = ("horse_id", "horse_ids", "data.horse_id", "data.ho
 
 
 def _normal(name: Any) -> str:
-    return " ".join(str(name or "").split()).lower()
+    """A name as people read it: Unicode compatibility forms folded (NFKC: fullwidth letters, ligatures), invisible
+    format characters dropped (Cf: zero-width spaces and joiners, direction marks), spacing collapsed, case ignored.
+    So a look-alike name is the same name, for the fence and for the urgent hold on a dose (the lead, 15 Nov 2026)."""
+    import unicodedata
+    text = unicodedata.normalize("NFKC", str(name or ""))
+    return " ".join("".join(ch for ch in text if unicodedata.category(ch) != "Cf").split()).lower()
 
 
 def _ids(value: Any) -> Set[str]:
@@ -99,6 +104,36 @@ async def load(db, user: Optional[Dict[str, Any]], barn_id: str) -> Optional[Fen
             if _normal(name):
                 by_name.setdefault(_normal(name), set()).add(horse["id"])
     return Fence(set(fenced), by_name)
+
+
+def client_horse_ids(data: Optional[Dict[str, Any]]) -> Set[str]:
+    """The horse ids a client sent in a record's data. They only ever add a horse (never decide or release one)."""
+    data = data or {}
+    return _ids(data.get("horse_id")) | _ids(data.get("horse_ids"))
+
+
+def same_name(a: Any, b: Any) -> bool:
+    """Two horse names read the same, as the fence and the hold read them (``_normal``)."""
+    return _normal(a) == _normal(b)
+
+
+async def horses_named_by(db, barn_id: str, row: Dict[str, Any], *, client_ids: bool = True) -> Set[str]:
+    """The horses a record may be about, for holding whoever records it (C65's urgent hold on a dose given; the lead,
+    15 Nov 2026). It fails toward holding, so it is wider than the fence's reading:
+    - a server-written top-level ``horse_id`` (or ``horse_ids``) decides;
+    - otherwise every horse in the barn whose name or barn name is the record's ``horse_name``, normalised as the
+      fence normalises it, archived horses included;
+    - a client's ``data.horse_id`` (or ``horse_ids``) only adds a horse, never takes one away;
+    - a name matching no horse gives none; a caller that must fail closed asks with ``client_ids=False``, so a client
+      id naming no horse can't stand in for a match (CodeRabbit on #1509)."""
+    data = row.get("data") or {}
+    ids = _ids(row.get("horse_id")) | _ids(row.get("horse_ids"))
+    name = _normal(data.get("horse_name"))
+    if not ids and name:
+        async for horse in db.horses.find({"barn_id": barn_id}, {"_id": 0, "id": 1, "name": 1, "barn_name": 1}):
+            if name in (_normal(horse.get("name")), _normal(horse.get("barn_name"))) and isinstance(horse.get("id"), str):
+                ids.add(horse["id"])
+    return ids | client_horse_ids(data) if client_ids else ids
 
 
 async def for_store(db, user: Optional[Dict[str, Any]], collection: str, barn_id: str) -> Optional[Fence]:

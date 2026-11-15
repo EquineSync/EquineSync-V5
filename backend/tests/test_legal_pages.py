@@ -75,7 +75,9 @@ def test_pages_show_the_version_and_the_draft_status_and_cover_the_register_wind
     for forbidden in ("payments are live", "signatures are live", "SMS is live", "certified",
                       "export your records for 30 days", "30-day export window",
                       "irreversible deletion completes within 90 days", "irreversible deletion within 90 days",
-                      "Routine backups are kept for 30 days"):
+                      "Routine backups are kept for 30 days",
+                      # CodeRabbit on #1529: a held deletion is refused, not queued (routes/account.py HELD_MESSAGE).
+                      "the deletion then waits until the hold is lifted"):
         assert forbidden not in page, forbidden
 
 
@@ -107,7 +109,7 @@ def test_privacy_policy_answers_the_store_forms_and_keeps_the_carrier_language()
         # minors
         "does not knowingly create an account for a child under 13", "guardian-only messaging under 13, guardian copy from 13 to 17",
         # retention and deletion
-        "Backups of our database are kept for up to a year", "Crash reports in Sentry are kept for 90 days",
+        "Backups of our database are kept for up to a year", "daily copies for 7 days, weekly copies for 4 weeks, monthly copies for 12 months and one yearly copy", "(the photo's stored image file is not yet deleted)", "When you ask to delete your account, unless a legal hold covers it, your name", "If a legal hold covers your account, it can't be deleted until the hold is lifted; ask again once it is lifted, or contact support@equine-sync.com with questions.", "Crash reports in Sentry are kept for 90 days",
         "10. Deleting your account", "Settings, Your data, Delete account", "acknowledge deletion requests within 5 business days",
         # rights, security, transfers
         "data portability", "encrypted in transit", "processed in the United States",
