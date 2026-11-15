@@ -25,7 +25,7 @@ and display ads. Nothing here is laid out yet; the builder reads this file once 
 - **No founder's-story content**, and no line about who built EquineSync.
 - **Placeholders, never invented values:**
   - `[Name]`, `[Title]`, `[Phone]`, `[Email]`, `[Mailing address]`;
-  - `[Barn or client name]`, `[Prepared by]`, `[Presentation title]`, `[Date]`;
+  - `[Barn or client name]`, `[Prepared by]`, `[Presentation title]`, `[Date]`, `[Your words]`;
   - `[QR code: address to come]`;
   - `[Customer quote]` and `[Customer name, role]`, used only for a real, approved quote;
   - `[Number]` and `[What it counts]`, used only for a real figure.
@@ -159,7 +159,8 @@ the example fills appear only on the overview sheet.
 - **Proposal template:**
   - **Title:** Proposal for `[Barn or client name]`
   - **Fields:** `[Date]` · `[Prepared by]`
-  - **Sections:** What you asked for · What we propose · Plan and price · Next steps
+  - **Sections:** What you asked for · What we propose · Plan and price · Next steps, each
+    with `[Your words]` under it (Plan and price with the line below instead)
   - **Plan and price:** `[Plan name, price and billing cycle (monthly or annual), copied from
     www.equine-sync.com/#pricing on the date above]`. List prices only.
   - **Closing line:** Questions? `[Name]` · `[Email]` · `[Phone]`
@@ -210,7 +211,8 @@ Two lines each: a headline of up to 30 characters and a call to action.
 | Meta 1080×1080 | One record for the whole barn. | See it work |
 | Meta 1080×1920 | Written once in the barn. | See it work |
 
-Every ad shows the logo with the tagline beneath it. Each ad links to
+Every ad shows the logo with the tagline beneath it, except the 320×50, which can't carry it
+at 14px (the lead, 15 Nov 2026). Each ad links to
 www.equine-sync.com, or to `[Campaign address]` where a campaign gives one.
 
 ---

@@ -192,7 +192,47 @@
   "background": "#ECEFF4"
  },
  {
-  "file": "letterhead.svg",
+  "file": "gate/sell-sheet-barns.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/sell-sheet-barns.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/sell-sheet-owners-and-trainers.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/sell-sheet-owners-and-trainers.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/sell-sheet-service-providers.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/sell-sheet-service-providers.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/flyer.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/flyer.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/poster.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/poster.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/letterhead-and-proposal.svg",
   "background": "#FFFFFF"
  },
  {
@@ -212,6 +252,22 @@
   "background": "#ECEFF4"
  },
  {
+  "file": "gate/deck-feature.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "gate/deck-feature.svg",
+  "background": "#ECEFF4"
+ },
+ {
+  "file": "gate/deck-pricing.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "gate/deck-pricing.svg",
+  "background": "#ECEFF4"
+ },
+ {
   "file": "deck/closing.svg",
   "background": "#232734"
  },
@@ -228,51 +284,51 @@
   "background": "#233C4D"
  },
  {
-  "file": "ads/300x250.svg",
+  "file": "gate/ad-300x250.svg",
   "background": "#232734"
  },
  {
-  "file": "ads/300x250.svg",
+  "file": "gate/ad-300x250.svg",
   "background": "#2E3550"
  },
  {
-  "file": "ads/728x90.svg",
+  "file": "gate/ad-728x90.svg",
   "background": "#232734"
  },
  {
-  "file": "ads/728x90.svg",
+  "file": "gate/ad-728x90.svg",
   "background": "#2E3550"
  },
  {
-  "file": "ads/160x600.svg",
+  "file": "gate/ad-160x600.svg",
   "background": "#232734"
  },
  {
-  "file": "ads/160x600.svg",
+  "file": "gate/ad-160x600.svg",
   "background": "#2E3550"
  },
  {
-  "file": "ads/320x50.svg",
+  "file": "gate/ad-320x50.svg",
   "background": "#232734"
  },
  {
-  "file": "ads/320x50.svg",
+  "file": "gate/ad-320x50.svg",
   "background": "#2E3550"
  },
  {
-  "file": "ads/meta-1080x1080.svg",
+  "file": "gate/ad-meta-1080x1080.svg",
   "background": "#232734"
  },
  {
-  "file": "ads/meta-1080x1080.svg",
+  "file": "gate/ad-meta-1080x1080.svg",
   "background": "#2E3550"
  },
  {
-  "file": "ads/meta-1080x1920.svg",
+  "file": "gate/ad-meta-1080x1920.svg",
   "background": "#232734"
  },
  {
-  "file": "ads/meta-1080x1920.svg",
+  "file": "gate/ad-meta-1080x1920.svg",
   "background": "#2E3550"
  }
 ]

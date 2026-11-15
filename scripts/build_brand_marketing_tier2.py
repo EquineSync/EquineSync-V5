@@ -137,6 +137,7 @@ COPY = {
         "price": "[Plan name, price and billing cycle (monthly or annual), copied from "
                  "www.equine-sync.com/#pricing on the date above]",
         "price_note": "List prices only.",
+        "filler": "[Your words]",
         "closing": "Questions? [Name] · [Email] · [Phone]",
     },
     "flyer": {
@@ -235,14 +236,14 @@ class Tier2:
 
     # ------------------------------------------------------------------ files
 
-    def save(self, rel, svg, *, gate_on=(), size=None, pdf=False, at2x=False):
+    def save(self, rel, svg, *, gate_on=(), size=None, pdf=False, at2x=False, render=True):
         path = OUT / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(svg)
         self.written.append(str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path))
         for colour in gate_on:
             self.manifest.append({"file": rel, "background": colour})
-        if self.out_dir:
+        if self.out_dir and render:
             png = self.out_dir / Path(rel).with_suffix(".png")
             png.parent.mkdir(parents=True, exist_ok=True)
             image = logo.render(svg).convert("RGB")
@@ -257,6 +258,13 @@ class Tier2:
                 head, tail = svg.split(">", 1)
                 big = head.replace(f'width="{w}" height="{h}"', f'width="{2 * w}" height="{2 * h}"', 1) + ">" + tail
                 logo.render(big).convert("RGB").save(png.with_name(png.stem + "@2x.png"), optimize=True)
+
+    def gate_copy(self, name, w, h, fill, defs, art, ends):
+        """A logo-only copy of a piece the gate cannot judge whole (a second background, a
+        button, a decorative rule): the same logo at the same place, on the background it sits
+        on. It goes into contrast.json, so CI gates every tier 2 logo at 3:1."""
+        svg = logo.svg_doc([], (0, 0, w, h), background=fill, width=w, height=round(h), extra=defs + art)
+        self.save(f"gate/{name}.svg", svg, gate_on=ends, render=False)
 
     # ------------------------------------------------------------------ posts
 
@@ -295,10 +303,11 @@ class Tier2:
     # ------------------------------------------------------------------ sell sheets, flyer, poster
 
     def band(self, w, top_h):
-        """The navy band across the top of a page (the Sidebar gradient)."""
+        """The navy band across the top of a page (the Sidebar gradient): (markup, its colours,
+        its defs). Its gradient runs over the band's own height."""
         g = mk.GRADIENTS["sidebar"]
-        return (f'<defs>{kit.gradient_def("band", g)}</defs>'
-                f'<rect x="0" y="0" width="{w}" height="{top_h:.1f}" fill="url(#band)"/>'), (g["from"], g["to"])
+        defs = f'<defs>{kit.gradient_def("band", g)}</defs>'
+        return defs + f'<rect x="0" y="0" width="{w}" height="{top_h:.1f}" fill="url(#band)"/>', (g["from"], g["to"]), defs
 
     def page(self, w, h, body):
         return logo.svg_doc([], (0, 0, w, h), background=logo.WHITE, width=w, height=h, extra=body)
@@ -315,17 +324,18 @@ class Tier2:
             sub, bottom, _ = self.para(self.k.body, s["subhead"], 0.18 * DPI, M, bottom + 0.28 * DPI, w - 2 * M,
                                        LAVENDER, 1.4)
             top_h = bottom + 0.45 * DPI
-            band, band_ends = self.band(w, top_h)
+            band, band_ends, band_defs = self.band(w, top_h)
             body = band + mark + head + sub
+            self.gate_copy(f"sell-sheet-{audience}", w, top_h, "url(#band)", band_defs, mark, band_ends)
             self.check(logo.FROST, band_ends, f"sheet {audience} headline")
             self.check(LAVENDER, band_ends, f"sheet {audience} subhead")
             y = top_h + 0.55 * DPI
             for title, items in s["sections"]:
-                paths, _ = self.k.text(self.k.label, title.upper(), 0.15 * DPI, M, y + 0.15 * DPI, MUTED)
+                paths, _ = self.k.text(self.k.label, title.upper(), 0.17 * DPI, M, y + 0.17 * DPI, MUTED)
                 body += logo.path_markup(paths)
-                y += 0.45 * DPI
+                y += 0.5 * DPI
                 for i, item in enumerate(items):
-                    size = 0.165 * DPI
+                    size = 0.185 * DPI
                     if s["numbered"] == title:
                         paths, _ = self.k.text(self.k.label, f"{i + 1}.", size, M, y + size * 0.72, logo.DEEP_ICE)
                         body += logo.path_markup(paths)
@@ -337,13 +347,13 @@ class Tier2:
                 y += 0.3 * DPI
             if s["note"]:
                 lead, rest = s["note"]
-                size = 0.165 * DPI
+                size = 0.185 * DPI
                 text, bottom, _ = self.para(self.k.label, lead, size, M, y, w - 2 * M, INK)
                 body += text
                 text, bottom, _ = self.para(self.k.body, rest, size, M, bottom + 0.05 * DPI, w - 2 * M, INK)
                 body += text
                 y = bottom + 0.3 * DPI
-            cta, cbox = self.pill(M, y + 0.1 * DPI, s["cta"], 0.15 * DPI, logo.NAVY, logo.FROST)
+            cta, cbox = self.pill(M, y + 0.1 * DPI, s["cta"], 0.17 * DPI, logo.NAVY, logo.FROST)
             body += cta
             self.check(logo.FROST, (logo.NAVY,), f"sheet {audience} button")
             foot = h - 1.55 * DPI
@@ -373,10 +383,11 @@ class Tier2:
             u = w / LETTER[0]  # scale from the letter layout
             M = 0.75 * DPI * u
             top_h = 0.52 * h
-            band, band_ends = self.band(w, top_h)
+            band, band_ends, band_defs = self.band(w, top_h)
             body = band
             mark, box = self.m.put("lockup-horizontal", "on-dark", 0.55 * DPI * u, M, 0.8 * DPI * u, 0, 0, shown=1)
             body += mark
+            self.gate_copy(name, w, top_h, "url(#band)", band_defs, mark, band_ends)
             text, bottom, _ = self.para(self.k.wordmark, f["headline"], 0.62 * DPI * u, M, box[3] + 1.0 * DPI * u,
                                         w - 2 * M, logo.FROST, 1.12)
             body += text
@@ -385,7 +396,7 @@ class Tier2:
             self.check(logo.FROST, band_ends, f"{name} headline")
             y = top_h + 0.7 * DPI * u
             for line in f["lines"]:
-                size = 0.22 * DPI * u
+                size = 0.26 * DPI * u
                 body += self.ring_bullet(M + 0.08 * DPI * u, y + size * 0.36, 0.05 * DPI * u, logo.DEEP_ICE)
                 text, bottom, _ = self.para(self.k.body, line, size, M + 0.42 * DPI * u, y, w - 2 * M - 2.2 * DPI * u, INK)
                 body += text
@@ -415,6 +426,7 @@ class Tier2:
     def letterhead_body(self, w, h):
         M = 0.75 * DPI
         mark, _ = self.m.put("lockup-horizontal", "on-light", 0.3 * DPI, M, 0.55 * DPI, 0, 0, shown=1)
+        self.letterhead_mark = mark
         foot = h - 0.6 * DPI
         paths, _ = self.k.text(self.k.body, COPY["letterhead_footer"], 0.11 * DPI, M, foot, MUTED)
         rule = (f'<line x1="{M:.1f}" y1="{foot - 0.3 * DPI:.1f}" x2="{w - M:.1f}" y2="{foot - 0.3 * DPI:.1f}" '
@@ -427,7 +439,10 @@ class Tier2:
         M = 0.75 * DPI
         base = self.letterhead_body(w, h)
         svg = self.page(w, h, base)
-        self.save("letterhead.svg", svg, gate_on=(logo.WHITE,), size=(w, h), pdf=True)
+        # Not gated: its divider rule is Glacier Silver, decoration under 3:1 on white, which the
+        # gate would judge as an ink. The lockup is on-light on white, gated in the logo set.
+        self.save("letterhead.svg", svg, size=(w, h), pdf=True)
+        self.gate_copy("letterhead-and-proposal", w, h, logo.WHITE, "", self.letterhead_mark, (logo.WHITE,))
         rows = [("letterhead", svg, None, ())]
         p = COPY["proposal"]
         body = base
@@ -439,7 +454,7 @@ class Tier2:
         for title in p["sections"]:
             text, y, _ = self.para(self.k.label, title, 0.17 * DPI, M, y, w - 2 * M, INK)
             body += text
-            filler = p["price"] if title == "Plan and price" else "[Your words]"
+            filler = p["price"] if title == "Plan and price" else p["filler"]
             text, y, _ = self.para(self.k.body, filler, 0.14 * DPI, M, y + 0.12 * DPI, w - 2 * M, MUTED)
             body += text
             if title == "Plan and price":
@@ -474,17 +489,17 @@ class Tier2:
         specs["section"] = (mid, rule, [(d["section"][0], self.k.wordmark, 0.085 * h, M, 0.42 * h, logo.FROST)], ())
         corner, _ = self.m.put("mark", "on-light", 0.07 * h, w - M, h - M, 1, 1, shown=0.6)
         specs["content"] = (light, corner, [(d["content"][0], self.k.wordmark, 0.065 * h, M, 0.12 * h, INK),
-                                            (d["content"][1], self.k.body, 0.036 * h, M, 0.3 * h, MUTED)],
+                                            (d["content"][1], self.k.body, 0.045 * h, M, 0.3 * h, MUTED)],
                             ("on-light",))
         slot = 0.5 * w
         shot = (f'<rect x="{w - M - slot:.1f}" y="{0.18 * h:.1f}" width="{slot:.1f}" height="{0.64 * h:.1f}" '
                 f'fill="none" stroke="{MUTED}" stroke-width="2" stroke-dasharray="14 10"/>')
-        paths, _ = self.k.text(self.k.body, d["feature"][2], 0.03 * h, w - M - slot / 2, 0.5 * h, MUTED, "middle")
+        paths, _ = self.k.text(self.k.body, d["feature"][2], 0.036 * h, w - M - slot / 2, 0.5 * h, MUTED, "middle")
         specs["feature"] = (light, corner + shot + logo.path_markup(paths),
                             [(d["feature"][0], self.k.wordmark, 0.065 * h, M, 0.3 * h, INK),
-                             (d["feature"][1], self.k.body, 0.036 * h, M, 0.45 * h, MUTED)], ("on-light",))
+                             (d["feature"][1], self.k.body, 0.045 * h, M, 0.45 * h, MUTED)], ("on-light",))
         specs["pricing"] = (light, corner, [(d["pricing"][0], self.k.wordmark, 0.075 * h, M, 0.36 * h, INK),
-                                            (d["pricing"][1], self.k.body, 0.04 * h, M, 0.52 * h, MUTED)],
+                                            (d["pricing"][1], self.k.body, 0.045 * h, M, 0.52 * h, MUTED)],
                             ("on-light",))
         lock2, box2 = self.m.put("lockup-stacked", "on-dark", 0.24 * h, w / 2, 0.52 * h, 0.5, 1, shown=0.5)
         specs["closing"] = (dark, lock2, [(d["closing"][1], self.k.label, 0.04 * h, w / 2, 0.66 * h, logo.FROST),
@@ -502,8 +517,10 @@ class Tier2:
                 self.check(colour, ends, f"deck {name}")
             bg_only = self.m.doc(w, h, fill, defs, art)
             svg = self.m.doc(w, h, fill, defs, art + words)
-            self.save(f"deck/{name}.svg", svg, gate_on=ends if logos and name in ("title", "closing", "content") else (),
-                      size=(w, h))
+            whole = name in ("title", "closing", "content")
+            self.save(f"deck/{name}.svg", svg, gate_on=ends if logos and whole else (), size=(w, h))
+            if logos and not whole:
+                self.gate_copy(f"deck-{name}", w, h, fill, defs, corner, ends)
             self.slides[name] = (bg_only, boxes)
             rows.append((name, svg, None, ()))
         self.sheets["deck"] = rows
@@ -528,21 +545,27 @@ class Tier2:
             body = ""
             if name.startswith("meta"):
                 M = 0.07 * w
-                text, bottom, _ = self.para(self.k.wordmark, headline, 0.085 * w, M, 0.16 * h, w - 2 * M, logo.FROST, 1.12)
-                button, bbox = self.pill(M, bottom + 0.05 * w, cta, 0.035 * w, logo.LILAC, INK)
+                story = h > w  # the 1080x1920 story: clear of the app's top 250px and bottom 340px
+                top, base = (mk.STORY_SAFE[0], h - mk.STORY_SAFE[1]) if story else (M - 0.04 * w, h - M)
+                text, bottom, _ = self.para(self.k.wordmark, headline, (0.1 if story else 0.085) * w, M, top + 0.04 * w,
+                                            w - 2 * M, logo.FROST, 1.12)
+                button, bbox = self.pill(M, bottom + 0.05 * w, cta, 0.04 * w if story else 0.035 * w, logo.LILAC, INK)
                 lock, box = self.m.put("lockup-stacked", "on-dark",
                                        max(0.2 * w, self.m.min_horse("lockup-stacked", "on-dark", shown)),
-                                       w / 2, h - M, 0.5, 1, shown=shown)
+                                       w / 2, base, 0.5, 1, shown=shown)
                 if box[1] < bbox[3] + 0.04 * w:
                     raise ValueError(f"ad {name}: the logo runs into the button")
-                body = text + button + lock
-                gate = ends
+                body, art = text + button + lock, lock
             else:
-                body, gate = self.small_ad(name, w, h, headline, cta, email, shown)
+                body, art = self.small_ad(name, w, h, headline, cta, email, shown)
             self.check(logo.FROST, ends, f"ad {name}")
             self.check(INK, (logo.LILAC,), f"ad {name} button")
             svg = self.m.doc(w, h, fill, defs, body)
-            self.save(f"ads/{name}.svg", svg, gate_on=gate, size=(w, h), at2x=not name.startswith("meta"))
+            # Not gated: the button's label sits on the button, a second background the gate's
+            # one-tile model cannot judge. The logo is a version gated on this gradient in the
+            # kit and tier 1 (the email horse; on-dark), and the label is checked on the button.
+            self.save(f"ads/{name}.svg", svg, size=(w, h), at2x=not name.startswith("meta"))
+            self.gate_copy(f"ad-{name}", w, h, fill, defs, art, ends)
             self.sheets.setdefault("ads", []).append((name, svg, None, ()))
 
     def tagline_lines(self, x, top, size, colour, anchor, one_line=True):
@@ -565,7 +588,7 @@ class Tier2:
             button, bbox = self.pill(M, h - M - 2.1 * 14, cta, 14, logo.LILAC, INK)
             if bottom > bbox[1] - 6:
                 raise ValueError(f"ad {name}: the headline runs into the button")
-            body = lock + tag + text + button
+            body, art = lock + tag + text + button, lock
         elif name == "728x90":
             M = 12
             lock, box = self.m.put("lockup-horizontal", "email", 26, M + 4, 16, 0, 0, shown=shown, version=version)
@@ -579,7 +602,7 @@ class Tier2:
                 raise ValueError(f"ad {name}: the headline does not fit on one line")
             text, bottom, _ = self.para(self.k.wordmark, headline, 24, left, h / 2 - 0.5 * 24 * 0.66, bbox[0] - left - 20,
                                         logo.FROST)
-            body = lock + tag + text + button
+            body, art = lock + tag + text + button, lock
             if ty > h - 6:
                 raise ValueError(f"ad {name}: the tagline runs off the ad")
         elif name == "160x600":
@@ -593,7 +616,7 @@ class Tier2:
             button, bbox = self.pill(w / 2, h - M - 2.1 * 14 - 10, cta, 14, logo.LILAC, INK, "middle")
             if bottom > bbox[1] - 10:
                 raise ValueError(f"ad {name}: the headline runs into the button")
-            body = mark + logo.path_markup(word) + tag + text + button
+            body, art = mark + logo.path_markup(word) + tag + text + button, mark + logo.path_markup(word)
         else:  # 320x50: the mark, the headline over the tagline, the button
             M = 6
             mark, box = self.m.put("mark", "email", 22, M + 2, (h - 22) / 2, 0, 0, shown=shown, version=version)
@@ -607,8 +630,8 @@ class Tier2:
                                             logo.FROST)
             if len(lines) > 1:
                 raise ValueError(f"ad {name}: the headline does not fit on one line")
-            body = mark + text + button
-        return body, mk.fill_of("sidebar")[2]
+            body, art = mark + text + button, mark
+        return body, art
 
     # ------------------------------------------------------------------ editable files and overview
 
@@ -677,7 +700,7 @@ class Tier2:
         doc.add_paragraph(p["meta"])
         for title in p["sections"]:
             doc.add_heading(title, level=2)
-            doc.add_paragraph(p["price"] if title == "Plan and price" else "[Your words]")
+            doc.add_paragraph(p["price"] if title == "Plan and price" else p["filler"])
             if title == "Plan and price":
                 doc.add_paragraph(p["price_note"])
         doc.add_paragraph(p["closing"])

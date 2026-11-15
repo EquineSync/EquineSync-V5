@@ -337,7 +337,10 @@ backgrounds, story highlight covers, avatars and banners in the extended palette
 business cards with draft print colour values. They are built by
 `scripts/build_brand_marketing.py`; `docs/brand/marketing/README.md` describes each piece,
 how style c's opacity is measured, and what is still a placeholder. CI gates
-`docs/brand/marketing/contrast.json` with the same tool and command as the kit.
+`docs/brand/marketing/contrast.json` with the same tool and command as the kit. Tier 2 (post
+templates, sell sheets, the deck, letterhead and proposal, flyer and poster, and ads) is built by
+`scripts/build_brand_marketing_tier2.py` into `docs/brand/marketing/tier2/`, from the copy the lead
+approved in `docs/brand/marketing/copy/tier-2-copy.md`; CI gates its `contrast.json` too.
 
 ## Source
 

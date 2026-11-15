@@ -1,5 +1,8 @@
 # EquineSync marketing backgrounds and print pieces
 
+Tier 2 (post templates, sell sheets, deck, letterhead and proposal, flyer and poster, ads) is in
+`tier2/`, with its own README; its copy is `copy/tier-2-copy.md`.
+
 Built by `scripts/build_brand_marketing.py` from the logo master and
 `docs/brand/brand-colors.json`. The founder asked for these on 15 Nov 2026:
 carousel post backgrounds in three styles, plus story backgrounds, highlight
