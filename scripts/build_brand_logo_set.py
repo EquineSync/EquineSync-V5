@@ -81,8 +81,8 @@ EMAIL = dict(VERSIONS["on-dark"], circuits=FROST, circuits_opacity=1)
 # one end and darker than the other: measuring on both ends bounds the whole gradient.
 # Sidebar runs Graphite to Navy; Frost runs Frost White to #ECEFF4; Lilac Atmosphere
 # runs #D8D2E3 to #E8E3EF. On Lilac Atmosphere only mono-dark: on-light's thin circuit
-# lines measure under 2.7:1 on #D8D2E3 at every height check-sizes sweeps (20-64px)
-# except 58 and 60px, where they land on whole pixels (the vector is 3.97).
+# lines measure under 2.7:1 on #D8D2E3 at every height check-sizes sweeps (20-64px;
+# the vector is 3.97).
 FROST_END, LILAC_ATMOSPHERE = "#ECEFF4", ["#D8D2E3", "#E8E3EF"]
 INTENDED = {"on-light": [WHITE, FROST, CANVAS, FROST_END, PEARL], "on-dark": [GRAPHITE, NAVY, "#2E3448"],
             "mono-dark": [WHITE, FROST, FROST_END, PEARL] + LILAC_ATMOSPHERE, "mono-white": [GRAPHITE, NAVY]}

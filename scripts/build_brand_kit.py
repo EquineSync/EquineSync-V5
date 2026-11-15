@@ -69,8 +69,8 @@ BANNERS = {
 }
 AVATAR_SIZES = (1080, 400)
 BACKGROUND_SIZES = ((1920, 1080), (1080, 1080), (1080, 1920))
-# On-dark logos need the horse 40px tall, on-light 28px (docs/brand/README.md).
-MIN_HORSE = {"on-dark": 40, "on-light": 28, "mono-dark": 20, "mono-white": 20, "email": 20}
+# On-dark logos need the horse 42px tall, on-light 28px (docs/brand/README.md).
+MIN_HORSE = {"on-dark": 42, "on-light": 28, "mono-dark": 20, "mono-white": 20, "email": 20}
 
 
 def load_tokens() -> dict:
@@ -187,7 +187,7 @@ class Kit:
 
     def banners(self):
         # The horse is one colour, Frost White, as in the email header (logo.EMAIL): shown at
-        # 40-50% of the file's width, the two-colour horse would be under its 40px minimum,
+        # 40-50% of the file's width, the two-colour horse would be under its 42px minimum,
         # and the one-colour horse holds 3:1 from 20px. The wordmark keeps the on-dark colours.
         sidebar = self.tokens["gradients"]["sidebar"]
         version = logo.EMAIL
@@ -397,10 +397,10 @@ class Kit:
         # 5. Minimum sizes.
         mx, dx0 = M + 296, M + 596
         heading("Minimum sizes", mx, 628)
-        for i, (what, size) in enumerate([("Mark, on dark", "horse 40 px tall"),
+        for i, (what, size) in enumerate([("Mark, on dark", "horse 42 px tall"),
                                           ("Mark, on light", "horse 28 px tall"),
                                           ("Mark, one colour", "horse 20 px; 8 mm in print"),
-                                          ("Horizontal lockup", "323 px wide on dark, 226 on light"),
+                                          ("Horizontal lockup", "339 px wide on dark, 226 on light"),
                                           ("Stacked lockup", "200 px wide"),
                                           ("Wordmark", "24 px type")]):
             y = 656 + 17 * i
