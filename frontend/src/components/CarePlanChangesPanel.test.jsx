@@ -100,6 +100,8 @@ test("a ledger reload that mounts the panel again does not land it again, a new 
 
 test("without the hash the panel does not scroll", async () => {
   const scroll = jest.fn();
+  // A visit of its own, never landed before, so only the missing hash keeps it from scrolling (not the visits set).
+  window.history.pushState({ key: "visit-without-hash" }, "", "/horses/h1?tab=care");
   Element.prototype.scrollIntoView = scroll;
   try {
     api.get.mockResolvedValue({ data: { owner_view: false, changes: [] } });
@@ -108,6 +110,7 @@ test("without the hash the panel does not scroll", async () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(scroll).not.toHaveBeenCalled();
   } finally {
+    window.history.replaceState(null, "", "/");
     delete Element.prototype.scrollIntoView;
   }
 });
