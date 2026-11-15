@@ -12,11 +12,12 @@ from motor.motor_asyncio import AsyncIOMotorClient
 
 from core import horse_ledger_grants as hlg
 from core.authorship import AUTHOR_FIELDS
-from test_provider_visits_screen_contract import VET, h, later, seed
+from test_provider_visits_screen_contract import OWNER, VET, h, later, seed
 
 ON = "provider_visits,service_closure,word_sharing,visit_attribution"
 OFF = "provider_visits,service_closure,word_sharing"
-GRANT = {"id": "g-buyer", "category": "buyer", "redactions": []}
+# Issued by the horse's owner: only an owner-issued share carries provider visit notes (the lead, 15 Nov 2026).
+GRANT = {"id": "g-buyer", "category": "buyer", "redactions": [], "granted_by_user_id": OWNER}
 
 
 def _brand(db, name):

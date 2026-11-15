@@ -69,3 +69,20 @@ test("the page to delete your account stays reachable while payment is required"
   at("/settings/your-data");
   expect(screen.getByText("Dashboard")).toBeInTheDocument();
 });
+
+// Founder 21h, 14 Nov 2026 ("let them pay"): bills already sent are owed to someone else, so they can be paid first.
+test("my bills and a bill's own page stay reachable while payment is required", () => {
+  useAuth.mockReturnValue({ user: { id: "o", role: "horse_owner", payment_required: true } });
+  for (const path of ["/my-bills", "/my-bills?payment=checking", "/billing/provider-invoices/inv_1?paid=1",
+    "/billing/invoices/inv_1?paid=1"]) {
+    const { unmount } = at(path);
+    expect(screen.getByText("Dashboard")).toBeInTheDocument();
+    unmount();
+  }
+});
+
+test("buying a trainer package is still sent to billing while payment is required", () => {
+  useAuth.mockReturnValue({ user: { id: "o", role: "horse_owner", payment_required: true } });
+  at("/billing/trainer-packages/tpp_1");
+  expect(screen.getByText("Billing page")).toBeInTheDocument();
+});

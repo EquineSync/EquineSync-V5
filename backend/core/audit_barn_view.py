@@ -10,7 +10,9 @@ For a barn reader:
 - The dormancy revoke reasons read as written (founder, 21i: "guardian's reason may be shown"). A guardian ending a
   dormant provider's access for a minor owner records ``guardian_revoked_dormant_provider`` on
   ``ledger_grant.revoked``, filed in the grant's barn (core/horse_ledger_grants.revoke): the horse's barn when the
-  grant was made, which a later facility move does not change. Only that barn's admins and managers read its audit
+  grant was made, which a later facility move does not change. (Ending a grant from the access route or a removal
+  approval is filed under the horse's barn now instead, #1500; ``reason_rows_outside_barn_clause`` still withholds such
+  a row from a barn that did not write the grant.) Only that barn's admins and managers read its audit
   log (``audit:read`` is not delegable, core/delegation.DELEGABLE_CAPABILITIES). A barn reader is served such a row
   only when its grant's barn is the reader's own (``reason_rows_outside_barn_clause``). #1428 showed both codes as "Removed";
   that is reversed here only. The ledger views (core/provider_dormancy.shown_reasons) still mask them for barn staff,

@@ -136,7 +136,7 @@ test.each([[true], [false]])("a plan chosen at sign-up and not paid for is calle
   expect(screen.getByRole("button", { name: "Continue to monthly payment" })).toBeInTheDocument();
 });
 
-test("a horse owner reading their own account keeps the page they had, plan grid included", async () => {
+test("a horse owner reading their own account keeps the page they had, with the plan-in-force note where the plan grid was", async () => {
   mockUser = person("horse_owner");
   serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });
   await show();

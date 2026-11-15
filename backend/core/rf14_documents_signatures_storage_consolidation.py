@@ -241,7 +241,7 @@ def build_rf14_documents_signatures_storage_consolidation(root: Path = ROOT) -> 
                     "Cloudflare R2",
                     "Supabase",
                     "approved, not used",
-                    "Deleted-user export window | 30 days",
+                    "Deleted-user private-draft export | 30 days after closure",
                     "Soft-delete recovery | 30 days",
                     "7 years",
                     "within 90 days of the request",

@@ -211,7 +211,7 @@ async def closure_archive(db,token):
     closed=_date(account.get('deleted_at') or account.get('deactivated_at'))
     prepared_expiry=_date(row['expires_before_closure_at'])
     expiry=closed+timedelta(days=30) if closed and prepared_expiry and closed<=prepared_expiry else prepared_expiry
-    if not expiry or datetime.now(timezone.utc)>=expiry:fail(410,'closure_export_expired','The 30-day account export window has ended. Retention and holds still apply.')
+    if not expiry or datetime.now(timezone.utc)>=expiry:fail(410,'closure_export_expired','The 30-day private-draft export window has ended. Retention and holds still apply.')
     return row,expiry
 
 

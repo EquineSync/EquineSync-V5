@@ -150,14 +150,17 @@ NESTED_REDACTIONS: Dict[str, Dict[str, tuple]] = {
     "owner_identity": {"emergency_vet_authorization": ("updated_by_name", "updated_by_user_id", "set_as")},
 }
 
-# What can never be withheld from a granted view (FD-27 no-hide rule). These
+# What no issuer can redact from a granted view (FD-27 no-hide rule). These
 # names are the sections of ``compose_granted_view``; a redaction request that
-# names any of them, or anything outside ``REDACTIONS``, is refused.
+# names any of them, or anything outside ``REDACTIONS``, is refused. Provider
+# visit notes are the exception to "always part of": a share carries them only
+# when the owner side issued it (the founder, 31 Oct 2026; share_carries_provider_notes).
 MATERIAL_RECORDS = ("care_profile", "health", "farrier_history", "provider_visit_notes", "daily_checks",
                     "alerts", "equipment", "service_providers", "injuries", "vet_records", "medications")
 NO_HIDE_RULE = ("Information material to a buyer, lessee, or trainer cannot be hidden: care, farrier, vet, "
                 "injury, daily-check, and alert records are always part of a granted view. Only owner identity, "
-                "billing identity, and emergency contacts may be redacted.")
+                "billing identity, and emergency contacts may be redacted. Provider visit notes are included only "
+                "in a share from the horse's owner (or a minor owner's guardian who can share for them).")
 
 # --- custodian removal ----------------------------------------------------------------------
 
@@ -510,6 +513,7 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
 
 
 async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason: str, request=None,
+                 audit_barn_id: Optional[str] = None,
                  now: Optional[datetime] = None, final: bool = True) -> Dict[str, Any]:
     """Non-retroactive: forward access ends; nothing the grantee authored or
     is owed is touched (``retained_after_revocation`` says so on the row).
@@ -527,11 +531,16 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
         final_result={"id":grant_row["id"],"status":STATUS_REVOKED} if final and not grant_row.get("grantee_user_id") else None,
     )
     await _remove_viewer(db, grant_row["horse_id"], grant_row.get("grantee_user_id"))
+    # The lead, 15 Nov 2026: filed under the barn where it was ended (the horse's now, from the route and the removal
+    # approval), so the barn the horse left never reads who ended it there or why. Filed away from the grant's own
+    # barn, it carries no grantee account id: that barn's readers see another barn's grantee by name alone.
+    filed = audit_barn_id or grant_row.get("barn_id")
+    elsewhere = bool(audit_barn_id) and audit_barn_id != grant_row.get("barn_id")
     await audit.record(
-        action="ledger_grant.revoked", user=actor, request=request, barn_id=grant_row.get("barn_id"),
+        action="ledger_grant.revoked", user=actor, request=request, barn_id=filed,
         resource_type="horse_access_grant", resource_id=grant_row["id"],
         metadata={"horse_id": grant_row.get("horse_id"), "category": grant_row.get("category"),
-                  "grantee_user_id": grant_row.get("grantee_user_id"), "reason": reason,
+                  **({} if elsewhere else {"grantee_user_id": grant_row.get("grantee_user_id")}), "reason": reason,
                   "previous_status": grant_row.get("status"), "retroactive": False},
     )
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
@@ -720,8 +729,57 @@ def _identity(horse: Dict[str, Any]) -> Dict[str, Any]:
 _NOT_SHARED = {"created_by_user_id": 0, "created_by_name": 0, "created_by_role": 0, "created_by_org": 0}
 
 
+async def share_carries_provider_notes(db, horse: Dict[str, Any], grant_row: Dict[str, Any]) -> bool:
+    """Whether this share shows the horse's provider visit notes: only when the person who issued it decides as the
+    horse's owner now (``decides_as_owner``: an owner or co-owner, a person on an owner record, or a known minor owner's
+    guardian through a link that grants ``GUARDIAN_GRANT_AUTHORITY_SCOPE``, never someone the owner removed). The
+    founder, 31 Oct 2026: provider notes "should stay guarded and only be shared at owner's approval";
+    a share issued by the assigned trainer or the barn is not the owner's approval (the lead, 15 Nov 2026). Decided
+    from the grant's issuer at read time, so an issuer who has since lost owner standing stops carrying the notes, and
+    any failure to decide shows none."""
+    issuer_id = grant_row.get("granted_by_user_id")
+    if not issuer_id:
+        return False
+    try:
+        issuer = await db.users.find_one({"id": issuer_id}, {"_id": 0, "password_hash": 0})
+        if not issuer:
+            return False
+        return await decides_as_owner(db, issuer, horse)
+    except Exception:  # noqa: BLE001 - fail closed: a share whose issuer can't be read shows no provider notes
+        import logging
+        logging.getLogger(__name__).warning("granted view: share issuer unreadable; provider notes withheld", exc_info=True)
+        return False
+
+
+async def owner_shared_provider_grants(db, grants: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Of a provider's grants (core/provider_access.provider_grants rows), those that come from a share the owner side
+    issued: FD-27 rows (``source`` "fd27_grant") whose real grant carries provider notes (share_carries_provider_notes).
+    A barn assignment, or a share the trainer or barn issued, is not the owner's approval (the lead, 15 Nov 2026). Any
+    failure to read a grant or its horse leaves it out (fail closed)."""
+    ids = [g.get("id") for g in grants if g.get("source") == "fd27_grant" and g.get("id")]
+    if not ids:
+        return []
+    try:
+        real = {r["id"]: r for r in await db[COLLECTION].find({"id": {"$in": ids}}, {"_id": 0}).to_list(len(ids))}
+        horses = {h["id"]: h for h in await db.horses.find(
+            {"id": {"$in": sorted({r.get("horse_id") for r in real.values() if r.get("horse_id")})}},
+            {"_id": 0}).to_list(len(ids))}
+    except Exception:  # noqa: BLE001 - fail closed: no other provider's notes when the shares can't be read
+        import logging
+        logging.getLogger(__name__).warning("operating center: shares unreadable; other providers' notes withheld",
+                                            exc_info=True)
+        return []
+    kept = []
+    for grant in grants:
+        row = real.get(grant.get("id"))
+        horse = horses.get((row or {}).get("horse_id"))
+        if row and horse and await share_carries_provider_notes(db, horse, row):
+            kept.append(grant)
+    return kept
+
+
 async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, Any], *,
-                               every_barn: bool = False) -> Dict[str, Any]:
+                               every_barn: bool = False, carries_notes: Optional[bool] = None) -> Dict[str, Any]:
     """What a grantee sees: the horse's ledger with only the grant's identity
     redactions applied. Every material record section is always present
     (empty when nothing is recorded), which is how the no-hide rule reads.
@@ -805,8 +863,18 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     from core.horse_merge_preview import merged_away
     merged = await merged_away(db, horse_id)
     note_query = {"$or": [{"horse_id": horse_id}, *merged]} if merged else {"horse_id": horse_id}
-    notes = [without_account_ids(shared_note(n)) for n in await capped(
-        "provider_visit_notes", db.provider_visit_notes.find(note_query, {"_id": 0}).sort("created_at", -1), 100)]
+    # Provider notes only on a share the owner side issued (share_carries_provider_notes); EquineSync support's
+    # every-barn view reads them whatever the share. The section stays present, empty when withheld, and says the notes
+    # are the owner's to share (``owner_only``): on every such share, so it says nothing about whether any exist.
+    # ``carries_notes`` given: decided by the caller over several shares (the ledger view of a recipient who holds more
+    # than one on this horse).
+    if carries_notes is None:
+        carries_notes = every_barn or await share_carries_provider_notes(db, horse, grant_row)
+    if carries_notes:
+        notes = [without_account_ids(shared_note(n)) for n in await capped(
+            "provider_visit_notes", db.provider_visit_notes.find(note_query, {"_id": 0}).sort("created_at", -1), 100)]
+    else:
+        notes, sections["provider_visit_notes"] = [], {"shown": 0, "truncated": False, "cap": 100, "owner_only": True}
     # 14a: the provider visits completed on this horse, by horse_id like the notes (agreed with HLC, 9 Nov 2026):
     # structured facts and who made each, never the provider's words. Only with the switch on.
     visits = [{"id": v.get("id"), "completed_at": v.get("completed_at"),
@@ -973,7 +1041,7 @@ async def check_share(db, *, horse_id: str, user: Dict[str, Any], body: Dict[str
              "status": STATUS_PENDING}, {"_id": 0, "id": 1})
         if dup:
             raise ShareRefused(409, "A pending grant of this category already exists for that email.")
-    return {"horse": horse, "kind": kind, "category": category, "redactions": redactions, "ends_at": ends_at,
+    return {"horse": horse, "issuer_id": user.get("id"), "kind": kind, "category": category, "redactions": redactions, "ends_at": ends_at,
             "grantee": grantee, "email": email, "purpose": purpose, "note": body.get("note")}
 
 
@@ -1003,8 +1071,11 @@ async def review_share(db, checked: Dict[str, Any]) -> Dict[str, Any]:
     duration, the material limitations, and the exact projection with its
     version and the moment it was composed."""
     horse = checked["horse"]
+    # The reviewer is the share's issuer, so the review shows what the issued share will (provider notes included only
+    # when the issuer acts as the owner: share_carries_provider_notes); its version is hashed over that.
     projection = await compose_granted_view(db, horse, {"id": None, "category": checked["category"],
-                                                         "redactions": checked["redactions"]})
+                                                         "redactions": checked["redactions"],
+                                                         "granted_by_user_id": checked.get("issuer_id")})
     terms = share_terms(checked)
     grantee = checked.get("grantee")
     if grantee and grantee.get("barn_id") and grantee.get("barn_id") == horse.get("barn_id"):
@@ -1378,7 +1449,7 @@ async def removal_impact(db, *, row: Dict[str, Any], horse: Dict[str, Any]) -> D
          "status": {"$in": [STATUS_ACTIVE, STATUS_PENDING]}}, {"_id": 0}).to_list(200)
     grants = [{"id": g.get("id"), "grant_type": g.get("grant_type"), "category": g.get("category"),
                "status": effective_status(g), "grantee_user_id": g.get("grantee_user_id"),
-               "grantee_email": g.get("grantee_email"), "ends_at": g.get("ends_at")}
+               "grantee_email": g.get("grantee_email"), "ends_at": g.get("ends_at"), "barn_id": g.get("barn_id")}
               for g in issued if effective_status(g) in (STATUS_ACTIVE, STATUS_PENDING)]
     tasks = await db.tasks.find(
         {"linked_horse_ids": horse.get("id"), "assignee_user_id": row.get("target_user_id"),
@@ -1394,7 +1465,9 @@ async def removal_impact(db, *, row: Dict[str, Any], horse: Dict[str, Any]) -> D
         "effect": "On approval. Their forward access to this horse's ledger ends at that moment; nothing they "
                   "authored, and no invoice or payment made or due, is removed.",
         "issued_grants": grants,
-        "issued_grants_note": "Access they gave others stays unless you choose to end it with the approval.",
+        "issued_grants_note": ("Access they gave others stays unless you choose to end it with the approval. Once they "
+                               "are removed, none of it carries the horse's provider visit notes, unless they are on "
+                               "the horse's owner record."),
         "open_tasks": tasks,
         "open_tasks_note": ("These open tasks stay assigned to them; reassign them from the task list (each move "
                             "keeps its reason)." if tasks else None),
@@ -1498,9 +1571,12 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
             horse_set["trainer_id"] = successor.get("id")
     await access_update(db, "horses", {"id": horse["id"]}, {"$set": horse_set})
     for g in ending:
-        end = revoke if g.get("grant_type") == GRANT_TYPE else fd08.revoke
-        await end(db, grant_row=g, actor=owner, reason=REMOVAL_GRANT_END_REASON, request=request, now=current,
-                  final=False)
+        if g.get("grant_type") == GRANT_TYPE:   # filed where the approval is made: the horse's barn (#1500 review)
+            await revoke(db, grant_row=g, actor=owner, reason=REMOVAL_GRANT_END_REASON, request=request, now=current,
+                         final=False, audit_barn_id=horse.get("barn_id"))
+        else:
+            await fd08.revoke(db, grant_row=g, actor=owner, reason=REMOVAL_GRANT_END_REASON, request=request,
+                              now=current, final=False)
     history = list(row.get("history") or []) + [_history("approved", owner.get("id"), current,
                                                           successor_user_id=successor.get("id"),
                                                           ended_grant_ids=end_ids, resumed=resuming)]
@@ -1609,7 +1685,7 @@ async def cancel_removal(db, *, row: Dict[str, Any], actor: Dict[str, Any], reas
     await _claim_removal(db, row, {"status": REMOVAL_CANCELLED, "cancelled_at": iso(current), "history": history,
                                    "updated_at": iso(current)}, final_result=final)
     await audit.record(
-        action="custodian_removal.cancelled", user=actor, request=request, barn_id=row.get("barn_id"),
+        action="custodian_removal.cancelled", user=actor, request=request, barn_id=horse.get("barn_id") or row.get("barn_id"),
         resource_type="custodian_removal_request", resource_id=row["id"],
         metadata={"horse_id": row.get("horse_id"), "reason": reason},
     )

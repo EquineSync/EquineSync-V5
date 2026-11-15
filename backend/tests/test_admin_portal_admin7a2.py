@@ -275,6 +275,9 @@ def test_alerts_constants_at_module_scope():
         "pending_subscription_email_stale", "deleted_owner_payment",
         "paid_barn_still_restricted", "reinstatement_fee_not_assessed",
         "paid_checkout_not_confirmed",
+        # A plan a barn-plan move left on its buyer's own account, one kind for each reason (core/barn_plan.py).
+        "barn_plan_left_barn_has_plan", "barn_plan_left_account_holds_another",
+        "barn_plan_left_barn_has_store_plan", "barn_plan_left_barn_has_comp",
     }, "billing_admin alert key scope drift"
 
 
