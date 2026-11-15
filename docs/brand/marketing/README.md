@@ -81,7 +81,8 @@ the builder.
 Two designs, Slate Navy and Midnight Ice. Each has a front with the
 horizontal lockup and a back with the contact lines. The files are
 3.75×2.25 in (3.5×2 in trimmed, plus 0.125 in bleed each side) at 300 dpi.
-Everything stays inside a safe line 0.25 in from the edge.
+Everything stays inside a safe line 0.25 in from the edge; the builder refuses a front
+whose logo crosses it (the horse is 0.36 in tall).
 
 **The backs are placeholders.** They read `[Name]`, `[Title]`, `[Phone]`,
 `[Email]` and the web address, with a dashed box where a QR code goes. The
@@ -91,7 +92,7 @@ point to, so no card is ready to print.
 `print/print-colours.json` has **draft** print values for every core, accent and
 extended colour. Both are converted from sRGB:
 - **CMYK:** with macOS's Generic CMYK Profile, relative colorimetric intent.
-- **CIE Lab (D50):** whole-number a and b.
+- **CIE Lab (D50):** in whole numbers (the conversion is 8-bit).
 
 These are a starting point for a printer, not a specification: every press,
 profile and paper stock differs. **They need a printed proof before any
@@ -120,8 +121,11 @@ rebuilt only on a Mac (the file records the profile's MD5).
 - **Logo floors:** every logo holds its minimum size as shown. A 1080px post
   shows about 470 CSS px wide in a desktop feed and a story about 380, so on a
   1x screen the horse appears at that fraction of its size in the file. The
-  builder refuses a logo under its floor
-  (`docs/brand/README.md`, "Minimum sizes").
+  builder sizes each logo to at least its floor and refuses one under it
+  (`docs/brand/README.md`, "Minimum sizes"): the horse's height for every
+  piece, and for the stacked lockup also its 200px width, where the tagline
+  reaches 14px. That makes the stacked lockup's horse at least 248px tall on a
+  post and 306px on a story.
 
 ## Rebuild
 
