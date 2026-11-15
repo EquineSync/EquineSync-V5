@@ -853,6 +853,62 @@ def test_a_comped_barn_plan_moves_and_takes_none_of_the_accounts_other_money_row
     _scenario(check, monkeypatch)
 
 
+async def _the_one_move_audit(w):
+    rows = await w.db.audit_log.find({"action": barn_plan.AUDIT_ACTION}, {"_id": 0}).to_list(length=5)
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+def test_the_audit_of_a_comped_plans_move_says_what_moved_and_what_the_record_was_called(monkeypatch):
+    """The lead's review of #1466, 15 Nov 2026. A comped plan's row takes a new id when it moves. The audit looked
+    the move's counts up under the OLD name, so it recorded none, and it named only the new id: nothing said which
+    record on the person's own account this had been."""
+    async def check(w):
+        old_id = comped_plans.comp_id(w.workspace)
+        await w.db.subscriptions.insert_one({"id": old_id, "stripe_subscription_id": None, "barn_id": w.workspace,
+                                             "owner_user_id": OWNER, "status": "active", "plan_tier_code": "starter_barn",
+                                             "billing_provider": "comped", "entitlements_snapshot": {"horse_limit": 20}})
+        await w.db.barns.insert_one({"id": w.workspace, "subscription_id": old_id, "owner_user_id": OWNER})
+        barn_id = await w.create_barn()
+        new_id = comped_plans.comp_id(barn_id)
+        assert (await w.db.subscriptions.find_one({"id": new_id}))["moved_from_row_id"] == old_id
+        audited = await _the_one_move_audit(w)
+        assert audited["resource_id"] == new_id and audited["metadata"]["from_row_id"] == old_id
+        assert audited["metadata"]["rows_moved"] == {"invoices": 0, "payments": 0, "ledger_facts": 0}
+    _scenario(check, monkeypatch)
+
+
+def test_the_audit_of_a_store_plans_move_says_what_moved_and_what_the_record_was_called(monkeypatch):
+    """The same for a store-bought plan, whose row id is made from its account too. Its purchase fact moves with it,
+    and the audit says so."""
+    monkeypatch.setenv("APP_ENV", "test")
+
+    async def check(w):
+        code, body = await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1763000000000))
+        assert code == 200 and body["handled"], body
+        old_id = stores.store_subscription_row_id(w.workspace)
+        barn_id = await w.create_barn()
+        new_id = stores.store_subscription_row_id(barn_id)
+        assert (await w.db.subscriptions.find_one({"id": new_id}))["moved_from_row_id"] == old_id
+        audited = await _the_one_move_audit(w)
+        assert audited["resource_id"] == new_id and audited["metadata"]["from_row_id"] == old_id
+        moved = audited["metadata"]["rows_moved"]
+        assert moved and moved["ledger_facts"] == await w.db[LEDGER].count_documents({"account_id": barn_id}) >= 1
+    _scenario(check, monkeypatch)
+
+
+def test_the_audit_of_a_stripe_plans_move_names_no_earlier_record(monkeypatch):
+    """A Stripe plan's row keeps its id when it moves: the audit names no earlier record, and the row carries none."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        barn_id = await w.create_barn()
+        assert "moved_from_row_id" not in await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id})
+        audited = await _the_one_move_audit(w)
+        assert audited["resource_id"] == sub_id and audited["metadata"]["from_row_id"] is None
+        assert audited["metadata"]["rows_moved"] is not None
+    _scenario(check, monkeypatch)
+
+
 def test_a_stripe_billed_plan_whose_row_names_no_customer_takes_the_accounts(monkeypatch):
     """The other side of the comped rule: a row Stripe bills is paid for by the account's customer when the row
     itself names none, and that customer goes to the barn with the plan."""

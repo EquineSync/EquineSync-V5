@@ -64,7 +64,7 @@ AUDIT_ACTION = "billing.barn_plan_moved"
 COLLECTIONS = ("users", "barns", "subscriptions", "subscription_invoices", "payments", LEDGER)
 _PLAN_FIELDS = ("subscription_id", "subscription_entitlements", "subscription_tier_code")
 # What says which row a subscription is, as against what state it is in.
-_ROW_IDENTITY = frozenset({"_id", "id", "barn_id", "created_at", "moved_from_account_id", "moved_at",
+_ROW_IDENTITY = frozenset({"_id", "id", "barn_id", "created_at", "moved_from_account_id", "moved_at", "moved_from_row_id",
                            "plan_move_audited_at", "plan_move_audit_claimed_at", "plan_mirrors_stale",
                            "plan_mirrors_stale_account_id"})
 _DUNNING_MIRRORS = ("dunning_stage", "dunning_restricted", "dunning_read_only")
@@ -326,10 +326,13 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
                     session=session)
             await db.subscriptions.delete_one({"_id": sub["_id"], "barn_id": workspace}, session=session)
         else:
+            # A store or comped row takes a new id here. What it was called is kept on the row, for the audit and
+            # for anyone tracing a record that names the old id (the lead's review, 15 Nov 2026).
+            renamed = {"moved_from_row_id": sub.get("id")} if new_id != sub.get("id") else {}
             moved = await db.subscriptions.update_one(
                 {"_id": sub["_id"], "barn_id": workspace},
                 {"$set": {"barn_id": barn_id, "id": new_id, "updated_at": stamp["moved_at"], "plan_mirrors_stale": _mark(),
-                          **stamp}}, session=session)
+                          **stamp, **renamed}}, session=session)
             if moved.matched_count != 1:
                 outcome["left"].append({"subscription_id": name, "reason": "changed_while_moving"})
                 continue
@@ -474,11 +477,14 @@ async def after_commit(db, outcome: Optional[Dict[str, Any]]) -> None:
         {"owner_user_id": owner_user_id, "moved_from_account_id": {"$nin": [None, ""]},
          "plan_move_audited_at": {"$in": [None]}},
         {"_id": 1, "id": 1, "stripe_subscription_id": 1, "barn_id": 1, "moved_from_account_id": 1, "moved_at": 1,
-         "plan_tier_code": 1}).to_list(length=20)
-    by_name = {move["subscription_id"]: move for move in (outcome or {}).get("moved", [])}
+         "plan_tier_code": 1, "moved_from_row_id": 1}).to_list(length=20)
+    # Keyed on the row's id as it is NOW (``row_id``). A store or comped row is renamed by the move, and a move's
+    # ``subscription_id`` is what it was called before: looked up under that, such a plan's audit had no counts.
+    by_row = {move["row_id"]: move for move in (outcome or {}).get("moved", [])}
     for sub in unaudited:
         name = sub.get("stripe_subscription_id") or sub.get("id")
-        counts = {key: by_name[name][key] for key in ("invoices", "payments", "ledger_facts")} if name in by_name else None
+        moved = by_row.get(sub.get("id"))
+        counts = {key: moved[key] for key in ("invoices", "payments", "ledger_facts")} if moved else None
         # Two calls can arrive here together (a webhook and barn creation). The row is claimed first, in one write,
         # so one of them audits it; the claim is given back on any failure, and a claim left by a process that died
         # is taken over after AUDIT_CLAIM_STALE.
@@ -500,6 +506,8 @@ async def after_commit(db, outcome: Optional[Dict[str, Any]]) -> None:
                     action=AUDIT_ACTION, user={"id": owner_user_id}, barn_id=sub.get("barn_id"),
                     resource_type="subscription", resource_id=name, outcome="success",
                     metadata={"from_account_id": sub.get("moved_from_account_id"), "to_account_id": sub.get("barn_id"),
+                              # What the record was called on that account, when the move renamed it; else None.
+                              "from_row_id": sub.get("moved_from_row_id"),
                               "plan_tier_code": sub.get("plan_tier_code"), "moved_at": sub.get("moved_at"),
                               # None when this row is being audited by a later call than the one that moved it.
                               "rows_moved": counts},
