@@ -21,12 +21,14 @@ jest.mock("../components/QuickAddSheet", () => {
   const ReactInner = require("react");
   return function QuickAddSheetStandIn(props) {
     sheetProps = props;
-    const [date, setDate] = ReactInner.useState(props.initialValues?.date);
+    const [form, setForm] = ReactInner.useState({ date: props.initialValues?.date, horse_id: "" });
     if (!props.open) return null;
     return (
       <div data-testid="sheet">
-        <button type="button" data-testid="sheet-next-day" onClick={() => setDate("2026-11-16")}>next day</button>
-        {props.renderTop({ date, horse_id: "" }, { fill: () => {} })}
+        <button type="button" data-testid="sheet-next-day" onClick={() => setForm((f) => ({ ...f, date: "2026-11-16" }))}>next day</button>
+        <button type="button" data-testid="sheet-pick-h1" onClick={() => setForm((f) => ({ ...f, horse_id: "h1" }))}>pick h1</button>
+        <output data-testid="sheet-horse">{form.horse_id}</output>
+        {props.renderTop(form, { fill: (values) => setForm((f) => ({ ...f, ...values })) })}
       </div>
     );
   };
@@ -78,16 +80,30 @@ test("the list follows the form's date", async () => {
   expect(screen.getByTestId("training-add-loggable-note")).toHaveTextContent("[2026-11-16]");
 });
 
-test("a day with no horse the trainer may log says so", async () => {
+test("a day with no horse the trainer may log offers nothing to choose, and says so", async () => {
   mockLoads((date) => ({ restricted: true, date, horse_ids: [] }));
   await openSheet();
-  await waitFor(() => expect(horseOptions()).toEqual([{ v: "__none__", l: "— No horses you can log on this date —" }]));
+  await waitFor(() => expect(horseOptions()).toEqual([]));   // a required Horse with no option holds the save
+  expect(screen.getByTestId("training-add-loggable-note")).toHaveTextContent(
+    "You have no horses you can log on [");
+});
+
+test("a horse chosen for a day it isn't loggable on any more is cleared", async () => {
+  mockLoads((date) => ({ restricted: true, date, horse_ids: date === "2026-11-16" ? ["h2"] : ["h1"] }));
+  await openSheet();
+  await waitFor(() => expect(horseOptions()).toEqual([{ v: "h1", l: "Valencia" }]));
+  await userEvent.click(screen.getByTestId("sheet-pick-h1"));
+  expect(screen.getByTestId("sheet-horse")).toHaveTextContent("h1");
+  await userEvent.click(screen.getByTestId("sheet-next-day"));
+  await waitFor(() => expect(horseOptions()).toEqual([{ v: "h2", l: "Berry" }]));
+  await waitFor(() => expect(screen.getByTestId("sheet-horse")).toBeEmptyDOMElement());
 });
 
 test("unrestricted (switch off, or management): every horse, no note", async () => {
   mockLoads((date) => ({ restricted: false, date, horse_ids: null }));
   await openSheet();
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/training/loggable-horses", expect.anything()));
+  await act(async () => {});   // let the answer land before reading what it left
   expect(horseOptions()).toEqual([{ v: "h1", l: "Valencia" }, { v: "h2", l: "Berry" }]);
   expect(screen.queryByTestId("training-add-loggable-note")).not.toBeInTheDocument();
 });

@@ -19,7 +19,7 @@ function todayISO() {
 // Founder 19d (PR 4): with TRAINING_FEATURES=session_logging_restricted on, a trainer logs only on the horses they may
 // log that day. This reads that list for the form's date and hands it to the page, which narrows the Horse choices.
 // The server's answer decides; "restricted: false" (switch off, or management) leaves every horse listed.
-function LoggableHorses({ date, requestConfig, onLoad }) {
+function LoggableHorses({ date, horseId, ids, fill, requestConfig, onLoad }) {
   useEffect(() => {
     let live = true;
     api.get("/training/loggable-horses", { ...requestConfig, params: date ? { date } : {} })
@@ -27,6 +27,13 @@ function LoggableHorses({ date, requestConfig, onLoad }) {
       .catch(() => { if (live) onLoad(null); });   // the save still refuses a horse the trainer may not log
     return () => { live = false; };
   }, [date, requestConfig, onLoad]);
+  // A horse chosen for another day that this day's list doesn't hold is cleared, so the form never sends a horse the
+  // trainer can no longer see. (fill is a new function each render, so it is read through a ref.)
+  const fillRef = useRef(fill);
+  fillRef.current = fill;
+  useEffect(() => {
+    if (ids && horseId && !ids.includes(horseId)) fillRef.current({ horse_id: "" });
+  }, [ids, horseId]);
   return null;
 }
 
@@ -65,11 +72,11 @@ function TrainingWorkspace() {
   const fields = useMemo(() => [
     {
       key: "horse_id", label: "Horse", kind: "select", required: true, full: true,
+      // With nothing loggable that day there is no option to choose (the note says why), so a required Horse holds the
+      // save: "__none__" is never offered as a value that could be sent.
       opts: horses.length === 0
         ? [{ v: "__none__", l: "— No horses yet —" }]
-        : logHorses.length === 0
-          ? [{ v: "__none__", l: "— No horses you can log on this date —" }]
-          : logHorses.map((h) => ({ v: h.id, l: h.name })),
+        : logHorses.map((h) => ({ v: h.id, l: h.name })),
     },
     { key: "date", label: "Date", type: "date", required: true },
     { key: "discipline", label: "Discipline", placeholder: "Discipline" },
@@ -215,10 +222,13 @@ function TrainingWorkspace() {
         renderWarnings={renderWarnings}
         renderTop={(form, { fill }) => (
           <>
-            <LoggableHorses date={form.date} requestConfig={requestConfig} onLoad={setLoggable} />
+            <LoggableHorses date={form.date} horseId={form.horse_id} ids={loggable ? loggable.ids : null} fill={fill}
+              requestConfig={requestConfig} onLoad={setLoggable} />
             {loggable && (
               <p className="text-[13px] text-equine-inkMuted mb-3" data-testid="training-add-loggable-note">
-                {`Only the horses you train here on ${fmtDate(loggable.date)} are listed. If one is missing, ask its lead trainer or barn management to add you.`}
+                {loggable.ids.length === 0
+                  ? `You have no horses you can log on ${fmtDate(loggable.date)}. Ask a horse's lead trainer or barn management to add you.`
+                  : `Only the horses you train here on ${fmtDate(loggable.date)} are listed. If one is missing, ask its lead trainer or barn management to add you.`}
               </p>
             )}
             <TrainingLogDraft horseId={form.horse_id} fill={fill} />
