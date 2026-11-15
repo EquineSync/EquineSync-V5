@@ -185,6 +185,28 @@ def test_an_error_tells_management_the_owner_and_a_vet_with_a_grant(client, worl
     assert {n["event_id"] for n in told.values()} == {completion_id}
 
 
+def test_each_person_is_told_about_their_own_horses_only(client, world):
+    """A dose task can link horses with different owners. The bell shows each notice's title, so an owner, or a vet
+    with a grant on one horse, is told about that horse only; barn management is told about both (review of #1508)."""
+    db, people = world
+    _person(db, "dw_owner_b", "horse_owner")
+    db.horses.insert_one({"id": "h_dw_b", "barn_id": BARN, "name": "Willow", "status": "active", "created_at": _iso(),
+                          "owner_id": "dw_owner_b"})
+    db.tasks.insert_one({"id": "dose", "tenant_id": "default", "barn_id": BARN, "title": "Bute", "category": "medication",
+                         "status": "scheduled", "scheduled_at": TIME, "linked_horse_ids": ["h_dw", "h_dw_b"],
+                         "priority": "normal", "payload": {"med_name": "Bute", "dose": 2, "unit": "g"},
+                         "created_at": _iso(), "updated_at": _iso()})
+    made = _complete(client, people["groom"], outcome="issue", payload_actual={"amount": "4 g"}, notes="both")
+    assert made.status_code == 200, made.text
+    told = {n["user_id"]: n for n in _notices(db)}
+    assert told["dw_manager"]["title"] == "Medication error recorded: Bute for Comet, Willow"
+    assert sorted(told["dw_manager"]["subject_horse_ids"]) == ["h_dw", "h_dw_b"]
+    for uid, name, horse in (("dw_owner", "Comet", "h_dw"), ("dw_vet", "Comet", "h_dw"), ("dw_owner_b", "Willow", "h_dw_b")):
+        assert told[uid]["title"] == f"Medication error recorded: Bute for {name}", uid
+        assert told[uid]["subject_horse_ids"] == [horse], uid
+    assert "Willow" not in str(told["dw_owner"]) and "Comet" not in str(told["dw_owner_b"])
+
+
 def test_a_replayed_error_tells_no_one_twice(client, world):
     db, people = world
     _task(db)

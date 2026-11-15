@@ -238,18 +238,26 @@ async def _tell(db, task: Mapping[str, Any], completion: Mapping[str, Any], user
     removed = await _removed(db, horses)
     payload = task.get("payload") or {}
     medicine = str(payload.get("med_name") or task.get("title") or "a medication")[:80]
-    horse_names = ", ".join(h.get("name") or "a horse" for h in horses) or "a horse"
-    title = f"Medication error recorded: {medicine} for {horse_names}"
     recorder = str(user.get("full_name") or "Barn staff")
     stamp = completion.get("server_received_at") or datetime.now(timezone.utc).isoformat()
     told: Dict[str, Optional[str]] = {}
-    for uid in await member_ids(db, barn_id, BARN_MANAGEMENT_ROLES):
+    # Each person is told about the horses they are told for, never the others on the same task: a task can link
+    # horses with different owners, and the bell shows the title (review of #1508, 15 Nov 2026). Barn management is
+    # told about all of them.
+    about: Dict[str, List[Dict[str, Any]]] = {}
+    management = set(await member_ids(db, barn_id, BARN_MANAGEMENT_ROLES))
+    for uid in sorted(management):
         told.setdefault(uid, "/medications")
+        about[uid] = list(horses)
     for horse in horses:
         for uid in await owner_side_recipients(db, barn_id, horse):
             told.setdefault(uid, f"/owner/horses/{horse['id']}")
+            if horse not in about.setdefault(uid, []):
+                about[uid].append(horse)
         for uid in await _vets_with_a_grant(db, horse):
             told.setdefault(uid, None)
+            if horse not in about.setdefault(uid, []):
+                about[uid].append(horse)
     told.pop(user.get("id"), None)   # the person who recorded it knows
     for uid in removed:
         told.pop(uid, None)
@@ -259,9 +267,13 @@ async def _tell(db, task: Mapping[str, Any], completion: Mapping[str, Any], user
     summary = f"{recorder} recorded an error with this dose. The barn is following it up."
     written: List[str] = []
     for uid, link in sorted(told.items()):
+        theirs = about.get(uid) or []
+        names = ", ".join(h.get("name") or "a horse" for h in theirs) or "a horse"
+        title = f"Medication error recorded: {medicine} for {names}"
+        ids = horse_ids if uid in management else [h["id"] for h in theirs if h.get("id")]
         try:
             await _notify(db, uid, event_id=completion["id"], barn_id=barn_id, title=title, summary=summary,
-                          link=link, horse_ids=horse_ids, task_id=task.get("id"), stamp=stamp)
+                          link=link, horse_ids=ids, task_id=task.get("id"), stamp=stamp)
             written.append(uid)
         except Exception:  # noqa: BLE001 - the dose is recorded; one lost notice never blocks the others
             _log.warning("care: medication error notice not written for %s", uid, exc_info=True)

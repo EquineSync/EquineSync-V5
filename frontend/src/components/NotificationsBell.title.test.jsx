@@ -54,6 +54,18 @@ test("an event-type fallback or a title the summary already says is not repeated
   expect(screen.getByTestId("notification-untitled")).not.toHaveTextContent("document.requested");
 });
 
+test("a guardian's copy of an untitled or repeated title keeps only who it is for", () => {
+  expect(noticeTitle({ title: "For Sam: Feed", event_type: "task.completed", summary: "Feed marked done" })).toBe("For Sam");
+  expect(noticeTitle({ title: "For Sam: Barn X: document.requested", event_type: "document.requested",
+    summary: "Barn X: a document was requested" })).toBe("For Sam");
+  expect(noticeTitle({ title: "Barn X: document.requested", event_type: "document.requested", summary: "y" })).toBe("");
+  expect(noticeTitle({ title: "For Sam:", event_type: "x.y", summary: "y" })).toBe("For Sam");
+});
+
+test("a summary that only starts with the same letters does not hide the title", () => {
+  expect(noticeTitle({ title: "Feed", event_type: "task.issue", summary: "Feeder broken in stall 4" })).toBe("Feed");
+});
+
 test("a guardian's copy of an untitled row keeps only who it is for", () => {
   expect(noticeTitle({ title: "For Sam: task.created", event_type: "task.created", summary: "x" })).toBe("For Sam");
   expect(noticeTitle({ title: "  ", summary: "x" })).toBe("");
