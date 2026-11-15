@@ -1,0 +1,166 @@
+"""What a horse's new barn reads of the ledger rows its old barn wrote (the lead, 15 Nov 2026: the move gap).
+
+A facility move (unswitched, in production since promotion 77) or a sale leaves the horse's ledger-access grants and
+custodian removals on the horse, each with the barn it was written in. Before this, the new barn's full readers (its
+owner or manager, the assigned trainer) read those rows whole: the old barn's id, its staff by name, reasons as typed,
+the history, and who was fenced from the horse. Now a row written in another barn (its barn_id isn't the horse's
+barn now, or it has none) reaches a reader who does not act as the owner as a stub:
+
+- a grant still in effect (active or pending): its id, status, category, redactions, start and end, whether it is in
+  effect, and the grantee by name alone, so the new barn can see who reads the horse and end it;
+- an ended grant or a held one, and every custodian removal: its kind, status and dates only;
+- the fence: how many people were removed elsewhere and when, not who.
+
+Owners, and anyone acting as owner, keep the full rows. No stored row is rewritten. The relationships read follows
+the same rule, and names nobody by account id or home role unless the reader acts as owner.
+
+The FD-27 grants harness: the real router over the fake DB."""
+from __future__ import annotations
+
+from test_horse_ledger_grants import MANAGER, OWNER, TRAINER, _client, _db, _grant, _horse, _quiet_audit, _removal  # noqa: F401
+
+ACCESS = "/api/horses/h-bella/ledger-access"
+# The horse's new barn and its manager; barn-1 is the barn it left.
+NEW_MANAGER = {"id": "mgr-5", "role": "barn_manager", "barn_id": "barn-5", "email": "m5@x.test", "full_name": "Nell"}
+LIVE_STUB = {"id", "status", "category", "category_label", "redactions", "redacted_fields", "starts_at", "ends_at",
+             "in_effect", "grantee", "written_elsewhere"}
+ENDED_STUB = {"kind", "status", "created_at", "starts_at", "ends_at", "revoked_at", "written_elsewhere"}
+REMOVAL_STUB = {"kind", "status", "created_at", "approved_at", "effective_at", "cancelled_at", "undone_at",
+                "written_elsewhere"}
+
+
+def _strings(value):
+    if isinstance(value, dict):
+        return [s for k, v in value.items() for s in (k, *_strings(v))]
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    return [value] if isinstance(value, str) else []
+
+
+def _seeded():
+    """At barn-1: a trainer's grant to the vet (still in effect), a manager's grant to the farrier ended with a typed
+    reason, and the trainer removed by the owner with a typed reason (so fenced). Then the horse moves to barn-5."""
+    db = _db()
+    db.users.rows.append(dict(NEW_MANAGER))
+    live = _grant(db, TRAINER, user_id="vet-1", redactions=["financial"])
+    assert live.status_code == 200, live.text
+    ended = _grant(db, MANAGER, user_id="farrier-1")
+    assert ended.status_code == 200, ended.text
+    gone = _client(db, MANAGER).post(f"{ACCESS}/{ended.json()['grant']['id']}/revoke",
+                                     json={"reason": "Rude to the yard staff"})
+    assert gone.status_code == 200, gone.text
+    asked = _removal(db, OWNER, target_user_id="trainer-1", reason="Missed three shoeing visits")
+    assert asked.status_code == 200, asked.text
+    done = _client(db, OWNER).post(f"/api/horses/h-bella/custodian-removals/{asked.json()['removal']['id']}/approve",
+                                   json={"successor_user_id": "trainer-2"})
+    assert done.status_code == 200, done.text
+    _horse(db)["barn_id"] = "barn-5"
+    return db, live.json()["grant"]["id"], ended.json()["grant"]["id"], done.json()["removal"]
+
+
+def _list(db, who):
+    got = _client(db, who).get(ACCESS)
+    assert got.status_code == 200, got.text
+    return got.json()
+
+
+def test_the_new_barn_reads_the_old_barns_rows_as_stubs():
+    db, live_id, ended_id, removal = _seeded()
+    body = _list(db, NEW_MANAGER)
+    assert body["people_shown"] is True                 # rows written here would still be read whole
+    live = next(i for i in body["items"] if i.get("id") == live_id)
+    assert set(live) == LIVE_STUB
+    assert live["grantee"] == {"full_name": "Vic"} and live["status"] == "active" and live["category"] == "provider"
+    assert live["redactions"] == ["financial"] and live["in_effect"] is True and live["written_elsewhere"] is True
+    (ended,) = [i for i in body["items"] if i.get("status") == "revoked"]
+    assert set(ended) == ENDED_STUB and ended["kind"] == "ledger_grant" and ended["revoked_at"]
+    (gone,) = body["custodian_removals"]
+    assert set(gone) == REMOVAL_STUB and gone["kind"] == "custodian_removal" and gone["status"] == "approved"
+    assert gone["effective_at"] == removal["effective_at"]
+    # The fence: how many and when, not who.
+    assert body["removed_custodian_user_ids"] == []
+    assert body["removed_elsewhere"] == {"count": 1, "dates": [removal["effective_at"]]}
+    said = _strings(body)
+    for word in ("barn-1", "Rude to the yard staff", "Missed three shoeing visits", "Tess", "Mo", "trainer-1",
+                 "mgr-1", "owner-1", "vet-1", "farrier-1", ended_id, removal["id"]):
+        assert word not in said, word
+
+
+def test_a_grant_still_in_effect_from_the_old_barn_stays_endable_and_its_answer_is_a_stub():
+    db, live_id, _ended, _removal_row = _seeded()
+    r = _client(db, NEW_MANAGER).post(f"{ACCESS}/{live_id}/revoke", json={"reason": "Not our vet"})
+    assert r.status_code == 200, r.text
+    grant = r.json()["grant"]
+    assert set(grant) == ENDED_STUB and grant["status"] == "revoked" and grant["written_elsewhere"] is True
+    again = _client(db, NEW_MANAGER).post(f"{ACCESS}/{live_id}/revoke", json={"reason": "Not our vet"})
+    assert again.status_code == 200 and again.json()["noop"] is True
+    assert set(again.json()["grant"]) == ENDED_STUB
+    assert "barn-1" not in _strings(r.json()) + _strings(again.json())
+
+
+def test_the_owner_reads_every_row_whole_after_the_move():
+    db, live_id, ended_id, removal = _seeded()
+    body = _list(db, OWNER)
+    by_id = {i["id"]: i for i in body["items"]}
+    assert by_id[live_id]["barn_id"] == "barn-1" and by_id[live_id]["grantee"]["full_name"] == "Vic"
+    assert by_id[ended_id]["revoke_reason"] == "Rude to the yard staff" and "written_elsewhere" not in by_id[ended_id]
+    (gone,) = body["custodian_removals"]
+    assert gone["reason"] == "Missed three shoeing visits" and gone["target"]["full_name"] == "Tess"
+    assert body["removed_custodian_user_ids"] == ["trainer-1"] and "removed_elsewhere" not in body
+    r = _client(db, OWNER).post(f"{ACCESS}/{live_id}/revoke", json={"reason": "Changed vets"})
+    assert r.status_code == 200 and r.json()["grant"]["barn_id"] == "barn-1"
+
+
+def test_a_row_with_no_barn_on_it_counts_as_another_barns():
+    db = _db()
+    made = _grant(db, MANAGER, user_id="vet-1")
+    assert made.status_code == 200, made.text
+    row = next(g for g in db.horse_access_grants.rows if g["id"] == made.json()["grant"]["id"])
+    row.pop("barn_id")
+    (item,) = _list(db, MANAGER)["items"]
+    assert set(item) == LIVE_STUB and item["grantee"] == {"full_name": "Vic"}
+    row["barn_id"] = None
+    (item,) = _list(db, MANAGER)["items"]
+    assert set(item) == LIVE_STUB
+    (item,) = _list(db, OWNER)["items"]
+    assert "written_elsewhere" not in item and item["grantee"]["full_name"] == "Vic"
+
+
+def test_moved_away_and_back_each_barn_reads_its_own_rows_whole():
+    db, live_id, ended_id, _removal_row = _seeded()
+    there = _grant(db, NEW_MANAGER, user_id="farrier-1")         # written at barn-5
+    assert there.status_code == 200, there.text
+    there_id = there.json()["grant"]["id"]
+    by_id = {i.get("id"): i for i in _list(db, NEW_MANAGER)["items"]}
+    assert by_id[there_id]["barn_id"] == "barn-5" and "written_elsewhere" not in by_id[there_id]
+    _horse(db)["barn_id"] = "barn-1"                              # and back
+    body = _list(db, MANAGER)
+    by_id = {i.get("id"): i for i in body["items"]}
+    assert by_id[live_id]["barn_id"] == "barn-1" and "written_elsewhere" not in by_id[live_id]
+    assert by_id[there_id].keys() == LIVE_STUB and by_id[there_id]["grantee"] == {"full_name": "Fay"}
+    assert any(i.get("revoke_reason") == "Rude to the yard staff" for i in body["items"])
+    (gone,) = body["custodian_removals"]
+    assert gone["reason"] == "Missed three shoeing visits" and "written_elsewhere" not in gone
+    assert body["removed_custodian_user_ids"] == ["trainer-1"] and body["removed_elsewhere"] == {"count": 0, "dates": []}
+    assert "barn-5" not in _strings(body)
+
+
+def test_the_relationships_read_names_nobody_by_account_or_home_role_for_the_new_barn():
+    db, _live, _ended, _removal_row = _seeded()
+    got = _client(db, NEW_MANAGER).get("/api/horses/h-bella/relationships")
+    assert got.status_code == 200, got.text
+    items = got.json()["items"]
+    people = [i["person"] for i in items if not i["source_record"].startswith("barn:")]
+    assert people and all(p.get("id") is None for p in people)
+    said = _strings(items)
+    for word in ("barn-1", "trainer-1", "owner-1", "vet-1", "horse_owner", "Tess"):
+        assert word not in said, word
+    trainer = next(i for i in items if i["source_record"].endswith(":trainer"))
+    assert trainer["person"]["role"] == "trainer"                # the assignment, not a home role
+    (gone,) = [i for i in items if i["source_record"].startswith("custodian_removal")]
+    assert gone["person"] == {"id": None, "name": None, "role": "trainer", "withheld": "removed at another barn"}
+    grant = next(i for i in items if i["type"] == "provider" and i["status"] == "current")
+    assert grant["person"]["name"] == "Vic"
+    # The owner still reads everyone, by account id.
+    owner_items = _client(db, OWNER).get("/api/horses/h-bella/relationships").json()["items"]
+    assert next(i for i in owner_items if i["source_record"].startswith("custodian_removal"))["person"]["id"] == "trainer-1"
