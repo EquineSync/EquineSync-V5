@@ -51,6 +51,19 @@ test("a preview says it's what the recipient sees", async () => {
   expect(screen.getByTestId("ledger-view-notice")).toHaveTextContent("Nothing is hidden in this share.");
 });
 
+test("a preview without the provider notes says the recipient also sees them", async () => {
+  api.get.mockResolvedValue({ data: { ...VIEW, preview: true, preview_notes_withheld: true } });
+  mount();
+  expect(await screen.findByTestId("ledger-view-preview")).toHaveTextContent(
+    "This is what the person you shared it with sees. They also see the provider visit notes, which only the horse's owner can preview.");
+});
+
+test("a preview with nothing withheld makes no claim about notes", async () => {
+  api.get.mockResolvedValue({ data: { ...VIEW, preview: true } });
+  mount();
+  expect(await screen.findByTestId("ledger-view-preview")).not.toHaveTextContent("provider visit notes");
+});
+
 test.each([["revoked", "This share has ended"], ["expired", "This share has expired"], ["pending", "hasn't started yet"],
   ["not_listed", "paused until it is"]])("a preview says why the recipient doesn't see it now (%s)", async (state, words) => {
   api.get.mockResolvedValue({ data: { ...VIEW, preview: true, share_state: state } });

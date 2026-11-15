@@ -226,7 +226,45 @@ def test_a_preview_carries_the_notes_only_for_the_owner_side(client, isolated_ap
     owner = _preview(client, dorm.OWNER)
     assert owner.status_code == 200, owner.text
     assert [n["id"] for n in owner.json()["provider_visit_notes"]] == ["note-do-h1"]
+    assert "preview_notes_withheld" not in owner.json()   # the owner's preview is the whole view
     for uid in ("do-staff", TRAINER):
         seen = _preview(client, uid)
         assert seen.status_code == 200, (uid, seen.text)
         assert seen.json()["provider_visit_notes"] == [], uid
+        assert seen.json()["preview_notes_withheld"] is True, uid   # so the banner says the recipient sees more
+
+
+def test_a_preview_of_a_share_that_carries_no_notes_withholds_nothing(client, isolated_app_database):
+    """The barn's admin previewing a share the trainer issued sees what its recipient does: no notes, and no line saying
+    the recipient sees any. The recipient reading it sees the same."""
+    db = isolated_app_database
+    _world(db)
+    db.horse_access_grants.insert_one({**db.horse_access_grants.find_one({"id": "do-g1"}, {"_id": 0}), "id": "nf-g-tr",
+                                       "granted_by_user_id": TRAINER, "granted_by_role": "trainer"})
+    db.horse_access_grants.delete_one({"id": "do-g1"})
+    seen = _preview(client, "do-staff", grant_id="nf-g-tr")
+    assert seen.status_code == 200, seen.text
+    assert seen.json()["provider_visit_notes"] == [] and "preview_notes_withheld" not in seen.json()
+    got = client.get("/api/horses/do-h1/ledger-view", headers=dorm.h(dorm.VET))
+    assert got.status_code == 200 and got.json()["provider_visit_notes"] == [] and "preview_notes_withheld" not in got.json()
+
+
+def test_the_operating_center_follows_the_owner_share_onto_a_merged_away_profile(client, isolated_app_database):
+    """Another provider's note left on a profile merged into a horse (#1371) shows where that horse's own would: under
+    the owner's share (do-h1), and not under the trainer's (nf-h-t)."""
+    db = isolated_app_database
+    _world(db)
+    db.horses.insert_one({"id": "nf-h-t", "barn_id": dorm.BARN, "name": "Trained", "owner_id": dorm.OWNER,
+                          "trainer_id": TRAINER})
+    db.horse_access_grants.insert_one({**db.horse_access_grants.find_one({"id": "do-g1"}, {"_id": 0}), "id": "nf-g-t",
+                                       "horse_id": "nf-h-t", "granted_by_user_id": TRAINER, "granted_by_role": "trainer"})
+    for dup, kept in (("nf-dup-owner", "do-h1"), ("nf-dup-trainer", "nf-h-t")):
+        db.horses.insert_one({"id": dup, "barn_id": dorm.BARN, "name": dup, "lifecycle_state": "merged",
+                              "merged_into_horse_id": kept})
+        db.horse_merge_runs.insert_one({"id": f"run-{dup}", "merge_id": f"run-{dup}", "source_horse_id": dup,
+                                        "target_horse_id": kept, "barn_id": dorm.BARN, "state": "completed",
+                                        "created_at": "2026-10-01T00:00:00+00:00"})
+        _note(db, f"other-on-{dup}", dup, dorm.BUSY)
+    shown = _center_notes(client)
+    assert "other-on-nf-dup-owner" in shown
+    assert "other-on-nf-dup-trainer" not in shown

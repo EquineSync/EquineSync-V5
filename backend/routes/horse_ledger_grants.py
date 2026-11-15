@@ -427,6 +427,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not row:
                 raise HTTPException(404, "Horse not found")
             is_grantee = row.get("grantee_user_id") == user.get("id")
+            owner = False
             if not is_grantee:
                 # A preview shows a grantor what the grantee sees: for whoever acts as the owner, or a
                 # grantor role in the horse's own barn. Never a reader only (a payer, a guardian, a minor
@@ -445,9 +446,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 state = status if status != hlg.STATUS_ACTIVE else "not_listed"
             # A preview carries provider notes only for the owner side, and only when the share itself does: a
             # trainer or manager in the barn previewing an owner-issued share reads none (the lead, 15 Nov 2026).
-            carries = await hlg.share_carries_provider_notes(db, horse, row) if (is_grantee or owner) else False
+            # Their preview then says the recipient also sees notes, so it never claims to be the whole view.
+            share_has = await hlg.share_carries_provider_notes(db, horse, row)
+            carries = share_has if (is_grantee or owner) else False
+            withheld = (not is_grantee) and share_has and not carries
             return {**(await hlg.compose_granted_view(db, horse, row, carries_notes=carries)), "preview": not is_grantee,
-                    **({"share_state": state} if state else {})}
+                    **({"share_state": state} if state else {}),
+                    **({"preview_notes_withheld": True} if withheld else {})}
         rows = [r for r in await hlg.active_grants_for_user(db, user, _now(), horse_id=horse_id)
                 if hlg.in_effect(r, horse, _now())]  # FF-07-R004: a withdrawn listing ends prospective access
         if not rows:

@@ -127,6 +127,7 @@ export default function GrantedLedgerView() {
         {view?.preview && (
           <p className="text-[13px] text-equine-inkMuted" data-testid="ledger-view-preview">
             {SHARE_STATE_COPY[view.share_state] || "This is what the person you shared it with sees."}
+            {view.preview_notes_withheld && " They also see the provider visit notes, which only the horse's owner can preview."}
           </p>
         )}
         {view?.generated_at && <p className="text-[13px] text-equine-inkMuted">As of {fmtDate(view.generated_at)}</p>}
