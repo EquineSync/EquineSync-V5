@@ -641,3 +641,24 @@ def test_a_failed_staff_read_raises_and_never_releases_the_hold(client, isolated
     monkeypatch.setattr(facility_maintenance, "barn_principals", broken)
     with pytest.raises(RuntimeError, match="staff read failed"):
         _care(db, lambda mdb, horse: cir.urgent_change_held(mdb, horse))
+
+
+def test_the_merge_reads_who_is_staff_at_its_own_transactions_snapshot(client, isolated_app_database, monkeypatch):
+    """The groom leaves after the merge's transaction has taken its snapshot (its first read) and before the
+    transaction reads who is owed the urgent change. Read with the transaction's session, the staff read sees the
+    snapshot, so it agrees with the preview and the ticked merge goes through; read outside it, it would see the
+    departure, disagree with what was agreed, and refuse the merge as stale."""
+    from core import horse_merge_preview
+    db = isolated_app_database
+    _owed(client, db)
+    preview = _preview(client)
+    assert preview["other_urgent_change"] is not None
+    real = horse_merge_preview.own_plan_stays_now
+
+    async def leaves_meanwhile(*args, session=None, **kwargs):
+        if session is not None:   # inside the merge's transaction, after its first read
+            db.users.update_one({"id": "urg_groom"}, {"$set": {"barn_id": "barn_elsewhere"}})
+        return await real(*args, session=session, **kwargs)
+    monkeypatch.setattr(horse_merge_preview, "own_plan_stays_now", leaves_meanwhile)
+    made = _merge(client, preview["version"], urgent_change_read=True)
+    assert made.status_code == 200, made.text
