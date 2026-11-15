@@ -34,7 +34,13 @@ COLLECTION = "barn_join_requests"
 WORKSPACE_PRIVATE = "private"
 WORKSPACE_BARN = "barn"
 # Staff roles (groom, working student, manager) come by the barn's own invite.
-JOINABLE_ROLES = frozenset({"horse_owner", "rider", "parent", "trainer"})
+# Who may ASK to join a barn (the one place this rule lives). Founder 15 Nov 2026 (21n): "only invites go from Barn ->
+# Trainer", so a trainer joins a barn only by that barn's invitation, never by asking.
+JOINABLE_ROLES = frozenset({"horse_owner", "rider", "parent"})
+# The words for a person who joins only by invitation, and for a barn shown an old request it can no longer approve.
+JOIN_BY_INVITATION = "Barns add trainers by invitation. Ask the barn to invite you by email."
+APPROVE_REFUSED = "Barns add trainers by invitation. Invite this trainer by email instead."
+OLD_REQUEST = "This barn can no longer approve a trainer's request. Ask them to invite you by email."
 CREATOR_ROLES = frozenset({"barn_owner", "trainer", "horse_owner"})
 FACILITY_TYPES = ("boarding", "training", "lesson", "private", "breeding", "rehab", "show")
 
@@ -174,20 +180,29 @@ async def my_access(db, user: Dict[str, Any]) -> Dict[str, Any]:
     private = in_private_workspace(user)
     role = barn_scope.role_of(user)
     barn = None if private else await db.barns.find_one({"id": user.get("barn_id")}, {"_id": 0})
-    mine = await db[COLLECTION].find({"user_id": user["id"]}, {"_id": 0, "requester_email": 0}).sort("created_at", -1).to_list(50)
+    mine = [_with_approvable(r) for r in await db[COLLECTION].find({"user_id": user["id"]}, {"_id": 0, "requester_email": 0}).sort("created_at", -1).to_list(50)]
     return {
         "workspace": WORKSPACE_PRIVATE if private else WORKSPACE_BARN,
         "barn": _barn_card(barn) if barn else None,
         "can_create_barn": private and role in CREATOR_ROLES and not _is_minor(user),
         "can_request_to_join": private and role in JOINABLE_ROLES,
+        # A person in their private workspace who may not ask: the screen says a barn must invite them.
+        "joins_by_invitation": private and role not in JOINABLE_ROLES,
         "facility_types": list(FACILITY_TYPES),
         "requests": mine,
     }
 
 
+def _with_approvable(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A request as a screen shows it: whether the barn may still approve it (its role may still ask, JOINABLE_ROLES),
+    and, when not, the words for it. A request is never rewritten."""
+    approvable = row.get("role") in JOINABLE_ROLES
+    return {**row, "approvable": approvable, **({} if approvable else {"not_approvable_note": OLD_REQUEST})}
+
+
 async def list_for_barn(db, user: Dict[str, Any]) -> Dict[str, Any]:
     barn_scope.require_barn_management(user)
-    rows = await db[COLLECTION].find({"barn_id": user.get("barn_id")}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    rows = [_with_approvable(r) for r in await db[COLLECTION].find({"barn_id": user.get("barn_id")}, {"_id": 0}).sort("created_at", -1).to_list(200)]
     return {"pending": [r for r in rows if r.get("status") == "pending"],
             "answered": [r for r in rows if r.get("status") != "pending"][:50]}
 
@@ -199,6 +214,10 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, approve: bool, re
         raise HTTPException(404, "Request not found")
     if row.get("status") != "pending":
         raise HTTPException(409, "This request has already been answered")
+    # Before anything is claimed (lead, 15 Nov 2026): a request from a role that may no longer ask, a trainer's, made
+    # before 21n, cannot be approved. Decline and the person's own withdraw still work.
+    if approve and row.get("role") not in JOINABLE_ROLES:
+        raise HTTPException(409, APPROVE_REFUSED)
     await te.claim_join(db, row)
     now = _now()
     decision = {"decided_at": now, "decided_by_user_id": user.get("id"), "decided_by_name": user.get("full_name") or user.get("email")}
