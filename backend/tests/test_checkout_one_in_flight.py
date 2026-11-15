@@ -433,6 +433,32 @@ def test_a_barn_owner_who_paid_and_then_created_their_barn_is_not_sold_a_second_
     _scenario(check, monkeypatch)
 
 
+def test_a_barn_plan_bought_before_the_barn_exists_is_not_sold_again_for_the_barn(monkeypatch):
+    """With #1466 (merged 15 Nov 2026 as c7ccaa93). A barn owner buys a barn plan in their private workspace, the
+    webhook stores it there, and then they create their barn. The plan was filed on their own workspace, the new
+    barn's account had no subscription row, and this PR's rule, which is per account, sold the plan again with a
+    second trial. #1466 moves the plan to the barn inside the creation's own transaction, so the barn's account has
+    the row and a second plan is refused. The barn is created by the real function, over MongoDB."""
+    from core import barn_joining
+
+    async def check(w):
+        await w.db.users.update_one({"id": OWNER["id"]}, {"$set": {"workspace": "private"}})
+        first = await w.press(OWNER, "starter_barn")
+        assert first.status_code == 200 and first.json()["trial_days"] == S.TRIAL_DAYS
+        w.stripe.pay(first.json()["session_id"])
+        await w.webhook(first.json()["session_id"])
+        owner = await w.db.users.find_one({"id": OWNER["id"]}, {"_id": 0})
+        barn_id = (await barn_joining.create_own_barn(w.db, owner, name="Oak Hill", facility_type="boarding",
+                                                      timezone_name=None))["barn"]["id"]
+        me = await _me(w, OWNER)                                      # now the new barn's manager
+        assert me["barn_id"] == barn_id and me["subscription"]["plan_tier_code"] == "starter_barn"
+        assert me["stripe_plan_in_force"] is True and "starter_barn" in me["plan_in_force_tiers"]
+        again = await w.press(OWNER, "starter_barn")
+        assert again.status_code == 409 and again.json()["detail"] == S.PLAN_IN_FORCE, again.text
+        assert len(w.stripe.made) == 1 and await w.db.subscriptions.count_documents({}) == 1
+    _scenario(check, monkeypatch)
+
+
 def test_two_managers_of_one_barn_pressing_at_once_open_one_checkout(monkeypatch):
     """The memory is written only where nothing is remembered. Of two requests that both found nothing in flight,
     one loses: its session is expired, and it is told another checkout is open. It is not handed the winner's
