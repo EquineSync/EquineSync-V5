@@ -61,7 +61,7 @@ async def run_tick(db, *, now: Optional[datetime] = None) -> Dict[str, Any]:
                                     "account_status": {"$nin": ["disabled", "deleted", "suspended", "closed", "inactive"]},
                                     "status": {"$nin": ["disabled", "deleted", "suspended", "closed", "inactive"]},
                                     "disabled": {"$ne": True}},
-                                   {"_id": 0, "id": 1}).to_list(500)
+                                   {"_id": 0, "id": 1}).sort("id", 1).to_list(500)
     from core import in_app_notices
     sent, failed = 0, []
     for person in deciders:
@@ -83,7 +83,10 @@ async def run_tick(db, *, now: Optional[datetime] = None) -> Dict[str, Any]:
         except BaseException as exc:
             # Free the day's marker so the next tick tries again. A cancelled task stops here; any other failure
             # moves on to the next decider and is reported once all have been tried, so the loop records it.
-            await db[MARKERS].delete_one({"_id": marker})
+            try:
+                await db[MARKERS].delete_one({"_id": marker})
+            except Exception:  # noqa: BLE001 - never let the clean-up hide the failure it is cleaning up after
+                logger.exception("Provider credential queue marker %s could not be freed", marker)
             if not isinstance(exc, Exception):
                 raise
             logger.exception("Provider credential queue notice failed for %s", person["id"])

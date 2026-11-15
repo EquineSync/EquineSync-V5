@@ -168,13 +168,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if status not in pc.STORED_STATUSES:
             raise HTTPException(422, f"status must be one of: {', '.join(pc.STORED_STATUSES)}")
         if status == pc.PENDING_REVIEW:
-            # Q24-2: oldest waiting first, by when each went (back) to waiting. Sorted before the 500 shown are taken,
-            # so a claim that has waited longest is never left out by its created_at. An unreadable time sorts last
-            # (after any future one) and never breaks the queue.
-            rows = await db[pc.COLLECTION].find({"status": status}, {"_id": 0}).sort("created_at", 1) \
-                .to_list(pc.PENDING_READ_LIMIT)
+            # Q24-2: oldest waiting first, by when each went (back) to waiting. The database orders every waiting
+            # claim by that time before the 500 shown are taken, so the longest wait is never left out, however many
+            # wait. Writers store UTC ISO strings (pc.iso), which sort as times. The 500 are then ordered again on the
+            # parsed instant, where an unreadable time sorts last (after any future one) and never breaks the queue.
+            rows = await db[pc.COLLECTION].aggregate([
+                {"$match": {"status": status}},
+                {"$addFields": {"_waiting_from": {"$ifNull": ["$waiting_since", "$created_at"]}}},
+                {"$sort": {"_waiting_from": 1, "created_at": 1}},
+                {"$limit": 500},
+                {"$project": {"_id": 0, "_waiting_from": 0}},
+            ]).to_list(500)
             far = pc.now_utc()
-            rows = sorted(rows, key=lambda r: (lambda at: (at is None, at or far))(pc.waiting_instant(r)))[:500]
+            rows = sorted(rows, key=lambda r: (lambda at: (at is None, at or far))(pc.waiting_instant(r)))
         else:
             rows = await db[pc.COLLECTION].find({"status": status}, {"_id": 0}).sort("created_at", 1).to_list(500)
         ids = sorted({r.get("provider_user_id") for r in rows if r.get("provider_user_id")})
