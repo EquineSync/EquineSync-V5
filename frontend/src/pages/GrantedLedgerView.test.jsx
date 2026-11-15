@@ -77,7 +77,8 @@ test.each([
   ["pending", "It is set to include the provider visit notes", "The person this share is with is set to see them."],
   ["not_listed", "It is set to include the provider visit notes", "The person this share is with is set to see them."],
   // held after a transfer of ownership until the new owner reviews it: nobody sees it now
-  ["held_for_new_owner_review", "It is set to include the provider visit notes", "The person this share is with is set to see them."],
+  ["held_for_new_owner_review", "If it's kept, it will also include the provider visit notes",
+    "The person this share is with will see them if the new owner keeps this share."],
 ])("a preview that withholds the notes speaks in the share's tense (%s)", async (state, banner, section) => {
   api.get.mockResolvedValue({ data: { ...VIEW, preview: true, preview_notes_withheld: true, share_state: state,
     provider_visit_notes: [],
@@ -103,7 +104,7 @@ test("a preview with nothing withheld makes no claim about notes", async () => {
 });
 
 test.each([["revoked", "This share has ended"], ["expired", "This share has expired"], ["pending", "hasn't started yet"],
-  ["not_listed", "paused until it is"]])("a preview says why the recipient doesn't see it now (%s)", async (state, words) => {
+  ["not_listed", "paused until it is"], ["held_for_new_owner_review", "nobody sees it meanwhile"]])("a preview says why the recipient doesn't see it now (%s)", async (state, words) => {
   api.get.mockResolvedValue({ data: { ...VIEW, preview: true, share_state: state } });
   mount();
   expect(await screen.findByTestId("ledger-view-preview")).toHaveTextContent(words);
