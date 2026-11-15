@@ -291,9 +291,15 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
                                "core/horse_merge_preview.py",    # reads whether reviews are on; writes nothing
                                "core/horse_merge_registry.py",   # a name in a list of collections writes nothing
                                "core/horse_merge_run.py",        # a care plan brought across: through record_change
+                               "routes/backlog.py",              # a Health Care Logs dose given: asks the hold
                                "routes/care.py",
                                "routes/care_instruction_reviews.py", "routes/care_lifecycle.py",
-                               "routes/horse_ledger.py", "task_engine.py"]
+                               "routes/horse_ledger.py",
+                               "routes/sync_conflicts.py",       # a held queued dose written: asks the hold
+                               "task_engine.py"]
+    for path in ("routes/backlog.py", "routes/sync_conflicts.py"):   # a dose given only asks; it never writes a need
+        text = (BACKEND / path).read_text()
+        assert "cir.require_reviewed(" in text and "REVIEWS" not in text and "record_change" not in text
     for path in ("routes/care.py", "task_engine.py"):   # completion only asks; it never writes a need
         text = (BACKEND / path).read_text()
         assert "care_instruction_reviews.require_reviewed(" in text and "REVIEWS" not in text
