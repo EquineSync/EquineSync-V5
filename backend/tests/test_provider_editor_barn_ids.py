@@ -273,26 +273,27 @@ def test_a_receipt_pending_across_the_change_still_completes_with_the_row_writte
 
 
 @_each_editor
-def test_an_old_id_row_is_not_used_when_the_request_id_was_also_claimed_under_another_barn(monkeypatch, adapter):
-    """Two barns' receipts for one request id, and a row under the old id: it could be either barn's, so a pending
-    receipt stays held instead of completing as the other barn's record."""
+@__import__("pytest").mark.parametrize("other_state", ["pending", "completed"])
+def test_an_old_id_row_is_not_used_when_the_request_id_was_also_claimed_under_another_barn(monkeypatch, adapter,
+                                                                                         other_state):
+    """The deploy-case receipt (barn A, pending, its row under the old id) is checked while another barn's receipt for
+    the same request id exists with no row of its own, pending (still in flight, or held) or completed. The old-id
+    row could be either barn's, so barn A's receipt stays held instead of completing as possibly the other's."""
     async def run(c, db, actor):
         await world(c, db, actor, monkeypatch)
         sent = await _send(c, adapter, "two-barns")
         assert sent.status_code == 200 and sent.json()["state"] == "completed", sent.text
-        old_id = await _as_before_the_change(db, actor, adapter, "two-barns")
-        await db.registered_editor_command_receipts.update_one(identity(actor, adapter, WRITES[adapter][0], "two-barns"),
-                                                               {"$set": {"state": "completed", "result": {"id": old_id}}})
-        actor["barn_id"] = "another-barn"
-        key = identity(actor, adapter, WRITES[adapter][0], "two-barns")
-        await db.registered_editor_command_receipts.insert_one({**key, "context": {"subject_id": "provider-dashboard",
+        await _as_before_the_change(db, actor, adapter, "two-barns")
+        mine = identity(actor, adapter, WRITES[adapter][0], "two-barns")
+        other = identity({**actor, "barn_id": "another-barn"}, adapter, WRITES[adapter][0], "two-barns")
+        await db.registered_editor_command_receipts.insert_one({**other, "context": {"subject_id": "provider-dashboard",
                                                                 "source_version": "everyday-editor:v1",
                                                                 "adapter": adapter},
                                                                 "fingerprint": "x", "base_version": "new",
-                                                                "state": "pending", "started_at": "2026-11-15T00:00:00+00:00"})
+                                                                "state": other_state, "started_at": "2026-11-14T23:00:00+00:00"})
         checked = await c.get(f"/api/editor-commands/{adapter}/{WRITES[adapter][0]}/two-barns")
         assert checked.status_code == 200 and checked.json()["state"] != "completed", checked.text
-        assert (await db.registered_editor_command_receipts.find_one(key))["state"] == "pending"
+        assert (await db.registered_editor_command_receipts.find_one(mine))["state"] == "pending"
     scenario(run)
 
 
