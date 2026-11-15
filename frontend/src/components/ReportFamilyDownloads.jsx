@@ -4,6 +4,7 @@ import { activeBarn, api } from "../lib/api";
 import { ADMIN_ROLES } from "../lib/permissions";
 import { isMinorAccount } from "../lib/billingAccess";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import { FamilySettings, PreviewResult, SavedSettings, choiceFromDefinition, emptyChoice, settingsBody } from "./ReportFamilySettings";
 
 const FAMILIES = new Set(["finance", "provider", "horse", "task", "inventory", "compliance"]);
 const FORMATS = [["xlsx", "Excel"], ["pdf", "PDF"], ["manifest", "Manifest"]];
@@ -23,33 +24,91 @@ function DownloadWorkspace() {
   const [reload, setReload] = useState(0);
   const [status, setStatus] = useState("");
   const [category, setCategory] = useState("");
+  // FF-37-R002: present only when the catalogue carries a settings block (COMMS_FEATURES=report_settings).
+  const [settings, setSettings] = useState(null);
+  const [choices, setChoices] = useState({});
+  const [previews, setPreviews] = useState({});
+  const [saved, setSaved] = useState(null);
   const gate = useRef(false);
   const { user, capture, requestConfig, locked } = useOperationalContext(() => {
-    setFamilies(null); setMessage(""); setError("");
+    setFamilies(null); setMessage(""); setError(""); setSettings(null); setChoices({}); setPreviews({}); setSaved(null);
   });
   useEffect(() => {
     let mounted = true;
     const context = capture();
     const current = () => mounted && context();
-    setFamilies(null); setError(""); setMessage("");
+    setFamilies(null); setError(""); setMessage(""); setSettings(null); setPreviews({}); setSaved(null);
     if (locked || !current()) return undefined;
     api.get("/reports/families", requestConfig).then(({ data }) => {
       if (!current()) return;
       if (!Array.isArray(data?.items)) throw new Error("Invalid report catalogue");
       setFamilies(data.items.filter((family) => FAMILIES.has(family.key)));
+      const meta = data.settings && typeof data.settings === "object" ? data.settings : null;
+      setSettings(meta);
+      if (meta) {
+        api.get("/reports/settings", requestConfig).then(({ data: list }) => {
+          if (current()) setSaved(Array.isArray(list?.items) ? list.items : []);
+        }).catch(() => { if (current()) setSaved([]); });
+      }
     }).catch(() => { if (current()) setError("Report downloads could not be loaded. Try again."); });
     return () => { mounted = false; };
   }, [capture, requestConfig, reload, locked]);
 
   const canDownload = (family) => family.readable === true && !(family.key === "finance" && isMinorAccount(user));
+  const filterBody = () => {
+    const filters = { ...(status.trim() ? { status: status.trim() } : {}), ...(category.trim() ? { category: category.trim() } : {}) };
+    return Object.keys(filters).length ? { filters } : {};
+  };
+  const choiceFor = (family) => choices[family.key] || emptyChoice();
+  const extraFor = (family) => (settings ? settingsBody(choiceFor(family), family) : {});
+  // Server words where it gives them (a refused choice says why); otherwise a plain sentence. A 404 means the
+  // settings were switched off since the page loaded.
+  const refusal = (err, fallback) => {
+    if (err?.response?.status === 404) return "Report settings are not available right now. Refresh report downloads.";
+    const detail = err?.response?.data?.detail;
+    return typeof detail === "string" && detail.length <= 200 ? detail : fallback;
+  };
+  const run = async (key, work, fallback) => {
+    if (gate.current || locked) return;
+    const current = capture();
+    if (!current()) return;
+    gate.current = true; setBusy(key); setError(""); setMessage("");
+    try { await work(current); } catch (err) {
+      if (current()) setError(refusal(err, fallback));
+    } finally { if (current()) { gate.current = false; setBusy(null); } }
+  };
+  const preview = (family) => run(`${family.key}:preview`, async (current) => {
+    const { data } = await api.post(`/reports/families/${family.key}/preview`, { format: "xlsx", ...filterBody(), ...extraFor(family) }, requestConfig);
+    if (current()) setPreviews((all) => ({ ...all, [family.key]: data }));
+  }, "The preview could not be prepared. Check your current access and try again.");
+  const saveSetting = (family, name, done) => run(`${family.key}:save`, async (current) => {
+    const { data } = await api.post("/reports/settings", { name, family: family.key, ...filterBody(), ...extraFor(family) }, requestConfig);
+    if (!current()) return;
+    setSaved((items) => [...(items || []).filter((item) => item.id !== data?.id), data].sort((a, b) => String(a.name).localeCompare(String(b.name))));
+    setMessage(`Saved "${data?.name || name}" to your report settings.`); done();
+  }, "The setting could not be saved. Try again.");
+  const applySetting = (item) => {
+    const definition = item?.definition || {};
+    if (!FAMILIES.has(definition.family)) return;
+    setChoices((all) => ({ ...all, [definition.family]: choiceFromDefinition(definition) }));
+    const filters = definition.filters || {};
+    setStatus(typeof filters.status === "string" ? filters.status : ""); setCategory(typeof filters.category === "string" ? filters.category : "");
+    setPreviews((all) => ({ ...all, [definition.family]: undefined }));
+    setMessage(`Using "${item.name}". Preview or download to run it with your access now.`); setError("");
+  };
+  const deleteSetting = (item) => run(`delete:${item.id}`, async (current) => {
+    await api.delete(`/reports/settings/${encodeURIComponent(item.id)}`, requestConfig);
+    if (!current()) return;
+    setSaved((items) => (items || []).filter((entry) => entry.id !== item.id));
+    setMessage(`Deleted "${item.name}".`);
+  }, "The setting could not be deleted. Try again.");
   const download = async (family, format) => {
     if (gate.current || locked || !canDownload(family) || !FAMILIES.has(family.key)) return;
     const current = capture();
     if (!current()) return;
     gate.current = true; setBusy(`${family.key}:${format}`); setError(""); setMessage("");
     try {
-      const filters = { ...(status.trim() ? { status: status.trim() } : {}), ...(category.trim() ? { category: category.trim() } : {}) };
-      const response = await api.post(`/reports/families/${family.key}/export`, { format, ...(Object.keys(filters).length ? { filters } : {}) },
+      const response = await api.post(`/reports/families/${family.key}/export`, { format, ...filterBody(), ...extraFor(family) },
         { ...requestConfig, ...(format === "manifest" ? {} : { responseType: "blob" }) });
       if (!current()) return;
       const content = format === "manifest" ? JSON.stringify(response.data, null, 2) : response.data;
@@ -63,8 +122,9 @@ function DownloadWorkspace() {
       const skipped = format === "manifest" ? response.data?.skipped_sources : response.headers?.["x-equinesync-skipped-sources"];
       const coverage = format === "manifest" ? response.data?.context?.coverage_state : response.headers?.["x-equinesync-coverage"];
       setMessage(`${family.label} download prepared.${coverage === "partial_due_to_source_cap" ? " This is a partial report, limited to 2,000 matching records per source. Use filters for a more specific selection." : " Review the file context for selection and coverage."}${skipped?.length ? " Sources you cannot access were omitted." : ""}`);
-    } catch {
-      if (current()) setError("The report could not be downloaded. Check your current access and try again.");
+    } catch (err) {
+      if (current()) setError(settings ? refusal(err, "The report could not be downloaded. Check your current access and try again.")
+        : "The report could not be downloaded. Check your current access and try again.");
     } finally {
       if (current()) { gate.current = false; setBusy(null); }
     }
@@ -95,8 +155,15 @@ function DownloadWorkspace() {
                 {busy === `${family.key}:${format}` ? "Preparing…" : label}
               </button>)}
             </div>
+            {settings && canDownload(family) && <FamilySettings family={family} choice={choiceFor(family)}
+              onChange={(choice) => { setChoices((all) => ({ ...all, [family.key]: choice })); setPreviews((all) => ({ ...all, [family.key]: undefined })); }}
+              disabled={Boolean(busy)} defaultGroupBy={settings.default_group_by}
+              onPreview={() => preview(family)} onSave={(name, done) => saveSetting(family, name, done)} />}
+            {settings && previews[family.key] && <PreviewResult preview={previews[family.key]} />}
           </div>)}
         </div>
+        {settings && saved && families && <SavedSettings items={saved} families={families} disabled={Boolean(busy)}
+          onUse={applySetting} onDelete={deleteSetting} />}
       </>}
   </section>;
 }
