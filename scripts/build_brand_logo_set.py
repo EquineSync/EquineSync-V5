@@ -52,6 +52,7 @@ WORDMARK_FONT = FONTS / "libre-bodoni-normal-v2.005-b31a6bf57f1b.woff2"
 TAGLINE_FONT = FONTS / "source-sans-3-normal-v3.052-5f16566f7a40.woff2"
 
 GRAPHITE, NAVY, FROST, LILAC, SILVER, WHITE = "#232734", "#2E3550", "#F7F8FA", "#B8AECF", "#BCC9D6", "#FFFFFF"
+PEARL = "#F6F3F1"  # extended palette (founder, 15 Nov 2026): a warm light surface
 # Light-tone colours the Logo component already uses: ink "Equine", deep lilac "Sync", muted tagline.
 INK, LILAC_DEEP, MUTED, CANVAS = "#2A2A32", "#6E5A99", "#667085", "#F7F5FA"
 CIRCUIT_OPACITY = 0.65  # the approved art draws its circuit lines at about 65% opacity
@@ -83,8 +84,38 @@ EMAIL = dict(VERSIONS["on-dark"], circuits=FROST, circuits_opacity=1)
 # lines measure under 2.7:1 on #D8D2E3 at every height check-sizes sweeps (20-64px)
 # except 58 and 60px, where they land on whole pixels (the vector is 3.97).
 FROST_END, LILAC_ATMOSPHERE = "#ECEFF4", ["#D8D2E3", "#E8E3EF"]
-INTENDED = {"on-light": [WHITE, FROST, CANVAS, FROST_END], "on-dark": [GRAPHITE, NAVY, "#2E3448"],
-            "mono-dark": [WHITE, FROST, FROST_END] + LILAC_ATMOSPHERE, "mono-white": [GRAPHITE, NAVY]}
+INTENDED = {"on-light": [WHITE, FROST, CANVAS, FROST_END, PEARL], "on-dark": [GRAPHITE, NAVY, "#2E3448"],
+            "mono-dark": [WHITE, FROST, FROST_END, PEARL] + LILAC_ATMOSPHERE, "mono-white": [GRAPHITE, NAVY]}
+
+# Extended palette (founder, 15 Nov 2026; docs/brand/brand-colors.json "extended").
+ICE, ICE_MIST, DEEP_ICE, MIDNIGHT_ICE = "#DCEAF4", "#EEF4F9", "#3A6788", "#233C4D"
+LAGOON, LAGOON_MIST, DEEP_LAGOON = "#73B2B4", "#E9F6F7", "#3A6B6C"
+EUCALYPTUS_MIST, DEEP_EUCALYPTUS = "#EAF5F0", "#446B59"
+
+
+def _on_light(deep):
+    return dict(outline=GRAPHITE, circuits=deep, circuits_opacity=1, equine=INK, sync=deep, tagline=MUTED)
+
+
+# Logo variations with the extended palette (founder, 15 Nov 2026), and the backgrounds
+# each is measured on. Built by build_brand_kit.py into docs/brand/kit/logo-variations/,
+# not into the served folder; check-sizes sweeps them with the versions above.
+VARIATIONS = {
+    "ice-on-dark": (dict(outline=FROST, circuits=ICE, circuits_opacity=CIRCUIT_OPACITY, equine=FROST, sync=ICE,
+                         tagline=ICE), [NAVY, GRAPHITE, MIDNIGHT_ICE]),
+    "ice-lilac-on-dark": (dict(outline=FROST, circuits=ICE, circuits_opacity=CIRCUIT_OPACITY, equine=FROST, sync=LILAC,
+                               tagline=SILVER), [MIDNIGHT_ICE, NAVY, GRAPHITE]),
+    # Lagoon at 65% only just passes on navy (3.02:1), so its lines are solid.
+    "lagoon-on-dark": (dict(outline=FROST, circuits=LAGOON, circuits_opacity=1, equine=FROST, sync=LAGOON,
+                            tagline=SILVER), [GRAPHITE, NAVY, MIDNIGHT_ICE]),
+    "lagoon-mist-on-deep-lagoon": (dict(outline=PEARL, circuits=LAGOON_MIST, circuits_opacity=1, equine=PEARL,
+                                        sync=LAGOON_MIST, tagline=LAGOON_MIST), [DEEP_LAGOON]),
+    "eucalyptus-mist-on-deep-eucalyptus": (dict(outline=PEARL, circuits=EUCALYPTUS_MIST, circuits_opacity=1, equine=PEARL,
+                                                sync=EUCALYPTUS_MIST, tagline=EUCALYPTUS_MIST), [DEEP_EUCALYPTUS]),
+    "deep-ice": (_on_light(DEEP_ICE), [WHITE, ICE_MIST, PEARL]),
+    "deep-lagoon": (_on_light(DEEP_LAGOON), [WHITE, LAGOON_MIST, PEARL]),
+    "deep-eucalyptus": (_on_light(DEEP_EUCALYPTUS), [WHITE, EUCALYPTUS_MIST, PEARL]),
+}
 
 
 # --------------------------------------------------------------------------- trace
@@ -606,8 +637,9 @@ def check_sizes(_args) -> int:
     offsets = [(dx / 8, dy / 8) for dx in range(8) for dy in range(8)]
     heights = list(range(20, 65))
     with tempfile.TemporaryDirectory() as tmp:
-        for name, version in list(VERSIONS.items()) + [("email", EMAIL)]:
-            backgrounds = INTENDED.get(name, [NAVY])
+        sweep = list(VERSIONS.items()) + [("email", EMAIL)] + [(k, v) for k, (v, _) in VARIATIONS.items()]
+        for name, version in sweep:
+            backgrounds = VARIATIONS[name][1] if name in VARIATIONS else INTENDED.get(name, [NAVY])
             paths, box = mark_paths(version, 0, 0, vb[3], vb, layers)
             design = [contrast.parse_hex(version[key]) for key in ("outline", "circuits")]
 

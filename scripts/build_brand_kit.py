@@ -17,6 +17,9 @@ Writes, from the repository root:
                                Every approved colour from docs/brand/brand-colors.json, with
                                its contrast on white and on Graphite: the core palette, then
                                the extended families.
+  docs/brand/kit/logo-variations/
+                               The extended-palette logo variations (build_brand_logo_set.VARIATIONS):
+                               every piece as SVG, PNGs with clear space, and an overview sheet (PNG).
   docs/brand/kit/contrast.json Every kit SVG with a logo on it, on the background it carries;
                                scripts/brand_logo_contrast.py gates on it like the logo set.
 
@@ -452,6 +455,75 @@ class Kit:
                    creationDate=SHEET_DATE, modDate=SHEET_DATE)
         self.written.append(str(pdf.relative_to(ROOT)))
 
+    # ------------------------------------------------------------------ logo variations
+
+    def logo_variations(self):
+        """The extended-palette logo variations (founder, 15 Nov 2026): every piece of each
+        version in logo.VARIATIONS, its PNGs with clear space, and an overview sheet.
+        Every SVG is gated on each background the version is for."""
+        pieces = ["mark", "lockup-horizontal", "lockup-stacked", "wordmark"]
+        overview = []
+        for slug, (version, backgrounds) in logo.VARIATIONS.items():
+            for kind in pieces:
+                paths, box, unit = self.piece(kind, version)
+                rel = f"logo-variations/{slug}/{kind}.svg"
+                self.save(rel, logo.svg_doc(paths, box))
+                for bg in backgrounds:
+                    self.gate(rel, bg)
+                pad = 0.25 * unit
+                w, h = box[2] - box[0] + 2 * pad, box[3] - box[1] + 2 * pad
+                if kind == "mark":
+                    self.save(f"logo-variations/{slug}/png/mark-512.png",
+                              logo.render(logo.svg_doc(paths, box, pad=pad, width=w * 512 / h, height=512)))
+                else:
+                    self.save(f"logo-variations/{slug}/png/{kind}-1200w.png",
+                              logo.render(logo.svg_doc(paths, box, pad=pad, width=1200, height=h * 1200 / w)))
+            overview.append((slug, version, backgrounds))
+        self._variations_overview(overview)
+
+    def _variations_overview(self, rows):
+        """One page showing each variation's horizontal lockup on each of its backgrounds."""
+        t = self.tokens
+        ink, muted, white = t["appText"]["ink"]["hex"], t["appText"]["inkMuted"]["hex"], logo.WHITE
+        names = {v["hex"]: v["name"] for group in ("core", "accent", "extended") for k, v in t[group].items()
+                 if isinstance(v, dict) and "hex" in v}
+        names[white] = "White"
+        W, M, row_h, tile_w, tile_h, gap = 1056, 40, 112, 300, 70, 14
+        H = 104 + len(rows) * row_h + 40
+        parts, words = [f'<rect width="{W}" height="{H}" fill="{white}"/>'], []
+
+        def write(face, text, size, x, baseline, colour, room):
+            self.check_text(colour, white, f"variations overview: {text[:32]}")
+            width = face.run(text)[1] * size / face.upem
+            if width > room:
+                raise ValueError(f"variations overview: {text!r} is {width:.1f} wide, with room for {room:.1f}")
+            words.extend(self.text(face, text, size, x, baseline, colour)[0])
+
+        write(self.wordmark, "Logo variations", 26, M, 56, ink, 600)
+        write(self.body, "Extended palette, approved by the founder 15 Nov 2026. Each version on every background it "
+                         "is measured on.", 12, M, 80, muted, W - 2 * M)
+        y = 104
+        for slug, version, backgrounds in rows:
+            write(self.label, slug, 12.5, M, y + 14, ink, W - 2 * M)
+            for i, bg in enumerate(backgrounds):
+                x = M + i * (tile_w + gap)
+                parts.append(f'<rect x="{x}" y="{y + 22}" width="{tile_w}" height="{tile_h}" rx="6" fill="{bg}" '
+                             f'stroke="#E0DCEC" stroke-width="1"/>')
+                art, _ = self.place("lockup-horizontal", version, (x + 16, y + 30, x + tile_w - 16, y + 22 + tile_h - 8),
+                                    minimum=False)
+                parts.append(art)
+                write(self.body, f"on {names.get(bg, bg)} {bg}", 10, x, y + 22 + tile_h + 14, muted, tile_w)
+            y += row_h
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" '
+               f'aria-label="EquineSync logo variations"><title>EquineSync logo variations</title>'
+               + "".join(parts) + logo.path_markup(words) + "</svg>\n")
+        # Only the PNG is kept: the SVG repeats the outlined logo 20 times (about 4 MB).
+        import resvg_py
+        from PIL import Image
+        big = svg.replace(f'width="{W}" height="{H}"', f'width="{W * 2}" height="{H * 2}"', 1)
+        self.save("logo-variations/overview.png",
+                  Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=big)))).convert("RGB"))
+
     # ------------------------------------------------------------------ colour card
 
     def colour_card(self, title, subtitle, rows, stem, under=KIT,
@@ -605,6 +677,7 @@ def build(_args) -> int:
     kit.usage_sheet()
     kit.approved_colours()
     kit.extended_colours()
+    kit.logo_variations()
     KIT_MANIFEST.write_text(json.dumps({"base": ".", "rows": kit.manifest}, indent=1) + "\n")
     print(f"wrote {len(kit.written)} files and {KIT_MANIFEST.relative_to(ROOT)}")
     lowest = min(kit.pairs, key=lambda p: p[3])

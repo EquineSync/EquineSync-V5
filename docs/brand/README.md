@@ -39,9 +39,9 @@ component look the same side by side.
 
 | Version | Suffix | Intended background | Horse outline / "Equine" | Circuit lines / "Sync" | Tagline |
 |---|---|---|---|---|---|
-| On light | `-on-light` | White, Frost White `#F7F8FA`, the app canvas `#F7F5FA`, the Frost gradient (`#F7F8FA` to `#ECEFF4`) | Midnight Graphite `#232734` / ink `#2A2A32` | Deep lilac `#6E5A99`, solid | Muted Slate `#667085` |
+| On light | `-on-light` | White, Frost White `#F7F8FA`, the app canvas `#F7F5FA`, the Frost gradient (`#F7F8FA` to `#ECEFF4`), Pearl `#F6F3F1` | Midnight Graphite `#232734` / ink `#2A2A32` | Deep lilac `#6E5A99`, solid | Muted Slate `#667085` |
 | On dark | `-on-dark` | Midnight Graphite `#232734`, Slate Navy `#2E3550` and the brand guide's Sidebar gradient between them (launch screen B), and the app sidebar's navy `#2E3448` | Frost White `#F7F8FA` | Smoky Lilac `#B8AECF` (circuits at 65% opacity, "Sync" solid) | Glacier Silver Blue `#BCC9D6` |
-| Mono dark | `-mono-dark` | White, Frost White `#F7F8FA`, the Frost and Lilac Atmosphere gradients (`#D8D2E3` to `#E8E3EF`), any light background; one-colour print | `#232734` | `#232734`, solid | `#232734` |
+| Mono dark | `-mono-dark` | White, Frost White `#F7F8FA`, Pearl `#F6F3F1`, the Frost and Lilac Atmosphere gradients (`#D8D2E3` to `#E8E3EF`), any light background; one-colour print | `#232734` | `#232734`, solid | `#232734` |
 | Mono white | `-mono-white` | Graphite, Navy, any dark background, dark areas of photos; reversed one-colour print | `#FFFFFF` | `#FFFFFF`, solid | `#FFFFFF` |
 | On lilac (mark only) | `mark-on-lilac` | Carries its own Smoky Lilac `#B8AECF` square | `#232734` | `#232734`, solid | — |
 
@@ -74,6 +74,33 @@ recorded in the table there. A darkened or altered colour is acceptable only onc
 measurement passes. Add new versions to `VERSIONS` and `INTENDED` in
 `scripts/build_brand_logo_set.py`, so they are rendered from the master and measured with
 the rest.
+
+### Variations with the extended palette
+
+The founder approved the extended palette (Ice, Lagoon, Eucalyptus and Pearl) and these logo
+variations on 15 Nov 2026. They are in `docs/brand/kit/logo-variations/<name>/`, not in the
+logo folder, because nothing in the app uses them yet: each has `mark.svg`,
+`lockup-horizontal.svg`, `lockup-stacked.svg` and `wordmark.svg`, cropped tight, and in `png/`
+the mark at 512px and the other pieces 1200px wide, clear space included. `overview.png` shows
+every variation on every background it is for. The horse outline and "Equine" stay in the
+approved Graphite, ink, Frost White or Pearl; the new colours are the circuit lines, "Sync" and
+the background.
+
+| Name | Horse outline / "Equine" | Circuit lines / "Sync" | Tagline | Backgrounds |
+|---|---|---|---|---|
+| `ice-on-dark` | Frost White | Ice Blue `#DCEAF4` (circuits at 65%) | Ice Blue | Slate Navy, Midnight Graphite, Midnight Ice `#233C4D` |
+| `ice-lilac-on-dark` | Frost White | Ice Blue at 65% / Smoky Lilac "Sync" | Glacier Silver Blue | Midnight Ice, Slate Navy, Midnight Graphite |
+| `lagoon-on-dark` | Frost White | Lagoon `#73B2B4`, solid (at 65% it only just passes on navy) | Glacier Silver Blue | Midnight Graphite, Slate Navy, Midnight Ice |
+| `lagoon-mist-on-deep-lagoon` | Pearl `#F6F3F1` | Lagoon Mist `#E9F6F7`, solid | Lagoon Mist | Deep Lagoon `#3A6B6C` |
+| `eucalyptus-mist-on-deep-eucalyptus` | Pearl | Eucalyptus Mist `#EAF5F0`, solid | Eucalyptus Mist | Deep Eucalyptus `#446B59` |
+| `deep-ice` | Midnight Graphite / ink | Deep Ice `#3A6788` | Muted Slate | White, Ice Mist `#EEF4F9`, Pearl |
+| `deep-lagoon` | Midnight Graphite / ink | Deep Lagoon `#3A6B6C` | Muted Slate | White, Lagoon Mist, Pearl |
+| `deep-eucalyptus` | Midnight Graphite / ink | Deep Eucalyptus `#446B59` | Muted Slate | White, Eucalyptus Mist, Pearl |
+
+The approved light logo (`-on-light`, deep lilac) is also approved on Pearl. Every variation
+is in `docs/brand/kit/contrast.json` on each of its backgrounds; minimum sizes are under
+"Minimum sizes". The colours are defined in `VARIATIONS` in `scripts/build_brand_logo_set.py`
+and are the extended palette's tokens in `docs/brand/brand-colors.json`.
 
 ## Which file goes where
 
@@ -175,7 +202,8 @@ URL. `scripts/build_brand_kit.py` draws them all from the same master, fonts and
 | Profile pictures | `social/avatar-medallion.svg` and `-1080.png`, `-400.png`; `social/avatar-lilac.svg` and `-1080.png`, `-400.png` | Square, for LinkedIn, Instagram, Facebook and X. Both stay whole inside a circular crop: the medallion's ring reaches 42% of the side from the centre, and the corners of the lilac picture's horse reach 38%. The medallion's horse is 0.41 of the side, so shown smaller than about 100px (19.8px at 48px) its two-colour horse is under its 40px minimum, as with the app icon; the lilac picture's horse is one colour |
 | Cover banners | `social/linkedin-cover-1584x396`, `social/linkedin-company-cover-1128x191`, `social/x-header-1500x500`, `social/facebook-cover-1640x624`, each `.svg` and `.png` | The horizontal lockup and the tagline on the Sidebar gradient, with clear space, inside the part of the banner each platform leaves uncovered. The horse is one colour, Frost White, as in the email header: the platforms show a banner at about 40–50% of the file's width, where the two-colour horse would be under its 40px minimum, and the one-colour horse holds 3:1 from 20px. The build refuses a banner whose horse, at the width the platform shows it, is under 20px. The covered parts (the profile picture over the lower left; sides or top and bottom cropped on phones) and the shown widths are approximate, as the platforms showed them in November 2026: check before uploading |
 | Email signature | `email/signature.html`; its logo `frontend/public/brand/email/signature-lockup-512.png` (2× of 256px wide), source `email/signature-lockup.svg` | Copy the table in the HTML into a mail app's signature settings and replace the bracketed text. The logo is the on-light lockup on a white tile with a quarter-height margin, so it stays readable when a mail app paints the message dark; with images off, its alt text "EquineSync" shows. It loads from `https://www.equine-sync.com/brand/email/…`, so it works once a production deploy includes this file. The horse is 29.87px tall at 256px wide, above the on-light minimum of 28px. The table carries its own white background, so the text stays readable too; the link is inkMuted, underlined |
-| Colour card | `brand-colour-card.svg` (vector), `.png` (300 dpi) and `.pdf` | One US Letter page, landscape: every approved colour, gradient, status label and app text colour, drawn from `docs/brand/brand-colors.json` with its contrast on white and on Graphite. Status labels show their token names (navy category, lilac category), not the guide's older Brass and Saddle. Every word on it is checked at 4.5:1 by the build |
+| Colour cards | `brand-colour-card.svg` and `brand-colour-card-extended.svg` (vector), each also `.png` (300 dpi) and `.pdf` | One US Letter page each, landscape. The first has every core colour, gradient, status label and app text colour; the second has the extended palette (Ice, Lagoon, Eucalyptus, Pearl) and its two gradients. Both are drawn from `docs/brand/brand-colors.json` with each colour's contrast on white and on Graphite. Status labels show their token names (navy category, lilac category), not the guide's older Brass and Saddle. Every word on them is checked at 4.5:1 by the build |
+| Logo variations | `logo-variations/<name>/` and `logo-variations/overview.png` | The extended-palette logo variations, described under "Variations with the extended palette" |
 | Logo usage sheet | `logo-usage-sheet.svg` (vector), `.png` (300 dpi) and `.pdf` | One US Letter page, landscape, summarising this README: the pieces, colour versions, the gradients, clear space, minimum sizes and what not to do. Every logo on it is at or above its minimum size, except the "Don't" examples, which are wrong on purpose. Its text is ink, inkMuted or clay on white, and Frost White or lavender on the Sidebar gradient: 5.36:1 or better, checked by the build. The PDF holds the 300 dpi image; print from the SVG for vector output |
 
 **Contrast.** `docs/brand/kit/contrast.json` lists every kit SVG with a logo on it, on the
