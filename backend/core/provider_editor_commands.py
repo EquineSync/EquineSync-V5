@@ -60,21 +60,59 @@ def register_create(router,db,get_current_user,adapter,model,callback):
         await recovery.validate_references(db,user,{'form':body.model_dump()},adapter)
         if adapter=='provider_client_editor':
             from core import provider_client_requests as clients
-            await clients.check_can_send(db,user,body.email)   # P2: the same refusals for every address
+            email=await clients.check_can_send(db,user,body.email)   # P2: the same refusals for every address
+            # R1: an ordinary refusal by the shared mail limit comes back here, before a receipt is claimed. Read only;
+            # create_request's spend still decides.
+            from core import outbound_invites
+            await outbound_invites.check(db,actor=user,barn_id=None,address=email,kind='provider_client_request')
         elif adapter=='provider_reminder_editor':
             from core import provider_care_reminders as care
             if body.last_service_date and not care.parse_day(body.last_service_date):raise HTTPException(422,'last_service_date must be YYYY-MM-DD')
             if await db[care.COLLECTION].find_one({'provider_user_id':user['id'],'horse_id':body.horse_id,'kind':body.kind,'active':True}):raise HTTPException(409,'An active schedule already exists for this horse and care type.')
     async def execute(body,request,user,context,base,request_id):
-        await preflight(body,user,context,base)
+        from core import outbound_invites
+        def not_applied(detail):
+            # Nothing was saved: the receipt reads as refused with these fixed words, never held (provider_client_editor
+            # is in core/editor_commands RELEASED_WORKSPACE_ADAPTERS; provider_reminder_editor is not).
+            from core.editor_commands import ModuleActionNotApplied
+            from core.tenancy import resolve_barn_id
+            return ModuleActionNotApplied({'actor_id':user['id'],'barn_id':resolve_barn_id(user),'request_id':request_id,
+                'action':'create','subject_id':context['subject_id'],'target_id':None,'effect':'not_recorded'},detail)
+        from core import provider_client_requests as clients
+        try:
+            await preflight(body,user,context,base)
+        except HTTPException as refusal:
+            # A client request's preflight only reads and refuses with fixed words that name no one (a pending duplicate,
+            # the provider's own address, a changed source, or R1's mail limit, LimitReached being a 429 spent after the
+            # framework's own preflight), so a refusal on this re-run saved nothing, as
+            # routes/invites.register_invite_action releases its own. Another adapter's refusal stays as it was.
+            if adapter=='provider_client_editor' and 400<=refusal.status_code<500:raise not_applied(refusal.detail) from refusal
+            raise
         token=active_command.set({'id':version([user['id'],adapter,request_id]),'request_id':request_id})
         try:
             result=await callback(body,request,user)
             return {'id':result['id'],'status':result.get('status','saved')}   # P2: no mail result for a client request
+        except outbound_invites.LimitReached as refusal:
+            # R1: create_request's spend refused, before the address is looked up or the request written. Only a client
+            # request spends; no other adapter here can raise it.
+            raise not_applied(refusal.detail) from refusal
+        except clients.RefusedBeforeWrite as refusal:
+            # create_request's own checks refused (its plan, the provider's own address, a pending duplicate) after the
+            # re-run passed: before the spend and any write, with words about the provider's own account or rows.
+            raise not_applied(refusal.detail) from refusal
+        except clients.RequestNotWritten as refusal:
+            # The insert met a duplicate key (a replay under another resolved barn): this request wrote nothing, and the
+            # row holding the id is an earlier request's, so the receipt must not reconcile to it as this one's.
+            raise not_applied(clients.NOT_WRITTEN_MESSAGE) from refusal
         finally:active_command.reset(token)
     async def reconcile(user,context,receipt):
         row=await db[COLLECTIONS[adapter]].find_one({'id':version([user['id'],adapter,receipt['request_id']]),'provider_user_id':user['id']})
         if not row:return None
+        if adapter=='provider_client_editor':
+            # The row's id has no barn and the receipt key does: a receipt claimed under another resolved barn (the same
+            # request id replayed after a barn switch) and left pending must not complete as the earlier request.
+            from core.tenancy import PRIMARY_BARN_ID
+            if (row.get('provider_barn_id') or PRIMARY_BARN_ID)!=receipt.get('barn_id'):return None
         await recovery.validate_references(db,user,{'form':row},adapter)
         return {'state':'completed','result':{'id':row['id'],'status':row.get('status','saved')}}
     register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action='create',model=model,authorize=recovery.authorize,preflight=preflight,execute=execute,reconcile=reconcile)

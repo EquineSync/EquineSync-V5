@@ -84,8 +84,11 @@ def test_product_status_registry_has_required_shape_and_status_values():
     }
     assert set(rows[0]) == required_columns
 
+    # Each row's status is a known value. This used to require every value to appear at least once, which held
+    # only while "Multi-facility switching" was the one unavailable row; it is live (promotion 64, 6 Oct 2026),
+    # and a registry should not need a row that is unavailable in order to pass.
     statuses = {row["status"] for row in rows}
-    assert statuses == STATUS_VALUES
+    assert statuses <= STATUS_VALUES
 
     for row in rows:
         for column in required_columns:
@@ -145,7 +148,7 @@ def test_tw1_overclaim_guards_are_recorded_for_provider_dependent_surfaces():
         "Messaging notifications and SMS": "pilot",
         "AI automation": "provider_required",
         "Provider access and visit workflow": "gated",
-        "Multi-facility switching": "unavailable",
+        "Multi-facility switching": "live",
     }
     for surface, status in expected_status.items():
         assert registry_by_surface[surface]["status"] == status

@@ -70,6 +70,12 @@ def test_tw10_gate_doc_declares_scope_and_boundaries():
         "No native app or app-store launch",
         "No service worker or broad offline sync engine",
         "No multi-facility switching",
+        # Switching between barns went live on 6 Oct 2026 (promotion 64). The gate document keeps its approved
+        # line and records, beside it and dated, that it has been built since.
+        'Built since: the founder approved one sign-in across several barns on 2026-10-05 (FD-2026-10-05-50: '
+        '"Build for sign across multiple barns approved"',
+        "it went live in promotion 64 on 2026-10-06",
+        "Note added 2026-11-15.",
         "founder launch review still needs browser screenshots",
     ]:
         assert phrase in text

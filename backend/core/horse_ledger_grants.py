@@ -1063,27 +1063,32 @@ async def require_reviewed(db, checked: Dict[str, Any], version: Optional[str]) 
 
 # --- custodian removal (reasoned, standing-checked, owner-approved transfer of care) ---------------
 
+# What a removal request says, at rest and in every view, about the owner's account standing. The request is read by
+# the facility's own custodians, so it never tells them how the owner stands elsewhere: every reason the owner's access
+# does not rest on the facility (their own Horse Owner account, an individual owner membership, a membership elsewhere)
+# is stored and shown as one sentence, so the reasons can't be told apart by elimination (FF-07; the lead, 13 Nov 2026).
+STANDING_APART = "the owner's account does not rest on this facility"
+NO_OWNER_ACCOUNT = "owner account not found"
+ONLY_THIS_FACILITY = "only membership is the horse's facility"
+DEPENDENT_BASES = (NO_OWNER_ACCOUNT, ONLY_THIS_FACILITY)   # the only bases a view passes through; each names nothing elsewhere
+
+
 async def owner_account_standing(db, owner: Optional[Dict[str, Any]], facility_barn_id: Optional[str]) -> Dict[str, Any]:
-    """Does this owner's platform access rest on the horse's attachment to
-    the facility? Not dependent when the owner holds an individual Horse
-    Owner account (a standalone owner, or an ``individual_owner`` membership)
-    or a membership in another account. Dependent otherwise."""
+    """Does this owner's platform access rest on the horse's attachment to the facility? Not dependent when the owner
+    holds an individual Horse Owner account (a standalone owner, or an ``individual_owner`` membership) or an active
+    membership elsewhere, all stored as STANDING_APART. Dependent otherwise."""
     if not owner:
-        return {"dependent_on_facility": True, "basis": "owner account not found", "remedy": ACCOUNT_STANDING_REMEDY}
+        return {"dependent_on_facility": True, "basis": NO_OWNER_ACCOUNT, "remedy": ACCOUNT_STANDING_REMEDY}
+    apart = {"dependent_on_facility": False, "basis": STANDING_APART, "remedy": None}
     if _role(owner) == "horse_owner" and not owner.get("barn_id"):
-        return {"dependent_on_facility": False, "basis": "standalone horse owner account", "remedy": None}
+        return apart
     rows = await db[MEMBERSHIP_COLLECTION].find({"user_id": owner.get("id")}, {"_id": 0}).to_list(100)
-    for row in rows:
-        if row.get("account_type") == ACCOUNT_TYPE_INDIVIDUAL_OWNER:
-            return {"dependent_on_facility": False, "basis": "individual owner membership", "remedy": None}
-    for row in rows:
-        if row.get("barn_id") and row.get("barn_id") != facility_barn_id \
-                and (row.get("membership_status") or "active") == "active":
-            # Never which account, nor that it is another barn's: the request is shown to this facility's people.
-            return {"dependent_on_facility": False, "basis": "a membership that does not rest on this facility",
-                    "remedy": None}
-    return {"dependent_on_facility": True, "basis": "only membership is the horse's facility",
-            "remedy": ACCOUNT_STANDING_REMEDY}
+    if any(row.get("account_type") == ACCOUNT_TYPE_INDIVIDUAL_OWNER for row in rows):
+        return apart
+    if any(row.get("barn_id") and row.get("barn_id") != facility_barn_id
+           and (row.get("membership_status") or "active") == "active" for row in rows):
+        return apart
+    return {"dependent_on_facility": True, "basis": ONLY_THIS_FACILITY, "remedy": ACCOUNT_STANDING_REMEDY}
 
 
 def _horse_owner_id(horse: Dict[str, Any]) -> Optional[str]:
@@ -1201,21 +1206,29 @@ REMOVAL_VIEW_KEYS = ("id", "barn_id", "horse_id", "owner_user_id", "target_user_
                      "undone_by_user_id")
 
 
-# What a removal request says about an owner whose access does not rest on the facility, whatever the reason: the
-# view is read by the facility's own custodians, so it never tells them how the owner stands elsewhere (and the
-# reasons can't be told apart by elimination). Rows stored before this, which named the other account, read the same.
-STANDING_APART = "the owner's account does not rest on this facility"
+def _standing_view(standing: Any) -> Dict[str, Any]:
+    """Fails closed: exactly the three keys, passed through only for a dependent standing whose basis is one of the two
+    that name nothing elsewhere; anything else (a not-dependent standing, a basis stored before STANDING_APART, a
+    missing or odd one) reads as STANDING_APART."""
+    if isinstance(standing, dict) and standing.get("dependent_on_facility") is True \
+            and standing.get("basis") in DEPENDENT_BASES:
+        return {"dependent_on_facility": True, "basis": standing["basis"], "remedy": ACCOUNT_STANDING_REMEDY}
+    return {"dependent_on_facility": False, "basis": STANDING_APART, "remedy": None}
 
 
-def _standing_view(standing: Any) -> Any:
-    if isinstance(standing, dict) and standing.get("dependent_on_facility") is False:
-        return {**standing, "basis": STANDING_APART}
-    return standing
+def _history_view(history: Any) -> List[Dict[str, Any]]:
+    """Fails closed too: dict entries only ([] when the history isn't a list), and an entry keeps its basis only when
+    it is one of DEPENDENT_BASES (a blocked request's)."""
+    if not isinstance(history, list):
+        return []
+    return [{k: v for k, v in entry.items() if k != "basis" or v in DEPENDENT_BASES}
+            for entry in history if isinstance(entry, dict)]
 
 
 def removal_view(row: Dict[str, Any]) -> Dict[str, Any]:
     view = {k: row.get(k) for k in REMOVAL_VIEW_KEYS}
     view["account_standing"] = _standing_view(view.get("account_standing"))
+    view["history"] = _history_view(view.get("history"))
     return view
 
 

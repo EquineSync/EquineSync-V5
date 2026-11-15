@@ -26,7 +26,7 @@ export const BUSINESS_PROOF_SIGNALS = [
   {
     id: "capability_matrix",
     label: "What's available",
-    status: "visible_now",
+    status: "provider_required",
     // This card must not say the list follows what is switched on: the landing
     // table below is written against the build plan and no longer tracks
     // switches. It must not name the website either. The panel renders inside
@@ -34,7 +34,14 @@ export const BUSINESS_PROOF_SIGNALS = [
     // LINK_OUT_TERMS list in backend/tests/test_native_shell_store_posture.py;
     // test_trust_workflow_tw9.py checks this file against the same terms). It
     // names no barn, because an owner who signed up alone reads it too.
-    proof: "Every part of the platform is marked with whether you can use it yet.",
+    // The first line used to promise a mark on each part of the platform
+    // showing whether you can use it yet. This panel carries no such list, so
+    // the line says only what is true today: some parts are off (for one,
+    // pages/OwnerDocuments.jsx, routed in App.js, says sending a document for
+    // signature isn't available there yet). Change it when that stops being
+    // true. The status moved with it, from "Visible now" to "Needs setup",
+    // which is what the second line says.
+    proof: "Some parts of EquineSync are not switched on yet.",
     nextStep: "Some parts need setting up before you can use them.",
   },
   {
@@ -49,11 +56,18 @@ export const BUSINESS_PROOF_SIGNALS = [
     nextStep: "The file is built when you ask for it, so it is current.",
   },
   {
+    // This card used to say that anything shown publicly reflects what the
+    // platform actually does. Public marketing copy is now written against the
+    // full build plan (the note under Public Capability Contract in
+    // docs/trust_workflow/TW9_BUSINESS_MARKETING_PORTABILITY_GATE.md), so that
+    // sentence is not true in here. It avoids the word "plan", which on
+    // this page means a subscription, and like the "What's available" card it
+    // names no website and no barn.
     id: "public_proof",
     label: "What we show publicly",
     status: "planned",
-    proof: "Anything we show publicly reflects what the platform actually does.",
-    nextStep: "More examples will follow.",
+    proof: "Public descriptions of EquineSync cover what it is being built to do, not only what is switched on today.",
+    nextStep: "Your own account may not have all of it yet.",
   },
 ];
 
@@ -73,8 +87,10 @@ export const BUSINESS_STATUS = {
 // copy is written against the full build plan (founder, 11 Nov 2026), so keep
 // every note about the reader's own setup and a row never needs revisiting
 // when a switch moves. This replaces the
-// earlier instruction here to mark what is not switched on yet; the TW9 gate
-// document still records that older posture.
+// earlier instruction here to mark what is not switched on yet. The TW9 gate
+// document keeps that older posture as approved on 30 Aug 2026 and records,
+// beside it, that the founder superseded it for public marketing copy on
+// 15 Nov 2026 (answer 21e).
 // backend/tests/test_trust_workflow_tw9.py holds the phrases this file may not
 // contain (test_landing_horse_passport_copy.py reads the page, not this file).
 // BUSINESS_PROOF_SIGNALS above is in-product and must stay true of today's

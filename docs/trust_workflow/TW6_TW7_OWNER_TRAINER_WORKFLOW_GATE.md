@@ -77,7 +77,7 @@ Not implemented in TW-6/TW-7:
 - No owner media upload, photo approval, or video storage expansion.
 - No live owner digest delivery.
 - No trainer billing packages.
-- No trainer multi-facility switching.
+- No trainer multi-facility switching. Built since: the founder approved one sign-in across several barns on 2026-10-05 (FD-2026-10-05-50: "Build for sign across multiple barns approved", `docs/FOUNDER_DECISIONS_2026-09-09.md`), and it went live in promotion 64 on 2026-10-06 (`docs/V5_PRODUCTION_CUTOVER_PLAN.md`). A person who belongs to more than one barn chooses the barn to work in from their profile menu (`frontend/src/components/ProfileMenu.jsx`), and the server checks that membership on every request (`backend/core/active_barn.py`). Note added 2026-11-15.
 - No provider access.
 - No payment or document signature provider activation.
 - No broad messaging delivery.
