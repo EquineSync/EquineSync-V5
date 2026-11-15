@@ -456,8 +456,8 @@ def test_a_barn_that_has_never_paid_refuses_its_management_the_creator_included(
         assert client.get(path, headers=second_manager).status_code != 402, path
     # The barn's staff and members are not read by this rule.
     assert _let_in(client, groom) and _let_in(client, _joins(db, barn_id, "horse_owner"))
-    # A creator who is demoted is staff there like any other: not read, until the founder says whether the staff
-    # of a barn that has never paid are refused (21m-members). They can no longer manage it or change its plan.
+    # A creator who is demoted is staff there like any other, and staff are not read (founder, 15 Nov 2026,
+    # 21m-members: "managers only"). They can no longer manage the barn or change its plan.
     db.users.update_one({"id": user["id"]}, {"$set": {"role": "groom"}})
     assert _let_in(client, headers)
     db.users.update_one({"id": user["id"]}, {"$set": {"role": "barn_manager"}})

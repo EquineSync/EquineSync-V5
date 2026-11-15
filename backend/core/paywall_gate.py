@@ -50,8 +50,8 @@ other (lead, 15 Nov 2026: refusing them whatever their role meant letting staff 
 where webhooks file plans even with the setting empty). A barn that once paid falls
 through to the dunning rules, as an owner's workspace does. A barn plan still in force on the creator's own account
 also counts: one the move to the barn left behind (core/barn_plan.py says why, and support is told) is being paid
-for, and nobody is refused over where it is filed. The barn's staff and members are not read: whether they are
-refused too is the founder's to decide. A barn a trainer created is not covered (the trainer-fee questions are open),
+for, and nobody is refused over where it is filed. The barn's staff and members are not read (founder,
+15 Nov 2026, 21m-members: "managers only"). A barn a trainer created is not covered (the trainer-fee questions are open),
 and while the rule is on a trainer cannot create one (below). Everyone the rule refuses is the barn's management, so
 each of them can buy the barn its plan as management always could.
 
