@@ -322,6 +322,14 @@ async def _end_if_doubled(db, run: Dict[str, Any], collection: str, row: Dict[st
     if verdict != "same":
         return False
     now = _now()
+    # Write the kept row too, still as read (live), so a change to it during the move (a manager pausing it, a task
+    # finished) is a write conflict and the row is tried again, never ended against work that no longer runs (as a
+    # keyed close writes its holder, registry "touch_held").
+    live = {"active": {"$ne": False}} if collection == "task_templates" else {"status": "scheduled"}
+    held = await db[collection].update_one({"_id": kept["_id"], **live}, {"$set": {"merge_double_checked_at": now.isoformat()}},
+                                           session=session)
+    if held.matched_count != 1:
+        raise _Stays("the kept horse's own copy changed during the move")
     changes = same_work.ending_changes(collection, row, kept.get("id"))
     stamp = {"updated_at": now.isoformat()}
     if collection == "task_templates":
@@ -358,30 +366,45 @@ async def restore_ended(db, merge_id: str) -> Dict[str, int]:
     restored = skipped = 0
     now = _now()
     for entry in await db[ITEMS].find({"merge_id": merge_id, "state": "ended", "restored_at": None}, {"_id": 0}).to_list(None):
-        claimed = await db[ITEMS].update_one({"id": entry["id"], "restored_at": None}, {"$set": {"restored_at": now.isoformat()}})
-        if claimed.modified_count != 1:
-            continue   # another call restored it
-        kept_id = next((c["after"] for c in entry["changes"] if c["path"] == "duplicate_of"), None)
-        ours = {"duplicate_of": kept_id}
-        if entry["collection"] == "task_templates":
-            back = await db.task_templates.update_one({"_id": entry["row_id"], "active": False, **ours},
-                                                      {"$set": {"active": True, "updated_at": now.isoformat()}, "$unset": {"duplicate_of": ""}})
-            restored, skipped = restored + back.modified_count, skipped + (1 - back.modified_count)
-            tasks = [(i["id"], i["before"]) for i in entry.get("cancelled") or []]
-        else:
-            row = await db.tasks.find_one({"_id": entry["row_id"]}, {"_id": 0, "id": 1})
-            before = next((c["before"] for c in entry["changes"] if c["path"] == "status"), "scheduled")
-            tasks = [((row or {}).get("id"), before)]
-        for task_id, before in tasks:
-            row = await db.tasks.find_one({"id": task_id, "status": "cancelled", "cancel_reason": same_work.REASON, **ours},
-                                          {"_id": 1, "scheduled_at": 1}) if task_id else None
-            if not row or (same_work._parse(row.get("scheduled_at")) or now) <= now:
-                skipped += 1
-                continue
-            back = await db.tasks.update_one({"_id": row["_id"], "status": "cancelled", "cancel_reason": same_work.REASON},
-                                             {"$set": {"status": before, "updated_at": now.isoformat()},
-                                              "$unset": {"cancel_reason": "", "duplicate_of": ""}})
-            restored, skipped = restored + back.modified_count, skipped + (1 - back.modified_count)
+        counts = [0, 0]
+
+        async def apply(session, entry=entry, counts=counts):
+            # One transaction per entry: the restore and its mark land together, so a failure part-way leaves the
+            # entry to restore again, and a second call (or a second caller) finds it marked.
+            counts[0] = counts[1] = 0
+            claimed = await db[ITEMS].update_one({"id": entry["id"], "restored_at": None},
+                                                 {"$set": {"restored_at": now.isoformat()}}, session=session)
+            if claimed.modified_count != 1:
+                return   # another call restored it
+            kept_id = next((c["after"] for c in entry["changes"] if c["path"] == "duplicate_of"), None)
+            ours = {"duplicate_of": kept_id}
+            if entry["collection"] == "task_templates":
+                back = await db.task_templates.update_one(
+                    {"_id": entry["row_id"], "active": False, **ours},
+                    {"$set": {"active": True, "updated_at": now.isoformat()}, "$unset": {"duplicate_of": ""}}, session=session)
+                tasks = [(i["id"], i["before"]) for i in entry.get("cancelled") or []]
+                if back.modified_count != 1:   # gone or changed since: its tasks stay as they are
+                    counts[1] += 1 + len(tasks)
+                    return
+                counts[0] += 1
+            else:
+                row = await db.tasks.find_one({"_id": entry["row_id"]}, {"_id": 0, "id": 1}, session=session)
+                before = next((c["before"] for c in entry["changes"] if c["path"] == "status"), "scheduled")
+                tasks = [((row or {}).get("id"), before)]
+            for task_id, before in tasks:
+                row = await db.tasks.find_one({"id": task_id, "status": "cancelled", "cancel_reason": same_work.REASON, **ours},
+                                              {"_id": 1, "scheduled_at": 1}, session=session) if task_id else None
+                if not row or (same_work._parse(row.get("scheduled_at")) or now) <= now:
+                    counts[1] += 1
+                    continue
+                back = await db.tasks.update_one({"_id": row["_id"], "status": "cancelled", "cancel_reason": same_work.REASON},
+                                                 {"$set": {"status": before, "updated_at": now.isoformat()},
+                                                  "$unset": {"cancel_reason": "", "duplicate_of": ""}}, session=session)
+                counts[0] += back.modified_count
+                counts[1] += 1 - back.modified_count
+
+        await _commit(db, apply)
+        restored, skipped = restored + counts[0], skipped + counts[1]
     return {"restored": restored, "skipped": skipped}
 
 

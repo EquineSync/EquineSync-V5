@@ -79,7 +79,10 @@ def clock_time(row: Dict[str, Any], zone: Any) -> Optional[str]:
     start = _parse(row.get("dtstart"))
     if start is None or zone is None:
         return None
-    return start.astimezone(zone).strftime("%H:%M")
+    try:
+        return start.astimezone(zone).strftime("%H:%M")
+    except (OverflowError, ValueError, OSError):
+        return None   # a date the barn's clock can't hold
 
 
 def _pair_key(collection: str, row: Dict[str, Any]) -> Optional[Tuple[Any, ...]]:
@@ -93,8 +96,11 @@ def _pair_key(collection: str, row: Dict[str, Any]) -> Optional[Tuple[Any, ...]]
 
 def _same_key(collection: str, row: Dict[str, Any], zone: Any) -> Tuple[Any, ...]:
     if collection == "task_templates":
+        # A feed template's description is its ration as text (feed_schedule.ration_text, supplements as typed), so
+        # only the ration itself counts there, with supplements as a set.
+        notes = None if _is_feed(row, "payload_defaults") else row.get("description")
         return (row.get("rrule"), clock_time(row, zone), row.get("window_minutes_before"), row.get("window_minutes_after"),
-                row.get("default_assignee_user_id"), row.get("default_assignee_role"), row.get("description"),
+                row.get("default_assignee_user_id"), row.get("default_assignee_role"), notes,
                 _payload(row, "payload_defaults"))
     return (_parse(row.get("window_start")), _parse(row.get("window_end")), row.get("assignee_user_id"),
             row.get("assignee_role"), row.get("notes"), _payload(row, "payload"))
@@ -126,8 +132,8 @@ def classify(collection: str, dup: Dict[str, Any], kept: Dict[str, Any], *, zone
 
 def open_query(collection: str, horse_id: str) -> Dict[str, Any]:
     """The live work a horse has, in any barn: an active template, an open task with no template."""
-    if collection == "task_templates":
-        return {"linked_horse_ids": horse_id, "active": {"$ne": False}}
+    if collection == "task_templates":   # a feed template names its horse in feed_horse_id too (the move's own fields)
+        return {"$or": [{"linked_horse_ids": horse_id}, {"feed_horse_id": horse_id}], "active": {"$ne": False}}
     return {"linked_horse_ids": horse_id, "status": {"$in": list(OPEN_TASK)}, "template_id": {"$in": [None]}}
 
 
@@ -152,8 +158,11 @@ async def kept_work(db, collection: str, target: str, session=None, not_ids: Opt
 
 
 async def future_instances(db, template: Dict[str, Any], now: datetime, session=None) -> List[Dict[str, Any]]:
-    """A template's open future instances: scheduled, after now. Never a started, finished or skipped one."""
-    rows = await db.tasks.find({"barn_id": template.get("barn_id"), "template_id": template.get("id"), "status": "scheduled"},
+    """A template's open future instances: scheduled, after now. Never a started, finished or skipped one. The future
+    is in the query (task_engine.iso stores UTC ISO), so the caller's INSTANCES_MAX check counts only these."""
+    after = now.astimezone(timezone.utc).isoformat()
+    rows = await db.tasks.find({"barn_id": template.get("barn_id"), "template_id": template.get("id"), "status": "scheduled",
+                                "scheduled_at": {"$gt": after}},
                                {"_id": 1, "id": 1, "status": 1, "scheduled_at": 1}, session=session).to_list(INSTANCES_MAX + 1)
     return [row for row in rows if (_parse(row.get("scheduled_at")) or now) > now]
 
