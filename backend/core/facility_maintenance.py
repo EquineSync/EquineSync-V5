@@ -313,14 +313,16 @@ async def barn_principal(db, barn_id: str, user_id: Any) -> Optional[Dict[str, A
     return {"id": row["id"], "name": name, "role": role}
 
 
-async def barn_principals(db, barn_id: str, user_ids: List[Any]) -> Dict[str, Dict[str, Any]]:
+async def barn_principals(db, barn_id: str, user_ids: List[Any], *, session=None) -> Dict[str, Dict[str, Any]]:
     """barn_principal for many people at once: the same rules, in one users query and one memberships
-    query instead of one or two per person. Returns {user_id: person} for those who are current members."""
+    query instead of one or two per person. Returns {user_id: person} for those who are current members.
+    ``session``: read inside the caller's transaction (a merge reads who is staff at its own snapshot)."""
     ids = list(dict.fromkeys(u for u in user_ids if isinstance(u, str) and u and len(u) <= 100))
     if not ids:
         return {}
     rows = await db.users.find({"id": {"$in": ids}}, {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1,
-                                                     "barn_id": 1, "delegated_capabilities": 1}).sort("_id", 1).to_list(None)
+                                                     "barn_id": 1, "delegated_capabilities": 1},
+                               **({"session": session} if session is not None else {})).sort("_id", 1).to_list(None)
     out: Dict[str, Dict[str, Any]] = {}
     elsewhere: Dict[str, Dict[str, Any]] = {}
     first: set = set()
@@ -338,7 +340,7 @@ async def barn_principals(db, barn_id: str, user_ids: List[Any]) -> Dict[str, Di
             elsewhere[row["id"]] = row
     if elsewhere:
         from core.barn_members import first_rows  # call time: harnesses stub core modules
-        for uid, m in (await first_rows(db, barn_id, elsewhere)).items():
+        for uid, m in (await first_rows(db, barn_id, elsewhere, session=session)).items():
             row = elsewhere[uid]
             # Deliberate, as in barn_principal: a membership with no role (no key, null, empty, spaces) is not
             # membership here, and never takes the home role.

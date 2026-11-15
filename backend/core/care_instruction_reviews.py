@@ -185,11 +185,12 @@ def _removed(horse: Mapping[str, Any]) -> set:
     return set(horse.get(REMOVED_FIELD) or []) - set(owner_user_ids(horse))
 
 
-async def _current_people(db, barn_id: str, ids: List[str], roles: Iterable[str]) -> List[str]:
-    """Of these ids, the current members of the barn whose role here is one of ``roles``."""
+async def _current_people(db, barn_id: str, ids: List[str], roles: Iterable[str], *, session=None) -> List[str]:
+    """Of these ids, the current members of the barn whose role here is one of ``roles``. ``session``: read inside the
+    caller's transaction. A failed read raises: never read as "nobody"."""
     from core.facility_maintenance import barn_principals
     allowed = set(roles)
-    current = await barn_principals(db, barn_id, ids)
+    current = await barn_principals(db, barn_id, ids, session=session)
     return [uid for uid in dict.fromkeys(ids) if (current.get(uid) or {}).get("role") in allowed]
 
 
@@ -324,7 +325,17 @@ async def _unread_urgent(db, horse: Mapping[str, Any], version: int, *, below: b
             continue
         since, prior = u.get("urgent_since"), out.get(u["worker_id"])
         out[u["worker_id"]] = min(x for x in (since, prior) if x) if (since or prior) else None
-    return out
+    if not out:
+        return out
+    # Only while the worker is current staff of the horse's barn, by affected_workers' own rule (_current_people,
+    # then never a custodian the owner removed): someone who left, was suspended or removed is never brought back to
+    # be held, so they keep no merge asking (the lead, 15 Nov 2026). Someone merely off the horse's work still counts,
+    # and someone who rejoins counts again: the rows stay, this only reads. Read at the caller's snapshot; a failed
+    # read raises, and the hold stands.
+    from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
+    staff = set(await _current_people(db, horse["barn_id"], sorted(out), STAFF_ASSIGNMENT_TARGET_ROLES, session=session))
+    removed = _removed(horse)
+    return {uid: since for uid, since in out.items() if uid in staff and uid not in removed}
 
 
 async def _unread_urgent_workers(db, horse: Mapping[str, Any], version: int, session=None) -> List[str]:

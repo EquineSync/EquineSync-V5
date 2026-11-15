@@ -157,3 +157,17 @@ def test_an_earlier_stays_unread_urgent_need_never_carries_into_this_stay(client
     db.horses.update_one({"id": "h_k"}, {"$set": {"moved_at": at()}})   # it left and came back, just now
     change(client, "1.5 qt", urgent=False)
     assert need(db, "groom_k", 3)["urgent"] is False
+
+
+def test_a_worker_who_left_the_barn_and_rejoined_still_has_the_unread_urgent_change_carried(client, on, db):
+    """Leaving closes and rewrites nothing; back in the barn and on the work, the urgent change they never read is
+    carried into the next version, as for anyone off the work for a while."""
+    task(db, "t_k", "groom_k")
+    change(client, "none", urgent=True)
+    db.tasks.update_one({"id": "t_k"}, {"$set": {"status": "cancelled"}})
+    db.users.update_one({"id": "groom_k"}, {"$set": {"barn_id": "barn_elsewhere"}})   # left the barn
+    change(client, "1 qt", urgent=False)
+    db.users.update_one({"id": "groom_k"}, {"$set": {"barn_id": BARN}})                # rejoined
+    db.tasks.update_one({"id": "t_k"}, {"$set": {"status": "scheduled"}})
+    change(client, "1.5 qt", urgent=False)
+    assert need(db, "groom_k", 3)["urgent"] is True
