@@ -23,6 +23,7 @@ from core import barn_joining
 from core.tenancy import find_barn_doc, PRIMARY_BARN_ID, barn_filter, resolve_barn_id
 from core import audit
 from core import outbound_invites
+from core import invite_holds
 from core.invitation_operations import RESPONSE_PROJECTION
 from core.config import is_production
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
@@ -121,7 +122,8 @@ def build_router(
             else:
                 require_setup_role(user)
                 scope = barn_filter(user)
-            rows = await db.invites.find(scope, RESPONSE_PROJECTION).sort("created_at", -1).to_list(500)
+            rows = [invite_holds.public_invite(r) for r in
+                    await db.invites.find(scope, RESPONSE_PROJECTION).sort("created_at", -1).to_list(500)]
             # R1: when the barn can next mail each pending row's address (None: now); the screen shows it on Resend.
             pending = sorted({r["email"] for r in rows if r.get("status") == "pending" and r.get("email")})
             after = await outbound_invites.available_at(db, actor=user, barn_id=resolve_barn_id(user), addresses=pending)
@@ -180,37 +182,63 @@ def build_router(
                 raise
 
             accept_url = f"{base_url_from_request(request)}/accept-invite?token={raw_token}"
-            mail = await mailer_send(
-                to=email_l,
-                subject=f"You're invited to {barn.get('name') or 'EquineSync'}",
-                template="onboarding_invite",
-                preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
-                variables={
-                    "barn_name": barn.get("name") or "EquineSync",
-                    "invitee_name": (body.full_name or email_l.split('@')[0]).strip() or "rider",
-                    "inviter_name": user["full_name"],
-                    "role_label": role_labels.get(body.role, body.role.replace('_', ' ')),
-                    "accept_url": accept_url,
-                    "ttl_days": ttl_days,
-                },
-            )
-            if mail.get("status") == "error":
-                await outbound_invites.release(db, claim)   # the provider refused it: nothing went, nothing counts
-            await db.invites.update_one(
-                barn_filter(user, {"id": invite["id"]}),
-                {"$push": {"sends": {"at": _iso(_now_utc()),
-                                      "status": mail.get("status"),
-                                      "id": mail.get("id")}}},
-            )
-            if mail.get("status") != "error":   # R1: a refused send was given back; its guardian copies would go uncounted
-                from core.minor_communication import tell_guardians_of_invite
-                await tell_guardians_of_invite(db, email=email_l, barn_name=barn.get("name") or "EquineSync", send=mailer_send,
-                                               source={"kind": "invite", "id": invite["id"]})
+
+            async def send_invitation(held: bool) -> Dict[str, Any]:
+                """The accept mail, its send record and the guardians' notice. A held invitation (C47: a minor's
+                address) gets no accept mail; its claim stays spent, as a send's does (core/invite_holds)."""
+                if held:
+                    await db.invites.update_one(barn_filter(user, {"id": invite["id"]}), {
+                        "$set": {invite_holds.HELD: True},
+                        "$push": {"sends": {"at": _iso(_now_utc()), "status": invite_holds.HELD}}})
+                    from core.minor_communication import tell_guardians_of_invite
+                    await tell_guardians_of_invite(db, email=email_l, barn_name=barn.get("name") or "EquineSync",
+                                                   send=mailer_send, source={"kind": "invite", "id": invite["id"]}, held=True)
+                    return {"status": invite_holds.HELD}
+                return await send_accept_mail()
+
+            async def send_accept_mail() -> Dict[str, Any]:
+                mail = await mailer_send(
+                    to=email_l,
+                    subject=f"You're invited to {barn.get('name') or 'EquineSync'}",
+                    template="onboarding_invite",
+                    preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
+                    variables={
+                        "barn_name": barn.get("name") or "EquineSync",
+                        "invitee_name": (body.full_name or email_l.split('@')[0]).strip() or "rider",
+                        "inviter_name": user["full_name"],
+                        "role_label": role_labels.get(body.role, body.role.replace('_', ' ')),
+                        "accept_url": accept_url,
+                        "ttl_days": ttl_days,
+                    },
+                )
+                if mail.get("status") == "error":
+                    await outbound_invites.release(db, claim)   # the provider refused it: nothing went, nothing counts
+                await db.invites.update_one(
+                    barn_filter(user, {"id": invite["id"]}),
+                    {"$push": {"sends": {"at": _iso(_now_utc()),
+                                          "status": mail.get("status"),
+                                          "id": mail.get("id")}}},
+                )
+                if mail.get("status") != "error":   # R1: a refused send was given back; its guardian copies would go uncounted
+                    from core.minor_communication import tell_guardians_of_invite
+                    await tell_guardians_of_invite(db, email=email_l, barn_name=barn.get("name") or "EquineSync", send=mailer_send,
+                                                   source={"kind": "invite", "id": invite["id"]})
+                return mail
+
+            if invite_holds.in_effect():
+                # C47 silent hold: answer first, the same for every address; the send runs after the response.
+                held = await invite_holds.is_minor_address(db, email_l)
+                invite_holds.after_response(send_invitation(held))
+                mail = {"status": invite_holds.SAVED, "dev": (not held) and invite_holds.dev_mailer()}
+            else:
+                mail = await send_accept_mail()
             await track("invite.sent",
                         {"invite_id": invite["id"], "role": body.role,
                          "dev_mode": mail.get("dev", False)},
                         user["id"])
-            out = await db.invites.find_one(barn_filter(user, {"id": invite["id"]}), RESPONSE_PROJECTION)
+            out = invite_holds.public_invite(
+                await db.invites.find_one(barn_filter(user, {"id": invite["id"]}), RESPONSE_PROJECTION),
+                answered_now=invite_holds.in_effect())
             if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
                 out["dev_accept_url"] = accept_url
             await audit.record(
@@ -244,35 +272,58 @@ def build_router(
             except BaseException:
                 await outbound_invites.release(db, claim)
                 raise
-            mail = await mailer_send(
-                to=inv["email"],
-                subject=f"Reminder: your invitation to {barn.get('name') or 'EquineSync'}",
-                template="onboarding_invite",
-                preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
-                variables={
-                    "barn_name": barn.get("name") or "EquineSync",
-                    "invitee_name": (inv.get("full_name") or inv["email"].split('@')[0]),
-                    "inviter_name": user["full_name"],
-                    "role_label": role_labels.get(inv["role"], inv["role"].replace('_', ' ')),
-                    "accept_url": accept_url,
-                    "ttl_days": ttl_days,
-                },
-            )
-            if mail.get("status") == "error":
-                await outbound_invites.release(db, claim)
-            await db.invites.update_one(
-                scope,
-                {"$push": {"sends": {"at": _iso(_now_utc()),
-                                      "status": mail.get("status"),
-                                      "id": mail.get("id"),
-                                      "resend": True}}},
-            )
-            if mail.get("status") != "error":   # R1: as on create
-                from core.minor_communication import tell_guardians_of_invite
-                await tell_guardians_of_invite(db, email=inv["email"], barn_name=barn.get("name") or "EquineSync", send=mailer_send,
-                                               source={"kind": "invite", "id": invite_id})
+            async def send_reminder_mail() -> Dict[str, Any]:
+                mail = await mailer_send(
+                    to=inv["email"],
+                    subject=f"Reminder: your invitation to {barn.get('name') or 'EquineSync'}",
+                    template="onboarding_invite",
+                    preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
+                    variables={
+                        "barn_name": barn.get("name") or "EquineSync",
+                        "invitee_name": (inv.get("full_name") or inv["email"].split('@')[0]),
+                        "inviter_name": user["full_name"],
+                        "role_label": role_labels.get(inv["role"], inv["role"].replace('_', ' ')),
+                        "accept_url": accept_url,
+                        "ttl_days": ttl_days,
+                    },
+                )
+                if mail.get("status") == "error":
+                    await outbound_invites.release(db, claim)
+                await db.invites.update_one(
+                    scope,
+                    {"$push": {"sends": {"at": _iso(_now_utc()),
+                                          "status": mail.get("status"),
+                                          "id": mail.get("id"),
+                                          "resend": True}}},
+                )
+                if mail.get("status") != "error":   # R1: as on create
+                    from core.minor_communication import tell_guardians_of_invite
+                    await tell_guardians_of_invite(db, email=inv["email"], barn_name=barn.get("name") or "EquineSync", send=mailer_send,
+                                                   source={"kind": "invite", "id": invite_id})
+                return mail
+
+            async def send_reminder(held: bool) -> Dict[str, Any]:
+                """As on create: a held invitation's reminder sends no accept mail; its claim stays spent."""
+                if held:
+                    await db.invites.update_one(scope, {
+                        "$set": {invite_holds.HELD: True},
+                        "$push": {"sends": {"at": _iso(_now_utc()), "status": invite_holds.HELD, "resend": True}}})
+                    from core.minor_communication import tell_guardians_of_invite
+                    await tell_guardians_of_invite(db, email=inv["email"], barn_name=barn.get("name") or "EquineSync",
+                                                   send=mailer_send, source={"kind": "invite", "id": invite_id}, held=True)
+                    return {"status": invite_holds.HELD}
+                return await send_reminder_mail()
+
+            if invite_holds.in_effect():
+                # C47 silent hold: answer first, the same for every address; the reminder runs after the response.
+                held = bool(inv.get(invite_holds.HELD)) or await invite_holds.is_minor_address(db, inv["email"])
+                invite_holds.after_response(send_reminder(held))
+                mail = {"status": invite_holds.SAVED, "dev": (not held) and invite_holds.dev_mailer()}
+            else:
+                mail = await send_reminder_mail()
             await track("invite.resent", {"invite_id": invite_id}, user["id"])
-            out = await db.invites.find_one(scope, RESPONSE_PROJECTION)
+            out = invite_holds.public_invite(await db.invites.find_one(scope, RESPONSE_PROJECTION),
+                                             answered_now=invite_holds.in_effect())
             if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
                 out["dev_accept_url"] = accept_url
             await audit.record(

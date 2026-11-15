@@ -955,7 +955,8 @@ async def send_notice(routed: Dict[str, Any], send: Any, *, accepted: Any, alrea
             "result": first_failure if failed else last_ok}
 
 
-async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send: Any, source: Dict[str, Any]) -> int:
+async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send: Any, source: Dict[str, Any],
+                                   held: bool = False) -> int:
     """With C47 on, a separate notice to the guardians of a minor invited at this address (lead, 3 Nov). An invite
     carries an accept link that acts as the invitee, and a guardian's copy never carries a credential or such a link,
     so the invitee keeps the link and their guardians are told, first name only, with no link. Never blocks the invite:
@@ -968,7 +969,11 @@ async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send:
         uid = str((user or {}).get("id") or "")
         if not uid or not await resolve_minor_recipients(db, barn_id="primary", user_ids=[uid]):
             return 0
-        resolution = await resolve_delivery_recipients(db, channel="email", recipient_user_ids=[uid], source=source, template=None)
+        # Filed with the platform, not the inviting barn: the row is written only for a minor's address, so in the
+        # barn's own log it would say which addresses are minors' (as #1449 did for provider client requests).
+        from core import audit
+        resolution = await resolve_delivery_recipients(db, channel="email", recipient_user_ids=[uid], source=source,
+                                                       template=None, audit_barn_id=audit.PLATFORM_AUDIT_BARN_ID)
     except Exception:  # noqa: BLE001 - the invite itself stands
         logger.exception("guardian invite notice failed")
         return 0
@@ -976,7 +981,13 @@ async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send:
     name = full.split()[0] if full else "Your rider"
     place = f"{barn_name} on EquineSync" if barn_name != "EquineSync" else "EquineSync"
     subject = f"{name} was invited to {barn_name}"
-    text = f"{name} has been invited to join {place}. They will accept from their own email."
+    if held:
+        # C47 silent hold (core/invite_holds): no invitation went to the child, at any age, and the notice does not
+        # say the child can accept (under 13, acceptance is refused). The barn adds them through their guardian.
+        text = (f"{name} was invited to join {place}. Because {name} is under 18, the invitation was not sent to them. "
+                f"If {name} should join, ask {barn_name} to add them through you as their parent or guardian.")
+    else:
+        text = f"{name} has been invited to join {place}. They will accept from their own email."
     sent = 0
     for delivery in resolution["deliveries"]:
         if delivery["as"] == AS_RECIPIENT:

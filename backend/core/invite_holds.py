@@ -1,0 +1,104 @@
+"""C47's silent hold for invitations (founder 29; lead rulings, 15 Nov 2026). Behind ``COMMS_FEATURES=minor_sender_policy``.
+
+An invitation's accept link acts as the invitee, so none is mailed to a minor's address, at any age. The sender must
+not be able to tell which addresses those are, so while the policy is on, for every address:
+
+- create and resend answer before any mail is sent (the mail, its send record and the guardian notice run after the
+  response), so the status, body and timing are the same;
+- a known minor's account (``minor_communication.resolve_minor_recipients``: any minor, under 13 included, or a student
+  of unknown age) gets no accept mail. Its send is recorded as ``held_for_guardian``, and its guardians get a link-free
+  notice that the barn should invite the rider through them;
+- what a sender sees of a send collapses to one true word: a held invite, a sent one and an unknown result all read
+  ``saved`` ("Invitation saved"), never "sent". A send that really happened and failed still reads as failed ("Not
+  delivered"). A held invite has no send, so it never reads as failed, and neither does an adult's that reached its
+  inbox; the difference only appears when a real send fails, which says nothing about age.
+
+Known limit: a sender who already knows an address cannot receive mail would see "saved" where a failure was expected,
+for a held one. Full delivery results stay on the row for support and the audit log. With the policy off, nothing here
+changes anything.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional, Set
+
+logger = logging.getLogger(__name__)
+
+SAVED = "saved"
+HELD = "held_for_guardian"
+FAILED = frozenset({"error", "failed"})
+# Only outside production (no mail key, or a sandbox domain): today's words stay, for whoever is testing.
+NOT_SENT_OUTSIDE_PRODUCTION = frozenset({"dev_logged", "sandbox"})
+
+_PENDING: Set["asyncio.Task[Any]"] = set()
+
+
+def in_effect() -> bool:
+    from core.minor_sender_policy import in_effect as policy_in_effect  # call time: harnesses stub core modules
+    return policy_in_effect()
+
+
+async def is_minor_address(db: Any, email: str) -> bool:
+    """Whether the address belongs to an account C47 treats as a minor. A failed check holds the invitation."""
+    try:
+        user = await db.users.find_one({"email": str(email or "").strip().lower()}, {"_id": 0, "id": 1})
+        uid = str((user or {}).get("id") or "")
+        if not uid:
+            return False
+        from core.minor_communication import resolve_minor_recipients
+        return bool(await resolve_minor_recipients(db, barn_id="primary", user_ids=[uid]))
+    except Exception:  # noqa: BLE001 - fail closed: the invitation is kept and not mailed
+        logger.exception("invite hold: the address could not be classified; holding the invitation")
+        return True
+
+
+def dev_mailer() -> bool:
+    """The mailer logs instead of sending (no mail key): the only case a held-or-not answer can name a link."""
+    return not os.environ.get("RESEND_API_KEY", "").strip()
+
+
+def public_status(status: Optional[str]) -> Optional[str]:
+    if status == HELD:
+        return SAVED   # a held send never reads as held, whether or not the policy is still on
+    if not in_effect() or status is None:
+        return status
+    if status in FAILED or status in NOT_SENT_OUTSIDE_PRODUCTION:
+        return status
+    return SAVED
+
+
+def public_invite(row: Optional[Dict[str, Any]], *, answered_now: bool = False) -> Optional[Dict[str, Any]]:
+    """What a sender reads of an invitation while the policy is on: each send's status collapsed, and no hold marker.
+    ``answered_now``: the create or resend response, whose own send runs after it, reads as saved."""
+    if row is None:
+        return row
+    if not in_effect() and not row.get(HELD):
+        return row   # the policy off and nothing ever held: today's row, unchanged
+    out = {k: v for k, v in row.items() if k != HELD}
+    sends = [{**s, "status": public_status(s.get("status"))} for s in (row.get("sends") or []) if isinstance(s, dict)]
+    if answered_now:
+        sends.append({"at": datetime.now(timezone.utc).isoformat(), "status": SAVED})
+    out["sends"] = [{k: v for k, v in s.items() if k != HELD} for s in sends]
+    return out
+
+
+def after_response(coro: Any) -> None:
+    """Run the send once the response is on its way. The task is kept until it ends, and a failure is logged."""
+    task = asyncio.get_running_loop().create_task(coro)
+    _PENDING.add(task)
+
+    def _done(t: "asyncio.Task[Any]") -> None:
+        _PENDING.discard(t)
+        if not t.cancelled() and t.exception() is not None:
+            logger.error("invite hold: the send after the response failed", exc_info=t.exception())
+
+    task.add_done_callback(_done)
+
+
+async def drain() -> None:
+    """Wait for the sends started after their responses (tests)."""
+    while _PENDING:
+        await asyncio.gather(*list(_PENDING), return_exceptions=True)

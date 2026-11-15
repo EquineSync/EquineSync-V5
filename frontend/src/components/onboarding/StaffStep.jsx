@@ -25,7 +25,9 @@ const ROLE_OPTIONS = [
   { v: "admin",           l: "Barn Admin" },
 ];
 
-const deliveryDescription = status => status === "sent" ? "Email provider accepted the send; recipient receipt is not confirmed."
+// "saved": with C47's minor sender policy on, every invitation that did not fail reads the same (core/invite_holds).
+const deliveryDescription = status => status === "saved" ? "Invitation saved."
+  : status === "sent" ? "Email provider accepted the send; recipient receipt is not confirmed."
   : status === "error" || status === "failed" ? "Email sending failed. Review the invitation before using Resend."
     : status === "dev_logged" || status === "sandbox" ? "Email was not sent. Use Resend to request delivery or obtain an available private link."
       : status === "queued" ? "Email sending is queued." : "Email delivery is not confirmed.";
@@ -46,7 +48,7 @@ const StaffStep = ({ onAnyChange }) => {
     onSuccess: async (result) => {
       setLastDevLink(null);
       const status = result.mail_status;
-      const message = `Invitation recorded. ${deliveryDescription(status)}`;
+      const message = status === "saved" ? "Invitation saved." : `Invitation recorded. ${deliveryDescription(status)}`;
       if (["failed", "error", "dev_logged", "sandbox"].includes(status)) editor.setError(message); else toast.success(message);
       await Promise.all([loadRef.current?.(), usageRef.current?.()]);
     },
