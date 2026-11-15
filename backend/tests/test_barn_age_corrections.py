@@ -447,6 +447,25 @@ def test_a_correction_racing_another_change_is_refused_and_its_outcome_says_refu
     assert rows["outcome"]["outcome"] == "refused"   # effect started, then cleared: nothing was written
 
 
+@pytest.mark.parametrize("field, value", [("trainer_id", "trainer_b"), ("user_id", "minor_rider")])
+def test_a_trainer_reassigned_or_an_account_relinked_during_the_correction_is_refused(client, isolated_app_database,
+                                                                                    monkeypatch, field, value):
+    """CodeRabbit on #1504: the write is guarded on every field the checks read, so a change between the check and the
+    write (trainer_a's rider given to trainer_b; the row linked to a minor's account) matches nothing: 409, unchanged."""
+    db = isolated_app_database
+    _world(db, client)
+    from core import finance_editor_commands
+    real = finance_editor_commands.proven_update
+
+    def moved(update):
+        db.riders.update_one({"id": "rider-child"}, {"$set": {field: value}})   # committed meanwhile
+        return real(update)
+    monkeypatch.setattr(finance_editor_commands, "proven_update", moved)
+    r = _put(client, "rider-child", headers=_headers("trainer_a", "trainer"), birthdate=_born(9), reason=REASON)
+    assert r.status_code == 409, r.text
+    assert db.riders.find_one({"id": "rider-child"})["birthdate"] == _born(8)
+
+
 def test_no_correction_is_made_when_its_audit_row_cannot_be_written(client, isolated_app_database, monkeypatch):
     """The intent row is required before the change: an audit store that refuses leaves the age as it was (503)."""
     db = isolated_app_database

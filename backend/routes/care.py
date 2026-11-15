@@ -452,8 +452,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         update = {"age": body.age, "birthdate": body.birthdate, "minor_status": status}
         if status != "adult" and rider.get("account_user_id"):
             update["account_user_id"] = None
+        # Every field the checks above read is pinned (CodeRabbit on #1504): a trainer reassigned, or a profile or
+        # account relinked, between the check and the write makes it match nothing, and the 409 below refuses it.
+        from core.minor_communication import _RIDER_USER_FIELDS as _CHECKED_ACCOUNT_FIELDS
+        guarded = ("age", "birthdate", "minor_status", "account_user_id", "trainer_id", "student_profile_id",
+                   *(f for f in _CHECKED_ACCOUNT_FIELDS if f != "id"))
         guard = {**barn_filter(user, {"id": rider_id}), **{key: rider[key] if key in rider else {"$exists": False}
-                                                           for key in ("age", "birthdate", "minor_status", "account_user_id")}}
+                                                           for key in guarded}}
 
         if reason is None:
             changed = await db.riders.update_one(guard, proven_update({"$set": update}))
