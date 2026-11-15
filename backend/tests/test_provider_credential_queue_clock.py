@@ -397,3 +397,20 @@ def test_a_time_python_reads_in_another_shape_still_takes_its_place(client, isol
                                           "waiting_since": (now - timedelta(hours=1)).isoformat()} for n in range(500)])
     items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
     assert len(items) == 500 and items[0]["id"] == target and items[0]["working_days_waiting"] >= 4
+
+
+def test_500_dates_alone_wait_from_the_end_of_their_day_in_the_database_order_too(client, isolated_app_database,
+                                                                                  monkeypatch, step_ups):
+    """500 claims back to waiting on a date alone (the end of that day, UTC), and one at noon that day: the noon wait
+    is first and in the 500, so the database reads a date alone as its end too."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    day = datetime.now(timezone.utc).date() - timedelta(days=3)
+    target = tpc.claim(client).json()["id"]
+    base = db.provider_credentials.find_one({"id": target}, {"_id": 0})
+    db.provider_credentials.update_one({"id": target}, {"$set": {
+        "waiting_since": datetime(day.year, day.month, day.day, 12, 0, tzinfo=timezone.utc).isoformat()}})
+    db.provider_credentials.insert_many([{**base, "id": f"day-{n}", "license_key": f"day{n}",
+                                          "waiting_since": day.isoformat()} for n in range(500)])
+    items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
+    assert len(items) == 500 and items[0]["id"] == target
