@@ -49,6 +49,21 @@ const REQUEST_TYPE_LABEL = {
  *   - Decline reason is optional; submitting without a note still works.
  *   - Success toast: "Approved." or "Declined with a note." — never punitive.
  */
+// The stored title, above the summary (lead, 15 Nov 2026: a "Lesson cancelled" card did not say so). A row written
+// without a title stores its event type (notifications._deliver_inbox), which is not words for a reader, so that is
+// left out, and so is a title the summary already starts with (most task notices: "Feed" / "Feed marked done"). A
+// guardian's copy keeps its "For <name>" prefix (core/in_app_notices).
+export function noticeTitle(n) {
+  const title = typeof n?.title === "string" ? n.title.trim() : "";
+  if (!title) return "";
+  const prefix = /^(For [^:]+): (.*)$/.exec(title);
+  const base = prefix ? prefix[2].trim() : title;
+  if (n.event_type && base === n.event_type) return prefix ? prefix[1] : "";
+  const summary = typeof n.summary === "string" ? n.summary.trim() : "";
+  if (summary && (summary === title || summary.startsWith(title))) return "";
+  return title;
+}
+
 export default function NotificationsBell() {const {user}=useAuth();return <NotificationsWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id,user?.role])}/>;}
 function NotificationsWorkspace() {
   const { user } = useAuth();
@@ -380,6 +395,10 @@ function NotificationsWorkspace() {
                     )}
                     {!n.read_at && <span className="sr-only">Unread: </span>}
                     <div className="flex-1 min-w-0">
+                      {noticeTitle(n) && (
+                        <div className="text-[13px] text-equine-ink font-semibold leading-snug"
+                          data-testid={`notification-title-${n.id}`}>{noticeTitle(n)}</div>
+                      )}
                       <div className="text-[13px] text-equine-ink leading-snug">{n.summary}</div>
                       {n.action_needed && (
                         <span className="inline-block mt-1 text-[10.5px] uppercase tracking-[0.14em] text-equine-ink font-semibold"
