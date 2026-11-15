@@ -14,12 +14,21 @@ from core import retention
 from core.account_memberships import MEMBERSHIP_COLLECTION
 from core.auth import create_token
 from routes import account as account_routes
-from test_account_deletion_billing import _delete, _deleted, _owner, _plan, stripe  # noqa: F401  (stripe: fixture)
+from test_account_deletion_billing import _Stripe, _delete, _deleted, _owner, _plan
 from test_care_editor_recovery import run_db
 
 SUPPORT = {"id": "support-1", "role": "super_admin", "full_name": "Support"}
 BARN = "barn_21f"
 FORBIDDEN = ("hold", "legal", "notice", "Notice synthetic", "Synthetic reason")
+
+
+@pytest.fixture
+def stripe(monkeypatch):
+    """The fake Stripe of tests/test_account_deletion_billing.py, which records every call."""
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_account_deletion")
+    fake = _Stripe()
+    monkeypatch.setattr("routes.account.stripe_client", lambda *a, **k: fake)
+    return fake
 
 
 def _place(db, **scope):
@@ -99,7 +108,7 @@ def test_a_barn_hold_on_the_home_barn_refuses_in_the_same_words(client, isolated
     assert not _deleted(db, user)
 
 
-@pytest.mark.parametrize("where", ["membership_barn", "changed_record"])
+@pytest.mark.parametrize("where", ["membership_barn", "changed_record", "person_any_collection"])
 def test_a_hold_on_a_row_the_deletion_would_change_refuses(client, isolated_app_database, stripe, where):
     """Block by effect: a barn the person has a membership row in (any status), or one record the deletion rewrites."""
     db = isolated_app_database
@@ -108,10 +117,12 @@ def test_a_hold_on_a_row_the_deletion_would_change_refuses(client, isolated_app_
         db[MEMBERSHIP_COLLECTION].insert_one({"id": "m-other", "user_id": user["id"], "barn_id": "barn_far",
                                               "membership_status": "ended"})
         _place(db, barn_id="barn_far")
-    else:
+    elif where == "changed_record":
         db.guardian_links.insert_one({"id": "gl-held", "guardian_user_id": user["id"], "status": "active",
                                       "student_profile_id": "sp-1"})
         _place(db, record_id="gl-held")
+    else:
+        _place(db, user_id=user["id"], collection="invoices")   # a hold naming the person: always (lead's ruling 1)
     r = _delete(client, headers)
     assert r.status_code == 409, r.text
     assert r.json()["detail"]["code"] == "account_deletion_unavailable"
@@ -197,6 +208,8 @@ def test_the_barns_route_refuses_a_held_member_in_its_own_words_and_the_barn_log
         client, isolated_app_database, stripe):
     db = isolated_app_database
     headers = _barn(db)
+    # An ended card plan: Stripe would be read for it, so an untouched Stripe shows the hold was read first.
+    _plan(db, stripe, {"id": "member_21f"}, status="canceled", customer="cus_member_21f")
     hold = _place(db, user_id="member_21f")
     r = client.post("/api/account/member_21f/delete", headers=headers, json={"confirm": True})
     assert r.status_code == 409, r.text
@@ -263,6 +276,25 @@ def test_the_retries_leave_a_held_deleted_accounts_rows_until_the_hold_is_lifted
         assert await db.owner_tack_items.count_documents({"owner_user_id": "gone-held"}) == 0
         await al.retry_rider_health_purges(db)
         assert await db[rh.SESSIONS].count_documents({"user_id": "gone-held"}) == 0
+    run_db(check)
+
+
+def test_the_gmail_retry_leaves_a_held_deleted_accounts_connection(monkeypatch):
+    from core import inbox_gmail
+    revoked = []
+
+    async def revoke(db_, uid):
+        revoked.append(uid)
+    monkeypatch.setattr(inbox_gmail, "revoke_for_user", revoke)
+
+    async def check(db):
+        await db.users.insert_many([_deleted_account("mail-held"), _deleted_account("mail-free")])
+        for uid in ("mail-held", "mail-free"):
+            await db[inbox_gmail.CONNECTIONS].insert_one({"id": f"conn-{uid}", "user_id": uid, "status": "active"})
+        await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                         scope={"user_id": "mail-held"}, placed_by=SUPPORT)
+        assert (await al.revoke_gmail_of_deleted_accounts(db))["revoked"] == 1
+        assert revoked == ["mail-free"]
     run_db(check)
 
 

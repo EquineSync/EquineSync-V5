@@ -1006,7 +1006,6 @@ async def deletion_holds(db, user: Dict[str, Any], *, collections: Optional[Iter
     rows = deletion_rows()
     if collections is not None:
         rows = {name: rows[name] for name in collections}
-    home = resolve_barn_id(user)
     covering = []
     try:
         for hold in sorted(holds, key=lambda h: str(h.get("placed_at") or "")):
@@ -1017,10 +1016,7 @@ async def deletion_holds(db, user: Dict[str, Any], *, collections: Optional[Iter
                 continue
             if only and only not in rows:
                 continue   # this deletion changes nothing there
-            if (scope.get("barn_id") and not scope.get("record_id") and not scope.get("user_id") and home
-                    and scope["barn_id"] == home and (only or "users") == "users" and "users" in rows):
-                covering.append(hold)   # their home barn
-                continue
+            # Everything else by effect. The user row carries the home barn, so a hold on it is found here.
             for name, fields in ({only: rows[only]} if only else rows).items():
                 clauses = retention.hold_clauses(name, [hold])
                 if clauses and await db[name].find_one(
