@@ -226,6 +226,15 @@ def test_an_invite_membership_also_counts_as_already_marked(isolated_app_databas
     assert "invited_by_id" not in db.users.find_one({"id": VET})
 
 
+def test_a_record_with_no_grant_id_writes_nothing(isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _provider(db, T0 - timedelta(days=5))
+    assert _run(lambda m: pbi.record(m, provider_user_id=VET, by_user_id=OWNER, via="client_request",
+                                     grant_id=None, at=T0.isoformat())) is False
+    assert db[pbi.RECORDS].count_documents({}) == 0 and pbi.FIELD not in db.users.find_one({"id": VET})
+
+
 def test_the_same_grant_is_recorded_once(isolated_app_database):
     db = isolated_app_database
     _seed(db)

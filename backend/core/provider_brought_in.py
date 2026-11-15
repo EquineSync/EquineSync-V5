@@ -58,7 +58,7 @@ async def record(db, *, provider_user_id: Optional[str], by_user_id: Optional[st
     """Record that an owner or a barn brought this provider in through a horse. Never read by the trial rule."""
     try:
         provider = await _provider(db, provider_user_id)
-        if not provider:
+        if not provider or not grant_id:   # no grant, nothing to record once (and no shared "<id>:None" marker)
             return False
         entry = {"via": via, "grant_id": grant_id, "by_user_id": by_user_id, "at": at}
         # Once per grant, however long ago: a durable marker decides, so a replay after the account's list has
