@@ -568,3 +568,13 @@ def test_an_account_in_another_barn_gaining_this_one_withdraws_its_request_here_
     assert _accept(client, _token(_invite(client))).status_code == 200
     assert _status(db, "bjr_pat_here")["status"] == "withdrawn"
     assert _status(db, "bjr_pat_other")["status"] == "pending"
+
+
+def test_an_earlier_decided_request_to_that_barn_is_left_as_it_was(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    db.barn_join_requests.insert_one({"id": "bjr_pat_declined", "user_id": PAT, "barn_id": BARN, "status": "declined",
+                                      "decided_at": "2026-10-01T00:00:00+00:00", "requested_role": "horse_owner"})
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    assert _status(db, "bjr_pat_declined") == {"status": "declined", "decided_at": "2026-10-01T00:00:00+00:00"}
