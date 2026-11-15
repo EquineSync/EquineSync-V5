@@ -32,3 +32,18 @@ test("a group of one severity shows no per-row badge", async () => {
   await screen.findByTestId("admin-alerts-group-deleted_owner_payment");
   expect(within(screen.getByTestId("admin-alerts-row-a")).queryByText("warning")).not.toBeInTheDocument();
 });
+
+// The four kinds the server sends for a barn plan a move left behind (backend/core/barn_plan.py, LEFT_ALERT_KEYS).
+// Each has words of its own: an alert shown as its raw key tells support nothing.
+test.each([
+  ["barn_plan_left_barn_has_plan", /that barn already has another plan/],
+  ["barn_plan_left_account_holds_another", /does not hold this plan as its current one/],
+  ["barn_plan_left_barn_has_store_plan", /that barn has a store plan of its own/],
+  ["barn_plan_left_barn_has_comp", /that barn has a comp record of its own/],
+])("a barn plan left behind (%s) is shown in words, not as its key", async (key, words) => {
+  api.get.mockResolvedValue({ data: { items: [{ ...row("left", "warning"), key }] } });
+  render(<AdminAlerts />);
+  const group = await screen.findByTestId(`admin-alerts-group-${key}`);
+  expect(within(group).getByText(words)).toBeInTheDocument();
+  expect(within(group).queryByText(key)).not.toBeInTheDocument();
+});

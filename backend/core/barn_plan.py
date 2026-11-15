@@ -64,7 +64,19 @@ AUDIT_ACTION = "billing.barn_plan_moved"
 COLLECTIONS = ("users", "barns", "subscriptions", "subscription_invoices", "payments", LEDGER)
 _PLAN_FIELDS = ("subscription_id", "subscription_entitlements", "subscription_tier_code")
 # What says which row a subscription is, as against what state it is in.
+# A plan that can still be in force and that the move left on its buyer's own account, with why and since when
+# (``{"reason", "barn_id", "at"}``). What the move left was returned to its caller and stored nowhere, so someone
+# paying for a barn plan their barn does not have reached no one; the admin alerts read this (the lead's review,
+# 15 Nov 2026). It goes when the plan moves or ends. Each reason is its own kind of alert.
+LEFT_FIELD = "plan_move_left"
+LEFT_ALERT_KEYS = {
+    "barn_already_has_a_plan": "barn_plan_left_barn_has_plan",
+    "workspace_points_elsewhere": "barn_plan_left_account_holds_another",
+    "barn_has_its_own_store_plan": "barn_plan_left_barn_has_store_plan",
+    "barn_has_its_own_comped_plan": "barn_plan_left_barn_has_comp",
+}
 _ROW_IDENTITY = frozenset({"_id", "id", "barn_id", "created_at", "moved_from_account_id", "moved_at", "moved_from_row_id",
+                           LEFT_FIELD,
                            "plan_move_audited_at", "plan_move_audit_claimed_at", "plan_mirrors_stale",
                            "plan_mirrors_stale_account_id"})
 _DUNNING_MIRRORS = ("dunning_stage", "dunning_restricted", "dunning_read_only")
@@ -242,6 +254,24 @@ def _same_store_plan(sub: Dict[str, Any], target: Dict[str, Any], workspace: str
     return status in MOVES or (sub.get("store_last_event_at_ms") or 0) >= (target.get("store_last_event_at_ms") or 0)
 
 
+async def _leave(db, outcome: Dict[str, Any], sub: Dict[str, Any], name: str, reason: str, barn_id: str, session) -> None:
+    """The move leaves this plan where it is. Said to the caller, and kept on the row (``LEFT_FIELD``) while the plan
+    can still be in force: an ended plan stays on the account it ended on and bills nobody, so it carries no mark.
+    Written once for a reason: a repeat keeps the first time."""
+    outcome["left"].append({"subscription_id": name, "reason": reason})
+    if normalize_subscription_status(sub.get("status")) in MOVES:
+        await db.subscriptions.update_one(
+            {"_id": sub["_id"], f"{LEFT_FIELD}.reason": {"$ne": reason}},
+            {"$set": {LEFT_FIELD: {"reason": reason, "barn_id": barn_id, "at": _now()}}}, session=session)
+    else:
+        await _unmark_left(db, sub, session)
+
+
+async def _unmark_left(db, sub: Dict[str, Any], session) -> None:
+    if sub.get(LEFT_FIELD):
+        await db.subscriptions.update_one({"_id": sub["_id"]}, {"$unset": {LEFT_FIELD: ""}}, session=session)
+
+
 async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any]:
     """The move itself, inside the caller's transaction. Returns what moved, what was put right, and what was left,
     with reasons.
@@ -282,14 +312,14 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
         if comp and target is not None:
             # The barn has a comp record of its own under that id (in force or ended): nothing is merged or
             # overwritten, and the row here stays where it is.
-            outcome["left"].append({"subscription_id": name, "reason": "barn_has_its_own_comped_plan"})
+            await _leave(db, outcome, sub, name, "barn_has_its_own_comped_plan", barn_id, session)
             continue
         if target is not None and not _same_store_plan(sub, target, workspace, status):
             # A store row's id is made from its account, so the barn's store row has this id whatever plan it is.
             # This one is the barn's own purchase, made after the barn existed: a different plan. The row here is
             # left where it is (an ended plan stays on the account it ended on), and the barn's own plan is not
             # touched (lead's review, 14 Nov 2026).
-            outcome["left"].append({"subscription_id": name, "reason": "barn_has_its_own_store_plan"})
+            await _leave(db, outcome, sub, name, "barn_has_its_own_store_plan", barn_id, session)
             continue
         known = ids + [new_id]
         # The barn already holds it (points at it, or let it go last): it was moved, and a write made from an older
@@ -297,16 +327,17 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
         the_barns_already = (barn.get("subscription_id") in known
                              or (not barn.get("subscription_id") and barn.get("last_inactive_subscription_id") in known))
         if status not in MOVES and not the_barns_already:
+            await _unmark_left(db, sub, session)
             continue   # an ended plan the barn never held stays on the account it ended on
         pointer = personal.get("subscription_id")
         # The account's plan is the one it points at, or, with no pointer, the one it let go last: a plan that went
         # unpaid has its pointer cleared and is remembered there (as billing_workspace.subscription_holds_barn reads).
         held_here = pointer in ids or (not pointer and personal.get("last_inactive_subscription_id") in ids)
         if not (held_here or the_barns_already):
-            outcome["left"].append({"subscription_id": name, "reason": "workspace_points_elsewhere"})
+            await _leave(db, outcome, sub, name, "workspace_points_elsewhere", barn_id, session)
             continue
         if barn.get("subscription_id") and barn["subscription_id"] not in known:
-            outcome["left"].append({"subscription_id": name, "reason": "barn_already_has_a_plan"})
+            await _leave(db, outcome, sub, name, "barn_already_has_a_plan", barn_id, session)
             continue
         stamp = {"moved_from_account_id": workspace, "moved_at": _now()}
         state = sub
@@ -332,7 +363,8 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
             moved = await db.subscriptions.update_one(
                 {"_id": sub["_id"], "barn_id": workspace},
                 {"$set": {"barn_id": barn_id, "id": new_id, "updated_at": stamp["moved_at"], "plan_mirrors_stale": _mark(),
-                          **stamp, **renamed}}, session=session)
+                          **stamp, **renamed},
+                 "$unset": {LEFT_FIELD: ""}}, session=session)
             if moved.matched_count != 1:
                 outcome["left"].append({"subscription_id": name, "reason": "changed_while_moving"})
                 continue

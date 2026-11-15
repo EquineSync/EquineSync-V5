@@ -431,6 +431,82 @@ def test_a_barn_that_already_points_at_another_plan_is_left_as_it_is(monkeypatch
     _scenario(check, monkeypatch)
 
 
+async def _left_behind(w):
+    """A plan in force on the person's own account that the move leaves there: the barn points at another plan."""
+    params, sub_id = await w.start_checkout()
+    barn_id = await w.create_barn()
+    await w.db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": "sub_already_here"}})
+    await w.checkout_completed(params, sub_id)
+    return sub_id, barn_id
+
+
+def test_a_plan_in_force_that_a_move_leaves_behind_is_marked_and_the_mark_goes_when_it_moves(monkeypatch):
+    """The lead's review of #1466, 15 Nov 2026. What a move left behind was returned to its caller and stored
+    nowhere: someone paying for a barn plan their barn does not have (it has another) reached no one. The plan's row
+    says why it was left and since when; the admin alert reads that. Said once: a repeat keeps the first time."""
+    async def check(w):
+        sub_id, barn_id = await _left_behind(w)
+        left = (await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}))[barn_plan.LEFT_FIELD]
+        assert (left["reason"], left["barn_id"]) == ("barn_already_has_a_plan", barn_id) and left["at"]
+        await barn_plan.settle(w.db, OWNER)
+        assert (await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}))[barn_plan.LEFT_FIELD] == left
+        # The barn lets its other plan go: this one moves, and nothing is left to tell support.
+        await w.db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": None}})
+        assert [m["to_account_id"] for m in (await barn_plan.settle(w.db, OWNER))["moved"]] == [barn_id]
+        row = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id})
+        assert row["barn_id"] == barn_id and barn_plan.LEFT_FIELD not in row
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_left_behind_that_then_ends_is_no_longer_marked(monkeypatch):
+    """An ended plan stays on the account it ended on, and bills nobody: nothing for support to do."""
+    async def check(w):
+        sub_id, barn_id = await _left_behind(w)
+        await w.db.subscriptions.update_one({"stripe_subscription_id": sub_id}, {"$set": {"status": "canceled"}})
+        await barn_plan.settle(w.db, OWNER)
+        row = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id})
+        assert row["barn_id"] == w.workspace and barn_plan.LEFT_FIELD not in row
+    _scenario(check, monkeypatch)
+
+
+def test_support_is_shown_each_plan_a_move_left_behind_and_why(client, isolated_app_database):
+    """The alert, through the admin route: one for each plan left, of the kind that says why, naming the barn it
+    was not moved to. A billing admin sees them. No Stripe id is shown, as nowhere in the admin portal."""
+    from core.auth import hash_pwd
+    from privileged_session_support import establish_privileged_session
+
+    db = isolated_app_database
+    admin_id = "plat_plan_left_alert"
+    db.users.insert_one({"id": admin_id, "email": f"{admin_id}@example.com", "full_name": "Platform", "role": "admin",
+                         "platform_role": "billing_admin", "barn_id": None, "password_hash": hash_pwd("securepass1"),
+                         "email_verified": True})
+    token = establish_privileged_session(db, admin_id)
+
+    def listed():
+        alerts = client.get("/api/admin/portal/alerts", headers={"Authorization": f"Bearer {token}"}).json()
+        items = alerts.get("items", alerts) if isinstance(alerts, dict) else alerts
+        return sorted((a for a in items if a["key"] in barn_plan.LEFT_ALERT_KEYS.values()), key=lambda a: a["key"])
+
+    assert listed() == []
+    for n, reason in enumerate(sorted(barn_plan.LEFT_ALERT_KEYS)):
+        db.subscriptions.insert_one({
+            "id": f"sub_left_{n}", "stripe_subscription_id": f"sub_left_{n}", "barn_id": f"acct_left_{n}",
+            "status": "active", "plan_tier_code": "starter_barn",
+            barn_plan.LEFT_FIELD: {"reason": reason, "barn_id": f"barn_left_{n}", "at": f"2026-11-15T0{n}:00:00+00:00"}})
+    db.subscriptions.insert_one({"id": "sub_not_left", "stripe_subscription_id": "sub_not_left", "barn_id": "acct_fine",
+                                 "status": "active", "plan_tier_code": "starter_barn"})
+    alerts = listed()
+    assert sorted(a["key"] for a in alerts) == sorted(barn_plan.LEFT_ALERT_KEYS.values()) and len(alerts) == 4
+    for alert in alerts:
+        reason = next(r for r, key in barn_plan.LEFT_ALERT_KEYS.items() if key == alert["key"])
+        n = sorted(barn_plan.LEFT_ALERT_KEYS).index(reason)
+        assert (alert["severity"], alert["facility_id"], alert["count"]) == ("warning", f"barn_left_{n}", 1)
+        assert alert["oldest_at"] == alert["newest_at"] == f"2026-11-15T0{n}:00:00+00:00"
+        assert alert["drill_in"]["kind"] == "subscription" and f"sub_left_{n}" not in str(alert)
+    db.subscriptions.update_many({}, {"$unset": {barn_plan.LEFT_FIELD: ""}})
+    assert listed() == []
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Money rows keep where they came from
 # ---------------------------------------------------------------------------------------------------------------------

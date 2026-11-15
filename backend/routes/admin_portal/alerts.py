@@ -63,6 +63,9 @@ _BILLING_ADMIN_ALERT_KEYS = {
     "billing_webhook_retry", "payment_failure",
     "pending_subscription_email_stale", "deleted_owner_payment",
     "paid_checkout_not_confirmed",
+    # A plan a barn-plan move left on its buyer's own account, one kind for each reason (core/barn_plan.py).
+    "barn_plan_left_barn_has_plan", "barn_plan_left_account_holds_another",
+    "barn_plan_left_barn_has_store_plan", "barn_plan_left_barn_has_comp",
 }
 
 
@@ -260,6 +263,29 @@ def register(router, ctx) -> None:
                     "count": 1,
                     "oldest_at": r.get("complete_seen_at"), "newest_at": r.get("complete_seen_at"),
                     "drill_in": {"kind": "user", "admin_ref": r.get("user_id")},
+                })
+
+        # 5f) barn_plan_left_*: a barn plan that can still be in force was NOT moved to the barn its buyer created,
+        # and stays on the buyer's own account (core/barn_plan.py, ``LEFT_FIELD``; the lead's review of #1466,
+        # 15 Nov 2026). The barn does not have the plan, and the buyer may be paying for it beside another. One kind
+        # for each reason. The mark goes when the plan moves or ends, so the alert ends by itself or needs a person.
+        from core.barn_plan import LEFT_ALERT_KEYS as _LEFT_KEYS, LEFT_FIELD as _LEFT
+        left_kinds = {reason: key for reason, key in _LEFT_KEYS.items() if (not scoped) or key in _BILLING_ADMIN_ALERT_KEYS}
+        if left_kinds:
+            rows = await db.subscriptions.find(
+                {f"{_LEFT}.reason": {"$in": sorted(left_kinds)}}, {"_id": 1, _LEFT: 1},
+            ).sort(f"{_LEFT}.at", 1).to_list(length=500)
+            for r in rows:
+                left = r.get(_LEFT) or {}
+                alerts.append({
+                    "alert_ref": _alert_ref(left_kinds[left["reason"]], [str(r["_id"])]),
+                    "key": left_kinds[left["reason"]],
+                    "severity": "warning",
+                    # The barn the plan was not moved to: where support looks first.
+                    "facility_id": left.get("barn_id"), "facility_name": None,
+                    "count": 1,
+                    "oldest_at": left.get("at"), "newest_at": left.get("at"),
+                    "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
                 })
 
         # 6) rider_health_purge_failed (NOT in billing_admin scope): a deleted account whose rider-health readings
