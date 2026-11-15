@@ -20,6 +20,7 @@ changes anything.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import uuid
 from typing import Any, Dict, Optional, Set
@@ -44,6 +45,10 @@ QUEUED = "queued"
 SEND_ID = "send_id"
 
 _PENDING: Set["asyncio.Task[Any]"] = set()
+# Sends a request asked to start, held until its whole response has been sent (``SendsAfterResponse``). Outside a
+# request with that middleware (a test's own app, a job), a send starts when asked.
+_HELD_FOR_RESPONSE: "contextvars.ContextVar[Optional[list]]" = contextvars.ContextVar("invite_sends_after_response",
+                                                                                     default=None)
 
 
 def in_effect() -> bool:
@@ -128,11 +133,20 @@ def without_settlement(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def after_response(coro: Any) -> None:
-    """Start the send, called last in the handler (it awaits nothing after this, so the send runs once the response
-    is on its way). The task is kept until it ends, a failure is logged, and shutdown drains it (core/lifespan).
-    ``None``: nothing to send (the policy is off)."""
+    """Start the send once the response has been sent. Inside a request (``SendsAfterResponse``) it waits for the last
+    body chunk, so nothing the send does, the age check included, can change when any response finishes, an editor
+    command's included (CodeRabbit on #1516). The handler calls this last as well. ``None``: nothing to send."""
     if coro is None:
         return
+    held = _HELD_FOR_RESPONSE.get()
+    if held is not None:
+        held.append(coro)
+        return
+    _start(coro)
+
+
+def _start(coro: Any) -> None:
+    """The task is kept until it ends, a failure is logged, and shutdown drains it (core/lifespan)."""
     task = asyncio.get_running_loop().create_task(coro)
     _PENDING.add(task)
 
@@ -148,3 +162,33 @@ async def drain() -> None:
     """Wait for the sends started after their responses (tests)."""
     while _PENDING:
         await asyncio.gather(*list(_PENDING), return_exceptions=True)
+
+
+class SendsAfterResponse:
+    """Pure ASGI: holds the invitation sends a request starts until its response's last body chunk has gone out, then
+    starts them. A request that ends without one (an error, a disconnect) starts them when it ends, so a queued entry
+    never stays unsettled. Installed just inside ``ClientIpMiddleware``, which passes the body through unchanged."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        held: list = []
+        token = _HELD_FOR_RESPONSE.set(held)
+
+        def release() -> None:
+            while held:
+                _start(held.pop(0))
+
+        async def send_then_release(message):
+            await send(message)
+            if message.get("type") == "http.response.body" and not message.get("more_body", False):
+                release()
+        try:
+            await self.app(scope, receive, send_then_release)
+        finally:
+            _HELD_FOR_RESPONSE.reset(token)
+            release()

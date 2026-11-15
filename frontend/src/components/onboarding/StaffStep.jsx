@@ -57,10 +57,13 @@ const StaffStep = ({ onAnyChange }) => {
   });
   const { capture, requestConfig } = editor;
   useRecheckAt(invites.map(iv => (iv.status === "pending" ? iv.mail_available_at : null)));
+  const listRead = useRef(0);   // only the newest read of the list is shown (a slower, older one never brings a row back)
   const load = useCallback(async () => {
     const current = capture();
-    try { const r = await api.get("/invites", requestConfig); if (current()) { setInvites(r.data); setLoaded(true); } }
-    catch { if (current()) { setLoaded(false); editor.setError("Invitations could not be loaded. Reopen this step to refresh the list."); } }
+    const read = ++listRead.current;
+    const newest = () => current() && read === listRead.current;
+    try { const r = await api.get("/invites", requestConfig); if (newest()) { setInvites(r.data); setLoaded(true); } }
+    catch { if (newest()) { setLoaded(false); editor.setError("Invitations could not be loaded. Reopen this step to refresh the list."); } }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [capture, requestConfig]);
   loadRef.current = load;

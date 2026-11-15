@@ -1525,6 +1525,10 @@ app.add_middleware(VoiceOriginGate)
 app.add_middleware(RequestContextMiddleware)
 # The trusted client address for rate limits and audit rows, once per request
 # (core/client_ip.py: X-Forwarded-For's first entry is client-controlled).
+# C47 silent hold: an invitation's age check and send start only after the whole response has gone out, so they never
+# change when it finishes (core/invite_holds.py). Just inside the client address, which passes the body through.
+from core.invite_holds import SendsAfterResponse  # noqa: E402
+app.add_middleware(SendsAfterResponse)
 app.add_middleware(ClientIpMiddleware)
 
 # ---------------- Lifecycle (startup/shutdown + background loops) ----------------

@@ -355,3 +355,48 @@ def test_a_settled_send_is_not_taken_for_an_edit_by_resend_or_revoke():
         missed = await db.invites.update_one(invite_holds.without_settlement(read), {"$set": {"status": "pending"}})
         assert missed.matched_count == 0
     _world(check)
+
+
+def test_a_send_waits_for_the_whole_response_even_when_the_handler_awaits_after_asking():
+    """CodeRabbit on #1516: an editor command awaits its receipt after the invitation code has asked for the send
+    (core/editor_commands: execute, then deliver), so the send waits for the response's last body chunk."""
+    import asyncio
+    import httpx
+    from fastapi import FastAPI
+
+    async def go():
+        events = []
+
+        async def the_send():
+            events.append("send started")
+        app = FastAPI()
+
+        @app.post("/ask")
+        async def ask():
+            invite_holds.after_response(the_send())
+            await asyncio.sleep(0.05)        # as deliver() does after execute()
+            events.append("handler done")
+            return {"status": "saved"}
+
+        @app.post("/fail")
+        async def fail():
+            invite_holds.after_response(the_send())
+            raise RuntimeError("after asking")
+        wrapped = invite_holds.SendsAfterResponse(app)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=wrapped, raise_app_exceptions=False),
+                                     base_url="http://t") as api:
+            assert (await api.post("/ask")).status_code == 200
+            await invite_holds.drain()
+            assert events == ["handler done", "send started"]
+            events.clear()
+            assert (await api.post("/fail")).status_code == 500
+            await invite_holds.drain()
+            assert events == ["send started"]   # a request that fails still settles its queued entry
+    asyncio.run(go())
+
+
+def test_the_app_holds_invitation_sends_until_its_responses_are_sent():
+    import server
+    from core.client_ip import ClientIpMiddleware
+    classes = [m.cls for m in server.app.user_middleware]
+    assert classes[0] is ClientIpMiddleware and classes[1] is invite_holds.SendsAfterResponse

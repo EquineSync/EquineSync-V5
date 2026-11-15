@@ -1,7 +1,7 @@
 // FD-2026-10-05-48: barn management and trainers add people to their barn or
 // program at any time, not only during setup. An invited account belongs to
 // the inviting barn from the moment it accepts (FD-2026-10-05-47).
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Send, UserPlus } from "lucide-react";
 import { toast } from "sonner";
@@ -55,7 +55,8 @@ export default function AddPeople() {
   const {capture, requestConfig} = editor;
 
   useRecheckAt(invites.map(inv => (inv.status === "pending" ? inv.mail_available_at : null)));
-  const load = useCallback(async () => { const current = capture(); try { const r = await api.get("/invites", requestConfig); if(current()) setInvites(Array.isArray(r.data) ? r.data : []); } catch { if(current()) setInvites([]); } }, [capture, requestConfig]);
+  const listRead = useRef(0);   // only the newest read of the list is shown (a slower, older one never brings a row back)
+  const load = useCallback(async () => { const current = capture(); const read = ++listRead.current; const newest = () => current() && read === listRead.current; try { const r = await api.get("/invites", requestConfig); if(newest()) setInvites(Array.isArray(r.data) ? r.data : []); } catch { if(newest()) setInvites([]); } }, [capture, requestConfig]);
   const reloadAfterSend = useReloadAfterSend(load);   // a send settles after the answer: show a real failure
   useEffect(() => { load(); }, [load]);
 
