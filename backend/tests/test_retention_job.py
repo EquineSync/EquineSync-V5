@@ -637,20 +637,23 @@ def test_routes_are_platform_tier_and_apply_needs_the_top_roles(monkeypatch, sto
     assert [r["mode"] for r in runs.json()["runs"]] == ["apply", "dry_run"]
 
 
-def test_hold_routes_place_by_three_roles_and_lift_by_super_admin_only(monkeypatch):
+def test_hold_routes_place_and_lift_by_super_admin_only(monkeypatch):
+    """APG-01 D02/D05 matrix row 67 (R-483-02): placing a legal hold is critical, super_admin only; reading stays wider."""
     db = _DB()
     _capture_audit(monkeypatch)
     body = {"reference": "Notice 2026-20", "reason": "Written notice received",
             "scope": {"user_id": "u-gone"}}
-    assert _client(AUDITOR, db).post("/api/admin/retention/legal-holds", json=body).status_code == 403
-    assert _client(BARN_ADMIN, db).post("/api/admin/retention/legal-holds", json=body).status_code == 403
-    placed = _client(SUPPORT, db).post("/api/admin/retention/legal-holds", json=body)
+    for who in (AUDITOR, BARN_ADMIN, PLATFORM, SUPPORT):
+        assert _client(who, db).post("/api/admin/retention/legal-holds", json=body).status_code == 403, who["id"]
+    assert db[retention.LEGAL_HOLDS_COLLECTION].rows == []
+    placed = _client(SUPER, db).post("/api/admin/retention/legal-holds", json=body)
     assert placed.status_code == 201
     hold_id = placed.json()["id"]
     assert placed.json()["scope"] == {"collection": None, "record_id": None, "user_id": "u-gone", "barn_id": None}
+    assert [h["id"] for h in _client(SUPPORT, db).get("/api/admin/retention/legal-holds").json()["holds"]] == [hold_id]
 
-    empty = _client(SUPPORT, db).post("/api/admin/retention/legal-holds",
-                                      json={**body, "scope": {"collection": "users"}})
+    empty = _client(SUPER, db).post("/api/admin/retention/legal-holds",
+                                    json={**body, "scope": {"collection": "users"}})
     assert empty.status_code == 400
 
     listed = _client(AUDITOR, db).get("/api/admin/retention/legal-holds?status=active")

@@ -133,6 +133,10 @@ def _check_user_mutation_allowed(actor: Dict[str, Any], target: Dict[str, Any],
     if action in ("approve", "reject", "suspend", "reactivate"):
         if actor_role not in _USER_FULL_MUTATION_ROLES:
             raise HTTPException(403, f"Your platform role cannot {action} users.")
+        # The lead's ruling of 15 Nov (I1 record): a deleted account's details are already removed, so reactivating it
+        # restores nothing, and it would leave an active empty account the 90-day purge then skips for good.
+        if action == "reactivate" and str(target.get("account_status") or "").strip().lower() == "deleted":
+            raise HTTPException(409, "This account was deleted, so it can't be reactivated.")
         return
 
     # Unknown action — defensive default-deny.

@@ -39,8 +39,10 @@ A legal hold suspends every pass for the records it names. Since 21f (founder, 1
 | Route | Who |
 | --- | --- |
 | `GET /admin/retention/legal-holds?status=active` | any platform role |
-| `POST /admin/retention/legal-holds` `{reference, reason, scope}` | `super_admin`, `platform_admin`, `support_admin` |
+| `POST /admin/retention/legal-holds` `{reference, reason, scope}` | `super_admin` (APG-01 D02/D05 matrix row 67) |
 | `POST /admin/retention/legal-holds/{id}/lift` `{note}` | `super_admin` |
+
+Reactivating a deleted account (`POST /admin/portal/users/{id}/reactivate`) is refused with 409, because its details are already removed and an active account would never reach the 90-day purge.
 
 `scope` names at least one of `record_id`, `user_id`, or `barn_id`, optionally narrowed with `collection`. A user-id hold matches a row's `user_id`, `owner_user_id`, `uploaded_by_user_id`, `created_by`, `author_user_id`, `subject_user_id` (the person a rider-health consent ledger row is about), `provider_user_id` (who filed a provider document), `uploader_user_id` (who uploaded a file; today only message attachments and invoice attachments carry it, and this job purges neither yet) or `archived_by` (who archived the row), and the user row itself. In `audit_log` it also matches `actor_user_id` (what the person did) and a row whose `resource_type` is `user` with that `resource_id` (what was done to their account), whatever barn the row is filed under: rows written with no barn sit under the platform barn, which a barn hold does not cover. It does not match audit rows that name the person only by `actor_email`, such as `auth.login.failure` and `auth.login.locked`; a hold that needs those must name each row by `record_id`. Held rows are counted under `held` in every run report and are never touched. They are not listed: the hold itself names what it covers, and a list would grow with the hold. A dry run reports the same `candidates`, `held` and `purged` counts the apply that follows it carries out, unless an object delete fails during the apply; that row is kept for the next run and counted under `object_failures` instead. Placing and lifting are audited (`retention.legal_hold.placed`, `retention.legal_hold.lifted`).
 

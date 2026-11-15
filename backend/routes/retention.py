@@ -30,7 +30,9 @@ from core.audit_route import AuditedRoute, remember_user
 from core.permissions import require_platform_role
 
 _APPLY_ROLES = ("super_admin", "platform_admin")
-_HOLD_PLACE_ROLES = ("super_admin", "platform_admin", "support_admin")
+# Placing a legal hold is critical (APG-01 D02/D05 matrix row 67, accepted 18 Oct 2026, R-483-02: "Legal-hold placement
+# super-admin only (PA SUP removed)"; the lead's ruling of 15 Nov from the I1 record). Reading holds stays wider.
+_HOLD_PLACE_ROLES = ("super_admin",)
 _HOLD_LIFT_ROLES = ("super_admin",)
 
 
