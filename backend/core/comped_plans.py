@@ -139,7 +139,26 @@ async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> boo
     comp row, point the barn at it only if its pointer is still the one read
     (compare and set), then sync the account projection. The row comes first so a
     barn never points at a missing row. False when the pointer moved meanwhile (a
-    checkout landed): the comp row is put back as it was and the caller answers 409."""
+    checkout landed): the comp row is put back as it was and the caller answers 409.
+
+    Putting it back undoes what THIS call wrote, and nothing else. A comped barn plan can move to the barn its
+    holder creates in the same instant (core/barn_plan.py): the row then has another id and another account.
+    - A row this call inserted is removed, by its own ``_id``, whether or not an earlier row had been read (the
+      earlier one may have moved before this call wrote, so the write made a new row). Removing by ``id`` also took
+      a row another grant made in that instant.
+    - A row this call wrote over is replaced whole by what it was, only while it is still that row on that account
+      (``_id``, ``id``, ``barn_id``). Replaced by ``_id`` alone, a row that had moved to a barn meanwhile was pulled
+      back off the barn, which then pointed at a record that no longer existed (the lead's review of #1466,
+      15 Nov 2026).
+
+    KNOWN LIMIT, not closed here: a row this call wrote over that then moved keeps what this call wrote, so a grant
+    answered "refused" has changed the comp the barn holds. Putting the content back on the moved row is not enough
+    (the move has already copied its tier and limits to the barn and derived the mirrors). And where the earlier
+    comp had ENDED, the account's pointer is already empty, the move does not change it, and this call's
+    compare-and-set then matches: the grant answers that it worked and points the account at a row that has moved
+    away, which "a barn never points at a missing row" above does not hold for. Both need the row write and the
+    pointer write in one transaction, so that a move in the same instant conflicts with the grant (independent
+    reviews, 15 Nov 2026)."""
     from core.subscription_records import sync_account_subscription_records
     if target["barn"] is None:
         from routes.subscriptions import _resolve_or_create_barn
@@ -147,7 +166,7 @@ async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> boo
     barn = target["barn"]
     created_at = row["comped_at"]
     prior = await db.subscriptions.find_one({"id": row["id"]})
-    await db.subscriptions.update_one(
+    written = await db.subscriptions.update_one(
         {"id": row["id"]},
         {"$set": {k: v for k, v in row.items() if k != "id"},
          "$setOnInsert": {"created_at": created_at},
@@ -160,10 +179,11 @@ async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> boo
                   "subscription_entitlements": row["entitlements_snapshot"], "subscription_updated_at": created_at}},
     )
     if not pointed.matched_count:
-        if prior:
-            await db.subscriptions.replace_one({"_id": prior["_id"]}, prior)
-        else:
-            await db.subscriptions.delete_one({"id": row["id"], "billing_provider": PROVIDER})
+        if written.upserted_id is not None:
+            await db.subscriptions.delete_one({"_id": written.upserted_id, "id": row["id"], "barn_id": row["barn_id"]})
+        elif prior:
+            await db.subscriptions.replace_one(
+                {"_id": prior["_id"], "id": prior["id"], "barn_id": prior.get("barn_id")}, prior)
         return False
     await sync_account_subscription_records(db, row)
     return True
@@ -175,7 +195,10 @@ async def apply_end(db, *, row: Dict[str, Any], admin: Dict[str, Any], reason: s
     from routes.subscriptions_webhook_handlers import _mirror_inactive_subscription_to_barn
     ended = {"status": "canceled", "canceled_at": now, "comp_ended_by": admin.get("id"),
              "comp_end_reason": reason, "updated_at": now, "last_event_at": now}
-    await db.subscriptions.update_one({"id": row["id"], "billing_provider": PROVIDER}, {"$set": ended})
+    # An ended comp is no longer one a barn-plan move left behind.
+    from core.barn_plan import LEFT_FIELD
+    await db.subscriptions.update_one({"id": row["id"], "billing_provider": PROVIDER},
+                                      {"$set": ended, "$unset": {LEFT_FIELD: ""}})
     barn = await db.barns.find_one({"id": row.get("barn_id")}, {"_id": 0, "subscription_id": 1})
     if (barn or {}).get("subscription_id") == row["id"]:
         # Only a comp that still holds the barn releases it (never another plan's
