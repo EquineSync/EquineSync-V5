@@ -7,7 +7,8 @@ writes a run, and this job moves the records afterwards:
 - **One worker.** A timed claim on the run. The screen drives bounded passes, and a sweep picks up a run whose claim has
   expired, so it finishes with nobody watching.
 - **Recorded.** Each moved row writes a journal row in its own small transaction: the exact place changed, down to the list
-  position, and the id it replaced. That is what undo replays. Only the horse reference changes.
+  position, and the id it replaced. That is what a later undo of the merge would replay: none is built yet (only
+  ``restore_ended``, which reopens what 21k ended). Only the horse reference changes.
 - **Reference fields only.** Outside lessons and training sessions (whose times and horse the checks read), and tasks
   and task templates (which 21k matches against the kept horse's own work, horse_merge_same_work.READS), a move reads
   nothing but the fields the registry names, so the text of a record (a staff note, a roster entry's need) is never
