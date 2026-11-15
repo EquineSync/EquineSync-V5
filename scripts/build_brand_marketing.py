@@ -112,10 +112,10 @@ AVATARS = {
 # banners: Frost White (the email version, floor 20) or Midnight Graphite (mono dark, floor 20).
 BANNER_VERSIONS = {
     "midnight-ice": ("midnightIce", "email", logo.EMAIL),
-    "ice-mist": ("iceAtmosphere", "mono-dark", dict(logo.VERSIONS["mono-dark"], equine=APP["ink"], sync=logo.DEEP_ICE,
-                                                     tagline=APP["ink"])),
-    "pearl": (logo.PEARL, "mono-dark", dict(logo.VERSIONS["mono-dark"], equine=APP["ink"], sync=logo.LILAC_DEEP,
-                                             tagline=APP["ink"])),
+    "ice-mist": ("iceAtmosphere", "mono-dark",
+                 dict(logo.VERSIONS["mono-dark"], equine=APP["ink"], sync=logo.DEEP_ICE, tagline=APP["ink"])),
+    "pearl": (logo.PEARL, "mono-dark",
+              dict(logo.VERSIONS["mono-dark"], equine=APP["ink"], sync=logo.LILAC_DEEP, tagline=APP["ink"])),
 }
 
 # Business cards: 3.5 x 2 in trimmed, 0.125 in bleed each side, at 300 dpi.
@@ -243,17 +243,21 @@ class Marketing:
         version = version_of(vname)
         left, top, right, bottom = inset
         gap = 0.04 * w
+
+        def size(fraction):
+            """The horse at `fraction` of the width, or just over its floor as shown if that is larger."""
+            return max(fraction * w, FLOORS[vname] / shown + 1)
         body, area = "", None
         url_size, url_colour = 0.032 * w, c["text"][1]
         if style == "a":
             if slide == "cover":
-                body, box = self.put("lockup-horizontal", vname, 0.085 * w, left, top, 0, 0, shown=shown)
+                body, box = self.put("lockup-horizontal", vname, size(0.095), left, top, 0, 0, shown=shown)
                 area = (left, box[3] + 2 * gap, right, bottom)
             elif slide == "inner":
-                body, box = self.put("mark", vname, 0.09 * w, right, bottom, 1, 1, shown=shown)
+                body, box = self.put("mark", vname, size(0.09), right, bottom, 1, 1, shown=shown)
                 area = (left, top, right, box[1] - gap)
             else:
-                body, box = self.put("lockup-horizontal", vname, 0.1 * w, left, bottom, 0, 1, shown=shown)
+                body, box = self.put("lockup-horizontal", vname, size(0.1), left, bottom, 0, 1, shown=shown)
                 u, ubox = self.url(right, box[3], url_size, url_colour, "end")
                 if ubox[0] < box[2] + gap:
                     u, ubox = self.url(left, box[1] - gap, url_size, url_colour, "start")
@@ -263,7 +267,7 @@ class Marketing:
         elif style == "b":
             colour, opacity = version["circuits"], version["circuits_opacity"]
             if slide == "inner":
-                body, box = self.put("mark", vname, 0.09 * w, w / 2, bottom, 0.5, 1, shown=shown)
+                body, box = self.put("mark", vname, size(0.09), w / 2, bottom, 0.5, 1, shown=shown)
                 line, lbox = self.rule(w / 2, box[1] - gap, 0.3 * w, colour, opacity, 0.004 * w)
             else:
                 url, ubox = "", None
@@ -271,7 +275,7 @@ class Marketing:
                 if slide == "closing":
                     url, ubox = self.url(w / 2, bottom, url_size, url_colour, "middle")
                     base = ubox[1] - gap
-                body, box = self.put("lockup-stacked", vname, (0.15 if slide == "cover" else 0.17) * w, w / 2, base,
+                body, box = self.put("lockup-stacked", vname, size((0.15 if slide == "cover" else 0.17)), w / 2, base,
                                      0.5, 1, shown=shown)
                 body += url
                 line, lbox = self.rule(w / 2, box[1] - 1.2 * gap, 0.42 * w, colour, opacity, 0.004 * w)
@@ -280,7 +284,7 @@ class Marketing:
         else:  # c
             if slide == "closing":
                 url, ubox = self.url(w / 2, bottom, url_size, url_colour, "middle")
-                body, box = self.put("lockup-stacked", vname, 0.18 * w, w / 2, ubox[1] - gap, 0.5, 1, shown=shown)
+                body, box = self.put("lockup-stacked", vname, size(0.18), w / 2, ubox[1] - gap, 0.5, 1, shown=shown)
                 body += url
                 area = (left, top, right, box[1] - 2 * gap)
             else:
@@ -303,11 +307,23 @@ class Marketing:
         body, area = self.layout(style, slide, cw, w, h, inset, shown, opacity)
         return self.doc(w, h, fill, defs, body), area, (() if washed else gate_colours)
 
+    def check_layouts(self):
+        """Lay out every background once (no rendering), so a logo under its floor fails fast."""
+        for cw in COLOURWAYS:
+            for style in "abc":
+                for slide in ("cover", "inner", "closing"):
+                    for (w, h), story in [(s, False) for s in POST_SIZES] + [(STORY, True)]:
+                        margin = 0.07 * w
+                        inset = (margin, STORY_SAFE[0], w - margin, h - STORY_SAFE[1]) if story else \
+                            (margin, margin, w - margin, h - margin)
+                        self.layout(style, slide, cw, w, h, inset, STORY_SHOWN if story else POST_SHOWN, 0.1)
+
     def measure_washes(self):
         """Style c's opacity per colourway: the strongest (to WASH_CAP) at which both of its
         text colours reach TEXT_TARGET on every pixel of every washed slide's text area."""
         for cw, c in COLOURWAYS.items():
             fill, defs, _ = fill_of(c["bg"])
+
             def holds(a):
                 for (w, h), story in [(s, False) for s in POST_SIZES] + [(STORY, True)]:
                     margin = 0.07 * w
@@ -552,14 +568,15 @@ def build(args) -> int:
     if png_dir and not png_dir.parent.exists():
         raise SystemExit(f"{png_dir.parent} does not exist (is the drive mounted?)")
     m = Marketing(png_dir)
-    m.measure_washes()
-    m.carousel()
-    m.stories()
+    m.check_layouts()
     m.highlights()
     m.avatars()
     m.banners()
     m.cards()
     m.print_colours()
+    m.measure_washes()  # the slow part: renders style c at each candidate opacity
+    m.carousel()
+    m.stories()
     m.overview()
     (OUT / "contrast.json").write_text(json.dumps(m.manifest, indent=1) + "\n")
     (OUT / "text-contrast.json").write_text(json.dumps({
