@@ -604,3 +604,98 @@ def test_the_list_routes_are_hidden_with_the_switch_off(client, db, restricted, 
     assert client.get("/api/horses/h1/log-trainers", headers=h("manager_tp")).status_code == 404
     assert _set_list(client, ["trainer_3"]).status_code == 404
     ok(_log(client, "trainer_3"))   # and nothing restricts logging
+
+
+# ---------------------------------------------------------------- two managers writing a horse's first list at once
+# Routes can't interleave two writers in-process, so these drive set_log_trainers against a one-collection stand-in
+# that lets "the other manager" write at an exact point.
+
+class _Rows:
+    """training_log_trainers with its unique (barn_id, horse_id) key; ``before`` hooks run the other manager's write."""
+
+    def __init__(self, hooks):
+        self.row, self.hooks = None, hooks
+
+    def _other(self, at, ids):
+        if self.hooks.get(at):
+            self.hooks.pop(at)
+            self.row = {"barn_id": "barn_tp", "horse_id": "h1", "trainer_user_ids": ids}
+
+    async def create_index(self, *args, **kwargs):
+        return None
+
+    async def find_one_and_update(self, query, update, projection=None, return_document=None):
+        self._other("update", self.hooks.get("update"))
+        if self.row is None or self.row["trainer_user_ids"] == query["trainer_user_ids"]["$ne"]:
+            return None
+        before, self.row = dict(self.row), {**self.row, **update["$set"]}
+        self._other("after_write", self.hooks.get("after_write"))
+        return before
+
+    async def find_one(self, query, projection=None):
+        self._other("check", self.hooks.get("check"))
+        return dict(self.row) if self.row else None
+
+    async def insert_one(self, doc):
+        from pymongo.errors import DuplicateKeyError
+        self._other("insert", self.hooks.get("insert"))
+        if self.row is not None:
+            raise DuplicateKeyError("training_log_trainers_one")
+        self.row = dict(doc)
+
+
+class _Users:
+    def find(self, *args, **kwargs):
+        class _Cursor:
+            async def to_list(self, length):
+                return []
+        return _Cursor()
+
+
+class _Db:
+    def __init__(self, rows):
+        self.rows, self.users = rows, _Users()
+
+    def __getitem__(self, name):
+        assert name == logging_rules.LOG_TRAINERS
+        return self.rows
+
+
+def _race(monkeypatch, **hooks):
+    """set_log_trainers(["trainer_y"]) by a manager while the other manager writes where ``hooks`` says."""
+    import asyncio
+    from core import barn_members
+
+    async def horse(db_, user, horse_id):
+        return {"id": "h1", "barn_id": "barn_tp", "owner_id": "owner_tp"}
+
+    async def marked(db_, barn_id):
+        return True
+
+    async def members(db_, barn_id, roles, only=None):
+        return {i: "trainer" for i in only}
+    monkeypatch.setattr(logging_rules, "_horse", horse)
+    monkeypatch.setattr(logging_rules, "boarding_and_training", marked)
+    monkeypatch.setattr(barn_members, "members", members)
+    rows = _Rows(hooks)
+    view, before = asyncio.run(logging_rules.set_log_trainers(
+        _Db(rows), {"id": "manager_tp", "role": "barn_manager", "barn_id": "barn_tp"}, "h1",
+        {"trainer_user_ids": ["trainer_y"]}))
+    return view["trainer_user_ids"], before, rows.row["trainer_user_ids"]
+
+
+def test_another_managers_first_list_landing_before_the_check_is_replaced(monkeypatch):
+    assert _race(monkeypatch, check=["trainer_x"]) == (["trainer_y"], ["trainer_x"], ["trainer_y"])
+
+
+def test_another_managers_first_list_winning_the_insert_is_replaced(monkeypatch):
+    assert _race(monkeypatch, insert=["trainer_x"]) == (["trainer_y"], ["trainer_x"], ["trainer_y"])
+
+
+def test_another_manager_setting_the_same_first_list_makes_this_write_none(monkeypatch):
+    assert _race(monkeypatch, insert=["trainer_y"]) == (["trainer_y"], None, ["trainer_y"])
+
+
+def test_the_view_is_this_writes_list_when_another_writes_after_it(monkeypatch):
+    # The row holds trainer_x when this write starts; trainer_z lands just after it: the audit still names trainer_y.
+    assert _race(monkeypatch, update=["trainer_x"], after_write=["trainer_z"]) == (["trainer_y"], ["trainer_x"], ["trainer_z"])
