@@ -302,9 +302,66 @@ def test_many_long_counted_series_are_read_quickly(client, db):
 
 
 def test_a_weekly_lesson_exported_in_utc_keeps_the_barns_weekday(client, db):
-    # 01:00 UTC on Tuesday 6 Jan is 19:00 on Monday 5 Jan in Chicago.
-    row = one(client, cal(ev("u1", "Bea Smith lesson", "20990106T010000Z", "RRULE:FREQ=WEEKLY;BYDAY=TU")))
+    # 01:00 UTC on Tuesday 6 Jan is 19:00 on Monday 5 Jan in Chicago (the series ends before the clocks change).
+    row = one(client, cal(ev("u1", "Bea Smith lesson", "20990106T010000Z",
+                             "RRULE:FREQ=WEEKLY;BYDAY=TU;UNTIL=20990224T010000Z")))
     assert (row["weekly"]["weekday"], row["weekly"]["start_time"]) == (0, "19:00")
+
+
+# ---------------------------------------------------------------- CodeRabbit on #1523 (each failed before its fix)
+
+def test_an_event_never_closed_is_held_with_words(client, db):
+    text = ("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:open1\r\nSUMMARY:Lesson Ada Lovelace\r\n"
+            "DTSTART;TZID=America/Chicago:20990105T160000\r\n"
+            "BEGIN:VEVENT\r\nUID:open2\r\nSUMMARY:Lesson Bea Smith\r\nDTSTART;TZID=America/Chicago:20990105T170000\r\n")
+    got = rows(client, text)
+    assert [(r["uid"], r["status"]) for r in got] == [("open1", "held"), ("open2", "held")]
+    assert got[0]["reasons"] == ["This event isn't closed in the calendar file (it has no END:VEVENT)."]
+
+
+def test_an_end_time_that_cant_be_read_holds_the_event(client, db):
+    row = one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000", "DTEND;TZID=Mars/Base:20990105T164500")))
+    assert (row["status"], row["reasons"]) == ("held", ["Its end time can't be read."])
+
+
+def test_until_bounds_each_lessons_start(client, db):
+    # Mondays at 17:00 Chicago; UNTIL is 06:00 Chicago on Monday 12 Jan, before that day's lesson: last lesson 5 Jan.
+    row = one(client, cal(ev("u1", "Bea Smith lesson", "20990105T170000", "RRULE:FREQ=WEEKLY;UNTIL=20990112T120000Z")))
+    assert row["weekly"]["ends_on"] == "2099-01-11"
+
+
+def test_a_horse_the_owner_removed_this_trainer_from_never_matches(client, db):
+    from core import horse_ledger_grants as hlg
+    db.horses.update_one({"id": "h_apple"}, {"$set": {"owner_id": "someone", hlg.REMOVED_FIELD: ["trainer_cal"]}})
+    row = one(client, cal(ev("p1", "Schooling Apple", past_stamp(3))))
+    assert row["horse_id"] is None and row["horses"] == []
+
+
+def test_a_lesson_recorded_by_trainer_user_id_is_already_here(client, db):
+    db.lessons.insert_one({"id": "l1", "barn_id": BARN, "rider_id": "r_ada", "trainer_user_id": "trainer_cal",
+                           "start_time": "2099-01-05T22:00:00+00:00"})
+    assert one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000")))["status"] == "already_here"
+
+
+def test_a_hold_ending_before_the_series_starts_isnt_already_here(client, db):
+    db.lesson_openings.insert_one({"id": "lop1", "barn_id": BARN, "trainer_user_id": "trainer_cal", "status": "active",
+                                   "weekday": 0, "start": "17:00"})
+    db.lesson_standing_commitments.insert_one({"id": "lsc1", "barn_id": BARN, "opening_id": "lop1", "rider_id": "r_bea",
+                                               "status": "active", "starts_on": "2098-01-05", "ends_on": "2098-12-31"})
+    assert one(client, cal(ev("u1", "Bea Smith lesson", "20990105T170000", "RRULE:FREQ=WEEKLY")))["status"] == "ready"
+
+
+def test_a_series_set_in_utc_that_moves_with_the_clocks_is_held(client, db):
+    row = one(client, cal(ev("u1", "Bea Smith lesson", "20990106T010000Z", "RRULE:FREQ=WEEKLY;BYDAY=TU")))
+    assert row["status"] == "held" and "moves when the clocks change" in row["reasons"][0]
+
+
+def test_weeks_the_calendar_skips_are_named(client, db):
+    row = one(client, cal(ev("u1", "Bea Smith lesson", "20990105T170000", "RRULE:FREQ=WEEKLY",
+                             "EXDATE;TZID=America/Chicago:20990119T170000,20990202T170000")))
+    assert row["status"] == "ready"
+    assert row["reasons"] == ["The calendar skips 2 weeks of this series (2099-01-19, 2099-02-02). A standing weekly "
+                              "lesson holds every week, so cancel those weeks after importing."]
 
 
 @pytest.mark.parametrize("rule", ["FREQ=WEEKLY;BYMONTH=6,7,8", "FREQ=WEEKLY;BYWEEKNO=1", "FREQ=WEEKLY;BYMONTHDAY=1"])
