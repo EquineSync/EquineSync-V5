@@ -182,7 +182,8 @@ class MarketingTests(unittest.TestCase):
             (out / "print").mkdir()
             committed = (OUT / "print/print-colours.json").read_text()
             (out / "print/print-colours.json").write_text(committed)
-            with mock.patch.object(mk, "OUT", out), mock.patch.object(mk, "CMYK_PROFILE", out / "missing.icc"):
+            with mock.patch.object(mk, "OUT", out), mock.patch.object(mk, "ROOT", out), \
+                    mock.patch.object(mk, "CMYK_PROFILE", out / "missing.icc"):
                 mk.Marketing.print_colours(mock.Mock(written=[]))
             self.assertEqual((out / "print/print-colours.json").read_text(), committed)
 

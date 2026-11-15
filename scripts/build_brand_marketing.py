@@ -218,7 +218,8 @@ class Marketing:
 
     def save(self, rel, svg, *, gate_on=(), size=None, inches=None):
         """Write one SVG master (and its PNG). With `inches`, the master's root declares its
-        physical size (a print piece); the PNG is still rendered at its pixel size, at DPI."""
+        physical size (a print piece); the PNG is still rendered at its pixel size, at DPI. A
+        script rendering such a master itself must pass resvg a dpi (300 gives its pixel size)."""
         path = OUT / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         master = svg
