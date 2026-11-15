@@ -860,7 +860,7 @@ class TaskEngine:
     async def complete_task(self, task_id: str, body: CompleteBody, user: dict,
                             tenant_id: str = DEFAULT_TENANT_ID, *, turnout_review=None,
                             server_minted_key: bool = False) -> dict:
-        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": resolve_barn_id(user)}, {"category": 1, "linked_horse_ids": 1, "window_start": 1, "scheduled_at": 1})
+        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": resolve_barn_id(user)}, {"category": 1, "linked_horse_ids": 1, "window_start": 1, "scheduled_at": 1, "id": 1, "template_id": 1})
         from core import care_instruction_reviews  # FF-08-R005 / C65: an unreviewed urgent change holds "done"
         if category_row and care_instruction_reviews.enabled() and not await self.db.task_completions.find_one(
                 {"task_id": task_id, "tenant_id": tenant_id, "client_completion_id": body.client_completion_id}, {"_id": 1}):
