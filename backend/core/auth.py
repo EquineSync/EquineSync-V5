@@ -183,6 +183,12 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
         if denial.status_code == 403:
             await _audit_private_context_denial(user, request)
         raise
+    # IDENTITY_FEATURES=read_only_profiles (founder, 12 Nov 2026): a view-only sign-up writes nothing in its own private
+    # workspace beyond an allowlist; judged here, after the barn the request runs in is resolved and checked, so a
+    # barn that granted the person a role (21j: a client owner too) is never gated (core/read_only_profiles).
+    from core import read_only_profiles
+    if read_only_profiles.refuses(user, request):
+        raise HTTPException(status_code=403, detail=read_only_profiles.REFUSAL)
     # G1 WS-E (ES-FEAT-IDENTITY-012): capabilities delegated to this user right now.
     from core.delegation import active_delegated_capabilities
     user["delegated_capabilities"] = await active_delegated_capabilities(db, user)
