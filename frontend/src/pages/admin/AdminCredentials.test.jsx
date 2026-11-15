@@ -212,3 +212,14 @@ test("no expiry sends no date", () => {
   expect(body).not.toHaveProperty("expires_at");
   expect(body.no_expiry_confirmed).toBe(true);
 });
+
+test("the queue shows each waiting claim's age, and Overdue in words (Q24-2)", async () => {
+  serve(claim(), [claim({ working_days_waiting: 5, overdue: true, waiting_since: "2026-11-04T10:00:00+00:00" }),
+                  claim({ id: "cred-2", working_days_waiting: 1, overdue: false }),
+                  claim({ id: "cred-3", status: "verified", effective_status: "verified", working_days_waiting: null, overdue: false })]);
+  render(<AdminCredentials />);
+  expect(await screen.findByTestId("admin-credential-age-cred-1")).toHaveTextContent("Overdue · Waiting 5 working days");
+  expect(screen.getByTestId("admin-credential-age-cred-2")).toHaveTextContent("Waiting 1 working day");
+  expect(screen.getByTestId("admin-credential-age-cred-2")).not.toHaveTextContent("Overdue");
+  expect(screen.queryByTestId("admin-credential-age-cred-3")).toBeNull();
+});

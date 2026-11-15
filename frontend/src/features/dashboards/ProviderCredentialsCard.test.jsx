@@ -184,3 +184,14 @@ test("a double tap sends one withdrawal, and a stale one reloads in plain words"
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This credential has changed. Here's where it stands now."));
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
 });
+
+test("a pending claim says since when it has waited; a decided one doesn't (Q24-2)", async () => {
+  api.get.mockResolvedValue({ data: { items: [
+    row({ created_at: "2026-11-09T15:00:00+00:00" }),
+    row({ id: "cred-2", status: "verified", effective_status: "verified", created_at: "2026-10-01T15:00:00+00:00" }),
+  ], summary: { credentials: [], on_record: true, adverse: false } } });
+  render(<ProviderCredentialsCard />);
+  expect(await screen.findByTestId("provider-credential-waiting-cred-1")).toHaveTextContent(
+    "Waiting for review since date:2026-11-09T15:00:00+00:00");
+  expect(screen.queryByTestId("provider-credential-waiting-cred-2")).toBeNull();
+});
