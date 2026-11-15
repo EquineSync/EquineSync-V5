@@ -15,7 +15,9 @@ writes a run, and this job moves the records afterwards:
   read, journalled or shown. What 21k reads it only compares: the journal holds ids and changed fields, never text.
 - **An exact double ends, never moves** (21k, horse_merge_same_work): the merged profile's copy is cancelled or paused
   where it is, with ``duplicate_of``, journalled "ended" with the instances it cancelled, so ``restore_ended`` can
-  reopen them. Anything short of exact moves as today, for the preview to list.
+  reopen them. The kept horse's copy gets one stamp, ``merge_double_checked_at`` (not journalled, as a keyed close's
+  holder isn't), so a change to it during the move is a write conflict. Anything short of exact moves as today, for
+  the preview to list.
 - **A lesson is a booking on the kept horse.** It bumps that horse's fence like any other booking, so one made at the same
   moment conflicts and retries instead of landing beside it unseen.
 - **Generators first.** Templates and schedules move before anything else, so no new rows land on the duplicate.
