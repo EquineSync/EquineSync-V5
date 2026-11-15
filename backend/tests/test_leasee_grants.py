@@ -197,6 +197,17 @@ def test_verification_and_invite_acceptance_call_the_activation_hook():
 # Owner oversight: view everything, revoke anything; trainers revoke their own
 # ---------------------------------------------------------------------------
 
+def test_a_lessee_is_named_without_their_home_role_or_barn(_quiet_audit):
+    """The lead, 15 Nov: a lease row records no role for its lessee, so the listing names them alone, never with
+    the role their account holds (Lee's is horse_owner) or their home barn."""
+    db = _db()
+    granted = _grant(db, OWNER, user_id="lessee-1")
+    assert granted.status_code == 200, granted.text
+    listing = _client(db, OWNER).get("/api/horses/h-bella/leasee-grants")
+    assert listing.status_code == 200, listing.text
+    assert [i["grantee"] for i in listing.json()["items"]] == [{"full_name": "Lee"}]
+
+
 def test_owner_oversight_and_revocation_rules(_quiet_audit):
     db = _db()
     by_owner = _grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
