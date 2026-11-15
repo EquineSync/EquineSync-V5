@@ -257,3 +257,27 @@ def test_a_replay_after_the_list_drops_an_old_grant_records_nothing(isolated_app
     assert _run(lambda m: pbi.record(m, provider_user_id=VET, by_user_id=OWNER, via="ledger_share",
                                      grant_id="g1", at=T0.isoformat())) is False
     assert [e["grant_id"] for e in db.users.find_one({"id": VET})[pbi.FIELD]] == before
+
+
+def test_a_failed_list_write_leaves_the_grant_recordable(isolated_app_database, monkeypatch):
+    """The marker is written first; if the account's list write then fails, the marker is removed, so replaying the
+    same grant later records it (CodeRabbit on #1525)."""
+    db = isolated_app_database
+    _seed(db)
+    _provider(db, T0 - timedelta(days=5))
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    real = AsyncIOMotorCollection.update_one
+
+    def flaky(self, filt, update, *a, **k):
+        if self.name == "users" and pbi.FIELD in str(update):
+            async def boom():
+                raise RuntimeError("synthetic: users unreachable")
+            return boom()
+        return real(self, filt, update, *a, **k)
+    args = dict(provider_user_id=VET, by_user_id=OWNER, via="ledger_share", grant_id="pbi-g9", at=T0.isoformat())
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", flaky)
+    assert _run(lambda m: pbi.record(m, **args)) is False
+    assert db[pbi.RECORDS].count_documents({}) == 0
+    monkeypatch.undo()
+    assert _run(lambda m: pbi.record(m, **args)) is True
+    assert [e["grant_id"] for e in db.users.find_one({"id": VET})[pbi.FIELD]] == ["pbi-g9"]

@@ -69,8 +69,13 @@ async def record(db, *, provider_user_id: Optional[str], by_user_id: Optional[st
                                           "provider_user_id": provider["id"]})
         except DuplicateKeyError:
             return False
-        await db.users.update_one({"id": provider["id"]},
-                                  {"$push": {FIELD: {"$each": [entry], "$slice": -HISTORY_LIMIT}}})
+        try:
+            await db.users.update_one({"id": provider["id"]},
+                                      {"$push": {FIELD: {"$each": [entry], "$slice": -HISTORY_LIMIT}}})
+        except Exception:
+            # The entry didn't land: free the marker so a later replay can finish it, then report the failure.
+            await db[RECORDS].delete_one({"_id": f"{provider['id']}:{grant_id}"})
+            raise
         return True
     except Exception:  # noqa: BLE001 - best effort: the share is saved
         logger.exception("Provider brought-in record failed for %s", provider_user_id)
