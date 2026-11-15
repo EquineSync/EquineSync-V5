@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import pytest
 
+from core import paywall_gate
 from routes import subscriptions as S
 from test_barn_plan_follows_new_barn import ORIGIN, _scenario, _signed_up
 
@@ -99,3 +100,61 @@ def test_a_trial_checkout_always_asks_for_a_card(monkeypatch, role, tier):
         assert "payment_method_collection" not in params
         assert "trial_settings" not in (params.get("subscription_data") or {})
     _scenario(check, monkeypatch, person=_signed_up(uid=f"u_card_{role}", role=role, plan=tier))
+
+
+# --- a manager the barn rule refuses can pay, and only for the barn (independent review, 15 Nov 2026) --------------
+# The barn rule (core/paywall_gate.py) refuses the management of a barn made by sign-up that has never paid. A
+# person refused must be able to pay, and must not be sold something that leaves them refused.
+
+BARN_PLAN_REQUIRED = {"code": "plan_required", "message": "Choose a barn plan to start using EquineSync."}
+
+
+def test_a_manager_the_barn_rule_refuses_buys_the_barn_its_plan_and_is_sold_no_plan_that_would_not_open_it(monkeypatch):
+    monkeypatch.delenv(paywall_gate.DISABLE_ENV, raising=False)
+    monkeypatch.setenv(paywall_gate.ROLES_ENV, "barn_owner,trainer")
+
+    async def check(w):
+        params, sub_id = await w.buy("starter_barn")
+        barn_id = await w.create_barn()
+        # The trial is cancelled before its first charge: the barn has never paid, and its creator manages it.
+        await w.subscription_event("customer.subscription.deleted", params, sub_id, "canceled")
+        person = await w.user()
+        assert (person["role"], person["barn_id"]) == ("barn_manager", barn_id)
+        assert await paywall_gate.barn_payment_required(w.db, person) is True
+        _reads_back_as_paid(w, sub_id)
+        # A plan of their own (the role table sells a manager these) would be filed on their own account and charged,
+        # and the barn would still be refused: not sold while the rule refuses them. No Checkout is opened.
+        opened = len(w.stripe.sessions)
+        for tier in ("individual_owner", "trainer_no_lesson", "service_provider_premium"):
+            own = await _press(w, tier)
+            assert own.status_code == 422, (tier, own.text)
+            assert own.json()["detail"] == BARN_PLAN_REQUIRED
+        assert len(w.stripe.sessions) == opened
+        # The barn's plan, through the real checkout; the webhook files it on the barn; and they are let back in.
+        pressed = await _press(w, "advanced_barn")
+        assert pressed.status_code == 200, pressed.text
+        session = w.stripe.sessions[-1]
+        assert session["metadata"]["barn_id"] == barn_id
+        await w.checkout_completed(session, "sub_bought_while_refused")
+        stored = await w.db.subscriptions.find_one({"stripe_subscription_id": "sub_bought_while_refused"}, {"_id": 0})
+        assert (stored["barn_id"], stored["plan_tier_code"]) == (barn_id, "advanced_barn")
+        assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] == "sub_bought_while_refused"
+        assert await paywall_gate.barn_payment_required(w.db, await w.user()) is False
+        # The barn has a plan: a plan of their own is sold to them again, on their own account, as it always was.
+        assert await paywall_gate.barn_checkout_refuses_tier(w.db, await w.user(), "individual_owner") is False
+    _scenario(check, monkeypatch)
+
+
+def test_with_the_setting_empty_a_manager_of_a_barn_that_never_paid_is_sold_a_plan_of_their_own_as_before(monkeypatch):
+    monkeypatch.delenv(paywall_gate.DISABLE_ENV, raising=False)
+    monkeypatch.delenv(paywall_gate.ROLES_ENV, raising=False)
+
+    async def check(w):
+        params, sub_id = await w.buy("starter_barn")
+        await w.create_barn()
+        await w.subscription_event("customer.subscription.deleted", params, sub_id, "canceled")
+        _reads_back_as_paid(w, sub_id)
+        own = await _press(w, "trainer_no_lesson")
+        assert own.status_code == 200, own.text
+        assert w.stripe.sessions[-1]["metadata"]["barn_id"] == w.workspace          # their own account, not the barn
+    _scenario(check, monkeypatch)

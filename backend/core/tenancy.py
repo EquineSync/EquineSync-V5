@@ -127,8 +127,7 @@ def make_require_active_facility(db, get_current_user):
         # (their workspace often has no barns row yet, and the horse-owner dunning carve-out is for paying customers).
         # Pure checks first, so only an account the gate could cover pays its reads: that owner, and, while
         # PAYWALL_GATE_ROLES names the role, a self-serve barn owner or trainer. The barn rule costs every
-        # management account, and a barn's creator, one read of their barn, and more only in a barn made by
-        # sign-up. PAYWALL_GATE_DISABLED=1 turns it off (core/paywall_gate).
+        # management account one read of their barn, and more only in a barn made by sign-up. PAYWALL_GATE_DISABLED=1 turns it off (core/paywall_gate).
         # The sharing editor's own private-draft calls are let past it (_sharing_draft_call), so an owner can always
         # revoke access they gave, and so are the calls that pay a bill already issued to them (BILL_PAYMENT_ROUTES)
         # and the billing age confirmation's draft, which paying one can need.

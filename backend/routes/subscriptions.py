@@ -955,6 +955,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core import paywall_gate
         if paywall_gate.checkout_refuses_tier(user, tier):
             raise HTTPException(422, paywall_gate.checkout_detail(user.get("role")))
+        # A manager whose barn the barn rule refuses is sold the barn's plan and no other: a plan of their own would
+        # be charged to their own account and open nothing.
+        if await paywall_gate.barn_checkout_refuses_tier(db, user, tier):
+            raise HTTPException(422, paywall_gate.checkout_detail(paywall_gate.BARN_RULE_ROLE))
         if cycle not in BILLING_CYCLES:
             raise HTTPException(400, f"billing_cycle must be one of {', '.join(BILLING_CYCLES)}.")
         # FD-2026-09-11-03: one active subscription per account from one source.

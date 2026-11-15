@@ -223,6 +223,17 @@ def checkout_refuses_tier(user: Optional[Dict[str, Any]], tier: Optional[str]) -
     return applies_to(user) and (tier or "").strip().lower() not in gated_plans_for((user or {}).get("role"))
 
 
+async def barn_checkout_refuses_tier(db, user: Optional[Dict[str, Any]], tier: Optional[str]) -> bool:
+    """A manager the barn rule refuses asking Checkout for a plan that is not a barn's. The role table sells a
+    manager an owner's, a trainer's or a provider's plan, which is filed on their own account: they would be charged
+    and the barn would still be refused (independent review, 15 Nov 2026). A barn plan is never refused here and
+    costs no read; anything else is read as the rule reads it, so nothing changes while the rule is off or the barn
+    has paid."""
+    if (tier or "").strip().lower() in ROLE_PLANS[BARN_RULE_ROLE]:
+        return False
+    return await barn_payment_required(db, user)
+
+
 def applies_to(user: Optional[Dict[str, Any]]) -> bool:
     """Whether this account is a self-serve sign-up in a role the gate covers, on a paid plan of that role's family,
     in their own workspace. Pure: no reads."""

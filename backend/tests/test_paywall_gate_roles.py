@@ -14,6 +14,7 @@ import uuid
 
 import pytest
 
+from core import barn_joining
 from core import paywall_gate as gate
 from core.auth import create_token, hash_pwd
 from core.billing_workspace import personal_workspace_id
@@ -506,7 +507,9 @@ def test_a_horse_owner_cannot_create_a_barn_while_barn_owners_are_named(client, 
         access = client.get("/api/barn-access", headers=headers).json()
         assert access["can_create_barn"] is False
         assert access["cannot_create_barn_note"] == gate.HORSE_OWNER_BARN_DETAIL["message"]
-        assert access["can_request_to_join"] is True                       # asking to join a barn stays
+        # Since 21n (#1526) a barn's invitation is the only way in: nobody asks to join, and the page is told so.
+        assert (access["can_request_to_join"], access["join_by_invitation_note"]) == (
+            False, barn_joining.JOIN_BY_INVITATION)
         made = client.post("/api/barn-access/create", json=barn, headers=headers)
         assert made.status_code == 403 and made.json()["detail"] == gate.HORSE_OWNER_BARN_DETAIL, made.text
         # The editor's create-a-facility command: the same refusal, before a receipt is written.
