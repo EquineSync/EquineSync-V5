@@ -238,16 +238,19 @@ def test_a_worker_who_reviewed_a_later_version_is_owed_nothing(client, isolated_
     _asks_nothing(client)
 
 
-def test_a_need_closed_as_unassigned_before_the_routine_change_is_owed_nothing(client, isolated_app_database):
+def test_a_need_closed_as_unassigned_before_the_routine_change_is_still_owed(client, isolated_app_database):
+    """The lead, 15 Nov 2026 (reversing the earlier rule): an urgent change follows the worker for the whole stay, so a
+    need closed as unassigned while they were off the work still asks for the tick."""
     db = isolated_app_database
     _seed(db)
     _groom_on(db)
     _urgent(client, "h_dup")
+    urgent = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})
     _groom_off(db)
     _care(db, lambda mdb, horse: cir.settle(mdb, horse))           # a read closes the groom's need as unassigned
     assert db.care_instruction_reviews.find_one({"horse_id": "h_dup", "worker_id": "urg_groom"})["status"] == "unassigned"
     _routine(client, "h_dup", "3 qt")
-    _asks_nothing(client)
+    _asks_naming(client, urgent)
 
 
 def test_an_urgent_need_from_an_earlier_stay_is_owed_nothing(client, isolated_app_database):
@@ -555,3 +558,145 @@ def test_everyone_who_may_merge_may_read_the_change_so_there_is_no_second_branch
                                "starts_at": (now - timedelta(days=1)).isoformat(), "ends_at": (now + timedelta(days=1)).isoformat()})
     groom = client.get("/api/horses/h_main/merge-preview?source_horse_id=h_dup", headers=_headers("urg_groom", "groom"))
     assert groom.status_code == 403, groom.text
+
+
+# ---------------- only current staff of the barn are owed it (the lead, 15 Nov 2026) ----------------
+
+def _owed(client, db):
+    """The groom's urgent need superseded unread while they were off the work: owed, so the tick is asked."""
+    _seed(db)
+    _groom_on(db)
+    _urgent(client, "h_dup")
+    urgent = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})
+    _groom_off(db)
+    _routine(client, "h_dup", "3 qt")
+    return urgent
+
+
+def _no_longer_staff(db, how):
+    if how == "left_the_barn":
+        db.users.update_one({"id": "urg_groom"}, {"$set": {"barn_id": "barn_elsewhere"}})
+    elif how == "suspended":
+        db.users.update_one({"id": "urg_groom"}, {"$set": {"account_status": "suspended"}})
+    elif how == "ended":
+        db.users.update_one({"id": "urg_groom"}, {"$set": {"account_status": "deleted"}})
+    else:   # the owner removed them as a custodian of the horse
+        db.horses.update_one({"id": "h_dup"}, {"$set": {"removed_custodian_user_ids": ["urg_groom"]}})
+
+
+@pytest.mark.parametrize("how", ["left_the_barn", "suspended", "ended", "removed_as_custodian"])
+def test_a_worker_who_is_no_longer_staff_here_is_owed_nothing(client, isolated_app_database, how):
+    db = isolated_app_database
+    _owed(client, db)
+    _no_longer_staff(db, how)
+    _asks_nothing(client)
+
+
+def test_a_worker_who_rejoins_the_barn_is_owed_it_again(client, isolated_app_database):
+    db = isolated_app_database
+    urgent = _owed(client, db)
+    _no_longer_staff(db, "left_the_barn")
+    assert _preview(client)["other_urgent_change"] is None
+    db.users.update_one({"id": "urg_groom"}, {"$set": {"barn_id": BARN}})   # back: the rows were never touched
+    _asks_naming(client, urgent)
+
+
+def test_one_worker_gone_and_another_who_has_not_read_it_is_still_asked(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "urg_groom2", "email": "urg_groom2@example.test", "full_name": "urg_groom2", "role": "groom",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "adult"})
+    _groom_on(db)
+    due = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    db.tasks.insert_one({"id": "t_dup_2", "tenant_id": "default", "barn_id": BARN, "category": "custom", "title": "Hay",
+                         "linked_horse_ids": ["h_dup"], "assignee_user_id": "urg_groom2", "scheduled_at": due,
+                         "window_start": due, "window_end": due, "status": "scheduled", "priority": "standard",
+                         "created_at": due, "updated_at": due})
+    _urgent(client, "h_dup")
+    urgent = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})
+    db.tasks.update_many({"id": {"$in": ["t_h_dup", "t_dup_2"]}}, {"$set": {"status": "cancelled"}})
+    _routine(client, "h_dup", "3 qt")
+    _no_longer_staff(db, "left_the_barn")      # urg_groom left; urg_groom2 is staff and has not read it
+    _asks_naming(client, urgent)
+
+
+def test_a_staff_change_between_preview_and_merge_refuses_the_merge_as_stale(client, isolated_app_database):
+    """The preview asked for the tick; the only worker owed it then left. The merge reads who is staff at its own
+    snapshot, so the preview it was agreed on no longer matches: stale, never merged on the old picture."""
+    db = isolated_app_database
+    _owed(client, db)
+    preview = _preview(client)
+    assert preview["other_urgent_change"] is not None
+    _no_longer_staff(db, "left_the_barn")
+    stale = _merge(client, preview["version"], urgent_change_read=True)
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "horse_merge_preview_stale", stale.text
+
+
+def test_a_failed_staff_read_raises_and_never_releases_the_hold(client, isolated_app_database, monkeypatch):
+    """It fails closed: a staff read that raises is never read as "nobody is staff"."""
+    from core import facility_maintenance
+    db = isolated_app_database
+    _owed(client, db)
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("staff read failed")
+    monkeypatch.setattr(facility_maintenance, "barn_principals", broken)
+    with pytest.raises(RuntimeError, match="staff read failed"):
+        _care(db, lambda mdb, horse: cir.urgent_change_held(mdb, horse))
+
+
+def test_the_merge_reads_who_is_staff_at_its_own_transactions_snapshot(client, isolated_app_database, monkeypatch):
+    """The groom leaves after the merge's transaction has taken its snapshot (its first read) and before the
+    transaction reads who is owed the urgent change. Read with the transaction's session, the staff read sees the
+    snapshot, so it agrees with the preview and the ticked merge goes through; read outside it, it would see the
+    departure, disagree with what was agreed, and refuse the merge as stale."""
+    from core import horse_merge_preview
+    db = isolated_app_database
+    _owed(client, db)
+    preview = _preview(client)
+    assert preview["other_urgent_change"] is not None
+    real = horse_merge_preview.own_plan_stays_now
+
+    async def leaves_meanwhile(*args, session=None, **kwargs):
+        if session is not None:   # inside the merge's transaction, after its first read
+            db.users.update_one({"id": "urg_groom"}, {"$set": {"barn_id": "barn_elsewhere"}})
+        return await real(*args, session=session, **kwargs)
+    monkeypatch.setattr(horse_merge_preview, "own_plan_stays_now", leaves_meanwhile)
+    made = _merge(client, preview["version"], urgent_change_read=True)
+    assert made.status_code == 200, made.text
+
+
+def test_the_merge_reads_membership_staff_at_its_own_transactions_snapshot(client, isolated_app_database, monkeypatch):
+    """A groom who is staff here by a membership (their home barn is elsewhere) and owed the urgent change; their
+    membership ends after the merge's transaction took its snapshot and before it reads who is staff. Read with the
+    session, the membership read (barn_members.first_rows) sees the snapshot and the ticked merge goes through."""
+    from core import horse_merge_preview
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "urg_member", "email": "urg_member@example.test", "full_name": "urg_member", "role": "groom",
+                         "barn_id": "barn_home_elsewhere", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    db.account_memberships.insert_one({"id": "m_urg_member", "user_id": "urg_member", "barn_id": BARN, "account_id": BARN,
+                                       "account_type": "facility", "membership_status": "active", "role": "groom",
+                                       "role_status": "active", "source": "invite"})
+    due = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    db.tasks.insert_one({"id": "t_member", "tenant_id": "default", "barn_id": BARN, "category": "custom", "title": "Hay",
+                         "linked_horse_ids": ["h_dup"], "assignee_user_id": "urg_member", "scheduled_at": due,
+                         "window_start": due, "window_end": due, "status": "scheduled", "priority": "standard",
+                         "created_at": due, "updated_at": due})
+    _urgent(client, "h_dup")
+    assert db.care_instruction_reviews.find_one({"horse_id": "h_dup", "worker_id": "urg_member"})["urgent"] is True
+    db.tasks.update_one({"id": "t_member"}, {"$set": {"status": "cancelled"}})
+    _routine(client, "h_dup", "3 qt")
+    preview = _preview(client)
+    assert preview["other_urgent_change"] is not None
+    real = horse_merge_preview.own_plan_stays_now
+
+    async def membership_ends_meanwhile(*args, session=None, **kwargs):
+        if session is not None:
+            db.account_memberships.update_one({"id": "m_urg_member"}, {"$set": {"membership_status": "ended"}})
+        return await real(*args, session=session, **kwargs)
+    monkeypatch.setattr(horse_merge_preview, "own_plan_stays_now", membership_ends_meanwhile)
+    made = _merge(client, preview["version"], urgent_change_read=True)
+    assert made.status_code == 200, made.text

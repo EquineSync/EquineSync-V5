@@ -250,7 +250,8 @@ def test_a_worker_taken_off_moved_work_and_put_back_is_reopened_and_held(client,
     merge(client)
     assert mine(db, "groom_a")["h_dup"]["urgent"] is True
     db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_b"}})
-    assert "h_dup" not in mine(db, "groom_a")
+    off = mine(db, "groom_a")["h_dup"]   # off the work, still owed the unread urgent change (the whole-stay rule)
+    assert (off["urgent"], off["task_ids"]) == (True, [])
     assert need(db, "h_dup", "groom_a")["status"] == "unassigned"
     db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_a"}})
     assert held_on(complete(client, "groom_a", "t_a")) == ["h_dup"]   # reopened through the moved work, then held
@@ -359,7 +360,8 @@ def test_a_worker_reassigned_onto_a_moved_task_is_asked_and_held(client, on, mov
     db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_b"}})
     assert mine(db, "groom_b")["h_dup"]["urgent"] is True
     assert held_on(complete(client, "groom_b", "t_a")) == ["h_dup"]
-    assert "h_dup" not in mine(db, "groom_a")                                 # off it now
+    off = mine(db, "groom_a")["h_dup"]   # off it now: no moved task, but still owed the unread urgent change
+    assert (off["urgent"], off["task_ids"]) == (True, [])
     closed = need(db, "h_dup", "groom_a")
     assert (closed["status"], closed["closed_reason"]) == ("unassigned", "profile_merged")
 
@@ -629,9 +631,17 @@ def test_a_need_moved_to_the_kept_horse_never_stands_in_for_the_old_profiles_own
     assert need(db, "h_kept", "groom_a")["status"] == "unassigned"
     assert need(db, "h_dup", "groom_a")["status"] == "unassigned"
     db.tasks.update_one({"id": "t_far"}, {"$set": {"assignee_user_id": "groom_a"}})   # (4) back on one, no list read
-    assert held_on(complete(client, "groom_a", "t_far")) == ["h_dup"]    # (5)-(6): held on S
+    # (5)-(6): held on S. With S's first change urgent, that change moved to K with its need, which the groom never
+    # read: an urgent change follows the worker for the whole stay (the lead, 15 Nov 2026), so K holds them too.
+    assert held_on(complete(client, "groom_a", "t_far")) == (["h_dup", "h_kept"] if first_urgent else ["h_dup"])
     assert need(db, "h_dup", "groom_a")["status"] == "open"
     assert need(db, "h_kept", "groom_a")["status"] == "unassigned"      # not K's worker: t_far is beyond K's window
+    if first_urgent:   # the screen can clear K's hold: K is listed with the urgent change, and reviewing it clears it
+        item = mine(db, "groom_a")["h_kept"]
+        assert item["urgent"] is True and 1 in [c["version"] for c in item["changes"]]
+        status, body = review(db, "groom_a", "h_kept", item["version"])
+        assert status == 200 and body["review"]["status"] == "reviewed", body
+        assert held_on(complete(client, "groom_a", "t_far")) == ["h_dup"]   # S's own still holds
 
 
 def test_the_in_flight_change_tells_its_worker_and_management_even_when_its_version_number_was_used_before(client, on, moves, db):

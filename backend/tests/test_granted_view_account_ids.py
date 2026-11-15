@@ -14,7 +14,8 @@ from core import horse_ledger_grants as hlg
 from test_provider_visits_screen_contract import BARN, MANAGER, OWNER, VET, seed
 
 MINOR = "pvs-minor"
-GRANT = {"id": "g-buyer", "category": "buyer", "redactions": ["owner_identity"]}
+# Issued by the horse's owner: only an owner-issued share carries provider visit notes (the lead, 15 Nov 2026).
+GRANT = {"id": "g-buyer", "category": "buyer", "redactions": ["owner_identity"], "granted_by_user_id": OWNER}
 
 
 def _world(db):

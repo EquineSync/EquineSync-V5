@@ -111,6 +111,16 @@ test("a worker who cannot read the kept horse is told only that the profile was 
   expect(screen.queryByText(/Comet/)).not.toBeInTheDocument();
 });
 
+test("a merged profile that holds the worker with no moved work says so, never that its change applies to their work", async () => {
+  api.get.mockResolvedValue({ data: { items: [mergedItem({ urgent: true, task_ids: [], changes: [change(1, { urgent: true })] })] } });
+  renderAt("/care/instruction-reviews");
+  const line = await screen.findByTestId("instruction-review-merged-h_dup");
+  expect(line).toHaveTextContent("This horse has an urgent change you haven't reviewed. Review it before you mark any work on this horse done.");
+  expect(line).not.toHaveTextContent("applies to the work you have from it");
+  expect(screen.getByTestId("instruction-review-merged-into-h_dup")).toHaveTextContent(/^merged into Comet$/);
+  expect(screen.getByTestId("instruction-review-confirm-h_dup")).toHaveTextContent("I have read version 1");
+});
+
 test("a horse that was not merged shows no merged words", async () => {
   api.get.mockResolvedValue({ data: { items: [item({ urgent: true })] } });
   renderAt("/care/instruction-reviews");

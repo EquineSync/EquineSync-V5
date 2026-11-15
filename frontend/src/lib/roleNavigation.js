@@ -73,6 +73,7 @@ export const MANAGER_NAVIGATION = [
       item("/today", "Tasks", "tasks"),
       item("/my-work", "My Tasks", "clipboard"),
       item("/horses", "Horses", "horse"),
+      item("/owners", "Owners", "users"),
       item("/training", "Training Log", "training"),
       item("/staff", "Staff", "team"),
       item("/time-clock", "Time Clock", "tasks"),

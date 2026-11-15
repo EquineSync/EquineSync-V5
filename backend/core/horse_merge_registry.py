@@ -154,7 +154,9 @@ STAYS: Tuple[str, ...] = (
 SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "horse_id", "incidents": "horse_id",
                                  # Evidence that stays (lead, 11 Nov 2026), named so the person merging knows it won't follow:
                                  "training_event_results": "horse_id", "rider_assessments": "horse_id",
-                                 "provider_visit_notes": "horse_id", "planned_rides": "horse_id",
+                                 # Not provider_visit_notes: they still stay, but they reach anyone only through a share the
+                                 # owner side gave (#1505), so the person merging is never told they exist (lead, 15 Nov 2026).
+                                 "planned_rides": "horse_id",
                                  "lease_agreement_copies": "horse_id", "medication_logs": "horse_id", "provider_visits": "horse_ids"}
 NAME_ONLY: Tuple[str, ...] = ("waitlist_entries", "arena_schedule_blocks", "health_reminders", "health_documents",
                               "medication_administration_logs", "injury_lameness_cases", "weight_condition_entries", "owner_media_updates",

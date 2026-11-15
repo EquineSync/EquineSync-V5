@@ -44,8 +44,10 @@ class BrandColourTokenTests(unittest.TestCase):
     def test_palette_matches_the_guide_tables(self):
         # | Midnight Graphite | `#232734` | Sidebar bg, ... (a status label row has a second colour)
         rows = dict(re.findall(r"^\| ([A-Z][A-Za-z ]+?) \| `(#[0-9A-F]{6})` \| (?!`)", GUIDE, re.M))
-        for group in ("core", "accent", "text", "semantic"):
+        for group in ("core", "accent", "text", "semantic", "extended"):
             for key, token in TOKENS[group].items():
+                if key == "about":
+                    continue
                 with self.subTest(f"{group}.{key}"):
                     self.assertEqual(rows.get(token["name"]), token["hex"])
 
@@ -53,7 +55,7 @@ class BrandColourTokenTests(unittest.TestCase):
         lines = dict((name, (a, b)) for name, a, b in
                      re.findall(r"^- \*\*([A-Za-z ]+):\*\* `(#[0-9A-F]{6}) → (#[0-9A-F]{6})`", GUIDE, re.M))
         gradients = {k: v for k, v in TOKENS["gradients"].items() if k != "about"}
-        self.assertEqual(len(gradients), 3)
+        self.assertEqual(len(gradients), 5)
         for key, gradient in gradients.items():
             # The guide gives no direction; 180 is the kit's choice, recorded in "about".
             with self.subTest(key):
@@ -72,6 +74,47 @@ class BrandColourTokenTests(unittest.TestCase):
             name = label.get("guideName", key.capitalize())
             with self.subTest(key):
                 self.assertEqual(rows.get(name), (label["fill"], label.get("edge"), label["text"]))
+
+    def test_extended_palette_is_the_founders_four_families(self):
+        ext = {k: v for k, v in TOKENS["extended"].items() if k != "about"}
+        self.assertEqual(len(ext), 11)
+        self.assertEqual({v["family"] for v in ext.values()}, {"Ice", "Lagoon", "Eucalyptus", "Pearl"})
+        white = parse_hex("#FFFFFF")
+        # Each deep shade is for text on light: 4.5:1 or more on white and on its own family's mist.
+        for deep, mist in (("deepIce", "iceMist"), ("deepLagoon", "lagoonMist"), ("deepEucalyptus", "eucalyptusMist")):
+            with self.subTest(deep):
+                d = parse_hex(ext[deep]["hex"])
+                self.assertGreaterEqual(contrast_ratio(d, white), 4.5)
+                self.assertGreaterEqual(contrast_ratio(d, parse_hex(ext[mist]["hex"])), 4.5)
+        # A colour whose use says "Not for text" really is under 3:1 on white.
+        for key, token in ext.items():
+            if "Not for text" in token["use"]:
+                with self.subTest(key):
+                    self.assertLess(contrast_ratio(parse_hex(token["hex"]), white), 3.0)
+
+    def test_extended_colours_match_the_logo_builder(self):
+        ext = TOKENS["extended"]
+        for key, const in (("iceMist", "ICE_MIST"), ("deepIce", "DEEP_ICE"), ("midnightIce", "MIDNIGHT_ICE"),
+                           ("lagoon", "LAGOON"), ("lagoonMist", "LAGOON_MIST"), ("deepLagoon", "DEEP_LAGOON"),
+                           ("eucalyptusMist", "EUCALYPTUS_MIST"), ("deepEucalyptus", "DEEP_EUCALYPTUS"),
+                           ("pearl", "PEARL")):
+            with self.subTest(key):
+                self.assertEqual(getattr(logo, const), ext[key]["hex"])
+        self.assertEqual(logo.ICE, TOKENS["accent"]["ice"]["hex"])
+
+    def test_every_colour_a_logo_version_uses_is_a_token(self):
+        # Every ink and every background of every logo version and variation is an approved colour.
+        tokens = {value for _, _, value in walk(TOKENS)}
+        tokens |= {"#FFFFFF", "#2E3448"}  # white, and the app sidebar's navy the README names
+        inks = [v for version in list(logo.VERSIONS.values()) + [logo.EMAIL] for k, v in version.items()
+                if isinstance(v, str)]
+        for version, backgrounds in logo.VARIATIONS.values():
+            inks += [v for v in version.values() if isinstance(v, str)] + list(backgrounds)
+        for backgrounds in logo.INTENDED.values():
+            inks += backgrounds
+        for colour in inks:
+            with self.subTest(colour):
+                self.assertIn(colour, tokens)
 
     def test_logo_colours_match_the_logo_builder(self):
         tokens = TOKENS["logo"]
