@@ -11,11 +11,12 @@ Every mail to a typed address counts once, against three budgets over a rolling 
   address. A provider, who has no barn, is counted per provider and address. Guardian copies sent on file
   (``minor_communication.tell_guardians_of_invite``) ride on these sends, so this count bounds them too.
 * **per person** (50; 20 for a service provider): everything one person sends, across all their barns and every route.
-* **per barn** (50): everything one barn's people send together.
+* **per barn** (100, founder answer 21p, 15 Nov 2026: "Barn 100"): everything one barn's people send together.
 
 A barn that has never paid (no plan in force and no money ever collected, ``paywall_gate.workspace_has_paid``) can be
-given a lower person and barn number with ``OUTBOUND_INVITE_NEVER_PAID_CAP``. It defaults to the same 50, so the
-founder's answer (item 21p) is a setting, not a code change; while the two are equal nothing is looked up.
+given a lower person and barn number with ``OUTBOUND_INVITE_NEVER_PAID_CAP``. It defaults to 100, the barn's number:
+the founder chose one number for every barn ("Barn 100", not the offered "lower while unpaid"), so by default it lowers
+nothing and nothing is looked up. The paid state is read only while it is set below the person or barn number.
 
 A refusal is a 429 with ``Retry-After`` in seconds and words that never depend on the address: the same for an
 address with an account as for one without, and the server never prints a clock time (the screen formats the wait in
@@ -40,13 +41,14 @@ COLLECTION = "outbound_invite_limits"
 KINDS = frozenset({"invite", "invite_resend", "guardian_invite", "owner_record_invite", "provider_client_request"})
 SCOPES = ("address", "person", "barn")   # the order they are spent in; the first refusal is the one reported
 
-# Settings (lead's defaults, founder item 21p open): every one an environment value, read at call time.
+# Settings (lead's defaults; the barn number is founder answer 21p, 15 Nov 2026): every one an environment value, read at
+# call time.
 DEFAULTS = {
     "OUTBOUND_INVITE_WINDOW_HOURS": 24,
     "OUTBOUND_INVITE_ADDRESS_CAP": 3,
     "OUTBOUND_INVITE_PERSON_CAP": 50,
-    "OUTBOUND_INVITE_BARN_CAP": 50,
-    "OUTBOUND_INVITE_NEVER_PAID_CAP": 50,
+    "OUTBOUND_INVITE_BARN_CAP": 100,   # founder answer 21p (15 Nov 2026): "Barn 100"
+    "OUTBOUND_INVITE_NEVER_PAID_CAP": 100,   # one number for every barn: lowers nothing unless set lower
     "OUTBOUND_INVITE_PROVIDER_CAP": 20,
 }
 

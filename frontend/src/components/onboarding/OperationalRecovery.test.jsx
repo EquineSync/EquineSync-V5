@@ -192,10 +192,10 @@ test("a resend refused by the invitation mail limit says when sending can start 
     : base(path));
   api.post.mockRejectedValue({ response: { status: 429, headers: { "retry-after": "3600" }, data: { detail: {
     code: "invitation_mail_limit", scope: "barn", retry_after_seconds: 3600,
-    message: "Your barn has sent 50 invitation emails in the last 24 hours. You can send more later." } } } });
+    message: "Your barn has sent 100 invitation emails in the last 24 hours. You can send more later." } } } });
   jest.spyOn(window, "confirm").mockReturnValue(true);
   render(<MemoryRouter><StaffStep onAnyChange={jest.fn()} /></MemoryRouter>);
   fireEvent.click(await screen.findByTestId("invite-resend-iv1"));
-  expect(await screen.findByText(/^Your barn has sent 50 invitation emails in the last 24 hours\. You can send more after .+\.$/)).toBeInTheDocument();
+  expect(await screen.findByText(/^Your barn has sent 100 invitation emails in the last 24 hours\. You can send more after .+\.$/)).toBeInTheDocument();
   expect(screen.queryByText(/could not be confirmed/)).not.toBeInTheDocument();
 });
