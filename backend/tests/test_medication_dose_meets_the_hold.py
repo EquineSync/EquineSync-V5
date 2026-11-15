@@ -590,3 +590,12 @@ def test_a_held_queued_dose_is_written_on_the_horse_the_hold_checked(client, on,
     assert r.status_code == 200, r.text
     written = db.medication_logs.find_one({"id": r.json()["written_id"]})
     assert written["horse_id"] == "h_comet"                                    # the horse the hold checked
+
+
+def test_a_stored_client_id_naming_no_horse_never_skips_the_stored_names_fallback(client, on, db):
+    """CodeRabbit on 24e16b4e: the stored record's own client id can't stand in for a match either."""
+    task(db, "h_comet")
+    change(client, "h_comet")
+    rid = planned(db, name="Comett")
+    db.medication_administration_logs.update_one({"id": rid}, {"$set": {"data.horse_id": "h_nonexistent"}})
+    held(administer(client, rid, horse_name="Star"), ["h_comet"])
