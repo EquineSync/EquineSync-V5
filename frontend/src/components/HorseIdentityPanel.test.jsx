@@ -295,3 +295,36 @@ test("an urgent change a later one followed says so, and names the urgent one", 
   const box = await screen.findByTestId("merge-urgent-change");
   expect(box).toHaveTextContent('feeding, "Colic watch". A later change followed it, but staff there haven\'t all read the urgent one yet.');
 });
+
+// The lead, 14 Nov 2026 (before promotion 78): with the switch off the merge form lays out as it did before #1469,
+// the Merge button beside the two fields; with a preview the order is field, field, preview, button.
+const gridChildren = () => Array.from(screen.getByTestId("horse-reconcile-source").closest("form").children);
+
+test("with no preview (the switch off) the form is the two fields and then Merge, nothing between", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.reject({ response: { status: 404 } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  await waitFor(() => expect(api.get.mock.calls.some(([url]) => url.includes("merge-preview"))).toBe(true));
+  const cells = gridChildren();
+  expect(cells).toHaveLength(3);
+  expect(cells[0]).toContainElement(screen.getByTestId("horse-reconcile-source"));
+  expect(cells[1]).toContainElement(screen.getByTestId("horse-reconcile-reason"));
+  expect(cells[2]).toContainElement(screen.getByTestId("horse-reconcile-submit"));
+  expect(screen.queryByTestId("merge-preview")).not.toBeInTheDocument();
+});
+
+test("with a preview the form is field, field, the preview across, then Merge", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: { care: 1 }, refused: [], version: "v1" } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  const preview = await screen.findByTestId("merge-preview");
+  const cells = gridChildren();
+  expect(cells).toHaveLength(4);
+  expect(cells[2]).toBe(preview);
+  expect(preview).toHaveClass("md:col-span-3");
+  expect(cells[3]).toContainElement(screen.getByTestId("horse-reconcile-submit"));
+});
