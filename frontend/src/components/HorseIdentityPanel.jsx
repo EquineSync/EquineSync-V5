@@ -223,7 +223,9 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRea
   if (!preview) return null;
   const moved = Object.entries(preview.moves || {}).map(([group, count]) => `${count} ${group}`).join(", ");
   return (
-    <div className="text-[13px] space-y-1" data-testid="merge-preview">
+    // Its own grid cell, across the form, only when there is a preview: with none (the switch off, or no duplicate
+    // chosen) nothing takes a row, so Merge stays beside the two fields as before #1469.
+    <div className="md:col-span-3 text-[13px] space-y-1" data-testid="merge-preview">
       {(preview.refused || []).map((row) => <p key={row.code} role="alert" data-testid={`merge-refused-${row.code}`}>{row.message}</p>)}
       <p>{moved ? `Moves to this horse: ${moved}.` : "Nothing to move."}</p>
       {preview.owner_comes_across && <p data-testid="merge-owner-comes-across">This horse has no owner on file, so the other profile's owner comes across.</p>}
@@ -324,8 +326,9 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
             <select disabled={editor.busy || editor.pending || editor.locked} value={sourceId} onChange={(e) => setSourceId(e.target.value)} data-testid="horse-reconcile-source" className={input}><option value="">Choose a horse…</option>{options.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}</select>
           </label>
           <label className="block"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="horse-reconcile-reason" className={input} /></label>
-          {/* The preview (and its tick) comes before the button, so a keyboard user ticks and then reaches Merge. */}
-          <div className="md:col-span-3"><MergePreview horseId={horseId} sourceId={sourceId} read={read} onRefused={previewed} readAgain={readAgain} urgentRead={urgentRead} onUrgentRead={setUrgentRead} /></div>
+          {/* The preview (and its tick) comes before the button, so a keyboard user ticks and then reaches Merge. It is
+              a grid child only when shown, so without one the button keeps its place beside the two fields. */}
+          <MergePreview horseId={horseId} sourceId={sourceId} read={read} onRefused={previewed} readAgain={readAgain} urgentRead={urgentRead} onUrgentRead={setUrgentRead} />
           <div className="flex items-end md:col-start-3"><button type="submit" disabled={!canSubmit} data-testid="horse-reconcile-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Reconciling…" : `Merge into ${horse.name || "this profile"}`}</button></div>
         </form>
       )}

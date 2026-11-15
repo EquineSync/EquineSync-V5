@@ -1,7 +1,8 @@
 """FF-08-R005 reviews on a profile merged into another (FF-06-R005, the lead's ruling of 12 Nov 2026). The hold follows
 the task: while a task on a merged profile can still be completed (merge moves off), its needs open, hold and are
-reviewed there as on any horse, a review being that need's ending. A need closed there because its worker's tasks left
-with the merge says ``profile_merged``; a review with nothing to review there sends the person to the kept horse
+reviewed there as on any horse, a review being that need's ending. A need closed there because its worker has no task
+left on it and none worked that a merge moved off it (design B, test_care_instruction_reviews_moved_work) says
+``profile_merged``; a review with nothing to review there sends the person to the kept horse
 (409 ``horse_merged``); the status read says where the profile went.
 
 The changes are written and the horses merged through the real app (preview, merge, run to completed); the review
@@ -189,6 +190,12 @@ def _kept_has_its_own(client, db, monkeypatch):
     assert db.horses.find_one({"id": "h_dup"})["lifecycle_state"] == "merged"
     assert need(db, "h_dup", "groom_a")["status"] == "open"   # left behind: an instruction moves whole or not at all
     assert db.tasks.find_one({"id": "t_a"})["linked_horse_ids"] == ["h_kept"]   # the task moved
+    # Design B: a task moved off the profile keeps its worker on that profile's change while it is worked, so here the
+    # moved tasks end and each groom's work on the kept horse is its own; only then does the need left behind close.
+    # (test_care_instruction_reviews_moved_work covers the moved task still being worked.)
+    db.tasks.update_many({"id": {"$in": ["t_a", "t_b"]}}, {"$set": {"status": "cancelled"}})
+    task(db, "t_a_kept", "groom_a", horse="h_kept")
+    task(db, "t_b_kept", "groom_b", horse="h_kept")
     return dup["change_id"]
 
 
@@ -235,32 +242,43 @@ def test_a_worker_back_on_the_merged_profile_has_the_need_reopened_without_the_l
 
 # ---------------- merge moves on, the kept horse has a care plan but no instruction (HLC's case C) ----------------
 
-def test_with_a_care_plan_on_the_kept_horse_the_need_is_reviewed_wherever_the_merge_left_it(client, on, db, monkeypatch):
-    """Where the duplicate's instruction lands is the merge's decision (HLC #1440 keeps a care plan and its
-    instruction history together, so here they stay on the merged profile, as in case B; before it, the instruction
-    moved on its own, as in case A). Either way nothing new is reviewed on the merged profile: a need left there
-    closes as profile_merged once its worker's task has moved, and a moved one is reviewed on the kept horse."""
+def test_with_a_care_plan_on_the_kept_horse_the_instruction_stays_and_is_reviewed_on_the_merged_profile(client, on, db, monkeypatch):
+    """HLC #1440 keeps a care plan and its instruction history together: the kept horse has its own plan, so the
+    duplicate's instruction stays on the merged profile (case C). The need there is reviewed while the worker's moved
+    task is still worked (design B), and closes as profile_merged once it is not."""
     monkeypatch.setenv(hlc_features.ENV_VAR, "merge_moves_records")
     db.horse_care_profiles.insert_one({"id": "hcp_kept", "horse_id": "h_kept", "barn_id": BARN,
                                        "feeding": {"grain_feed_type": "Timothy", "amount": "1 qt"}})
     task(db, "t_a", "groom_a")
+    task(db, "t_b", "groom_b")
     change(client, "h_dup")
     merge(client, moves=True)
     assert db.tasks.find_one({"id": "t_a"})["linked_horse_ids"] == ["h_kept"]   # the task moved
-    stayed = need(db, "h_dup", "groom_a") is not None
-    call(db, "groom_a", "get", "/api/care/instruction-reviews/mine")
+    assert need(db, "h_dup", "groom_a") is not None                             # the instruction stayed
+    status, body = review(db, "groom_a", "h_dup")   # the moved task still follows this change
+    assert status == 200 and body["review"]["status"] == "reviewed", body
+    db.tasks.update_one({"id": "t_b"}, {"$set": {"status": "cancelled"}})   # groom_b's moved task ends
+    call(db, "groom_b", "get", "/api/care/instruction-reviews/mine")
     before = rows(db)
-    status, body = review(db, "groom_a", "h_dup")
+    status, body = review(db, "groom_b", "h_dup")
     assert (status, body["detail"]) == (409, {"code": "horse_merged", "message": MERGED})
     assert rows(db) == before
-    if stayed:
-        closed = need(db, "h_dup", "groom_a")
-        assert (closed["status"], closed["closed_reason"]) == ("unassigned", "profile_merged")
-        assert db[cir.REVIEWS].count_documents({"horse_id": "h_kept"}) == 0   # nothing of the duplicate's moved
-    else:
-        assert need(db, "h_kept", "groom_a")["status"] == "open"
-        status, body = review(db, "groom_a", "h_kept")
-        assert status == 200 and body["review"]["status"] == "reviewed", body
+    closed = need(db, "h_dup", "groom_b")
+    assert (closed["status"], closed["closed_reason"]) == ("unassigned", "profile_merged")
+    assert db[cir.REVIEWS].count_documents({"horse_id": "h_kept"}) == 0   # nothing of the duplicate's moved
+
+
+def test_with_no_care_plan_on_the_kept_horse_the_instruction_moves_and_is_reviewed_there(client, on, db, monkeypatch):
+    """The kept horse has no plan, so the duplicate's plan, instruction history and needs move with the work (case A):
+    the moved need is reviewed on the kept horse."""
+    monkeypatch.setenv(hlc_features.ENV_VAR, "merge_moves_records")
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup")
+    merge(client, moves=True)
+    assert db.tasks.find_one({"id": "t_a"})["linked_horse_ids"] == ["h_kept"]
+    assert need(db, "h_dup", "groom_a") is None and need(db, "h_kept", "groom_a")["status"] == "open"
+    status, body = review(db, "groom_a", "h_kept")
+    assert status == 200 and body["review"]["status"] == "reviewed", body
 
 
 # ---------------- who can read the kept horse ----------------
@@ -271,7 +289,7 @@ def test_a_person_who_cannot_read_the_kept_horse_is_not_told_its_name(client, on
     status, body = review(db, "groom_b", "h_dup")
     assert (status, body["detail"]["message"]) == (409, "This profile was merged into another horse; there is nothing to review here.")
     status, body = call(db, "trainer_m", "get", "/api/care/instruction-reviews/horses/h_dup")
-    assert status == 200 and body["merged_into"] == {"id": "h_kept", "name": None}, body
+    assert status == 200 and body["merged_into"] == {"id": None, "name": None}, body   # neither, for one who can't read it
 
 
 # ---------------- a horse that is not merged: exactly as before ----------------
