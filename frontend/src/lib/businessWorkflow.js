@@ -26,7 +26,7 @@ export const BUSINESS_PROOF_SIGNALS = [
   {
     id: "capability_matrix",
     label: "What's available",
-    status: "visible_now",
+    status: "provider_required",
     // This card must not say the list follows what is switched on: the landing
     // table below is written against the build plan and no longer tracks
     // switches. It must not name the website either. The panel renders inside
@@ -35,10 +35,11 @@ export const BUSINESS_PROOF_SIGNALS = [
     // test_trust_workflow_tw9.py checks this file against the same terms). It
     // names no barn, because an owner who signed up alone reads it too.
     // The first line used to promise a mark on each part of the platform
-    // showing whether you can use it yet. Nothing a signed-in person can open
-    // carries such marks, so the line says only what is true today: some parts
-    // are off (for one, pages/OwnerUpdates.jsx tells an owner photos and video
-    // aren't switched on yet). Change it when that stops being true.
+    // showing whether you can use it yet. This panel carries no such list, so
+    // the line says only what is true today: some parts are off (for one,
+    // pages/OwnerUpdates.jsx tells an owner photos and video aren't switched on
+    // yet). Change it when that stops being true. The status moved with it,
+    // from "Visible now" to "Needs setup", which is what the second line says.
     proof: "Some parts of EquineSync are not switched on yet.",
     nextStep: "Some parts need setting up before you can use them.",
   },
@@ -59,8 +60,8 @@ export const BUSINESS_PROOF_SIGNALS = [
     // full build plan (the note under Public Capability Contract in
     // docs/trust_workflow/TW9_BUSINESS_MARKETING_PORTABILITY_GATE.md), so that
     // sentence stopped being true in here. It avoids the word "plan", which on
-    // this page means a subscription, and like the card above it names no
-    // website and no barn.
+    // this page means a subscription, and like the "What's available" card it
+    // names no website and no barn.
     id: "public_proof",
     label: "What we show publicly",
     status: "planned",

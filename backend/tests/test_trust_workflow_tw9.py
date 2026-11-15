@@ -64,9 +64,11 @@ def test_tw9_gate_doc_declares_scope_and_boundaries():
         "No external SMS, push, email, or broad messaging delivery",
         "No multi-facility switching",
         # Switching between barns went live on 6 Oct 2026 (promotion 64). The gate document keeps its approved
-        # line and records the change beside it.
-        'Superseded on 2026-10-05 by the founder (FD-2026-10-05-50: "Build for sign across multiple barns approved"',
-        "One sign-in across several barns went live in promotion 64 on 2026-10-06",
+        # line and records, beside it and dated, that it has been built since.
+        'Built since: the founder approved one sign-in across several barns on 2026-10-05 (FD-2026-10-05-50: '
+        '"Build for sign across multiple barns approved"',
+        "it went live in promotion 64 on 2026-10-06",
+        "Note added 2026-11-15.",
         "horse ledger/passport story implies automatic ownership transfer",
     ]:
         assert phrase in text
@@ -101,8 +103,8 @@ def test_business_source_declares_capability_and_portability_posture():
         # the list was kept in step with what is switched on, which the landing
         # table no longer is.
         "Some parts need setting up before you can use them.",
-        # Its first line used to claim every part of the platform is marked with whether you can use it. No
-        # screen in the product marks that.
+        # Its first line used to claim every part of the platform is marked with whether you can use it. The
+        # panel carries no such list.
         "Some parts of EquineSync are not switched on yet.",
         # Founder, 12 Nov 2026: downloads are live. The signal names where the download is and, in the same
         # sentence, its scope; the former pin was "...is planned".

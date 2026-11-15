@@ -53,9 +53,11 @@ def test_tw8_gate_doc_declares_scope_and_boundaries():
         "No provider payment processing or invoice collection",
         "No multi-facility switching",
         # Switching between barns went live on 6 Oct 2026 (promotion 64). The gate document keeps its approved
-        # line and records the change beside it.
-        'Superseded on 2026-10-05 by the founder (FD-2026-10-05-50: "Build for sign across multiple barns approved"',
-        "One sign-in across several barns went live in promotion 64 on 2026-10-06",
+        # line and records, beside it and dated, that it has been built since.
+        'Built since: the founder approved one sign-in across several barns on 2026-10-05 (FD-2026-10-05-50: '
+        '"Build for sign across multiple barns approved"',
+        "it went live in promotion 64 on 2026-10-06",
+        "Note added 2026-11-15.",
     ]:
         assert phrase in text
 
