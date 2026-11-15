@@ -493,11 +493,24 @@ async def create(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Di
     if rid:
         row["request_id"] = rid
     from pymongo.errors import DuplicateKeyError
+    from core import horse_scope
+
+    class _Merged(Exception):
+        pass
+
+    async def store(session):   # the request and the merge conflict on the horse (horse_scope.hold_unmerged)
+        await db[REQUESTS].insert_one(dict(row), session=session)
+        if not await horse_scope.hold_unmerged(db, horse["id"], session=session):
+            raise _Merged()
     try:
-        await db[REQUESTS].insert_one(dict(row))
+        await horse_scope.in_transaction(db, store)
     except DuplicateKeyError:
         seen = await db[REQUESTS].find_one({"barn_id": barn_id, "request_id": rid}, {"_id": 0})
         return {**_view(seen), "replayed": True}
+    except _Merged:   # merged after the check above: nothing was stored, and the answer says why
+        await horse_scope.refuse_merged(db, user, await db.horses.find_one({"id": horse["id"]}, {"_id": 0}),
+                                        then="ask for the change there")
+        raise HTTPException(404, "Horse not found") from None
     if owner_side_request or is_location(target, field):
         approvers = await management_ids(db, barn_id)
     else:

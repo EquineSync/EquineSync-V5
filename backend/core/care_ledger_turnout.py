@@ -330,44 +330,59 @@ def _clean(field: str, value: Any) -> Any:
     return value.strip() or None
 
 
+class _NotApplied(Exception):
+    """Inside _apply's transaction: the ledger moved on or the horse was merged, so nothing is committed."""
+
+
 async def _read(db, barn_id: str, horse: Mapping[str, Any], field: str) -> Any:
     profile = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0})
     return _value_at(profile, PADDOCK)
 
 
 async def _apply(db, barn_id: str, horse: Mapping[str, Any], field: str, base: Any, value: Any) -> bool:
-    """Write the paddock only if the ledger still holds what the request saw. A horse with no ledger yet gets one; a
+    """Write the paddock only if the ledger still holds what the request saw, and never on a profile merged since
+    decide() checked it (FF-06-R005). The ledger is a different document from the horse, so a condition on it can't see
+    a merge: the profile write, its audit row and a conditional write on the horse (horse_scope.hold_unmerged) commit
+    together, and a merge committing at any point leaves nothing written. A horse with no ledger yet gets one; a
     turnout section stored as something other than an object is replaced by one."""
     import uuid
     from pymongo.errors import DuplicateKeyError
+    from core import horse_scope
     section, _, key = PADDOCK.partition(".")
-    now = _now()
-    profile = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0, section: 1})
-    if profile is None:
-        if base is not None:
-            return False
-        try:
+
+    async def write(session):
+        now = _now()
+        profile = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0, section: 1}, session=session)
+        if profile is None:
+            if base is not None:
+                raise _NotApplied()
             await db.horse_care_profiles.insert_one({"id": f"hcp_{uuid.uuid4().hex[:24]}", "horse_id": horse["id"],
                                                      "barn_id": barn_id, section: {key: value},
-                                                     "created_at": now, "updated_at": now})
-        except DuplicateKeyError:
-            return False
-    elif section in profile and not isinstance(profile[section], Mapping):
-        if base is not None:
-            return False
-        done = await db.horse_care_profiles.update_one({"horse_id": horse["id"], section: profile[section]},
-                                                       {"$set": {section: {key: value}, "updated_at": now, "barn_id": barn_id}})
-        if not done.matched_count:
-            return False
-    else:
-        done = await db.horse_care_profiles.update_one({"horse_id": horse["id"], PADDOCK: base},
-                                                       {"$set": {PADDOCK: value, "updated_at": now, "barn_id": barn_id}})
-        if not done.matched_count:
-            return False
-    await db.horse_ledger_audit.insert_one({
-        "id": f"hla_{uuid.uuid4().hex[:24]}", "horse_id": horse["id"], "barn_id": barn_id, "ts": now,
-        "actor_user_id": None, "actor_role": "turnout_request", "section": section, "action": "turnout_request_applied",
-        "field_paths": [PADDOCK], "sensitivity": "operational", "owner_visible_eligible": False})
+                                                     "created_at": now, "updated_at": now}, session=session)
+        elif section in profile and not isinstance(profile[section], Mapping):
+            if base is not None:
+                raise _NotApplied()
+            done = await db.horse_care_profiles.update_one({"horse_id": horse["id"], section: profile[section]},
+                                                           {"$set": {section: {key: value}, "updated_at": now, "barn_id": barn_id}},
+                                                           session=session)
+            if not done.matched_count:
+                raise _NotApplied()
+        else:
+            done = await db.horse_care_profiles.update_one({"horse_id": horse["id"], PADDOCK: base},
+                                                           {"$set": {PADDOCK: value, "updated_at": now, "barn_id": barn_id}},
+                                                           session=session)
+            if not done.matched_count:
+                raise _NotApplied()
+        await db.horse_ledger_audit.insert_one({
+            "id": f"hla_{uuid.uuid4().hex[:24]}", "horse_id": horse["id"], "barn_id": barn_id, "ts": now,
+            "actor_user_id": None, "actor_role": "turnout_request", "section": section, "action": "turnout_request_applied",
+            "field_paths": [PADDOCK], "sensitivity": "operational", "owner_visible_eligible": False}, session=session)
+        if not await horse_scope.hold_unmerged(db, horse["id"], session=session):   # last: after every other write
+            raise _NotApplied()
+    try:
+        await horse_scope.in_transaction(db, write)
+    except (_NotApplied, DuplicateKeyError):   # decide() reopens the request and says why (merged, or changed)
+        return False
     from core import care_instruction_reviews as cir   # FF-08-R005: a changed location is a material change
     await cir.after_write(db, horse=dict(horse), actor={}, source="turnout_request", source_id=None,
                           paths=[PADDOCK], reason="Approved turnout request: turnout location")

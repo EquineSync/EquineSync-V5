@@ -109,8 +109,8 @@ def test_approving_on_a_horse_that_is_not_merged_still_writes_the_paddock(client
     assert turnout.horse_care_profiles.find_one({"horse_id": "h_ace"})["turnout"]["pasture_paddock_assignment"] == "East"
     assert turnout.horse_ledger_audit.count_documents({"action": "turnout_request_applied"}) == 1
     after = turnout.horses.find_one({"id": "h_ace"}, {"_id": 0})
-    assert {k: v for k, v in after.items() if k != "updated_at"} == before   # the guard touches updated_at only
-    assert after["updated_at"]
+    rest = lambda horse: {k: v for k, v in horse.items() if k != "updated_at"}
+    assert rest(after) == rest(before) and after["updated_at"] > before["updated_at"]   # the guard touches updated_at only
 
 
 def test_a_horse_with_no_ledger_yet_gets_one_and_a_merge_still_stops_it(client, turnout, monkeypatch):
@@ -150,13 +150,15 @@ def test_a_merge_inside_the_ask_transaction_is_caught_by_the_retry(client, turno
 
 def test_the_same_request_arriving_twice_at_once_still_answers_with_the_one_stored(client, turnout, monkeypatch):
     """A retry racing its first try: the lookup misses, the other copy is stored, and the insert hits the unique
-    request id inside the transaction. The answer is the stored request, replayed, and only one exists."""
+    request id inside the transaction, which aborts. The answer is the stored request, replayed; only one exists, and
+    the horse is not touched by the aborted guard."""
     from core import horse_scope
-    real = horse_scope.hold_unmerged
+    real = horse_scope.refuse_merged
     body = {"target": "care_ledger", "field": "pasture_paddock_assignment", "value": "East", "request_id": "twice-at-once"}
     stored = {}
 
-    async def the_other_copy_lands_first(mdb, horse_id, *, session):
+    async def the_other_copy_lands_first(mdb, user, horse, then):   # after the lookup missed, before the insert
+        await real(mdb, user, horse, then=then)
         if not stored:
             stored["row"] = {"id": "tcr_other", "barn_id": "barn_mtr", "horse_id": "h_ace", "horse_name": "Ace",
                              "target": "care_ledger", "field": "pasture_paddock_assignment", "value": "East",
@@ -165,12 +167,12 @@ def test_the_same_request_arriving_twice_at_once_still_answers_with_the_one_stor
                              "decided_by_user_id": None, "decided_at": None, "reason": None,
                              "owner_side_request": False, "request_id": "twice-at-once"}
             turnout.turnout_change_requests.insert_one(dict(stored["row"]))
-        return await real(mdb, horse_id, session=session)
-    monkeypatch.setattr(horse_scope, "hold_unmerged", the_other_copy_lands_first)
+    monkeypatch.setattr(horse_scope, "refuse_merged", the_other_copy_lands_first)
     got = client.post(f"{ROOT}/horses/h_ace/turnout-requests", headers=th("trainer_t"), json=body)
     assert got.status_code == 200, got.text
     assert got.json()["id"] == "tcr_other" and got.json()["replayed"] is True
     assert turnout.turnout_change_requests.count_documents({}) == 1
+    assert "updated_at" not in turnout.horses.find_one({"id": "h_ace"})
 
 
 def test_asking_on_a_horse_that_is_not_merged_still_stores_the_request(client, turnout):

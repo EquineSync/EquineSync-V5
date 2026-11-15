@@ -99,6 +99,32 @@ async def refuse_merged(db, user: Dict[str, Any], horse: Optional[Dict[str, Any]
     raise HTTPException(409, {"code": "horse_merged", "message": f"This profile was merged into {name}; {then}."})
 
 
+async def hold_unmerged(db, horse_id: Any, *, session) -> bool:
+    """FF-06-R005 for a writer whose own write lands somewhere other than the horse (a profile, a request row): inside
+    that writer's transaction, a real write on the horse under the merge's own condition (``lifecycle_state != merged``).
+
+    A check-then-act read conflicts with nothing, and an update that changes nothing conflicts with nothing either, so
+    this sets ``updated_at``. Then:
+    - a merge that committed before this transaction's snapshot leaves it matching nothing (False: the caller aborts);
+    - a merge that commits after the snapshot makes it a write conflict, and with_transaction retries the caller, whose
+      retry matches nothing;
+    - a merge that starts after this write conflicts with it, and the merge is the one that retries.
+    Call it last in the transaction, after the writer's own reads and writes."""
+    from datetime import datetime, timezone
+    done = await db.horses.update_one({"id": horse_id, "lifecycle_state": {"$ne": "merged"}},
+                                      {"$set": {"updated_at": datetime.now(timezone.utc).isoformat()}}, session=session)
+    return bool(done.matched_count)
+
+
+async def in_transaction(db, apply):
+    """Run ``apply(session)`` in one snapshot transaction, majority-committed, as the merge itself runs."""
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    async with await db.client.start_session() as session:
+        return await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                              write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+
+
 async def account_horse_read_filter(
     db, user: Dict[str, Any], *, account_id: Optional[str] = None, extra: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
