@@ -376,6 +376,15 @@ def test_a_lesson_a_substitute_took_over_is_theirs(client, db):
     assert one(client, cal(ev("u2", "Lesson Ada Lovelace", "20990105T160000")))["status"] == "ready"
 
 
+def test_a_lesson_this_trainer_took_over_as_substitute_is_theirs(client, db):
+    db.lessons.insert_one({"id": "l1", "barn_id": BARN, "rider_id": "r_ada", "trainer_id": "trainer_two",
+                           "substitute_trainer_id": "trainer_cal", "start_time": "2099-01-05T22:00:00+00:00"})
+    assert one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000")))["status"] == "already_here"
+    other = one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000")), user="manager_cal",
+                trainer_user_id="trainer_two")
+    assert other["status"] == "ready"   # handed to a substitute: no longer trainer_two's at that time
+
+
 def test_extra_dates_added_to_an_event_are_held(client, db):
     row = one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000", "RDATE;TZID=America/Chicago:20990112T160000")))
     assert row["status"] == "held" and "RDATE" in row["reasons"][0]

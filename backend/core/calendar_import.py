@@ -391,15 +391,19 @@ async def _existing(db, barn_id: str, trainer_id: str, lo: datetime, hi: datetim
                     today: date) -> Dict[str, Any]:
     """What's already here for this trainer: lessons (rider, start), training (horse, day), standing holds and
     imported calendar IDs. A lesson stored without an offset is the barn's wall-clock time (core/lesson_leases)."""
-    lessons = await db.lessons.find({"barn_id": barn_id, "$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}]}, {
-        "_id": 0, "rider_id": 1, "substitute_rider_id": 1, "start_time": 1, "cancelled": 1, "status": 1,
-        "calendar_event_key": 1}).to_list(None)
+    lessons = await db.lessons.find({"barn_id": barn_id, "$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id},
+                                                                 {"substitute_trainer_id": trainer_id}]}, {
+        "_id": 0, "rider_id": 1, "substitute_rider_id": 1, "trainer_id": 1, "trainer_user_id": 1,
+        "substitute_trainer_id": 1, "start_time": 1, "cancelled": 1, "status": 1, "calendar_event_key": 1}).to_list(None)
     starts = set()
     keys = set()
     for row in lessons:
         if row.get("calendar_event_key"):
             keys.add(row["calendar_event_key"])
         if row.get("cancelled") or row.get("status") == "cancelled":
+            continue
+        # The lesson's trainer now: a substitute takes it over, so it is theirs, and no longer the one they cover for.
+        if (row.get("substitute_trainer_id") or row.get("trainer_id") or row.get("trainer_user_id")) != trainer_id:
             continue
         try:
             when = datetime.fromisoformat(str(row.get("start_time")).replace("Z", "+00:00"))
