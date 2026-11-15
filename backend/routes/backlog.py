@@ -1053,7 +1053,7 @@ async def _meet_the_dose_hold(db, user: Dict[str, Any], barn_id: str, module_key
     """C65 (the lead, 15 Nov 2026): recording a Health Care Logs dose as administered, by creating it that way or by
     changing a record that was not, meets the urgent-instruction hold exactly as marking its task done would (409
     ``instruction_review_required``). The horse is found by ``health_module_fence.horses_named_by``, before and after
-    the change, so renaming the record never releases one. A dose not given (missed, held), a plan, and an edit of a
+    the change, so renaming the record within one change never releases one. A dose not given (missed, held), a plan, and an edit of a
     dose already given are not held, unless the edit points it at another horse, which is held on that horse. The administered time is typed, not a device's report, so it excuses nothing."""
     if module_key != MEDICATION_LOG_MODULE:
         return
@@ -1063,13 +1063,19 @@ async def _meet_the_dose_hold(db, user: Dict[str, Any], barn_id: str, module_key
         return
     top = {k: (existing or {}).get(k) for k in ("horse_id", "horse_ids")}
     given_before = status(existing) == "administered"
+    owed: List[Set[str]] = []
+
+    async def fallback() -> Set[str]:   # every horse here that could hold this worker, read once per request
+        if not owed:
+            owed.append(set(await cir.urgent_horses_of(db, barn_id, user.get("id"))))
+        return owed[0]
     renamed = not existing or not health_fence.same_name((existing.get("data") or {}).get("horse_name"), data.get("horse_name"))
     # Decided on the name and a server id alone: a client id naming no horse can't stand in for a match (CodeRabbit).
     ids = await health_fence.horses_named_by(db, barn_id, {**top, "data": data}, client_ids=False)
     if not ids and (not given_before or renamed):
         # A name that matches no horse fails closed (the lead): every horse here that could hold this worker. A dose
         # already given only meets it when its name is changed, since otherwise the edit points it at no new horse.
-        ids = set(await cir.urgent_horses_of(db, barn_id, user.get("id")))
+        ids = set(await fallback())
     ids |= health_fence.client_horse_ids(data)
     # Decided on the stored name and server id alone too: the stored record's client id can't stand in for a match.
     before = await health_fence.horses_named_by(db, barn_id, existing, client_ids=False) if existing else set()
@@ -1077,7 +1083,7 @@ async def _meet_the_dose_hold(db, user: Dict[str, Any], barn_id: str, module_key
         # The stored name matched no horse either, so it could be any horse that holds this worker: becoming a dose
         # given meets them all, whatever the new name says (CodeRabbit on #1509). A dose already given is left out:
         # taking an uncertain set away below could release a horse that holds them.
-        before = set(await cir.urgent_horses_of(db, barn_id, user.get("id")))
+        before = set(await fallback())
     if existing:
         before |= health_fence.client_horse_ids(existing.get("data"))
     # A dose already given is held only on a horse the edit points it at (the independent review, 15 Nov 2026): it is

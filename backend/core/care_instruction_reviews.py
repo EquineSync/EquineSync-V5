@@ -142,6 +142,8 @@ async def _ensure_indexes(db) -> None:
     await db[REVIEWS].create_index([("horse_id", 1), ("barn_id", 1), ("worker_id", 1), ("version", 1)], unique=True,
                                    name="cir_horse_barn_worker_version_unique")
     await db[REVIEWS].create_index([("worker_id", 1), ("barn_id", 1), ("status", 1)], name="cir_worker_barn_status")
+    # urgent_horses_of reads which horses in a barn have an urgent change (the lead, on #1509).
+    await db[CHANGES].create_index([("barn_id", 1), ("urgent", 1), ("horse_id", 1)], name="cic_barn_urgent_horse")
     _indexed.add(name)
 
 
@@ -458,6 +460,7 @@ async def urgent_horses_of(db, barn_id: str, worker_id: str) -> List[str]:
     horses, never the rows, so it is bounded by the barn's horses. Reads only."""
     if not isinstance(worker_id, str) or not worker_id:
         return []
+    await _ensure_indexes(db)
     ids = set(await db[REVIEWS].distinct("horse_id", {"worker_id": worker_id, "barn_id": barn_id, "urgent": True,
                                                       "status": {"$in": [OPEN, SUPERSEDED, UNASSIGNED]}}))
     ids |= set(await db[CHANGES].distinct("horse_id", {"barn_id": barn_id, "urgent": True}))
