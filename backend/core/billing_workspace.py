@@ -29,6 +29,19 @@ def manages_own_barn(user: Optional[Dict[str, Any]]) -> bool:
     return role_of(user) in BARN_MANAGEMENT_ROLES or barn_id == personal_workspace_id(user)
 
 
+async def created_the_barn_they_are_in(db, user: Optional[Dict[str, Any]]) -> bool:
+    """The person stands in a barn they made by self-serve sign-up, whatever their role there now, while the barn
+    rule is on. One read of the barn; none while the rule is off, so nothing changes with the setting empty."""
+    from core import paywall_gate
+    if not user or not user.get("id") or not user.get("barn_id") or not paywall_gate.barn_rule_on():
+        return False
+    if user["barn_id"] == personal_workspace_id(user):
+        return False
+    barn = await db.barns.find_one(
+        {"id": user["barn_id"], "created_by": user["id"], "source": paywall_gate.BARN_SOURCE}, {"_id": 0, "id": 1})
+    return bool(barn)
+
+
 def _is_personal_row(barn: Dict[str, Any]) -> bool:
     return (barn.get("billing_scope") == "standalone_individual_owner" or barn.get("account_type") == "individual_owner"
             or str(barn.get("id") or "").startswith("acct_owner_"))
@@ -45,6 +58,11 @@ async def may_bill_barn(db, user: Optional[Dict[str, Any]], barn_id: Optional[st
     if barn and _is_personal_row(barn):
         return barn.get("owner_user_id") == user.get("id")
     if role_of(user) in BARN_MANAGEMENT_ROLES and user.get("barn_id") == barn_id:
+        return True
+    # The barn's creator, while the barn rule is on (core/paywall_gate): it refuses them whatever their role there
+    # now, so they can always buy the barn its plan (lead, 15 Nov 2026). Not tied to the barn being unpaid at this
+    # moment: webhooks replay this on stored rows, and the plan they bought must stay the barn's once it is paid.
+    if user.get("barn_id") == barn_id and await created_the_barn_they_are_in(db, user):
         return True
     # Otherwise where the read path places them (core/barn_members.first_rows): at their home barn their home role
     # decides, at another barn their first active row there, so a corrected row doesn't count at its old barn and a

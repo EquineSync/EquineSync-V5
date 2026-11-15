@@ -323,9 +323,12 @@ async def user_safe_with_context(db, user: dict) -> dict:
     from core import paywall_gate
     try:
         safe["payment_required"] = await paywall_gate.payment_required(db, user)
+        # Which refusal it is, for the Subscription page's words: the barn they stand in needs a barn plan.
+        safe["barn_plan_required"] = safe["payment_required"] and await paywall_gate.barn_payment_required(db, user)
     except Exception:
         logger.exception("auth/me: payment_required read failed for user %s; reported false", user.get("id"))
         safe["payment_required"] = False
+        safe["barn_plan_required"] = False
     return safe
 
 

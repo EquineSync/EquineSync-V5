@@ -115,7 +115,8 @@ def test_a_self_serve_barn_owner_or_trainer_pays_before_access(client, isolated_
     refused = client.get(PRODUCT, headers=headers)
     assert refused.status_code == 402 and refused.json()["detail"] == gate.DETAIL
     assert client.post("/api/horses", json={"name": "Hay"}, headers=headers).status_code == 402
-    assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is True
+    me = client.get("/api/auth/me", headers=headers).json()
+    assert me["payment_required"] is True and me["barn_plan_required"] is False     # a plan of their own, not a barn's
     # What they need to pay, and to leave, stays open.
     for path in ("/api/billing/plans", "/api/subscriptions/me", "/api/account/export"):
         assert client.get(path, headers=headers).status_code != 402, path
@@ -380,15 +381,17 @@ def test_platform_staff_are_exempt_by_one_check_shared_by_both_rules():
     assert source.count("return _not_platform_staff(user)") == 2
 
 
-def _created_barn(client, db, monkeypatch, role="barn_owner", tier="starter_barn"):
-    """A public sign-up who paid (a trial counts) and created their barn, through the real routes."""
-    _switch(monkeypatch)
+def _created_barn(client, db, monkeypatch, role="barn_owner", tier="starter_barn", named=BOTH):
+    """A public sign-up who paid (a trial counts) and created their barn, through the real routes, while the setting
+    names ``named``. It names both roles once the barn exists."""
+    _switch(monkeypatch, named)
     user, headers = _signup(client, role=role, tier=tier)
     _paid(db, user, status="trialing", plan=tier)
     # As the checkout webhook stores a plan: with its buyer, which is how the move to the barn knows whose it is.
     db.subscriptions.update_many({"barn_id": personal_workspace_id(user)}, {"$set": {"owner_user_id": user["id"]}})
     made = client.post("/api/barn-access/create", json={"name": "Oak Hill", "facility_type": "boarding"}, headers=headers)
     assert made.status_code == 201, made.text
+    _switch(monkeypatch)
     return user, headers, made.json()["barn"]["id"]
 
 
@@ -400,7 +403,8 @@ def _plan_ends_unpaid(db, barn_id):
 
 def _joins(db, barn_id, role):
     """Another account in the barn, with the fields accepting an invite as a NEW account writes (routes/invites.py):
-    no ``workspace`` and no sign-up source. The test below this one takes a real invite through the routes."""
+    no ``workspace`` and no sign-up source. test_a_second_manager_who_accepts_the_creators_invite_is_refused_too
+    takes a real invite through the routes."""
     uid = f"u_{uuid.uuid4().hex[:10]}"
     db.users.insert_one({"id": uid, "email": f"{uid}@example.com", "full_name": f"Barn {role}", "role": role,
                          "barn_id": barn_id, "password_hash": hash_pwd("securepass1"), "via_invite_id": f"inv_{uid}"})
@@ -417,13 +421,19 @@ def _refused(client, headers):
     return (behind.status_code == 402 and behind.json()["detail"] == gate.DETAIL
             and without.status_code == 402 and without.json()["detail"] == gate.DETAIL
             and client.post("/api/horses", json={"name": "Hay"}, headers=headers).status_code == 402
-            and client.get("/api/auth/me", headers=headers).json()["payment_required"] is True)
+            and _me(client, headers) == (True, True))
+
+
+def _me(client, headers):
+    """What the app is told: (payment required, and it is the barn that needs a plan)."""
+    me = client.get("/api/auth/me", headers=headers).json()
+    return me["payment_required"], me["barn_plan_required"]
 
 
 def _let_in(client, headers):
     return (client.get(PRODUCT, headers=headers).status_code != 402
             and client.get(READ_WITHOUT_THE_FACILITY_GATE, headers=headers).status_code != 402
-            and client.get("/api/auth/me", headers=headers).json()["payment_required"] is False)
+            and _me(client, headers) == (False, False))
 
 
 def test_a_barn_that_has_never_paid_refuses_its_creator_and_its_management(client, isolated_app_database, monkeypatch):
@@ -517,36 +527,69 @@ def test_a_horse_owner_cannot_create_a_barn_while_barn_owners_are_named(client, 
         "message": "A horse owner account can't create a barn. To run a barn too, contact support@equine-sync.com."}
 
 
+def test_a_trainer_cannot_create_a_barn_while_barn_owners_are_named(client, isolated_app_database, monkeypatch):
+    """Until the founder answers the trainer-fee questions: the trainer plan is the trainer's and never moves to a
+    barn, and creating a barn moves their home to it for good. The route and the editor command refuse, in words of
+    their own, before anything is written."""
+    db = isolated_app_database
+    _switch(monkeypatch)
+    barn = {"name": "Trainer's Yard", "facility_type": "training"}
+    for paid in (False, True):
+        user, headers = _signup(client, role="trainer", tier="trainer_no_lesson")
+        if paid:
+            _paid(db, user, status="trialing", plan="trainer_no_lesson")
+        access = client.get("/api/barn-access", headers=headers).json()
+        assert access["can_create_barn"] is False
+        assert access["cannot_create_barn_note"] == gate.TRAINER_BARN_DETAIL["message"]
+        made = client.post("/api/barn-access/create", json=barn, headers=headers)
+        assert made.status_code == 403 and made.json()["detail"] == gate.TRAINER_BARN_DETAIL, made.text
+        source = client.get("/api/editor-sources/care_editor_barn_create", params={"subject_id": user["id"]}, headers=headers)
+        assert source.status_code == 200, source.text
+        body = {"request_id": f"create-{paid}", "context": {"subject_id": user["id"], "record_id": None,
+                                                           "source_version": "everyday-editor:v1"},
+                "base_version": source.json()["source_version"], "data": barn}
+        command = client.post("/api/editor-commands/care_editor_barn_create/create", json=body, headers=headers)
+        assert command.status_code == 403, command.text
+        assert command.json()["detail"] == {"code": "editor_command_rejected", "message": gate.TRAINER_BARN_DETAIL["message"]}
+        assert db.registered_editor_command_receipts.count_documents({"actor_id": user["id"]}) == 0
+        assert db.barns.count_documents({"created_by": user["id"]}) == 0
+    assert gate.TRAINER_BARN_DETAIL == {
+        "code": "trainer_cannot_create_barn",
+        "message": "A trainer account can't create a barn. To run a barn too, contact support@equine-sync.com."}
+
+
 def test_who_may_create_a_barn_is_otherwise_unchanged(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     barn = {"name": "Oak Hill", "facility_type": "boarding"}
-    # A barn owner and a trainer, with the setting naming both: offered the card, and (once paid) they create it.
+    # A barn owner, with the setting naming both: offered the card, and (once paid) they create it.
     _switch(monkeypatch)
-    for role, tier in (("barn_owner", "starter_barn"), ("trainer", "trainer_no_lesson")):
-        user, headers = _signup(client, role=role, tier=tier)
-        access = client.get("/api/barn-access", headers=headers).json()
-        assert access["can_create_barn"] is True and access["cannot_create_barn_note"] is None, role
-        assert gate.barn_creation_refusal({"id": user["id"], "role": role, "workspace": "private"}) is None
-        _paid(db, user, status="trialing", plan=tier)
-        assert client.post("/api/barn-access/create", json=barn, headers=headers).status_code == 201, role
-    # A horse owner while the setting does not name barn owners: as before.
+    user, headers = _signup(client, role="barn_owner", tier="starter_barn")
+    access = client.get("/api/barn-access", headers=headers).json()
+    assert access["can_create_barn"] is True and access["cannot_create_barn_note"] is None
+    assert gate.barn_creation_refusal({"id": user["id"], "role": "barn_owner", "workspace": "private"}) is None
+    _paid(db, user, status="trialing", plan="starter_barn")
+    assert client.post("/api/barn-access/create", json=barn, headers=headers).status_code == 201
+    # A horse owner and a trainer while the setting does not name barn owners: as before.
     for switch in (None, "trainer"):
-        _switch(monkeypatch, switch)
-        user, headers = _signup(client)
-        access = client.get("/api/barn-access", headers=headers).json()
-        assert access["can_create_barn"] is True and access["cannot_create_barn_note"] is None, switch
-        _paid(db, user)
-        assert client.post("/api/barn-access/create", json=barn, headers=headers).status_code == 201, switch
-    # The emergency off switch turns this refusal off with the rest.
+        for role, tier in (("horse_owner", "individual_owner"), ("trainer", "trainer_no_lesson")):
+            _switch(monkeypatch, switch)
+            user, headers = _signup(client, role=role, tier=tier)
+            access = client.get("/api/barn-access", headers=headers).json()
+            assert access["can_create_barn"] is True and access["cannot_create_barn_note"] is None, (switch, role)
+            _paid(db, user, status="trialing", plan=tier)
+            assert client.post("/api/barn-access/create", json=barn, headers=headers).status_code == 201, (switch, role)
+    # The pure answer: only a horse owner or a trainer, only in their own workspace, only while the rule is on.
     _switch(monkeypatch)
     private = {"id": "u", "role": " Horse_Owner ", "workspace": "private"}
     assert gate.barn_creation_refusal(private) == gate.HORSE_OWNER_BARN_DETAIL
+    assert gate.barn_creation_refusal({**private, "role": "trainer"}) == gate.TRAINER_BARN_DETAIL
+    assert gate.barn_creation_refusal({**private, "role": "rider"}) is None
     assert gate.barn_creation_refusal(None) is None
     # Already in a barn (or an account from before workspaces): creation says so itself, as it always did.
     assert gate.barn_creation_refusal({**private, "workspace": "barn"}) is None
     assert gate.barn_creation_refusal({**private, "workspace": None}) is None
     monkeypatch.setenv(gate.DISABLE_ENV, "1")
-    assert gate.barn_creation_refusal(private) is None
+    assert gate.barn_creation_refusal(private) is None and gate.barn_rule_on() is False
 
 
 def test_a_barn_a_horse_owner_already_made_needs_a_barn_plan(client, isolated_app_database, monkeypatch):
@@ -597,6 +640,8 @@ def test_the_barn_rule_reads_only_a_barn_made_by_sign_up_and_only_while_barn_own
     db.barns.insert_one({"id": "barn_set_up_for_them", "name": "Elsewhere", "created_by": user["id"]})
     db.users.update_one({"id": user["id"]}, {"$set": {"barn_id": "barn_set_up_for_them"}})
     assert _let_in(client, headers)
+    # Nor a manager there whose row says nothing of a workspace (an account from before workspaces, or by invite).
+    assert _let_in(client, _joins(db, "barn_set_up_for_them", "barn_manager"))
     db.users.update_one({"id": user["id"]}, {"$set": {"barn_id": barn_id}})
     assert _refused(client, headers)
     # A creator who was not a public sign-up, or whose row is gone: the barn is not covered, for anyone in it.
@@ -640,8 +685,9 @@ def test_a_barn_plan_the_move_left_on_the_creators_own_account_still_counts(clie
 
 
 def test_a_barn_a_trainer_created_is_not_read(client, isolated_app_database, monkeypatch):
-    """A paid trainer may create a barn, which has no barn plan (the trainer-fee questions are with the founder)."""
+    """A barn a trainer made before the setting named barn owners has no barn plan, and is not read until the
+    founder answers the trainer-fee questions. (While it names them, a trainer can no longer create one.)"""
     db = isolated_app_database
-    _, headers, barn_id = _created_barn(client, db, monkeypatch, role="trainer", tier="trainer_no_lesson")
+    _, headers, barn_id = _created_barn(client, db, monkeypatch, role="trainer", tier="trainer_no_lesson", named="trainer")
     assert db.subscriptions.count_documents({"barn_id": barn_id}) == 0
     assert _let_in(client, headers) and _let_in(client, _joins(db, barn_id, "barn_manager"))

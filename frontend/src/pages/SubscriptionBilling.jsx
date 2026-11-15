@@ -98,7 +98,9 @@ function SubscriptionBillingWorkspace() {
   const [params, setParams] = useSearchParams();
   const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setOwnMe(null); setUsage(null); setPlans([]); setUsageUnread(false); setPlansUnread(false); });
   useRefreshWhenPaid(me?.subscription?.status);
-  const managesBilling = canManageBilling(user);   // booleans, so load() does not depend on the user object's identity
+  // Also the barn's creator while the barn needs a plan, whatever their role there now: the server reads them as
+  // its manager for billing then (routes/subscriptions.py, _as_the_barns_buyer), so they can always pay.
+  const managesBilling = canManageBilling(user) || user?.barn_plan_required === true;   // booleans, so load() does not depend on the user object's identity
   const isHorseOwner = user?.role === "horse_owner";
 
   const load = useCallback(async () => {
@@ -444,7 +446,12 @@ function SubscriptionBillingWorkspace() {
         action={refreshButton}
       />
 
-      {user?.payment_required === true && (
+      {user?.payment_required === true && user?.barn_plan_required === true && (
+        <p className="mb-6 text-[13.5px] text-equine-inkMuted" data-testid="subscription-barn-plan-note">
+          This barn needs its own barn plan. Choose one below to keep using it.
+        </p>
+      )}
+      {user?.payment_required === true && user?.barn_plan_required !== true && (
         <p className="mb-6 text-[13.5px] text-equine-inkMuted" data-testid="subscription-leave-note">
           Not ready to choose a plan? You can{" "}
           <Link to="/settings/your-data" className="underline">download your data or delete your account</Link>.
