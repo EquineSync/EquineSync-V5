@@ -1,8 +1,9 @@
 import useCareEditor from "../hooks/useCareEditor";
 import useCareRead from "../hooks/useCareRead";
 import CareEditorStatus from "./CareEditorStatus";
-// FD-2026-10-02-44: people who signed up on their own and asked to join this
-// barn. Management approves or declines; approval moves the account in.
+// FD-2026-10-02-44: requests to join this barn made before 21n (founder, 15 Nov
+// 2026: nobody asks any more; a barn's invitation brings people in). Management
+// may decline one; none can be approved (approvable is false).
 import React, { useCallback, useEffect, useState } from "react";
 import { UserPlus } from "lucide-react";
 import { toast } from "sonner";
