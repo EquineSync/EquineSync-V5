@@ -424,6 +424,8 @@ def register_lifecycle(app, *, send_nudges):
             await db.horse_access_grants.create_index([("horse_id", 1), ("status", 1)])
             await db.horse_access_grants.create_index([("grantee_user_id", 1), ("status", 1)])
             await db.horse_access_grants.create_index([("grantee_email", 1), ("status", 1)])
+            # A barn reader's audit log serves a dormancy reason only for grants in their barn (core/audit_barn_view).
+            await db.horse_access_grants.create_index([("barn_id", 1), ("revoke_reason", 1)])
             # FD-27 — horse-ledger access grants and custodian removal (core/horse_ledger_grants.py).
             await horse_ledger_grants.ensure_horse_ledger_grant_indexes(db)
             # FF-02-R008 — duplicate-identity review cases (core/identity_duplicates.py).
