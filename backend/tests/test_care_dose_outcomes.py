@@ -231,10 +231,16 @@ def test_a_notice_written_before_titles_were_scoped_reads_with_the_generic_title
                                  "category": doses.NOTICE_CATEGORY, "barn_id": BARN,
                                  "title": "Medication error recorded: Bute for Comet, Willow", "summary": "x",
                                  "occurred_at": TIME, "read_at": None, "created_at": TIME})
+    db.notifications.insert_one({"id": "old_ward_copy", "user_id": "dw_owner", "event_type": doses.NOTICE_EVENT,
+                                 "category": doses.NOTICE_CATEGORY, "barn_id": BARN, "guardian_copy_for": "ward_1",
+                                 "title": "For Amy: Medication error recorded: Bute for Comet, Willow", "summary": "x",
+                                 "occurred_at": TIME, "read_at": None, "created_at": TIME})
     listed = client.get("/api/notifications", headers=people["owner"])
     assert listed.status_code == 200, listed.text
     by_id = {n["id"]: n for n in listed.json()["items"]}
     assert by_id["old_dose_error"]["title"] == doses.GENERIC_TITLE and "Willow" not in str(by_id["old_dose_error"])
+    assert by_id["old_ward_copy"]["title"] == "For Amy: Medication error recorded"   # still says which child
+    assert "Willow" not in str(by_id["old_ward_copy"])
     scoped = [n for n in listed.json()["items"] if n["id"] != "old_dose_error" and n["event_type"] == doses.NOTICE_EVENT]
     assert scoped and scoped[0]["title"] == "Medication error recorded: Bute for Comet"
 

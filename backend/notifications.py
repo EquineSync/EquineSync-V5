@@ -1241,9 +1241,10 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             items = await actions.annotate(
                 db, await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(size).to_list(size), user)
         # A medication-error notice written before #1508 named every horse on its task in one shared title; shown
-        # with the generic words instead, as nothing records which of those horses this reader was told about.
+        # with the generic words instead, as nothing records which of those horses this reader was told about. A
+        # guardian's copy keeps its "For <name>" prefix (core/in_app_notices), so it still says which child.
         from core import care_dose_outcomes as dose_outcomes
-        items = [{**n, "title": dose_outcomes.GENERIC_TITLE}
+        items = [{**n, "title": dose_outcomes.generic_title(n)}
                  if n.get("event_type") == dose_outcomes.NOTICE_EVENT and not n.get(dose_outcomes.TITLE_SCOPED) else n
                  for n in items]
         unread = await db.notifications.count_documents({"user_id": user["id"], "read_at": None})

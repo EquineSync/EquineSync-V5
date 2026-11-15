@@ -40,6 +40,14 @@ NOTICE_CATEGORY = "medication"
 TITLE_SCOPED = "title_scoped"
 GENERIC_TITLE = "Medication error recorded"
 
+
+def generic_title(row: Mapping[str, Any]) -> str:
+    """The generic title for an unscoped notice; a guardian's copy keeps its "For <name>:" prefix."""
+    title = row.get("title") if isinstance(row.get("title"), str) else ""
+    if row.get("guardian_copy_for") and title.startswith("For ") and ": " in title:
+        return f"{title.split(': ', 1)[0]}: {GENERIC_TITLE}"[:200]
+    return GENERIC_TITLE
+
 AMOUNT_REQUIRED = "Record the amount actually given, as a number with a unit (for example 2 g or 10 ml)."
 AMOUNT_NOT_EXPECTED = "A dose that was not given or was refused has no amount."
 REASON_REQUIRED = "Say why: a partial, not given, refused or error dose needs a reason."
