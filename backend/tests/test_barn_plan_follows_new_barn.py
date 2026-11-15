@@ -936,6 +936,34 @@ def test_a_plan_let_go_by_an_update_read_before_the_move_is_the_barns_plan_let_g
     _scenario(check, monkeypatch)
 
 
+def test_an_end_handled_from_a_row_read_before_the_move_ends_the_barns_plan(monkeypatch):
+    """The lead's review of #1466, 15 Nov 2026. ``customer.subscription.deleted`` read the row before the move and
+    wrote after it. It marked the row cancelled where it now is (on the barn), then let the plan go on the account
+    it had READ, the person's own, which no longer held it. The barn kept its pointer, its paid limits and an active
+    mirror for a plan that had ended, and nothing later came to end it: Stripe sends no event after this one."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        before_the_move = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}, {"_id": 0})
+        barn_id = await w.create_barn()
+        assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] == sub_id
+
+        async def stale(_db, _subscription_id):
+            return dict(before_the_move)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(H, "_resolve_subscription_local", stale)
+            await w.subscription_event("customer.subscription.deleted", params, sub_id, "canceled")
+        row = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}, {"_id": 0})
+        barn = await w.db.barns.find_one({"id": barn_id}, {"_id": 0})
+        assert (row["barn_id"], row["status"]) == (barn_id, "canceled")
+        assert barn["subscription_id"] is None and barn["last_inactive_subscription_id"] == sub_id
+        assert barn["subscription_entitlements"] == await barn_plan._free_limits(w.db)
+        assert (await w.db.account_subscriptions.find_one({"account_id": barn_id}))["subscription_status"] == "canceled"
+        assert await w.db.account_subscriptions.count_documents({"account_id": w.workspace}) == 0
+        own = await w.db.barns.find_one({"id": w.workspace}, {"_id": 0})
+        assert not own.get("subscription_id") and "last_inactive_subscription_id" not in own
+    _scenario(check, monkeypatch)
+
+
 @pytest.mark.parametrize("ending", ["EXPIRATION", "SUBSCRIPTION_PAUSED"])
 def test_a_store_plans_end_filed_on_the_old_account_ends_the_barns_plan(monkeypatch, ending):
     """Third independent review, 13 Nov 2026. The end was filed on a stray row of the old account. Merged into the

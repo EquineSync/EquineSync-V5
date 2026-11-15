@@ -1307,6 +1307,13 @@ async def _h_subscription_deleted(db, event):
             "last_event_at": _now_iso(),
         }},
     )
+    # The account is the one the row is filed on NOW, read after the write. A barn plan moves to the barn its buyer
+    # creates (core.barn_plan), and that can commit between this handler's first read and its write: the row is then
+    # cancelled on the barn while the plan is "let go" on the person's own account, which no longer holds it, and
+    # the barn keeps its pointer and paid limits for a plan that has ended. No later event comes to put that right
+    # (the lead's review of #1466, 15 Nov 2026).
+    stored = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0, "barn_id": 1})
+    barn_id = (stored or {}).get("barn_id") or barn_id
     if barn_id:
         await _mirror_inactive_subscription_to_barn(
             db,
