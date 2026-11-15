@@ -859,11 +859,35 @@ def test_the_page_is_told_a_plan_is_in_force_exactly_when_checkout_would_refuse_
         for row in rows:
             await w.db.subscriptions.insert_one(dict(row))
         await w.db.barns.update_one({"id": TRAINER["barn_id"]}, {"$set": {"subscription_id": points_at}}, upsert=True)
-        told = (await _me(w, TRAINER))["stripe_plan_in_force"]
+        me = await _me(w, TRAINER)
+        told = me["stripe_plan_in_force"]
         pressed = await w.press(TRAINER, "trainer_lesson_15")
         refused = pressed.status_code == 409 and pressed.json()["detail"] == S.PLAN_IN_FORCE
         assert told is refused, (told, pressed.status_code, pressed.text)
+        assert ("trainer_lesson_15" in me["plan_in_force_tiers"]) is refused, me["plan_in_force_tiers"]
         assert refused or pressed.status_code == 200, pressed.text             # nothing else stands in the way here
+    _scenario(check, monkeypatch)
+
+
+@pytest.mark.parametrize("plan_on, refused_tier, sold_tier", [
+    ("their own account", "trainer_no_lesson", "starter_barn"), ("the barn", "starter_barn", "trainer_no_lesson")])
+def test_a_manager_is_told_which_tiers_are_refused_on_each_of_the_two_accounts_their_page_sells_for(
+        monkeypatch, plan_on, refused_tier, sold_tier):
+    """Independent review of the fix, 15 Nov 2026. A manager's plan grid sells barn tiers, billed to the barn, and
+    personal tiers, billed to the manager's own workspace. The page was told about one account (the barn), so with a
+    plan in force on the other it offered a card every press of which was refused, or hid plans the server would
+    sell. The server lists the refused tiers, by the resolver checkout uses; each side is pressed."""
+    async def check(w):
+        own = billing_workspace.personal_workspace_id(MANAGER_A)
+        await w.db.subscriptions.insert_one({**_ROW, "barn_id": own if plan_on == "their own account" else FACILITY,
+                                             "owner_user_id": MANAGER_A["id"], "plan_tier_code": refused_tier})
+        me = await _me(w, MANAGER_A)
+        assert me["barn_id"] == FACILITY and me["stripe_plan_in_force"] is (plan_on == "the barn")
+        assert refused_tier in me["plan_in_force_tiers"] and sold_tier not in me["plan_in_force_tiers"], me
+        refused = await w.press(MANAGER_A, refused_tier)
+        assert refused.status_code == 409 and refused.json()["detail"] == S.PLAN_IN_FORCE, refused.text
+        sold = await w.press(MANAGER_A, sold_tier)
+        assert sold.status_code == 200 and len(w.stripe.made) == 1, sold.text
     _scenario(check, monkeypatch)
 
 

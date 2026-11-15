@@ -192,6 +192,22 @@ async def _stripe_plan_in_force(db, account_id: Optional[str]) -> bool:
                and normalize_plan_code(row.get("plan_tier_code")) not in paywall_gate.FREE_PLANS for row in rows)
 
 
+async def _tiers_a_plan_in_force_refuses(db, user: dict, known: Optional[dict] = None) -> list:
+    """The tiers for which POST /subscriptions/checkout would answer PLAN_IN_FORCE to this person. A tier bills one
+    account (``_billing_workspace_id``, the resolver checkout itself uses): a barn tier bills the barn a manager
+    manages, a personal tier bills the buyer's own workspace, a manager's included. So a manager's plan grid sells for
+    two accounts, and one answer for "the account" cannot be right for both (independent review, 15 Nov 2026). At
+    most two accounts are read; ``known`` carries answers the caller already has, so none is read twice."""
+    asked, refused = dict(known or {}), []
+    for tier in sorted(SUBSCRIBABLE_TIERS):
+        account_id = _billing_workspace_id(user, tier)
+        if account_id not in asked:
+            asked[account_id] = await _stripe_plan_in_force(db, account_id)
+        if asked[account_id]:
+            refused.append(tier)
+    return refused
+
+
 class PortalBody(BaseModel):
     origin_url: Optional[str] = None  # where Stripe should send the user back
     scope: Optional[str] = None       # "own": a manager's own plan, not the barn's (_billing_account)
@@ -1078,12 +1094,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # period, trial info, and entitlements snapshot.
         barn, sub, own = await _billing_account(db, user, scope)
         account = await _own_account_view(db, user, barn, sub) if own else {"scope": "barn"}
-        # Whether checkout would refuse a second plan on this account, by the function checkout itself asks: the page
-        # offers no Checkout button from this answer, and keeps no rule of its own (independent review, 15 Nov 2026:
-        # judged from the pointed row's status, the page offered buttons the server refused every time).
-        in_force = await _stripe_plan_in_force(db, barn["id"])
+        # What checkout would refuse, by the functions checkout itself asks: the page offers no Checkout button from
+        # these answers, and keeps no rule of its own (independent review, 15 Nov 2026: judged from the pointed row's
+        # status, the page offered buttons the server refused every time). ``stripe_plan_in_force`` is about the
+        # account shown; ``plan_in_force_tiers`` is every tier a press would be refused for, whichever account it bills.
+        shown = await _stripe_plan_in_force(db, barn["id"])
+        in_force = {"stripe_plan_in_force": shown,
+                    "plan_in_force_tiers": await _tiers_a_plan_in_force_refuses(db, user, {barn["id"]: shown})}
         if not sub:
-            return {"barn_id": barn["id"], "subscription": None, "account": account, "stripe_plan_in_force": in_force}
+            return {"barn_id": barn["id"], "subscription": None, "account": account, **in_force}
         # An allowlist, not a list of what to strip: the row's own id IS the raw Stripe subscription id, and rows
         # carry provider ids, account and buyer ids, and who comped or voided a plan and why.
         safe = {k: sub[k] for k in SUBSCRIPTION_VIEW_FIELDS if k in sub}
@@ -1092,7 +1111,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # instead of the Stripe portal for store-sourced rows.
         safe["billing_provider"] = subscription_provider(sub)
         safe["manage_through"] = manage_through_for(sub)
-        return {"barn_id": barn["id"], "subscription": safe, "account": account, "stripe_plan_in_force": in_force}
+        return {"barn_id": barn["id"], "subscription": safe, "account": account, **in_force}
 
     # ------------------------------------------------------------------
     # Webhook — 15.A scope: ONLY checkout.session.completed handled.

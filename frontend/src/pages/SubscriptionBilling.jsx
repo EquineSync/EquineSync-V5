@@ -338,6 +338,15 @@ function SubscriptionBillingWorkspace() {
       </div>
     );
   }
+  // What checkout would refuse, as the SERVER says it (routes/subscriptions.py, GET /subscriptions/me): the page keeps
+  // no rule of its own. accountInForce: a paid Stripe plan is in force on the account shown. refusedTiers: the tiers a
+  // press would be refused for, whichever account each bills (a manager's grid sells for the barn and for themselves).
+  const accountInForce = Boolean(me?.stripe_plan_in_force);
+  const refusedTiers = new Set(me?.plan_in_force_tiers || []);
+  // The one sentence (lib/subscriptionBilling.js), with its support address made a link.
+  const inForceNote = PLAN_IN_FORCE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
+    ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-lavenderDeep underline">{SUPPORT_EMAIL}</a>, part]
+    : [part]));
   if (ownOnly && !sub) {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
@@ -350,6 +359,14 @@ function SubscriptionBillingWorkspace() {
             </div>
           </Card>
         )}
+        {accountInForce ? (
+          // The account has lost its pointer to a plan that is in force and billed: say so, never "no plan".
+          <Card hover={false} className="mb-6" data-testid="subscription-own-plan-in-force">
+            <p className="text-[13.5px] text-equine-inkMuted max-w-2xl leading-relaxed" data-testid="subscription-plan-in-force-note">
+              {inForceNote}
+            </p>
+          </Card>
+        ) : (
         <OwnNoPlanCard
           account={me.account}
           plan={plans.find((p) => p.tier_code === me.account.plan_awaiting_payment)}
@@ -361,6 +378,7 @@ function SubscriptionBillingWorkspace() {
           busyAction={busyAction}
           onPay={launchCheckout}
         />
+        )}
       </div>
     );
   }
@@ -381,18 +399,16 @@ function SubscriptionBillingWorkspace() {
   const storeSourced = Boolean(sub && STORE_PROVIDERS.has(sub.billing_provider));
   const webSourcedInShell = nativeShell && Boolean(sub) && !storeSourced && !manualOrFreeSubscription;
   const canManageStripe = Boolean(sub && !manualOrFreeSubscription && !storeSourced);
-  // A paid Stripe plan in force on the account: checkout starts no second one (routes/subscriptions.py,
-  // PLAN_IN_FORCE), so nothing on this page offers a Checkout: not the plan grid, and not the Resume card. The SERVER
-  // says whether one is in force (stripe_plan_in_force, from the function checkout asks). The page keeps no rule of
-  // its own: judged from the status of the row the account points at, it offered buttons the server refused every
-  // time when another row was the one in force (independent review, 15 Nov 2026).
-  const planInForce = Boolean(me?.stripe_plan_in_force);
-  // The plan shown is itself the one in force and behind on payment: its card says so, and how to pay.
-  const pastDueInForce = planInForce && sub?.status === "past_due";
-  // The one sentence (lib/subscriptionBilling.js), with its support address made a link.
-  const inForceNote = PLAN_IN_FORCE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
-    ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-lavenderDeep underline">{SUPPORT_EMAIL}</a>, part]
-    : [part]));
+  // A paid Stripe plan in force: checkout starts no second one (routes/subscriptions.py, PLAN_IN_FORCE), so nothing
+  // on this page offers a Checkout the server would refuse: not a plan card, and not the Resume card.
+  // The Resume buttons restart the tier shown, so they are refused exactly when that tier is.
+  const resumeRefused = refusedTiers.has(planTier);
+  // The plan shown is itself in force, Stripe-billed and behind on payment: its card says so, and how to pay.
+  const pastDueInForce = resumeRefused && canManageStripe && sub?.status === "past_due";
+  // The plans this person can start a Checkout for, and whether any is left out because of a plan in force.
+  const sold = plans.filter((p) => p.tier_code !== "free");
+  const openPlans = sold.filter((p) => !refusedTiers.has(p.tier_code));
+  const someRefused = openPlans.length < sold.length;
   const manualAccessNote = (
     <div
       data-testid="subscription-manual-access-note"
@@ -444,9 +460,9 @@ function SubscriptionBillingWorkspace() {
       <BusinessReadinessPanel title="Plan and billing status" testid="subscription-business-readiness" />
 
       {/* The plan shown has ended while another plan is in force on the account: no Resume card (its buttons would be
-          refused). A person reading only their own account has no plan section below to carry the note, so it is
-          said here; everyone else reads it where the plan grid was. */}
-      {ownOnly && isResumable && planInForce && !pastDueInForce && (
+          refused). A person reading only their own account has no plan section below to carry the note, and nobody
+          has one while the plan list is unread, so it is said here; otherwise it is read where the plan grid is. */}
+      {(ownOnly || plansUnread) && isResumable && resumeRefused && !pastDueInForce && (
         <p className="text-[13.5px] text-equine-inkMuted mb-6 max-w-2xl leading-relaxed" data-testid="subscription-plan-in-force-note">
           {inForceNote}
         </p>
@@ -454,7 +470,7 @@ function SubscriptionBillingWorkspace() {
 
       {/* RESUME CTA — primary placement when the subscription is canceled,
           past_due, unpaid, or incomplete_expired. Soft-warn, not blocking. */}
-      {isResumable && (!planInForce || pastDueInForce) && (
+      {isResumable && (!resumeRefused || pastDueInForce) && (
         <Card
           hover={false}
           className="mb-6 border-equine-clay/40 bg-none bg-equine-clay/10"
@@ -506,7 +522,7 @@ function SubscriptionBillingWorkspace() {
                   {storeManagedNote(sub?.manage_through)}
                 </div>
               )}
-              {!nativeShell && !storeSourced && !planInForce && SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && !resumeUnread && (
+              {!nativeShell && !storeSourced && !resumeRefused && SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && !resumeUnread && (
                 <>
                   {resumeCycles.map((c, i) => {
                     const ok = isPlanCheckoutable(currentPlan, c);
@@ -529,7 +545,7 @@ function SubscriptionBillingWorkspace() {
                   })}
                 </>
               )}
-              {!nativeShell && !storeSourced && !planInForce && resumePending && (
+              {!nativeShell && !storeSourced && !resumeRefused && resumePending && (
                 <div
                   data-testid="subscription-resume-billing-setup-pending"
                   className="text-[12px] text-equine-ink bg-equine-amber/10 border border-equine-amber/30 rounded-full px-4 py-2 inline-flex items-center gap-1.5"
@@ -759,7 +775,7 @@ function SubscriptionBillingWorkspace() {
         <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-store-managed-plan-note">
           {storeManagedNote(sub?.manage_through)}
         </p>
-      ) : planInForce ? (
+      ) : !openPlans.length && someRefused ? (
         // Lead, 14 Nov 2026: with a paid plan in force a second Checkout would bill both, so none is offered and
         // the server refuses one. True of today's code only: how a plan change should work is with the founder.
         <>
@@ -771,13 +787,21 @@ function SubscriptionBillingWorkspace() {
       ) : (
       <>
       <SectionEyebrow>Change plan</SectionEyebrow>
+      {someRefused && accountInForce && (
+        // Some plans are left out: the account they bill already has a plan in force. The rest can still be bought
+        // (a manager's own plans beside the barn's, or the barn's beside their own). The sentence is about the
+        // account this page shows, so it is said only when that is the one with the plan; a manager whose OWN
+        // plan is the one in force reads that plan in its own card, and their own tiers are simply not offered.
+        <p className="text-[13.5px] text-equine-inkMuted mb-3 max-w-2xl leading-relaxed" data-testid="subscription-plan-in-force-note">
+          {inForceNote}
+        </p>
+      )}
       <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed">
         Choosing a plan starts a Stripe Checkout. Six-month and annual cycles use the
         catalog price. Invited owner access stays separate from self-paid individual-owner memberships.
       </p>
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5" data-testid="subscription-plan-grid">
-        {plans
-          .filter((p) => p.tier_code !== "free")
+        {openPlans
           .map((plan) => (
             <PlanPickerCard
               key={plan.tier_code}

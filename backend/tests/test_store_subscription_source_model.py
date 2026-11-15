@@ -205,6 +205,15 @@ class _Coll:
     async def insert_one(self, doc):
         self.rows.append(dict(doc))
 
+    def find(self, query, projection=None):
+        # 15 Nov 2026: GET /subscriptions/me reads an account's rows to say whether a paid Stripe plan is in force.
+        rows = [{k: v for k, v in row.items() if k != "_id"} for row in self.rows if _matches(row, query)]
+
+        class _Cursor:
+            async def to_list(self, length=None):
+                return rows
+        return _Cursor()
+
     async def count_documents(self, query):
         return sum(1 for r in self.rows if _matches(r, query))
 

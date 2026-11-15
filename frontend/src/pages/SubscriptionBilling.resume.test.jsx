@@ -26,7 +26,7 @@ const NOT_SOLD = { tier_code: "individual_owner", name: "Individual Horse Owner"
 function serve(plan, status, tier = "individual_owner", inForce = false) {
   api.get.mockImplementation((path) => Promise.resolve({ data: path === "/billing/plans" ? (plan ? [plan] : [])
     : path === "/subscriptions/me"
-      ? { stripe_plan_in_force: inForce, subscription: { plan_tier_code: tier, status, billing_provider: "stripe", billing_cycle: "monthly" } }
+      ? { stripe_plan_in_force: inForce, plan_in_force_tiers: inForce ? [tier] : [], subscription: { plan_tier_code: tier, status, billing_provider: "stripe", billing_cycle: "monthly" } }
       : { plan_tier_code: tier, usage: {}, limits: {} } }));
 }
 
