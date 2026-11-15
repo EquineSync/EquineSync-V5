@@ -31,8 +31,8 @@ const TERMS_SECTIONS = [
   ]],
   ["4. Payments", [
     "Subscriptions, provider invoices, and barn invoices are processed by Stripe. Payouts to service providers, trainers, and barns go to their own Stripe Connected Accounts; EquineSync collects the platform fee shown at the time of the charge and does not hold your funds.",
-    "You can cancel an EquineSync subscription at any time. Cancelling stops it renewing: your plan keeps working until the end of the period already paid for, and the time left in that period is not refunded. A subscription bought through the App Store or Google Play is cancelled in that store, under its rules.",
-    "Refunds, voids, and credits follow the policy shown on the invoice or plan and are recorded in an audit trail.",
+    "You can cancel an EquineSync subscription at any time. Cancelling stops it renewing: your plan keeps working until the end of the period already paid for, and the time left in that period is not refunded. Deleting your account cancels a card plan at once, and the time left is not refunded either. A subscription bought through the App Store or Google Play is cancelled in that store, under its rules.",
+    "Other refunds, voids, and credits follow the policy shown on the invoice or plan and are recorded in an audit trail.",
   ]],
   ["5. Acceptable use", [
     "Do not use EquineSync to harm others, to access records you have not been granted, to send unsolicited messages, or to interfere with the service. We may suspend an account that does.",

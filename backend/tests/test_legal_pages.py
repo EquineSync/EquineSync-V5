@@ -144,5 +144,7 @@ def test_terms_payments_section_states_the_cancellation_rule():
     terms = page[page.index("const TERMS_SECTIONS"):page.index("const PRIVACY_SECTIONS")]
     payments = terms[terms.index('["4. Payments"'):terms.index('["5. Acceptable use"')]
     for needle in ("Cancelling stops it renewing", "keeps working until the end of the period already paid for",
-                   "the time left in that period is not refunded", "cancelled in that store, under its rules"):
+                   "the time left in that period is not refunded",
+                   "Deleting your account cancels a card plan at once, and the time left is not refunded either",
+                   "cancelled in that store, under its rules"):
         assert needle in payments, needle
