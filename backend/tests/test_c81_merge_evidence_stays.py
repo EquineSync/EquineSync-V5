@@ -113,5 +113,7 @@ def test_the_preview_names_the_evidence_that_stays(client, isolated_app_database
     for collection, fields in STAYING[:4]:
         db[collection].insert_one({"id": f"{collection}_row", "barn_id": BARN, "horse_id": "h_dup", **fields})
     preview = client.get("/api/horses/h_main/merge-preview?source_horse_id=h_dup", headers=_headers()).json()
-    assert preview["stays"] == {"training_event_results": 1, "rider_assessments": 1, "provider_visit_notes": 1,
-                                "planned_rides": 1}, preview
+    # The lead, 15 Nov 2026 (after #1505): provider visit notes reach anyone only through a share the owner side gave,
+    # so the preview never counts them for the person merging. They still stay on the old profile.
+    assert preview["stays"] == {"training_event_results": 1, "rider_assessments": 1, "planned_rides": 1}, preview
+    assert db.provider_visit_notes.find_one({"id": "provider_visit_notes_row"})["horse_id"] == "h_dup"
