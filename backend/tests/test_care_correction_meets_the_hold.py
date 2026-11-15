@@ -28,7 +28,7 @@ from routes.care_instruction_reviews import build_router as build_reviews_router
 from routes.care_task_corrections import build_router as build_corrections_router
 
 BARN = "barn_corr"
-USERS = {"mgr_c": "barn_manager", "groom_c": "groom"}
+USERS = {"mgr_c": "barn_manager", "groom_c": "groom", "groom_d": "groom"}
 
 
 def h(user):
@@ -79,11 +79,11 @@ def record(client, outcome, key, **extra):
     return client.post("/api/tasks/t_c/complete", headers=h("groom_c"), json=body)
 
 
-def as_groom(db, method, path, **kw):
-    """The correction and review routes as the groom, over the same real database."""
+def as_groom(db, method, path, *, uid="groom_c", **kw):
+    """The correction and review routes as this person (the groom by default), over the same real database."""
     async def go():
         mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
-        actor = {"id": "groom_c", "role": "groom", "barn_id": BARN, "full_name": "Groom_C"}
+        actor = {"id": uid, "role": USERS[uid], "barn_id": BARN, "full_name": uid.title()}
         app = FastAPI()
         app.include_router(build_corrections_router(db=mongo[db.name], get_current_user=lambda: dict(actor)), prefix="/api")
         app.include_router(build_reviews_router(db=mongo[db.name], get_current_user=lambda: dict(actor)), prefix="/api")
@@ -96,8 +96,8 @@ def as_groom(db, method, path, **kw):
     return asyncio.run(go())
 
 
-def correct(db, completion_id, outcome, key="fix-000001"):
-    return as_groom(db, "post", "/api/tasks/t_c/outcome-corrections",
+def correct(db, completion_id, outcome, key="fix-000001", uid="groom_c"):
+    return as_groom(db, "post", "/api/tasks/t_c/outcome-corrections", uid=uid,
                     json={"client_correction_id": key, "completion_id": completion_id, "outcome": outcome,
                           "reason": "I recorded the wrong outcome"})
 
@@ -138,9 +138,51 @@ def test_a_correction_to_partial_is_held_and_between_covered_or_uncovered_outcom
     assert status == 409 and body["detail"]["code"] == "instruction_review_required", body
     status, body = correct(db, cid, "issue", key="fix-000003")               # skipped to issue: neither covered
     assert status == 200, body
-    db.task_completions.update_one({"id": cid}, {"$set": {"outcome": "partial"}})   # as if partial had been recorded
-    status, body = correct(db, cid, "done", key="fix-000004")               # partial to done: both covered
-    assert status == 200, body
+
+
+def test_a_real_partial_corrected_to_done_is_held_and_writes_nothing(client, on, db):
+    """The lead, 15 Nov 2026: with outcomes on, a partial is a progress record and the task stays in progress, so
+    correcting it to done completes the task and meets the hold. Recorded through the API before the change."""
+    partial = record(client, "partial", "corr-part-0001")
+    assert partial.status_code == 200, partial.text
+    assert db.tasks.find_one({"id": "t_c"})["status"] == "in_progress"
+    change(client)                                                          # urgent, after the partial
+    status, body = correct(db, partial.json()["completion"]["id"], "done")
+    assert status == 409 and body["detail"]["code"] == "instruction_review_required", body
+    assert db.tasks.find_one({"id": "t_c"})["status"] == "in_progress"      # nothing settled
+    assert db[outcomes.CORRECTIONS].count_documents({}) == 0
+    assert db.task_events.count_documents({"event_type": outcomes.CORRECTED_EVENT}) == 0
+    assert db.audit_log.count_documents({"action": "care.task_outcome.corrected"}) == 0
+
+
+def test_done_corrected_to_partial_reopens_the_task_and_is_never_held(client, on, db):
+    done = record(client, "done", "corr-done-0101")                         # before any change: not held
+    assert done.status_code == 200, done.text
+    change(client)
+    status, body = correct(db, done.json()["completion"]["id"], "partial")
+    assert status == 200 and body["task_status"] == "in_progress", body
+
+
+def test_a_permission_refusal_comes_before_the_hold(client, on, db):
+    """Another groom, who is owed the urgent change themself, may not correct groom_c's record: 403, never 409."""
+    due = at(hours=-1)
+    db.tasks.insert_one({"id": "t_d", "tenant_id": "default", "barn_id": BARN, "category": "custom", "title": "Hay",
+                         "linked_horse_ids": ["h_c"], "assignee_user_id": "groom_d", "assignee_role": None,
+                         "scheduled_at": due, "window_start": due, "window_end": at(hours=2), "status": "scheduled",
+                         "priority": "standard", "created_at": at(days=-1), "updated_at": at(days=-1)})
+    change(client)
+    skipped = record(client, "skipped", "corr-skip-0101")
+    status, body = correct(db, skipped.json()["completion"]["id"], "done", uid="groom_d")
+    assert status == 403, body
+
+
+def test_a_lead_correcting_someone_elses_record_meets_their_own_hold_not_the_recorders(client, on, db):
+    """As complete_task does, the hold checks the person recording: a manager with no review owed corrects the groom's
+    skipped to done. The groom's own unread urgent change still holds the groom."""
+    change(client)
+    skipped = record(client, "skipped", "corr-skip-0102")
+    status, body = correct(db, skipped.json()["completion"]["id"], "done", uid="mgr_c")
+    assert status == 200 and body["task_status"] == "completed", body
 
 
 def test_a_correction_carries_no_device_time_so_it_is_held_even_for_an_outcome_recorded_before_the_change(client, on, db):
