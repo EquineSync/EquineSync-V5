@@ -449,7 +449,8 @@ def build_router(
                     {"id": student_id, "barn_id": barn_id},
                     {"$set": {"status": "guardian_pending", "updated_at": _iso(_now_utc())}},
                 )
-            invite = await db.invites.find_one({"id": existing["id"]}, RESPONSE_PROJECTION)
+            # As a new invitation reads: a held one's sends never read as held (core/invite_holds).
+            invite = invite_holds.public_invite(await db.invites.find_one({"id": existing["id"]}, RESPONSE_PROJECTION))
             await _audit_minor_event(
                 db=db,
                 action="student_guardian.invite_reused",
@@ -535,32 +536,36 @@ def build_router(
             await invite_holds.write_send(db.invites, {"id": invite["id"]}, send_id, {
                 "at": _iso(_now_utc()), "status": "unknown"})
 
-        out = None
+        out, pending = None, None
         if invite_holds.in_effect():
-            # As in routes/invites: the send entry and the answer are written before the address is read or mailed.
+            # As in routes/invites: the send entry and the answer are written before the address is read or mailed,
+            # and the send starts last.
             send_id = await invite_holds.open_send(db.invites, {"id": invite["id"]}, at=_iso(_now_utc()))
             out = invite_holds.public_invite(await db.invites.find_one({"id": invite["id"]}, RESPONSE_PROJECTION))
-            invite_holds.after_response(invite_holds.classify_and_send(
+            pending = invite_holds.classify_and_send(
                 db, email_l, partial(hold_guardian_invite, send_id), partial(send_guardian_invite_mail, send_id),
-                partial(record_unknown_guardian_invite, send_id)))
+                partial(record_unknown_guardian_invite, send_id))
             mail = {"status": invite_holds.SAVED, "dev": False}
         else:
             mail = await send_guardian_invite_mail()
-        await _audit_minor_event(
-            db=db,
-            action="student_guardian.invite_created",
-            user=user,
-            request=request,
-            student=student,
-            workflow=WORKFLOW_LESSON_READY,
-            guardian_links=await _active_guardian_links(db, barn_id, student_id),
-            resource_type="invite",
-            resource_id=invite["id"],
-        )
-        if out is None:
-            out = invite_holds.public_invite(await db.invites.find_one({"id": invite["id"]}, RESPONSE_PROJECTION))
-        if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
-            out["dev_accept_url"] = accept_url
+        try:
+            await _audit_minor_event(
+                db=db,
+                action="student_guardian.invite_created",
+                user=user,
+                request=request,
+                student=student,
+                workflow=WORKFLOW_LESSON_READY,
+                guardian_links=await _active_guardian_links(db, barn_id, student_id),
+                resource_type="invite",
+                resource_id=invite["id"],
+            )
+            if out is None:
+                out = invite_holds.public_invite(await db.invites.find_one({"id": invite["id"]}, RESPONSE_PROJECTION))
+            if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
+                out["dev_accept_url"] = accept_url
+        finally:
+            invite_holds.after_response(pending)
         return out
 
     @router.post("/{student_id}/guardian-links")

@@ -225,33 +225,36 @@ def build_router(
                                                    source={"kind": "invite", "id": invite["id"]})
                 return mail
 
-            out = None
+            out, pending = None, None
             if invite_holds.in_effect():
                 # C47 silent hold: the send entry and the answer are written before anything about this address is
                 # read or sent, so both are the same for every address in content and timing; the hold decision and
-                # the send run after it and settle that entry.
+                # the send start only once this handler has nothing left to do, and settle that entry.
                 send_id = await invite_holds.open_send(db.invites, invite_scope, at=_iso(_now_utc()))
                 out = invite_holds.public_invite(await db.invites.find_one(invite_scope, RESPONSE_PROJECTION))
-                invite_holds.after_response(invite_holds.classify_and_send(
+                pending = invite_holds.classify_and_send(
                     db, email_l, partial(hold_invitation, send_id), partial(send_accept_mail, send_id),
-                    partial(record_unknown_send, send_id)))
+                    partial(record_unknown_send, send_id))
                 mail = {"status": invite_holds.SAVED, "dev": False}   # no private link while the policy is on
             else:
                 mail = await send_accept_mail()
-            await track("invite.sent",
-                        {"invite_id": invite["id"], "role": body.role,
-                         "dev_mode": mail.get("dev", False)},
-                        user["id"])
-            if out is None:
-                out = invite_holds.public_invite(
-                    await db.invites.find_one(barn_filter(user, {"id": invite["id"]}), RESPONSE_PROJECTION))
-            if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
-                out["dev_accept_url"] = accept_url
-            await audit.record(
-                action="invite.created", user=user, request=request,
-                resource_type="invite", resource_id=invite["id"],
-                metadata={"role": body.role},
-            )
+            try:
+                await track("invite.sent",
+                            {"invite_id": invite["id"], "role": body.role,
+                             "dev_mode": mail.get("dev", False)},
+                            user["id"])
+                if out is None:
+                    out = invite_holds.public_invite(
+                        await db.invites.find_one(barn_filter(user, {"id": invite["id"]}), RESPONSE_PROJECTION))
+                if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
+                    out["dev_accept_url"] = accept_url
+                await audit.record(
+                    action="invite.created", user=user, request=request,
+                    resource_type="invite", resource_id=invite["id"],
+                    metadata={"role": body.role},
+                )
+            finally:
+                invite_holds.after_response(pending)   # last: the handler awaits nothing once the send has started
             return out
 
         @router.post("/{invite_id}/resend")
@@ -271,7 +274,7 @@ def build_router(
             claim = await outbound_invites.spend(db, actor=user, barn_id=inv.get("barn_id"), address=inv["email"],
                                                  kind="invite_resend")
             try:   # everything up to the mail: a failure here sent nothing, so the send is given back
-                await commands.cas_fields(db.invites, scope, inv, {"token_hash": token_hash,
+                await commands.cas_fields(db.invites, scope, invite_holds.without_settlement(inv), {"token_hash": token_hash,
                     "expires_at": _iso(expires_at), "updated_at": _iso(_now_utc())})
                 barn = await find_barn_doc(db, inv.get("barn_id", "primary"), {"_id": 0, "name": 1}) or {}
                 accept_url = f"{base_url_from_request(request)}/accept-invite?token={raw_token}"
@@ -316,26 +319,30 @@ def build_router(
                 await invite_holds.write_send(db.invites, scope, send_id, {
                     "at": _iso(_now_utc()), "status": "unknown", "resend": True})
 
-            out = None
+            out, pending = None, None
             if invite_holds.in_effect():
-                # C47 silent hold: as on create, the entry and the answer come first; every reminder re-decides the hold.
+                # C47 silent hold: as on create, the entry and the answer come first, and the send starts last; every
+                # reminder re-decides the hold.
                 send_id = await invite_holds.open_send(db.invites, scope, at=_iso(_now_utc()), resend=True)
                 out = invite_holds.public_invite(await db.invites.find_one(scope, RESPONSE_PROJECTION))
-                invite_holds.after_response(invite_holds.classify_and_send(
+                pending = invite_holds.classify_and_send(
                     db, inv["email"], partial(hold_reminder, send_id), partial(send_reminder_mail, send_id),
-                    partial(record_unknown_reminder, send_id)))
+                    partial(record_unknown_reminder, send_id))
                 mail = {"status": invite_holds.SAVED, "dev": False}
             else:
                 mail = await send_reminder_mail()
-            await track("invite.resent", {"invite_id": invite_id}, user["id"])
-            if out is None:
-                out = invite_holds.public_invite(await db.invites.find_one(scope, RESPONSE_PROJECTION))
-            if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
-                out["dev_accept_url"] = accept_url
-            await audit.record(
-                action="invite.resent", user=user, request=request,
-                resource_type="invite", resource_id=invite_id,
-            )
+            try:
+                await track("invite.resent", {"invite_id": invite_id}, user["id"])
+                if out is None:
+                    out = invite_holds.public_invite(await db.invites.find_one(scope, RESPONSE_PROJECTION))
+                if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
+                    out["dev_accept_url"] = accept_url
+                await audit.record(
+                    action="invite.resent", user=user, request=request,
+                    resource_type="invite", resource_id=invite_id,
+                )
+            finally:
+                invite_holds.after_response(pending)
             return out
 
         @router.post("/{invite_id}/revoke")
@@ -346,7 +353,7 @@ def build_router(
             if expected and commands.version(invite_holds.public_invite({k: v for k, v in current_invite.items() if k not in RESPONSE_PROJECTION})) != expected:
                 raise HTTPException(409, "The invitation changed before withdrawal.")
             res = await db.invites.update_one(
-                current_invite,
+                invite_holds.without_settlement(current_invite),   # a send settling meanwhile is not an edit
                 {"$set": {"status": "revoked",
                           "revoked_at": _iso(_now_utc()),
                           "revoked_by": user["full_name"]}},

@@ -206,3 +206,18 @@ test("an invitation the server reads as saved says Invitation saved, nothing abo
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Invitation saved"));
   expect(toast.success.mock.calls.flat().join(" ")).not.toMatch(/email/);
 });
+
+// CodeRabbit on #1516: with C47 on, a send runs after the answer, so a real failure only shows once it settles. The
+// list says so in words, and the page reads the list again shortly after each send.
+test("a pending invitation whose send really failed says Not delivered; a saved one says nothing", async () => {
+  mockUser = { id: "m1", role: "barn_manager", barn_id: "barn" };
+  api.get.mockImplementation(async url => ({ data: url.startsWith("/editor-sources/") ? {source_version:"v1"} : [
+    { id: "f1", email: "a@example.com", role: "horse_owner", status: "pending", created_at: "2026-11-15T10:00:00Z", sends: [{ status: "error" }] },
+    { id: "s1", email: "b@example.com", role: "horse_owner", status: "pending", created_at: "2026-11-15T10:00:00Z", sends: [{ status: "saved" }] },
+    { id: "a1", email: "c@example.com", role: "horse_owner", status: "accepted", created_at: "2026-11-15T10:00:00Z", sends: [{ status: "error" }] },
+  ] }));
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  expect(await screen.findByTestId("add-people-not-delivered-f1")).toHaveTextContent("Not delivered. Check the email address, then use Send again.");
+  expect(screen.queryByTestId("add-people-not-delivered-s1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("add-people-not-delivered-a1")).not.toBeInTheDocument();
+});

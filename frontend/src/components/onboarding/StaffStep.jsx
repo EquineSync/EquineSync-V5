@@ -12,6 +12,7 @@ import { inviteLimitWords, sendAgainNote, useRecheckAt } from "../../lib/sendAga
 import { CsvImportPanel } from "./RecordsStep";
 import useOperationalRecovery from "../../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
+import { useReloadAfterSend } from "../../lib/inviteSends";
 
 const ROLE_OPTIONS = [
   { v: "barn_manager",    l: "Barn Manager" },
@@ -51,6 +52,7 @@ const StaffStep = ({ onAnyChange }) => {
       const message = status === "saved" ? "Invitation saved." : `Invitation recorded. ${deliveryDescription(status)}`;
       if (["failed", "error", "dev_logged", "sandbox"].includes(status)) editor.setError(message); else toast.success(message);
       await Promise.all([loadRef.current?.(), usageRef.current?.()]);
+      reloadAfterSend();   // a send settles after the answer (C47): the list then shows a real failure
     },
   });
   const { capture, requestConfig } = editor;
@@ -62,6 +64,7 @@ const StaffStep = ({ onAnyChange }) => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [capture, requestConfig]);
   loadRef.current = load;
+  const reloadAfterSend = useReloadAfterSend(load);
   const loadUsage = useCallback(async () => {
     const current = capture();
     try { const r = await api.get("/billing/usage", requestConfig); if (current()) setUsage(r.data && !Array.isArray(r.data) ? r.data : null); }
@@ -83,6 +86,7 @@ const StaffStep = ({ onAnyChange }) => {
       toast.message(deliveryDescription(r.data.sends?.[r.data.sends.length - 1]?.status));
       setLastDevLink(r.data.dev_accept_url ? { url: r.data.dev_accept_url, email: r.data.email } : null);
       await load();
+      reloadAfterSend();
     } catch (err) { if (current()) editor.setError(inviteLimitWords(err) || "Reminder delivery could not be confirmed. Check the recipient before manually trying again."); }
     finally { if (current()) actionGate.current = false; }
   };

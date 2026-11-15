@@ -12,6 +12,7 @@ import { useAuth } from "../context/AuthContext";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { ADMIN_ROLES } from "../lib/permissions";
 import { sendAgainNote, useRecheckAt } from "../lib/sendAgainAfter";
+import { sendFailed, useReloadAfterSend } from "../lib/inviteSends";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
 const CLIENT_ROLES = [
@@ -41,12 +42,12 @@ export default function AddPeople() {
   // A completed action reads every editor's version before the list (the hook reads its own first), so neither base is
   // newer than the invitations shown: a change landing in between is refused, never acted on unseen.
   const editor = useWorkspaceEditor({ adapter: "workspace_invite", form, setForm, emptyForm: blank, label: "Invite a person",
-    onLock: () => setInvites([]), onSuccess: async result => { toast.success(result.mail_status === "saved" ? "Invitation saved" : `Invitation prepared · ${result.mail_status === "unknown" ? "email delivery not confirmed" : `email ${result.mail_status || "status unavailable"}`}`); await actionEditor.refreshSource(); await load(); },
+    onLock: () => setInvites([]), onSuccess: async result => { toast.success(result.mail_status === "saved" ? "Invitation saved" : `Invitation prepared · ${result.mail_status === "unknown" ? "email delivery not confirmed" : `email ${result.mail_status || "status unavailable"}`}`); await actionEditor.refreshSource(); await load(); reloadAfterSend(); },
     // A create refused before anything was written (R1: the daily invitation mail limit): the form is released with the
     // typed name and address kept, and both editors' versions and the list are read again so the next action works.
     onRejected: async () => { await editor.refreshSource(); await actionEditor.refreshSource(); await load(); } });
   const [actionForm, setActionForm] = useState({target_id:""});
-  const actionEditor = useWorkspaceEditor({ adapter: "workspace_invite_action", form: actionForm, setForm: setActionForm, emptyForm: {target_id:""}, label: "Invitation action", onSuccess: async () => { await editor.refreshSource(); await load(); },
+  const actionEditor = useWorkspaceEditor({ adapter: "workspace_invite_action", form: actionForm, setForm: setActionForm, emptyForm: {target_id:""}, label: "Invitation action", onSuccess: async () => { await editor.refreshSource(); await load(); reloadAfterSend(); },
     // Released (nothing was saved), usually because the list changed: read both editors' versions, then the list, so
     // the next action of either kind works from what is shown.
     onRejected: async () => { await actionEditor.refreshSource(); await editor.refreshSource(); await load(); } });
@@ -55,6 +56,7 @@ export default function AddPeople() {
 
   useRecheckAt(invites.map(inv => (inv.status === "pending" ? inv.mail_available_at : null)));
   const load = useCallback(async () => { const current = capture(); try { const r = await api.get("/invites", requestConfig); if(current()) setInvites(Array.isArray(r.data) ? r.data : []); } catch { if(current()) setInvites([]); } }, [capture, requestConfig]);
+  const reloadAfterSend = useReloadAfterSend(load);   // a send settles after the answer: show a real failure
   useEffect(() => { load(); }, [load]);
 
   const send = async e => {
@@ -114,6 +116,11 @@ export default function AddPeople() {
           <div key={inv.id} className="py-2.5 hairline flex items-center justify-between gap-3 flex-wrap" data-testid={`add-people-invite-${inv.id}`}>
             <div className="text-[13.5px] text-equine-platinum/85">
               {inv.full_name || inv.email} <span className="text-equine-platinum/55 text-[12.5px]">· {label(inv.role)} · {inv.email} · sent {fmtDate(inv.created_at)}{inv.invited_by_name ? ` by ${inv.invited_by_name}` : ""}</span>
+              {inv.status === "pending" && sendFailed(inv) && (
+                <div className="text-[12px] text-equine-lavender mt-0.5" data-testid={`add-people-not-delivered-${inv.id}`}>
+                  Not delivered. Check the email address, then use Send again.
+                </div>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <StatusPill tone={TONE[inv.status] || "neutral"}>{label(inv.status)}</StatusPill>

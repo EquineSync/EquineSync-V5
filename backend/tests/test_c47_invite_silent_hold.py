@@ -247,6 +247,11 @@ def test_the_guardian_invitation_route_holds_a_minors_address_through_the_real_a
     held, mailed = db.invites.find_one({"id": minor["id"]}), db.invites.find_one({"id": adult["id"]})
     assert held.get("held_for_guardian") is True and [s["status"] for s in held["sends"]] == ["held_for_guardian"]
     assert not mailed.get("held_for_guardian") and [s["status"] for s in mailed["sends"]] == ["dev_logged"]
+    # Asked again once both settled, the reused invitation reads alike too (CodeRabbit on #1516).
+    minor_again, adult_again = _alike(invite("minor-person@example.com"), invite(KNOWN))
+    assert minor_again["id"] == minor["id"] and adult_again["id"] == adult["id"]
+    assert "held_for_guardian" not in str(minor_again)
+    assert [s["status"] for s in minor_again["sends"]] == ["saved"]
 
 
 def test_every_row_has_its_one_send_before_the_answer_and_keeps_it_after():
@@ -291,4 +296,62 @@ def test_every_row_has_its_one_send_before_the_answer_and_keeps_it_after():
         adult = await db.invites.find_one({"email": "adult@example.com"})
         assert [s["status"] for s in teen["sends"]] == ["held_for_guardian"]   # settled in place: the truth stays
         assert [s["status"] for s in adult["sends"]] == ["sent"] and adult["sends"][0]["id"] == "m"
+    _world(check)
+
+
+def test_the_age_check_and_the_send_start_only_after_the_handler_is_done(monkeypatch):
+    """CodeRabbit on #1516: the send must not run while the handler is still awaiting analytics or the audit row."""
+    import asyncio
+
+    async def check(db):
+        import httpx
+        from fastapi import FastAPI
+        from routes import invites
+        started, seen_during_track = [], []
+        real = invite_holds.is_minor_address
+
+        async def spy(*a, **k):
+            started.append(True)
+            return await real(*a, **k)
+        monkeypatch.setattr(invite_holds, "is_minor_address", spy)
+
+        async def mailer_send(**_kwargs):
+            return {"status": "sent", "id": "m"}
+
+        async def track(*_a, **_k):
+            await asyncio.sleep(0.05)   # long enough for a task started earlier to have run
+            seen_during_track.append(len(started))
+        admin = {"id": "boss", "role": "barn_manager", "barn_id": BARN, "full_name": "Bo Ss"}
+        app = FastAPI()
+        app.include_router(invites.build_router(
+            db=db, get_current_user=lambda: admin, require_setup_role=lambda _u: None, roles=["rider"],
+            role_labels={"rider": "Rider"}, onboarding_steps=[], mailer_send=mailer_send, track=track,
+            base_url_from_request=lambda _r: "http://app.test", create_token=lambda *a, **k: "t", hash_pwd=lambda p: p,
+            verify_pwd=lambda *a: True, user_safe=lambda u: u, client_meta=lambda _r: {}, issue_refresh_token=None,
+            jwt_exp_hours=1, new_id=lambda: uuid.uuid4().hex, include_public=False), prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
+            made = await api.post("/api/invites", json={"email": "adult@example.com", "role": "rider", "full_name": "A"})
+            await invite_holds.drain()
+            again = await api.post(f"/api/invites/{made.json()['id']}/resend")
+            await invite_holds.drain()
+        assert made.status_code == again.status_code == 200
+        assert seen_during_track == [0, 1]   # during create none had started; during resend only the create's
+        assert len(started) == 2
+    _world(check)
+
+
+def test_a_settled_send_is_not_taken_for_an_edit_by_resend_or_revoke():
+    """CodeRabbit on #1516: a send settling between the read and the write changes only the send entries and the
+    hold flag, so the compare-and-set still matches the invitation."""
+    async def check(db):
+        row = {"id": "s1", "email": "adult@example.com", "role": "rider", "barn_id": BARN, "status": "pending",
+               "token_hash": "x", "sends": [{"send_id": "a", "status": invite_holds.QUEUED, invite_holds.MARKER: True}]}
+        await db.invites.insert_one(dict(row))
+        read = await db.invites.find_one({"id": "s1"})
+        await db.invites.update_one({"id": "s1"}, {"$set": {"sends.0.status": invite_holds.HELD, invite_holds.HELD: True}})
+        hit = await db.invites.update_one(invite_holds.without_settlement(read), {"$set": {"status": "revoked"}})
+        assert hit.matched_count == 1
+        await db.invites.update_one({"id": "s1"}, {"$set": {"role": "trainer"}})   # a real edit still conflicts
+        missed = await db.invites.update_one(invite_holds.without_settlement(read), {"$set": {"status": "pending"}})
+        assert missed.matched_count == 0
     _world(check)

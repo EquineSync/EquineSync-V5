@@ -121,8 +121,18 @@ async def classify_and_send(db: Any, email: str, hold: Any, send: Any, record_un
         raise
 
 
+def without_settlement(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A stored row as a compare-and-set predicate, less what a send settling after the answer writes (the send
+    entries and the hold flag), so that settlement is never taken for an edit of the invitation (CodeRabbit, #1516)."""
+    return {k: v for k, v in row.items() if k not in ("sends", HELD, "_id")}
+
+
 def after_response(coro: Any) -> None:
-    """Run the send once the response is on its way. The task is kept until it ends, and a failure is logged."""
+    """Start the send, called last in the handler (it awaits nothing after this, so the send runs once the response
+    is on its way). The task is kept until it ends, a failure is logged, and shutdown drains it (core/lifespan).
+    ``None``: nothing to send (the policy is off)."""
+    if coro is None:
+        return
     task = asyncio.get_running_loop().create_task(coro)
     _PENDING.add(task)
 
