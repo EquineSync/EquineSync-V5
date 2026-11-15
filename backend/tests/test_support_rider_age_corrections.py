@@ -477,3 +477,26 @@ def test_the_intent_keeps_the_old_age_and_whether_the_payer_was_unlinked(audit_r
         assert (intent["old_age"], intent["account_unlinked"]) == (15, True)
         assert (await _row(db))["account_user_id"] is None
     run_db(check)
+
+
+def test_a_guardian_withheld_during_the_correction_is_not_told_and_a_before_only_one_still_is(monkeypatch):
+    """CodeRabbit on #1512: those read before the change are checked again for withholding before the notice. A report
+    opened meanwhile about par-1 withholds them; par-2, whose link lapsed meanwhile but who is not withheld, is told."""
+    real = rider_ages.apply_support
+
+    async def meanwhile(db_, rider, change):
+        await db_.safeguarding_reports.insert_one({"id": "rep-1", "student_profile_id": "stu-1", "about_user_id": "par-1",
+                                                   "guardian_notice_exception": True, "status": "open"})
+        await db_.guardian_links.update_one({"id": "gl-2"}, {"$set": {"status": "revoked"}})
+        return await real(db_, rider, change)
+    monkeypatch.setattr(rider_ages, "apply_support", meanwhile)
+
+    async def check(db):
+        await _seed(db)
+        await db.users.insert_one({"id": "par-2", "role": "parent", "barn_id": "barn-1", "full_name": "Second Parent",
+                                   "account_status": "active"})
+        await db.guardian_links.insert_one(_link("gl-2", "par-2"))
+        assert (await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})).status_code == 200
+        told = {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)}
+        assert told == {"par-2"}
+    run_db(check)

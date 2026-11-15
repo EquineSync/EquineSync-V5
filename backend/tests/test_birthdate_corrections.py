@@ -501,3 +501,27 @@ def test_an_unknown_age_moved_to_adult_needs_the_evidence_note(on):
         resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON})
         assert resp.status_code == 422 and "evidence" in resp.json()["detail"]
     run_db(check)
+
+
+def test_a_guardian_withheld_during_the_correction_is_not_told_and_a_before_only_one_still_is(on, monkeypatch):
+    """CodeRabbit on #1512, the account route: those read before the change are checked again for withholding."""
+    from core import birthdate_corrections as core_corrections
+    real = core_corrections.apply
+
+    async def meanwhile(db_, target, change):
+        await db_.safeguarding_reports.insert_one({"id": "rep-1", "student_profile_id": "stu-1", "about_user_id": "par-1",
+                                                   "guardian_notice_exception": True, "status": "open"})
+        await db_.guardian_links.update_one({"id": "gl-4"}, {"$set": {"status": "revoked"}})
+        return await real(db_, target, change)
+    monkeypatch.setattr(core_corrections, "apply", meanwhile)
+
+    async def check(db):
+        await _seed(db)
+        await db.users.insert_one({"id": "par-3", "role": "parent", "barn_id": "barn-1", "full_name": "Third Parent",
+                                   "account_status": "active"})
+        await db.guardian_links.insert_one(_link("gl-4", "par-3"))
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
+        assert resp.status_code == 200, resp.text
+        told = {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)}
+        assert told == {"kid-1", "par-3"}
+    run_db(check)

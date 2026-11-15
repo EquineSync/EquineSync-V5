@@ -404,6 +404,16 @@ async def tell_after_support(db, rider: Dict[str, Any], change: Dict[str, Any], 
         failed = True
         logger.exception("support's rider age correction: guardians of %s after the change not read", rider.get("id"))
     guardians = list(dict.fromkeys([*guardians_before, *after]))
+    # Those read before the change are checked again for withholding now (CodeRabbit on #1512): a protected report
+    # opened during the correction withholds them. If that read fails, only those just read (already checked) are told.
+    try:
+        from core import birthdate_corrections
+        withheld_now = await birthdate_corrections.withheld_guardians(db, await profile_ids_for_rider(db, after_row))
+        guardians = [g for g in guardians if g not in withheld_now]
+    except Exception:
+        failed = True
+        logger.exception("support's rider age correction: withholding for %s not read again", rider.get("id"))
+        guardians = [g for g in guardians if g in after]
     try:
         told = await tell_guardians(db, after_row, guardians, new_status=change["minor_status"],
                                     corrected_by=corrected_by, by_support=True, disagree=disagree)

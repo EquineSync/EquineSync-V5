@@ -252,6 +252,16 @@ async def guardians_who_may_be_told(db, target: Dict[str, Any]) -> List[str]:
     return await guardians_for_profile_ids(db, await linked_profile_ids(db, target), exclude=str(target.get("id") or ""))
 
 
+async def withheld_guardians(db, profile_ids: List[str]) -> set:
+    """Every guardian withheld for ANY of these profiles (an open protected report, HLF-115). One person's profiles, so
+    one withheld set. A failed read raises."""
+    from core.safeguarding import guardian_notice_exceptions
+    withheld: set = set()
+    for profile_id in profile_ids:
+        withheld |= set(await guardian_notice_exceptions(db, profile_id))
+    return withheld
+
+
 async def guardians_for_profile_ids(db, profile_ids: List[str], *, exclude: str = "") -> List[str]:
     """The guardians who stand for these student profiles, each checked as guardians_who_may_be_told checks them (also
     used by core/barn_age_corrections for a rider record). The profiles are one person's, so a guardian withheld for ANY
@@ -260,12 +270,9 @@ async def guardians_for_profile_ids(db, profile_ids: List[str], *, exclude: str 
     from core.care_item_instructions import guardian_stands_for_minor
     from core.minor_communication import without_terminated_principals
     from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION
-    from core.safeguarding import guardian_notice_exceptions
     uid = exclude
     out: List[str] = []
-    withheld: set = set()
-    for profile_id in profile_ids:
-        withheld |= set(await guardian_notice_exceptions(db, profile_id))
+    withheld = await withheld_guardians(db, profile_ids)
     for profile_id in profile_ids:
         links = await db[GUARDIAN_LINK_COLLECTION].find(
             {"student_profile_id": profile_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 0, "guardian_user_id": 1}).to_list(50)
@@ -320,10 +327,7 @@ async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_
         copied = {str(r["user_id"]) for r in rows}
         # The writer routes through one profile and checks withholding for that one alone; the account's profiles are
         # one person's, so a copy to a guardian withheld for ANY of them is dropped (the lead's review of #1512).
-        from core.safeguarding import guardian_notice_exceptions
-        withheld: set = set()
-        for profile_id in await linked_profile_ids(db, target):
-            withheld |= set(await guardian_notice_exceptions(db, profile_id))
+        withheld = await withheld_guardians(db, await linked_profile_ids(db, target))
         dropped = sorted(copied & withheld)
         if dropped:
             await db.notifications.delete_many({"guardian_copy_for": holder["user_id"], "user_id": {"$in": dropped},
@@ -334,7 +338,15 @@ async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_
         told += len(copied)
         guardians_told += len(copied)
     after = await guardians_who_may_be_told(db, {**target, **change})
-    for guardian_id in dict.fromkeys([*guardians_before, *after]):
+    # Those read before the change are checked again for withholding now (CodeRabbit on #1512): a protected report
+    # opened during the correction withholds them. If that read fails, only those just read (already checked) are told.
+    try:
+        withheld_now = await withheld_guardians(db, await linked_profile_ids(db, {**target, **change}))
+        recipients = [g for g in dict.fromkeys([*guardians_before, *after]) if g not in withheld_now]
+    except Exception:
+        logger.exception("withholding for %s not read again after a birthdate correction", target.get("id"))
+        recipients = list(dict.fromkeys(after))
+    for guardian_id in recipients:
         if guardian_id in copied:
             continue
         from core import adulthood
