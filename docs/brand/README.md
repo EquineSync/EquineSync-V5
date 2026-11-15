@@ -179,7 +179,7 @@ type floors (24px wordmark, 14px tagline) are the brand guide's minimums, not me
   larger the mark, the more of each line is core.
 - **Why the floor exists:** below it the lines are thinner than a pixel and the circuit
   lines blend into the background. With the horse 24px tall, the worst offset shows the
-  on-dark circuits at 2.37:1 and the on-light ones at 2.26:1.
+  on-dark circuits at 2.37:1 and the on-light ones at 2.51:1.
 - **Junctions don't count:** where a circuit line meets the outline, a few smoothed pixels
   mix the two colours into neither. Those belong to the junction, so the sweep judges only
   the version's own ink colours.
@@ -237,7 +237,7 @@ python scripts/brand_logo_contrast.py file --manifest docs/brand/kit/contrast.js
 
 | File | Background | Inks (ratio) | Lowest |
 |---|---|---|---|
-| `social/avatar-medallion.svg` | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88), #C5BDD6 (8.23), #9286B3 (4.45), #9387B4 (4.51), #C4BCD5 (8.14), #C3BBD5 (8.07), #9488B4 (4.56), #C2BAD4 (7.98), #9589B5 (4.62), 126 more under 1% each (lowest 4.49) | **3.88:1** |
+| `social/avatar-medallion.svg` | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88), #C5BDD6 (8.23), #9286B3 (4.45), #C4BCD5 (8.14), #9387B4 (4.51), #C3BBD5 (8.07), #9488B4 (4.56), #C2BAD4 (7.98), #9589B5 (4.62), 126 more under 1% each (lowest 4.49) | **3.88:1** |
 | `social/avatar-lilac.svg` | `#B8AECF` | #232734 (7.08) | **7.08:1** |
 | `social/linkedin-cover-1584x396.svg` | `#232734`, its gradient tile `#272B3D`–`#2A3147` under the ink | #F7F8FA (12.49), #B8AECF (6.31), #BCC9D6 (7.65) | **6.31:1** |
 | `social/linkedin-company-cover-1128x191.svg` | `#232734`, its gradient tile `#252A3A`–`#2C324A` under the ink | #F7F8FA (12.47), #B8AECF (6.30), #BCC9D6 (7.49) | **6.30:1** |
@@ -342,14 +342,16 @@ down.
   stair-stepped pixels, and a plain trace kept the steps as small bumps and the connector
   rings as octagons. Each traced line is sampled finely; every stretch that bends gently is
   smoothed along its length (4px for the outline, 2px for the circuits), fading in from each
-  end so it meets its neighbours without a kink. Every stretch that bends tightly (more than
-  30° within 3px either side: the ground line's square ends, where the legs meet the ground,
-  the knee and fetlocks, the muzzle, the ear and tail tips, the ends of the circuit dashes)
-  keeps its traced shape, so those match the plain trace. Each line is then one continuous
-  curve, rendered at 8× and traced once more, so the master's curves are compact (smaller than
-  a plain trace) and meet without kinks. Small closed rings (a connector's hole) are smoothed
+  end so it meets its neighbours without a kink. Every stretch that bends tightly keeps its
+  traced shape, so it matches the plain trace: on the outline, more than 12° within 3px either
+  side (the ground line's square ends, where the legs meet the ground, the knee, hock and
+  fetlocks, the nose and muzzle, the poll, the ear and tail tips; the gentle stretches, where
+  the steps were, turn at most about 9°), and on the circuits more than 30° (the ends of the
+  dashes; the connector rings' outer arcs turn less and are smoothed). Each line is then one
+  continuous curve, rendered at 8× and traced once more, so the master's curves are compact
+  (smaller than a plain trace) and meet without kinks. Small closed rings (a connector's hole) are smoothed
   whole.
-- **It still matches that PNG** when drawn at 1×: the outline at IoU 0.979 with an ink ratio
+- **It still matches that PNG** when drawn at 1×: the outline at IoU 0.983 with an ink ratio
   of 1.002, so the stroke weight is unchanged (a plain trace scored 0.994; the difference is
   mostly the PNG's steps, which are no longer copied, and partly the gentle curves'
   slight shift as they are smoothed). The circuit lines match at IoU 0.972, ink

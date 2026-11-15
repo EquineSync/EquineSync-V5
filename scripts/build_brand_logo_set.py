@@ -129,13 +129,18 @@ ONE_COLOUR_SWEEP = {"eucalyptus-mist-on-deep-eucalyptus"}
 # therefore sampled finely, smoothed along its length with potrace's corners pinned, and
 # refitted as cubic curves. Strengths are in source pixels, chosen by eye at 6x.
 OUTLINE_SMOOTHING, CIRCUIT_SMOOTHING = 4.0, 2.0
+# A stretch that turns more than this many degrees within _TIGHT_SPAN either side keeps its
+# traced shape. Measured on the trace: the outline's gentle stretches (the back, the chest)
+# turn at most 8.6 degrees, its small bends (fetlock, nose, muzzle, hock, knee, poll) 14 to 29.
+# The circuits keep 30: their dash ends are kept, their connector rings' arcs are smoothed.
+OUTLINE_TIGHT, CIRCUIT_TIGHT = 12.0, 30.0
 _STEP, _KNOT = 0.25, 2.5  # sampling step and refitted point spacing, source pixels
 _JOIN_KNOT = 1.0  # point spacing of a line with kept stretches, the same for every stretch
-# Tight bends keep their traced shape (see _tight): a stretch turning more than _TIGHT degrees
+# Tight bends keep their traced shape (see _tight): a stretch turning more than the layer's limit
 # within _TIGHT_SPAN either side. A ring shorter than _MIN_CORNER_LOOP (a connector's hole) is
 # smoothed whole. A gentle run shorter than _MIN_SMOOTH_RUN is left as traced too: stair-step
 # bumps only show on long shallow edges.
-_TIGHT, _TIGHT_SPAN, _MIN_CORNER_LOOP = 30.0, 3.0, 30.0  # degrees, source pixels, source pixels
+_TIGHT_SPAN, _MIN_CORNER_LOOP = 3.0, 30.0  # source pixels
 _MIN_SMOOTH_RUN = 12.0  # source pixels
 
 
@@ -184,9 +189,9 @@ def _through(points, closed):
     return out
 
 
-def _tight(ring):
+def _tight(ring, limit):
     """Which samples of a closed, evenly sampled ring lie where the line bends tightly: it
-    turns more than _TIGHT degrees between _TIGHT_SPAN before and after a sample, widened by
+    turns more than `limit` degrees between _TIGHT_SPAN before and after a sample, widened by
     _TIGHT_SPAN either side. Those stretches (ends, corners, hooves, the ear and nose, the
     tail's tip) keep their traced shape; only the gentle stretches between them, where the
     approved PNG's stair steps show as bumps, are smoothed. Found from the shape itself, so
@@ -198,14 +203,14 @@ def _tight(ring):
     w = max(2, round(_TIGHT_SPAN / _STEP))
     before, after = ring - np.roll(ring, w, axis=0), np.roll(ring, -w, axis=0) - ring
     cos = (before * after).sum(1) / (np.linalg.norm(before, axis=1) * np.linalg.norm(after, axis=1) + 1e-12)
-    tight = np.degrees(np.arccos(np.clip(cos, -1, 1))) > _TIGHT
+    tight = np.degrees(np.arccos(np.clip(cos, -1, 1))) > limit
     widened = np.zeros(n, bool)
     for shift in range(-w, w + 1):
         widened |= np.roll(tight, shift)
     return widened
 
 
-def smooth_contour(curve, scale, sigma):
+def smooth_contour(curve, scale, sigma, tight):
     """One potrace curve as a smoothed closed path, in source pixels."""
     import numpy as np
 
@@ -225,7 +230,7 @@ def smooth_contour(curve, scale, sigma):
             pts.append(_bezier(p0, c1, c2, end, n))
         p0 = end
     ring = _resample(np.vstack(pts), _STEP, True)
-    keep = _tight(ring)
+    keep = _tight(ring, tight)
     if not keep.any():
         knots = _resample(_gauss(ring, sigma / _STEP, True), _KNOT, True)
         return f"M{knots[0][0]:.2f},{knots[0][1]:.2f}" + "".join(_through(knots, True)) + "Z"
@@ -294,7 +299,7 @@ def trace(_args) -> int:
     is_circuit = np.abs(rgb - [0xB8, 0xAE, 0xCF]).sum(-1) < 6
     scale = 4
 
-    def to_path(mask, blur, sigma):
+    def to_path(mask, blur, sigma, tight):
         big = Image.fromarray((np.clip(mask, 0, 1) * 255).astype("uint8"))
         big = big.resize((image.width * scale, image.height * scale), Image.LANCZOS)
         big = big.filter(ImageFilter.GaussianBlur(scale * blur))
@@ -302,7 +307,7 @@ def trace(_args) -> int:
         # potracer traces False pixels, so pass the inverse of the ink.
         curves = potrace.Bitmap(~ink).trace(turdsize=scale * scale * 6, alphamax=1.0,
                                             opticurve=True, opttolerance=0.4)
-        return [smooth_contour(curve, scale, sigma) for curve in curves]
+        return [smooth_contour(curve, scale, sigma, tight) for curve in curves]
 
     def raster(d):
         svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {image.width} {image.height}" '
@@ -310,9 +315,10 @@ def trace(_args) -> int:
         return np.asarray(Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).getchannel("A")) >= 128
 
     # The outline has stair-stepped edges, so it gets more smoothing than the circuits.
-    outline = "".join(to_path(alpha * is_outline, 1.3, OUTLINE_SMOOTHING))
+    outline = "".join(to_path(alpha * is_outline, 1.3, OUTLINE_SMOOTHING, OUTLINE_TIGHT))
     # Pixels under 25% opacity are a faint glow, not circuit lines.
-    circuit_parts = to_path(np.where(alpha >= 0.25, alpha, 0) * is_circuit / CIRCUIT_OPACITY, 0.6, CIRCUIT_SMOOTHING)
+    circuit_parts = to_path(np.where(alpha >= 0.25, alpha, 0) * is_circuit / CIRCUIT_OPACITY, 0.6,
+                            CIRCUIT_SMOOTHING, CIRCUIT_TIGHT)
     # Drop the thin lilac rim the PNG has around the outline: circuit pieces lying
     # almost wholly within 2px of the outline.
     near_outline = np.asarray(Image.fromarray(raster(outline).astype("uint8") * 255).filter(ImageFilter.MaxFilter(5))) > 0
