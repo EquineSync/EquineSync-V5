@@ -238,8 +238,57 @@ def test_the_guardian_invitation_route_holds_a_minors_address_through_the_real_a
     assert minor["sends"] == adult["sends"] == [{"status": "saved"}]
     assert "dev_accept_url" not in minor and "dev_accept_url" not in adult   # no private link while the policy is on
     deadline = time.time() + 10
-    while time.time() < deadline and not all((db.invites.find_one({"id": r["id"]}) or {}).get("sends") for r in (minor, adult)):
+
+    def settled(row_id):   # the entry written before the answer has been settled by the task after it
+        sends = (db.invites.find_one({"id": row_id}) or {}).get("sends") or []
+        return bool(sends) and all(s.get("status") != invite_holds.QUEUED for s in sends)
+    while time.time() < deadline and not all(settled(r["id"]) for r in (minor, adult)):
         time.sleep(0.1)
     held, mailed = db.invites.find_one({"id": minor["id"]}), db.invites.find_one({"id": adult["id"]})
     assert held.get("held_for_guardian") is True and [s["status"] for s in held["sends"]] == ["held_for_guardian"]
     assert not mailed.get("held_for_guardian") and [s["status"] for s in mailed["sends"]] == ["dev_logged"]
+
+
+def test_every_row_has_its_one_send_before_the_answer_and_keeps_it_after():
+    """When a row's send appears, and how many it has, must not depend on the address (second review of #1516): the
+    entry is written before the answer for every address, and the task after it settles that entry, never adds one."""
+    import asyncio
+
+    async def check(db):
+        import httpx
+        from fastapi import FastAPI
+        from routes import invites
+        provider = asyncio.Event()
+        sent = []
+
+        async def slow(**kwargs):   # the provider has not answered yet
+            await provider.wait()
+            sent.append(kwargs)
+            return {"status": "sent", "id": "m"}
+
+        async def track(*_a, **_k):
+            return None
+        admin = {"id": "boss", "role": "barn_manager", "barn_id": BARN, "full_name": "Bo Ss"}
+        app = FastAPI()
+        app.include_router(invites.build_router(
+            db=db, get_current_user=lambda: admin, require_setup_role=lambda _u: None, roles=["rider"],
+            role_labels={"rider": "Rider"}, onboarding_steps=[], mailer_send=slow, track=track,
+            base_url_from_request=lambda _r: "http://app.test", create_token=lambda *a, **k: "t", hash_pwd=lambda p: p,
+            verify_pwd=lambda *a: True, user_safe=lambda u: u, client_meta=lambda _r: {}, issue_refresh_token=None,
+            jwt_exp_hours=1, new_id=lambda: uuid.uuid4().hex, include_public=False), prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
+            for email in ("teen@example.com", "adult@example.com"):
+                made = await api.post("/api/invites", json={"email": email, "role": "rider", "full_name": "Tia Rider"})
+                assert made.status_code == 200, made.text
+            await asyncio.sleep(0.05)   # the minor's hold has had time to land; the adult's provider is still out
+            during = {r["email"]: r["sends"] for r in (await api.get("/api/invites")).json()}
+            provider.set()
+            await invite_holds.drain()
+            after = {r["email"]: r["sends"] for r in (await api.get("/api/invites")).json()}
+        assert during["teen@example.com"] == during["adult@example.com"] == [{"status": "saved"}]
+        assert after["teen@example.com"] == after["adult@example.com"] == [{"status": "saved"}]
+        teen = await db.invites.find_one({"email": "teen@example.com"})
+        adult = await db.invites.find_one({"email": "adult@example.com"})
+        assert [s["status"] for s in teen["sends"]] == ["held_for_guardian"]   # settled in place: the truth stays
+        assert [s["status"] for s in adult["sends"]] == ["sent"] and adult["sends"][0]["id"] == "m"
+    _world(check)

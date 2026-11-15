@@ -12,6 +12,7 @@ import hashlib
 import os
 import secrets
 from datetime import datetime, timezone, timedelta
+from functools import partial
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -496,7 +497,7 @@ def build_router(
         except BaseException:
             await outbound_invites.release(db, claim)
             raise
-        async def send_guardian_invite_mail() -> Dict[str, Any]:
+        async def send_guardian_invite_mail(send_id: Optional[str] = None) -> Dict[str, Any]:
             mail = await mailer_send(
                 to=email_l,
                 subject="You're invited to join EquineSync as a guardian",
@@ -513,37 +514,35 @@ def build_router(
             )
             if mail.get("status") == "error":
                 await outbound_invites.release(db, claim)
-            await db.invites.update_one(
-                {"id": invite["id"]},
-                {"$push": {"sends": {"at": _iso(_now_utc()), "status": mail.get("status"), "id": mail.get("id"),
-                                     **invite_holds.send_marker()}}},
-            )
+            await invite_holds.write_send(db.invites, {"id": invite["id"]}, send_id, {
+                "at": _iso(_now_utc()), "status": mail.get("status"), "id": mail.get("id")})
             if mail.get("status") != "error":   # R1: a refused send was given back; its guardian copies would go uncounted
                 from core.minor_communication import tell_guardians_of_invite
                 await tell_guardians_of_invite(db, email=email_l, barn_name="EquineSync", send=mailer_send,
                                                source={"kind": "guardian_invite", "id": invite["id"]})
             return mail
 
-        async def hold_guardian_invite() -> None:
+        async def hold_guardian_invite(send_id: Optional[str] = None) -> None:
             """C47 silent hold (core/invite_holds): no invitation goes to a minor's address, this one included."""
-            await db.invites.update_one({"id": invite["id"]}, {
-                "$set": {invite_holds.HELD: True},
-                "$push": {"sends": {"at": _iso(_now_utc()), "status": invite_holds.HELD, **invite_holds.send_marker()}}})
+            await invite_holds.write_send(db.invites, {"id": invite["id"]}, send_id, {
+                "at": _iso(_now_utc()), "status": invite_holds.HELD},
+                also_set={invite_holds.HELD: True})
             from core.minor_communication import tell_guardians_of_invite
             await tell_guardians_of_invite(db, email=email_l, barn_name="EquineSync", send=mailer_send,
                                            source={"kind": "guardian_invite", "id": invite["id"]}, held=True)
 
-        async def record_unknown_guardian_invite() -> None:
-            await db.invites.update_one({"id": invite["id"]}, {"$push": {"sends": {
-                "at": _iso(_now_utc()), "status": "unknown", **invite_holds.send_marker()}}})
+        async def record_unknown_guardian_invite(send_id: Optional[str] = None) -> None:
+            await invite_holds.write_send(db.invites, {"id": invite["id"]}, send_id, {
+                "at": _iso(_now_utc()), "status": "unknown"})
 
         out = None
         if invite_holds.in_effect():
-            # As in routes/invites: the answer is built before the address is read or mailed.
-            out = invite_holds.public_invite(await db.invites.find_one({"id": invite["id"]}, RESPONSE_PROJECTION),
-                                             answered_now=True)
+            # As in routes/invites: the send entry and the answer are written before the address is read or mailed.
+            send_id = await invite_holds.open_send(db.invites, {"id": invite["id"]}, at=_iso(_now_utc()))
+            out = invite_holds.public_invite(await db.invites.find_one({"id": invite["id"]}, RESPONSE_PROJECTION))
             invite_holds.after_response(invite_holds.classify_and_send(
-                db, email_l, hold_guardian_invite, send_guardian_invite_mail, record_unknown_guardian_invite))
+                db, email_l, partial(hold_guardian_invite, send_id), partial(send_guardian_invite_mail, send_id),
+                partial(record_unknown_guardian_invite, send_id)))
             mail = {"status": invite_holds.SAVED, "dev": False}
         else:
             mail = await send_guardian_invite_mail()

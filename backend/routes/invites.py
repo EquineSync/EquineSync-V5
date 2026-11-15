@@ -10,6 +10,7 @@ import hashlib
 import os
 import secrets
 from datetime import datetime, timezone, timedelta
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -183,21 +184,23 @@ def build_router(
 
             accept_url = f"{base_url_from_request(request)}/accept-invite?token={raw_token}"
 
-            async def hold_invitation() -> None:
+            invite_scope = barn_filter(user, {"id": invite["id"]})
+
+            async def hold_invitation(send_id: Optional[str] = None) -> None:
                 """C47: a minor's address gets no accept mail; its claim stays spent, as a send's does
                 (core/invite_holds). The guardians get the link-free notice."""
-                await db.invites.update_one(barn_filter(user, {"id": invite["id"]}), {
-                    "$set": {invite_holds.HELD: True},
-                    "$push": {"sends": {"at": _iso(_now_utc()), "status": invite_holds.HELD, **invite_holds.send_marker()}}})
+                await invite_holds.write_send(db.invites, invite_scope, send_id, {
+                    "at": _iso(_now_utc()), "status": invite_holds.HELD},
+                    also_set={invite_holds.HELD: True})
                 from core.minor_communication import tell_guardians_of_invite
                 await tell_guardians_of_invite(db, email=email_l, barn_name=barn.get("name") or "EquineSync",
                                                send=mailer_send, source={"kind": "invite", "id": invite["id"]}, held=True)
 
-            async def record_unknown_send() -> None:
-                await db.invites.update_one(barn_filter(user, {"id": invite["id"]}), {
-                    "$push": {"sends": {"at": _iso(_now_utc()), "status": "unknown", **invite_holds.send_marker()}}})
+            async def record_unknown_send(send_id: Optional[str] = None) -> None:
+                await invite_holds.write_send(db.invites, invite_scope, send_id, {
+                    "at": _iso(_now_utc()), "status": "unknown"})
 
-            async def send_accept_mail() -> Dict[str, Any]:
+            async def send_accept_mail(send_id: Optional[str] = None) -> Dict[str, Any]:
                 mail = await mailer_send(
                     to=email_l,
                     subject=f"You're invited to {barn.get('name') or 'EquineSync'}",
@@ -214,13 +217,8 @@ def build_router(
                 )
                 if mail.get("status") == "error":
                     await outbound_invites.release(db, claim)   # the provider refused it: nothing went, nothing counts
-                await db.invites.update_one(
-                    barn_filter(user, {"id": invite["id"]}),
-                    {"$push": {"sends": {"at": _iso(_now_utc()),
-                                          "status": mail.get("status"),
-                                          "id": mail.get("id"),
-                                          **invite_holds.send_marker()}}},
-                )
+                await invite_holds.write_send(db.invites, invite_scope, send_id, {
+                    "at": _iso(_now_utc()), "status": mail.get("status"), "id": mail.get("id")})
                 if mail.get("status") != "error":   # R1: a refused send was given back; its guardian copies would go uncounted
                     from core.minor_communication import tell_guardians_of_invite
                     await tell_guardians_of_invite(db, email=email_l, barn_name=barn.get("name") or "EquineSync", send=mailer_send,
@@ -229,12 +227,14 @@ def build_router(
 
             out = None
             if invite_holds.in_effect():
-                # C47 silent hold: the answer is built before anything about this address is read or sent, so it is
-                # the same for every address in status, body and timing; the hold decision and the send run after it.
-                out = invite_holds.public_invite(
-                    await db.invites.find_one(barn_filter(user, {"id": invite["id"]}), RESPONSE_PROJECTION), answered_now=True)
+                # C47 silent hold: the send entry and the answer are written before anything about this address is
+                # read or sent, so both are the same for every address in content and timing; the hold decision and
+                # the send run after it and settle that entry.
+                send_id = await invite_holds.open_send(db.invites, invite_scope, at=_iso(_now_utc()))
+                out = invite_holds.public_invite(await db.invites.find_one(invite_scope, RESPONSE_PROJECTION))
                 invite_holds.after_response(invite_holds.classify_and_send(
-                    db, email_l, hold_invitation, send_accept_mail, record_unknown_send))
+                    db, email_l, partial(hold_invitation, send_id), partial(send_accept_mail, send_id),
+                    partial(record_unknown_send, send_id)))
                 mail = {"status": invite_holds.SAVED, "dev": False}   # no private link while the policy is on
             else:
                 mail = await send_accept_mail()
@@ -278,7 +278,7 @@ def build_router(
             except BaseException:
                 await outbound_invites.release(db, claim)
                 raise
-            async def send_reminder_mail() -> Dict[str, Any]:
+            async def send_reminder_mail(send_id: Optional[str] = None) -> Dict[str, Any]:
                 mail = await mailer_send(
                     to=inv["email"],
                     subject=f"Reminder: your invitation to {barn.get('name') or 'EquineSync'}",
@@ -295,40 +295,35 @@ def build_router(
                 )
                 if mail.get("status") == "error":
                     await outbound_invites.release(db, claim)
-                await db.invites.update_one(
-                    scope,
-                    {"$push": {"sends": {"at": _iso(_now_utc()),
-                                          "status": mail.get("status"),
-                                          "id": mail.get("id"),
-                                          "resend": True,
-                                          **invite_holds.send_marker()}}},
-                )
+                await invite_holds.write_send(db.invites, scope, send_id, {
+                    "at": _iso(_now_utc()), "status": mail.get("status"), "id": mail.get("id"), "resend": True})
                 if mail.get("status") != "error":   # R1: as on create
                     from core.minor_communication import tell_guardians_of_invite
                     await tell_guardians_of_invite(db, email=inv["email"], barn_name=barn.get("name") or "EquineSync", send=mailer_send,
                                                    source={"kind": "invite", "id": invite_id})
                 return mail
 
-            async def hold_reminder() -> None:
+            async def hold_reminder(send_id: Optional[str] = None) -> None:
                 """As on create: a held invitation's reminder sends no accept mail; its claim stays spent."""
-                await db.invites.update_one(scope, {
-                    "$set": {invite_holds.HELD: True},
-                    "$push": {"sends": {"at": _iso(_now_utc()), "status": invite_holds.HELD, "resend": True,
-                                        **invite_holds.send_marker()}}})
+                await invite_holds.write_send(db.invites, scope, send_id, {
+                    "at": _iso(_now_utc()), "status": invite_holds.HELD, "resend": True},
+                    also_set={invite_holds.HELD: True})
                 from core.minor_communication import tell_guardians_of_invite
                 await tell_guardians_of_invite(db, email=inv["email"], barn_name=barn.get("name") or "EquineSync",
                                                send=mailer_send, source={"kind": "invite", "id": invite_id}, held=True)
 
-            async def record_unknown_reminder() -> None:
-                await db.invites.update_one(scope, {"$push": {"sends": {
-                    "at": _iso(_now_utc()), "status": "unknown", "resend": True, **invite_holds.send_marker()}}})
+            async def record_unknown_reminder(send_id: Optional[str] = None) -> None:
+                await invite_holds.write_send(db.invites, scope, send_id, {
+                    "at": _iso(_now_utc()), "status": "unknown", "resend": True})
 
             out = None
             if invite_holds.in_effect():
-                # C47 silent hold: as on create, the answer comes first; every reminder re-decides the hold.
-                out = invite_holds.public_invite(await db.invites.find_one(scope, RESPONSE_PROJECTION), answered_now="resend")
+                # C47 silent hold: as on create, the entry and the answer come first; every reminder re-decides the hold.
+                send_id = await invite_holds.open_send(db.invites, scope, at=_iso(_now_utc()), resend=True)
+                out = invite_holds.public_invite(await db.invites.find_one(scope, RESPONSE_PROJECTION))
                 invite_holds.after_response(invite_holds.classify_and_send(
-                    db, inv["email"], hold_reminder, send_reminder_mail, record_unknown_reminder))
+                    db, inv["email"], partial(hold_reminder, send_id), partial(send_reminder_mail, send_id),
+                    partial(record_unknown_reminder, send_id)))
                 mail = {"status": invite_holds.SAVED, "dev": False}
             else:
                 mail = await send_reminder_mail()

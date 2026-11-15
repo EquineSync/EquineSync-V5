@@ -21,8 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
-from datetime import datetime, timezone
+import uuid
 from typing import Any, Dict, Optional, Set
 
 logger = logging.getLogger(__name__)
@@ -36,9 +35,13 @@ NOT_SENT_OUTSIDE_PRODUCTION = frozenset({"dev_logged", "sandbox"})
 # What a sender reads of each send. A real send also records the provider's message id, which a held one has none of,
 # so anything beyond these would tell the two apart (review of this change, 15 Nov 2026).
 PUBLIC_SEND_FIELDS = ("status", "resend")   # not "at" either: a real send is stamped after the provider answers
-# Every send written while the policy is on carries this, held or not, so turning the policy off later never sets those
-# rows apart from each other (review of #1516).
+# Every send entry opened while the policy is on carries this, held or not (``open_send``), so turning the policy off
+# later never sets those rows apart from each other (review of #1516).
 MARKER = "hold_policy"
+# The entry written before the answer, for every address, and settled by the task after it: when a row's send appears,
+# and how many it has, are then the same whether the address is held, mailed or unknown (second review of #1516).
+QUEUED = "queued"
+SEND_ID = "send_id"
 
 _PENDING: Set["asyncio.Task[Any]"] = set()
 
@@ -62,28 +65,30 @@ async def is_minor_address(db: Any, email: str) -> bool:
         return True
 
 
-def send_marker() -> Dict[str, Any]:
-    return {MARKER: True} if in_effect() else {}
+async def open_send(collection: Any, flt: Dict[str, Any], *, at: str, resend: bool = False) -> str:
+    """Before the answer: push this address's send entry, marked and queued. The task after the answer settles it."""
+    send_id = uuid.uuid4().hex
+    entry = {SEND_ID: send_id, "at": at, "status": QUEUED, MARKER: True, **({"resend": True} if resend else {})}
+    await collection.update_one(flt, {"$push": {"sends": entry}})
+    return send_id
 
 
-def dev_mailer() -> bool:
-    """The mailer logs instead of sending (no mail key): the only case a held-or-not answer can name a link."""
-    return not os.environ.get("RESEND_API_KEY", "").strip()
+async def write_send(collection: Any, flt: Dict[str, Any], send_id: Optional[str], entry: Dict[str, Any],
+                     also_set: Optional[Dict[str, Any]] = None) -> None:
+    """Record a send's result: settle the entry opened before the answer, or, with the policy off, push a new one."""
+    if send_id is None:
+        update: Dict[str, Any] = {"$push": {"sends": entry}}
+        if also_set:
+            update["$set"] = dict(also_set)
+        await collection.update_one(flt, update)
+        return
+    sets = {f"sends.$[s].{k}": v for k, v in entry.items()}
+    sets.update(also_set or {})
+    await collection.update_one(flt, {"$set": sets}, array_filters=[{f"s.{SEND_ID}": send_id}])
 
 
-def public_status(status: Optional[str]) -> Optional[str]:
-    if status == HELD:
-        return SAVED   # a held send never reads as held, whether or not the policy is still on
-    if not in_effect() or status is None:
-        return status
-    if status in FAILED or status in NOT_SENT_OUTSIDE_PRODUCTION:
-        return status
-    return SAVED
-
-
-def public_invite(row: Optional[Dict[str, Any]], *, answered_now: bool = False) -> Optional[Dict[str, Any]]:
-    """What a sender reads of an invitation while the policy is on: each send's status collapsed, and no hold marker.
-    ``answered_now``: the create or resend response, whose own send runs after it, reads as saved."""
+def public_invite(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What a sender reads of an invitation while the policy is on: each send's status collapsed, and no hold marker."""
     if row is None:
         return row
     def marked(s: Dict[str, Any]) -> bool:
@@ -98,18 +103,14 @@ def public_invite(row: Optional[Dict[str, Any]], *, answered_now: bool = False) 
         status = s.get("status")
         word = status if status in FAILED or (on and status in NOT_SENT_OUTSIDE_PRODUCTION) else SAVED
         return {"status": word, **({"resend": True} if s.get("resend") else {})}
-    sends = [collapse(s) if (on or marked(s)) else s for s in raw_sends]
-    if answered_now == "resend":
-        sends.append({"status": SAVED, "resend": True})
-    elif answered_now:
-        sends.append({"status": SAVED})
-    out["sends"] = sends
+    out["sends"] = [collapse(s) if (on or marked(s)) else s for s in raw_sends]
     return out
 
 
 async def classify_and_send(db: Any, email: str, hold: Any, send: Any, record_unknown: Any) -> None:
-    """After the response: decide the hold, then send or hold. Nothing about the address is read before the answer, so
-    an adult's answer and a minor's take the same time. A send that raises is recorded as unknown (it may have gone)."""
+    """After the response: decide the hold, then send or hold, settling the entry ``open_send`` wrote. Nothing about the
+    address is read before the answer, so an adult's answer and a minor's take the same time. A send that raises is
+    recorded as unknown (it may have gone)."""
     if await is_minor_address(db, email):
         await hold()
         return
