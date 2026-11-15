@@ -87,7 +87,9 @@ def test_adult_management_keeps_existing_subscription_read_with_provider_ids_red
     # The account and its plan, then (15 Nov 2026) the rows of the barn and of the manager's own account: the two
     # accounts a manager's plan grid sells for, each read once to say whether a plan is in force there.
     assert [name for name, _ in calls[:2]] == ["barns", "subscriptions"]
-    assert [(name, set(query)) for name, query in calls[2:]] == [("subscriptions", {"barn_id"})] * 2
+    from core.billing_workspace import personal_workspace_id
+    assert [name for name, _ in calls[2:]] == ["subscriptions"] * 2
+    assert {query["barn_id"] for _, query in calls[2:]} == {"barn-a", personal_workspace_id({"id": "synthetic-account"})}
 
 
 @pytest.mark.parametrize("role", ["parent", "rider", "groom"])
@@ -104,7 +106,9 @@ def test_unrelated_adult_role_does_not_gain_facility_subscription_access(role):
     assert calls[0] == ("barns", {"id": personal_workspace_id({"id": "synthetic-account"})})
     # This store answers every barns read with barn-a, so their "own" row and the barn they stand in share an id and
     # no further account is looked up; test_billing_portal_own_plan.py pins the real lookup over MongoDB. What follows
-    # (15 Nov 2026) is only subscription rows read by account, to say whether a plan is in force.
+    # (15 Nov 2026) is only subscription rows read by account, to say whether a plan is in force. This store cannot
+    # show WHICH account (its "own" row is barn-a): that someone outside barn management is told nothing of the
+    # facility's plan is pinned over MongoDB in test_checkout_one_in_flight.py.
     assert [name for name, _ in calls[:2]] == ["barns", "subscriptions"]
     assert calls[2:] and all(name == "subscriptions" and set(query) == {"barn_id"} for name, query in calls[2:])
 

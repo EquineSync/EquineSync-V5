@@ -409,6 +409,9 @@ function SubscriptionBillingWorkspace() {
   const sold = plans.filter((p) => p.tier_code !== "free");
   const openPlans = sold.filter((p) => !refusedTiers.has(p.tier_code));
   const someRefused = openPlans.length < sold.length;
+  // Nothing a Checkout sells is left. The catalog also lists plans sold by contact and a free provider plan, which no
+  // plan in force refuses; alone they are not a grid to choose from, so the note stands where the grid was.
+  const noneLeft = someRefused && !openPlans.some((p) => SUBSCRIBABLE_TIERS.has(p.tier_code));
   const manualAccessNote = (
     <div
       data-testid="subscription-manual-access-note"
@@ -775,7 +778,7 @@ function SubscriptionBillingWorkspace() {
         <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-store-managed-plan-note">
           {storeManagedNote(sub?.manage_through)}
         </p>
-      ) : !openPlans.length && someRefused ? (
+      ) : noneLeft ? (
         // Lead, 14 Nov 2026: with a paid plan in force a second Checkout would bill both, so none is offered and
         // the server refuses one. True of today's code only: how a plan change should work is with the founder.
         <>

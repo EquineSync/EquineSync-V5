@@ -751,6 +751,22 @@ describe("a paid Stripe plan in force", () => {
     expect(screen.queryByText(/You don't have a plan of your own/)).not.toBeInTheDocument();
   });
 
+  // Third review, 15 Nov 2026. The real catalog also lists plans a Checkout does not sell (sold by contact, or the
+  // free provider plan). No plan in force refuses those, so with every Checkout plan refused they were all that was
+  // left, and the grid showed again over "Choosing a plan starts a Stripe Checkout".
+  test("with every plan a Checkout sells refused, plans sold only by contact do not bring the grid back", async () => {
+    mockUser = person("horse_owner");
+    serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });
+    const served = api.get.getMockImplementation();
+    api.get.mockImplementation((path, config) => (path === "/billing/plans"
+      ? Promise.resolve({ data: [...PLANS, { tier_code: "enterprise", name: "Enterprise" }, { tier_code: "service_provider_free", name: "Provider Free" }] })
+      : served(path, config)));
+    await show();
+    expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("plan-card-enterprise")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("subscription-plan-in-force-note")).toHaveLength(1);
+  });
+
   test("the support address in the note is a link", async () => {
     mockUser = person("horse_owner");
     serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });

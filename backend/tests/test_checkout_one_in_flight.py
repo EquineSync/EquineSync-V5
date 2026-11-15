@@ -891,6 +891,23 @@ def test_a_manager_is_told_which_tiers_are_refused_on_each_of_the_two_accounts_t
     _scenario(check, monkeypatch)
 
 
+def test_someone_outside_barn_management_is_told_nothing_of_the_facilitys_plan(monkeypatch):
+    """Third review, 15 Nov 2026. The new answers are computed from accounts: for anyone outside barn management every
+    tier bills their own workspace, so the facility's rows are never read for them and its plan in force shows in
+    neither answer. Over real MongoDB, with the facility's plan in force."""
+    async def check(w):
+        groom = {"id": "u_one_groom", "role": "groom", "barn_id": FACILITY, "minor_status": "adult", "email": "g@example.test"}
+        await w.db.users.insert_one(dict(groom))
+        await w.db.subscriptions.insert_one({**_ROW, "barn_id": FACILITY, "owner_user_id": MANAGER_A["id"],
+                                             "plan_tier_code": "starter_barn"})
+        await w.db.barns.update_one({"id": FACILITY}, {"$set": {"subscription_id": "sub_state"}})
+        assert (await _me(w, MANAGER_A))["stripe_plan_in_force"] is True          # it is in force, and a manager is told
+        me = await _me(w, groom)
+        assert me["barn_id"] == billing_workspace.personal_workspace_id(groom) != FACILITY
+        assert me["subscription"] is None and me["stripe_plan_in_force"] is False and me["plan_in_force_tiers"] == []
+    _scenario(check, monkeypatch)
+
+
 def test_the_words_for_a_plan_stored_meanwhile_claim_only_that_the_plans_changed():
     """Any new row on the account gets this answer, not only a plan just confirmed (independent review, 15 Nov 2026)."""
     assert checkout_in_flight.JUST_CONFIRMED == {
