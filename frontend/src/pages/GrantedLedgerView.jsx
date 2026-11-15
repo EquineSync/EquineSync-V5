@@ -55,7 +55,8 @@ const NOTES_PREVIEW_WITHHELD = {
   now: { banner: "This share also includes the provider visit notes", section: "sees them" },
   ended: { banner: "It also showed the provider visit notes", section: "saw them" },
   later: { banner: "It is set to include the provider visit notes", section: "is set to see them" },
-  held: { banner: "If it's kept, it will also include the provider visit notes", section: "will see them if the new owner keeps this share" },
+  // Held: keeping it may restore it, leave it pending or waiting on a listing, or find it expired, so only a condition.
+  held: { banner: "In effect, it would also include the provider visit notes", section: "would see them if this share were in effect" },
 };
 const withheldCopy = (state) => NOTES_PREVIEW_WITHHELD[
   ["revoked", "expired"].includes(state) ? "ended" : state === "held_for_new_owner_review" ? "held" : ["pending", "not_listed"].includes(state) ? "later" : "now"];
@@ -65,7 +66,7 @@ const SHARE_STATE_COPY = {
   pending: "This share hasn't started yet, so nobody sees it until the person accepts. This is what they'll see.",
   not_listed: "The horse isn't listed now, so this buyer's share is paused until it is. This is what they'll see.",
   // core/transfer_grant_review: a held share gives nothing until the new owner keeps or ends it.
-  held_for_new_owner_review: "The horse changed owners, so this share is paused until the new owner keeps or ends it, and nobody sees it meanwhile. This is what it shows if it's kept.",
+  held_for_new_owner_review: "The horse changed owners, so this share is paused while the new owner reviews it, and nobody sees it meanwhile. This is what it would show if it were in effect.",
 };
 
 function Row({ row }) {
