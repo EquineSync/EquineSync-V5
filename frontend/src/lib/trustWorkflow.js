@@ -96,10 +96,10 @@ export const ROLE_NORTH_STAR = {
   serviceProvider: {
     eyebrow: "Your visits",
     title: "Shared Horses and Visits",
-    changed: "The horses shared with you, your visit notes, vet and farrier records, and appointment details.",
-    decision: "Your notes and outcomes are reviewed before owners or staff see them more widely.",
-    safe: "Your access covers your own visits. Barn management, billing and owner records stay with the barn.",
-    proof: "You only see the horses a barn has shared with you. Your visits and notes are recorded.",
+    changed: "The horses shared with you, your visit notes, and their vet and farrier records.",
+    decision: "Visit notes you save can be read by everyone a horse's records are shared with. What you type on a visit result goes to the owner side and any active lessee.",
+    safe: "The barn's own management and billing stay with the barn.",
+    proof: "You only see the horses you have been given access to. Your visits and notes are recorded.",
   },
 };
 

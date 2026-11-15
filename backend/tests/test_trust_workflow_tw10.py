@@ -109,9 +109,15 @@ def test_quality_gate_source_covers_routes_evidence_and_claim_boundaries():
         "Route taxonomy tests must pass before any launch-readiness handoff.",
         "Review data-loaded pages for empty/error state parity before launch.",
         "Copy-drift scans must stay clean across public and app surfaces.",
-        "Provider-backed payments, signatures, exports, external messages, AI mutation, and multi-facility still need separate proof.",
+        # Multi-facility was the last item of this line until 15 Nov 2026; switching between barns is live
+        # (promotion 64), so the line no longer lists it.
+        "Provider-backed payments, signatures, exports, external messages, and AI mutation still need separate proof.",
     ]:
         assert phrase in text
+
+    # The two old endings may not come back as they were.
+    assert "multi-facility remain gated" not in text
+    assert "multi-facility still need separate proof" not in text
 
     for role, route in EXPECTED_ROLE_ROUTES.items():
         assert role in text

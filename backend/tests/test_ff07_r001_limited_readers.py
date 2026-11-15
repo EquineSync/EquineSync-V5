@@ -20,6 +20,7 @@ import test_ff07_r001_owner_authority as r001  # noqa: E402
 import test_ff07_r001_relationships as relt  # noqa: E402
 import test_horse_ledger_grants as fd27  # noqa: E402
 import test_leasee_grants as fd08t  # noqa: E402
+from core import horse_ledger_grants as hlg  # noqa: E402
 from core import horse_relationships as rel  # noqa: E402
 
 _quiet_audit = fd08t._quiet_audit
@@ -133,8 +134,16 @@ def test_the_access_list_gives_a_reader_who_does_not_act_no_listing_author_or_re
     body = fd27._client(db, reader).get(ACCESS).json()
     assert body["listing"]["state"] == "for_sale" and set(body["listing"]) <= {"state", "set_at"}
     assert body["removed_custodian_user_ids"] == []
+    # The move gap (the lead, 15 Nov 2026): a full reader who does not act as the owner is told who is fenced only
+    # by a removal written here; with none behind it, the fence reads as removed elsewhere, a count and no name.
+    full = fd27._client(db, fd27.MANAGER).get(ACCESS).json()
+    assert full["removed_custodian_user_ids"] == [] and full["removed_elsewhere"] == {"count": 1, "dates": []}
+    db[hlg.REMOVAL_COLLECTION].rows.append({"id": "cr-here", "horse_id": "h-bella", "barn_id": "barn-1",
+                                            "target_user_id": "trainer-2", "target_role": "trainer",
+                                            "status": "approved", "effective_at": "2026-10-02T00:00:00+00:00"})
     full = fd27._client(db, fd27.MANAGER).get(ACCESS).json()
     assert full["listing"]["set_by_user_id"] == "mgr-1" and full["removed_custodian_user_ids"] == ["trainer-2"]
+    assert full["removed_elsewhere"] == {"count": 0, "dates": []}
 
 
 def test_a_guardian_who_trains_the_horse_from_another_barn_gets_no_custodian_candidates():

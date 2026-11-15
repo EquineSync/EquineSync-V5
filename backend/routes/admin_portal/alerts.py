@@ -297,6 +297,26 @@ def register(router, ctx) -> None:
                     "drill_in": {"kind": "user", "admin_ref": r["id"]},
                 })
 
+        # 7) gmail_held_revoke_failed (NOT in billing_admin scope; 21f): a deleted account under a legal hold whose Gmail
+        # grant could not be revoked at Google after core.account_lifecycle.GMAIL_HELD_REVOKE_ATTEMPTS tries. The
+        # access must be ended by hand (the hold keeps the rows, never the access).
+        if not scoped:
+            rows = await db.users.find(
+                {"account_status": "deleted", "gmail_held_revoke_failed_at": {"$exists": True}},
+                {"_id": 0, "id": 1, "gmail_held_revoke_failed_at": 1},
+            ).to_list(length=500)
+            for r in rows:
+                alerts.append({
+                    "alert_ref": _alert_ref("gmail_held_revoke_failed", [r["id"]]),
+                    "key": "gmail_held_revoke_failed",
+                    "severity": "critical",
+                    "facility_id": None, "facility_name": None,
+                    "count": 1,
+                    "oldest_at": r.get("gmail_held_revoke_failed_at"),
+                    "newest_at": r.get("gmail_held_revoke_failed_at"),
+                    "drill_in": {"kind": "user", "admin_ref": r["id"]},
+                })
+
         # Resolve facility names in batch (no Stripe IDs).
         facility_labels = await _facility_label_map(
             [a.get("facility_id") for a in alerts]

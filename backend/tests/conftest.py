@@ -127,6 +127,12 @@ TEST_ENV_DEFAULTS = {
     "DISABLE_HORSE_MERGE_SWEEP": "true",
     "DISABLE_RIDER_HEALTH_PURGE_RETRY": "true",  # same: it would change deleted test accounts mid-run
     "DISABLE_DELETION_REMOVAL_RETRY": "true",    # same
+    # Same: the notice retries first run 7 (lesson) and 8 (hand-over) minutes after the session's app boots, then every
+    # 15, so in a long shard a pass can land between a test's failed delivery and its next step and send what the test
+    # means its route to send. It failed #1482's gate (run 43669124863,
+    # test_a_side_that_agreed_before_a_late_delivery_is_not_asked). Tests that need a pass run the sweep themselves.
+    "DISABLE_HANDOVER_NOTICE_RETRY": "true",
+    "DISABLE_LESSON_NOTICE_RETRY": "true",
     # Inline AI originals now require explicit encrypted custody before dispatch.
     # Synthetic fixtures only: never a generated or production fallback key.
     "INPUT_RECOVERY_ENABLED": "true",

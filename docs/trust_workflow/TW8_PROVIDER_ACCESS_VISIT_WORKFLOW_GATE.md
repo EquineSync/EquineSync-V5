@@ -60,9 +60,9 @@ Stop before release if:
 
 Not implemented in TW-8:
 
-- No new backend provider grant lifecycle persistence.
+- No new backend provider grant lifecycle persistence. Built since: under founder decision FD-2026-09-09-27, headed "Horse-ledger access grants" (recorded under 10 Sep 2026 in `docs/FOUNDER_DECISIONS_2026-09-09.md`), #80 added the route named here, on main since 2026-09-10. `POST /horses/{horse_id}/ledger-access` in `backend/routes/horse_ledger_grants.py` stores a grant that gives a provider access to a horse's ledger, and needs no feature switch to be on. Note added 2026-11-15.
 - No live provider invite creation.
-- No live provider revocation controls.
+- No live provider revocation controls. Built since, on the server: under founder decision FD-2026-09-09-27, headed "Horse-ledger access grants" (recorded under 10 Sep 2026 in `docs/FOUNDER_DECISIONS_2026-09-09.md`), #80 added the route named here, on main since 2026-09-10. `POST /horses/{horse_id}/ledger-access/{grant_id}/revoke` in `backend/routes/horse_ledger_grants.py` ends a grant that gave a provider access to a horse's ledger, and needs no feature switch to be on. Note added 2026-11-15.
 - No live emergency provider access.
 - No provider document upload or document-signature activation.
 - No external SMS, push, email, or broad messaging delivery.

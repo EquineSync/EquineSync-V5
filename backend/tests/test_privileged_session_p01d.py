@@ -604,7 +604,8 @@ def test_pd16_ordinary_customer_access_is_unchanged(client, isolated_app_databas
     claims = pyjwt.decode(s["token"], JWT_SECRET, algorithms=[JWT_ALG])
     assert claims["amr"] == ["pwd"] and claims["sid"]
     assert isolated_app_database.privileged_sessions.count_documents({}) == 0, "no row for a customer"
-    assert client.get("/api/pulse/today", headers=h).status_code == 200
+    # A route payment never gates (the read gate refuses an unpaid self-serve owner's product reads, by design).
+    assert client.get("/api/account/context", headers=h).status_code == 200
     assert client.get("/api/admin/portal/me", headers=h).status_code == 403
     assert ps.HEADER.lower() not in {k.lower() for k in client.get("/api/admin/portal/me", headers=h).headers}
 
