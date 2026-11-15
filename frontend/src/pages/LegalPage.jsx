@@ -105,7 +105,7 @@ const PRIVACY_SECTIONS = [
   ]],
   ["10. Deleting your account", [
     "You can delete your account yourself, in the app and on the web, from Settings, Your data, Delete account. Deletion is also available by emailing support@equine-sync.com from the address on the account; we acknowledge deletion requests within 5 business days. In-app subscriptions bought through the App Store or Google Play must be cancelled in that store as well, because the store manages them.",
-    "Deleting your account removes your identifying details at once and ends your sign-in, unless a legal hold covers it; then nothing is deleted, and you can ask again once the hold is lifted. Section 9 says what stays, for how long, and what a legal hold does. Download your records before you delete; afterwards, email support@equine-sync.com. Legal and audit records are kept as described above.",
+    "Deleting your account removes your identifying details at once and ends your sign-in. If a legal hold covers your account, it can't be deleted until the hold is lifted; ask again once it is lifted, or contact support@equine-sync.com with questions. Section 9 says what stays, for how long, and what a legal hold does. Download your records before you delete; afterwards, email support@equine-sync.com. Legal and audit records are kept as described above.",
   ]],
   ["11. Your choices and rights", [
     "From your account you can export your data, correct your profile, control notification channels, opt out of SMS by replying STOP, turn push notifications off, and delete your account.",
