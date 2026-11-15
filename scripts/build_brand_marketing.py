@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -540,7 +541,7 @@ class Marketing:
             for label, kind, svg, area, colours in rows:
                 if area is not None:
                     head, tail = svg.rsplit("</svg>", 1)
-                    width = float(svg.split('viewBox="0 0 ')[1].split()[0])
+                    width = float(re.search(r'viewBox="\S+ \S+ (\S+)', svg).group(1))
                     svg = head + self.sample_text(area, colours, width) + "</svg>" + tail
                 image = logo.render(svg).convert("RGB")
                 scale = (260 if image.width >= image.height else 200) / max(image.width, image.height) * \
