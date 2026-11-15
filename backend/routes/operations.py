@@ -1753,8 +1753,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     async def also(session, doc, stamp=stamp):   # in the lesson's own transaction
                         # Re-checked here, after the rider's, horse's and trainer's fences are bumped: two imports of
                         # the same calendar at once collide on them, and the retry sees the other's lesson.
+                        # Per trainer, as the preview reads it: an event on two trainers' calendars is each one's.
                         if await db.lessons.find_one({"barn_id": doc["barn_id"], "id": {"$ne": doc["id"]},
-                                                      "calendar_event_key": stamp["calendar_event_key"]},
+                                                      "calendar_event_key": stamp["calendar_event_key"],
+                                                      "$or": calendar_import.trainers_records(
+                                                          stamp["calendar_trainer_id"], lessons=True)},
                                                      {"_id": 1}, session=session):
                             raise HTTPException(409, calendar_import.ALREADY_IMPORTED)
                         await db.lessons.update_one({"id": doc["id"]}, {"$set": stamp}, session=session)
@@ -1901,11 +1904,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # As a lesson booking: the horse's and trainer's fences, then the stop check and the insert in one snapshot
             # transaction, so a lesson booked, substituted or moved, or a stop raised, on them meanwhile is serialised.
             await _fenced_stop_check(user, subjects, [doc["horse_id"]], session)
-            if extra and extra.get("calendar_event_key") and await db.training.find_one(
-                    {"barn_id": doc.get("barn_id"), "calendar_event_key": extra["calendar_event_key"]}, {"_id": 1},
-                    session=session):   # after the fences: two imports of one calendar at once can't both log it
-                from core.calendar_import import ALREADY_IMPORTED
-                raise HTTPException(409, ALREADY_IMPORTED)
+            if extra and extra.get("calendar_event_key"):   # after the fences: two imports at once can't both log it
+                from core.calendar_import import ALREADY_IMPORTED, trainers_records
+                if await db.training.find_one(
+                        {"barn_id": doc.get("barn_id"), "calendar_event_key": extra["calendar_event_key"],
+                         "$or": trainers_records(extra["calendar_trainer_id"], lessons=False)}, {"_id": 1},
+                        session=session):   # per trainer, as the preview reads it
+                    raise HTTPException(409, ALREADY_IMPORTED)
             await training_secondary_grants.mark_session(db, doc, secondary_grant, session)
             if needs_grant and not doc.get("secondary_grant_id"):   # 19d: only that grant let them, and it's used up
                 raise HTTPException(403, training_log_authority.GRANT_FULL)

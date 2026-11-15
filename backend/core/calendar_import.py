@@ -390,12 +390,18 @@ async def _importer(db, user: Dict[str, Any], trainer_user_id: Any) -> Tuple[str
     return barn_id, trainer_user_id
 
 
+def trainers_records(trainer_id: str, *, lessons: bool) -> List[Dict[str, str]]:
+    """The $or for "this trainer's" lessons or training: what the preview reads as already here, and what a commit
+    re-checks for its calendar key inside the write's transaction (the two must agree)."""
+    fields = ("trainer_id", "trainer_user_id", "substitute_trainer_id") if lessons else ("trainer_id", "trainer_user_id")
+    return [{name: trainer_id} for name in fields]
+
+
 async def _existing(db, barn_id: str, trainer_id: str, lo: datetime, hi: datetime, zone: ZoneInfo,
                     today: date) -> Dict[str, Any]:
     """What's already here for this trainer: lessons (rider, start), training (horse, day), standing holds and
     imported calendar IDs. A lesson stored without an offset is the barn's wall-clock time (core/lesson_leases)."""
-    lessons = await db.lessons.find({"barn_id": barn_id, "$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id},
-                                                                 {"substitute_trainer_id": trainer_id}]}, {
+    lessons = await db.lessons.find({"barn_id": barn_id, "$or": trainers_records(trainer_id, lessons=True)}, {
         "_id": 0, "rider_id": 1, "substitute_rider_id": 1, "trainer_id": 1, "trainer_user_id": 1,
         "substitute_trainer_id": 1, "start_time": 1, "cancelled": 1, "status": 1, "calendar_event_key": 1}).to_list(None)
     starts = set()
@@ -419,7 +425,7 @@ async def _existing(db, barn_id: str, trainer_id: str, lo: datetime, hi: datetim
             starts.add((row.get("substitute_rider_id") or row.get("rider_id"), when.astimezone(timezone.utc)))
     trained = set()
     for row in await db.training.find({"barn_id": barn_id, "date": {"$gte": lo.astimezone(zone).date().isoformat()},
-                                       "$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}]},
+                                       "$or": trainers_records(trainer_id, lessons=False)},
                                       {"_id": 0, "horse_id": 1, "date": 1, "cancelled": 1, "status": 1,
                                        "calendar_event_key": 1}).to_list(None):
         if row.get("calendar_event_key"):
@@ -499,6 +505,11 @@ async def preview(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any =
 
 MAX_COMMIT = 300   # rows confirmed in one commit; each is its own checked write
 ALREADY_IMPORTED = "Already imported from this calendar."
+DUPLICATE = "duplicate"   # a commit-only status: a second copy of a row in the same file
+DUPLICATE_LESSON = ("Another event in this file is the same lesson (same rider, trainer and start); only the first is "
+                    "imported.")
+DUPLICATE_TRAINING = ("Another event in this file is this horse's training with this trainer that day; only the first "
+                      "is imported.")
 LATER = ("Standing weekly lessons and planned training are imported in a later step; this one imports lessons still to "
          "come and past training.")
 
@@ -525,6 +536,7 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
     actions: List[Dict[str, Any]] = []
     results: List[Dict[str, Any]] = []
     seen = set()
+    queued_starts, queued_trained = set(), set()   # what earlier rows of this commit will write (not records yet)
     for choice in choices:
         key = choice.get("key") if isinstance(choice, dict) else None
         if not isinstance(key, str) or key in seen:
@@ -541,7 +553,7 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
             results.append(_result(key, row["status"], row["reasons"], kind=row["kind"]))
             continue
         stamp = {"calendar_event_key": key, "calendar_uid": row["uid"], "calendar_connection_id": connection_id,
-                 "imported_from": "calendar", "imported_by_user_id": user.get("id"), "imported_at": stamped_at}
+                 "calendar_trainer_id": trainer_id, "imported_from": "calendar", "imported_by_user_id": user.get("id"), "imported_at": stamped_at}
         picked_horse = choice.get("horse_id")
         if picked_horse is not None and picked_horse not in horses:
             results.append(_result(key, "needs_choice", ["Pick a horse at this barn."], kind=row["kind"]))
@@ -551,13 +563,16 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
             if rider_id not in riders:
                 results.append(_result(key, "needs_choice", ["Pick the rider: one at this barn."], kind=LESSON))
                 continue
-            start = datetime.fromisoformat(row["start"])
-            if (rider_id, start.astimezone(timezone.utc)) in existing["starts"]:
+            slot = (rider_id, datetime.fromisoformat(row["start"]).astimezone(timezone.utc))
+            if slot in existing["starts"]:
                 results.append(_result(key, ALREADY, ["This rider already has a lesson with this trainer at this time."],
                                        kind=LESSON))
                 continue
+            if slot in queued_starts:
+                results.append(_result(key, DUPLICATE, [DUPLICATE_LESSON], kind=LESSON))
+                continue
             horse_id = picked_horse or (row["horses"][0]["id"] if len(row.get("horses") or []) == 1 else None)
-            existing["starts"].add((rider_id, start.astimezone(timezone.utc)))   # a second event at the same time: here
+            queued_starts.add(slot)
             actions.append({"key": key, "kind": LESSON, "stamp": stamp, "fields": {
                 "rider_id": rider_id, "horse_id": horse_id, "trainer_id": trainer_id, "start_time": row["start"],
                 "duration_min": row["duration_min"], "focus": (row.get("title") or None),
@@ -572,7 +587,10 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
                 results.append(_result(key, ALREADY, ["This horse already has training logged with this trainer that day."],
                                        kind=PAST_TRAINING))
                 continue
-            existing["trained"].add((horse_id, day))   # founder: the horse's training that day is already here
+            if (horse_id, day) in queued_trained:
+                results.append(_result(key, DUPLICATE, [DUPLICATE_TRAINING], kind=PAST_TRAINING))
+                continue
+            queued_trained.add((horse_id, day))
             actions.append({"key": key, "kind": PAST_TRAINING, "stamp": stamp, "fields": {
                 "horse_id": horse_id, "date": day, "trainer_id": trainer_id,
                 "notes": row.get("title") or "Imported from the trainer's calendar."}})

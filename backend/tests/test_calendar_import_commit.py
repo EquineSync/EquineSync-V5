@@ -37,8 +37,8 @@ def test_a_confirmed_lesson_is_booked_with_its_calendar_key(client, db):
     lesson = db.lessons.find_one({"id": result["id"]}, {"_id": 0})
     assert (lesson["rider_id"], lesson["trainer_id"], lesson["horse_id"], lesson["duration_min"]) == (
         "r_ada", "trainer_cal", "h_apple", 45)
-    assert (lesson["calendar_event_key"], lesson["imported_from"], lesson["imported_by_user_id"]) == (
-        key, "calendar", "trainer_cal")
+    assert (lesson["calendar_event_key"], lesson["imported_from"], lesson["imported_by_user_id"],
+            lesson["calendar_trainer_id"]) == (key, "calendar", "trainer_cal", "trainer_cal")
     # Imported once: the next preview and commit say so, and write nothing more.
     assert rows(client, text)[0]["status"] == "already_here"
     assert ok_commit(client, text, [{"key": key}])[key]["status"] == "already_here"
@@ -127,8 +127,41 @@ def test_two_events_on_one_day_or_at_one_time_go_in_once(client, db):
     text = cal(ev("p1", "Schooling Apple", stamp), ev("p2", "Schooling Apple again", later),
                ev("l1", "Lesson Ada Lovelace", LESSON_ADA), ev("l2", "Ada Lovelace lesson (copy)", LESSON_ADA))
     results = ok_commit(client, text, [{"key": r["key"]} for r in rows(client, text)])
-    assert sorted(r["status"] for r in results.values()) == ["already_here", "already_here", "created", "created"]
+    assert sorted(r["status"] for r in results.values()) == ["created", "created", "duplicate", "duplicate"]
     assert db.training.count_documents({}) == 1 and db.lessons.count_documents({}) == 1
+
+
+def test_a_copy_of_a_refused_event_is_a_duplicate_not_already_here(client, db):
+    # The first copy is refused (Ada is busy with another trainer then), so nothing was written: the second copy is
+    # reported as a copy in the file, never as "already has a lesson".
+    db.lessons.insert_one({"id": "l_busy", "barn_id": BARN, "rider_id": "r_ada", "trainer_id": "trainer_two",
+                           "start_time": "2099-01-05T22:00:00+00:00", "duration_min": 60})
+    text = cal(ev("l1", "Lesson Ada Lovelace", LESSON_ADA), ev("l2", "Ada Lovelace lesson (copy)", LESSON_ADA))
+    got = {r["uid"]: r["key"] for r in rows(client, text)}
+    results = ok_commit(client, text, [{"key": got["l1"]}, {"key": got["l2"]}])
+    assert results[got["l1"]]["status"] == "refused"
+    second = results[got["l2"]]
+    assert second["status"] == "duplicate" and second["reasons"][0].startswith("Another event in this file is the same")
+    assert db.lessons.count_documents({"rider_id": "r_ada"}) == 1
+
+
+def test_an_event_on_two_trainers_calendars_is_imported_for_each(client, db):
+    # A shared invite: imported for trainer_cal, then (with another rider picked) for trainer_two. Each trainer's
+    # import checks its own records, as the preview does.
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA), ev("p1", "Schooling Apple", past_stamp(3)))
+    keys = {r["uid"]: r["key"] for r in rows(client, text)}
+    first = ok_commit(client, text, [{"key": k} for k in keys.values()])
+    assert {r["status"] for r in first.values()} == {"created"}
+    assert {r["status"] for r in rows(client, text, user="manager_cal", trainer_user_id="trainer_two")} == {"ready"}
+    second = ok_commit(client, text, [{"key": keys["u1"], "rider_id": "r_bea"}, {"key": keys["p1"]}],
+                       user="manager_cal", trainer_user_id="trainer_two")
+    assert {r["status"] for r in second.values()} == {"created"}, second
+    lesson = db.lessons.find_one({"id": second[keys["u1"]]["id"]}, {"_id": 0})
+    training = db.training.find_one({"id": second[keys["p1"]]["id"]}, {"_id": 0})
+    assert (lesson["trainer_id"], lesson["calendar_trainer_id"], training["trainer_id"]) == (
+        "trainer_two", "trainer_two", "trainer_two")
+    assert db.lessons.count_documents({"calendar_event_key": keys["u1"]}) == 2
+    assert db.training.count_documents({"calendar_event_key": keys["p1"]}) == 2
 
 
 def test_an_import_racing_another_finds_its_record_already_there(client, db):
@@ -136,9 +169,9 @@ def test_an_import_racing_another_finds_its_record_already_there(client, db):
     # (here written first, as the winner's would be). The write is refused, not doubled.
     text = cal(ev("p1", "Schooling Apple", past_stamp(3)), ev("l1", "Lesson Ada Lovelace", LESSON_ADA))
     keys = {r["uid"]: r["key"] for r in rows(client, text)}
-    db.training.insert_one({"id": "t_won", "barn_id": BARN, "horse_id": "h_berry", "trainer_id": "trainer_two",
+    db.training.insert_one({"id": "t_won", "barn_id": BARN, "horse_id": "h_berry", "trainer_id": "trainer_cal",
                             "date": "2020-01-01", "calendar_event_key": keys["p1"]})
-    db.lessons.insert_one({"id": "l_won", "barn_id": BARN, "rider_id": "r_bea", "trainer_id": "trainer_two",
+    db.lessons.insert_one({"id": "l_won", "barn_id": BARN, "rider_id": "r_bea", "trainer_id": "trainer_cal",
                            "start_time": "2099-02-01T15:00:00+00:00", "calendar_event_key": keys["l1"]})
     import core.calendar_import as ci
     real = ci._existing
