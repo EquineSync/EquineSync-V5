@@ -870,9 +870,16 @@ def test_every_session_remembered_for_the_account_is_expired_however_many(monkey
         await w.db[checkout_in_flight.COLLECTION].insert_many([
             {"_id": f"person:u_many_{n}", "holder": "person", "session_id": session_id, "account_id": FACILITY,
              "user_id": f"u_many_{n}"} for n, session_id in enumerate(sessions)])
+        # Another account's session, remembered the same way: it is nobody's business here (CodeRabbit, 15 Nov 2026:
+        # with every memory on one account, the test passed even if the account filter were lost).
+        elsewhere = w.stripe.v1.checkout.sessions.create(params={})["id"]
+        await w.db[checkout_in_flight.COLLECTION].insert_one(
+            {"_id": "person:u_elsewhere", "holder": "person", "session_id": elsewhere, "account_id": "barn_elsewhere",
+             "user_id": "u_elsewhere"})
         expired = await checkout_in_flight.expire_others(w.db, lambda: w.stripe, account_ids=[FACILITY], keep=None)
-        assert sorted(expired) == sorted(sessions) and w.stripe.open_ones() == []
+        assert sorted(expired) == sorted(sessions) and w.stripe.open_ones() == [elsewhere]
         assert await w.db[checkout_in_flight.COLLECTION].count_documents({"account_id": FACILITY}) == 0
+        assert await w.db[checkout_in_flight.COLLECTION].count_documents({"session_id": elsewhere}) == 1
     _scenario(check, monkeypatch)
 
 

@@ -273,36 +273,47 @@ def register(router, ctx) -> None:
                                     LEFT_NEVER_LISTED as _LEFT_ENDED, left_now as _left_now)
         left_kinds = {reason: key for reason, key in _LEFT_KEYS.items() if (not scoped) or key in _BILLING_ADMIN_ALERT_KEYS}
         if left_kinds:
-            rows = await db.subscriptions.find(
-                # Rows ended in the usual spellings are left out here, to read fewer. Every other marked row is read
-                # (there is at most one for each plan a move ever left behind), each is judged by ``_left_now``, and
-                # the first 500 that pass are listed: capped before judging, 500 stale marks (a plan changed to a
-                # tier that is not a barn's, an end spelt another way) hid every live one (CodeRabbit, 15 Nov 2026).
+            cursor = db.subscriptions.find(
+                # Rows ended in the usual spellings are left out here, to read fewer. The rest are judged by
+                # ``_left_now`` as they are read, oldest first, and the first 500 that pass are listed: capped before
+                # judging, 500 stale marks (a plan changed to a tier that is not a barn's, an end spelt another way)
+                # hid every live one. Read in batches of 500, never all at once, and no further than it takes to
+                # list 500 (CodeRabbit, 15 Nov 2026).
                 {f"{_LEFT}.reason": {"$in": sorted(left_kinds)}, "status": {"$nin": list(_LEFT_ENDED)}},
                 {"_id": 1, _LEFT: 1, "status": 1, "plan_tier_code": 1},
-            ).sort(f"{_LEFT}.at", 1).to_list(length=None)
-            listed = 0
-            for r in rows:
-                # The row as it is now, whatever its mark says: an ended plan, or one changed to a plan that is not a
-                # barn's, may still carry a mark nothing came to clear.
-                if not _left_now(r):
-                    continue
-                if listed >= 500:
-                    break
-                listed += 1
-                left = r[_LEFT]
-                alerts.append({
-                    "alert_ref": _alert_ref(left_kinds[left["reason"]], [str(r["_id"])]),
-                    "key": left_kinds[left["reason"]],
-                    "severity": "warning",
-                    # The barn the plan was not moved to: where support looks first. Text or nothing: it is used
-                    # as a key when the barns are named, and one odd mark must not take every alert away.
-                    "facility_id": left.get("barn_id") if isinstance(left.get("barn_id"), str) else None,
-                    "facility_name": None,
-                    "count": 1,
-                    "oldest_at": left.get("at"), "newest_at": left.get("at"),
-                    "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
-                })
+            ).sort(f"{_LEFT}.at", 1)
+            listed, read = 0, 0
+            try:
+                # ``read`` bounds a cursor that never comes back short: 200 batches is every plan a move could
+                # plausibly have left behind, many times over.
+                while listed < 500 and read < 100_000:
+                    batch = await cursor.to_list(length=500)
+                    read += len(batch)
+                    for r in batch:
+                        if listed >= 500:
+                            break
+                        # The row as it is now, whatever its mark says: an ended plan, or one changed to a plan
+                        # that is not a barn's, may still carry a mark nothing came to clear.
+                        if not _left_now(r):
+                            continue
+                        listed += 1
+                        left = r[_LEFT]
+                        alerts.append({
+                            "alert_ref": _alert_ref(left_kinds[left["reason"]], [str(r["_id"])]),
+                            "key": left_kinds[left["reason"]],
+                            "severity": "warning",
+                            # The barn the plan was not moved to: where support looks first. Text or nothing: it is
+                            # used as a key when the barns are named, and one odd mark must not take every alert away.
+                            "facility_id": left.get("barn_id") if isinstance(left.get("barn_id"), str) else None,
+                            "facility_name": None,
+                            "count": 1,
+                            "oldest_at": left.get("at"), "newest_at": left.get("at"),
+                            "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
+                        })
+                    if len(batch) < 500:
+                        break
+            finally:
+                await cursor.close()
 
         # 6) rider_health_purge_failed (NOT in billing_admin scope): a deleted account whose rider-health readings
         # could not be removed and whose automatic retries stopped (FF-48-R005; consent draft 7.3). The sweep clears
