@@ -14,9 +14,9 @@ Every mail to a typed address counts once, against three budgets over a rolling 
 * **per barn** (100, founder answer 21p, 15 Nov 2026: "Barn 100"): everything one barn's people send together.
 
 A barn that has never paid (no plan in force and no money ever collected, ``paywall_gate.workspace_has_paid``) can be
-given a lower person and barn number with ``OUTBOUND_INVITE_NEVER_PAID_CAP``. It defaults to 50: the person number,
-and below the barn's 100, so a barn that has never paid is held to 50 for the barn as well, and each send from a barn
-looks its paid state up (only while the never-paid number is below another one).
+given a lower person and barn number with ``OUTBOUND_INVITE_NEVER_PAID_CAP``. It defaults to 100, the barn's number:
+the founder chose one number for every barn ("Barn 100", not the offered "lower while unpaid"), so by default it lowers
+nothing and nothing is looked up. The paid state is read only while it is set below the person or barn number.
 
 A refusal is a 429 with ``Retry-After`` in seconds and words that never depend on the address: the same for an
 address with an account as for one without, and the server never prints a clock time (the screen formats the wait in
@@ -48,7 +48,7 @@ DEFAULTS = {
     "OUTBOUND_INVITE_ADDRESS_CAP": 3,
     "OUTBOUND_INVITE_PERSON_CAP": 50,
     "OUTBOUND_INVITE_BARN_CAP": 100,   # founder answer 21p (15 Nov 2026): "Barn 100"
-    "OUTBOUND_INVITE_NEVER_PAID_CAP": 50,
+    "OUTBOUND_INVITE_NEVER_PAID_CAP": 100,   # one number for every barn: lowers nothing unless set lower
     "OUTBOUND_INVITE_PROVIDER_CAP": 20,
 }
 
