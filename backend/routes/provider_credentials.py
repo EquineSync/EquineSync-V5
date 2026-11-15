@@ -68,6 +68,12 @@ def _instant(value: Optional[str], field: str) -> Optional[str]:
     return pc.iso(parsed) if parsed else None
 
 
+# The string shapes pc.parse_instant reads from a pc.iso writer, for the queue's database order: a date alone, or a
+# time with its offset (Z or +hh:mm). A naive time is unreadable there, as in parse_instant.
+_DATE_ONLY = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+_TIME_WITH_OFFSET = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]{1,6})?)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+
+
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["provider-credentials"])
 
@@ -180,20 +186,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 {"$addFields": {"_waiting_from": {"$cond": [
                     {"$in": [{"$ifNull": ["$waiting_since", None]}, [None, "", 0, False]]},
                     "$created_at", "$waiting_since"]}}},
-                # The sort key: an ISO-shaped string as it is, a stored date as its UTC ISO string, and anything else
-                # "~" (after every digit), so an unreadable time sorts last here too and never takes the place of a
-                # readable one in the 500 (CodeRabbit on #1530).
-                {"$addFields": {"_waiting_key": {"$switch": {"branches": [
-                    {"case": {"$eq": [{"$type": "$_waiting_from"}, "date"]},
-                     "then": {"$dateToString": {"date": "$_waiting_from", "format": "%Y-%m-%dT%H:%M:%S.%L+00:00"}}},
-                    {"case": {"$eq": [{"$type": "$_waiting_from"}, "string"]},
-                     "then": {"$cond": [{"$regexMatch": {"input": "$_waiting_from",
-                                                         "regex": "^[0-9]{4}-[0-9]{2}-[0-9]{2}"}},
-                                        "$_waiting_from", "~"]}},
-                ], "default": "~"}}}},
-                {"$sort": {"_waiting_key": 1, "created_at": 1}},
+                # The sort key is the instant, as pc.parse_instant reads it: a stored date as it is; a string (trimmed)
+                # only in a shape parse_instant reads, a date alone (good through the end of that day, UTC) or a time
+                # with its offset, and only when the database reads it as a real date. Anything else is unreadable
+                # and sorts last here too, so it never takes the place of a readable wait in the 500 (CodeRabbit and
+                # review on #1530).
+                {"$addFields": {"_waiting_text": {"$cond": [{"$eq": [{"$type": "$_waiting_from"}, "string"]},
+                                                            {"$trim": {"input": "$_waiting_from"}}, ""]}}},
+                {"$addFields": {"_waiting_at": {"$switch": {"branches": [
+                    {"case": {"$eq": [{"$type": "$_waiting_from"}, "date"]}, "then": "$_waiting_from"},
+                    {"case": {"$regexMatch": {"input": "$_waiting_text", "regex": _DATE_ONLY}},
+                     "then": {"$add": [{"$dateFromString": {"dateString": "$_waiting_text", "timezone": "UTC",
+                                                            "onError": None}}, 86_399_999]}},
+                    {"case": {"$regexMatch": {"input": "$_waiting_text", "regex": _TIME_WITH_OFFSET}},
+                     "then": {"$dateFromString": {"dateString": "$_waiting_text", "onError": None}}},
+                ], "default": None}}}},
+                {"$addFields": {"_waiting_unreadable": {"$eq": [{"$ifNull": ["$_waiting_at", None]}, None]}}},
+                {"$sort": {"_waiting_unreadable": 1, "_waiting_at": 1, "created_at": 1}},
                 {"$limit": 500},
-                {"$project": {"_id": 0, "_waiting_from": 0, "_waiting_key": 0}},
+                {"$project": {"_id": 0, "_waiting_from": 0, "_waiting_text": 0, "_waiting_at": 0,
+                              "_waiting_unreadable": 0}},
             ]).to_list(500)
             far = pc.now_utc()
             rows = sorted(rows, key=lambda r: (lambda at: (at is None, at or far))(pc.waiting_instant(r)))
