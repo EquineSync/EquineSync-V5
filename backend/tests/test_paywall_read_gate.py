@@ -59,6 +59,9 @@ BILL_PAYMENT = [
     ("post", "/api/invoices/inv_probe/viewed", {}, 404),
     ("get", "/api/invoices/inv_probe/fee-preview", None, 404),
     ("post", "/api/invoices/inv_probe/checkout", {"payment_rail": "card"}, 404),
+    ("get", "/api/invoices/inv_probe/document", None, 403),
+    ("get", "/api/invoices/inv_probe/attachment-review", None, 404),
+    ("get", "/api/invoices/inv_probe/attachments/att_probe", None, 404),
     ("get", "/api/billing/my-provider-invoices", None, 200),
     ("get", "/api/provider-invoices/payment-options", None, 200),
     ("get", "/api/provider-invoices/pi_probe/pricing", None, 404),
@@ -309,13 +312,44 @@ def test_each_bill_route_answers_an_unpaid_owner_as_it_answers_a_paying_one(clie
     assert [c[2] for c in _bill_calls(client, unpaid, BILL_PAYMENT)] == [c[2] for c in _bill_calls(client, paid, BILL_PAYMENT)]
 
 
+def test_an_unpaid_owner_can_confirm_their_billing_age(client, isolated_app_database, gate_on):
+    """Paying an issued bill can need a confirmed billing age first (core/billing_responsibility.require_adult). The
+    form saves a private draft before it confirms (components/BillingAgeConfirmation), so that draft's calls go through
+    for an unpaid owner too; once age is confirmed, My bills' responsibilities answer as they do for anyone."""
+    user, headers = _signup(client)
+    eligibility = client.get("/api/billing/age-eligibility", headers=headers)
+    assert eligibility.status_code == 200, eligibility.text
+    policy = eligibility.json()["policy_id"]
+    descriptor = {"adapter": "billing_age_confirmation", "subject_id": user["id"], "record_id": None,
+                  "source_version": policy}
+    opened = client.post("/api/recovery-drafts/open", headers=headers, json=descriptor)
+    assert opened.status_code == 200, opened.text
+    draft = opened.json()
+    form = {"form": {"birthdate": "1990-04-02", "confirm_accuracy": False, "policy_id": policy}, "pendingConfirmation": None}
+    saved = client.put(f"/api/recovery-drafts/{draft['draft_id']}", headers=headers, json=encrypted(draft, form))
+    assert saved.status_code == 200, saved.text
+    assert client.get(f"/api/recovery-drafts/{draft['draft_id']}", headers=headers).status_code == 200
+    assert client.get("/api/billing/my-responsibilities", headers=headers).status_code == 409   # age not yet confirmed
+    confirmed = client.post("/api/billing/age-confirmation", headers=headers, json={
+        "birthdate": "1990-04-02", "confirm_accuracy": True, "policy_id": policy, "request_id": f"req_{uuid.uuid4().hex[:8]}"})
+    assert confirmed.status_code == 200, confirmed.text
+    assert client.get("/api/billing/my-responsibilities", headers=headers).status_code == 200
+    discarded = client.delete(f"/api/recovery-drafts/{draft['draft_id']}", headers=headers,
+                              params={"expected_revision": saved.json()["revision"]})
+    assert discarded.status_code == 200, discarded.text
+    # Still refused: another editor's draft, and the product.
+    other = {**descriptor, "adapter": "care_editor_access_ledger", "subject_id": "h_probe"}
+    assert client.post("/api/recovery-drafts/open", headers=headers, json=other).status_code == 402
+    assert client.get("/api/horses", headers=headers).status_code == 402
+
+
 def test_the_exempt_list_is_exactly_the_bill_calls():
     """A route added to core.tenancy.BILL_PAYMENT_ROUTES without a test here (or the reverse) fails."""
     import re
     from core.tenancy import BILL_PAYMENT_ROUTES
     def template(path):
-        return re.sub(r"/(req|pa|inv|pi|ti)_probe", lambda m: {"req": "/{request_id}", "pa": "/{assignment_id}"}.get(
-            m.group(1), "/{invoice_id}"), path)
+        return re.sub(r"/(req|pa|inv|pi|ti|att)_probe", lambda m: {"req": "/{request_id}", "pa": "/{assignment_id}",
+                                                                   "att": "/{attachment_id}"}.get(m.group(1), "/{invoice_id}"), path)
     assert {(m.upper(), template(p)) for m, p, *_ in BILL_PAYMENT} == set(BILL_PAYMENT_ROUTES)
 
 
@@ -333,7 +367,7 @@ def test_the_bill_pages_are_ones_an_unpaid_owner_can_reach():
         return any(path == p or path.startswith(p + "/") for p in prefixes)
 
     app = (src / "App.js").read_text()
-    for page in ("MyBills", "InvoicePaymentReturn kind=\"provider\""):
+    for page in ("MyBills", "InvoicePaymentReturn kind=\"provider\"", "InvoicePaymentReturn kind=\"barn\""):
         routes = re.findall(r'<Route path="([^"]+)" element=\{<' + page, app)
         assert len(routes) == 1, (page, routes)
         assert reachable(routes[0]), (page, routes[0], prefixes)
@@ -341,6 +375,8 @@ def test_the_bill_pages_are_ones_an_unpaid_owner_can_reach():
     links = set(re.findall(r'f"(?:\{base_url\})?(/billing/provider-invoices/)\{invoice', payments))
     assert links == {"/billing/provider-invoices/"}, links
     assert reachable("/billing/provider-invoices/inv_1")
+    billing = (root / "backend" / "routes" / "billing.py").read_text()
+    assert 'f"{base_url}/billing/invoices/{invoice_id}?paid=1"' in billing and reachable("/billing/invoices/inv_1")
     trainer = (root / "backend" / "core" / "trainer_invoice_payments.py").read_text()
     assert "'/my-bills?payment=checking'" in trainer and reachable("/my-bills")
     assert not reachable("/trainer-packages") and not reachable("/billing/trainer-packages")

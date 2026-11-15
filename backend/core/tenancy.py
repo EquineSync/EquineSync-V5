@@ -127,7 +127,8 @@ def make_require_active_facility(db, get_current_user):
         # (their workspace often has no barns row yet, and the horse-owner dunning carve-out is for paying customers).
         # Pure check first, so only that account pays the reads. PAYWALL_GATE_DISABLED=1 turns it off (core/paywall_gate).
         # The sharing editor's own private-draft calls are let past it (_sharing_draft_call), so an owner can always
-        # revoke access they gave, and so are the calls that pay a bill already issued to them (BILL_PAYMENT_ROUTES).
+        # revoke access they gave, and so are the calls that pay a bill already issued to them (BILL_PAYMENT_ROUTES)
+        # and the billing age confirmation's draft, which paying one can need.
         from core import paywall_gate
         if (paywall_gate.applies_to(user) and not await paywall_gate.has_paid(db, user)
                 and not (request is not None and _route_key(request) in BILL_PAYMENT_ROUTES)
@@ -299,6 +300,9 @@ BILL_PAYMENT_ROUTES = frozenset({
     ("POST", "/api/invoices/{invoice_id}/viewed"),
     ("GET", "/api/invoices/{invoice_id}/fee-preview"),
     ("POST", "/api/invoices/{invoice_id}/checkout"),
+    ("GET", "/api/invoices/{invoice_id}/document"),
+    ("GET", "/api/invoices/{invoice_id}/attachment-review"),
+    ("GET", "/api/invoices/{invoice_id}/attachments/{attachment_id}"),
     # a provider's bill
     ("GET", "/api/billing/my-provider-invoices"),
     ("GET", "/api/provider-invoices/payment-options"),
@@ -311,6 +315,10 @@ BILL_PAYMENT_ROUTES = frozenset({
     ("POST", "/api/billing/trainer-invoices/{invoice_id}/checkout"),
 })
 _OPEN_TO_UNPAID = SHARING_ROUTES | BILL_PAYMENT_ROUTES
+# The private drafts an unpaid owner's editors keep (founder 21h; review 15 Nov 2026): the sharing editor's, and the
+# billing age confirmation on My bills, which saves its draft before it confirms (components/BillingAgeConfirmation).
+BILLING_AGE_ADAPTER = "billing_age_confirmation"
+_OPEN_DRAFT_ADAPTERS = frozenset({SHARING_ADAPTER, BILLING_AGE_ADAPTER})
 _SHARING_DRAFT_OPEN = ("POST", "/api/recovery-drafts/open")
 _SHARING_DRAFT_CALLS = frozenset({
     ("GET", "/api/recovery-drafts/{draft_id}"),
@@ -324,7 +332,8 @@ def _route_key(request):
 
 
 async def _sharing_draft_call(db, user, request) -> bool:
-    """Whether this request is one of the sharing editor's own private-draft calls (see SHARING_ADAPTER)."""
+    """Whether this request is one of the sharing editor's or the billing age confirmation's own private-draft calls
+    (_OPEN_DRAFT_ADAPTERS)."""
     if request is None:
         return False
     key = _route_key(request)
@@ -333,7 +342,7 @@ async def _sharing_draft_call(db, user, request) -> bool:
             body = await request.json()   # FastAPI has read and cached it for the route already
         except Exception:
             return False
-        return isinstance(body, dict) and body.get("adapter") == SHARING_ADAPTER
+        return isinstance(body, dict) and body.get("adapter") in _OPEN_DRAFT_ADAPTERS
     if key not in _SHARING_DRAFT_CALLS:
         return False
     from uuid import UUID
@@ -343,7 +352,7 @@ async def _sharing_draft_call(db, user, request) -> bool:
     except (TypeError, ValueError):
         return False
     row = await db[COLLECTION].find_one({"draft_id": draft_id, "user_id": user.get("id")}, {"_id": 0, "adapter": 1})
-    return (row or {}).get("adapter") == SHARING_ADAPTER
+    return (row or {}).get("adapter") in _OPEN_DRAFT_ADAPTERS
 
 
 def _allowed_while_read_only(request) -> bool:
