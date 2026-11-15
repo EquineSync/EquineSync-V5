@@ -82,10 +82,11 @@ NOT_CONFIRMED_FOR_ACCOUNT = {
                "not pay again. Contact support@equine-sync.com and we will put it right.",
 }
 # A plan was stored for the account while this request was reading Stripe: what the request decided (its trial) was
-# decided before that. Said to whoever pressed, payer or not.
+# decided before that. Said to whoever pressed, payer or not. The words say only what is known: the account's plans
+# changed. Usually a plan was just confirmed, but any new row gets this answer (independent review, 15 Nov 2026).
 JUST_CONFIRMED = {
     "code": "checkout_plan_just_confirmed",
-    "message": "A plan for this account has just been confirmed. Refresh this page to see it.",
+    "message": "The plans on this account have just changed. Refresh this page to see them.",
 }
 ANOTHER_OPEN = {
     "code": "checkout_already_open",

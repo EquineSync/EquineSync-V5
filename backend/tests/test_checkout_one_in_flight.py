@@ -813,6 +813,64 @@ def test_a_plan_in_force_the_account_no_longer_points_at_is_still_not_sold_besid
     _scenario(check, monkeypatch)
 
 
+def test_a_plan_already_counted_that_turns_active_while_stripe_is_read_is_not_sold_beside(monkeypatch):
+    """Independent review, 15 Nov 2026. The look after Stripe is read compared a COUNT of the account's plans. A plan
+    stored earlier as incomplete is already in that count; when it turns active in the window no row is added, the
+    count is the same, and a second session was made. In force is asked again, whatever the count."""
+    async def check(w):
+        await w.db.subscriptions.insert_one({"id": "sub_inc", "stripe_subscription_id": "sub_inc", "barn_id": TRAINER["barn_id"],
+                                             "owner_user_id": TRAINER["id"], "plan_tier_code": "trainer_no_lesson",
+                                             "stripe_customer_id": "cus_inc", "status": "incomplete"})
+        real = checkout_in_flight.in_flight
+
+        async def it_turns_active_meanwhile(*args, **kwargs):
+            await w.db.subscriptions.update_one({"id": "sub_inc"}, {"$set": {"status": "active"}})
+            return await real(*args, **kwargs)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(checkout_in_flight, "in_flight", it_turns_active_meanwhile)
+            pressed = await w.press(TRAINER, "trainer_lesson_15")
+        assert pressed.status_code == 409 and pressed.json()["detail"] == S.PLAN_IN_FORCE, pressed.text
+        assert w.stripe.made == [] and await w.db.subscriptions.count_documents({"barn_id": TRAINER["barn_id"]}) == 1
+    _scenario(check, monkeypatch)
+
+
+_ROW = {"id": "sub_state", "stripe_subscription_id": "sub_state", "barn_id": TRAINER["barn_id"], "owner_user_id": TRAINER["id"],
+        "plan_tier_code": "trainer_no_lesson", "stripe_customer_id": "cus_state", "status": "active"}
+
+
+@pytest.mark.parametrize("rows, points_at", [
+    ([], None),                                                                   # no plan at all
+    ([_ROW], "sub_state"),                                                        # a plan in force, pointed at
+    ([_ROW], None),                                                               # in force, the account lost its pointer
+    ([{**_ROW, "id": "sub_old", "stripe_subscription_id": "sub_old", "status": "canceled"}, _ROW], "sub_old"),  # points at an ended row
+    ([{**_ROW, "status": "unpaid"}], "sub_state"),                                # not in force
+    ([{**_ROW, "stripe_subscription_id": None}], "sub_state"),                    # reads active, but Stripe bills nothing for it
+    ([{**_ROW, "status": None}], "sub_state"),                                    # a row with no status counts as active
+], ids=["no plan", "in force and pointed at", "in force, pointer lost", "points at an ended row beside one in force",
+        "unpaid", "active with no Stripe subscription", "no status"])
+def test_the_page_is_told_a_plan_is_in_force_exactly_when_checkout_would_refuse_one(monkeypatch, rows, points_at):
+    """Independent review, 15 Nov 2026: ONE definition. The Billing page offers no Checkout button from
+    ``stripe_plan_in_force`` on GET /subscriptions/me; checkout refuses with PLAN_IN_FORCE. If the two ever differ a
+    button shows that is refused every time, or a plan that could be bought is hidden. Each state is read both ways."""
+    async def check(w):
+        for row in rows:
+            await w.db.subscriptions.insert_one(dict(row))
+        await w.db.barns.update_one({"id": TRAINER["barn_id"]}, {"$set": {"subscription_id": points_at}}, upsert=True)
+        told = (await _me(w, TRAINER))["stripe_plan_in_force"]
+        pressed = await w.press(TRAINER, "trainer_lesson_15")
+        refused = pressed.status_code == 409 and pressed.json()["detail"] == S.PLAN_IN_FORCE
+        assert told is refused, (told, pressed.status_code, pressed.text)
+        assert refused or pressed.status_code == 200, pressed.text             # nothing else stands in the way here
+    _scenario(check, monkeypatch)
+
+
+def test_the_words_for_a_plan_stored_meanwhile_claim_only_that_the_plans_changed():
+    """Any new row on the account gets this answer, not only a plan just confirmed (independent review, 15 Nov 2026)."""
+    assert checkout_in_flight.JUST_CONFIRMED == {
+        "code": "checkout_plan_just_confirmed",
+        "message": "The plans on this account have just changed. Refresh this page to see them."}
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # The button sends the trial it was told (lead, 14 Nov 2026)
 # ---------------------------------------------------------------------------------------------------------------------

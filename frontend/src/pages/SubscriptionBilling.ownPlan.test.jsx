@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import SubscriptionBilling from "./SubscriptionBilling";
 import { api } from "../lib/api";
@@ -135,7 +135,7 @@ test.each([[true], [false]])("a plan chosen at sign-up and not paid for is calle
 
 test("a horse owner reading their own account keeps the page they had, plan grid included", async () => {
   mockUser = person("horse_owner");
-  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });
+  serve({ mine: { stripe_plan_in_force: true, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });
   await show();
   expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
   expect(screen.getByTestId("subscription-usage-grid")).toBeInTheDocument();
@@ -168,7 +168,7 @@ test.each([
   ["an answer that names no own account (an older server)", { barn_id: "barn-a", subscription: stripePlan("starter_barn") }],
 ])("a manager with %s sees the barn's page as before and no second card", async (_name, own) => {
   mockUser = person("barn_manager");
-  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } }, own });
+  serve({ mine: { stripe_plan_in_force: true, barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } }, own });
   await show();
   expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
   // 14 Nov 2026: the barn's plan is in force, so where the plan grid was the page says a second plan cannot be
@@ -355,7 +355,7 @@ test("when the plan itself cannot be read, a manager sees the error and nothing 
 
 test("with everything read, a manager sees usage and the plan grid and no error", async () => {
   mockUser = person("barn_manager");
-  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } } });
+  serve({ mine: { stripe_plan_in_force: true, barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } } });
   await show();
   expect(screen.getByTestId("subscription-usage-grid")).toBeInTheDocument();
   expect(screen.getByTestId("subscription-plan-in-force-note")).toBeInTheDocument();   // a plan in force: no grid
@@ -407,7 +407,7 @@ test.each(["canceled", "unpaid", "incomplete_expired"])("with the plan list read
 // said to pick a cycle. (Until this change the test above pinned that button, for past due.)
 test("a past-due Stripe plan is sent to its payment method, with no Checkout button that would be refused", async () => {
   mockUser = person("trainer");
-  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN } });
+  serve({ mine: { stripe_plan_in_force: true, barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN } });
   await show();
   const card = screen.getByTestId("subscription-resume-card");
   expect(card).toHaveTextContent("Your subscription payment is past due.");
@@ -670,21 +670,67 @@ describe("a plan chosen at sign-up and never paid for", () => {
 describe("a paid Stripe plan in force", () => {
   test.each(["active", "trialing", "past_due"])("with a %s plan there is no plan grid, and the note says what can be done", async (status) => {
     mockUser = person("horse_owner");
-    serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("individual_owner", { status }), account: OWN } });
+    serve({ mine: { stripe_plan_in_force: true, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner", { status }), account: OWN } });
     await show();
     expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
     expect(screen.queryByTestId("plan-cta-trainer_no_lesson")).not.toBeInTheDocument();
     expect(screen.getByTestId("subscription-plan-in-force-note").textContent).toBe(
-      "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the Billing page. "
-      + "To change to a different plan, contact support@equine-sync.com.");
+      "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the Subscription page. "
+      + "If that button is not shown, or to change to a different plan, contact support@equine-sync.com.");
   });
 
   test("a plan set to end at the period's end is still in force: no grid", async () => {
     mockUser = person("horse_owner");
-    serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("individual_owner", { cancel_at_period_end: true }), account: OWN } });
+    serve({ mine: { stripe_plan_in_force: true, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner", { cancel_at_period_end: true }), account: OWN } });
     await show();
     expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
     expect(screen.getByTestId("subscription-plan-in-force-note")).toBeInTheDocument();
+  });
+
+  // Independent review, 15 Nov 2026. The page judged "in force" from the status of the row the account points at; the
+  // server reads every row on the account. With the pointed row ended and another row in force, the Resume buttons
+  // showed and every press was refused. Now the server says whether a plan is in force, and the page has no rule.
+  test("the server's answer decides: an ended plan shown while another plan is in force offers no Checkout at all", async () => {
+    mockUser = person("trainer");
+    serve({ mine: { stripe_plan_in_force: true, barn_id: "acct_owner_x",
+      subscription: stripePlan("trainer_no_lesson", { status: "canceled" }), account: OWN } });
+    await show();
+    expect(screen.queryByTestId("subscription-resume-card")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-resume-trainer_no_lesson-monthly")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
+    expect(screen.getByTestId("subscription-plan-in-force-note")).toBeInTheDocument();
+    expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();    // the button the note names
+  });
+
+  test.each([false, undefined])("a row that reads active is not in force unless the server says so (%s): the grid stays", async (answer) => {
+    mockUser = person("horse_owner");
+    serve({ mine: { stripe_plan_in_force: answer, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });
+    await show();
+    expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-plan-in-force-note")).not.toBeInTheDocument();
+  });
+
+  test("the support address in the note is a link", async () => {
+    mockUser = person("horse_owner");
+    serve({ mine: { stripe_plan_in_force: true, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });
+    await show();
+    const link = within(screen.getByTestId("subscription-plan-in-force-note")).getByRole("link", { name: "support@equine-sync.com" });
+    expect(link).toHaveAttribute("href", "mailto:support@equine-sync.com");
+  });
+
+  // Inside the native app a web-bought plan has no Manage in Stripe button (the app's own note stands in its place),
+  // so the past-due card must not send the person to one.
+  test("inside the native app the past-due card names no button the app does not show", async () => {
+    mockNative = true;
+    mockUser = person("trainer");
+    serve({ mine: { stripe_plan_in_force: true, barn_id: "acct_owner_x",
+      subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN } });
+    await show();
+    expect(screen.queryByTestId("subscription-manage-stripe-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("subscription-resume-card")).toHaveTextContent("Your subscription payment is past due.");
+    expect(screen.getByTestId("subscription-resume-words").textContent).toBe(
+      "Your trainer_no_lesson plan is Payment past due. A new checkout cannot be started while this plan is in force.");
+    expect(screen.queryByTestId("subscription-resume-trainer_no_lesson-monthly")).not.toBeInTheDocument();
   });
 
   test.each([

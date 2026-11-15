@@ -22,10 +22,11 @@ const SOLD = { tier_code: "individual_owner", name: "Individual Horse Owner", ha
   has_annual: true, annual_price_cents: 14999 };
 const NOT_SOLD = { tier_code: "individual_owner", name: "Individual Horse Owner", monthly_price_cents: 1499 };
 
-function serve(plan, status, tier = "individual_owner") {
+// inForce: the server's answer that a paid Stripe plan is in force on the account (stripe_plan_in_force).
+function serve(plan, status, tier = "individual_owner", inForce = false) {
   api.get.mockImplementation((path) => Promise.resolve({ data: path === "/billing/plans" ? (plan ? [plan] : [])
     : path === "/subscriptions/me"
-      ? { subscription: { plan_tier_code: tier, status, billing_provider: "stripe", billing_cycle: "monthly" } }
+      ? { stripe_plan_in_force: inForce, subscription: { plan_tier_code: tier, status, billing_provider: "stripe", billing_cycle: "monthly" } }
       : { plan_tier_code: tier, usage: {}, limits: {} } }));
 }
 
@@ -59,7 +60,7 @@ test.each(RESUMED_BY_CHECKOUT)(
   });
 
 test("a past_due card plan opens Billing with the card, and no Resume button the server would refuse", async () => {
-  serve(SOLD, "past_due");
+  serve(SOLD, "past_due", undefined, true);
   render(view());
   const card = await screen.findByTestId("subscription-resume-card");
   expect(card).toHaveTextContent("Your subscription payment is past due.");
@@ -74,6 +75,17 @@ test.each(RESUMED_BY_CHECKOUT)("a %s plan whose tier sells no cycle says billing
   render(view());
   expect((await screen.findByTestId("subscription-resume-billing-setup-pending")).textContent)
     .toBe(" Billing setup pending — contact support to resume");
+  expect(screen.queryByTestId("subscription-resume-individual_owner-monthly")).not.toBeInTheDocument();
+});
+
+// A past-due plan in force is not "pending billing setup" when its tier sells no cycle: nothing is being set up, and
+// the way to pay is the plan's payment method (independent review, 15 Nov 2026: no test covered this).
+test("a past_due plan in force whose tier sells no cycle shows the past-due card, not the setup-pending note", async () => {
+  serve(NOT_SOLD, "past_due", undefined, true);
+  render(view());
+  const card = await screen.findByTestId("subscription-resume-card");
+  expect(card).toHaveTextContent("Your subscription payment is past due.");
+  expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
   expect(screen.queryByTestId("subscription-resume-individual_owner-monthly")).not.toBeInTheDocument();
 });
 

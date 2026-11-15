@@ -161,12 +161,16 @@ class CheckoutBody(BaseModel):
 # nothing ended the first: both billed, and the app stopped showing the first. How a change of plan should work is
 # the founder's (item 21x: Stripe's portal, 14 Nov 2026), but whether the portal offers a change of plan is a Dashboard
 # setting nobody has confirmed, so these words say only what is true of today's code: a change of plan goes to
-# support. THE ONE SENTENCE: the Billing page shows the same words (frontend/src/lib/subscriptionBilling.js,
+# support. THE ONE SENTENCE: the Subscription page shows the same words (frontend/src/lib/subscriptionBilling.js,
 # PLAN_IN_FORCE_NOTE), and tests/test_checkout_one_in_flight.py holds the two equal. Change both together.
 PLAN_IN_FORCE = {
     "code": "plan_already_in_force",
+    # It names the page by its own title ("Subscription", /billing/subscription; "the Billing page" is another page,
+    # /billing), and it is true where no Manage in Stripe button is shown: inside the native app, and for an account
+    # that has lost its pointer to the plan (independent review, 15 Nov 2026).
     "message": "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage "
-               "in Stripe on the Billing page. To change to a different plan, contact support@equine-sync.com.",
+               "in Stripe on the Subscription page. If that button is not shown, or to change to a different plan, "
+               "contact support@equine-sync.com.",
 }
 # What the page said this Checkout does today is no longer so (another tab completed a trial Checkout since it loaded).
 TERMS_CHANGED = {
@@ -926,9 +930,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # between (the webhook of a payment just made landing while this request read its session) changes that
         # answer, and the session about to be made, or an open one about to be handed back, would carry a second
         # trial. Refused once; the next press starts from the plan that is there (independent reviews, 14 Nov 2026).
+        # In force is asked again whatever the count says: a plan stored earlier as incomplete is already counted,
+        # and turns active without a new row (independent review, 15 Nov 2026).
+        if await _stripe_plan_in_force(db, barn["id"]):
+            raise HTTPException(409, dict(PLAN_IN_FORCE))
         if await db.subscriptions.count_documents({"barn_id": barn["id"]}) != prior_sub_count:
-            raise HTTPException(409, dict(PLAN_IN_FORCE if await _stripe_plan_in_force(db, barn["id"])
-                                          else checkout_in_flight.JUST_CONFIRMED))
+            raise HTTPException(409, dict(checkout_in_flight.JUST_CONFIRMED))
         if held:
             return answer(held)
         customer_id = await _ensure_stripe_customer(db, user, barn, client=client)
@@ -1071,8 +1078,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # period, trial info, and entitlements snapshot.
         barn, sub, own = await _billing_account(db, user, scope)
         account = await _own_account_view(db, user, barn, sub) if own else {"scope": "barn"}
+        # Whether checkout would refuse a second plan on this account, by the function checkout itself asks: the page
+        # offers no Checkout button from this answer, and keeps no rule of its own (independent review, 15 Nov 2026:
+        # judged from the pointed row's status, the page offered buttons the server refused every time).
+        in_force = await _stripe_plan_in_force(db, barn["id"])
         if not sub:
-            return {"barn_id": barn["id"], "subscription": None, "account": account}
+            return {"barn_id": barn["id"], "subscription": None, "account": account, "stripe_plan_in_force": in_force}
         # An allowlist, not a list of what to strip: the row's own id IS the raw Stripe subscription id, and rows
         # carry provider ids, account and buyer ids, and who comped or voided a plan and why.
         safe = {k: sub[k] for k in SUBSCRIPTION_VIEW_FIELDS if k in sub}
@@ -1081,7 +1092,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # instead of the Stripe portal for store-sourced rows.
         safe["billing_provider"] = subscription_provider(sub)
         safe["manage_through"] = manage_through_for(sub)
-        return {"barn_id": barn["id"], "subscription": safe, "account": account}
+        return {"barn_id": barn["id"], "subscription": safe, "account": account, "stripe_plan_in_force": in_force}
 
     # ------------------------------------------------------------------
     # Webhook — 15.A scope: ONLY checkout.session.completed handled.

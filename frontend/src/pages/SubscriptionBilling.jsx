@@ -51,7 +51,7 @@ import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
-  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE,
+  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, SUPPORT_EMAIL,
   SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
   isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
   CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
@@ -65,9 +65,6 @@ const LOCAL_FREE_TIERS = new Set(["free", "service_provider_free"]);
 // a billing account that needs review). Never hand an object to a toast or to JSX.
 // Checkout refusals that mean this page is showing something no longer true.
 const REREAD_AFTER = new Set(["checkout_terms_changed", "plan_already_in_force", "checkout_plan_just_confirmed"]);
-// A Stripe-billed paid plan in these statuses is in force: checkout starts no second one (routes/subscriptions.py,
-// PLAN_IN_FORCE), so the page offers no Checkout button.
-const IN_FORCE_STATUSES = new Set(["active", "trialing", "past_due"]);
 
 const refusalWords = (error, fallback) => {
   const detail = error?.response?.data?.detail;
@@ -384,9 +381,14 @@ function SubscriptionBillingWorkspace() {
   const storeSourced = Boolean(sub && STORE_PROVIDERS.has(sub.billing_provider));
   const webSourcedInShell = nativeShell && Boolean(sub) && !storeSourced && !manualOrFreeSubscription;
   const canManageStripe = Boolean(sub && !manualOrFreeSubscription && !storeSourced);
-  // A paid Stripe plan in force: checkout starts no second one (routes/subscriptions.py, PLAN_IN_FORCE), so nothing
-  // on this page offers a Checkout for it: not the plan grid, and not the Resume card of a past-due plan.
-  const planInForce = canManageStripe && IN_FORCE_STATUSES.has(sub?.status);
+  // A paid Stripe plan in force on the account: checkout starts no second one (routes/subscriptions.py,
+  // PLAN_IN_FORCE), so nothing on this page offers a Checkout: not the plan grid, and not the Resume card. The SERVER
+  // says whether one is in force (stripe_plan_in_force, from the function checkout asks). The page keeps no rule of
+  // its own: judged from the status of the row the account points at, it offered buttons the server refused every
+  // time when another row was the one in force (independent review, 15 Nov 2026).
+  const planInForce = Boolean(me?.stripe_plan_in_force);
+  // The plan shown is itself the one in force and behind on payment: its card says so, and how to pay.
+  const pastDueInForce = planInForce && sub?.status === "past_due";
   const manualAccessNote = (
     <div
       data-testid="subscription-manual-access-note"
@@ -439,7 +441,7 @@ function SubscriptionBillingWorkspace() {
 
       {/* RESUME CTA — primary placement when the subscription is canceled,
           past_due, unpaid, or incomplete_expired. Soft-warn, not blocking. */}
-      {isResumable && (
+      {isResumable && (!planInForce || pastDueInForce) && (
         <Card
           hover={false}
           className="mb-6 border-equine-clay/40 bg-none bg-equine-clay/10"
@@ -451,15 +453,18 @@ function SubscriptionBillingWorkspace() {
             </div>
             <div className="flex-1 min-w-[220px]">
               <div className="font-display text-xl text-equine-ink mb-1">
-                {planInForce ? "Your subscription payment is past due." : "Resume your membership"}
+                {pastDueInForce ? "Your subscription payment is past due." : "Resume your membership"}
               </div>
               <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-resume-words">
                 Your <span className="font-medium capitalize">{planTier}</span> plan is{" "}
                 <span className="font-medium">{STATUS_LABEL[sub.status] || sub.status}</span>.
-                {planInForce
+                {pastDueInForce
                   // Past due is still in force: a Checkout for it would be a second plan, which the server refuses.
-                  // The way to pay is the payment method on the plan it has.
-                  ? " Update your payment method in Manage in Stripe on this page. A new checkout cannot be started while this plan is in force."
+                  // The way to pay is the payment method on the plan it has. The button is named only where this
+                  // page shows it: not inside the native app, which shows its own note below instead.
+                  ? (canManageStripe && !nativeShell
+                    ? " Update your payment method in Manage in Stripe on this page. A new checkout cannot be started while this plan is in force."
+                    : " A new checkout cannot be started while this plan is in force.")
                   : resumeUnread
                   ? " The options to restart it could not be loaded. Refresh to try again."
                   : ownOnly
@@ -747,7 +752,9 @@ function SubscriptionBillingWorkspace() {
         <>
         <SectionEyebrow>Change plan</SectionEyebrow>
         <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-plan-in-force-note">
-          {PLAN_IN_FORCE_NOTE}
+          {PLAN_IN_FORCE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
+            ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-lavenderDeep underline">{SUPPORT_EMAIL}</a>, part]
+            : [part]))}
         </p>
         </>
       ) : (
