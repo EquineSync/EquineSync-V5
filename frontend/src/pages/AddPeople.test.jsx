@@ -223,27 +223,28 @@ test("a pending invitation whose send really failed says Not delivered; a saved 
 });
 
 test("an older read of the list that answers last never brings back a row a newer read removed", async () => {
+  // The read a few seconds after Send again (lib/inviteSends) is not awaited, so a withdrawal can come while it is out.
   mockUser = { id: "m1", role: "barn_manager", barn_id: "barn" };
   const pending = { id: "w1", email: "a@example.com", role: "horse_owner", status: "pending", created_at: "2026-11-15T10:00:00Z" };
-  let releaseOld;
+  let releaseLate;
   let reads = 0;
   api.get.mockImplementation(async url => {
     if (url.startsWith("/editor-sources/")) return { data: { source_version: "v1" } };
     reads += 1;
-    if (reads === 1) return new Promise(resolve => { releaseOld = () => resolve({ data: [pending] }); });
-    return { data: [{ ...pending, status: "revoked" }] };
+    if (reads === 3) return new Promise(resolve => { releaseLate = () => resolve({ data: [pending] }); });  // the late read
+    return { data: [reads >= 4 ? { ...pending, status: "revoked" } : pending] };
   });
   jest.spyOn(window, "confirm").mockReturnValue(true);
   render(<MemoryRouter><AddPeople /></MemoryRouter>);
-  await waitFor(() => expect(releaseOld).toBeDefined());
-  await waitFor(() => expect(screen.getByTestId("add-people-name")).toBeEnabled());
-  await userEvent.type(screen.getByTestId("add-people-email"), "new@example.com");
-  await userEvent.click(screen.getByTestId("add-people-send"));   // its success reads the list again
-  await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
+  await waitFor(() => expect(screen.getByTestId("add-people-resend-w1")).toBeEnabled());
+  await userEvent.click(screen.getByTestId("add-people-resend-w1"));          // read 2, awaited by the action
+  await waitFor(() => expect(releaseLate).toBeDefined(), { timeout: 7000 });   // read 3, SETTLE_MS later
+  await waitFor(() => expect(screen.getByTestId("add-people-revoke-w1")).toBeEnabled());
+  await userEvent.click(screen.getByTestId("add-people-revoke-w1"));          // read 4: withdrawn
   await waitFor(() => expect(screen.getByTestId("add-people-invite-w1")).toHaveTextContent("revoked"));
-  releaseOld();
-  await new Promise(r => setTimeout(r, 0));
+  releaseLate();
+  await new Promise(r => setTimeout(r, 20));
   expect(screen.getByTestId("add-people-invite-w1")).toHaveTextContent("revoked");
-  expect(screen.queryByTestId("add-people-resend-w1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("add-people-revoke-w1")).not.toBeInTheDocument();
   window.confirm.mockRestore();
-});
+}, 15000);
