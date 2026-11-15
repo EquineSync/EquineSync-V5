@@ -151,9 +151,29 @@ def test_settings_fall_back_on_anything_unreadable(monkeypatch):
     monkeypatch.setenv("OUTBOUND_INVITE_ADDRESS_CAP", "7")
     assert oi._setting("OUTBOUND_INVITE_ADDRESS_CAP") == 7
     assert oi.DEFAULTS == {"OUTBOUND_INVITE_WINDOW_HOURS": 24, "OUTBOUND_INVITE_ADDRESS_CAP": 3,
-                           "OUTBOUND_INVITE_PERSON_CAP": 50, "OUTBOUND_INVITE_BARN_CAP": 50,
+                           "OUTBOUND_INVITE_PERSON_CAP": 50, "OUTBOUND_INVITE_BARN_CAP": 100,
                            "OUTBOUND_INVITE_NEVER_PAID_CAP": 50, "OUTBOUND_INVITE_PROVIDER_CAP": 20}
 
+
+
+@pytest.mark.parametrize("paid, barn", [(True, 100), (False, 50)])
+def test_the_founders_numbers_by_default_barn_100_person_50_provider_20_address_3(monkeypatch, paid, barn):
+    """Founder answer 21p (15 Nov 2026): "Barn 100"; one person 50, one provider 20, the same address 3 stay. A barn
+    that has never paid is held to the never-paid number (50) for the barn too."""
+    import asyncio
+    from core import outbound_invites as oi
+    from core import paywall_gate
+    looked = []
+
+    async def has_paid(db, barn_id):
+        looked.append(barn_id)
+        return paid
+    monkeypatch.setattr(paywall_gate, "workspace_has_paid", has_paid)
+    staff = {"id": "m", "role": "barn_manager"}
+    provider = {"id": "p", "role": "farrier"}
+    assert asyncio.run(oi._caps(None, staff, BARN)) == {"address": 3, "person": 50, "barn": barn}
+    assert looked == [BARN]
+    assert asyncio.run(oi._caps(None, provider, None))["person"] == 20 and looked == [BARN]   # no barn: no lookup
 
 @pytest.mark.requires_mongo
 def test_spend_gives_back_what_it_took_and_release_returns_a_send(_require_mongo, monkeypatch):
