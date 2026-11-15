@@ -800,6 +800,11 @@ async def _take_back(db, person, session_id: str, request_id: str, types: List[s
             {"id": session_id, "user_id": person["id"], "confirmed_ride.request_id": request_id},
             {"$unset": {f"confirmed_ride.values.{t}": "" for t in gone},
              "$addToSet": {"confirmed_ride.left_out": {"$each": gone}}})
+        # The last copied figures of a type may have just gone: a grant they kept relied on (one already replaced)
+        # may now count down, as after a deletion. A grant in force is left as it is.
+        for data_type in gone:
+            await _stamp_retention_from(db, {"subject_user_id": person["id"], "data_type": data_type,
+                                             "purpose": PURPOSE}, at=now())
 
 
 async def _stored_confirmation(db, person, session_id: str) -> Dict[str, Any]:

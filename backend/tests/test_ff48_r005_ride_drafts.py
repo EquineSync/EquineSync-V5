@@ -660,6 +660,38 @@ def test_a_replay_finishes_a_recheck_that_failed_after_a_revoke(monkeypatch):
     run(go())
 
 
+def test_a_replay_that_takes_back_the_last_figures_restamps_a_replaced_grant(monkeypatch):
+    # CodeRabbit, 15 Nov 2026: readings deleted, a failure before the recheck leaves the figures, then the rider
+    # revokes (the grant is replaced but still relied on, by the figures). The replay removes the figures, so the
+    # replaced grant must start its retention count then, not wait for the next consent change.
+    import pytest
+
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                me = await rh.own_account(h.db, ADULT)
+
+                async def delete_heart_rate():
+                    await rh.delete_data(h.db, me, request_id="stamp_delete_hr", data_types=["heart_rate"])
+
+                async def crash():
+                    raise RuntimeError("synthetic failure at the recheck")
+                restore = _on_call(monkeypatch, {2: delete_heart_rate, 3: crash})
+                with pytest.raises(RuntimeError):
+                    await _confirm(h, sid, version)
+                restore()
+                await h.grant("heart_rate", action="revoke", version=None)
+                grant = await h.db[rh.CONSENT_EVENTS].find_one(
+                    {"subject_user_id": ADULT["id"], "data_type": "heart_rate", "action": "grant"})
+                assert "retention_from" not in grant, "still relied on by the stored figures"
+                await _confirm(h, sid, version)
+                grant = await h.db[rh.CONSENT_EVENTS].find_one({"id": grant["id"]})
+                assert grant.get("retention_from"), "the last figures went with the replay, so it counts down now"
+    run(go())
+
+
 def test_a_delayed_older_permission_report_never_replaces_a_newer_one():
     async def go():
         with patch.dict("os.environ", ON):
