@@ -132,6 +132,11 @@ HELD_AFTER_CANCEL_MESSAGE = ("Your plan was cancelled, with no refund, but your 
                              "Please contact support.")
 HOLDS_UNREAD_MESSAGE = ("We could not check your account just now, so it was not deleted and nothing was changed. "
                         "Please try again in a few minutes.")
+# The deletion's own holds read failed after Stripe was read, and that read closes open checkouts, so "nothing was
+# changed" may be untrue there (CodeRabbit on #1492).
+HOLDS_UNREAD_AFTER_CHECKOUT_MESSAGE = ("We could not check your account just now, so it was not deleted. A plan checkout "
+                                       "you had open may have been closed: start a new one if you still want a plan. "
+                                       "Please try again in a few minutes.")
 HOLDS_UNREAD_OTHER_MESSAGE = "We could not check this account just now, so it was not deleted. Please try again in a few minutes."
 HOLDS_UNREAD_CHECK_MESSAGE = "We could not check your account just now. Please try again in a few minutes."
 
@@ -734,7 +739,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                       "plans_cancelled": len(ours)}) from None
         except Exception as exc:
             if isinstance(exc, HoldsUnreadable) and not ours and not waived:
-                raise HTTPException(503, HOLDS_UNREAD_MESSAGE) from None
+                raise HTTPException(503, HOLDS_UNREAD_AFTER_CHECKOUT_MESSAGE if billing.get("stripe_read")
+                                    else HOLDS_UNREAD_MESSAGE) from None
             if deleted or (not ours and not waived):
                 raise   # nothing changed at Stripe, or the account is already deleted (never reported as not deleted)
             # A plan cancelled or a fee waived at Stripe cannot be undone; say so, record what was waived, and let a
