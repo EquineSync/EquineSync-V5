@@ -148,7 +148,8 @@ def held_on(response):
     detail = response.json()["detail"]
     assert detail["code"] == "instruction_review_required" and set(detail) == {"code", "message", "horse_ids", "versions"}
     assert not NAMES.search(detail["message"]), detail["message"]
-    assert detail["message"] == cir.HOLD_MESSAGE   # one sentence, true for moved work and work that stayed
+    assert detail["message"] == ("An urgent care change you have not reviewed yet covers this task. "
+                                 "Review it before you mark the task done.")   # the lead's sentence, word for word
     assert set(detail["versions"]) == set(detail["horse_ids"])
     return detail["horse_ids"]
 
@@ -669,7 +670,10 @@ def test_the_workers_list_reads_the_journal_once_however_many_profiles_were_merg
         item = mine(db, "groom_a")["h_dup"]
     finally:
         db.command("profile", 0)
-    runs_reads = db.system.profile.count_documents({"ns": f"{db.name}.{journal.COLLECTION}", "op": "query"})
+    # Only the reads by source: the merge sweep also reads the runs collection, by state.
+    runs_reads = db.system.profile.count_documents({"ns": f"{db.name}.{journal.COLLECTION}", "op": "query",
+                                                    "command.filter.source_horse_id": {"$exists": True}})
+    db.system.profile.drop()
     assert item["task_ids"] == ["t_a"]
     # Exactly: the list's own one pass reads the runs once, and settling the one profile this worker works reads them
     # once more through moved_out_of. A loop over the thirty merged profiles, by moved_out_of or by direct reads,
@@ -689,16 +693,43 @@ def test_a_worker_who_cannot_read_the_kept_horse_is_told_neither_its_name_nor_it
     assert mine(db, "groom_a") == {}   # (nothing of groom_b's reaches anyone else)
 
 
-def test_managements_urgent_notice_is_sent_even_when_asking_the_workers_fails(client, on, moves, db, monkeypatch):
-    """The lead, 15 Nov 2026: the change stands whatever happens after it (after_write never fails the writer), so
-    management is told of an urgent one whether or not bringing the workers' needs up to date raises."""
+@pytest.mark.parametrize("step", ["reconcile", "_supersede_stale", "_close_earlier_stay"])
+def test_managements_urgent_notice_is_sent_even_when_asking_the_workers_fails(client, on, moves, db, monkeypatch, step):
+    """The lead, 15 Nov 2026: the change stands once it is recorded (after_write never fails the writer), so
+    management is told of an urgent one whether or not any step after the record raises."""
     task(db, "t_a", "groom_a")
 
     async def broken(*_a, **_k):
-        raise RuntimeError("reconcile failed")
-    monkeypatch.setattr(cir, "reconcile", broken)
+        raise RuntimeError(f"{step} failed")
+    monkeypatch.setattr(cir, step, broken)
     r = client.post("/api/horse-ledger/h_dup/care-plan-changes", headers=h("mgr_b"),
                     json={"reason": "Vet: no grain", "urgent": True, "sections": {"feeding": {"soaking": True}}})
     assert r.status_code == 200 and r.json()["instruction_review"] == {"recorded": False}, r.text
     told = sorted(n["user_id"] for n in db.notifications.find({"event_type": f"{cir.NOTICE_CATEGORY}.urgent_change"}))
     assert told == ["admin_b"]   # management, not the author
+
+
+def test_one_managers_failed_notice_never_costs_the_others_theirs(client, on, moves, db, monkeypatch):
+    """The lead, 15 Nov 2026: a notice that fails for one recipient is logged and the rest are still told."""
+    from core import in_app_notices
+    db.users.insert_one({"id": "mgr_c", "email": "mgr_c@example.test", "full_name": "Mgr_C", "role": "barn_manager",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "adult"})
+    real, failed = in_app_notices.insert_one, []
+
+    async def first_fails(db_, doc, *a, **k):
+        if doc.get("event_type", "").endswith(".urgent_change") and not failed:
+            failed.append(doc["user_id"])
+            raise RuntimeError("one insert failed")
+        return await real(db_, doc, *a, **k)
+    monkeypatch.setattr(in_app_notices, "insert_one", first_fails)
+    review_ = change(client, "h_dup", urgent=True)
+    told = sorted(n["user_id"] for n in db.notifications.find({"event_type": f"{cir.NOTICE_CATEGORY}.urgent_change"}))
+    assert len(failed) == 1 and told == sorted({"admin_b", "mgr_c"} - set(failed)) and review_["escalated"] == 1
+
+
+def test_the_server_and_the_screens_say_the_same_hold_sentence():
+    """frontend/src/lib/instructionReviews.js HOLD_SENTENCE is the server's HOLD_MESSAGE, word for word."""
+    source = (Path(cir.__file__).resolve().parents[2] / "frontend/src/lib/instructionReviews.js").read_text()
+    found = re.findall(r'export const HOLD_SENTENCE = "([^"]+)";', source)
+    assert found == [cir.HOLD_MESSAGE]
