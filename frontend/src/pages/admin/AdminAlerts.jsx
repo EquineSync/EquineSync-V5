@@ -21,10 +21,15 @@ const ALERT_LABEL = {
   // "Completed checkout", not "paid": a Checkout that starts a trial charges nothing (lead's review of #1477).
   paid_checkout_not_confirmed: "A person completed checkout and their plan is not confirmed. Resend the checkout event from Stripe",
   // A barn plan that was not moved to the barn its buyer created, one label for each reason (core/barn_plan.py).
-  barn_plan_left_barn_has_plan: "A barn plan was not moved to the barn its buyer created: that barn already has another plan. The buyer may be paying for both",
-  barn_plan_left_account_holds_another: "A barn plan was not moved to the barn its buyer created: the buyer's own account does not hold this plan as its current one",
-  barn_plan_left_barn_has_store_plan: "A barn plan bought in an app store was not moved to the barn its buyer created: that barn has a store plan of its own",
-  barn_plan_left_barn_has_comp: "A comped barn plan was not moved to the barn its holder created: that barn has a comp record of its own",
+  // The reason is what the move found WHEN IT RAN: the alert is listed while the plan is in force, and nothing
+  // reads the barn again, so the words do not say what the barn has now (the lead's money review, 15 Nov 2026).
+  barn_plan_left_barn_has_plan: "A barn plan was not moved to the barn its buyer created: that barn had another plan when the move ran. If this plan is billed, the buyer may be paying for both",
+  barn_plan_left_account_holds_another: "A barn plan was not moved to the barn its buyer created: the buyer's own account did not hold this plan as its current one when the move ran",
+  barn_plan_left_barn_has_store_plan: "A barn plan bought in an app store was not moved to the barn its buyer created: that barn had a store plan of its own when the move ran",
+  barn_plan_left_barn_has_comp: "A comped barn plan was not moved to the barn its holder created: that barn had a comp record of its own when the move ran",
+  // Two or more paid plans in force on one account: they bill and the app shows one. Never cancelled
+  // automatically (21g). A comped plan left behind is listed too, hence "if this plan is billed" above.
+  two_paid_plans_in_force: "Two or more paid plans are in force for one account and may all be billing. None is cancelled automatically: decide with the customer which to keep",
   gmail_held_revoke_failed: "Gmail access not ended (deleted account under a legal hold)",
 };
 
