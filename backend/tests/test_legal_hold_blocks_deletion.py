@@ -533,16 +533,19 @@ def test_a_held_accounts_google_revoke_that_fails_is_retried_then_raised_to_supp
         return False
     monkeypatch.setattr(inbox_gmail, "revoke_grant_at_google", refused)
 
+    from datetime import datetime, timedelta, timezone
+    t0 = datetime(2026, 11, 15, 6, 0, tzinfo=timezone.utc)
+
     async def check(db):
         await _held_mail_account(db, "mail-down")
         for attempt in range(1, al.GMAIL_HELD_REVOKE_ATTEMPTS + 1):
-            counts = await al.revoke_gmail_of_deleted_accounts(db)
+            counts = await al.revoke_gmail_of_deleted_accounts(db, now=t0 + timedelta(hours=attempt))
             assert (counts["revoked"], counts["failed"]) == (0, 1), attempt
             row = await db.users.find_one({"id": "mail-down"})
             assert al.GMAIL_HELD_REVOKE_MARK not in row and row["gmail_held_revoke_attempts"] == attempt
             assert (al.GMAIL_HELD_REVOKE_FAILED in row) is (attempt == al.GMAIL_HELD_REVOKE_ATTEMPTS), attempt
         assert google == ["mail-down"] * al.GMAIL_HELD_REVOKE_ATTEMPTS
-        await al.revoke_gmail_of_deleted_accounts(db)
+        await al.revoke_gmail_of_deleted_accounts(db, now=t0 + timedelta(hours=10))
         assert len(google) == al.GMAIL_HELD_REVOKE_ATTEMPTS          # stamped: not tried again
         support = await _portal(db, _staff("support_admin"))
         with patch.object(audit, "db", db):
@@ -601,4 +604,66 @@ def test_the_rider_health_retry_keeps_a_held_accounts_rows_when_the_hold_is_on_a
         counts = await al.retry_rider_health_purges(db)
         assert counts["held"] == 1 and counts["purged"] == 0
         assert await db[rh.SESSIONS].count_documents({"user_id": "gone-consent"}) == 1
+    run_db(check)
+
+
+
+def test_a_failed_google_revoke_is_not_tried_again_within_55_minutes(monkeypatch):
+    """Tries are spaced in time, not passes (the loop also runs after every boot), as rider-health purges are."""
+    from datetime import datetime, timedelta, timezone
+    t0 = datetime(2026, 11, 15, 6, 0, tzinfo=timezone.utc)
+    google = []
+
+    async def refused(db_, uid):
+        google.append(uid)
+        return False
+    monkeypatch.setattr(inbox_gmail, "revoke_grant_at_google", refused)
+
+    async def check(db):
+        await _held_mail_account(db, "mail-gap")
+        await al.revoke_gmail_of_deleted_accounts(db, now=t0)
+        await al.revoke_gmail_of_deleted_accounts(db, now=t0 + timedelta(minutes=11))   # a redeploy's boot pass
+        await al.revoke_gmail_of_deleted_accounts(db, now=t0 + timedelta(minutes=54))
+        assert google == ["mail-gap"]
+        assert (await db.users.find_one({"id": "mail-gap"}))["gmail_held_revoke_attempts"] == 1
+        await al.revoke_gmail_of_deleted_accounts(db, now=t0 + al.GMAIL_HELD_REVOKE_GAP + timedelta(minutes=1))
+        assert google == ["mail-gap", "mail-gap"]
+    run_db(check)
+
+
+@pytest.mark.parametrize("status, body, outcome", [
+    (200, {}, True),
+    (400, {"error": "invalid_token"}, None),        # already dead at Google: nothing left to revoke
+    (400, {"error": "invalid_request"}, False),
+    (503, {}, False),
+])
+def test_googles_revoke_answer_maps_to_done_nothing_left_or_try_again(monkeypatch, status, body, outcome):
+    import asyncio
+    import httpx
+
+    def answer(request):
+        return httpx.Response(status, json=body)
+    monkeypatch.setattr(inbox_gmail, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+    assert asyncio.run(inbox_gmail.revoke_outcome("synthetic-token")) is outcome
+
+
+def test_google_unreachable_is_try_again(monkeypatch):
+    import asyncio
+    import httpx
+
+    def down(request):
+        raise httpx.ConnectError("synthetic outage")
+    monkeypatch.setattr(inbox_gmail, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(down)))
+    assert asyncio.run(inbox_gmail.revoke_outcome("synthetic-token")) is False
+
+
+def test_a_configured_client_with_a_token_it_cannot_open_is_try_again(monkeypatch):
+    from types import SimpleNamespace
+
+    async def check(db):
+        await db[inbox_gmail.CONNECTIONS].insert_one({"id": "conn-z", "user_id": "z", "status": "active",
+                                                      "refresh_token_envelope": {"key_id": "gone", "nonce": "x",
+                                                                                 "ciphertext": "y"}})
+        monkeypatch.setattr(inbox_gmail, "config", lambda: SimpleNamespace(keys={}))
+        assert await inbox_gmail.revoke_grant_at_google(db, "z") is False
     run_db(check)

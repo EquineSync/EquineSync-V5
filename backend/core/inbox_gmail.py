@@ -268,6 +268,27 @@ async def revoke(token: str) -> bool:
         return False
 
 
+async def revoke_outcome(token: str) -> Optional[bool]:
+    """21f: True when Google revoked the token; None when Google answers it is already invalid (400 invalid_token: a
+    token that is already dead has nothing left to revoke); False when it could not be done (unreachable, a 5xx, any
+    other answer), so the caller tries again. revoke() keeps its own true/false answer for revoke_for_user."""
+    try:
+        async with _client() as client:
+            resp = await client.post(REVOKE_URL, data={"token": token})
+    except httpx.HTTPError:
+        return False
+    if resp.status_code == 200:
+        return True
+    if resp.status_code == 400:
+        try:
+            error = (resp.json() or {}).get("error")
+        except ValueError:
+            error = None
+        if error == "invalid_token":
+            return None
+    return False
+
+
 async def access_token(db, cfg: InboxConfig, conn: Dict[str, Any]) -> str:
     """A fresh access token; a refused refresh or a missing scope marks the connection for reconnect."""
     try:
@@ -418,7 +439,8 @@ async def disconnect(db, cfg: Optional[InboxConfig], user: Dict[str, Any]) -> Di
 async def revoke_grant_at_google(db, user_id: str) -> Optional[bool]:
     """21f (lead, 15 Nov 2026: a hold preserves records, it never keeps access open): revoke this person's grant at
     Google and write nothing here, for a deleted account a legal hold covers; revoke_for_user tidies the rows after
-    the lift. True when Google confirmed; None when there is nothing to revoke (no connection, or no token); False
+    the lift. True when Google confirmed; None when there is nothing to revoke (no connection, no token, or a token
+    Google already holds invalid); False
     when it could not be done (no Google client configured, the token can't be opened, Google unreachable or
     refusing), so the caller tries again. Never raises for a Google or token failure; database errors propagate."""
     conn = await db[CONNECTIONS].find_one({"user_id": user_id}, {"_id": 0})
@@ -429,8 +451,8 @@ async def revoke_grant_at_google(db, user_id: str) -> Optional[bool]:
         logger.warning("Inbox: no Google client configured; held connection %s not revoked", conn["id"])
         return False
     try:
-        return bool(await revoke(open_token(cfg, conn)))
-    except Exception as exc:  # no traceback: it could carry the token
+        return await revoke_outcome(open_token(cfg, conn))
+    except Exception as exc:  # no traceback: it could carry the token; an unopenable token lands here (False)
         logger.warning("Inbox: revoking held connection %s failed (%s)", conn["id"], type(exc).__name__)
         return False
 

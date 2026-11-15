@@ -713,9 +713,13 @@ GMAIL_HELD_REVOKE_MARK = "gmail_revoked_while_held_at"
 # that is already dead), then stamped for support (admin Alerts, gmail_held_revoke_failed), as rider health does.
 GMAIL_HELD_REVOKE_ATTEMPTS = 5
 GMAIL_HELD_REVOKE_FAILED = "gmail_held_revoke_failed_at"
+# Tries are spaced in time, not passes (the loop also runs after every boot): a held account whose last try failed
+# less than this long ago is not tried again yet (review of #1492; as RIDER_HEALTH_PURGE_GAP).
+GMAIL_HELD_REVOKE_GAP = timedelta(minutes=55)
+GMAIL_HELD_REVOKE_LAST_FAILED = "gmail_held_revoke_last_failed_at"
 
 
-async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
+async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True, now: Optional[datetime] = None) -> Dict[str, Any]:
     """FF-05-R009: finish the Gmail revoke for deleted accounts that still need it.
 
     Selected: a deleted account whose connection still holds a token or was
@@ -734,12 +738,15 @@ async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[st
     from core.inbox_gmail import CANDIDATES, CONNECTIONS, revoke_for_user, revoke_grant_at_google
     unfinished = {"$or": [{"status": {"$ne": "revoked"}},
                           {"refresh_token_envelope": {"$exists": True, "$nin": [None, "", {}]}}]}
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    at, cutoff = now.isoformat(), (now - GMAIL_HELD_REVOKE_GAP).isoformat()
     due, marked = set(), set()
     async for user in db.users.find({"account_status": "deleted"},
                                     {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1, GMAIL_HELD_REVOKE_MARK: 1,
-                                     GMAIL_HELD_REVOKE_FAILED: 1}):
-        if user.get(GMAIL_HELD_REVOKE_MARK) or user.get(GMAIL_HELD_REVOKE_FAILED):
-            marked.add(user["id"])
+                                     GMAIL_HELD_REVOKE_FAILED: 1, GMAIL_HELD_REVOKE_LAST_FAILED: 1}):
+        if user.get(GMAIL_HELD_REVOKE_MARK) or user.get(GMAIL_HELD_REVOKE_FAILED) or \
+                str(user.get(GMAIL_HELD_REVOKE_LAST_FAILED) or "") > cutoff:
+            marked.add(user["id"])   # done, given up on, or tried within the gap (a held account only: see below)
         if GMAIL_STEP in (user.get("deletion_cleanup_incomplete") or []):
             due.add(user["id"])
         elif await db[CONNECTIONS].find_one({"user_id": user["id"], **unfinished}, {"_id": 1}):
@@ -757,11 +764,12 @@ async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[st
                 # records a job failure. After GMAIL_HELD_REVOKE_ATTEMPTS the account is stamped for support.
                 failed += 1
                 await db.users.update_one({"id": uid}, {"$inc": {"gmail_held_revoke_attempts": 1},
+                                                        "$set": {GMAIL_HELD_REVOKE_LAST_FAILED: at},
                                                         "$addToSet": {"deletion_cleanup_incomplete": GMAIL_STEP}})
                 await db.users.update_one(
                     {"id": uid, "gmail_held_revoke_attempts": {"$gte": GMAIL_HELD_REVOKE_ATTEMPTS},
                      GMAIL_HELD_REVOKE_FAILED: {"$exists": False}},
-                    {"$set": {GMAIL_HELD_REVOKE_FAILED: _now_iso()}})
+                    {"$set": {GMAIL_HELD_REVOKE_FAILED: at}})
                 continue
             await db.users.update_one({"id": uid}, {
                 "$set": {GMAIL_HELD_REVOKE_MARK: _now_iso(), "gmail_held_revoke_confirmed": outcome is True},
@@ -779,6 +787,7 @@ async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[st
             await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": GMAIL_STEP},
                                                     "$unset": {GMAIL_HELD_REVOKE_MARK: "", "gmail_held_revoke_confirmed": "",
                                                                "gmail_held_revoke_attempts": "",
+                                                               GMAIL_HELD_REVOKE_LAST_FAILED: "",
                                                                GMAIL_HELD_REVOKE_FAILED: ""}})
             revoked += 1
         except Exception:

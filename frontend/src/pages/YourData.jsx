@@ -122,7 +122,8 @@ function DeleteCard() {
         // 21f: read the check again, so the page shows why in place of the form and a retry sends nothing more. When
         // a plan was already cancelled, the server's own words (no refund) stay on the page (review of #1492).
         setError(null); setTyped("");
-        setNotice(detailOf(err)?.plans_cancelled ? messageOf(err, null) : null);
+        const next = detailOf(err)?.plans_cancelled ? messageOf(err, null) : null;
+        setNotice((kept) => next ?? kept);   // the no-refund words stay once shown (review of #1492)
         load();
         return;
       }
