@@ -548,6 +548,9 @@ def test_support_is_shown_each_plan_a_move_left_behind_and_why(client, isolated_
                                                             "at": "2026-11-14T00:00:00+00:00"}, **odd})
     assert sorted(a["facility_id"] for a in listed()) == ["barn_left_2", "barn_left_3"]
     assert not any(barn_plan.left_now(row) for row in ({}, {barn_plan.LEFT_FIELD: "x"}, {barn_plan.LEFT_FIELD: {"reason": ""}}))
+    # An end the query does not know by its spelling is still an end: the row is read as the move reads it.
+    db.subscriptions.update_one({"id": "sub_left_2"}, {"$set": {"status": " Canceled "}})
+    assert sorted(a["facility_id"] for a in listed()) == ["barn_left_3"]
     db.subscriptions.update_many({}, {"$unset": {barn_plan.LEFT_FIELD: ""}})
     assert listed() == []
 
