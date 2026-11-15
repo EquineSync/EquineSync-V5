@@ -34,7 +34,7 @@ DENIED = "Owner / Barn Manager access required"
 class _Stripe:
     """Records what the product asks Stripe for; answers with ids."""
     def __init__(self):
-        self.sessions, self.portals = [], []
+        self.sessions, self.portals, self.by_id = [], [], {}
         outer = self
 
         class _Customers:
@@ -44,7 +44,17 @@ class _Stripe:
         class _CheckoutSessions:
             def create(self, params=None, **_):
                 outer.sessions.append(params)
-                return {"id": f"cs_{uuid.uuid4().hex[:8]}", "url": "https://stripe.test/checkout"}
+                made = {"id": f"cs_{uuid.uuid4().hex[:8]}", "url": "https://stripe.test/checkout", "status": "open",
+                        "subscription": None}
+                outer.by_id[made["id"]] = made
+                return dict(made)
+
+            def retrieve(self, session_id, **_):     # read by the one-Checkout-in-flight guard
+                return dict(outer.by_id[session_id])
+
+            def expire(self, session_id, **_):
+                outer.by_id[session_id]["status"] = "expired"
+                return dict(outer.by_id[session_id])
 
         class _PortalSessions:
             def create(self, params=None, **_):
@@ -104,10 +114,12 @@ class _World:
         params = self.stripe.sessions[-1]
         sub_id = f"sub_{uuid.uuid4().hex[:10]}"
         self._held[sub_id] = {"status": status, "metadata": params["metadata"]}
+        session_id = bought.json()["session_id"]
+        self.stripe.by_id[session_id].update(status="complete", subscription=sub_id)     # paid
         status_code, _ = await H.process_event(self.db, {
             "id": f"evt_{uuid.uuid4().hex[:10]}", "type": "checkout.session.completed",
-            "data": {"object": {"mode": "subscription", "subscription": sub_id, "customer": params["customer"],
-                                "metadata": params["metadata"]}}})
+            "data": {"object": {"id": session_id, "mode": "subscription", "subscription": sub_id,
+                                "customer": params["customer"], "metadata": params["metadata"]}}})
         assert status_code == 200
         return sub_id
 
@@ -417,7 +429,7 @@ def test_subscriptions_me_and_usage_show_a_facility_trainers_own_plan_never_the_
         # No plan of their own: their own (empty) account, not the facility's plan and not a refusal.
         mine, usage = await w.me(trainer), await w.usage(trainer)
         assert mine.status_code == 200 and usage.status_code == 200
-        assert mine.json() == {"barn_id": w.workspace(trainer), "subscription": None,
+        assert mine.json() == {"barn_id": w.workspace(trainer), "subscription": None, "stripe_plan_in_force": False, "plan_in_force_tiers": [],
                                "account": {"scope": "own", "in_barn": True, "plan_awaiting_payment": None}}
         assert usage.json()["plan_tier_code"] == "free"
         assert await w.db.barns.count_documents({"id": w.workspace(trainer)}) == 0     # a read creates no row
