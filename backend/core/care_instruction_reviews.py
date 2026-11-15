@@ -196,7 +196,7 @@ async def _current_people(db, barn_id: str, ids: List[str], roles: Iterable[str]
     caller's transaction. A failed read raises: never read as "nobody"."""
     from core.facility_maintenance import barn_principals
     allowed = set(roles)
-    current = await barn_principals(db, barn_id, ids, session=session)
+    current = await barn_principals(db, barn_id, ids, **({"session": session} if session is not None else {}))
     return [uid for uid in dict.fromkeys(ids) if (current.get(uid) or {}).get("role") in allowed]
 
 
@@ -441,13 +441,15 @@ def _needs_this_stay(horse: Mapping[str, Any]) -> Dict[str, Any]:
 async def _unread_urgent(db, horse: Mapping[str, Any], version: int, *, below: bool = False,
                          session=None) -> Dict[str, Optional[str]]:
     """{worker: when the urgency began}: workers with an urgent need on this horse in its current stay, up to
-    ``version`` (below it, with ``below``), open (not yet superseded: record_change's supersede is not transactional,
-    and after_write never raises) or superseded, that they have reviewed neither at its version nor at any later one.
-    A need closed as unassigned does not count. Reads only. The one predicate for "this worker has an urgent change
+    ``version`` (below it, with ``below``), that they have reviewed neither at its version nor at any later one: open
+    (not yet superseded: record_change's supersede is not transactional, and after_write never raises), superseded, or
+    closed as unassigned while they were off the work (the lead, 15 Nov 2026: an urgent change follows the worker for
+    the whole stay, whether or not anyone read the horse meanwhile; _supersede_stale supersedes open needs only, so an
+    unassigned one is never superseded). Reads only. The one predicate for "this worker has an urgent change
     they have not read": the carry (``_carriers``) and the merge's tick (``urgent_change_held``) both read it."""
     stay = _needs_this_stay(horse)
     urgent = await db[REVIEWS].find(
-        {**stay, "status": {"$in": [OPEN, SUPERSEDED]}, "urgent": True,
+        {**stay, "status": {"$in": [OPEN, SUPERSEDED, UNASSIGNED]}, "urgent": True,
          "version": {"$lt" if below else "$lte": version}},
         {"_id": 0, "worker_id": 1, "version": 1, "urgent_since": 1}, session=session).to_list(None)
     if not urgent:
@@ -490,8 +492,9 @@ async def urgent_change_held(db, horse: Mapping[str, Any], session=None) -> Opti
     - The current change (``_current_change``'s rule: the newest version in the horse's barn during its stay) when it
       is itself urgent: returned with ``carried`` False.
     - Otherwise, while Care would hold anyone for an urgent change there, now or as soon as they are back on its work
-      (``_unread_urgent_workers``: an open urgent need on the current version, or a superseded urgent need never
-      reviewed at its version or later; the lead's wider rule, 13 Nov 2026), the newest change of the stay that was
+      (``_unread_urgent_workers``: an urgent need up to the current version, open, superseded or closed as
+      unassigned, that its worker, still current staff here, never reviewed at its version or later; the lead's wider
+      rule, 13 and 15 Nov 2026), the newest change of the stay that was
       itself urgent, returned with ``carried`` True because a later change followed it; the current change, carried,
       when none is found, so it is never None while someone is held.
 

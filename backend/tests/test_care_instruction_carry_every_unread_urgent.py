@@ -4,9 +4,10 @@ A worker whose urgent need was superseded unread keeps an urgent need on the new
 contains the urgent change they have not read. Before this file, the carry read only needs superseded by the version
 being opened, so a worker off the horse's work for the whole of an intermediate version lost it: v1 urgent, unread;
 v2 routine while they were off (their v1 need superseded by 2, no v2 need); back on the work; v3 routine opened their
-need routine, and "done" was accepted with v1 unread. The carry now follows every superseded urgent need of that
-worker in the stay that they never reviewed at its version or later (care_instruction_reviews._unread_urgent_workers,
-the predicate the merge's urgent_change_held shares), and nothing else.
+need routine, and "done" was accepted with v1 unread. The carry now follows every urgent need of that worker in the
+stay, open, superseded or closed as unassigned (the lead, 15 Nov 2026: an urgent change follows the worker for the
+whole stay), that they never reviewed at its version or later (care_instruction_reviews._unread_urgent, the predicate
+the merge's urgent_change_held shares through _unread_urgent_workers), and nothing else.
 
 Real app and a local replica set; the review routes through their router over the same database. Dates are relative
 to now."""

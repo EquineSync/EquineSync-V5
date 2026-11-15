@@ -340,7 +340,8 @@ async def barn_principals(db, barn_id: str, user_ids: List[Any], *, session=None
             elsewhere[row["id"]] = row
     if elsewhere:
         from core.barn_members import first_rows  # call time: harnesses stub core modules
-        for uid, m in (await first_rows(db, barn_id, elsewhere, session=session)).items():
+        for uid, m in (await first_rows(db, barn_id, elsewhere,
+                                        **({"session": session} if session is not None else {}))).items():
             row = elsewhere[uid]
             # Deliberate, as in barn_principal: a membership with no role (no key, null, empty, spaces) is not
             # membership here, and never takes the home role.
