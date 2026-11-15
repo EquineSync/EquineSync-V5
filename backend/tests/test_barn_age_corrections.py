@@ -283,6 +283,11 @@ def test_toward_more_protection_is_the_barns_even_with_a_boundary_within_the_yea
     r = _put(client, "rider-minor", birthdate=_born(12, days=182), reason=REASON)
     assert r.status_code == 200, r.text
     assert db.riders.find_one({"id": "rider-minor"})["minor_status"] == "under_13"
+    # With no old date (a stored band only), the boundary check would refuse it: toward protection skips it.
+    db.riders.insert_one({"id": "rider-banded", "barn_id": BARN, "full_name": "Banded", "minor_status": "minor_13_to_17",
+                          "created_at": "2026-09-01T00:00:00+00:00"})
+    banded = _put(client, "rider-banded", birthdate=_born(12, days=182), reason=REASON)
+    assert banded.status_code == 200, banded.text
 
 
 def test_a_minor_near_the_line_corrected_younger_stays_the_barns_and_older_does_not(client, isolated_app_database):
@@ -324,6 +329,7 @@ def test_a_first_recording_of_a_profile_known_minors_true_age_is_the_barns(clien
 @pytest.mark.parametrize("row", [
     {"user_id": "minor_rider"},                              # a minor account, no profile (missing_ages' KIND_RIDER)
     {"user_id": "no_age", "linked_profile": True},           # an account with no age whose linked profile is a minor
+    {"user_id": "adult", "linked_profile": True},            # an account stored adult whose linked profile is 16: strictest
     {"user_id": "minor_rider", "birthdate": "not-a-date"},   # an age that can't be read: today's band unknown
 ])
 def test_a_row_without_a_readable_age_takes_the_strictest_linked_record(client, isolated_app_database, row):
@@ -332,7 +338,7 @@ def test_a_row_without_a_readable_age_takes_the_strictest_linked_record(client, 
     db = isolated_app_database
     _world(db, client)
     if row.get("linked_profile"):
-        db.student_profiles.insert_one({"id": "stu_noage", "barn_id": BARN, "full_name": "Linked", "user_id": "no_age",
+        db.student_profiles.insert_one({"id": "stu_noage", "barn_id": BARN, "full_name": "Linked", "user_id": row["user_id"],
                                         "birthdate": _born(16), "status": "lesson_ready",
                                         "created_at": "2026-09-01T00:00:00+00:00"})
     doc = {"id": "rider-legacy-acct", "barn_id": BARN, "full_name": "Legacy Account", "user_id": row["user_id"],
