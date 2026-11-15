@@ -276,6 +276,18 @@ SHARING_ROUTES = frozenset({
     ("POST", "/api/editor-commands/" + SHARING_ADAPTER + "/save"),
     ("GET", "/api/editor-commands/" + SHARING_ADAPTER + "/save/{request_id}"),
 })
+# Founder 21h, 14 Nov 2026 ("let them pay"): an owner who has not paid EquineSync can still pay a bill a provider has
+# already sent them, because that money is owed to someone else. These are the calls My bills' provider-bill card makes
+# to price, show and pay one bill (components/OwnerProviderInvoicesCard, pages/InvoicePaymentReturn); the checkout
+# route checks the person is that bill's payer. The provider bill list, and buying anything new (a trainer's package),
+# stay behind the gate. Matched on method and route template, as SHARING_ROUTES is.
+BILL_PAYMENT_ROUTES = frozenset({
+    ("GET", "/api/provider-invoices/payment-options"),
+    ("GET", "/api/provider-invoices/{invoice_id}/pricing"),
+    ("GET", "/api/provider-invoices/{invoice_id}/branding"),
+    ("POST", "/api/provider-invoices/{invoice_id}/checkout"),
+})
+_OPEN_TO_UNPAID = SHARING_ROUTES | BILL_PAYMENT_ROUTES
 _SHARING_DRAFT_OPEN = ("POST", "/api/recovery-drafts/open")
 _SHARING_DRAFT_CALLS = frozenset({
     ("GET", "/api/recovery-drafts/{draft_id}"),
@@ -390,12 +402,14 @@ def make_require_paid_owner_optional_auth(db, security):
     Refinements (review, 12 Nov 2026):
     - sharing a horse stays open (SHARING_ROUTES, matched on method and route template), so an owner can always revoke
       access they gave;
+    - paying a bill a provider already sent stays open (BILL_PAYMENT_ROUTES; founder 21h, 14 Nov 2026), so money owed to
+      someone else can always be paid; buying something new does not;
     - the request is judged in the barn it names with ``X-Active-Barn``, as get_current_user does, so an owner working
       in a facility they belong to is not refused where the facility gate lets them in;
     - an account the route itself refuses (suspended, deleted or disabled, signed out everywhere, email not verified,
       awaiting review) is let through to the route, so it gets the route's own answer, not "payment required".
 
-    Cost: every request on these routers whose bearer token decodes, other than the sharing routes, pays one users read
+    Cost: every request on these routers whose bearer token decodes, other than the sharing and bill-payment routes, pays one users read
     here (plus a membership check when ``X-Active-Barn`` names another barn), on top of the route's own
     get_current_user. applies_to is pure, so only an account it covers goes on to has_paid's reads.
     """
@@ -415,7 +429,7 @@ def make_require_paid_owner_optional_auth(db, security):
                     or pending_account_blocked(user, path))
 
     async def _gate(request: Request, creds=Depends(security)):
-        if not creds or _route_key(request) in SHARING_ROUTES:
+        if not creds or _route_key(request) in _OPEN_TO_UNPAID:
             return None
         try:
             payload = _jwt.decode(creds.credentials, JWT_SECRET, algorithms=[JWT_ALG])

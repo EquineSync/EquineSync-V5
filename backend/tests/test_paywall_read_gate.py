@@ -37,11 +37,19 @@ OWNER = {
     "/api/tasks": 403,
 }
 GATED = list(OWNER)
-# Paying a provider's bill and buying a trainer package (the lead confirmed both are gated; founder item 21h).
+# Buying a trainer package is something new, so it stays gated (founder 21h, 14 Nov 2026: "let them pay" is for bills
+# already sent; see BILL_PAYMENT below).
 WRITES = {
-    "/api/provider-invoices/pi_probe/checkout": 404,
     "/api/trainer-packages/tp_probe/purchase": 422,
 }
+# Founder 21h ("let them pay"): the calls My bills makes to price, show and pay a provider's bill stay open to an owner
+# who has not paid EquineSync. The probe bill does not exist, so each route answers it itself (measured on this branch).
+BILL_PAYMENT = [
+    ("get", "/api/provider-invoices/payment-options", None, 200),
+    ("get", "/api/provider-invoices/pi_probe/pricing", None, 404),
+    ("get", "/api/provider-invoices/pi_probe/branding", None, 404),
+    ("post", "/api/provider-invoices/pi_probe/checkout", {"payment_rail": "card"}, 404),
+]
 OWNER_ALL = {**OWNER, **WRITES}
 STAFF = {
     "barn_manager": {**OWNER_ALL, "/api/horses/h_probe/timeline": 200, "/api/owner-intake/profile": 403, "/api/tasks": 200},
@@ -245,6 +253,46 @@ def test_an_unpaid_owner_revokes_sharing_through_the_editor(client, isolated_app
     assert discarded.status_code == 200, discarded.text
     # The same owner is still refused a product read.
     assert client.get("/api/horses", headers=headers).status_code == 402
+
+
+def test_an_unpaid_owner_can_still_pay_a_bill_a_provider_sent(client, isolated_app_database, gate_on):
+    """Founder 21h: money owed to a provider can be paid whatever the owner's own plan. Each opened route answers the
+    request itself; the provider bill list and a trainer package purchase are still refused."""
+    _, headers = _signup(client)
+    for method, path, body, status in BILL_PAYMENT:
+        r = getattr(client, method)(path, headers=headers, **({"json": body} if body is not None else {}))
+        assert r.status_code == status, (method, path, r.status_code, r.text)
+    assert client.get("/api/provider-invoices", headers=headers).status_code == 402
+    r = client.post("/api/trainer-packages/tp_probe/purchase", headers=headers, json={})
+    assert (r.status_code, r.json()["detail"]) == PAYMENT
+    assert client.get("/api/horses", headers=headers).status_code == 402
+
+
+def test_the_bill_pages_are_ones_an_unpaid_owner_can_reach():
+    """The screen side of 21h: My bills, the provider bill's page (where the bill email and Stripe's return land) and
+    the trainer invoice return are under paths the payment gate lets through; buying a package is not."""
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    src = root / "frontend" / "src"
+    allowed = re.search(r"PAYMENT_REQUIRED_PATHS = \[([^\]]*)\]", (src / "lib" / "paymentGatePaths.js").read_text())
+    prefixes = re.findall(r'"([^"]+)"', allowed.group(1))
+
+    def reachable(path):
+        return any(path == p or path.startswith(p + "/") for p in prefixes)
+
+    app = (src / "App.js").read_text()
+    for page in ("MyBills", "InvoicePaymentReturn kind=\"provider\""):
+        routes = re.findall(r'<Route path="([^"]+)" element=\{<' + page, app)
+        assert len(routes) == 1, (page, routes)
+        assert reachable(routes[0]), (page, routes[0], prefixes)
+    payments = (root / "backend" / "routes" / "service_provider_payments.py").read_text()
+    links = set(re.findall(r'f"(?:\{base_url\})?(/billing/provider-invoices/)\{invoice', payments))
+    assert links == {"/billing/provider-invoices/"}, links
+    assert reachable("/billing/provider-invoices/inv_1")
+    trainer = (root / "backend" / "core" / "trainer_invoice_payments.py").read_text()
+    assert "'/my-bills?payment=checking'" in trainer and reachable("/my-bills")
+    assert not reachable("/trainer-packages") and not reachable("/billing/trainer-packages")
 
 
 def test_only_the_sharing_editors_own_drafts_are_let_through(client, isolated_app_database, gate_on):
