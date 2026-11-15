@@ -559,3 +559,34 @@ def test_a_note_on_a_given_dose_whose_name_matches_no_horse_is_not_held(client, 
     moved = client.patch(f"{RECORDS}/{given}", headers=h("groom_m"),
                          json={"data": {"horse_name": "Comet"}, "reason": "It was Comet's dose"})
     held(moved, ["h_comet"])                                                  # renaming it onto a held horse is held
+
+
+# ---------------- CodeRabbit on 16bac8dc (15 Nov 2026) ----------------
+
+def test_a_plan_stored_under_an_unmatched_name_fails_closed_when_renamed_and_given(client, on, db):
+    """The stored name matched no horse, so it could be any horse that holds the worker; renaming the plan to a horse
+    that holds nobody while marking it given must not release that."""
+    task(db, "h_comet")
+    change(client, "h_comet")
+    rid = planned(db, name="Comett")
+    held(administer(client, rid, horse_name="Star"), ["h_comet"])
+
+
+def test_a_held_queued_dose_is_written_on_the_horse_the_hold_checked(client, on, db, monkeypatch):
+    """The medication is moved to another horse between the hold's read and the write: the dose is written on the
+    horse the hold checked, never on one it didn't."""
+    task(db, "h_star")                                                         # groom_m owes nothing on Comet
+    conflict = _held_dose(db, queued_at=at(), scheduled_time=at(minutes=-30))
+    from core import care_instruction_reviews as cirm
+    real = cirm.require_reviewed
+
+    async def moved_after_the_check(*a, **k):
+        out = await real(*a, **k)
+        db.medications.update_one({"id": "med_c"}, {"$set": {"horse_id": "h_star"}})   # moved after the check
+        return out
+    monkeypatch.setattr(cirm, "require_reviewed", moved_after_the_check)
+    change(client, "h_star")
+    r = client.post(f"/api/sync-conflicts/{conflict['id']}/resolve", headers=h("mgr_m"), json={"decision": "write_incoming"})
+    assert r.status_code == 200, r.text
+    written = db.medication_logs.find_one({"id": r.json()["written_id"]})
+    assert written["horse_id"] == "h_comet"                                    # the horse the hold checked
