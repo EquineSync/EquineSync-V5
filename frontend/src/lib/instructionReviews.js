@@ -50,8 +50,9 @@ export function useInstructionReviewsAvailable(enabled = true) {
   return available;
 }
 
-// The worker's reviews to do (open needs, and horses an unread urgent change holds them on) keyed by horse: { [horseId]: { version, urgent, horseName, taskIds } }. taskIds are the
-// worker's tasks that a merge moved off that profile (design B): they follow its change as its own tasks do.
+// The worker's reviews to do (open needs, and horses an unread urgent change holds them on), keyed by horse:
+// { [horseId]: { version, urgent, horseName, taskIds } }. taskIds are the worker's tasks that a merge moved off that
+// profile (design B): they follow its change as its own tasks do.
 export function reviewsByHorse(items) {
   const out = {};
   for (const item of items || []) {
