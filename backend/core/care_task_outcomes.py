@@ -224,7 +224,8 @@ async def _settle_status(db, engine, task: Dict[str, Any], barn_id: str, stamp: 
 async def _meet_the_hold(db, user: Dict[str, Any], barn_id: str, task_id: str, before: Optional[str],
                          after: str) -> None:
     """C65 (the lead's ruling of 13 Nov 2026): a correction that turns an outcome the urgent-instruction hold does not
-    cover into one it does (done, partial) meets the hold exactly as recording that outcome would, with the same 409
+    cover (or a partial, which leaves the task open) into done or partial meets the hold exactly as recording that
+    outcome would, with the same 409
     ``instruction_review_required``. The device-time exception is the same rule: it reads a time the request reports
     for the act it records, and a correction reports none (it is made now, online), so like a completion sent without
     one it has no exception. The stored ``completed_at`` is not used: it falls back to the server's time when no device
@@ -232,7 +233,10 @@ async def _meet_the_hold(db, user: Dict[str, Any], barn_id: str, task_id: str, b
     covered outcomes, is never held. The task is read with its stored ``_id`` for the hold, so work a merge moved off a
     profile counts too (design B)."""
     from core import care_instruction_reviews as cir
-    if after not in cir.COMPLETING_OUTCOMES or (before or "done") in cir.COMPLETING_OUTCOMES or not cir.enabled():
+    # Partial to done is held too (the lead, 15 Nov 2026): with outcomes on, a partial is a progress record and the
+    # task stays open, so correcting it to done completes it. Only done itself, and a move away from a covered
+    # outcome (done to partial reopens the task), go unheld.
+    if after not in cir.COMPLETING_OUTCOMES or (before or "done") == "done" or not cir.enabled():
         return
     task = await db.tasks.find_one({"id": task_id, "barn_id": barn_id},
                                    {"_id": 1, "id": 1, "template_id": 1, "linked_horse_ids": 1, "window_start": 1,
