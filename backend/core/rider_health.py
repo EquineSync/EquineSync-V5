@@ -50,6 +50,11 @@ PLATFORMS = {"ios_healthkit"}
 DEVICES = {"apple_watch", "iphone"}
 MAX_SAMPLES_PER_REQUEST = 500
 MAX_SEGMENTS = 50
+# FF-48-R005 PR A: the rider's own corrections and what the device reported it may read, kept on the session (so the
+# export and the account deletion cover them with it).
+MAX_CORRECTIONS = 50
+MAX_PERMISSION_REPORTS = 50
+PERMISSION_STATUSES = {"granted", "denied", "not_determined"}
 
 # Placeholder until legal review (COPPA, Washington My Health My Data, FTC
 # Health Breach Notification Rule). Publishing an approved text means adding a
@@ -292,7 +297,40 @@ def _project(session: Dict[str, Any], counts: Optional[Dict[str, int]] = None) -
     return {k: session.get(k) for k in ("id", "client_session_id", "source", "started_at", "ended_at", "state",
                                         "created_at", "updated_at")} | {
         "segments": segments, "missing_segments": gaps, "sample_counts": counts or {},
+        "corrections": list(session.get("corrections") or []), "effective": _effective_times(session),
+        "source_permissions": _permissions(session),
         "basis": "observation", "proves_ride_occurred": False, "training_record_id": None}
+
+
+def _gaps(segments: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    ordered = sorted(segments, key=lambda s: s["started_at"])
+    return [{"from": a["ended_at"], "to": b["started_at"]} for a, b in zip(ordered, ordered[1:])
+            if a.get("ended_at") and a["ended_at"] < b["started_at"]]
+
+
+def _effective_times(session: Dict[str, Any]) -> Dict[str, Any]:
+    """The session's times with the rider's corrections applied in order. The stored times stay as recorded."""
+    started, ended = session.get("started_at"), session.get("ended_at")
+    segments = {seg["id"]: {"id": seg["id"], "started_at": seg["started_at"], "ended_at": seg.get("ended_at"),
+                            "state": seg.get("state")} for seg in session.get("segments") or []}
+    for c in session.get("corrections") or []:
+        if c["target"] == "session":
+            started, ended = c["after"]["started_at"], c["after"]["ended_at"]
+        elif c.get("segment_id") in segments:
+            segments[c["segment_id"]].update(started_at=c["after"]["started_at"], ended_at=c["after"]["ended_at"])
+    ordered = sorted(segments.values(), key=lambda s: s["started_at"])
+    return {"started_at": started, "ended_at": ended, "segments": ordered, "missing_segments": _gaps(ordered),
+            "corrected": bool(session.get("corrections"))}
+
+
+def _permissions(session: Dict[str, Any]) -> Dict[str, Any]:
+    """The latest status the device reported for each type, and every report in order. Separate from consent: a
+    permission is what iOS lets the app read; consent is what the rider agreed EquineSync may store."""
+    latest: Dict[str, Dict[str, Any]] = {}
+    for report in session.get("source_permissions") or []:
+        for data_type, status in report["statuses"].items():
+            latest[data_type] = {"status": status, "reported_at": report["reported_at"]}
+    return {"latest": latest, "reports": list(session.get("source_permissions") or [])}
 
 
 async def open_session(db, person, *, client_session_id: str, platform: str, device: str,
@@ -388,7 +426,9 @@ async def add_samples(db, person, session_id: str, *, segment_id: str, samples: 
         row = {"id": "rhx_" + uuid.uuid4().hex, "user_id": person["id"], "session_id": session_id,
                "segment_id": segment_id, "data_type": s["data_type"], "unit": spec["unit"], "value": s["value"],
                "start_at": s["start_at"], "end_at": s.get("end_at") or s["start_at"],
-               "source_sample_id": s["source_sample_id"], "basis": "observation", "created_at": stamp}
+               "source_sample_id": s["source_sample_id"], "basis": "observation",
+               # As the device reported it (0 to 1), else none. A reading's quality, never a judgment about the rider.
+               "confidence": s.get("confidence"), "created_at": stamp}
         try:
             await db[SAMPLES].insert_one(row)
             inserted.append(row["id"])
@@ -435,6 +475,72 @@ async def read_session(db, person, session_id: str) -> Dict[str, Any]:
         counts[data_type] = await db[SAMPLES].count_documents(
             {"user_id": person["id"], "session_id": session_id, "data_type": data_type})
     return _project(session, counts)
+
+
+async def correct_session(db, person, session_id: str, *, request_id: str, target: str, segment_id: Optional[str],
+                          started_at: str, ended_at: str, reason: str) -> Dict[str, Any]:
+    """The rider corrects a closed session's start and stop, or one segment's (a pause recorded late, a missed
+    stop). The recorded times are never overwritten: each correction keeps the times before and after, the reason,
+    who made it and when, and ``effective`` applies them in order. Idempotent by request id."""
+    if target not in {"session", "segment"} or (target == "segment") != bool(segment_id):
+        fail("rider_health_bad_correction", "Correct the session, or one segment by its id.", 422)
+    if ended_at < started_at:
+        fail("rider_health_bad_correction_time", "A correction cannot end before it starts.", 422)
+    reason = (reason or "").strip()
+    if not reason:
+        fail("rider_health_correction_reason", "Say why the times are being corrected.", 422)
+    await require_consent(db, person["id"], ["workout"])
+    session = await own_session(db, person, session_id)
+    corrections = list(session.get("corrections") or [])
+    prior = next((c for c in corrections if c["request_id"] == request_id), None)
+    asked = {"target": target, "segment_id": segment_id, "after": {"started_at": started_at, "ended_at": ended_at},
+             "reason": reason}
+    if prior:
+        if {k: prior.get(k) for k in asked} == asked:
+            return _project(session)  # exact replay
+        fail("rider_health_request_conflict", "This request id was used for a different correction.")
+    if session["state"] != "closed":
+        fail("rider_health_session_open", "Close the session before correcting its times.")
+    if len(corrections) >= MAX_CORRECTIONS:
+        fail("rider_health_correction_limit", "This session has too many corrections.", 422)
+    effective = _effective_times(session)
+    if target == "segment":
+        current = next((seg for seg in effective["segments"] if seg["id"] == segment_id), None)
+        if not current:
+            fail("rider_health_segment_unavailable", "Segment not found.", 404)
+        before = {"started_at": current["started_at"], "ended_at": current.get("ended_at")}
+    else:
+        before = {"started_at": effective["started_at"], "ended_at": effective["ended_at"]}
+    corrections.append({"id": "rhk_" + uuid.uuid4().hex, "request_id": request_id, **asked, "before": before,
+                        "by_user_id": person["id"], "created_at": now()})
+    result = await db[SESSIONS].update_one(
+        {"id": session_id, "user_id": person["id"], "updated_at": session["updated_at"]},
+        {"$set": {"corrections": corrections, "updated_at": now()}})
+    if result.matched_count != 1:
+        fail("rider_health_session_changed", "The session changed. Retry.")
+    return _project(await own_session(db, person, session_id))
+
+
+async def report_permissions(db, person, session_id: str, *, reported_at: str,
+                             statuses: Dict[str, str]) -> Dict[str, Any]:
+    """What the device says the app may read for each type (iOS HealthKit authorization), as reported during a
+    session. Appended, never edited. Only the types EquineSync knows, with the three statuses iOS has."""
+    if not statuses or set(statuses) - set(DATA_TYPES) or set(statuses.values()) - PERMISSION_STATUSES:
+        fail("rider_health_bad_permission_report", "Report granted, denied or not_determined for known types.", 422)
+    await require_consent(db, person["id"], ["workout"])
+    session = await own_session(db, person, session_id)
+    reports = list(session.get("source_permissions") or [])
+    report = {"reported_at": reported_at, "statuses": dict(sorted(statuses.items()))}
+    if report in reports:
+        return _project(session)  # exact replay
+    if len(reports) >= MAX_PERMISSION_REPORTS:
+        fail("rider_health_permission_limit", "This session has too many permission reports.", 422)
+    result = await db[SESSIONS].update_one(
+        {"id": session_id, "user_id": person["id"], "updated_at": session["updated_at"]},
+        {"$set": {"source_permissions": reports + [report], "updated_at": now()}})
+    if result.matched_count != 1:
+        fail("rider_health_session_changed", "The session changed. Retry.")
+    return _project(await own_session(db, person, session_id))
 
 
 async def list_sessions(db, person, limit: int = 50) -> List[Dict[str, Any]]:
@@ -529,6 +635,52 @@ async def read_readings(db, person, session_id: str) -> Dict[str, Any]:
                         "summary": _summary(every)},
             "collecting": {t: bool(states.get(t)) for t in DATA_TYPES}, "truncated": truncated}
 
+
+RIDE_DRAFT_LABEL = "Observation, not proof: from your own device's readings. Not a judgement about you or your ride."
+
+
+async def ride_draft(db, person, session_id: str) -> Dict[str, Any]:
+    """A ride draft from one of the person's closed sessions (FF-48-R005), built in code. No AI model reads it:
+    health readings never leave EquineSync for a model provider, as the consent text promises they are only for
+    the rider. Times use the rider's corrections; the readings are summed as stored. Every field names where it
+    came from (the session, its segments, how many readings, the device), and the whole is an observation, never
+    proof that a ride happened or a judgement about the rider. Reading it changes nothing."""
+    data = await read_readings(db, person, session_id)
+    session = data["session"]
+    if session["state"] != "closed":
+        fail("rider_health_session_open", "Close the session before drafting the ride.")
+    effective = session["effective"]
+    segments = effective["segments"]
+    device = (session.get("source") or {}).get("device")
+    counts = session.get("sample_counts") or {}
+
+    def field(value, **provenance):
+        return {"value": value, "provenance": {"session_id": session["id"], "device": device, "basis": "observation",
+                                               **provenance}}
+
+    every_segment = [seg["id"] for seg in segments]
+    moving = [_seconds(seg["started_at"], seg.get("ended_at")) for seg in segments]
+    summary = session.get("summary") or {}
+    fields = {
+        "started_at": field(effective["started_at"], corrected=effective["corrected"]),
+        "ended_at": field(effective["ended_at"], corrected=effective["corrected"]),
+        "duration_seconds": field(_seconds(effective["started_at"], effective["ended_at"]),
+                                  corrected=effective["corrected"]),
+        "moving_seconds": field(sum(m for m in moving if m is not None) if segments else None,
+                                segment_ids=every_segment, open_segments=sum(1 for m in moving if m is None)),
+        "pauses": field(len(effective["missing_segments"]), segment_ids=every_segment),
+        "missing_segments": field(effective["missing_segments"], segment_ids=every_segment),
+    }
+    for data_type in sorted(SAMPLE_TYPES):
+        if summary.get(data_type):
+            fields[data_type] = field(summary[data_type], segment_ids=every_segment,
+                                      readings=int(counts.get(data_type) or 0),
+                                      readings_cut=bool(data.get("truncated")))
+    return {"session_id": session["id"], "state": "draft", "fields": fields, "label": RIDE_DRAFT_LABEL,
+            "corrections_applied": len(session.get("corrections") or []),
+            "source_permissions": session["source_permissions"]["latest"],
+            "basis": "observation", "proves_ride_occurred": False, "model_used": False,
+            "training_record_id": None}
 
 async def delete_data(db, person, *, request_id: str, data_types: List[str]) -> Dict[str, Any]:
     """Explicit deletion. Sample types delete their samples; workout deletes

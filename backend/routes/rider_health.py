@@ -70,6 +70,7 @@ class SampleIn(BaseModel):
     value: FiniteFloat
     start_at: str
     end_at: Optional[str] = None
+    confidence: Optional[FiniteFloat] = Field(default=None, ge=0, le=1)  # as the device reports it
 
     @field_validator("start_at", "end_at")
     @classmethod
@@ -86,6 +87,30 @@ class CloseIn(BaseModel):
     ended_at: str
 
     @field_validator("ended_at")
+    @classmethod
+    def time(cls, value):  # noqa: N805
+        return _iso(value)
+
+
+class CorrectionIn(BaseModel):
+    request_id: str = RequestId
+    target: Literal["session", "segment"]
+    segment_id: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]{8,100}$")
+    started_at: str
+    ended_at: str
+    reason: str = Field(min_length=1, max_length=300)
+
+    @field_validator("started_at", "ended_at")
+    @classmethod
+    def times(cls, value):  # noqa: N805
+        return _iso(value)
+
+
+class PermissionsIn(BaseModel):
+    reported_at: str
+    statuses: dict = Field(min_length=1, max_length=len(rh.DATA_TYPES))
+
+    @field_validator("reported_at")
     @classmethod
     def time(cls, value):  # noqa: N805
         return _iso(value)
@@ -190,6 +215,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def close(session_id: str, body: CloseIn, user=Depends(get_current_user)):
         me = await own(user)  # stopping needs no consent and works in any state
         return {"session": await rh.close_session(db, me, session_id, ended_at=body.ended_at)}
+
+    @router.post("/sessions/{session_id}/corrections")
+    async def correct(session_id: str, body: CorrectionIn, user=Depends(get_current_user)):
+        me = await person(user)
+        return {"session": await rh.correct_session(db, me, session_id, request_id=body.request_id, target=body.target,
+                                                    segment_id=body.segment_id, started_at=body.started_at,
+                                                    ended_at=body.ended_at, reason=body.reason)}
+
+    @router.post("/sessions/{session_id}/source-permissions")
+    async def permissions(session_id: str, body: PermissionsIn, user=Depends(get_current_user)):
+        me = await person(user)
+        return {"session": await rh.report_permissions(db, me, session_id, reported_at=body.reported_at,
+                                                       statuses={str(k): str(v) for k, v in body.statuses.items()})}
+
+    @router.get("/sessions/{session_id}/ride-draft")
+    async def ride_draft(session_id: str, user=Depends(get_current_user)):
+        # Built in code from the person's own readings; no model call (FF-48-R005, lead 15 Nov 2026).
+        me = await own(user)
+        return {"draft": await rh.ride_draft(db, me, session_id)}
 
     @router.post("/data/delete")
     async def delete(body: DeleteIn, request: Request, user=Depends(get_current_user)):

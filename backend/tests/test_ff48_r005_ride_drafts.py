@@ -1,0 +1,200 @@
+"""FF-48-R005 PR A: the rider's corrections, what the device reported it may read, reading confidence, and a ride
+draft built in code (lead, 15 Nov 2026: readings never go to a model provider). Dormant behind
+AI_FEATURES=rider_health. Real local Mongo (INPUT_RECOVERY_TEST_MONGO_URL), as test_rider_health.py. Synthetic only.
+"""
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+from core import rider_health as rh
+from test_rider_health import ADULT, ON, Harness, hr, pytestmark, run  # noqa: F401
+
+START, END = "2026-10-26T14:00:00+00:00", "2026-10-26T15:00:00+00:00"
+
+
+async def _ride(h, *, close=True, client_id="client_session_1"):
+    """A consented session with two segments (a pause between them) and heart-rate and energy readings."""
+    for t in ("workout", "heart_rate", "active_energy"):
+        assert (await h.grant(t)).status_code == 200
+    sid = (await h.session(client_id)).json()["session"]["id"]
+    await h.segment(sid, "segment_0001", START, "2026-10-26T14:20:00+00:00", "complete")
+    await h.segment(sid, "segment_0002", "2026-10-26T14:30:00+00:00", "2026-10-26T14:55:00+00:00", "complete")
+    rows = [hr("hk_hr_0001", 110, "2026-10-26T14:05:00+00:00"), hr("hk_hr_0002", 140, "2026-10-26T14:10:00+00:00"),
+            {**hr("hk_en_0001", 50, "2026-10-26T14:06:00+00:00", "active_energy", "kcal"), "confidence": 0.8}]
+    assert (await h.samples(sid, "segment_0001", rows)).status_code == 200
+    if close:
+        assert (await h.http.post(f"/api/rider-health/sessions/{sid}/close", json={"ended_at": END})).status_code == 200
+    return sid
+
+
+def _correct(h, sid, request_id="correction_0001", target="session", segment_id=None,
+             started_at="2026-10-26T14:02:00+00:00", ended_at="2026-10-26T14:58:00+00:00", reason="Started late"):
+    return h.http.post(f"/api/rider-health/sessions/{sid}/corrections", json={
+        "request_id": request_id, "target": target, "segment_id": segment_id, "started_at": started_at,
+        "ended_at": ended_at, "reason": reason})
+
+
+def test_switch_off_the_new_routes_answer_not_found():
+    async def go():
+        with patch.dict("os.environ", {"AI_FEATURES": ""}):
+            async with Harness() as h:
+                for method, path in (("POST", "/sessions/rhs_x/corrections"),
+                                     ("POST", "/sessions/rhs_x/source-permissions"),
+                                     ("GET", "/sessions/rhs_x/ride-draft")):
+                    r = await h.http.request(method, "/api/rider-health" + path, json={})
+                    assert r.status_code == 404, path
+                assert await h.db.list_collection_names() == ["users"], "nothing stored with the switch off"
+    run(go())
+
+
+def test_a_correction_keeps_the_recorded_times_and_says_who_when_and_why():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h, close=False)
+                still_open = await _correct(h, sid)
+                assert still_open.status_code == 409
+                assert still_open.json()["detail"]["code"] == "rider_health_session_open"
+                await h.http.post(f"/api/rider-health/sessions/{sid}/close", json={"ended_at": END})
+                done = await _correct(h, sid)
+                assert done.status_code == 200, done.text
+                session = done.json()["session"]
+                assert (session["started_at"], session["ended_at"]) == (START, END), "the recorded times stay"
+                assert (session["effective"]["started_at"], session["effective"]["ended_at"]) == (
+                    "2026-10-26T14:02:00+00:00", "2026-10-26T14:58:00+00:00")
+                [c] = session["corrections"]
+                assert c["before"] == {"started_at": START, "ended_at": END} and c["reason"] == "Started late"
+                assert c["by_user_id"] == ADULT["id"] and c["created_at"] and session["effective"]["corrected"]
+                replay = await _correct(h, sid)
+                assert len(replay.json()["session"]["corrections"]) == 1, "a replay adds nothing"
+                reused = await _correct(h, sid, reason="Something else")
+                assert reused.status_code == 409 and reused.json()["detail"]["code"] == "rider_health_request_conflict"
+    run(go())
+
+
+def test_a_segment_correction_moves_the_pause_and_bad_corrections_are_refused():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                moved = await _correct(h, sid, "correction_seg1", "segment", "segment_0001",
+                                       START, "2026-10-26T14:25:00+00:00", "Stopped the watch late")
+                eff = moved.json()["session"]["effective"]
+                assert eff["missing_segments"] == [{"from": "2026-10-26T14:25:00+00:00",
+                                                    "to": "2026-10-26T14:30:00+00:00"}]
+                assert moved.json()["session"]["missing_segments"][0]["from"] == "2026-10-26T14:20:00+00:00"
+                backwards = await _correct(h, sid, "correction_bad1", ended_at="2026-10-26T13:00:00+00:00")
+                assert backwards.status_code == 422
+                missing = await _correct(h, sid, "correction_bad2", "segment", "segment_9999")
+                assert missing.status_code == 404
+                no_reason = await _correct(h, sid, "correction_bad3", reason="")
+                assert no_reason.status_code == 422
+                no_segment = await _correct(h, sid, "correction_bad4", "segment", None)
+                assert no_segment.status_code == 422
+    run(go())
+
+
+def test_a_correction_needs_ride_consent_still_in_force():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                await h.grant("workout", action="revoke", version=None)
+                refused = await _correct(h, sid)
+                assert refused.status_code == 403
+                assert refused.json()["detail"]["code"] == "rider_health_consent_required"
+    run(go())
+
+
+def test_source_permissions_are_appended_and_kept_apart_from_consent():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                url = f"/api/rider-health/sessions/{sid}/source-permissions"
+                first = await h.http.post(url, json={"reported_at": START, "statuses": {
+                    "heart_rate": "granted", "active_energy": "denied", "workout": "granted"}})
+                assert first.status_code == 200, first.text
+                again = await h.http.post(url, json={"reported_at": START, "statuses": {
+                    "workout": "granted", "active_energy": "denied", "heart_rate": "granted"}})
+                assert len(again.json()["session"]["source_permissions"]["reports"]) == 1, "a replay adds nothing"
+                later = await h.http.post(url, json={"reported_at": END, "statuses": {"active_energy": "granted"}})
+                latest = later.json()["session"]["source_permissions"]["latest"]
+                assert latest["active_energy"] == {"status": "granted", "reported_at": END}
+                assert latest["heart_rate"]["status"] == "granted"
+                listed = (await h.http.get("/api/rider-health/consents")).json()["consents"]
+                consents = {c["data_type"]: c["effective"] for c in listed}
+                assert consents["active_energy"] is True, "a device permission never changes consent"
+                unknown = await h.http.post(url, json={"reported_at": END, "statuses": {"blood_pressure": "granted"}})
+                bad = await h.http.post(url, json={"reported_at": END, "statuses": {"heart_rate": "maybe"}})
+                assert unknown.status_code == bad.status_code == 422
+    run(go())
+
+
+def test_a_readings_confidence_is_stored_as_reported_and_checked():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                stored = {r["source_sample_id"]: r.get("confidence") for r in
+                          await h.db[rh.SAMPLES].find({"user_id": ADULT["id"]}, {"_id": 0}).to_list(10)}
+                assert stored == {"hk_hr_0001": None, "hk_hr_0002": None, "hk_en_0001": 0.8}
+                too_high = await h.samples(sid, "segment_0001", [{**hr("hk_hr_0003"), "confidence": 1.5}])
+                assert too_high.status_code == 422
+    run(go())
+
+
+def test_the_ride_draft_is_built_from_the_corrected_times_and_names_its_sources():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h, close=False)
+                early = await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")
+                assert early.status_code == 409 and early.json()["detail"]["code"] == "rider_health_session_open"
+                await h.http.post(f"/api/rider-health/sessions/{sid}/close", json={"ended_at": END})
+                await _correct(h, sid)
+                before = await h.db[rh.SESSIONS].find_one({"id": sid}, {"_id": 0})
+                got = await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")
+                assert got.status_code == 200, got.text
+                draft = got.json()["draft"]
+                f = draft["fields"]
+                assert f["duration_seconds"]["value"] == 56 * 60 and f["duration_seconds"]["provenance"]["corrected"]
+                assert f["moving_seconds"]["value"] == (20 + 25) * 60 and f["pauses"]["value"] == 1
+                assert f["heart_rate"]["value"] == {"unit": "count/min", "count": 2, "min": 110, "mean": 125.0,
+                                                    "max": 140}
+                assert f["heart_rate"]["provenance"] == {
+                    "session_id": sid, "device": "apple_watch", "basis": "observation",
+                    "segment_ids": ["segment_0001", "segment_0002"], "readings": 2, "readings_cut": False}
+                assert f["active_energy"]["value"]["total"] == 50
+                assert draft["model_used"] is False and draft["proves_ride_occurred"] is False
+                assert draft["basis"] == "observation" and draft["label"] == rh.RIDE_DRAFT_LABEL
+                assert draft["training_record_id"] is None and draft["corrections_applied"] == 1
+                assert await h.db[rh.SESSIONS].find_one({"id": sid}, {"_id": 0}) == before, "reading it changes nothing"
+                h.actor = {"id": "other-adult", "role": "trainer", "barn_id": "barn-r", "minor_status": "adult"}
+                other = await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")
+                assert other.status_code == 404, "only the rider's own session"
+    run(go())
+
+
+def test_corrections_and_permission_reports_go_with_the_export_and_the_account_deletion():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                await _correct(h, sid)
+                await h.http.post(f"/api/rider-health/sessions/{sid}/source-permissions",
+                                  json={"reported_at": START, "statuses": {"heart_rate": "granted"}})
+                export = await rh.export_for_account(h.db, ADULT["id"])
+                [session] = export["sessions"]
+                assert len(session["corrections"]) == 1 and len(session["source_permissions"]) == 1
+                await rh.purge_for_account(h.db, ADULT["id"], at=END)
+                assert await h.db[rh.SESSIONS].count_documents({"user_id": ADULT["id"]}) == 0
+    run(go())
+
+
+def test_no_model_provider_is_reachable_from_the_rider_health_store():
+    # The ride draft is arithmetic over the rider's own readings: the module imports no AI client at all.
+    source = (Path(rh.__file__)).read_text()
+    for name in ("ai_draft_extractor", "openai", "anthropic", "ai_model_shapes", "httpx"):
+        assert name not in source, name
+    assert uuid  # imported for the harness's ids

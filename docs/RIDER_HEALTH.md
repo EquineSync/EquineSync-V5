@@ -28,6 +28,7 @@ Founder decisions, 26 Oct 2026: rider health through iOS HealthKit and an Apple 
   - **Finishing by hand:** once engineering removes the rows, the next pass records any missing revoke events, then clears the stamp, and the alert ends. To have the job try again instead, unset `rider_health_purge_failed_at`, `rider_health_purge_attempts` and `rider_health_purge_last_failed_at` on the user row.
 - **The account export** (`/api/account/export`) includes a `rider_health` section with consent events, sessions and samples whenever the person has any. `complete: false` means the export was capped (5,000 events or sessions, 200,000 samples), and support can export the rest. If the section cannot be read, it says `unavailable` rather than being dropped. Exports of people without rider-health records are unchanged.
 - **Values are observations.**
+  - A sample may carry the device's own `confidence` (0 to 1), stored as reported and never a judgement about the rider.
   - Units are fixed, each sample is range-checked, and timestamps are normalised to UTC, so watch and phone offsets compare correctly.
   - Samples may arrive after a session closes (HealthKit syncs late), but always into an existing segment of the person's own session.
   - A sample is keyed by its HealthKit sample id. An exact repeat is a no-op, and a different value under the same id is reported as a conflict, never overwritten.
@@ -48,6 +49,9 @@ Founder decisions, 26 Oct 2026: rider health through iOS HealthKit and an Apple 
 | PUT | `/sessions/{id}/segments/{segment_id}` | Create or finish a segment (`open` / `complete` / `partial`); a final segment cannot change |
 | POST | `/sessions/{id}/samples` | Up to 500 samples for one segment; each type needs consent |
 | POST | `/sessions/{id}/close` | Close the session |
+| POST | `/sessions/{id}/corrections` | The rider corrects a closed session's start and stop, or one segment's: `request_id`, `target` (`session` or `segment`), `segment_id`, `started_at`, `ended_at`, `reason`. The recorded times stay; each correction keeps before and after, the reason, who and when, and `effective` applies them in order. Needs ride consent in force. Idempotent by `request_id`; at most 50 |
+| POST | `/sessions/{id}/source-permissions` | What the device reports the app may read per type (`granted`, `denied`, `not_determined`), with `reported_at`. Appended, never edited; separate from consent, which it never changes. At most 50 reports |
+| GET | `/sessions/{id}/ride-draft` | A ride draft from a closed session, built in code with no AI model (readings never go to a model provider): corrected start, stop and duration, moving time, pauses, missing segments, and the heart-rate and energy summaries. Every field names its session, segments, reading count and device; `basis` observation, `proves_ride_occurred` false, `model_used` false. Reading it changes nothing |
 | POST | `/data/delete` | Explicit deletion by type |
 
 ## Still needed before this is usable
