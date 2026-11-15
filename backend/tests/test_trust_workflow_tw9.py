@@ -101,10 +101,17 @@ def test_business_source_declares_capability_and_portability_posture():
         # the list was kept in step with what is switched on, which the landing
         # table no longer is.
         "Some parts need setting up before you can use them.",
+        # Its first line used to claim every part of the platform is marked with whether you can use it. No
+        # screen in the product marks that.
+        "Some parts of EquineSync are not switched on yet.",
         # Founder, 12 Nov 2026: downloads are live. The signal names where the download is and, in the same
         # sentence, its scope; the former pin was "...is planned".
         "You can download your account data from Settings, Your data: your account details and the records about you in your current barn.",
-        "Anything we show publicly reflects what the platform actually does.",
+        # The in-product "What we show publicly" card. Public marketing copy is written against the build plan
+        # since the founder's answer 21e, so the card no longer says public material reflects what the platform
+        # actually does; it says the two can differ.
+        "Public descriptions of EquineSync cover what it is being built to do, not only what is switched on today.",
+        "Your own account may not have all of it yet.",
         "Horse Ledger & Passport",
         "Provider Access",
         "Payments",
@@ -126,6 +133,9 @@ def test_business_source_declares_capability_and_portability_posture():
     # which does not read this file; both are compared without case.
     lowered = text.lower()
     assert "kept in step with what is actually switched on" not in lowered
+    # Two lines that were true when written and are not now; neither may come back into the in-product panel.
+    assert "anything we show publicly reflects what the platform actually does" not in lowered
+    assert "every part of the platform is marked" not in lowered
     for term in [
         "checkout.stripe",
         "billing.stripe",

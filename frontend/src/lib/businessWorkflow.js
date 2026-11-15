@@ -34,7 +34,12 @@ export const BUSINESS_PROOF_SIGNALS = [
     // LINK_OUT_TERMS list in backend/tests/test_native_shell_store_posture.py;
     // test_trust_workflow_tw9.py checks this file against the same terms). It
     // names no barn, because an owner who signed up alone reads it too.
-    proof: "Every part of the platform is marked with whether you can use it yet.",
+    // The first line used to promise a mark on each part of the platform
+    // showing whether you can use it yet. Nothing a signed-in person can open
+    // carries such marks, so the line says only what is true today: some parts
+    // are off (for one, pages/OwnerUpdates.jsx tells an owner photos and video
+    // aren't switched on yet). Change it when that stops being true.
+    proof: "Some parts of EquineSync are not switched on yet.",
     nextStep: "Some parts need setting up before you can use them.",
   },
   {
@@ -49,11 +54,18 @@ export const BUSINESS_PROOF_SIGNALS = [
     nextStep: "The file is built when you ask for it, so it is current.",
   },
   {
+    // This card used to say that anything shown publicly reflects what the
+    // platform actually does. Public marketing copy is now written against the
+    // full build plan (the note under Public Capability Contract in
+    // docs/trust_workflow/TW9_BUSINESS_MARKETING_PORTABILITY_GATE.md), so that
+    // sentence stopped being true in here. It avoids the word "plan", which on
+    // this page means a subscription, and like the card above it names no
+    // website and no barn.
     id: "public_proof",
     label: "What we show publicly",
     status: "planned",
-    proof: "Anything we show publicly reflects what the platform actually does.",
-    nextStep: "More examples will follow.",
+    proof: "Public descriptions of EquineSync cover what it is being built to do, not only what is switched on today.",
+    nextStep: "Your own account may not have all of it yet.",
   },
 ];
 
