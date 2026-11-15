@@ -160,7 +160,7 @@ MATERIAL_RECORDS = ("care_profile", "health", "farrier_history", "provider_visit
 NO_HIDE_RULE = ("Information material to a buyer, lessee, or trainer cannot be hidden: care, farrier, vet, "
                 "injury, daily-check, and alert records are always part of a granted view. Only owner identity, "
                 "billing identity, and emergency contacts may be redacted. Provider visit notes are included only "
-                "in a share from the horse's owner (or a minor owner's guardian).")
+                "in a share from the horse's owner (or a minor owner's guardian who can share for them).")
 
 # --- custodian removal ----------------------------------------------------------------------
 

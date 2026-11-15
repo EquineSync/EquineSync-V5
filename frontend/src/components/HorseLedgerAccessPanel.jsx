@@ -69,7 +69,7 @@ function ShareReview({ review, muted, text }) {
       <ul className={`${muted} list-disc pl-5`} data-testid="ledger-share-review-sections">
         {Object.entries(sections).map(([key, s]) => (
           <li key={key}>{SECTION_LABEL[key] || nice(key)}: {s.owner_only
-            ? "not included (only a share from the horse's owner, or a minor owner's guardian, includes them)"
+            ? "not included (only a share from the horse's owner, or a minor owner's guardian who can share for them, includes them)"
             : `${s.shown}${s.truncated ? ` shown (the most recent ${s.cap})` : ""}`}</li>
         ))}
       </ul>

@@ -47,14 +47,14 @@ const describe = (value) => {
     return text ? `${words(key)}: ${text}` : "";
   }).filter(Boolean).join(" · ");
 };
-// Provider visit notes are part of a share only when the horse's owner (or a minor owner's guardian) gives it
+// Provider visit notes are part of a share only when the horse's owner (or a minor owner's guardian who can share for them) gives it
 // (the founder, 31 Oct 2026; the lead, 15 Nov 2026). The server marks the section owner_only on every other share.
-const OWNER_ONLY = "Not included: only a share from the horse's owner (or a minor owner's guardian) includes provider visit notes.";
+const OWNER_ONLY = "Not included: only a share from the horse's owner (or a minor owner's guardian who can share for them) includes provider visit notes.";
 // A preview that leaves the notes out says the recipient sees them, in the tense the share's state needs.
 const NOTES_PREVIEW_WITHHELD = {
   now: { banner: "This share also includes the provider visit notes", section: "sees them" },
   ended: { banner: "It also showed the provider visit notes", section: "saw them" },
-  later: { banner: "They'll also see the provider visit notes", section: "will see them" },
+  later: { banner: "It is set to include the provider visit notes", section: "is set to see them" },
 };
 const withheldCopy = (state) => NOTES_PREVIEW_WITHHELD[
   ["revoked", "expired"].includes(state) ? "ended" : ["pending", "not_listed"].includes(state) ? "later" : "now"];
@@ -140,7 +140,7 @@ export default function GrantedLedgerView() {
         {view?.preview && (
           <p className="text-[13px] text-equine-inkMuted" data-testid="ledger-view-preview">
             {SHARE_STATE_COPY[view.share_state] || "This is what the person you shared it with sees."}
-            {view.preview_notes_withheld && ` ${withheldCopy(view.share_state).banner}, which only the horse's owner (or a minor owner's guardian) can preview.`}
+            {view.preview_notes_withheld && ` ${withheldCopy(view.share_state).banner}, which only the horse's owner (or a minor owner's guardian who can share for them) can preview.`}
           </p>
         )}
         {view?.generated_at && <p className="text-[13px] text-equine-inkMuted">As of {fmtDate(view.generated_at)}</p>}
@@ -171,7 +171,7 @@ export default function GrantedLedgerView() {
               : section?.owner_only ? (
                 <p className="text-[13px] text-equine-inkMuted" data-testid={`${testidOf(label)}-owner-only`}>
                   {view?.preview_notes_withheld
-                    ? `Not shown in your preview. The person you shared it with ${withheldCopy(view.share_state).section}.` : OWNER_ONLY}
+                    ? `Not shown in your preview. The person this share is with ${withheldCopy(view.share_state).section}.` : OWNER_ONLY}
                 </p>
               ) : NONE}
             {section?.truncated && (

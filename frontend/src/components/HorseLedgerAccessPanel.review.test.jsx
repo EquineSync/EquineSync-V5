@@ -87,6 +87,6 @@ test("a review by someone other than the owner says the provider notes aren't in
     provider_visit_notes: { shown: 0, truncated: false, cap: 100, owner_only: true } } } } });
   await fillAndReview();
   expect(screen.getByTestId("ledger-share-review-sections")).toHaveTextContent(
-    "not included (only a share from the horse's owner, or a minor owner's guardian, includes them)");
+    "not included (only a share from the horse's owner, or a minor owner's guardian who can share for them, includes them)");
   expect(screen.getByTestId("ledger-share-review-hidden")).toHaveTextContent("Nothing else hidden.");
 });

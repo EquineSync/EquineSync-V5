@@ -99,7 +99,7 @@ def test_the_owner_only_marker_is_the_same_whether_or_not_notes_exist(isolated_a
 
 @pytest.mark.parametrize("issuer", [dorm.KID, dorm.PAYER])
 def test_someone_who_reads_as_the_owner_side_but_does_not_act_carries_none(isolated_app_database, issuer):
-    """A known minor owner who issued the share themselves (do-g3 in the seed), and an adult with only a paying-account
+    """A known minor owner who issued the share themselves, and an adult with only a paying-account
     link: both read the horse's access as the owner side, and neither acts as its owner (owner_standing)."""
     db = isolated_app_database
     _world(db)
@@ -302,3 +302,16 @@ def test_the_operating_center_follows_the_owner_share_onto_a_merged_away_profile
     shown = _center_notes(client)
     assert "other-on-nf-dup-owner" in shown
     assert "other-on-nf-dup-trainer" not in shown
+
+
+def test_a_withholding_preview_of_an_ended_share_says_both(client, isolated_app_database):
+    """The barn's admin previews the owner's share after it ended: the preview gives its state and still says the notes
+    were withheld from it, so the page can say the recipient saw them."""
+    db = isolated_app_database
+    _world(db)
+    db.horse_access_grants.update_one({"id": "do-g1"}, {"$set": {"status": "revoked"}})
+    seen = _preview(client, "do-staff")
+    assert seen.status_code == 200, seen.text
+    body = seen.json()
+    assert body["share_state"] == "revoked" and body["preview_notes_withheld"] is True
+    assert body["provider_visit_notes"] == [] and body["sections"]["provider_visit_notes"] == EMPTY
