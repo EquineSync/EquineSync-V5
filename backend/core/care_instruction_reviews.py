@@ -823,8 +823,10 @@ async def mine(db, user: Mapping[str, Any], barn_id: str, now: Optional[datetime
     _require_staff(user)
     await _ensure_indexes(db)
     now, uid = now or _now(), user.get("id")
-    held = await db[REVIEWS].find({"worker_id": uid, "barn_id": barn_id, "status": OPEN},
-                                  {"_id": 0, "horse_id": 1}).to_list(MAX_HORSES_PER_READ)
+    # Which horses the worker's open needs name, never a page of them: unreviewed routine changes pile up as open needs,
+    # and a capped page could leave out the urgent one while the hold refuses on it (the lead's follow-up to #1478).
+    held = [{"horse_id": h} for h in await db[REVIEWS].distinct("horse_id", {"worker_id": uid, "barn_id": barn_id,
+                                                                            "status": OPEN}) if isinstance(h, str)]
     # The whole-stay rule (the lead's ruling (b), 15 Nov 2026): the hold names a worker with an unread urgent need
     # whatever its status, so the list must show those horses too, or no screen could clear the hold.
     # Which horses those rows name, never a page of the rows: old ones pile up (cleared, earlier stays, horses gone),
@@ -847,7 +849,7 @@ async def mine(db, user: Mapping[str, Any], barn_id: str, now: Optional[datetime
         if change:
             current[horse["id"]] = change
     rows = await db[REVIEWS].find({"worker_id": uid, "barn_id": barn_id, "status": OPEN,
-                                   "horse_id": {"$in": sorted(horses)}}, {"_id": 0}).sort("opened_at", 1).to_list(200)
+                                   "horse_id": {"$in": sorted(horses)}}, {"_id": 0}).sort("opened_at", 1).to_list(None)
     # Held with no open need (_unread_urgent names them at the current version, as require_reviewed reads it): listed
     # at the current version, which is the version review() takes from them, with every change they are owed.
     open_on = {r["horse_id"] for r in rows}
@@ -946,7 +948,12 @@ async def review(db, user: Mapping[str, Any], barn_id: str, horse_id: str, versi
             return {"replayed": True, "review": latest}
         if latest.get("status") == UNASSIGNED:
             # A settle closed it while this review read it. A worker still owed the urgent change is held whatever the
-            # need's status, so the review is written in one step from unassigned, as above (the lead's low, 15 Nov).
+            # need's status, so the review is written in one step from unassigned, as above (the lead's low, 15 Nov),
+            # but only while this version is still current: a newer one that landed meanwhile is the one to review
+            # (CodeRabbit on #1478).
+            moved = await _current_change(db, horse)
+            if moved and moved.get("version") != version:
+                raise _superseded(moved)
             if user.get("id") in await _unread_urgent(db, horse, version, worker_id=user.get("id")):
                 done = await db[REVIEWS].find_one_and_update(
                     {**need, "id": latest["id"], "status": UNASSIGNED},
@@ -1008,7 +1015,7 @@ async def require_reviewed(db, user: Mapping[str, Any], barn_id: str, horse_ids:
     # _unread_urgent names them; they review the current version to clear it.
     for horse in horses:
         if horse["id"] in current:
-            owed = await _unread_urgent(db, horse, current[horse["id"]])
+            owed = await _unread_urgent(db, horse, current[horse["id"]], worker_id=user["id"])
             if user["id"] in owed:
                 held.append({"horse_id": horse["id"], "version": current[horse["id"]], "urgent_since": owed[user["id"]]})
     # Work recorded on a device before the urgent change existed (a queued completion syncing late) is the truth
