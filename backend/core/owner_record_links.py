@@ -244,11 +244,22 @@ async def join_barn(db, *, user: Dict[str, Any], record: Dict[str, Any], invitat
                                                                   "joined_via_invite_id": ""}})
         raise
     # The lead, 15 Nov 2026, after 21n (#1479): joining by this invitation answers the person's own request to join this
-    # barn, so it does not linger, as a barn's invitation does (routes/invites.py). Only theirs, only to this barn.
-    await db.barn_join_requests.update_many({"user_id": uid, "barn_id": barn_id, "status": "pending"},
-                                            {"$set": {"status": "withdrawn", "decided_at": now}})
+    # barn, so it does not linger, as a barn's invitation does (routes/invites.py). It is clean-up: a failure here is
+    # logged and never undoes the join or the link (accept() would otherwise unlink and revoke a member's invitation).
+    try:
+        await withdraw_own_join_requests(db, user_id=uid, barn_id=barn_id, now=now)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("owner record link: withdrawing the person's own join request failed")
     return {"attached": True, "barn_id": barn_id, "role": OWNER_ROLE, "membership_id": membership.get("id"),
             "moved_from_private_workspace": private, "home_barn": private}
+
+
+async def withdraw_own_join_requests(db, *, user_id: str, barn_id: str, now: str) -> None:
+    """The person's own pending requests to join this barn, withdrawn. Only theirs, only to this barn, only pending: a
+    request already decided keeps its status and date."""
+    await db.barn_join_requests.update_many({"user_id": user_id, "barn_id": barn_id, "status": "pending"},
+                                            {"$set": {"status": "withdrawn", "decided_at": now}})
 
 
 async def unlink(db, *, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
