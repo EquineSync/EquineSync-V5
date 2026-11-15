@@ -426,6 +426,7 @@ async def ensure_indexes(db) -> None:
 async def set_log_trainers(db, user: Dict[str, Any], horse_id: Any, body: Any) -> Tuple[Dict[str, Any], Optional[List[str]]]:
     """Replace the horse's list. Returns (the view, the list before), the list before None when nothing changed."""
     import uuid
+    from pymongo import ReturnDocument
     from pymongo.errors import DuplicateKeyError
     from core import barn_scope
     from core import horse_ledger_grants as hlg
@@ -444,16 +445,21 @@ async def set_log_trainers(db, user: Dict[str, Any], horse_id: Any, body: Any) -
     if any(hlg.is_removed_custodian({"id": i}, horse) for i in ids):
         raise HTTPException(422, REMOVED_TRAINER)
     key = {"barn_id": horse["barn_id"], "horse_id": horse["id"]}
-    before_row = await db[LOG_TRAINERS].find_one(key, {"_id": 0})
-    before = sorted((before_row or {}).get("trainer_user_ids") or [])
-    if before_row and before == ids:
-        return await _view(db, horse, before_row, True), None
     await ensure_indexes(db)
+    # Written only where it differs, and "before" is what this write replaced (read by the write itself), so two
+    # managers at once each audit the list they actually changed, and a write that changes nothing is no write.
+    differs = {**key, "trainer_user_ids": {"$ne": ids}}
     update = {"$set": {"trainer_user_ids": ids, "updated_at": datetime.now(timezone.utc).isoformat(),
-                       "updated_by_user_id": user.get("id")},
-              "$setOnInsert": {"id": f"tlt_{uuid.uuid4().hex}", **key}}
-    try:
-        await db[LOG_TRAINERS].update_one(key, update, upsert=True)
-    except DuplicateKeyError:   # a second first write to this horse at the same moment: it exists now, so this updates it
-        await db[LOG_TRAINERS].update_one(key, {"$set": update["$set"]})
-    return await _view(db, horse, await db[LOG_TRAINERS].find_one(key, {"_id": 0}), True), before
+                       "updated_by_user_id": user.get("id")}}
+    replaced = await db[LOG_TRAINERS].find_one_and_update(differs, update, projection={"_id": 0},
+                                                          return_document=ReturnDocument.BEFORE)
+    if replaced is None and ids and not await db[LOG_TRAINERS].find_one(key, {"_id": 1}):
+        try:   # the horse's first list
+            await db[LOG_TRAINERS].insert_one({"id": f"tlt_{uuid.uuid4().hex}", **key, **update["$set"]})
+            replaced = {"trainer_user_ids": []}
+        except DuplicateKeyError:   # another manager's first list landed meanwhile: this one replaces it
+            replaced = await db[LOG_TRAINERS].find_one_and_update(differs, update, projection={"_id": 0},
+                                                                  return_document=ReturnDocument.BEFORE)
+    row = await db[LOG_TRAINERS].find_one(key, {"_id": 0})
+    before = None if replaced is None else sorted(replaced.get("trainer_user_ids") or [])
+    return await _view(db, horse, row, True), before

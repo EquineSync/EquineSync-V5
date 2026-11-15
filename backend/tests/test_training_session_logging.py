@@ -419,7 +419,7 @@ def test_an_import_row_naming_one_of_two_delegators_is_judged_on_that_trainer(cl
                                "starts_at": "2020-01-01T00:00:00+00:00", "ends_at": "2999-01-01T00:00:00+00:00"})
     reviews = _preview(client, "assist_tp",
                        "horse,date,trainer\nApple,2099-01-10,trainer_2\nApple,2099-01-11,trainer_tp\n")["row_reviews"]
-    assert reviews[0]["messages"] == ["Trainer 'trainer_2' isn't named on or leading this horse on 2099-01-10."]
+    assert reviews[0]["messages"] == ["Trainer 'trainer_2' can't log sessions on this horse on 2099-01-10."]
     assert reviews[1]["status"] == "ready"
 
 
@@ -590,7 +590,12 @@ def test_who_reads_and_sets_the_list(client, db, restricted, person):
     assert ok(client.get("/api/horses/h1/log-trainers", headers=h("owner_tp")))["trainer_user_ids"] == ["trainer_3"]
     assert client.get("/api/horses/h1/log-trainers", headers=h("trainer_3")).status_code == 403
     ok(_set_list(client, ["trainer_3"]))                                # unchanged: no second audit row
+    ok(_set_list(client, [], horse="h2"))                               # an empty list where there was none: no write
+    assert db.training_log_trainers.count_documents({"horse_id": "h2"}) == 0
     assert db.audit_log.count_documents({"action": "training_log_trainers.set"}) == 1
+    ok(_set_list(client, []))                                           # clearing a list is a change
+    assert db.audit_log.find_one({"action": "training_log_trainers.set", "metadata.trainer_user_ids": []},
+                                 {"_id": 0})["metadata"]["before"] == ["trainer_3"]
 
 
 def test_the_list_routes_are_hidden_with_the_switch_off(client, db, restricted, monkeypatch):
