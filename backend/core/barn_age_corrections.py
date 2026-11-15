@@ -16,20 +16,27 @@ rider in the barn. Unswitched (it closes a live gap):
   after the response, with no link, naming the new band (never the old date).
 
 Two crossings are EquineSync support's only (founder answer 23-1, 15 Nov 2026: "Support only"): moving a rider from
-under 18 to 18 or over, and from under 13 to 13-17. Both end or loosen guardian control, so a barn role is refused with
-words that send them to support, which corrects with evidence. Every other correction (within a band, or toward more
-protection) stays with barn owners, managers, admins and program trainers.
+under 18 to 18 or over, and from under 13 to 13-17. Both end or loosen guardian control. A barn role is refused with
+words true today (support's rider-record route is the next PR; nothing here promises what support will do). The rule
+counts the next boundary as well as today's band (lead's review): for a rider who is a minor today, the barn may set a
+date only if it keeps the next boundary (the 13th or 18th birthday) more than a year from today, so a minor cannot be
+moved to "17 years and 364 days" and left to come of age tomorrow. The band "today" is read from a readable date as of
+today, or, without one, the stricter of the stored band and the typed age; a first recording takes it from the linked
+student profile (minor_safety.minor_status_for_student), so "Save age" cannot set a known minor's row to adult.
+Every other correction (within a band and clear of the boundary, or toward more protection) stays with barn owners,
+managers, admins and program trainers.
 """
 from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
-from core.minor_safety import (MINOR_STATUS_ADULT, MINOR_STATUS_UNDER_13, MINOR_STATUS_UNKNOWN,
+from core.minor_safety import (MINOR_STATUS_ADULT, MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13,
+                               MINOR_STATUS_UNKNOWN, _parse_birthdate, minor_status_from_birthdate,
                                normalize_minor_status)
 
 logger = logging.getLogger(__name__)
@@ -40,10 +47,9 @@ MAX_TEXT = 500
 REASON_MISSING = "Say why the age is being corrected."
 TRAINER_REFUSED = "Trainers correct the ages of riders in their own programs only."
 SUPPORT = "support@equine-sync.com"
-TO_ADULT_REFUSED = ("Moving a rider from under 18 to 18 or over is done by EquineSync support. Email " + SUPPORT +
-                    " with the evidence of their age.")
-FROM_UNDER_13_REFUSED = ("Moving a rider from under 13 to 13 or over is done by EquineSync support. Email " + SUPPORT +
-                         " with the evidence of their age.")
+SUPPORT_ONLY = "The barn can't make this change. Email " + SUPPORT + "."   # lead, 15 Nov 2026: true today, no promise
+_RANK = {MINOR_STATUS_UNDER_13: 0, MINOR_STATUS_MINOR_13_TO_17: 1, MINOR_STATUS_ADULT: 2}
+_NEXT_BOUNDARY_YEARS = {MINOR_STATUS_UNDER_13: 13, MINOR_STATUS_MINOR_13_TO_17: 18}
 _BAND_WORDS = {MINOR_STATUS_UNDER_13: "under 13", "minor_13_to_17": "13 to 17", MINOR_STATUS_ADULT: "18 or over"}
 
 
@@ -67,24 +73,55 @@ def reason_for(rider: Dict[str, Any], reason: Optional[str]) -> Optional[str]:
     return cleaned
 
 
-def band_now(rider: Dict[str, Any]) -> str:
-    """The band the rider record holds now: its stored band, or the one its age or date gives."""
-    stored = normalize_minor_status(rider.get("minor_status"))
-    if stored != MINOR_STATUS_UNKNOWN:
-        return stored
+def band_now(rider: Dict[str, Any], *, today: Optional[date] = None) -> str:
+    """The band the rider record holds today: from a readable date as of today; without one, the stricter of the
+    stored band and the typed age (a stale band, or one that disagrees with the age, never loosens it)."""
+    if str(rider.get("birthdate") or "").strip():
+        from_date = minor_status_from_birthdate(rider.get("birthdate"), as_of=today)
+        if from_date != MINOR_STATUS_UNKNOWN:
+            return from_date
     from core.rider_access import minor_status_for_rider_fields
-    return normalize_minor_status(minor_status_for_rider_fields(rider.get("age"), rider.get("birthdate")))
+    known = [b for b in (normalize_minor_status(rider.get("minor_status")),
+                         normalize_minor_status(minor_status_for_rider_fields(rider.get("age"), None))) if b in _RANK]
+    return min(known, key=_RANK.get) if known else MINOR_STATUS_UNKNOWN
 
 
-def refuse_support_only(rider: Dict[str, Any], new_status: str) -> None:
-    """Founder 23-1: the two crossings that end or loosen guardian control are support's (403, words to support)."""
-    if not holds_age(rider):
-        return
-    old, new = band_now(rider), normalize_minor_status(new_status)
-    if old in (MINOR_STATUS_UNDER_13, "minor_13_to_17") and new == MINOR_STATUS_ADULT:
-        raise HTTPException(403, TO_ADULT_REFUSED)
-    if old == MINOR_STATUS_UNDER_13 and new == "minor_13_to_17":
-        raise HTTPException(403, FROM_UNDER_13_REFUSED)
+async def old_band_for(db, rider: Dict[str, Any], *, today: Optional[date] = None) -> str:
+    """The band before the write: the record's own (band_now) once it holds an age; for a first recording, the linked
+    student profile's (minor_status_for_student), so a known minor is never recorded as adult by a barn role."""
+    if holds_age(rider):
+        return band_now(rider, today=today)
+    if not rider.get("student_profile_id"):
+        return MINOR_STATUS_UNKNOWN
+    from core.minor_safety import STUDENT_PROFILE_COLLECTION, minor_status_for_student
+    profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0})
+    return normalize_minor_status(minor_status_for_student(profile, as_of=today)) if profile else MINOR_STATUS_UNKNOWN
+
+
+def _plus_years(day: date, years: int) -> date:
+    try:
+        return day.replace(year=day.year + years)
+    except ValueError:   # 29 February
+        return day.replace(year=day.year + years, day=28)
+
+
+def refuse_support_only(old_band: str, *, new_status: str, new_age: Any, new_birthdate: Any,
+                        today: Optional[date] = None) -> None:
+    """Founder 23-1, with the lead's next-boundary rule: for a rider who is a minor today, the barn may not move them to
+    a looser band, nor to a date (or age) that leaves their next boundary a year away or less. 403, SUPPORT_ONLY."""
+    old, new = normalize_minor_status(old_band), normalize_minor_status(new_status)
+    if old not in _NEXT_BOUNDARY_YEARS:
+        return   # adult or unknown today: nothing to loosen
+    if new not in _RANK or _RANK[new] > _RANK[old]:
+        raise HTTPException(403, SUPPORT_ONLY)
+    years = _NEXT_BOUNDARY_YEARS[new]   # new is a minor band here (never looser than old)
+    today = today or datetime.now(timezone.utc).date()
+    born = _parse_birthdate(new_birthdate) if new_birthdate else None
+    if born is not None:
+        if _plus_years(born, years) <= _plus_years(today, 1):
+            raise HTTPException(403, SUPPORT_ONLY)
+    elif new_age is not None and int(new_age) >= years - 1:
+        raise HTTPException(403, SUPPORT_ONLY)   # an age alone can't place the birthday: it may be within the year
 
 
 async def trainer_may_correct(db, user: Dict[str, Any], rider: Dict[str, Any]) -> bool:
@@ -160,14 +197,17 @@ async def guardians_for_rider(db, rider: Dict[str, Any]) -> List[str]:
 
 async def tell_guardians(db, rider: Dict[str, Any], guardian_ids: List[str], *, new_status: str,
                          corrected_by: Dict[str, Any]) -> int:
-    """One in-app notice per guardian (an adult told about their ward), with no link, naming the new band. Best effort:
-    a failed write is logged, never raised (the correction already stands)."""
+    """One in-app notice per guardian (an adult told about their ward), with no link, naming the barn and the new band.
+    Best effort: a failed write is logged, never raised (the correction already stands)."""
     from core import in_app_notices
     now = datetime.now(timezone.utc).isoformat()
     name = (rider.get("full_name") or "your rider").strip()
     band = _BAND_WORDS.get(normalize_minor_status(new_status))
-    who = "the barn" if (corrected_by.get("role") or "") != "trainer" else "their trainer"
-    summary = f"{who[0].upper() + who[1:]} corrected the age on {name}'s rider record."
+    barn_id = rider.get("barn_id")
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "name": 1}) if barn_id else None
+    barn_name = ((barn or {}).get("name") or "").strip() or "The barn"
+    who = barn_name if (corrected_by.get("role") or "") != "trainer" else f"Their trainer at {barn_name}"
+    summary = f"{who} corrected the age on {name}'s rider record."
     if band:
         summary += f" {name} is now recorded as {band}."
     told = 0
@@ -175,7 +215,7 @@ async def tell_guardians(db, rider: Dict[str, Any], guardian_ids: List[str], *, 
         doc = {"id": uuid.uuid4().hex, "user_id": guardian_id, "event_id": f"rider_age_corrected:{rider.get('id')}",
                "event_type": AUDIT_ACTION, "category": "account", "title": f"{name}'s age was corrected",
                "summary": summary, "task_id": None, "subject_horse_ids": [], "occurred_at": now, "created_at": now,
-               "read_at": None}
+               "read_at": None, "barn_id": barn_id, "barn_name": barn_name}
         try:
             if await in_app_notices.insert_one(db, doc, already_routed=True) is not None:
                 told += 1

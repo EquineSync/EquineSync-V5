@@ -429,7 +429,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
         A correction (founder answer 23; core/barn_age_corrections): a reason, a trainer only for riders in their
         programs, a required audit row with the old and new age and date before the change, and the guardians of a
-        minor told after the response."""
+        minor told (queued after the response). For a rider who is a minor today (or, on a first recording, whose linked
+        profile is), the barn may not move them to a looser band or leave their next birthday boundary a year away or
+        less: EquineSync support's (founder 23-1)."""
         if user.get("role") not in rider_access.RIDER_MANAGE_ROLES:
             raise HTTPException(403, "Only barn staff can edit rider records")
         rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
@@ -443,41 +445,51 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(422, "Enter a valid age or date of birth")
         reason = corrections.reason_for(rider, body.reason)
         await corrections.refuse_if_not_theirs(db, user, rider)
-        corrections.refuse_support_only(rider, status)   # founder 23-1: "Support only"
+        old_status = await corrections.old_band_for(db, rider)   # today's band, or the linked profile's
+        corrections.refuse_support_only(old_status, new_status=status, new_age=body.age,   # founder 23-1
+                                        new_birthdate=body.birthdate)
         update = {"age": body.age, "birthdate": body.birthdate, "minor_status": status}
         if status != "adult" and rider.get("account_user_id"):
             update["account_user_id"] = None
         guard = {**barn_filter(user, {"id": rider_id}), **{key: rider[key] if key in rider else {"$exists": False}
                                                            for key in ("age", "birthdate", "minor_status", "account_user_id")}}
 
-        async def write():
+        if reason is None:
             changed = await db.riders.update_one(guard, proven_update({"$set": update}))
             if changed.matched_count != 1:
                 raise HTTPException(409, "Rider identity changed; review the current record.")
-
-        if reason is None:
-            await write()
             await audit.record(action="rider.age_recorded", user=user, resource_type="rider", resource_id=rider_id,
                                metadata={"minor_status": status, "account_unlinked": "account_user_id" in update})
         else:
-            old_status = corrections.band_now(rider)   # a legacy row with only an age still records its band
             async with audit.required_action(
                     action=corrections.AUDIT_ACTION, user=user, request=request, resource_type="rider",
                     resource_id=rider_id,
                     metadata={"old_age": rider.get("age"), "old_birthdate": rider.get("birthdate"),
                               "old_minor_status": old_status, "new_age": body.age, "new_birthdate": body.birthdate,
                               "new_minor_status": status, "reason": reason,
-                              "account_unlinked": "account_user_id" in update}):
-                await write()
+                              "account_unlinked": "account_user_id" in update}) as act:
+                act.effect_started()   # R-420-02: the write can commit even if its acknowledgement is lost
+                changed = await db.riders.update_one(guard, proven_update({"$set": update}))
+                if changed.matched_count != 1:
+                    act.external_started_at = None   # matched nothing, so nothing was written: a plain refusal
+                    raise HTTPException(409, "Rider identity changed; review the current record.")
             if corrections.is_minor(old_status) or corrections.is_minor(status):
                 async def tell():
+                    import logging
+                    log = logging.getLogger(__name__)
+                    told, guardians = 0, []
                     try:
                         guardians = await corrections.guardians_for_rider(db, {**rider, **update})
-                        await corrections.tell_guardians(db, {**rider, **update}, guardians, new_status=status,
-                                                         corrected_by=user)
+                        told = await corrections.tell_guardians(db, {**rider, **update}, guardians, new_status=status,
+                                                                corrected_by=user)
                     except Exception:
-                        import logging
-                        logging.getLogger(__name__).exception("rider age correction: guardians of %s not told", rider_id)
+                        log.exception("rider age correction: guardians of %s not told", rider_id)
+                    if not guardians:
+                        log.warning("rider age correction: rider %s has no guardian to tell", rider_id)
+                    # Counts only, no names (lead, 15 Nov 2026): support can see whether anyone was told.
+                    await audit.record(action=corrections.AUDIT_ACTION + ".notice", user=user, resource_type="rider",
+                                       resource_id=rider_id,
+                                       metadata={"guardians": len(guardians), "told": told})
                 corrections.spawn(tell())
         from core import hlc_notices
         from core.minor_communication import _RIDER_USER_FIELDS

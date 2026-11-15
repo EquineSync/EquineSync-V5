@@ -1,9 +1,15 @@
 """Founder answer 23 (14 Nov 2026: "23 correct. Barn owner/ managers and Trainers may fix typos for profiles within
-their barns or programs"), lead's rulings 15 Nov: correcting a rider's age (core/barn_age_corrections) needs a reason,
-is audited with the old and new age before the change, is limited for a trainer to riders in their programs, and tells
-a minor's guardians. Recording a missing age is unchanged. The real app over a real MongoDB; sent as the screen and the
-API send it (PUT /api/riders/{id}/age)."""
+their barns or programs") and 23-1 (15 Nov 2026: "Support only"), lead's rulings 15 Nov: correcting a rider's age
+(core/barn_age_corrections) needs a reason, is audited with the old and new age before the change, is limited for a
+trainer to riders in their programs, and tells a minor's guardians; moving a minor to a looser band, or leaving their
+next birthday boundary a year away or less, is refused for every barn role. Recording a missing age needs no reason.
+
+The real app over a real MongoDB; sent as the screen and the API send it (PUT /api/riders/{id}/age). Every date is
+relative to today, so no test ages out (a fixed date plus a rolling window is a time bomb)."""
 from __future__ import annotations
+
+import time
+from datetime import date, timedelta
 
 import pytest
 
@@ -13,20 +19,27 @@ from test_c103_minor_owner_writes import BARN, _headers, _person, _seed
 
 MANAGER = _headers("manager", "barn_manager")
 REASON = "Typed the wrong year at intake"
+TODAY = date.today()
+
+
+def _born(years: int, days: int = 0) -> str:
+    """A birthdate that makes the person ``years`` old today, ``days`` further back."""
+    return (corrections._plus_years(TODAY, -years) - timedelta(days=days)).isoformat()
 
 
 def _world(db, client):
-    _seed(db, client)   # C103: student profile stu_minor (13-17) with guardian "guardian" linked and standing
+    _seed(db, client)   # C103: student profile stu_minor with guardian "guardian" linked and standing
+    db.student_profiles.update_one({"id": "stu_minor"}, {"$set": {"birthdate": _born(15)}})
     db.users.insert_many([_person("trainer_a", "trainer", minor_status="adult"),
                           _person("trainer_b", "trainer", minor_status="adult")])
     db.riders.insert_many([
         {"id": "rider-minor", "barn_id": BARN, "full_name": "Minor Rider", "student_profile_id": "stu_minor",
-         "birthdate": "2011-05-01", "minor_status": "minor_13_to_17", "trainer_id": "trainer_a",
+         "birthdate": _born(15), "minor_status": "minor_13_to_17", "trainer_id": "trainer_a",
          "created_at": "2026-09-01T00:00:00+00:00"},
         {"id": "rider-adult", "barn_id": BARN, "full_name": "Adult Rider", "age": 40, "minor_status": "adult",
          "account_user_id": "adult", "created_at": "2026-09-01T00:00:00+00:00"},
         {"id": "rider-noage", "barn_id": BARN, "full_name": "No Age Rider", "created_at": "2026-09-01T00:00:00+00:00"},
-        {"id": "rider-child", "barn_id": BARN, "full_name": "Child Rider", "birthdate": "2018-05-01",
+        {"id": "rider-child", "barn_id": BARN, "full_name": "Child Rider", "birthdate": _born(8),
          "minor_status": "under_13", "trainer_id": "trainer_a", "created_at": "2026-09-01T00:00:00+00:00"},
     ])
 
@@ -35,21 +48,32 @@ def _put(client, rider_id, headers=MANAGER, **body):
     return client.put(f"/api/riders/{rider_id}/age", headers=headers, json=body)
 
 
-def _audit(db, rider_id):
-    return list(db.audit_log.find({"resource_id": rider_id, "action": {"$regex": "^rider.age_corrected"}}, {"_id": 0}))
+def _audit(db, rider_id, action=corrections.AUDIT_ACTION):
+    return list(db.audit_log.find({"resource_id": rider_id, "action": {"$regex": "^" + action.replace(".", r"\.")}},
+                                  {"_id": 0}))
+
+
+def _intent(db, rider_id):
+    return next(r for r in _audit(db, rider_id) if r["metadata"].get("phase") == "intent")["metadata"]
 
 
 def _told(db, user_id, *, expect=0):
-    """The notices written for this guardian; they are written after the response, so wait (at most 3 s) for the
-    expected number."""
-    import time
+    """The notices written for this guardian. They are queued after the response, so wait for the expected number (at
+    most 3 s); expecting none, wait the full time a notice would take, so a late one is seen."""
+    rows = []
     for _ in range(30):
         rows = list(db.notifications.find({"user_id": user_id, "event_type": corrections.AUDIT_ACTION}, {"_id": 0}))
-        if len(rows) >= expect:
+        if expect and len(rows) >= expect:
             return rows
         time.sleep(0.1)
     return rows
 
+
+def _as(who):
+    return _headers(who, "barn_manager" if who == "manager" else "trainer")
+
+
+# --- reason, audit, trainer scope ----------------------------------------------------------------------------------
 
 def test_a_correction_needs_a_reason_and_is_audited_with_the_old_and_new_age_before_it_changes(client, isolated_app_database):
     db = isolated_app_database
@@ -60,19 +84,16 @@ def test_a_correction_needs_a_reason_and_is_audited_with_the_old_and_new_age_bef
     done = _put(client, "rider-adult", age=41, reason=REASON)
     assert done.status_code == 200, done.text
     assert db.riders.find_one({"id": "rider-adult"})["age"] == 41
-    rows = {r["metadata"]["phase"]: r for r in _audit(db, "rider-adult")}
+    rows = {r["metadata"]["phase"]: r for r in _audit(db, "rider-adult") if r["metadata"].get("phase")}
     assert set(rows) == {"intent", "outcome"} and rows["outcome"]["outcome"] == "success"
     meta = rows["intent"]["metadata"]
     assert (meta["old_age"], meta["new_age"], meta["old_minor_status"], meta["new_minor_status"], meta["reason"]) == (
         40, 41, "adult", "adult", REASON)
     assert rows["intent"]["actor_user_id"] == "manager"
-    import time
-    time.sleep(0.5)                              # time for a notice that should not come
-    assert _told(db, "guardian") == []          # an adult before and after: no guardian notice
 
 
 def test_recording_a_missing_age_needs_no_reason_and_any_trainer_may_record_it(client, isolated_app_database):
-    """Unchanged: the missing-ages prompt sends only the date, and trainers are asked to record the barn's riders."""
+    """Unchanged: the missing-ages prompt and the Riders page send only the age or date for a row with none."""
     db = isolated_app_database
     _world(db, client)
     saved = _put(client, "rider-noage", headers=_headers("trainer_b", "trainer"), birthdate="1990-01-01")
@@ -88,8 +109,8 @@ def test_a_trainer_corrects_only_riders_in_their_programs(client, isolated_app_d
     outsider = _put(client, "rider-adult", headers=_headers("trainer_b", "trainer"), age=41, reason=REASON)
     assert (outsider.status_code, outsider.json()["detail"]) == (403, corrections.TRAINER_REFUSED)
     assert db.riders.find_one({"id": "rider-adult"})["age"] == 40 and _audit(db, "rider-adult") == []
-    # Their current trainer: allowed.
-    assert _put(client, "rider-minor", headers=_headers("trainer_a", "trainer"), birthdate="2011-06-01",
+    # Their current trainer: allowed (a date within the band, its boundary years away).
+    assert _put(client, "rider-minor", headers=_headers("trainer_a", "trainer"), birthdate=_born(15, days=30),
                 reason=REASON).status_code == 200
     # An active trainer-client link with the rider's account: allowed.
     db[trainer_clients.LINKS].insert_one({"id": "tcl-1", "barn_id": BARN, "trainer_user_id": "trainer_b",
@@ -100,23 +121,179 @@ def test_a_trainer_corrects_only_riders_in_their_programs(client, isolated_app_d
     assert _put(client, "rider-adult", headers=_headers("trainer_b", "trainer"), age=42, reason=REASON).status_code == 403
 
 
-@pytest.mark.parametrize("new_birthdate, band", [("2012-05-01", "13 to 17"), ("2016-05-01", "under 13")])
-def test_a_minors_guardian_is_told_with_no_link_and_never_the_old_date(client, isolated_app_database, new_birthdate, band):
+# --- guardians told -------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("years, band", [(14, "13 to 17"), (10, "under 13")])
+def test_a_minors_guardian_is_told_with_the_barn_no_link_and_never_the_old_date(client, isolated_app_database, years,
+                                                                               band):
     """Within the band, and toward more protection (13-17 to under 13): the barn corrects, the guardian is told."""
     db = isolated_app_database
     _world(db, client)
+    old_birthdate = db.riders.find_one({"id": "rider-minor"})["birthdate"]
+    new_birthdate = _born(years)
     done = _put(client, "rider-minor", birthdate=new_birthdate, reason=REASON)
     assert done.status_code == 200, done.text
-    intent = next(r for r in _audit(db, "rider-minor") if r["metadata"]["phase"] == "intent")["metadata"]
-    assert (intent["old_birthdate"], intent["new_birthdate"]) == ("2011-05-01", new_birthdate)   # both dates kept
+    intent = _intent(db, "rider-minor")
+    assert (intent["old_birthdate"], intent["new_birthdate"]) == (old_birthdate, new_birthdate)   # both dates kept
     [notice] = _told(db, "guardian", expect=1)
     assert notice["title"] == "Minor Rider's age was corrected"
-    assert notice["summary"] == f"The barn corrected the age on Minor Rider's rider record. Minor Rider is now recorded as {band}."
-    assert "2011" not in notice["summary"] and notice["task_id"] is None
+    assert notice["summary"] == f"C103 corrected the age on Minor Rider's rider record. Minor Rider is now recorded as {band}."
+    assert (notice["barn_id"], notice["barn_name"]) == (BARN, "C103")
+    assert old_birthdate not in notice["summary"] and notice["task_id"] is None
     assert not any(key in notice for key in ("url", "link", "href"))
 
 
-def test_a_correction_racing_another_change_is_refused_and_its_intent_says_so(client, isolated_app_database, monkeypatch):
+def test_an_adult_riders_correction_tells_no_guardian_even_when_one_is_linked(client, isolated_app_database):
+    """An adult before and after: nobody is told, though the rider's profile has a guardian ("always tell" must fail)."""
+    db = isolated_app_database
+    _world(db, client)
+    db.riders.insert_one({"id": "rider-adult-g", "barn_id": BARN, "full_name": "Grown Rider", "age": 30,
+                          "minor_status": "adult", "student_profile_id": "stu_minor",
+                          "created_at": "2026-09-01T00:00:00+00:00"})
+    assert _put(client, "rider-adult-g", age=31, reason=REASON).status_code == 200
+    assert _told(db, "guardian") == []
+    assert _audit(db, "rider-adult-g", corrections.AUDIT_ACTION + ".notice") == []
+
+
+def test_a_minor_with_no_guardian_is_recorded_as_such(client, isolated_app_database):
+    """No guardian to tell: a warning and a counts-only audit row, so support can see nobody was told."""
+    db = isolated_app_database
+    _world(db, client)
+    db.riders.insert_one({"id": "rider-alone", "barn_id": BARN, "full_name": "Alone Rider", "birthdate": _born(15),
+                          "minor_status": "minor_13_to_17", "created_at": "2026-09-01T00:00:00+00:00"})
+    assert _put(client, "rider-alone", birthdate=_born(14), reason=REASON).status_code == 200
+    rows = []
+    for _ in range(30):
+        rows = _audit(db, "rider-alone", corrections.AUDIT_ACTION + ".notice")
+        if rows:
+            break
+        time.sleep(0.1)
+    [row] = rows
+    assert row["metadata"]["guardians"] == 0 and row["metadata"]["told"] == 0
+    assert set(row["metadata"]) <= {"guardians", "told", "client_origin"}   # counts only, no names
+
+
+def test_a_guardian_withheld_for_the_riders_own_profile_is_not_told_through_another_linked_one(
+        client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1504: guardians are gathered from every profile linked to the rider's accounts; one withheld for
+    any of them (an open protected report, HLF-115) is told through none."""
+    db = isolated_app_database
+    _world(db, client)
+    db.riders.update_one({"id": "rider-minor"}, {"$set": {"user_id": "minor_rider"}})
+    db.student_profiles.insert_one({"id": "stu_other", "barn_id": BARN, "full_name": "Other", "birthdate": _born(15),
+                                    "minor_status": "minor_13_17", "user_id": "minor_rider", "status": "lesson_ready",
+                                    "created_at": "2026-09-01T00:00:00+00:00"})
+    linked = client.post("/api/student-profiles/stu_other/guardian-links", headers=MANAGER,
+                         json={"guardian_user_id": "guardian", "relationship": "parent", "is_primary": True})
+    assert linked.status_code in (200, 201), linked.text
+    from core import safeguarding
+
+    async def withheld(db_, profile_id):
+        return {"guardian"} if profile_id == "stu_minor" else set()
+    monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", withheld)
+    assert _put(client, "rider-minor", birthdate=_born(14), reason=REASON).status_code == 200
+    assert _told(db, "guardian") == []
+
+
+# --- 23-1: support only ---------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("who", ["manager", "trainer_a"])
+@pytest.mark.parametrize("rider_id, new_birthdate", [
+    ("rider-minor", _born(30)),                  # 13-17 to 18 or over
+    ("rider-child", _born(30)),                  # under 13 to 18 or over
+    ("rider-child", _born(14)),                  # under 13 to 13-17
+    ("rider-minor", _born(17, days=364)),        # still 17 today, 18 tomorrow: the two-step
+    ("rider-minor", _born(17, days=30)),         # 18 within the year
+    ("rider-child", _born(12, days=200)),        # under 13, 13 within the year
+])
+def test_a_looser_band_or_a_boundary_within_a_year_is_support_only(client, isolated_app_database, who, rider_id,
+                                                                    new_birthdate):
+    """Founder 23-1 with the lead's next-boundary rule: refused for every barn role, in words true today; nothing
+    changes, nothing is audited as a correction, nobody is told."""
+    db = isolated_app_database
+    _world(db, client)
+    before = db.riders.find_one({"id": rider_id}, {"_id": 0})
+    r = _put(client, rider_id, headers=_as(who), birthdate=new_birthdate, reason=REASON)
+    assert (r.status_code, r.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
+    assert corrections.SUPPORT_ONLY == "The barn can't make this change. Email support@equine-sync.com."
+    assert db.riders.find_one({"id": rider_id}, {"_id": 0}) == before
+    assert _audit(db, rider_id) == [] and _told(db, "guardian") == []
+
+
+@pytest.mark.parametrize("new_age, allowed", [(16, True), (15, True), (17, False)])
+def test_an_age_alone_for_a_minor_is_refused_when_the_next_boundary_could_be_within_the_year(
+        client, isolated_app_database, new_age, allowed):
+    db = isolated_app_database
+    _world(db, client)
+    db.riders.insert_one({"id": "rider-agey", "barn_id": BARN, "full_name": "Agey", "age": 15,
+                          "created_at": "2026-09-01T00:00:00+00:00"})
+    r = _put(client, "rider-agey", age=new_age, reason=REASON)
+    assert (r.status_code == 200) is allowed, r.text
+
+
+@pytest.mark.parametrize("who", ["manager", "trainer_a"])
+def test_every_other_correction_stays_with_the_barn(client, isolated_app_database, who):
+    """Toward more protection, clear of the boundary, is the barn's: 13-17 to under 13 (their own trainer included), and
+    an adult to 13-17."""
+    db = isolated_app_database
+    _world(db, client)
+    assert _put(client, "rider-minor", headers=_as(who), birthdate=_born(10), reason=REASON).status_code == 200
+    assert db.riders.find_one({"id": "rider-minor"})["minor_status"] == "under_13"
+    if who == "manager":   # the adult rider is not trainer_a's
+        assert _put(client, "rider-adult", age=16, reason=REASON).status_code == 200
+        assert db.riders.find_one({"id": "rider-adult"})["minor_status"] == "minor_13_to_17"
+
+
+def test_a_stale_minor_band_on_a_rider_now_adult_by_date_is_corrected_as_the_adult_they_are(client, isolated_app_database):
+    """The old band comes from the date as of today: a row stored "13-17" whose date says 20 is an adult; correcting its
+    year is not refused as a crossing, and the audit records the band it really had."""
+    db = isolated_app_database
+    _world(db, client)
+    db.riders.insert_one({"id": "rider-stale", "barn_id": BARN, "full_name": "Stale", "birthdate": _born(20),
+                          "minor_status": "minor_13_to_17", "created_at": "2026-09-01T00:00:00+00:00"})
+    assert _put(client, "rider-stale", birthdate=_born(21), reason=REASON).status_code == 200
+    assert _intent(db, "rider-stale")["old_minor_status"] == "adult"
+
+
+def test_a_stored_minor_band_without_a_date_wins_over_an_adult_age(client, isolated_app_database):
+    """Without a date, the stricter of the stored band and the typed age."""
+    db = isolated_app_database
+    _world(db, client)
+    db.riders.insert_one({"id": "rider-mixed", "barn_id": BARN, "full_name": "Mixed", "age": 30,
+                          "minor_status": "minor_13_to_17", "created_at": "2026-09-01T00:00:00+00:00"})
+    r = _put(client, "rider-mixed", age=31, reason=REASON)
+    assert (r.status_code, r.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
+
+
+@pytest.mark.parametrize("who", ["manager", "trainer_b"])
+def test_save_age_cannot_record_a_known_minor_as_adult(client, isolated_app_database, who):
+    """A first recording takes the old band from the linked student profile (minor_status_for_student): a row with no
+    age whose profile is a minor is never recorded as adult by a barn role (the Riders page's Save age)."""
+    db = isolated_app_database
+    _world(db, client)
+    db.riders.insert_one({"id": "rider-new", "barn_id": BARN, "full_name": "New", "student_profile_id": "stu_minor",
+                          "created_at": "2026-09-01T00:00:00+00:00"})
+    r = _put(client, "rider-new", headers=_as(who), age=30)
+    assert (r.status_code, r.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
+    assert db.riders.find_one({"id": "rider-new"}).get("age") is None
+    assert _put(client, "rider-new", headers=_as(who), age=15).status_code == 200
+
+
+def test_a_legacy_rider_with_only_an_age_records_its_old_band(client, isolated_app_database):
+    """CodeRabbit on #1504: an age-only row has no stored band; the audit keeps the band its age gives."""
+    db = isolated_app_database
+    _world(db, client)
+    db.riders.insert_one({"id": "rider-legacy", "barn_id": BARN, "full_name": "Legacy", "age": 14,
+                          "created_at": "2026-09-01T00:00:00+00:00"})
+    assert _put(client, "rider-legacy", age=15, reason=REASON).status_code == 200
+    intent = _intent(db, "rider-legacy")
+    assert (intent["old_minor_status"], intent["new_minor_status"]) == ("minor_13_to_17", "minor_13_to_17")
+
+
+# --- failure paths --------------------------------------------------------------------------------------------------
+
+def test_a_correction_racing_another_change_is_refused_and_its_outcome_says_refused(client, isolated_app_database,
+                                                                                    monkeypatch):
     db = isolated_app_database
     _world(db, client)
     from core import finance_editor_commands
@@ -129,8 +306,8 @@ def test_a_correction_racing_another_change_is_refused_and_its_intent_says_so(cl
     r = _put(client, "rider-adult", age=41, reason=REASON)
     assert r.status_code == 409, r.text
     assert db.riders.find_one({"id": "rider-adult"})["age"] == 39
-    rows = {x["metadata"]["phase"]: x for x in _audit(db, "rider-adult")}
-    assert rows["outcome"]["outcome"] == "refused"
+    rows = {x["metadata"]["phase"]: x for x in _audit(db, "rider-adult") if x["metadata"].get("phase")}
+    assert rows["outcome"]["outcome"] == "refused"   # effect started, then cleared: nothing was written
 
 
 def test_no_correction_is_made_when_its_audit_row_cannot_be_written(client, isolated_app_database, monkeypatch):
@@ -145,74 +322,3 @@ def test_no_correction_is_made_when_its_audit_row_cannot_be_written(client, isol
     r = _put(client, "rider-adult", age=41, reason=REASON)
     assert r.status_code == 503, r.text
     assert db.riders.find_one({"id": "rider-adult"})["age"] == 40
-
-
-
-@pytest.mark.parametrize("who", ["manager", "trainer_a"])
-@pytest.mark.parametrize("rider_id, new_birthdate, words", [
-    ("rider-minor", "2000-05-01", corrections.TO_ADULT_REFUSED),        # 13-17 to 18 or over
-    ("rider-child", "2000-05-01", corrections.TO_ADULT_REFUSED),        # under 13 to 18 or over
-    ("rider-child", "2012-05-01", corrections.FROM_UNDER_13_REFUSED),   # under 13 to 13-17
-])
-def test_the_two_crossings_that_loosen_guardian_control_are_support_only(client, isolated_app_database, who, rider_id,
-                                                                        new_birthdate, words):
-    """Founder answer 23-1 (15 Nov 2026): "Support only". A barn role, management or the rider's own trainer, is refused
-    with words that send them to support; nothing changes, nothing is audited as a correction, no guardian is told."""
-    db = isolated_app_database
-    _world(db, client)
-    before = db.riders.find_one({"id": rider_id}, {"_id": 0})
-    r = _put(client, rider_id, headers=_headers(who, "barn_manager" if who == "manager" else "trainer"),
-             birthdate=new_birthdate, reason=REASON)
-    assert (r.status_code, r.json()["detail"]) == (403, words)
-    assert "support@equine-sync.com" in words
-    assert db.riders.find_one({"id": rider_id}, {"_id": 0}) == before
-    assert _audit(db, rider_id) == [] and _told(db, "guardian") == []
-
-
-@pytest.mark.parametrize("who", ["manager", "trainer_a"])
-def test_every_other_correction_stays_with_the_barn(client, isolated_app_database, who):
-    """Toward more protection is the barn's: 13-17 to under 13 (their own trainer included), and an adult to 13-17."""
-    db = isolated_app_database
-    _world(db, client)
-    headers = _headers(who, "barn_manager" if who == "manager" else "trainer")
-    assert _put(client, "rider-minor", headers=headers, birthdate="2016-05-01", reason=REASON).status_code == 200
-    assert db.riders.find_one({"id": "rider-minor"})["minor_status"] == "under_13"
-    if who == "manager":   # the adult rider is not trainer_a's
-        assert _put(client, "rider-adult", headers=headers, age=16, reason=REASON).status_code == 200
-        assert db.riders.find_one({"id": "rider-adult"})["minor_status"] == "minor_13_to_17"
-
-
-def test_a_guardian_withheld_for_the_riders_own_profile_is_not_told_through_another_linked_one(
-        client, isolated_app_database, monkeypatch):
-    """CodeRabbit on #1504: guardians are gathered from every profile linked to the rider's accounts; one withheld for
-    any of them (an open protected report, HLF-115) is told through none."""
-    db = isolated_app_database
-    _world(db, client)
-    # A second profile, linked to the rider's own account, with the same guardian standing for it.
-    db.riders.update_one({"id": "rider-minor"}, {"$set": {"user_id": "minor_rider"}})
-    db.student_profiles.insert_one({"id": "stu_other", "barn_id": BARN, "full_name": "Other", "birthdate": "2011-05-01",
-                                    "minor_status": "minor_13_17", "user_id": "minor_rider", "status": "lesson_ready",
-                                    "created_at": "2026-09-01T00:00:00+00:00"})
-    linked = client.post("/api/student-profiles/stu_other/guardian-links", headers=MANAGER,
-                         json={"guardian_user_id": "guardian", "relationship": "parent", "is_primary": True})
-    assert linked.status_code in (200, 201), linked.text
-    from core import safeguarding
-
-    async def withheld(db_, profile_id):
-        return {"guardian"} if profile_id == "stu_minor" else set()
-    monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", withheld)
-    assert _put(client, "rider-minor", birthdate="2012-05-01", reason=REASON).status_code == 200
-    import time
-    time.sleep(0.5)
-    assert _told(db, "guardian") == []
-
-
-def test_a_legacy_rider_with_only_an_age_records_its_old_band(client, isolated_app_database):
-    """CodeRabbit on #1504: an age-only row has no stored band; the audit keeps the band its age gives."""
-    db = isolated_app_database
-    _world(db, client)
-    db.riders.insert_one({"id": "rider-legacy", "barn_id": BARN, "full_name": "Legacy", "age": 14,
-                          "created_at": "2026-09-01T00:00:00+00:00"})
-    assert _put(client, "rider-legacy", age=15, reason=REASON).status_code == 200
-    intent = next(r for r in _audit(db, "rider-legacy") if r["metadata"]["phase"] == "intent")["metadata"]
-    assert (intent["old_minor_status"], intent["new_minor_status"]) == ("minor_13_to_17", "minor_13_to_17")
