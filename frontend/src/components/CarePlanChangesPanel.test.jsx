@@ -85,7 +85,7 @@ test("a ledger reload that mounts the panel again does not land it again, a new 
     await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
     first.unmount();                                   // CareLedgerTab's refetch shows "Loading" and drops the panel
     render(<CarePlanChangesPanel horseId="h2" />);
-    await screen.findByText(/A change with its reason/);
+    await screen.findByTestId("care-plan-changes-empty");   // loaded again, so the effect has had its chance
     await new Promise((r) => setTimeout(r, 0));
     expect(scroll).toHaveBeenCalledTimes(1);
     window.history.pushState({ key: "visit-2" }, "", "/horses/h2?tab=care#care-plan-changes");   // the link again
@@ -104,7 +104,7 @@ test("without the hash the panel does not scroll", async () => {
   try {
     api.get.mockResolvedValue({ data: { owner_view: false, changes: [] } });
     render(<CarePlanChangesPanel horseId="h1" />);
-    await screen.findByText(/A change with its reason/);
+    await screen.findByTestId("care-plan-changes-empty");
     await new Promise((r) => setTimeout(r, 0));
     expect(scroll).not.toHaveBeenCalled();
   } finally {
