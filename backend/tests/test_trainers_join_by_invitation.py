@@ -78,3 +78,21 @@ def test_the_barns_invitation_withdraws_the_trainers_old_request_to_that_barn(cl
     assert client.post("/api/invites/accept", json={"token": token, "password": "trainer-pass-123"}).status_code == 200
     assert db.barn_join_requests.find_one({"id": "bjr_here"})["status"] == "withdrawn"
     assert db.barn_join_requests.find_one({"id": "bjr_elsewhere"})["status"] == "pending"     # another barn's: left
+
+
+@pytest.mark.requires_mongo
+def test_approving_through_the_screen_a_request_made_as_a_rider_by_someone_now_a_trainer_leaves_no_receipt(_require_mongo):
+    """Review of #1479: the editor validator reads the person's role now, so this is refused before the receipt is
+    claimed, not later inside decide."""
+    async def check(db):
+        await _seed(db)
+        await db.barn_join_requests.insert_one({"id": "bjr_rider", "barn_id": "source", "user_id": "trainer_private",
+                                                 "role": "rider", "status": "pending", "created_at": "2026-11-10T00:00:00+00:00"})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app(db, "manager")), base_url="http://test") as c:
+            response, _ = await command(c, "barn_join_review", "approve", "bjr_rider", {"confirmed": True})
+            assert (response.status_code, response.json()["detail"]) == (409, {
+                "code": "editor_command_rejected", "message": bj.APPROVE_REFUSED})
+            status, body = await _receipt(c, "barn_join_review", "approve")
+            assert status == 404, (status, body)
+        assert (await db.barn_join_requests.find_one({"id": "bjr_rider"}))["status"] == "pending"
+    run_db(check)
