@@ -80,6 +80,10 @@ PROFILE_MERGED = "profile_merged"
 MERGED_NOTHING_TO_REVIEW = "there is nothing to review here"
 # Outcomes that say the care was done; a need for an urgent version blocks only these (C65).
 COMPLETING_OUTCOMES = frozenset({"done", "partial"})
+# The hold's refusal, one sentence true in every case (the lead, 15 Nov 2026): the task held may be one whose own
+# instructions did not change (an urgent feeding change holds that horse's farrier task), or work moved to the kept
+# horse. It names no horse. The screens say the same (frontend/src/lib/instructionReviews.js HOLD_SENTENCE).
+HOLD_MESSAGE = "An urgent care change you have not reviewed yet covers this task. Review it before you mark the task done."
 SOURCES = ("care_plan_change", "care_profile_edit", "stall_rest_started", "stall_rest_ended", "turnout_request",
            "stall_rest_restrictions",   # FF-10-R007: a revised stall-rest restriction
            "merge_care_plan")           # a merge brought a care plan across without a history current here (core/horse_merge_run)
@@ -620,15 +624,20 @@ async def record_change(db, *, horse: Mapping[str, Any], actor: Mapping[str, Any
     await db[CHANGES].insert_one(dict(change))
     await _close_earlier_stay(db, horse, now.isoformat())   # never carried into this stay's first change
     superseded = await _supersede_stale(db, horse, version, now.isoformat())
-    counts = await reconcile(db, horse, now=now, change=change)
     escalated = 0
-    if change["urgent"]:
-        from core.barn_scope import BARN_MANAGEMENT_ROLES
-        skip = _removed(horse) | {actor.get("id")}
-        managers = [u for u in await _role_holders(db, horse["barn_id"], sorted(BARN_MANAGEMENT_ROLES)) if u not in skip]
-        escalated = await _notify(db, key=change["id"], event="urgent_change", horse=horse, recipients=managers,
-                                  title=f"Urgent care instruction change for {horse.get('name') or 'a horse'}",
-                                  summary=f"{_paths_label(paths)}: {(reason or 'no reason given')[:150]}")
+    try:
+        counts = await reconcile(db, horse, now=now, change=change)
+    finally:
+        # The change stands whatever follows it, so management hears of an urgent one even when bringing the
+        # workers' needs up to date raises (the lead, 15 Nov 2026); the error still goes up to after_write.
+        if change["urgent"]:
+            from core.barn_scope import BARN_MANAGEMENT_ROLES
+            skip = _removed(horse) | {actor.get("id")}
+            managers = [u for u in await _role_holders(db, horse["barn_id"], sorted(BARN_MANAGEMENT_ROLES))
+                        if u not in skip]
+            escalated = await _notify(db, key=change["id"], event="urgent_change", horse=horse, recipients=managers,
+                                      title=f"Urgent care instruction change for {horse.get('name') or 'a horse'}",
+                                      summary=f"{_paths_label(paths)}: {(reason or 'no reason given')[:150]}")
     return {"version": version, "change_id": change["id"], "superseded": superseded,
             "escalated": escalated, **counts}
 
@@ -655,12 +664,15 @@ _HORSE_FIELDS = {"_id": 0, "id": 1, "barn_id": 1, "name": 1, "removed_custodian_
 
 
 async def _merged_into(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> Dict[str, Any]:
-    """Where a merged profile went: the kept horse's id, and its name only when the person can read it."""
+    """Where a merged profile went: the kept horse's id and name, both only when the person can read it (the lead,
+    15 Nov 2026); otherwise neither, and the screen says "another horse"."""
     from core.horse_scope import horse_read_filter
     kept_id = horse.get("merged_into_horse_id")
-    kept = await db.horses.find_one(horse_read_filter(dict(user), {"id": kept_id}), {"_id": 0, "name": 1}) \
+    kept = await db.horses.find_one(horse_read_filter(dict(user), {"id": kept_id}), {"_id": 0, "id": 1, "name": 1}) \
         if kept_id else None
-    name = (kept or {}).get("name")
+    if not kept:
+        return {"id": None, "name": None}
+    name = kept.get("name")
     return {"id": kept_id, "name": name.strip() if isinstance(name, str) and name.strip() else None}
 
 
@@ -855,9 +867,7 @@ async def require_reviewed(db, user: Mapping[str, Any], barn_id: str, horse_ids:
         done_at = None
     held = [r for r in held if not (done_at and _instant(r.get("urgent_since")) and done_at < _instant(r["urgent_since"]))]
     if held:
-        raise _refuse(409, "instruction_review_required",
-                      "The care instructions for this task changed urgently. Review the change before recording this "
-                      "task as done.", horse_ids=sorted({r["horse_id"] for r in held}),
+        raise _refuse(409, "instruction_review_required", HOLD_MESSAGE, horse_ids=sorted({r["horse_id"] for r in held}),
                       versions={r["horse_id"]: r["version"] for r in held})
 
 

@@ -242,12 +242,10 @@ def test_a_worker_back_on_the_merged_profile_has_the_need_reopened_without_the_l
 
 # ---------------- merge moves on, the kept horse has a care plan but no instruction (HLC's case C) ----------------
 
-def test_with_a_care_plan_on_the_kept_horse_the_need_is_reviewed_wherever_the_merge_left_it(client, on, db, monkeypatch):
-    """Where the duplicate's instruction lands is the merge's decision (HLC #1440 keeps a care plan and its
-    instruction history together, so here they stay on the merged profile, as in case B; before it, the instruction
-    moved on its own, as in case A). Left on the merged profile, the need is reviewed there while the worker's moved
-    task is still worked (design B), and closes as profile_merged once it is not; a moved one is reviewed on the kept
-    horse."""
+def test_with_a_care_plan_on_the_kept_horse_the_instruction_stays_and_is_reviewed_on_the_merged_profile(client, on, db, monkeypatch):
+    """HLC #1440 keeps a care plan and its instruction history together: the kept horse has its own plan, so the
+    duplicate's instruction stays on the merged profile (case C). The need there is reviewed while the worker's moved
+    task is still worked (design B), and closes as profile_merged once it is not."""
     monkeypatch.setenv(hlc_features.ENV_VAR, "merge_moves_records")
     db.horse_care_profiles.insert_one({"id": "hcp_kept", "horse_id": "h_kept", "barn_id": BARN,
                                        "feeding": {"grain_feed_type": "Timothy", "amount": "1 qt"}})
@@ -256,23 +254,31 @@ def test_with_a_care_plan_on_the_kept_horse_the_need_is_reviewed_wherever_the_me
     change(client, "h_dup")
     merge(client, moves=True)
     assert db.tasks.find_one({"id": "t_a"})["linked_horse_ids"] == ["h_kept"]   # the task moved
-    stayed = need(db, "h_dup", "groom_a") is not None
-    if stayed:
-        status, body = review(db, "groom_a", "h_dup")   # the moved task still follows this change
-        assert status == 200 and body["review"]["status"] == "reviewed", body
-        db.tasks.update_one({"id": "t_b"}, {"$set": {"status": "cancelled"}})   # groom_b's moved task ends
-        call(db, "groom_b", "get", "/api/care/instruction-reviews/mine")
-        before = rows(db)
-        status, body = review(db, "groom_b", "h_dup")
-        assert (status, body["detail"]) == (409, {"code": "horse_merged", "message": MERGED})
-        assert rows(db) == before
-        closed = need(db, "h_dup", "groom_b")
-        assert (closed["status"], closed["closed_reason"]) == ("unassigned", "profile_merged")
-        assert db[cir.REVIEWS].count_documents({"horse_id": "h_kept"}) == 0   # nothing of the duplicate's moved
-    else:
-        assert need(db, "h_kept", "groom_a")["status"] == "open"
-        status, body = review(db, "groom_a", "h_kept")
-        assert status == 200 and body["review"]["status"] == "reviewed", body
+    assert need(db, "h_dup", "groom_a") is not None                             # the instruction stayed
+    status, body = review(db, "groom_a", "h_dup")   # the moved task still follows this change
+    assert status == 200 and body["review"]["status"] == "reviewed", body
+    db.tasks.update_one({"id": "t_b"}, {"$set": {"status": "cancelled"}})   # groom_b's moved task ends
+    call(db, "groom_b", "get", "/api/care/instruction-reviews/mine")
+    before = rows(db)
+    status, body = review(db, "groom_b", "h_dup")
+    assert (status, body["detail"]) == (409, {"code": "horse_merged", "message": MERGED})
+    assert rows(db) == before
+    closed = need(db, "h_dup", "groom_b")
+    assert (closed["status"], closed["closed_reason"]) == ("unassigned", "profile_merged")
+    assert db[cir.REVIEWS].count_documents({"horse_id": "h_kept"}) == 0   # nothing of the duplicate's moved
+
+
+def test_with_no_care_plan_on_the_kept_horse_the_instruction_moves_and_is_reviewed_there(client, on, db, monkeypatch):
+    """The kept horse has no plan, so the duplicate's plan, instruction history and needs move with the work (case A):
+    the moved need is reviewed on the kept horse."""
+    monkeypatch.setenv(hlc_features.ENV_VAR, "merge_moves_records")
+    task(db, "t_a", "groom_a")
+    change(client, "h_dup")
+    merge(client, moves=True)
+    assert db.tasks.find_one({"id": "t_a"})["linked_horse_ids"] == ["h_kept"]
+    assert need(db, "h_dup", "groom_a") is None and need(db, "h_kept", "groom_a")["status"] == "open"
+    status, body = review(db, "groom_a", "h_kept")
+    assert status == 200 and body["review"]["status"] == "reviewed", body
 
 
 # ---------------- who can read the kept horse ----------------

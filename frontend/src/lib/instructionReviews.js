@@ -111,6 +111,10 @@ export function useMyInstructionReviews(enabled = true) {
   return { ...state, reload: useCallback(() => load({ force: true }), [load]) };
 }
 
+// The hold, in the server's own words (core/care_instruction_reviews.HOLD_MESSAGE): one sentence true in every case,
+// for a task whose own instructions did not change and for work moved to the kept horse (the lead, 15 Nov 2026).
+export const HOLD_SENTENCE = "An urgent care change you have not reviewed yet covers this task. Review it before you mark the task done.";
+
 // Outcomes that say the care was done; an unreviewed urgent change holds only these (C65). Not done, refused and
 // an issue still record.
 export const HOLD_OUTCOMES = ["done", "partial"];
