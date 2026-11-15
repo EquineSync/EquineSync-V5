@@ -358,7 +358,7 @@ def test_ending_grants_with_an_approval_files_them_where_it_was_approved_and_nam
     next(u for u in db.users.rows if u["id"] == "trainer-2")["barn_id"] = "barn-5"
     _quiet_audit.clear()
     done = _client(db, OWNER).post(f"/api/horses/h-bella/custodian-removals/{asked.json()['removal']['id']}/approve",
-                                   json={"successor_user_id": "trainer-2", "end_grant_ids": [gid]})
+                                   json={"successor_user_id": "trainer-2", "end_issued_grant_ids": [gid]})
     assert done.status_code == 200, done.text
     (event,) = [a for a in _quiet_audit if a["action"] == "ledger_grant.revoked"]
     assert event["barn_id"] == "barn-5" and "grantee_user_id" not in event["metadata"]
