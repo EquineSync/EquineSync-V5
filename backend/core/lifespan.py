@@ -1208,6 +1208,9 @@ def register_lifecycle(app, *, send_nudges):
                     try:
                         result = await run_retention_job(db, apply=apply_mode_enabled(), trigger="loop")
                         logger.info("Retention job (%s): %s", result["mode"], result["totals"])
+                        refused = (result.get("phases", {}).get("rider_health_person_records") or {}).get("refused")
+                        if refused:
+                            logger.warning("Retention job: rider-health person records refused: %s", refused)
                     except Exception:
                         logger.exception("Retention job loop iteration failed")
                         runtime_state.mark_job_failure("retention_job")

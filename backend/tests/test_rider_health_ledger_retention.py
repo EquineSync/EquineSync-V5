@@ -295,18 +295,52 @@ def test_a_record_hold_on_the_counter_by_its_id_keeps_both_rows(monkeypatch, sto
     assert _left(db, "rider-held") == (3, 1) and _left(db, "rider-free") == (0, 0)
 
 
-def test_past_the_holds_read_cap_the_phase_removes_nothing(monkeypatch, storage):
-    # list_legal_holds returns at most 500, newest first: an older hold could be missed, so the phase fails closed.
+def _holds(n):
+    return [{"id": f"hold-{i:03d}", "reference": f"N-{i}", "reason": "synthetic", "status": retention.HOLD_ACTIVE,
+             "scope": {"collection": None, "record_id": None, "user_id": None, "barn_id": f"unrelated-barn-{i}"},
+             "placed_at": _ago(1000 - i)} for i in range(n)]
+
+
+def test_the_holds_read_cap_is_list_legal_holds_real_cap():
+    db = _DB()
+    db.seed(retention.LEGAL_HOLDS_COLLECTION, _holds(retention._HOLDS_READ_CAP + 100))
+    assert len(asyncio.run(retention.active_legal_holds(db))) == retention._HOLDS_READ_CAP
+
+
+def test_at_the_holds_read_cap_the_phase_removes_nothing_and_says_so(monkeypatch, storage, caplog):
+    # list_legal_holds returns at most 500, newest first: at the cap an older hold may be unread, so it fails closed,
+    # even when no hold covers this person and even at exactly the cap.
     db = _person_db(_deleted("rider-old-hold", 120))
-    db.seed(retention.LEGAL_HOLDS_COLLECTION, [
-        {"id": f"hold-{i:03d}", "reference": f"N-{i}", "reason": "synthetic", "status": retention.HOLD_ACTIVE,
-         "scope": {"collection": None, "record_id": None, "user_id": None, "barn_id": f"unrelated-barn-{i}"},
-         "placed_at": _ago(1000 - i)} for i in range(retention._HOLDS_READ_CAP + 1)])
-    _capture_audit(monkeypatch)
-    run = asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    db.seed(retention.LEGAL_HOLDS_COLLECTION, _holds(retention._HOLDS_READ_CAP))
+    audit = _capture_audit(monkeypatch)
+    with caplog.at_level("WARNING", logger="core.retention"):
+        run = asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
     phase = run["phases"]["rider_health_person_records"]
     assert phase["purged"] == 0 and "refused" in phase
     assert _left(db, "rider-old-hold") == (3, 1)
+    [done] = [a for a in audit if a["action"] == "retention.run_completed"]
+    assert done["metadata"]["refused"] == {"rider_health_person_records": phase["refused"]}
+    assert any("rider-health person records not removed" in r.getMessage() for r in caplog.records)
+
+
+def test_one_hold_below_the_cap_the_phase_runs_and_the_run_audit_names_no_refusal(monkeypatch, storage):
+    db = _person_db(_deleted("rider-free", 120))
+    db.seed(retention.LEGAL_HOLDS_COLLECTION, _holds(retention._HOLDS_READ_CAP - 1))
+    audit = _capture_audit(monkeypatch)
+    asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    assert _left(db, "rider-free") == (0, 0)
+    [done] = [a for a in audit if a["action"] == "retention.run_completed"]
+    assert "refused" not in done["metadata"]
+
+
+def test_a_record_hold_on_the_account_row_keeps_both_rows(monkeypatch, storage):
+    # Only the account-level check matches a hold scoped to the users collection by record id (mutant M05, 15 Nov).
+    db = _person_db(_deleted("rider-held", 120), _deleted("rider-free", 120))
+    _capture_audit(monkeypatch)
+    asyncio.run(retention.place_legal_hold(db, reference="Notice 2026-45", reason="Regulator request about one rider",
+                                           scope={"collection": "users", "record_id": "rider-held"}, placed_by=SUPPORT))
+    asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    assert _left(db, "rider-held") == (3, 1) and _left(db, "rider-free") == (0, 0)
 
 
 def test_the_policy_names_the_two_records():

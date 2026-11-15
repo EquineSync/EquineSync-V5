@@ -41,6 +41,7 @@ what the retention table says must go.
 """
 from __future__ import annotations
 
+import logging
 import os
 import re
 import uuid
@@ -48,6 +49,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from core import audit
+
+logger = logging.getLogger(__name__)
 
 RETENTION_POLICY_VERSION = "FD-2026-09-09-20"
 
@@ -612,11 +615,12 @@ async def _purge_rider_health_person_records(
         "candidates": 0, "held": 0, "unfinished": 0, "purged": 0,
         "rows_removed": {name: 0 for name in RIDER_HEALTH_PERSON_COLLECTIONS},
     }
-    if len(holds) >= _HOLDS_READ_CAP and await db[LEGAL_HOLDS_COLLECTION].count_documents(
-            {"status": HOLD_ACTIVE}) > len(holds):
-        # list_legal_holds reads at most 500 (newest first): past that, an older hold would be missed and a held
-        # person's rows removed. Fail closed: this phase removes nothing until every active hold can be read.
-        stats["refused"] = "more active legal holds than one read returns; nothing removed"
+    if len(holds) >= _HOLDS_READ_CAP:
+        # list_legal_holds reads at most 500 (newest first): at the cap an older hold may be unread, even if a hold was
+        # lifted during the run, and a held person's rows would go. Fail closed: this phase removes nothing then.
+        stats["refused"] = "as many active legal holds as one read returns; nothing removed"
+        logger.warning("Retention: rider-health person records not removed this run: %d active legal holds reached "
+                       "the read cap of %d", len(holds), _HOLDS_READ_CAP)
         return stats
     ids = sorted(row["_id"] for row in await db[_RIDER_HEALTH_COUNTER].find({}, {"_id": 1}).to_list(None))
     for start in range(0, len(ids), _LOOKUP_CHUNK):
@@ -858,7 +862,9 @@ async def run_retention_job(
         user=actor, actor_role=None if actor else "system",
         resource_type="retention_run", resource_id=run_id,
         metadata={"mode": mode, "trigger": trigger, "totals": totals,
-                  "active_legal_holds": len(holds), "policy_version": RETENTION_POLICY_VERSION},
+                  "active_legal_holds": len(holds), "policy_version": RETENTION_POLICY_VERSION,
+                  **({"refused": {"rider_health_person_records": rider_health_records["refused"]}}
+                     if rider_health_records.get("refused") else {})},
     )
     return run
 
