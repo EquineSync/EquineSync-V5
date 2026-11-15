@@ -63,10 +63,11 @@ async def run_tick(db, *, now: Optional[datetime] = None) -> Dict[str, Any]:
                                     "disabled": {"$ne": True}},
                                    {"_id": 0, "id": 1}).to_list(500)
     from core import in_app_notices
-    sent = 0
+    sent, failed = 0, []
     for person in deciders:
+        marker = f"{person['id']}:{day}"
         try:
-            await db[MARKERS].insert_one({"_id": f"{person['id']}:{day}", "user_id": person["id"], "day": day,
+            await db[MARKERS].insert_one({"_id": marker, "user_id": person["id"], "day": day,
                                           "waiting": found["waiting"], "overdue": found["overdue"],
                                           "created_at": pc.iso(current)})
         except DuplicateKeyError:
@@ -79,10 +80,16 @@ async def run_tick(db, *, now: Optional[datetime] = None) -> Dict[str, Any]:
                 "summary": _summary(found["waiting"], found["overdue"]), "link": LINK, "link_label": "Open the queue",
                 "task_id": None, "subject_horse_ids": [], "occurred_at": ts, "read_at": None, "created_at": ts})
             sent += 1
-        except Exception:
-            # Free the day's marker so the next tick tries again, then let the loop record the failure.
-            await db[MARKERS].delete_one({"_id": f"{person['id']}:{day}"})
-            raise
+        except BaseException as exc:
+            # Free the day's marker so the next tick tries again. A cancelled task stops here; any other failure
+            # moves on to the next decider and is reported once all have been tried, so the loop records it.
+            await db[MARKERS].delete_one({"_id": marker})
+            if not isinstance(exc, Exception):
+                raise
+            logger.exception("Provider credential queue notice failed for %s", person["id"])
+            failed.append(person["id"])
+    if failed:
+        raise RuntimeError(f"{len(failed)} provider credential queue notice(s) failed; {sent} sent")
     return {"sent": sent, "day": day, **found}
 
 

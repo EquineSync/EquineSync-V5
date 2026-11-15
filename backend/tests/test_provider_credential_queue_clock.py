@@ -222,3 +222,63 @@ def test_a_failed_notice_frees_the_day_so_the_next_tick_tries_again(isolated_app
     monkeypatch.undo()
     monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
     assert _tick(ny(2026, 11, 16, 10, 0))["sent"] == 1
+
+
+
+# ---- CodeRabbit on #1530 ------------------------------------------------------------------------------------------
+
+def test_one_deciders_failed_notice_doesnt_stop_the_others(isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = isolated_app_database
+    _admins(db)
+    db.provider_credentials.insert_one({"id": "q-c1", "status": "pending_review",
+                                        "created_at": ny(2026, 11, 16, 8, 0).isoformat()})
+    from core import in_app_notices
+    real = in_app_notices.insert_one
+
+    async def flaky(dbx, doc, **k):
+        if doc.get("user_id") == "q-platform":
+            raise RuntimeError("synthetic: this one fails")
+        return await real(dbx, doc, **k)
+    monkeypatch.setattr(in_app_notices, "insert_one", flaky)
+    with pytest.raises(RuntimeError, match="1 provider credential queue notice"):
+        _tick(ny(2026, 11, 16, 9, 0))
+    assert _notices(db) == ["q-super"]                                  # the other decider was still told
+    assert db[qn.MARKERS].count_documents({"user_id": "q-platform"}) == 0
+    monkeypatch.setattr(in_app_notices, "insert_one", real)
+    assert _tick(ny(2026, 11, 16, 10, 0))["sent"] == 1                  # the next tick tells the one that failed
+    assert _notices(db) == ["q-platform", "q-super"]
+
+
+def test_a_cancelled_tick_frees_the_marker(isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = isolated_app_database
+    db.users.insert_one({"id": "q-platform", "role": "admin", "platform_role": "platform_admin",
+                         "account_status": "active"})
+    db.provider_credentials.insert_one({"id": "q-c1", "status": "pending_review",
+                                        "created_at": ny(2026, 11, 16, 8, 0).isoformat()})
+    from core import in_app_notices
+
+    async def cancelled(*a, **k):
+        raise asyncio.CancelledError()
+    monkeypatch.setattr(in_app_notices, "insert_one", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        _tick(ny(2026, 11, 16, 9, 0))
+    assert db[qn.MARKERS].count_documents({}) == 0
+
+
+def test_the_longest_waiting_claim_shows_even_past_the_first_500_created(client, isolated_app_database,
+                                                                          monkeypatch, step_ups):
+    """500 claims sent earlier but back to waiting an hour ago, and one sent later that has waited a week: the week-old
+    wait is first, though it is the 501st by created_at."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    now = datetime.now(timezone.utc)
+    target = tpc.claim(client).json()["id"]
+    base = db.provider_credentials.find_one({"id": target}, {"_id": 0})
+    db.provider_credentials.update_one({"id": target}, {"$set": {"created_at": (now - timedelta(days=7)).isoformat()}})
+    db.provider_credentials.insert_many([{**base, "id": f"bulk-{n}", "license_key": f"bulk{n}",
+                                          "created_at": (now - timedelta(days=30)).isoformat(),
+                                          "waiting_since": (now - timedelta(hours=1)).isoformat()} for n in range(500)])
+    items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
+    assert len(items) == 500 and items[0]["id"] == target

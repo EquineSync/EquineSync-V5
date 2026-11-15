@@ -223,6 +223,7 @@ def new_credential(*, provider: Dict[str, Any], kind: str, credential_label: str
 
 # Founder Q24-2, 15 Nov 2026 ("Q24-2 3"): a waiting check is overdue after 3 working days (core/working_days).
 OVERDUE_WORKING_DAYS = 3
+PENDING_READ_LIMIT = 5000   # the waiting claims the queue orders by waiting time before showing the first 500
 
 
 def waiting_instant(row: Dict[str, Any]) -> Optional[datetime]:
