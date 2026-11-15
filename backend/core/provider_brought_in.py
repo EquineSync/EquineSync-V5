@@ -72,12 +72,17 @@ async def record(db, *, provider_user_id: Optional[str], by_user_id: Optional[st
         except DuplicateKeyError:
             return False
         try:
-            await db.users.update_one({"id": provider["id"]},
-                                      {"$push": {FIELD: {"$each": [entry], "$slice": -HISTORY_LIMIT}}})
+            # Never onto a deleted account, even one deleted since _provider read it: the check is in the write.
+            pushed = await db.users.update_one({"id": provider["id"], "account_status": {"$ne": "deleted"}},
+                                               {"$push": {FIELD: {"$each": [entry], "$slice": -HISTORY_LIMIT}}})
         except Exception:
             # The entry didn't land: free the marker so a later replay can finish it, then report the failure.
             await db[RECORDS].delete_one({"_id": f"{provider['id']}:{grant_id}"})
             raise
+        if not getattr(pushed, "matched_count", 0):
+            # Deleted in between: keep no marker either (account deletion removes the person's markers).
+            await db[RECORDS].delete_one({"_id": f"{provider['id']}:{grant_id}"})
+            return False
         return True
     except Exception:  # noqa: BLE001 - best effort: the share is saved
         logger.exception("Provider brought-in record failed for %s", provider_user_id)
@@ -102,7 +107,7 @@ async def mark_invited_if_share_came_first(db, *, provider_user_id: Optional[str
                 {"user_id": provider["id"], "invited_by_id": {"$exists": True, "$ne": None}}, {"_id": 0, "id": 1}):
             return False
         result = await db.users.update_one(
-            {"id": provider["id"], "via_invite_id": {"$in": [None]},
+            {"id": provider["id"], "via_invite_id": {"$in": [None]}, "account_status": {"$ne": "deleted"},
              "$or": [{"invited_by_id": {"$exists": False}}, {"invited_by_id": None}]},
             {"$set": {"invited_by_id": issuer, "invited_via_grant_id": grant_row.get("id")}})
         return bool(getattr(result, "modified_count", 0))

@@ -382,3 +382,34 @@ def test_an_invited_by_id_from_an_invitation_stays(monkeypatch):
         await al.anonymize_and_deactivate_user(db, {**user, "invited_by_id": "manager_x"}, performed_by=user)
         assert (await db.users.find_one({"id": "dp-inv"}))["invited_by_id"] == "manager_x"
     run_db(check)
+
+
+def test_a_share_mark_that_lands_while_the_account_is_deleted_goes_too(monkeypatch):
+    """A share's mark (invited_by_id with invited_via_grant_id) written just before the tombstone, after deletion
+    began, is still removed: the removal runs after the tombstone, not from an earlier read (#1536)."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+
+    async def quiet(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", quiet)
+
+    async def no_purge(db_, user_id, *, at):
+        return {}
+    monkeypatch.setattr("core.rider_health.purge_for_account", no_purge)
+    real = AsyncIOMotorCollection.update_one
+
+    async def mark_lands_first(self, filt, update, *a, **k):
+        if self.name == "users" and (update.get("$set") or {}).get("account_status") == "deleted":
+            await real(self, {"id": filt.get("id")},
+                       {"$set": {"invited_by_id": "owner_x", "invited_via_grant_id": "hlg_race"}})
+        return await real(self, filt, update, *a, **k)
+
+    async def check(db):
+        user = await _deleted_person(db, "dp-race")
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", mark_lands_first)
+        await al.anonymize_and_deactivate_user(db, user, performed_by=user)
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", real)
+        row = await db.users.find_one({"id": "dp-race"})
+        assert row["account_status"] == "deleted"
+        assert "invited_by_id" not in row and "invited_via_grant_id" not in row
+    run_db(check)

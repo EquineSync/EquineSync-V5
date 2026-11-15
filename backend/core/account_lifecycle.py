@@ -1177,12 +1177,6 @@ async def anonymize_and_deactivate_user(
     tombstone_email = f"deleted-{uid}@{_TOMBSTONE_DOMAIN}"
     unusable_hash = "!" + secrets.token_hex(32)  # never a valid bcrypt hash — login becomes impossible
 
-    # Founder 21m (core/provider_brought_in): how owners and barns brought a provider in goes with them. On a user
-    # row, invited_by_id set by a share that came before the account (invited_via_grant_id marks it) is part of that,
-    # so it goes too, in the same write as the tombstone; one an invitation set stays.
-    marked = await db.users.find_one({"id": uid}, {"_id": 0, "invited_via_grant_id": 1})
-    brought_in = {"provider_brought_in": "", "invited_via_grant_id": "",
-                  **({"invited_by_id": ""} if (marked or {}).get("invited_via_grant_id") else {})}
     await db.users.update_one(
         {"id": uid},
         {
@@ -1195,9 +1189,16 @@ async def anonymize_and_deactivate_user(
                 "account_status": "deleted",
                 "deleted_at": now,
             },
-            "$unset": brought_in,
+            # Founder 21m (core/provider_brought_in): how owners and barns brought a provider in goes with them.
+            "$unset": {"provider_brought_in": ""},
         },
     )
+    # On the user row, invited_by_id set by a share that came before the account (invited_via_grant_id marks it) is
+    # part of that record, so it goes too; one an invitation set stays. This runs after the tombstone, and
+    # core/provider_brought_in writes a mark only onto an account that isn't deleted, so a mark that lands while the
+    # account is being deleted is removed here or never written.
+    await db.users.update_many({"id": uid, "invited_via_grant_id": {"$exists": True}},
+                               {"$unset": {"invited_by_id": "", "invited_via_grant_id": ""}})
     await db.guardian_links.update_many(
         # "continuing": a guardian kept on past a rider's adulthood (FF-04-R013).
         {"guardian_user_id": uid, "status": {"$in": [GUARDIAN_LINK_ACTIVE, "continuing"]}},

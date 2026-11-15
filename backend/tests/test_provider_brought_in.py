@@ -300,3 +300,23 @@ def test_a_deleted_account_records_nothing_more(isolated_app_database):
     assert _run(lambda m: pbi.record(m, provider_user_id=VET, by_user_id=OWNER, via="ledger_share",
                                      grant_id="pbi-gd", at=T0.isoformat())) is False
     assert pbi.FIELD not in db.users.find_one({"id": VET}) and db[pbi.RECORDS].count_documents({}) == 0
+
+
+def test_an_account_deleted_after_it_was_read_records_and_marks_nothing(isolated_app_database, monkeypatch):
+    """The check is in each write: when the account is deleted between _provider's read and the write, neither the
+    record nor the mark lands, and no marker is kept (#1536)."""
+    db = isolated_app_database
+    _seed(db)
+    stale = _provider(db, T0 - timedelta(days=5))
+    db.users.update_one({"id": VET}, {"$set": {"account_status": "deleted"}})
+
+    async def read_before_the_deletion(db_, user_id):
+        return stale
+    monkeypatch.setattr(pbi, "_provider", read_before_the_deletion)
+    assert _run(lambda m: pbi.record(m, provider_user_id=VET, by_user_id=OWNER, via="ledger_share",
+                                     grant_id="pbi-gr", at=T0.isoformat())) is False
+    assert db[pbi.RECORDS].count_documents({}) == 0
+    grant = {"id": "pbi-gr", "granted_by_user_id": OWNER, "created_at": (T0 - timedelta(days=9)).isoformat()}
+    assert _run(lambda m: pbi.mark_invited_if_share_came_first(m, provider_user_id=VET, grant_row=grant)) is False
+    row = db.users.find_one({"id": VET})
+    assert pbi.FIELD not in row and "invited_by_id" not in row and "invited_via_grant_id" not in row
