@@ -16,6 +16,20 @@ function todayISO() {
   return new Date().toISOString().slice(0, 10);
 }
 
+// Founder 19d (PR 4): with TRAINING_FEATURES=session_logging_restricted on, a trainer logs only on the horses they may
+// log that day. This reads that list for the form's date and hands it to the page, which narrows the Horse choices.
+// The server's answer decides; "restricted: false" (switch off, or management) leaves every horse listed.
+function LoggableHorses({ date, requestConfig, onLoad }) {
+  useEffect(() => {
+    let live = true;
+    api.get("/training/loggable-horses", { ...requestConfig, params: date ? { date } : {} })
+      .then((r) => { if (live) onLoad(r?.data?.restricted ? { date: r.data.date, ids: r.data.horse_ids || [] } : null); })
+      .catch(() => { if (live) onLoad(null); });   // the save still refuses a horse the trainer may not log
+    return () => { live = false; };
+  }, [date, requestConfig, onLoad]);
+  return null;
+}
+
 export default function Training() {
   const { user } = useAuth();
   const barn=activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
@@ -27,8 +41,9 @@ function TrainingWorkspace() {
   const [staff, setStaff] = useState([]);
   const [addOpen, setAddOpen] = useState(false);
   const [action, setAction] = useState(null);
+  const [loggable, setLoggable] = useState(null);   // {date, ids} while the switch restricts this caller, else null
 
-  const scope=useOperationalContext(()=>{setSessions([]);setHorses([]);setStaff([]);setAddOpen(false);setAction(null);});
+  const scope=useOperationalContext(()=>{setSessions([]);setHorses([]);setStaff([]);setAddOpen(false);setAction(null);setLoggable(null);});
   const {capture,requestConfig}=scope;
   const listGeneration=useRef(0), actionGate=useRef(false);
   const [acting,setActing]=useState(false);
@@ -41,12 +56,20 @@ function TrainingWorkspace() {
     api.get("/staff-portal/staff-directory",requestConfig).then(r=>{if(current())setStaff(normalizeStaffDirectory(r.data));}).catch(()=>{if(current())setStaff([]);});
   },[load,capture,requestConfig]);
 
+  const logHorses = useMemo(() => {
+    if (!loggable) return horses;
+    const ids = new Set(loggable.ids);
+    return horses.filter((h) => ids.has(h.id));
+  }, [horses, loggable]);
+
   const fields = useMemo(() => [
     {
       key: "horse_id", label: "Horse", kind: "select", required: true, full: true,
       opts: horses.length === 0
         ? [{ v: "__none__", l: "— No horses yet —" }]
-        : horses.map((h) => ({ v: h.id, l: h.name })),
+        : logHorses.length === 0
+          ? [{ v: "__none__", l: "— No horses you can log on this date —" }]
+          : logHorses.map((h) => ({ v: h.id, l: h.name })),
     },
     { key: "date", label: "Date", type: "date", required: true },
     { key: "discipline", label: "Discipline", placeholder: "Discipline" },
@@ -55,7 +78,7 @@ function TrainingWorkspace() {
     { key: "notes", label: "Notes", full: true, kind: "textarea", rows: 2 },
     { key: "rating", label: "Rating (1–10)", type: "number", placeholder: "Rating" },
     { key: "homework", label: "Homework" },
-  ], [horses]);
+  ], [horses, logHorses]);
 
   const horsesEmpty = horses.length === 0;
 
@@ -190,7 +213,17 @@ function TrainingWorkspace() {
         initialValues={{ date: todayISO() }}
         transform={(form) => ({ ...form, date: form.date || todayISO() })}
         renderWarnings={renderWarnings}
-        renderTop={(form, { fill }) => <TrainingLogDraft horseId={form.horse_id} fill={fill} />}
+        renderTop={(form, { fill }) => (
+          <>
+            <LoggableHorses date={form.date} requestConfig={requestConfig} onLoad={setLoggable} />
+            {loggable && (
+              <p className="text-[13px] text-equine-inkMuted mb-3" data-testid="training-add-loggable-note">
+                {`Only the horses you train here on ${fmtDate(loggable.date)} are listed. If one is missing, ask its lead trainer or barn management to add you.`}
+              </p>
+            )}
+            <TrainingLogDraft horseId={form.horse_id} fill={fill} />
+          </>
+        )}
         submitLabel="Save session"
         testidPrefix="training-add"
         onCreated={load}
