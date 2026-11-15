@@ -23,6 +23,11 @@ TOKENS = json.loads((ROOT / "docs/brand/brand-colors.json").read_text())
 MANIFEST = json.loads((OUT / "contrast.json").read_text())
 TEXT = json.loads((OUT / "text-contrast.json").read_text())
 SVGS = sorted(str(p.relative_to(OUT)) for p in OUT.rglob("*.svg"))
+try:
+    import PIL  # noqa: F401
+    HAS_PIL = True
+except ImportError:
+    HAS_PIL = False
 try:  # the builder's own drawing needs these; CI's brand job installs only Pillow and resvg
     import fontTools  # noqa: F401
     import uharfbuzz  # noqa: F401
@@ -162,6 +167,24 @@ class MarketingTests(unittest.TestCase):
         m = mk.Marketing(None)
         with self.assertRaisesRegex(ValueError, "under the one-colour lockup's 180px"):
             m.put("lockup-horizontal", "mono-dark", 170 / 8.07 / mk.POST_SHOWN, 540, 900, 0.5, 1)
+
+    def test_card_masters_declare_their_print_size(self):
+        for rel in [s for s in SVGS if s.startswith("print/business-card-")]:
+            with self.subTest(rel):
+                root = (OUT / rel).read_text().split(">", 1)[0]
+                self.assertIn('width="3.75in" height="2.25in"', root)
+                self.assertIn('viewBox="0.000 0.000 1125.000 675.000"', root)
+
+    @unittest.skipUnless(HAS_PIL, "needs Pillow, as the builder does")
+    def test_print_colours_are_kept_without_the_cmyk_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / "print").mkdir()
+            committed = (OUT / "print/print-colours.json").read_text()
+            (out / "print/print-colours.json").write_text(committed)
+            with mock.patch.object(mk, "OUT", out), mock.patch.object(mk, "CMYK_PROFILE", out / "missing.icc"):
+                mk.Marketing.print_colours(mock.Mock(written=[]))
+            self.assertEqual((out / "print/print-colours.json").read_text(), committed)
 
     def test_png_folder_must_be_outside_the_repository(self):
         with self.assertRaises(SystemExit):

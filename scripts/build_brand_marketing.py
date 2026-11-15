@@ -129,7 +129,8 @@ BANNER_VERSIONS = {
 
 # Business cards: 3.5 x 2 in trimmed, 0.125 in bleed each side, at 300 dpi.
 DPI = 300
-CARD = (round(3.75 * DPI), round(2.25 * DPI))
+CARD_INCHES = (3.75, 2.25)
+CARD = (round(CARD_INCHES[0] * DPI), round(CARD_INCHES[1] * DPI))
 BLEED, SAFE = 0.125 * DPI, 0.25 * DPI  # trim line, and the inner safe line, from the edge
 CARD_DESIGNS = {
     "slate-navy": dict(front=("sidebar", "on-dark"), back=("frost", APP["ink"], APP["inkMuted"])),
@@ -215,10 +216,18 @@ class Marketing:
     def doc(w, h, fill, defs, body):
         return logo.svg_doc([], (0, 0, w, h), background=fill, width=w, height=h, extra=defs + body)
 
-    def save(self, rel, svg, *, gate_on=(), size=None):
+    def save(self, rel, svg, *, gate_on=(), size=None, inches=None):
+        """Write one SVG master (and its PNG). With `inches`, the master's root declares its
+        physical size (a print piece); the PNG is still rendered at its pixel size, at DPI."""
         path = OUT / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(svg)
+        master = svg
+        if inches:
+            pixels = f'width="{size[0]:.0f}" height="{size[1]:.0f}"'
+            if master.count(pixels) != 1:
+                raise ValueError(f"{rel}: expected one {pixels} on the root")
+            master = master.replace(pixels, f'width="{inches[0]}in" height="{inches[1]}in"', 1)
+        path.write_text(master)
         self.written.append(str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path))
         for colour in gate_on:
             self.manifest.append({"file": rel, "background": colour})
@@ -486,7 +495,7 @@ class Marketing:
             if box[0] < SAFE or box[1] < SAFE or box[2] > w - SAFE or box[3] > h - SAFE:
                 raise ValueError(f"business card {design}: the logo crosses the safe line")
             front = self.doc(w, h, fill, defs, body)
-            self.save(f"print/business-card-{design}-front.svg", front, gate_on=gate_colours, size=(w, h))
+            self.save(f"print/business-card-{design}-front.svg", front, gate_on=gate_colours, size=(w, h), inches=CARD_INCHES)
             rows.append((design, "front", front, None, ()))
             # Back: bracketed placeholders, never real details, and a box where the QR code goes.
             bg, main, secondary = spec["back"]
@@ -511,7 +520,7 @@ class Marketing:
                 body += logo.path_markup(paths)
             back = self.doc(w, h, fill, defs, body)
             rel = f"print/business-card-{design}-back.svg"
-            self.save(rel, back, size=(w, h))
+            self.save(rel, back, size=(w, h), inches=CARD_INCHES)
             # Measured on the background alone, where the text sits.
             self.record_text(rel, self.doc(w, h, fill, defs, ""), (SAFE, SAFE, w - SAFE, h - SAFE), (main, secondary),
                              "placeholders only")
@@ -519,8 +528,12 @@ class Marketing:
         self.sheets["business-cards"] = rows
 
     def print_colours(self):
-        """Draft CMYK and CIE Lab values for every brand colour, for a printer to proof."""
+        """Draft CMYK and CIE Lab values for every brand colour, for a printer to proof. Needs
+        macOS's CMYK profile: without it the committed file is kept, not rewritten without CMYK."""
         from PIL import Image, ImageCms
+        if not CMYK_PROFILE.exists():
+            print(f"print/print-colours.json kept as committed: {CMYK_PROFILE} is not on this machine")
+            return
         tokens = kit.load_tokens()
         colours = []
         for group in ("core", "accent", "extended"):
@@ -532,14 +545,13 @@ class Marketing:
         lab = ImageCms.createProfile("LAB", 5000)
         to_lab = ImageCms.buildTransform(srgb, lab, "RGB", "LAB", renderingIntent=1)
         to_cmyk = ImageCms.buildTransform(srgb, ImageCms.getOpenProfile(str(CMYK_PROFILE)), "RGB", "CMYK",
-                                          renderingIntent=1) if CMYK_PROFILE.exists() else None
+                                          renderingIntent=1)
         rows = []
         for name, hexv in colours:
             px = Image.new("RGB", (1, 1), hexv)
             L, a, b = ImageCms.applyTransform(px, to_lab).getpixel((0, 0))
             row = {"name": name, "hex": hexv, "lab_d50": [round(L * 100 / 255), a - 128, b - 128]}
-            if to_cmyk:
-                row["cmyk_percent"] = [round(v * 100 / 255) for v in ImageCms.applyTransform(px, to_cmyk).getpixel((0, 0))]
+            row["cmyk_percent"] = [round(v * 100 / 255) for v in ImageCms.applyTransform(px, to_cmyk).getpixel((0, 0))]
             rows.append(row)
         doc = {
             "status": "draft: needs a printed proof before any order",
@@ -549,7 +561,7 @@ class Marketing:
                        "these are a starting point, not a specification."),
             "pantone": ("Not matched here: Pantone's colour data is licensed. A printer matches each Lab value to "
                         "the nearest Pantone with a current Pantone guide or Pantone Connect, then proofs it."),
-            "cmyk_profile_md5": hashlib.md5(CMYK_PROFILE.read_bytes()).hexdigest() if CMYK_PROFILE.exists() else None,
+            "cmyk_profile_md5": hashlib.md5(CMYK_PROFILE.read_bytes()).hexdigest(),
             "colours": rows,
         }
         path = OUT / "print/print-colours.json"
