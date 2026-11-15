@@ -221,6 +221,23 @@ def new_credential(*, provider: Dict[str, Any], kind: str, credential_label: str
     }
 
 
+# Founder Q24-2, 15 Nov 2026 ("Q24-2 3"): a waiting check is overdue after 3 working days (core/working_days).
+OVERDUE_WORKING_DAYS = 3
+
+
+def queue_age(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+    """How long a pending claim has waited for review: since ``waiting_since`` (set when it goes back to waiting) or its
+    ``created_at``, in working days. Nothing for a claim that isn't waiting."""
+    from core import working_days
+    if row.get("status") not in (None, PENDING_REVIEW):
+        return {"waiting_since": None, "working_days_waiting": None, "overdue": False}
+    since = row.get("waiting_since") or row.get("created_at")
+    start, current = parse_instant(since), now or now_utc()
+    return {"waiting_since": since,
+            "working_days_waiting": working_days.working_days_between(start, current) if start else None,
+            "overdue": bool(start) and working_days.is_overdue(start, current, OVERDUE_WORKING_DAYS)}
+
+
 def owner_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     """The provider's own view: everything except reviewer identities."""
     verification = row.get("verification") or None

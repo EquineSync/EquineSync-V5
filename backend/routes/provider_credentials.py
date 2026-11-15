@@ -168,12 +168,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if status not in pc.STORED_STATUSES:
             raise HTTPException(422, f"status must be one of: {', '.join(pc.STORED_STATUSES)}")
         rows = await db[pc.COLLECTION].find({"status": status}, {"_id": 0}).sort("created_at", 1).to_list(500)
+        if status == pc.PENDING_REVIEW:   # Q24-2: oldest waiting first, by when each went (back) to waiting
+            rows.sort(key=lambda r: (r.get("waiting_since") or r.get("created_at") or ""))
         ids = sorted({r.get("provider_user_id") for r in rows if r.get("provider_user_id")})
         people = {u["id"]: u for u in await db.users.find(
             {"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1}).to_list(len(ids) or 1)}
         now = pc.now_utc()
-        return {"items": [{**pc.reviewer_view(r, now), "provider": people.get(r.get("provider_user_id"))}
-                          for r in rows], "count": len(rows)}
+        return {"items": [{**pc.reviewer_view(r, now), **pc.queue_age(r, now), "provider": people.get(r.get("provider_user_id"))}
+                          for r in rows], "count": len(rows), "overdue_after_working_days": pc.OVERDUE_WORKING_DAYS}
 
     @router.get("/admin/provider-credentials/{credential_id}")
     async def detail(credential_id: str, user=Depends(get_current_user)):

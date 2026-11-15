@@ -1,0 +1,170 @@
+"""A waiting provider credential is overdue after 3 working days (founder, Q24-2, 15 Nov 2026: "Q24-2 3").
+
+core/working_days counts Monday to Friday in the platform's default zone (America/New_York), each working day 24 hours
+of wall-clock time; the credential queue gives each waiting claim its age and an overdue flag, oldest first; and
+core/provider_credential_queue_notices sends each decider one in-app notice a day while anything waits.
+
+Real application and test DB; the privileged session is stubbed as in test_provider_credentials.py."""
+import asyncio
+import os
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
+from motor.motor_asyncio import AsyncIOMotorClient
+
+import test_provider_credentials as tpc
+from core import provider_credential_queue_notices as qn
+from core import working_days as wd
+
+NY = ZoneInfo("America/New_York")
+
+
+def ny(*args):
+    return datetime(*args, tzinfo=NY)
+
+
+# ---- working days ---------------------------------------------------------------------------------------------------
+
+def test_three_full_working_days_is_the_edge():
+    mon = ny(2026, 11, 9, 10, 0)   # a Monday
+    assert wd.working_days_between(mon, ny(2026, 11, 12, 10, 0)) == 3
+    assert not wd.is_overdue(mon, ny(2026, 11, 12, 10, 0), 3)            # exactly 3: not yet
+    assert wd.is_overdue(mon, ny(2026, 11, 12, 10, 1), 3)                # a minute more: overdue
+
+
+def test_a_weekend_does_not_count():
+    fri = ny(2026, 11, 13, 10, 0)
+    assert wd.working_days_between(fri, ny(2026, 11, 16, 10, 0)) == 1   # Fri to Mon: one working day
+    assert not wd.is_overdue(fri, ny(2026, 11, 18, 10, 0), 3)           # Wed: exactly 3
+    assert wd.is_overdue(fri, ny(2026, 11, 18, 10, 1), 3)
+
+
+def test_days_turn_at_midnight_in_new_york_not_utc():
+    # Friday 23:30 to Monday 00:30, New York time: half an hour of Friday and half an hour of Monday.
+    seconds = wd.working_seconds_between(ny(2026, 11, 13, 23, 30), ny(2026, 11, 16, 0, 30))
+    assert seconds == 60 * 60
+
+
+def test_a_clock_change_does_not_shorten_a_day():
+    # US clocks went back on Sunday 1 Nov 2026; Friday 30 Oct to Friday 6 Nov is five working days exactly.
+    assert wd.working_days_between(ny(2026, 10, 30, 9, 0), ny(2026, 11, 6, 9, 0)) == 5
+
+
+def test_a_naive_time_is_read_as_utc():
+    naive_utc = datetime(2026, 11, 9, 15, 0)   # 10:00 in New York
+    assert wd.working_days_between(naive_utc, ny(2026, 11, 12, 10, 0)) == 3
+
+
+def test_nothing_or_backwards_is_zero():
+    assert wd.working_seconds_between(None, ny(2026, 11, 9)) == 0
+    assert wd.working_seconds_between(ny(2026, 11, 10), ny(2026, 11, 9)) == 0
+
+
+# ---- the queue ------------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def step_ups(monkeypatch):
+    monkeypatch.setattr(tpc.privileged_session, "enforce", lambda user: {"ok": True})
+    monkeypatch.setattr(tpc.privileged_session, "touch_activity", lambda user, db=None: None)
+    monkeypatch.setattr(tpc.privileged_session, "enforce_step_up", lambda user, now=None: {"ok": True})
+
+
+def test_the_queue_shows_each_waiting_claims_age_and_puts_the_oldest_first(client, isolated_app_database,
+                                                                           monkeypatch, step_ups):
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    fresh = tpc.claim(client).json()["id"]
+    old = tpc.claim(client, body={**tpc.CLAIM, "license_number": "SYN-0002"}).json()["id"]
+    db.provider_credentials.update_one({"id": old}, {"$set": {
+        "created_at": (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()}})
+    got = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H())
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert [r["id"] for r in body["items"]] == [old, fresh]
+    first, second = body["items"]
+    assert first["overdue"] is True and first["working_days_waiting"] >= 9
+    assert second["overdue"] is False and second["working_days_waiting"] == 0
+    assert first["waiting_since"] and body["overdue_after_working_days"] == 3
+
+
+def test_a_decided_claim_has_no_age(client, isolated_app_database, monkeypatch, step_ups):
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    cid = tpc.claim(client).json()["id"]
+    assert tpc.decide(client, cid, "reject", 0, reason="No match").status_code == 200
+    [row] = client.get("/api/admin/provider-credentials?status=rejected", headers=tpc.ADMIN_H()).json()["items"]
+    assert row["working_days_waiting"] is None and row["overdue"] is False and row["waiting_since"] is None
+
+
+# ---- the daily notice -----------------------------------------------------------------------------------------------
+
+def _tick(now):
+    async def go():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await qn.run_tick(motor[os.environ["DB_NAME"]], now=now)
+        finally:
+            motor.close()
+    return asyncio.run(go())
+
+
+def _admins(db):
+    for uid, role in (("q-super", "super_admin"), ("q-platform", "platform_admin"), ("q-support", "support_admin")):
+        db.users.insert_one({"id": uid, "role": "admin", "platform_role": role, "account_status": "active",
+                             "email": f"{uid}@example.invalid"})
+
+
+def _notices(db):
+    return sorted(n["user_id"] for n in db.notifications.find({"event_type": qn.EVENT_TYPE}))
+
+
+def test_nothing_is_sent_while_the_switch_is_off_or_nothing_waits(isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _admins(db)
+    monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
+    assert _tick(ny(2026, 11, 16, 9, 0))["skipped"] == "switch_off"
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    assert _tick(ny(2026, 11, 16, 9, 0))["skipped"] == "empty"
+    assert _notices(db) == []
+
+
+def test_each_decider_is_told_once_a_day_and_support_admins_are_not(isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = isolated_app_database
+    _admins(db)
+    monday = ny(2026, 11, 16, 9, 0)
+    db.provider_credentials.insert_many([
+        {"id": "q-c1", "status": "pending_review", "created_at": ny(2026, 11, 9, 9, 0).isoformat()},   # overdue
+        {"id": "q-c2", "status": "pending_review", "created_at": ny(2026, 11, 16, 8, 0).isoformat()},
+        {"id": "q-c3", "status": "verified", "created_at": ny(2026, 11, 1, 8, 0).isoformat()}])
+    first = _tick(monday)
+    assert first["sent"] == 2 and first["waiting"] == 2 and first["overdue"] == 1
+    assert _notices(db) == ["q-platform", "q-super"]
+    note = db.notifications.find_one({"user_id": "q-super", "event_type": qn.EVENT_TYPE})
+    assert note["title"] == "2 provider credentials waiting for review"
+    assert note["summary"] == "1 of them is overdue: waiting more than 3 working days."
+    assert note["link"] == "/admin/portal/credentials"
+    assert _tick(monday + timedelta(hours=5))["sent"] == 0              # later the same day: nothing new
+    assert _tick(monday + timedelta(days=1))["sent"] == 2              # the next day: once more each
+    assert len(_notices(db)) == 4
+
+
+def test_a_failed_notice_frees_the_day_so_the_next_tick_tries_again(isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = isolated_app_database
+    db.users.insert_one({"id": "q-platform", "role": "admin", "platform_role": "platform_admin",
+                         "account_status": "active"})
+    db.provider_credentials.insert_one({"id": "q-c1", "status": "pending_review",
+                                        "created_at": ny(2026, 11, 16, 8, 0).isoformat()})
+    from core import in_app_notices
+
+    async def boom(*a, **k):
+        raise RuntimeError("synthetic: notices unreachable")
+    monkeypatch.setattr(in_app_notices, "insert_one", boom)
+    with pytest.raises(RuntimeError):
+        _tick(ny(2026, 11, 16, 9, 0))
+    assert db[qn.MARKERS].count_documents({}) == 0
+    monkeypatch.undo()
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    assert _tick(ny(2026, 11, 16, 10, 0))["sent"] == 1

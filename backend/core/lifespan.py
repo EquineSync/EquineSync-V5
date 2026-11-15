@@ -671,6 +671,25 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_PACKAGE_CREDIT_EXPIRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_package_credit_expiry_loop())
 
+        # Founder Q24-2 (15 Nov 2026): a daily in-app notice to the people who decide provider credentials while any
+        # wait, with how many are overdue (core/provider_credential_queue_notices); a no-op unless PROVIDER_FEATURES
+        # names credentials.
+        async def _provider_credential_queue_notice_loop():
+            await asyncio.sleep(13 * 60)
+            while True:
+                try:
+                    from core.provider_credential_queue_notices import run_tick as credential_queue_tick
+                    outcome = await credential_queue_tick(db)
+                    if outcome.get("sent"):
+                        logger.info("Provider credential queue notices: %s", outcome)
+                except Exception:
+                    logger.exception("Provider credential queue notices failed")
+                    runtime_state.mark_job_failure("provider_credential_queue_notices")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_PROVIDER_CREDENTIAL_QUEUE_NOTICES", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_provider_credential_queue_notice_loop())
+
         # Founder C81: a merge's record move finishes with nobody watching; a no-op unless HLC_FEATURES names it.
         async def _horse_merge_sweep_loop():
             while True:
