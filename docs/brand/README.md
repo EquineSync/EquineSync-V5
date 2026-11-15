@@ -236,7 +236,7 @@ python scripts/brand_logo_contrast.py file --manifest docs/brand/kit/contrast.js
 
 | File | Background | Inks (ratio) | Lowest |
 |---|---|---|---|
-| `social/avatar-medallion.svg` | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88), #C5BDD6 (8.23), #9286B3 (4.45), #C4BCD5 (8.14), #9387B4 (4.51), #C3BBD5 (8.07), #9488B4 (4.56), #C2BAD4 (7.98), #9589B5 (4.62), 126 more under 1% each (lowest 4.49) | **3.88:1** |
+| `social/avatar-medallion.svg` | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88), #C5BDD6 (8.23), #9286B3 (4.45), #9387B4 (4.51), #C4BCD5 (8.14), #C3BBD5 (8.07), #9488B4 (4.56), #C2BAD4 (7.98), #9589B5 (4.62), 126 more under 1% each (lowest 4.49) | **3.88:1** |
 | `social/avatar-lilac.svg` | `#B8AECF` | #232734 (7.08) | **7.08:1** |
 | `social/linkedin-cover-1584x396.svg` | `#232734`, its gradient tile `#272B3D`–`#2A3147` under the ink | #F7F8FA (12.49), #B8AECF (6.31), #BCC9D6 (7.65) | **6.31:1** |
 | `social/linkedin-company-cover-1128x191.svg` | `#232734`, its gradient tile `#252A3A`–`#2C324A` under the ink | #F7F8FA (12.47), #B8AECF (6.30), #BCC9D6 (7.49) | **6.30:1** |

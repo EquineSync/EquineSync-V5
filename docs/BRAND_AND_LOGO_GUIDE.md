@@ -82,13 +82,13 @@ Approved by the founder on 15 Nov 2026: four families beside the core palette, e
 |---|---|---|
 | Ice Mist | `#EEF4F9` | Ice: Cool light surface for cards, panels and hero areas; Deep Ice text on it |
 | Ice Steel | `#8EADC2` | Ice: Mid-tone for charts, borders and lines on dark surfaces. Not for text on light (2.35:1 on white) |
-| Deep Ice | `#3A6788` | Ice: Text and lines on light: links, logo circuit lines and "Sync" (6.04:1 on white) |
+| Deep Ice | `#3A6788` | Ice: Lines and text on light in brand and marketing material: logo circuit lines, "Sync", headings (6.04:1 on white). App text keeps the app text colours |
 | Midnight Ice | `#233C4D` | Ice: Blue-leaning dark surface for hero sections, banners and dark logo backgrounds |
 | Lagoon Mist | `#E9F6F7` | Lagoon: Light teal surface; Deep Lagoon text on it |
 | Lagoon | `#73B2B4` | Lagoon: Teal mid-tone for charts and lines on Graphite or Navy. Not for text on light (2.39:1 on white) |
-| Deep Lagoon | `#3A6B6C` | Lagoon: Teal for text and lines on light (6.00:1 on white), and a dark teal background for pale logos |
+| Deep Lagoon | `#3A6B6C` | Lagoon: Teal for lines and text on light in brand and marketing material (6.00:1 on white), and a dark teal background for pale logos. App text keeps the app text colours |
 | Eucalyptus Mist | `#EAF5F0` | Eucalyptus: Light green surface; Deep Eucalyptus text on it. Marketing and illustration: in the app, green means done |
-| Deep Eucalyptus | `#446B59` | Eucalyptus: Green for text and lines on light (6.01:1 on white), and a dark green background for pale logos. Not for app status |
+| Deep Eucalyptus | `#446B59` | Eucalyptus: Green for lines and text on light in brand and marketing material (6.01:1 on white), and a dark green background for pale logos. Not for app status or app text |
 | Pearl | `#F6F3F1` | Pearl: Warm light surface, a softer alternative to Frost White |
 | Stone | `#AEA6A0` | Pearl: Warm mid-tone for dividers and borders. Not for text (2.39:1 on white) |
 

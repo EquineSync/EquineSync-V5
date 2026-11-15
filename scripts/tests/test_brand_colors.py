@@ -92,6 +92,30 @@ class BrandColourTokenTests(unittest.TestCase):
                 with self.subTest(key):
                     self.assertLess(contrast_ratio(parse_hex(token["hex"]), white), 3.0)
 
+    def test_extended_colours_match_the_logo_builder(self):
+        ext = TOKENS["extended"]
+        for key, const in (("iceMist", "ICE_MIST"), ("deepIce", "DEEP_ICE"), ("midnightIce", "MIDNIGHT_ICE"),
+                           ("lagoon", "LAGOON"), ("lagoonMist", "LAGOON_MIST"), ("deepLagoon", "DEEP_LAGOON"),
+                           ("eucalyptusMist", "EUCALYPTUS_MIST"), ("deepEucalyptus", "DEEP_EUCALYPTUS"),
+                           ("pearl", "PEARL")):
+            with self.subTest(key):
+                self.assertEqual(getattr(logo, const), ext[key]["hex"])
+        self.assertEqual(logo.ICE, TOKENS["accent"]["ice"]["hex"])
+
+    def test_every_colour_a_logo_version_uses_is_a_token(self):
+        # Every ink and every background of every logo version and variation is an approved colour.
+        tokens = {value for _, _, value in walk(TOKENS)}
+        tokens |= {"#FFFFFF", "#2E3448"}  # white, and the app sidebar's navy the README names
+        inks = [v for version in list(logo.VERSIONS.values()) + [logo.EMAIL] for k, v in version.items()
+                if isinstance(v, str)]
+        for version, backgrounds in logo.VARIATIONS.values():
+            inks += [v for v in version.values() if isinstance(v, str)] + list(backgrounds)
+        for backgrounds in logo.INTENDED.values():
+            inks += backgrounds
+        for colour in inks:
+            with self.subTest(colour):
+                self.assertIn(colour, tokens)
+
     def test_logo_colours_match_the_logo_builder(self):
         tokens = TOKENS["logo"]
         on_light, on_dark = logo.VERSIONS["on-light"], logo.VERSIONS["on-dark"]

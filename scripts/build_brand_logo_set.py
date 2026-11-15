@@ -116,6 +116,10 @@ VARIATIONS = {
     "deep-lagoon": (_on_light(DEEP_LAGOON), [WHITE, LAGOON_MIST, PEARL]),
     "deep-eucalyptus": (_on_light(DEEP_EUCALYPTUS), [WHITE, EUCALYPTUS_MIST, PEARL]),
 }
+# Variations whose two inks are within the PNG estimate's 16 levels of each other: check-sizes
+# sweeps each as one colour, once in its outline colour and once in its circuit colour, and
+# the worse floor counts (the estimate merges near-identical inks and misreads what is left).
+ONE_COLOUR_SWEEP = {"eucalyptus-mist-on-deep-eucalyptus"}
 
 
 # --------------------------------------------------------------------------- trace
@@ -126,9 +130,12 @@ VARIATIONS = {
 # refitted as cubic curves. Strengths are in source pixels, chosen by eye at 6x.
 OUTLINE_SMOOTHING, CIRCUIT_SMOOTHING = 4.0, 2.0
 _STEP, _KNOT = 0.25, 2.5  # sampling step and refitted point spacing, source pixels
-# Only a corner that turns more than this is pinned: potrace also marks the shallow bends
-# of a stair-stepped circle as corners, which would keep the connector rings octagonal.
-_SHARP = 60.0  # degrees
+# Tight bends keep their traced shape (see _tight): a stretch turning more than _TIGHT degrees
+# within _TIGHT_SPAN either side. A ring shorter than _MIN_CORNER_LOOP (a connector's hole) is
+# smoothed whole. A gentle run shorter than _MIN_SMOOTH_RUN is left as traced too: stair-step
+# bumps only show on long shallow edges.
+_TIGHT, _TIGHT_SPAN, _MIN_CORNER_LOOP = 40.0, 3.0, 30.0  # degrees, source pixels, source pixels
+_MIN_SMOOTH_RUN = 12.0  # source pixels
 
 
 def _bezier(p0, p1, p2, p3, n):
@@ -155,8 +162,8 @@ def _gauss(points, sigma, closed):
     r = int(3 * sigma) + 1
     k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
     k /= k.sum()
-    if closed:
-        padded = np.vstack([points[-r:], points, points[:r]])
+    if closed:  # wrap by index, so a ring shorter than the kernel still comes back its own length
+        padded = points[np.arange(-r, len(points) + r) % len(points)]
     else:
         a, b = points[0], points[-1]
         padded = np.vstack([2 * a - points[1:r + 1][::-1], points, 2 * b - points[-r - 1:-1][::-1]])
@@ -176,47 +183,65 @@ def _through(points, closed):
     return out
 
 
+def _tight(ring):
+    """Which samples of a closed, evenly sampled ring lie where the line bends tightly: it
+    turns more than _TIGHT degrees between _TIGHT_SPAN before and after a sample, widened by
+    _TIGHT_SPAN either side. Those stretches (ends, corners, hooves, the ear and nose, the
+    tail's tip) keep their traced shape; only the gentle stretches between them, where the
+    approved PNG's stair steps show as bumps, are smoothed. Found from the shape itself, so
+    a square end potrace drew as a small curve is kept too."""
+    import numpy as np
+    n = len(ring)
+    if n * _STEP < _MIN_CORNER_LOOP:
+        return np.zeros(n, bool)  # a small ring, such as a connector's hole, is one smooth curve
+    w = max(2, round(_TIGHT_SPAN / _STEP))
+    before, after = ring - np.roll(ring, w, axis=0), np.roll(ring, -w, axis=0) - ring
+    cos = (before * after).sum(1) / (np.linalg.norm(before, axis=1) * np.linalg.norm(after, axis=1) + 1e-12)
+    tight = np.degrees(np.arccos(np.clip(cos, -1, 1))) > _TIGHT
+    widened = np.zeros(n, bool)
+    for shift in range(-w, w + 1):
+        widened |= np.roll(tight, shift)
+    return widened
+
+
 def smooth_contour(curve, scale, sigma):
     """One potrace curve as a smoothed closed path, in source pixels."""
     import numpy as np
 
     def xy(p):
         return np.array([p.x, p.y]) / scale
-    pts, corner, p0 = [], [], xy(curve.start_point)
+    pts, p0 = [], xy(curve.start_point)
     for seg in curve.segments:
         end = xy(seg.end_point)
         if seg.is_corner:
             c = xy(seg.c)
-            u, v = c - p0, end - c
-            turn = np.degrees(np.arccos(np.clip(u @ v / (np.linalg.norm(u) * np.linalg.norm(v) + 1e-12), -1, 1)))
-            sharp = bool(turn > _SHARP)
-            for a, b, mark in ((p0, c, False), (c, end, sharp)):
+            for a, b in ((p0, c), (c, end)):
                 n = max(2, int(np.linalg.norm(b - a) / 0.05))
                 pts.append(a + (b - a) * np.linspace(0, 1, n, endpoint=False)[:, None])
-                corner.append(np.r_[mark, np.zeros(n - 1, bool)])
         else:
             c1, c2 = xy(seg.c1), xy(seg.c2)
             n = max(4, int((np.linalg.norm(c1 - p0) + np.linalg.norm(c2 - c1) + np.linalg.norm(end - c2)) / 0.05))
             pts.append(_bezier(p0, c1, c2, end, n))
-            corner.append(np.zeros(n, bool))
         p0 = end
-    pts, corner = np.vstack(pts), np.concatenate(corner)
-    idx = np.flatnonzero(corner)
-    if not len(idx):
-        ring = _gauss(_resample(pts, _STEP, True), sigma / _STEP, True)
-        knots = _resample(ring, _KNOT, True)
+    ring = _resample(np.vstack(pts), _STEP, True)
+    keep = _tight(ring)
+    if not keep.any():
+        knots = _resample(_gauss(ring, sigma / _STEP, True), _KNOT, True)
         return f"M{knots[0][0]:.2f},{knots[0][1]:.2f}" + "".join(_through(knots, True)) + "Z"
-    # From corner to corner, each run smoothed with its ends pinned.
-    pts, corner = np.roll(pts, -idx[0], axis=0), np.roll(corner, -idx[0])
-    idx = list(np.flatnonzero(corner)) + [len(pts)]
-    out = [f"M{pts[0][0]:.2f},{pts[0][1]:.2f}"]
-    for a, b in zip(idx, idx[1:]):
-        run = _resample(np.vstack([pts[a:b], pts[b % len(pts)][None]]), _STEP, False)
-        if len(run) > 6:
+    # Start where a kept stretch begins, then walk the ring stretch by stretch: kept
+    # stretches as traced, gentle ones smoothed with their ends pinned to their neighbours.
+    n = len(ring)
+    start = int(np.flatnonzero(keep & ~np.roll(keep, 1))[0]) if (~keep).any() else 0
+    ring, keep = np.roll(ring, -start, axis=0), np.roll(keep, -start)
+    edges = [0] + [i for i in range(1, n) if keep[i] != keep[i - 1]] + [n]
+    out = [f"M{ring[0][0]:.2f},{ring[0][1]:.2f}"]
+    for a, b in zip(edges, edges[1:]):
+        run = np.vstack([ring[a:b], ring[b % n][None]])
+        smooth = not keep[a]
+        if smooth and len(run) * _STEP >= _MIN_SMOOTH_RUN:
             run = _gauss(run, min(sigma / _STEP, (len(run) - 2) / 6), False)
-        knots = _resample(run, _KNOT, False)
-        knots[0], knots[-1] = run[0], run[-1]
-        out.extend(_through(knots, False) if len(knots) >= 3 else [f"L{knots[-1][0]:.2f},{knots[-1][1]:.2f}"])
+        knots = _resample(run, _KNOT if smooth else _STEP * 2, False)  # its ends on the run's ends
+        out.extend(_through(knots, False))
     return "".join(out) + "Z"
 
 
@@ -637,9 +662,17 @@ def check_sizes(_args) -> int:
     offsets = [(dx / 8, dy / 8) for dx in range(8) for dy in range(8)]
     heights = list(range(20, 65))
     with tempfile.TemporaryDirectory() as tmp:
-        sweep = list(VERSIONS.items()) + [("email", EMAIL)] + [(k, v) for k, (v, _) in VARIATIONS.items()]
+        sweep = list(VERSIONS.items()) + [("email", EMAIL)]
+        for k, (v, _) in VARIATIONS.items():
+            if k in ONE_COLOUR_SWEEP:
+                for key in ("outline", "circuits"):
+                    one = {part: v[key] for part in ("outline", "circuits", "equine", "sync", "tagline")}
+                    sweep.append((f"{k} (as one colour, {v[key]})", dict(v, **one)))
+            else:
+                sweep.append((k, v))
         for name, version in sweep:
-            backgrounds = VARIATIONS[name][1] if name in VARIATIONS else INTENDED.get(name, [NAVY])
+            base = name.split(" (")[0]
+            backgrounds = VARIATIONS[base][1] if base in VARIATIONS else INTENDED.get(name, [NAVY])
             paths, box = mark_paths(version, 0, 0, vb[3], vb, layers)
             design = [contrast.parse_hex(version[key]) for key in ("outline", "circuits")]
 
