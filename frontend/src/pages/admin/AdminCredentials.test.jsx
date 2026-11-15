@@ -14,7 +14,7 @@ const claim = (over = {}) => ({
   restrictions: [], revision: 3, created_at: "2026-11-04T10:00:00+00:00", provider: { id: "p1", full_name: "Pat Farrier", email: "pat@example.com" },
   ...over,
 });
-const serve = (detail, list = [claim()]) => api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("provider-credentials") ? { items: list, count: list.length } : { ...detail, related: detail.related || [] } }));
+const serve = (detail, list = [claim()]) => api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("provider-credentials") ? { items: list, count: list.length } : { can_decide: true, ...detail, related: detail.related || [] } }));
 const open = async () => { fireEvent.click(await screen.findByTestId("admin-credential-row-cred-1")); await screen.findByTestId("admin-credential-review-cred-1"); };
 const fill = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const SOURCE = "Where you checked, such as the authority's website (the provider sees this)";
@@ -54,6 +54,25 @@ test("offers only the decisions the status allows", async () => {
   await open();
   for (const action of ["restrict", "suspend", "revoke"]) expect(screen.getByTestId(`admin-credential-action-${action}`)).toBeInTheDocument();
   for (const action of ["verify", "reject", "reinstate"]) expect(screen.queryByTestId(`admin-credential-action-${action}`)).toBeNull();
+});
+
+test("a support admin reads the credential but is offered no decision (Q24-1)", async () => {
+  serve(claim({ can_decide: false }));
+  render(<AdminCredentials />);
+  await open();
+  for (const action of ["verify", "reject"]) expect(screen.queryByTestId(`admin-credential-action-${action}`)).toBeNull();
+  expect(screen.getByTestId("admin-credential-read-only")).toHaveTextContent(
+    "You can read this credential. Only a platform admin or a super admin decides it.");
+  expect(screen.getByTestId("admin-credential-review-cred-1")).toHaveTextContent("F-100");   // the detail still reads
+  expect(screen.queryByText("No further decisions can be made on this credential.")).toBeNull();
+});
+
+test("a credential with no decisions left says so, to a decider and a support admin alike", async () => {
+  serve(claim({ status: "revoked", effective_status: "revoked", can_decide: false }));
+  render(<AdminCredentials />);
+  await open();
+  expect(screen.getByText("No further decisions can be made on this credential.")).toBeInTheDocument();
+  expect(screen.queryByTestId("admin-credential-read-only")).toBeNull();
 });
 
 test("verifying needs the full manual check and sends the revision it was shown", async () => {

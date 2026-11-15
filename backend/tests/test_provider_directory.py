@@ -353,7 +353,8 @@ def test_a_reviewer_never_lifts_or_reads_reviews_of_their_own_listing(client, is
     client.post(f"/api/directory/providers/{lid}/reviews", headers=h(OWNER), json={"rating": 2, "text": "late"})
     client.post(f"/api/admin/provider-directory/listings/{lid}/restrict", headers=h(ADMIN),
                 json={"reason": "r", "notice": "n"})
-    db.users.update_one({"id": VET}, {"$set": {"platform_role": "support_admin"}})
+    # A decider (Q24-1: support admins don't decide), so the refusal is the own-listing rule's, not the role's.
+    db.users.update_one({"id": VET}, {"$set": {"platform_role": "platform_admin"}})
     assert client.post(f"/api/admin/provider-directory/listings/{lid}/lift", headers=h(VET),
                        json={"reason": "mine"}).status_code == 403
     assert client.get(f"/api/admin/provider-directory/listings/{lid}/reviews", headers=h(VET)).status_code == 403

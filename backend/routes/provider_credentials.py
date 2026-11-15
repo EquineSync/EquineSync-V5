@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from core import audit
 from core import privileged_session
 from core import provider_credentials as pc
-from core.permissions import require_platform_role
+from core.permissions import has_platform_role, require_platform_role
 from core.provider_access import is_provider_user
 
 
@@ -80,9 +80,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not is_provider_user(user):
             raise HTTPException(403, "Service provider account required")
 
-    def _require_reviewer(user) -> None:
+    def _require_reviewer(user, *, decides: bool = False) -> None:
         _require_enabled()
-        require_platform_role(user, *pc.REVIEWER_ROLES)
+        # Q24-1: support admins read the queue and the detail; only platform and super admins decide.
+        require_platform_role(user, *(pc.DECIDER_ROLES if decides else pc.QUEUE_ROLES))
 
     # ------------------------------ provider ------------------------------
 
@@ -184,11 +185,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"provider_user_id": row.get("provider_user_id"), "jurisdiction": row.get("jurisdiction"),
              "license_key": row.get("license_key"), "id": {"$ne": credential_id}}, {"_id": 0}).to_list(None)
         now = pc.now_utc()
-        return {**pc.reviewer_view(row, now), "related": [pc.reviewer_view(r, now) for r in related]}
+        # Q24-1: the screen offers decisions only to whoever the decision route will accept.
+        return {**pc.reviewer_view(row, now), "related": [pc.reviewer_view(r, now) for r in related],
+                "can_decide": has_platform_role(user, *pc.DECIDER_ROLES)}
 
     @router.post("/admin/provider-credentials/{credential_id}/decision")
     async def decide(credential_id: str, body: DecisionIn, request: Request, user=Depends(get_current_user)):
-        _require_reviewer(user)
+        _require_reviewer(user, decides=True)
         privileged_session.enforce_step_up(user)
         row = await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0})
         if not row:
