@@ -116,6 +116,18 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
     return {**item, "finding": "gap", "reason": "no_request"}
 
 
+# How an optional consent stands, in its own words (FF-30-R002): never "gap", which means something owed.
+OPTIONAL_AWAITING = frozenset({"request_awaiting_completion", "request_past_its_expiry_date"})
+
+
+def _optional_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    finding = item.pop("finding")
+    state = {"match": "given", "unsettled": "unsettled"}.get(finding)
+    if state is None:
+        state = "awaiting" if item.get("reason") in OPTIONAL_AWAITING else "not_given"
+    return {**item, "consent": "optional", "state": state}
+
+
 async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
     """None when the subject is not a current member of this barn."""
     from core.account_memberships import MEMBERSHIP_COLLECTION, principal_is_current
@@ -145,12 +157,12 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
     optional_items = []
     if consents:
         # FF-30-R002 (founder 3c-1): the code says which types are optional, never the stored row, which may still
-        # list roles copied from the contract before the change. An optional type is listed apart, never counted.
+        # list roles copied from the contract before the change. An optional type is listed apart, only where it was
+        # asked of this person, never counted, and never called a gap: not giving it is a choice.
         for key in sorted(k for k in current if optional_consents.is_optional(k)):
             mine = [r for r in requests if r.get("document_type") == key]
-            if key in required or mine:
-                optional_items.append({**match(current[key], mine, versions, minor_status, now),
-                                       "consent": optional_consents.OPTIONAL})
+            if mine:
+                optional_items.append(_optional_item(match(current[key], mine, versions, minor_status, now)))
         required = {key: rows for key, rows in required.items() if not optional_consents.is_optional(key)}
     items = []
     for key in sorted(required):

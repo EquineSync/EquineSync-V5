@@ -33,16 +33,22 @@ test("switched off, one list and no Required or Optional heading, even if a row 
     ["owner-document-card-b1", "owner-document-card-m1"]);
 });
 
-test("switched on, an optional request is under Optional and says saying no holds nothing up", async () => {
-  wire({ optional_consents: true, documents: [media("m1"), doc("b1", { consent: "required" }), form] });
+test("switched on, Required, Optional and Other documents are apart, as the server marks them", async () => {
+  wire({ optional_consents: true, documents: [media("m1"), doc("b1", { consent: "required" }), form,
+    doc("l1", { document_type: "lease_agreement", consent: "requested" })] });
   await show();
   const required = screen.getByTestId("owner-documents-required");
   const optional = screen.getByTestId("owner-documents-optional");
-  expect(within(required).getByRole("heading", { name: "Required" })).toBeInTheDocument();
-  expect(cardIds(required)).toEqual(["owner-document-card-b1", "owner-document-card-f1"]);
-  expect(within(optional).getByRole("heading", { name: "Optional" })).toBeInTheDocument();
+  const other = screen.getByTestId("owner-documents-other");
+  // No barn headings in this list, so the groups are the level under the page title.
+  expect(within(required).getByRole("heading", { level: 2, name: "Required" })).toBeInTheDocument();
+  expect(cardIds(required)).toEqual(["owner-document-card-b1"]);
+  expect(within(optional).getByRole("heading", { level: 2, name: "Optional" })).toBeInTheDocument();
   expect(cardIds(optional)).toEqual(["owner-document-card-m1"]);
-  expect(within(optional).getByText("You can say no to these. Saying no never holds up anything else.")).toBeInTheDocument();
+  expect(within(optional).getByText("You don't have to sign these. Not signing them never holds up anything else."))
+    .toBeInTheDocument();
+  expect(within(other).getByRole("heading", { level: 2, name: "Other documents" })).toBeInTheDocument();
+  expect(cardIds(other)).toEqual(["owner-document-card-f1", "owner-document-card-l1"]);
 });
 
 test("switched on with nothing optional, there is no Optional heading", async () => {
@@ -59,6 +65,9 @@ test("switched on with barns, each barn has its own Required and Optional", asyn
       media("m2", { barn_id: "west" })] });
   await show();
   expect(cardIds(screen.getByTestId("owner-documents-barn-home-required"))).toEqual(["owner-document-card-b1"]);
+  // Under each barn's heading the groups are one level down.
+  expect(within(screen.getByTestId("owner-documents-barn-home-optional")).getByRole("heading", { level: 3, name: "Optional" }))
+    .toBeInTheDocument();
   expect(cardIds(screen.getByTestId("owner-documents-barn-home-optional"))).toEqual(["owner-document-card-m1"]);
   expect(screen.queryByTestId("owner-documents-barn-west-required")).toBeNull();
   expect(cardIds(screen.getByTestId("owner-documents-barn-west-optional"))).toEqual(["owner-document-card-m2"]);
@@ -71,4 +80,27 @@ test("a declined optional consent is not shown in the warning colour; a declined
   const pill = id => within(screen.getByTestId(`owner-document-card-${id}`)).getByText("declined");
   expect(pill("m1").dataset.tone).toBe("neutral");
   expect(pill("b1").dataset.tone).toBe("critical");
+});
+
+test("an optional consent still waiting keeps its usual colour", async () => {
+  wire({ optional_consents: true, documents: [media("m1", { status: "sent" })] });
+  await show();
+  expect(within(screen.getByTestId("owner-document-card-m1")).getByText("sent").dataset.tone).toBe("warning");
+});
+
+test("a declined optional consent is not counted as pending; a declined required one still is", async () => {
+  wire({ optional_consents: true, documents: [media("m1", { status: "declined" }),
+    doc("b1", { consent: "required", status: "declined" })] });
+  await show();
+  const metric = screen.getByText("Pending", { selector: ".label-eyebrow-muted" }).parentElement;
+  expect(within(metric).getByText("1")).toBeInTheDocument();
+});
+
+test("switched off with barns, no Required or Optional headings", async () => {
+  wire({ contexts: true, barns: [{ barn_id: "home", name: "Home Farm", active: true }],
+    documents: [media("m1", { barn_id: "home" }), doc("b1", { barn_id: "home" })] });
+  await show();
+  expect(screen.queryByRole("heading", { name: "Required" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Optional" })).toBeNull();
+  expect(screen.queryByTestId("owner-documents-barn-home-optional")).toBeNull();
 });

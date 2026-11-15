@@ -10,12 +10,15 @@ is exactly as before. On:
   made before the switch copied ``required_for_roles`` from the old contract
   (horse_owner, parent, rider for the media release), so a stored row cannot
   be trusted to say a type is optional;
-* a new template of an optional type is stored with ``consent: "optional"``
-  and no roles, workflows or customer types it is required for;
-* paperwork review lists an optional type apart from what is required and
-  leaves it out of the required counts;
-* document rows read by managers and owners say ``consent`` so the screens
-  can show Required and Optional apart.
+* templates are stored as they always were, so switching off again changes
+  nothing; a template is read as optional, required of no one, whenever it is
+  listed, whether it was made before the switch or after;
+* paperwork review lists an optional type apart from what is required, only
+  where it was asked of the person, and leaves it out of the required counts;
+* document rows read by managers and owners say ``consent``: "optional",
+  "required" (the type's contract names a role, workflow or customer type it
+  is required for) or "requested" (it names none, as a lease agreement), so
+  the screens can show Required and Optional apart.
 
 Nothing here sends, voids or declines anything. The signer can already
 decline in DocuSign, which ends only that one request; an in-app "No thanks"
@@ -25,9 +28,12 @@ from __future__ import annotations
 
 from typing import Any, Dict, Mapping
 
+from core.document_workflows import DOCUMENT_TYPE_MATRIX
+
 FEATURE = "optional_consents"
 OPTIONAL = "optional"
 REQUIRED = "required"
+REQUESTED = "requested"
 OPTIONAL_CONSENT_TYPES = frozenset({"media_photo_release"})
 _REQUIREMENT_FIELDS = ("required_for_customer_types", "required_for_roles", "required_for_workflows")
 
@@ -42,7 +48,11 @@ def is_optional(document_type: Any) -> bool:
 
 
 def consent_kind(document_type: Any) -> str:
-    return OPTIONAL if is_optional(document_type) else REQUIRED
+    """From the code's contract for the type, never from a stored row."""
+    if is_optional(document_type):
+        return OPTIONAL
+    contract = DOCUMENT_TYPE_MATRIX.get(str(document_type or "").strip().lower()) or {}
+    return REQUIRED if any(contract.get(field) for field in _REQUIREMENT_FIELDS) else REQUESTED
 
 
 def effective(row: Mapping[str, Any]) -> Dict[str, Any]:

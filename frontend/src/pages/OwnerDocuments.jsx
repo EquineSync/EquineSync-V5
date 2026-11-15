@@ -66,6 +66,8 @@ export default function OwnerDocuments() {
     const next = { pending: 0, completed: 0, expired: 0 };
     documents.forEach((doc) => {
       const status = doc.status || "pending";
+      // Saying no to an optional consent is an answer, not something still waiting (FF-30-R002).
+      if (doc.consent === "optional" && status === "declined") return;
       if (["completed", "signed"].includes(status)) next.completed += 1;
       else if (status === "expired") next.expired += 1;
       else next.pending += 1;
@@ -137,23 +139,31 @@ export default function OwnerDocuments() {
                 {barn.active && <p className="text-[12.5px] text-equine-inkMuted">The barn you're working in</p>}
               </div>
               <DocumentGrid docs={docs} liveSigningEnabled={liveSigningEnabled} contexts optionalConsents={optionalConsents}
-                testid={`owner-documents-barn-${barn.barn_id}`} />
+                testid={`owner-documents-barn-${barn.barn_id}`} Heading="h3" />
             </section>
           ))}
         </div>
       ) : (
         <div data-testid="owner-documents-list">
           <DocumentGrid docs={documents} liveSigningEnabled={liveSigningEnabled} contexts={false}
-            optionalConsents={optionalConsents} testid="owner-documents" />
+            optionalConsents={optionalConsents} testid="owner-documents" Heading="h2" />
         </div>
       )}
     </div>
   );
 }
 
-// The cards for one list. With optional consents on, an optional request is listed under its own heading, after the
-// rest, and says that saying no holds up nothing else; everything else (acknowledgements too) is under Required.
-function DocumentGrid({ docs, liveSigningEnabled, contexts, optionalConsents, testid }) {
+// The cards for one list. With optional consents on: Required (the server says a role, workflow or customer type
+// requires it), Optional (saying no holds up nothing else), then everything else, such as a lease agreement or a
+// local acknowledgement, under Other documents. A group with nothing in it is left out.
+const GROUPS = [
+  { key: "required", title: "Required", match: (doc) => doc.consent === "required" },
+  { key: "optional", title: "Optional", match: (doc) => doc.consent === "optional",
+    note: "You don't have to sign these. Not signing them never holds up anything else." },
+  { key: "other", title: "Other documents", match: (doc) => doc.consent !== "required" && doc.consent !== "optional" },
+];
+
+function DocumentGrid({ docs, liveSigningEnabled, contexts, optionalConsents, testid, Heading }) {
   const cards = (list) => (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
       {list.map((doc) => (
@@ -162,23 +172,19 @@ function DocumentGrid({ docs, liveSigningEnabled, contexts, optionalConsents, te
     </div>
   );
   if (!optionalConsents) return cards(docs);
-  const optional = docs.filter((doc) => doc.consent === "optional");
-  const required = docs.filter((doc) => doc.consent !== "optional");
   return (
     <div className="space-y-5">
-      {required.length > 0 && (
-        <div data-testid={`${testid}-required`}>
-          <h3 className="label-eyebrow-muted mb-2">Required</h3>
-          {cards(required)}
-        </div>
-      )}
-      {optional.length > 0 && (
-        <div data-testid={`${testid}-optional`}>
-          <h3 className="label-eyebrow-muted mb-1">Optional</h3>
-          <p className="mb-2 text-[13px] text-equine-inkMuted">You can say no to these. Saying no never holds up anything else.</p>
-          {cards(optional)}
-        </div>
-      )}
+      {GROUPS.map((group) => {
+        const list = docs.filter(group.match);
+        if (list.length === 0) return null;
+        return (
+          <div key={group.key} data-testid={`${testid}-${group.key}`}>
+            <Heading className={`label-eyebrow-muted ${group.note ? "mb-1" : "mb-2"}`}>{group.title}</Heading>
+            {group.note && <p className="mb-2 text-[13px] text-equine-inkMuted">{group.note}</p>}
+            {cards(list)}
+          </div>
+        );
+      })}
     </div>
   );
 }

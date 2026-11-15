@@ -42,6 +42,10 @@ async def seed(db):
 
 def test_the_code_names_the_optional_types():
     assert optional_consents.OPTIONAL_CONSENT_TYPES == {"media_photo_release"}
+    # Required only where the code's contract names someone it is required of; a lease names no one.
+    assert optional_consents.consent_kind("general_liability_waiver") == "required"
+    assert optional_consents.consent_kind("lease_agreement") == "requested"
+    assert optional_consents.consent_kind("not_a_type") == "requested"
     assert optional_consents.is_optional("  Media_Photo_Release ") is True
     for other in ("general_liability_waiver", "boarding_facility_services_agreement", "", None):
         assert optional_consents.is_optional(other) is False
@@ -103,22 +107,24 @@ def test_on_a_template_stored_before_the_switch_reads_as_optional_and_is_not_rew
     on_mongo(scenario)
 
 
-def test_on_a_new_optional_template_is_stored_required_of_no_one(on_mongo, monkeypatch):
+def test_on_a_new_template_is_stored_as_always_so_switching_off_again_changes_nothing(on_mongo, monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", ON)
 
     async def scenario(db, api):
         made = await call(db, "mgr", "post", "/api/document-signatures/templates",
                           json={"document_type": "media_photo_release"})
         assert made.status_code == 200, made.text
+        # Answered as the code reads it...
+        assert made.json()["consent"] == "optional" and all(made.json()[field] == [] for field in REQUIRED_FIELDS)
+        # ...but stored exactly as before the change: the code decides each time it is read, never the row.
         stored = await db[TEMPLATES].find_one({"id": made.json()["id"]}, {"_id": 0})
-        assert stored["consent"] == "optional" and all(stored[field] == [] for field in REQUIRED_FIELDS)
-        assert made.json()["consent"] == "optional"
-        waiver = await call(db, "mgr", "post", "/api/document-signatures/templates",
-                            json={"document_type": "general_liability_waiver"})
-        stored = await db[TEMPLATES].find_one({"id": waiver.json()["id"]}, {"_id": 0})
-        assert stored["consent"] == "required"
-        contract = DOCUMENT_TYPE_MATRIX["general_liability_waiver"]
-        assert all(stored[field] == contract[field] for field in REQUIRED_FIELDS)
+        assert "consent" not in stored and stored["required_for_roles"] == ["horse_owner", "parent", "rider"]
+        listed = (await call(db, "mgr", path="/api/document-signatures/templates")).json()["templates"]
+        assert [t["consent"] for t in listed if t["id"] == made.json()["id"]] == ["optional"]
+        monkeypatch.delenv("COMMS_FEATURES")
+        listed = (await call(db, "mgr", path="/api/document-signatures/templates")).json()["templates"]
+        [again] = [t for t in listed if t["id"] == made.json()["id"]]
+        assert "consent" not in again and again["required_for_roles"] == ["horse_owner", "parent", "rider"]
     on_mongo(scenario)
 
 
@@ -140,14 +146,34 @@ def test_on_owners_and_managers_see_required_and_optional_apart(on_mongo, monkey
         await seed(db)
         await db.digital_forms.insert_one({"id": "form-1", "barn_id": BARN, "owner_user_id": "owner",
                                            "data": {"status": "sent", "form_name": "Arena rules"}})
+        # A row that itself says "required" is still read by its type; a lease is required of no one.
+        await db[REQUESTS].update_one({"id": "req-media"}, {"$set": {"consent": "required"}})
+        await db[REQUESTS].insert_one(request_row("req-lease", document_type="lease_agreement", updated_at="2026-10-30"))
         owner = (await call(db, "owner")).json()
         assert owner["optional_consents"] is True
         rows = {doc["id"]: doc for doc in owner["documents"]}
-        assert rows["req-media"]["consent"] == "optional" and rows["req-board"]["consent"] == "required"
+        assert {key: rows[key]["consent"] for key in ("req-media", "req-board", "req-lease")} == {
+            "req-media": "optional", "req-board": "required", "req-lease": "requested"}
         # A local acknowledgement is not a document request; it carries no consent kind.
         assert "consent" not in rows["form-1"]
         requests = (await call(db, "mgr", path="/api/document-signatures/requests")).json()["requests"]
-        assert {row["id"]: row["consent"] for row in requests} == {"req-board": "required", "req-media": "optional"}
+        assert {row["id"]: row["consent"] for row in requests} == {
+            "req-board": "required", "req-media": "optional", "req-lease": "requested"}
+    on_mongo(scenario)
+
+
+def test_barn_contexts_alone_say_nothing_about_consent(on_mongo, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", "owner_document_contexts")
+
+    async def scenario(db, api):
+        await seed(db)
+        await db.barns.insert_one({"id": BARN, "name": "Home Farm"})
+        await db.account_memberships.insert_one({"id": "m-home", "user_id": "owner", "barn_id": BARN,
+                                                 "account_type": "facility", "membership_status": "active",
+                                                 "role": "horse_owner"})
+        body = (await call(db, "owner")).json()
+        assert body["contexts"] is True and "optional_consents" not in body
+        assert len(body["documents"]) == 2 and all("consent" not in doc for doc in body["documents"])
     on_mongo(scenario)
 
 

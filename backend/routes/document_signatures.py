@@ -581,10 +581,6 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             version=body.version,
             status=_clean_status(body.status),
         )
-        from core import optional_consents  # call time: harnesses stub core modules
-        if optional_consents.enabled():
-            # FF-30-R002 (founder 3c-1): an optional type is stored as optional, required of no one.
-            doc = optional_consents.effective(doc)
         doc.update({
             "created_by_user_id": user.get("id"),
             "created_at": now,
@@ -600,7 +596,9 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             metadata=audit_safe_document_metadata(doc),
             _db=database,
         )
-        return _projection(doc)
+        from core import optional_consents  # call time: harnesses stub core modules
+        # FF-30-R002 (founder 3c-1): stored as it always was, so switching off changes nothing; read as the code says.
+        return _projection(optional_consents.effective(doc) if optional_consents.enabled() else doc)
 
     @router.get("/document-signatures/requests")
     async def list_document_requests(user=Depends(get_current_user)):
