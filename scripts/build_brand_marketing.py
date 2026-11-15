@@ -81,10 +81,11 @@ COLOURWAYS = {
 # The lockups' own floors as shown (docs/brand/README.md, "Minimum sizes"): the stacked lockup
 # 200px wide cropped tight, where its tagline reaches 14px. The horizontal lockup's on-dark and
 # on-light floors (323 and 226px) are where its horse reaches its floor, which `put` checks
-# already; its mono floor (180px) is where the wordmark reaches 24px, which `put` does not
-# check, so nothing here places a mono horizontal lockup through `put` (the banners check
-# their own size).
+# already; the extended variations' horse floors (24-36px) give about 194px or wider. Its mono floor
+# (180px) is where the wordmark reaches 24px: one-colour lockups are placed only by banners(),
+# which checks that width (MONO_LOCKUP_FLOOR).
 LOCKUP_WIDTH_FLOORS = {"lockup-stacked": 200}
+MONO_LOCKUP_FLOOR = 180
 POST_SIZES = ((1080, 1350), (1080, 1080))
 STORY = (1080, 1920)
 STORY_SAFE = (250, 340)  # kept clear of the app's bars at the top and bottom
@@ -457,6 +458,9 @@ class Marketing:
                 k, dx, dy = self.k.fit((box[0] - q, box[1] - q, box[2] + q, box[3] + q), inner)
                 if k * H * shown / w < FLOORS[floor_name]:
                     raise ValueError(f"{name}-{cw}: horse {k * H * shown / w:.1f}px as shown, under its floor")
+                if k * (lbox[2] - lbox[0]) * shown / w < MONO_LOCKUP_FLOOR:
+                    raise ValueError(f"{name}-{cw}: lockup {k * (lbox[2] - lbox[0]) * shown / w:.0f}px wide as shown, "
+                                     f"under the one-colour lockup's {MONO_LOCKUP_FLOOR}px")
                 svg = self.doc(w, h, fill, defs, self.k.group(paths, k, dx, dy))
                 rel = f"social/{name}-{cw}.svg"
                 self.save(rel, svg, gate_on=gate_colours, size=(w, h))

@@ -21,6 +21,12 @@ TOKENS = json.loads((ROOT / "docs/brand/brand-colors.json").read_text())
 MANIFEST = json.loads((OUT / "contrast.json").read_text())
 TEXT = json.loads((OUT / "text-contrast.json").read_text())
 SVGS = sorted(str(p.relative_to(OUT)) for p in OUT.rglob("*.svg"))
+try:  # the builder's own drawing needs these; CI's brand job installs only Pillow and resvg
+    import fontTools  # noqa: F401
+    import uharfbuzz  # noqa: F401
+    HAS_FONTS = True
+except ImportError:
+    HAS_FONTS = False
 
 
 def token_hexes(node):
@@ -125,6 +131,23 @@ class MarketingTests(unittest.TestCase):
                 if isinstance(value, dict) and "hex" in value:
                     with self.subTest(value["hex"]):
                         self.assertIn(value["hex"], names)
+
+    @unittest.skipUnless(HAS_FONTS, "needs uharfbuzz and fonttools, as the builder does")
+    def test_a_stacked_lockup_under_its_width_floor_is_refused(self):
+        m = mk.Marketing(None)
+        floor = m.min_horse("lockup-stacked", "on-dark", mk.POST_SHOWN)
+        m.put("lockup-stacked", "on-dark", floor, 540, 900, 0.5, 1)  # at its floor: placed
+        with self.assertRaises(ValueError):
+            m.put("lockup-stacked", "on-dark", floor - 5, 540, 900, 0.5, 1)
+
+    @unittest.skipUnless(HAS_FONTS, "needs uharfbuzz and fonttools, as the builder does")
+    def test_a_card_logo_past_the_safe_line_is_refused(self):
+        m = mk.Marketing(None)
+        _, box = m.put("lockup-horizontal", "on-dark", 0.36 * mk.DPI, mk.CARD[0] / 2, mk.CARD[1] / 2, 0.5, 0.5, shown=1)
+        self.assertGreaterEqual(box[0], mk.SAFE)
+        self.assertLessEqual(box[2], mk.CARD[0] - mk.SAFE)
+        _, box = m.put("lockup-horizontal", "on-dark", 0.42 * mk.DPI, mk.CARD[0] / 2, mk.CARD[1] / 2, 0.5, 0.5, shown=1)
+        self.assertLess(box[0], mk.SAFE)  # the size the first review caught crosses it
 
     def test_png_folder_must_be_outside_the_repository(self):
         with self.assertRaises(SystemExit):
