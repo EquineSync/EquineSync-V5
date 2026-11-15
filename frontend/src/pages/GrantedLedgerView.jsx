@@ -57,7 +57,7 @@ const NOTES_PREVIEW_WITHHELD = {
   later: { banner: "It is set to include the provider visit notes", section: "is set to see them" },
 };
 const withheldCopy = (state) => NOTES_PREVIEW_WITHHELD[
-  ["revoked", "expired"].includes(state) ? "ended" : ["pending", "not_listed"].includes(state) ? "later" : "now"];
+  ["revoked", "expired"].includes(state) ? "ended" : ["pending", "not_listed", "held_for_new_owner_review"].includes(state) ? "later" : "now"];
 const SHARE_STATE_COPY = {
   revoked: "This share has ended, so the person you shared it with no longer sees it. This is what it showed.",
   expired: "This share has expired, so the person you shared it with no longer sees it. This is what it showed.",

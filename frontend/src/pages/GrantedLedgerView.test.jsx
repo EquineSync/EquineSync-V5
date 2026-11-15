@@ -76,6 +76,8 @@ test.each([
   ["expired", "It also showed the provider visit notes", "The person this share is with saw them."],
   ["pending", "It is set to include the provider visit notes", "The person this share is with is set to see them."],
   ["not_listed", "It is set to include the provider visit notes", "The person this share is with is set to see them."],
+  // held after a transfer of ownership until the new owner reviews it: nobody sees it now
+  ["held_for_new_owner_review", "It is set to include the provider visit notes", "The person this share is with is set to see them."],
 ])("a preview that withholds the notes speaks in the share's tense (%s)", async (state, banner, section) => {
   api.get.mockResolvedValue({ data: { ...VIEW, preview: true, preview_notes_withheld: true, share_state: state,
     provider_visit_notes: [],
