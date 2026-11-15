@@ -81,8 +81,8 @@ EMAIL = dict(VERSIONS["on-dark"], circuits=FROST, circuits_opacity=1)
 # one end and darker than the other: measuring on both ends bounds the whole gradient.
 # Sidebar runs Graphite to Navy; Frost runs Frost White to #ECEFF4; Lilac Atmosphere
 # runs #D8D2E3 to #E8E3EF. On Lilac Atmosphere only mono-dark: on-light's thin circuit
-# lines measure under 2.7:1 on #D8D2E3 at every height check-sizes sweeps (20-64px;
-# the vector is 3.97).
+# lines measure under 2.7:1 on #D8D2E3 at every height from 20 to 64px in a sweep with
+# check-sizes' method (the vector is 3.97); check-sizes itself does not measure on-light there.
 FROST_END, LILAC_ATMOSPHERE = "#ECEFF4", ["#D8D2E3", "#E8E3EF"]
 INTENDED = {"on-light": [WHITE, FROST, CANVAS, FROST_END, PEARL], "on-dark": [GRAPHITE, NAVY, "#2E3448"],
             "mono-dark": [WHITE, FROST, FROST_END, PEARL] + LILAC_ATMOSPHERE, "mono-white": [GRAPHITE, NAVY]}
@@ -130,11 +130,12 @@ ONE_COLOUR_SWEEP = {"eucalyptus-mist-on-deep-eucalyptus"}
 # refitted as cubic curves. Strengths are in source pixels, chosen by eye at 6x.
 OUTLINE_SMOOTHING, CIRCUIT_SMOOTHING = 4.0, 2.0
 _STEP, _KNOT = 0.25, 2.5  # sampling step and refitted point spacing, source pixels
+_JOIN_KNOT = 1.0  # point spacing of a line with kept stretches, the same for every stretch
 # Tight bends keep their traced shape (see _tight): a stretch turning more than _TIGHT degrees
 # within _TIGHT_SPAN either side. A ring shorter than _MIN_CORNER_LOOP (a connector's hole) is
 # smoothed whole. A gentle run shorter than _MIN_SMOOTH_RUN is left as traced too: stair-step
 # bumps only show on long shallow edges.
-_TIGHT, _TIGHT_SPAN, _MIN_CORNER_LOOP = 40.0, 3.0, 30.0  # degrees, source pixels, source pixels
+_TIGHT, _TIGHT_SPAN, _MIN_CORNER_LOOP = 30.0, 3.0, 30.0  # degrees, source pixels, source pixels
 _MIN_SMOOTH_RUN = 12.0  # source pixels
 
 
@@ -234,15 +235,50 @@ def smooth_contour(curve, scale, sigma):
     start = int(np.flatnonzero(keep & ~np.roll(keep, 1))[0]) if (~keep).any() else 0
     ring, keep = np.roll(ring, -start, axis=0), np.roll(keep, -start)
     edges = [0] + [i for i in range(1, n) if keep[i] != keep[i - 1]] + [n]
-    out = [f"M{ring[0][0]:.2f},{ring[0][1]:.2f}"]
+    # One closed curve through every run's points, so a kept stretch and a smoothed one meet
+    # without a kink: each point's tangent comes from its neighbours on both sides.
+    points = []
     for a, b in zip(edges, edges[1:]):
         run = np.vstack([ring[a:b], ring[b % n][None]])
         smooth = not keep[a]
         if smooth and len(run) * _STEP >= _MIN_SMOOTH_RUN:
-            run = _gauss(run, min(sigma / _STEP, (len(run) - 2) / 6), False)
-        knots = _resample(run, _KNOT if smooth else _STEP * 2, False)  # its ends on the run's ends
-        out.extend(_through(knots, False))
+            sig = min(sigma / _STEP, (len(run) - 2) / 6)
+            # Fade the smoothing in from each end over two widths, so the run leaves its kept
+            # neighbours along their own line instead of bending just before the join.
+            ends = np.minimum(np.arange(len(run)), np.arange(len(run))[::-1])
+            fade = np.clip(ends / (2 * sig), 0, 1)[:, None]
+            run = run + (_gauss(run, sig, False) - run) * fade
+        # One spacing for every run: a Catmull-Rom curve overshoots where its point spacing jumps.
+        points.append(_resample(run, _JOIN_KNOT, False)[:-1])  # the next run starts here
+    knots = np.vstack(points)
+    out = [f"M{knots[0][0]:.2f},{knots[0][1]:.2f}"] + _through(knots, True)
     return "".join(out) + "Z"
+
+
+def _retrace(d, width, height, k=8):
+    """A smoothed layer as compact curves: rendered at k times and traced again. The smoothed
+    path has a point every pixel; at 8x its render's steps are an eighth of a pixel, which
+    potrace's curve fitting absorbs, so the result is smooth, a tenth of the size, and keeps
+    the traced corners."""
+    import numpy as np
+    import potrace
+    import resvg_py
+    from PIL import Image
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width * k}" '
+           f'height="{height * k}"><path d="{d}"/></svg>')
+    ink = np.asarray(Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).getchannel("A")) >= 128
+    curves = potrace.Bitmap(~ink).trace(turdsize=k * k * 2, alphamax=1.0, opticurve=True, opttolerance=0.2)
+
+    def pt(p):
+        return f"{p.x / k:.2f},{p.y / k:.2f}"
+    parts = []
+    for curve in curves:
+        part = ["M" + pt(curve.start_point)]
+        for seg in curve.segments:
+            part.append("L" + pt(seg.c) + "L" + pt(seg.end_point) if seg.is_corner
+                        else "C" + pt(seg.c1) + " " + pt(seg.c2) + " " + pt(seg.end_point))
+        parts.append("".join(part) + "Z")
+    return "".join(parts)
 
 
 def trace(_args) -> int:
@@ -287,6 +323,7 @@ def trace(_args) -> int:
             continue
         kept.append(part)
     circuits = "".join(kept)
+    outline, circuits = _retrace(outline, image.width, image.height), _retrace(circuits, image.width, image.height)
     print(f"outline: {len(outline)} chars; circuits: kept {len(kept)} of {len(circuit_parts)} pieces")
 
     import svgelements as se

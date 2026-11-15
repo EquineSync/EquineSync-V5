@@ -52,7 +52,9 @@ founder approved darkening them on 11 Nov 2026, because the app's earlier Smoky 
 
 On the Lilac Atmosphere gradient use mono dark, not on light: the on-light circuit lines are
 3.97:1 on its darker end as vectors, but at screen sizes, where thin lines are smoothed, they
-measure under 2.7:1 there at every horse height from 20 to 64px. Each gradient runs between two colours whose red, green and blue all move
+measure under 2.7:1 there at every horse height from 20 to 64px (a sweep with the
+`check-sizes` method on its two ends; `check-sizes` itself does not measure on-light there,
+since Lilac Atmosphere is not one of on-light's backgrounds). Each gradient runs between two colours whose red, green and blue all move
 the same way, so measuring on both ends covers every colour between them.
 
 Don't put a dark-background version on a light background or the other way round, and
@@ -340,11 +342,12 @@ down.
 - **Its gentle curves are smoothed.** The PNG's shallow curves (the back, belly and chest) are
   stair-stepped pixels, and a plain trace kept the steps as small bumps and the connector
   rings as octagons. Each traced line is sampled finely; every stretch that bends gently is
-  smoothed along its length (4px for the outline, 2px for the circuits) and refitted as cubic
-  curves. Every stretch that bends tightly (more than 40° within 3px either side: the ground
-  line's square ends, where the legs meet the ground, the knee, the ear, nose and tail tips,
-  the ends of the circuit dashes) keeps its traced shape, so those match the plain trace.
-  Small closed rings (a connector's hole) are smoothed whole.
+  smoothed along its length (4px for the outline, 2px for the circuits), fading in from each
+  end so it meets its neighbours without a kink. Every stretch that bends tightly (more than
+  30° within 3px either side: the ground line's square ends, where the legs meet the ground,
+  the knee and fetlocks, the muzzle, the ear and tail tips, the ends of the circuit dashes)
+  keeps its traced shape, so those match the plain trace. Each line is then refitted as one
+  continuous cubic curve. Small closed rings (a connector's hole) are smoothed whole.
 - **It still matches that PNG** when drawn at 1×: the outline at IoU 0.980 with an ink ratio
   of 1.003, so the stroke weight is unchanged (a plain trace scored 0.994; the difference is
   mostly the PNG's steps, which are no longer copied, and partly the gentle curves'
