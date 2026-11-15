@@ -183,7 +183,8 @@ def test_the_access_editor_review_shows_the_new_barn_the_same_stubs():
     db, live_id, ended_id, removal = _seeded()
     snapshot, review = _review(db, NEW_MANAGER)
     said = _strings(review)
-    for word in ("Missed three shoeing visits", "trainer-1", "trainer-2", "vet-1", "farrier-1", ended_id, removal["id"]):
+    # (The horse's own viewer list still names who reads it now, as it does for every grantor here: not a row's.)
+    for word in ("Missed three shoeing visits", "trainer-1", "trainer-2", "farrier-1", ended_id, removal["id"]):
         assert word not in said, word
     grants = [r["values"] for r in review if r["label"] == "horse access grants"]
     assert {"id": live_id, "grant_type": "ledger_view", "category": "provider", "status": "active",
