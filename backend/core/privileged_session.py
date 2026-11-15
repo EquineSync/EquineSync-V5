@@ -144,7 +144,8 @@ _STEP_UP_ACCESS_CHANGE = {
     ("POST", "/api/admin/review-queue/{user_id}/approve"),
     ("POST", "/api/admin/review-queue/{user_id}/reject"),
     # Founder decision, 25 Oct 2026: a provider credential decision changes the
-    # provider's verified standing; access_change, SA PA SUP as the code allows.
+    # provider's verified standing; access_change. Founder Q24-1, 15 Nov 2026:
+    # SA PA decide (provider_credentials.DECIDER_ROLES); SUP reads the queue only.
     ("POST", "/api/admin/provider-credentials/{credential_id}/decision"),
 }
 _STEP_UP_FINANCIAL_POLICY = {
