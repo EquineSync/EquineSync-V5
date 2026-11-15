@@ -11,7 +11,8 @@ For a barn reader:
   dormant provider's access for a minor owner records ``guardian_revoked_dormant_provider`` on
   ``ledger_grant.revoked``, filed in the grant's barn (core/horse_ledger_grants.revoke): the horse's barn when the
   grant was made, which a later facility move does not change. Only that barn's admins and managers read its audit
-  log (``audit:read`` is not delegable, core/delegation.DELEGABLE_CAPABILITIES). #1428 showed both codes as "Removed";
+  log (``audit:read`` is not delegable, core/delegation.DELEGABLE_CAPABILITIES). A row whose grant has no barn is
+  left out for every barn reader (``unplaced_reason_rows_clause``). #1428 showed both codes as "Removed";
   that is reversed here only. The ledger views (core/provider_dormancy.shown_reasons) still mask them for barn staff,
   share holders and co-owners.
 - ``MINOR_ID_KEYS`` are dropped: ``on_behalf_of`` on ``provider_dormancy.owner_revoked`` maps each horse to the minor
@@ -31,6 +32,7 @@ the guardian flows and pins exactly what a barn reader is served, those known li
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List
 
 from core.permissions import is_platform_admin
@@ -47,6 +49,28 @@ HIDDEN_BY_ACTION = {"provider_client_request.created": frozenset({"owner_user_id
 ROWS_HIDDEN_FROM_BARN = (
     {"action": "minor_communication.delivery_resolved", "resource_type": "provider_client_request"},
 )
+
+
+async def unplaced_reason_rows_clause(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The ``$nor`` entries that leave out, for a barn reader, a dormancy revoke row whose grant has no barn (the lead,
+    15 Nov 2026: fail closed). ``core/audit.record`` files such a row under the acting guardian's own barn, or
+    ``primary``, so the barn that would read the guardian's reason is not the horse's. Decided from the grant, so rows
+    already written are covered too. If the grants can't be read, every dormancy revoke row is left out for barn
+    readers. None for a platform reader. In the query, so the total counts only what the reader is served."""
+    if is_platform_admin(user):
+        return []
+    from core import horse_ledger_grants as hlg
+    from core.provider_dormancy import DORMANCY_REASONS
+    reasons = {"$in": list(DORMANCY_REASONS)}
+    try:
+        ids = await db[hlg.COLLECTION].distinct(
+            "id", {"revoke_reason": reasons, "$or": [{"barn_id": None}, {"barn_id": ""}]})
+    except Exception:  # noqa: BLE001 - fail closed: no barn reader reads a reason whose barn is unknown
+        logging.getLogger(__name__).warning("audit barn view: grants unreadable; dormancy reasons left out", exc_info=True)
+        return [{"action": "ledger_grant.revoked", "metadata.reason": reasons}]
+    if not ids:
+        return []
+    return [{"action": "ledger_grant.revoked", "resource_id": {"$in": ids}, "metadata.reason": reasons}]
 
 
 def hidden_rows_clause(user: Dict[str, Any]) -> List[Dict[str, Any]]:
