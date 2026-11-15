@@ -345,19 +345,20 @@ down.
   end so it meets its neighbours without a kink. Every stretch that bends tightly keeps its
   traced shape, so it matches the plain trace.
   - On the outline, a tight bend turns more than 12° within 3px either side and more than
-    20° within 8px: the ground line's square ends, where the legs meet the ground, the knee,
-    hock and fetlocks, the nose and muzzle, the poll, the ear and tail tips.
-  - The three largest stair-step bumps (on the tail, the back and the belly) turn 17–20°
-    within 3px but only 13–14° within 8px, because a bump turns one way and back, so they
-    are smoothed. The other gentle stretches turn at most 12° within 3px.
+    17° within 8px: the ground line's square ends, where the legs meet the ground, the
+    hooves, the knee, hock and throat, the nose and muzzle, the poll, the ear and tail tips.
+    Each of these turns more than 20° within 8px.
+  - The stair-step bumps on the rump, the back and the belly turn 17–20° within 3px but
+    only 13–15° within 8px, because a bump turns one way and back, so they are smoothed.
+  - One real bend is smoothed too: a mild one on the hind leg above the hoof, which turns
+    about 13–14° at both spans and so falls under the 17° limit. It is softened, not removed.
+  - Everything else that is smoothed turns at most 12° within 3px.
   - On the circuits a tight bend turns more than 30° within 3px: the ends of the dashes. The
     connector rings' outer arcs turn less and are smoothed.
 
   Each line is then one continuous curve, rendered at 8× and traced once more, so the
-  master's curves are compact (smaller than a plain trace). Joining the stretches adds no
-  kinks: a check for sharp turns on the outline (over 5° within 0.15px) finds three, all
-  traced corners that a plain trace has in the same places; a plain trace has eight. Small
-  closed rings (a connector's hole) are smoothed whole.
+  master's curves are compact (smaller than a plain trace). Small closed rings (a
+  connector's hole) are smoothed whole.
 - **It still matches that PNG** when drawn at 1×: the outline at IoU 0.983 with an ink ratio
   of 1.002, so the stroke weight is unchanged. A plain trace scored 0.994; the difference is
   where the PNG's steps are no longer copied and where the gentle curves shift slightly as

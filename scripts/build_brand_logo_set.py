@@ -132,12 +132,14 @@ ONE_COLOUR_SWEEP = {"eucalyptus-mist-on-deep-eucalyptus"}
 OUTLINE_SMOOTHING, CIRCUIT_SMOOTHING = 4.0, 2.0
 # A stretch keeps its traced shape when it turns more than the first limit within _TIGHT_SPAN
 # either side and, if a second limit is given, more than that within _NET_SPAN either side.
-# Measured on the outline's trace: its small bends (fetlock, nose, muzzle, hock, knee, poll)
-# turn 14-29 degrees within 3px and 26-50 within 8px; the stair-step bumps on the back, the
-# rump and the belly also turn 16-20 within 3px but only 13-15 within 8px, because a bump
-# turns one way and back. The circuits keep one limit, 30: their dash ends are kept, their
-# connector rings' arcs are smoothed.
-OUTLINE_TIGHT, CIRCUIT_TIGHT = (12.0, 20.0), (30.0, None)
+# Measured on the outline's trace: every bend kept (hooves, fetlocks, knee, hock, throat,
+# nose, muzzle, poll) turns more than 20.0 degrees within 8px; the stair-step bumps on the
+# rump, the back and the belly turn 16.6-20.2 within 3px but only 13.2-14.5 within 8px,
+# because a bump turns one way and back. 17 sits in the middle of that gap. One mild bend on
+# the hind leg above the hoof (13.3 within 3px, 13.8 within 8px) falls below it and is
+# smoothed too. The circuits keep one limit, 30: their dash ends are kept, their connector
+# rings' arcs are smoothed.
+OUTLINE_TIGHT, CIRCUIT_TIGHT = (12.0, 17.0), (30.0, None)
 _STEP, _KNOT = 0.25, 2.5  # sampling step and refitted point spacing, source pixels
 _JOIN_KNOT = 1.0  # point spacing of a line with kept stretches, the same for every stretch
 # Tight bends keep their traced shape (see _tight): a stretch turning more than the layer's limits
@@ -196,7 +198,7 @@ def _through(points, closed):
 def _tight(ring, limits):
     """Which samples of a closed, evenly sampled ring lie where the line bends tightly: it
     turns more than limits[0] degrees between _TIGHT_SPAN before and after a sample (and, if
-    limits[1] is set, more than that between _NET_SPAN before and after it), widened by
+    limits[1] is set, more than limits[1] degrees between _NET_SPAN before and after it), widened by
     _TIGHT_SPAN either side. Those stretches (ends, corners, hooves, the ear and nose, the
     tail's tip) keep their traced shape; only the gentle stretches between them, where the
     approved PNG's stair steps show as bumps, are smoothed. Found from the shape itself, so
