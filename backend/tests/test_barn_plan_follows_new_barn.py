@@ -23,7 +23,7 @@ from fastapi import FastAPI
 from pymongo.errors import CollectionInvalid, OperationFailure, PyMongoError
 
 from core import barn_joining as bj
-from core import barn_plan, billing_workspace, paywall_gate
+from core import barn_plan, billing_workspace, comped_plans, paywall_gate
 from core import transition_editor_commands as te
 from core import store_subscription_events as store_events
 from core import store_subscriptions as stores
@@ -770,22 +770,82 @@ async def _still_on_their_own_account(w):
             await w.db[LEDGER].count_documents({"account_id": w.workspace}))
 
 
+async def _a_comped_barn_plan(w):
+    """A comped barn plan on the person's own account, its id made from that account as the grant route makes it."""
+    row = comped_plans.comp_row(barn_id=w.workspace, owner_user_id=OWNER, tier="starter_barn",
+                                snapshot={"horse_limit": 20}, admin={"id": "sa-1", "platform_role": "super_admin"},
+                                reason="pilot", now="2026-11-01T00:00:00+00:00")
+    await w.db.subscriptions.insert_one(dict(row))
+    await w.db.barns.insert_one({"id": w.workspace, "subscription_id": row["id"], "owner_user_id": OWNER})
+    return row["id"]
+
+
+def test_a_comp_granted_to_the_person_after_their_comped_plan_moved_does_not_take_the_barns_plan(monkeypatch):
+    """The lead's review, 15 Nov 2026. A comp row's id is made from its account. The move kept it, so the row on the
+    barn still carried the id made from the person's own account. The next comp granted to that account looks its
+    row up by that id, found the barn's, and wrote it back: one row, pointed at by the barn and by the person's own
+    account, and the barn's plan gone. Moved, the row takes the id made from the barn."""
+    async def check(w):
+        old_id = await _a_comped_barn_plan(w)
+        barn_id = await w.create_barn()
+        # A personal plan is comped to the same person afterwards, as POST /admin/billing/comps does it.
+        workspace = await w.db.barns.find_one({"id": w.workspace})
+        row = comped_plans.comp_row(barn_id=w.workspace, owner_user_id=OWNER, tier="individual_owner",
+                                    snapshot={"horse_limit": 3}, admin={"id": "sa-1", "platform_role": "super_admin"},
+                                    reason="a plan of their own", now="2026-11-15T00:00:00+00:00")
+        assert row["id"] == old_id                                   # the id the moved row used to carry
+        assert await comped_plans.apply_grant(w.db, target={"barn": workspace, "barn_id": w.workspace, "person": None}, row=row)
+        barn = await w.db.barns.find_one({"id": barn_id}, {"_id": 0})
+        own = await w.db.barns.find_one({"id": w.workspace}, {"_id": 0})
+        assert barn["subscription_id"] == comped_plans.comp_id(barn_id) != own["subscription_id"] == old_id
+        rows = {r["id"]: r for r in await w.db.subscriptions.find({}, {"_id": 0}).to_list(length=5)}
+        assert set(rows) == {barn["subscription_id"], own["subscription_id"]}
+        assert (rows[barn["subscription_id"]]["barn_id"], rows[barn["subscription_id"]]["plan_tier_code"]) == (barn_id, "starter_barn")
+        assert (rows[old_id]["barn_id"], rows[old_id]["plan_tier_code"]) == (w.workspace, "individual_owner")
+        assert barn["subscription_entitlements"] == {"horse_limit": 20}       # the barn kept its comp's limits
+    _scenario(check, monkeypatch)
+
+
+def test_a_comped_plan_is_left_where_it_is_when_the_barn_has_a_comp_record_of_its_own(monkeypatch):
+    """The id made from the barn is taken: the barn has a comp record of its own. Nothing is merged or overwritten;
+    the row on the person's account stays, and the reason is recorded."""
+    async def check(w):
+        await _a_comped_barn_plan(w)
+        barn_id = await w.create_barn()
+        barns = await w.db.subscriptions.find_one({"id": comped_plans.comp_id(barn_id)}, {"_id": 0})
+        # A second comped barn plan appears on the person's own account, under that account's id.
+        again = comped_plans.comp_row(barn_id=w.workspace, owner_user_id=OWNER, tier="advanced_barn",
+                                      snapshot={"horse_limit": 60}, admin={"id": "sa-1", "platform_role": "super_admin"},
+                                      reason="again", now="2026-11-15T00:00:00+00:00")
+        await w.db.subscriptions.insert_one(dict(again))
+        await w.db.barns.update_one({"id": w.workspace}, {"$set": {"subscription_id": again["id"]}})
+        outcome = await barn_plan.settle(w.db, OWNER)
+        assert outcome["moved"] == [] and {"subscription_id": again["id"], "reason": "barn_has_its_own_comped_plan"} in outcome["left"]
+        assert await w.db.subscriptions.find_one({"id": comped_plans.comp_id(barn_id)}, {"_id": 0}) == barns
+        stays = await w.db.subscriptions.find_one({"id": again["id"]}, {"_id": 0})
+        assert (stays["barn_id"], stays["plan_tier_code"]) == (w.workspace, "advanced_barn")
+    _scenario(check, monkeypatch)
+
+
 def test_a_comped_barn_plan_moves_and_takes_none_of_the_accounts_other_money_rows(monkeypatch):
     """A comped plan has no Stripe subscription id. Matching "no subscription id" would take every invoice, payment
     and paid fact on the account that names none, at the move and again on every later call."""
     async def check(w):
-        await w.db.subscriptions.insert_one({"id": "comp_1", "stripe_subscription_id": None, "barn_id": w.workspace,
+        old_id = comped_plans.comp_id(w.workspace)          # as the grant route makes it: from the account
+        await w.db.subscriptions.insert_one({"id": old_id, "stripe_subscription_id": None, "barn_id": w.workspace,
                                              "owner_user_id": OWNER, "status": "active", "plan_tier_code": "starter_barn",
                                              "billing_provider": "comped", "entitlements_snapshot": {"horse_limit": 20}})
         # The account has a Stripe customer of its own, as any account that once opened a paid checkout does. It is
         # not the comped plan's: nobody is billed for that (lead's review, 14 Nov 2026).
-        await w.db.barns.insert_one({"id": w.workspace, "subscription_id": "comp_1", "owner_user_id": OWNER,
+        await w.db.barns.insert_one({"id": w.workspace, "subscription_id": old_id, "owner_user_id": OWNER,
                                      "stripe_customer_id": "cus_an_abandoned_checkout"})
         await _own_money_rows(w)
         barn_id = await w.create_barn()
-        assert (await w.db.subscriptions.find_one({"id": "comp_1"}))["barn_id"] == barn_id
+        new_id = comped_plans.comp_id(barn_id)                # moved, the row takes the id made from the barn
+        assert (await w.db.subscriptions.find_one({"id": new_id}))["barn_id"] == barn_id
+        assert await w.db.subscriptions.find_one({"id": old_id}) is None
         barn = await w.db.barns.find_one({"id": barn_id}, {"_id": 0})
-        assert barn["subscription_id"] == "comp_1" and not barn.get("stripe_customer_id")
+        assert barn["subscription_id"] == new_id and not barn.get("stripe_customer_id")
         assert (await w.db.barns.find_one({"id": w.workspace}))["stripe_customer_id"] == "cus_an_abandoned_checkout"
         assert await _still_on_their_own_account(w) == (1, 1, 1)
         await barn_plan.settle(w.db, OWNER)

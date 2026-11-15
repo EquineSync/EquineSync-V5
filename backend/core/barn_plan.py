@@ -41,6 +41,7 @@ from pymongo.write_concern import WriteConcern
 
 from core.barn_scope import BARN_MANAGEMENT_ROLES, role_of
 from core.billing_workspace import personal_workspace_id
+from core.comped_plans import comp_id
 from core.entitlements import normalize_subscription_status
 from core.store_subscriptions import is_active, is_store_subscription, store_subscription_row_id
 from core.subscription_payment_ledger import COLLECTION as LEDGER
@@ -268,11 +269,21 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
         ids = [value for value in (sub.get("id"), sub.get("stripe_subscription_id")) if value]
         name = sub.get("stripe_subscription_id") or sub.get("id")
         store = is_store_subscription(sub)
-        new_id = store_subscription_row_id(barn_id) if store else sub.get("id")
+        # A comped plan's row id is made from its account too (core.comped_plans.comp_id). Moved, it takes the id made
+        # from the barn, as a store row does: left with the old account's id, the next comp granted to that account
+        # finds this row under that id and writes it back there, and the barn and the person's own account then
+        # point at one row (the lead's review, 15 Nov 2026).
+        comp = not store and sub.get("id") == comp_id(workspace)
+        new_id = store_subscription_row_id(barn_id) if store else comp_id(barn_id) if comp else sub.get("id")
         status = normalize_subscription_status(sub.get("status"))
         barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1, "last_inactive_subscription_id": 1},
                                        session=session) or {}
-        target = await db.subscriptions.find_one({"id": new_id}, session=session) if store else None
+        target = await db.subscriptions.find_one({"id": new_id}, session=session) if store or comp else None
+        if comp and target is not None:
+            # The barn has a comp record of its own under that id (in force or ended): nothing is merged or
+            # overwritten, and the row here stays where it is.
+            outcome["left"].append({"subscription_id": name, "reason": "barn_has_its_own_comped_plan"})
+            continue
         if target is not None and not _same_store_plan(sub, target, workspace, status):
             # A store row's id is made from its account, so the barn's store row has this id whatever plan it is.
             # This one is the barn's own purchase, made after the barn existed: a different plan. The row here is
