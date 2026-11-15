@@ -710,6 +710,26 @@ def test_a_plan_in_force_is_found_behind_a_long_history_of_ended_plans(monkeypat
     _scenario(check, monkeypatch)
 
 
+def test_a_plan_stored_while_stripe_was_making_the_session_withdraws_that_session(monkeypatch):
+    """CodeRabbit, 15 Nov 2026. In force is asked before Stripe makes the session. A plan stored for the account while
+    it was being made (another payment's webhook landing in that window) was not seen, and the new session was
+    returned: a second payable Checkout beside a plan in force. It is asked once more after the session is
+    remembered; the session is withdrawn and forgotten, and the request refused."""
+    async def check(w):
+        real = checkout_in_flight.remember
+
+        async def a_plan_lands_while_the_session_is_made(db, **kwargs):
+            await w.db.subscriptions.insert_one(dict(_ROW))
+            return await real(db, **kwargs)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(checkout_in_flight, "remember", a_plan_lands_while_the_session_is_made)
+            pressed = await w.press(TRAINER, "trainer_lesson_15")
+        assert pressed.status_code == 409 and pressed.json()["detail"] == S.PLAN_IN_FORCE, pressed.text
+        assert len(w.stripe.made) == 1 and w.stripe.open_ones() == []          # made, and withdrawn
+        assert await w.memory("person", TRAINER["id"]) is None and await w.memory("account", TRAINER["barn_id"]) is None
+    _scenario(check, monkeypatch)
+
+
 def test_a_checkout_opened_from_another_origin_is_not_handed_back(monkeypatch):
     """A session returns the person to the origin it was opened from. Asked for from another allowed origin, it is
     replaced, or paying would land them where they may not be signed in."""

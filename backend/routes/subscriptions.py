@@ -1016,6 +1016,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if held:
                 return answer(held)
             raise HTTPException(409, dict(checkout_in_flight.ANOTHER_OPEN))
+        # Asked once more, now that the session exists: a plan stored for this account while Stripe was making it
+        # (another payment's webhook landing in that window) was not there at the last look. The session is
+        # withdrawn and forgotten and the request refused, as it would have been a moment later (CodeRabbit, 15 Nov
+        # 2026). A plan stored after this line still meets an open session; that is the known limit.
+        stored_meanwhile = await _stripe_plan_in_force(db, barn["id"])
+        if stored_meanwhile:
+            await checkout_in_flight.withdraw(client, session["id"])
+            await checkout_in_flight.forget(db, session["id"])
+            raise HTTPException(409, dict(PLAN_IN_FORCE))
         return {
             "url": session["url"],
             "session_id": session["id"],
