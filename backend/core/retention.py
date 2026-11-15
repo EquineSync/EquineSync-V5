@@ -262,6 +262,7 @@ def policy() -> Dict[str, Any]:
         "legal_record_collections": dict(LEGAL_RECORD_COLLECTIONS),
         "clinical_record_collections": {name: field for name, (field, _) in CLINICAL_RECORD_COLLECTIONS.items()},
         "deleted_account_collections": list(DELETED_ACCOUNT_COLLECTIONS),
+        "rider_health_person_collections": dict(RIDER_HEALTH_PERSON_COLLECTIONS),
         "automation_enabled": automation_enabled(),
         "apply_mode_enabled": apply_mode_enabled(),
         "upload_sweep_enabled": upload_sweep_enabled(),
@@ -597,8 +598,9 @@ async def _purge_rider_health_person_records(
     """Remove a deleted person's rider-health consent state and counter once the 90 days have passed.
 
     Not while the rider-health removal is unfinished (the step still marked on the account, the account given up for
-    support, or readings still stored): core/account_lifecycle.retry_rider_health_purges then writes ledger events
-    again, and a counter started over would put them out of order. Those accounts are counted and retried on a later
+    support, or readings still stored): core/account_lifecycle.retry_rider_health_purges (hourly) then calls
+    purge_for_account again, which takes a counter value for each revoke it has to write, and a counter started over
+    would put the missing revokes out of order. Those accounts are counted and retried on a later
     run. Held accounts stay, as in _purge_deleted_accounts. ``limit`` caps removals, not accounts looked at, so held
     or unfinished accounts early in the order never keep a later eligible one waiting.
     """
@@ -621,7 +623,10 @@ async def _purge_rider_health_person_records(
                 break
             stats["candidates"] += 1
             uid = user["id"]
-            if hold_for(user, "users", holds):
+            # A hold on the account, its barn or the person, or one scoped to either collection, keeps both rows.
+            person = {"subject_user_id": uid, "barn_id": user.get("barn_id")}
+            if hold_for(user, "users", holds) or any(hold_for(person, name, holds)
+                                                     for name in RIDER_HEALTH_PERSON_COLLECTIONS):
                 stats["held"] += 1
                 continue
             if ("rider_health" in (user.get("deletion_cleanup_incomplete") or [])

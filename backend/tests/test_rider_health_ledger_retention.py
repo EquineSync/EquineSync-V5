@@ -262,6 +262,24 @@ def test_a_hold_on_the_person_keeps_them(monkeypatch, storage):
     assert _left(db, "rider-held") == (3, 1) and _left(db, "rider-free") == (0, 0)
 
 
+@pytest.mark.parametrize("scope", [{"collection": rh.CONSENT_STATE, "user_id": "rider-held"},
+                                   {"collection": rh.CONSENT_SEQ, "user_id": "rider-held"},
+                                   {"barn_id": "barn-held"}])
+def test_a_hold_on_either_collection_or_the_barn_keeps_both_rows(monkeypatch, storage, scope):
+    db = _person_db(_deleted("rider-held", 120, barn_id="barn-held"), _deleted("rider-free", 120))
+    _capture_audit(monkeypatch)
+    asyncio.run(retention.place_legal_hold(db, reference="Notice 2026-43", reason="Regulator request about one rider",
+                                           scope=scope, placed_by=SUPPORT))
+    asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    assert _left(db, "rider-held") == (3, 1), "the state and the counter stay together"
+    assert _left(db, "rider-free") == (0, 0)
+
+
+def test_the_policy_names_the_two_records():
+    assert retention.policy()["rider_health_person_collections"] == {rh.CONSENT_STATE: "subject_user_id",
+                                                                     rh.CONSENT_SEQ: "_id"}
+
+
 def test_with_no_rider_health_records_nothing_is_selected_or_written(monkeypatch, storage):
     db = _DB()
     db.seed("users", [_deleted("rider-never", 200)])
