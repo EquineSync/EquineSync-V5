@@ -539,6 +539,15 @@ async def sweep(db, *, today: Optional[date] = None) -> Dict[str, int]:
     case_ids: List[str] = []
     for profile in profiles:
         try:
+            # A support correction moved this profile to adult while another record the age readers consult stayed
+            # stricter (core.barn_age_corrections.WAITS_FIELD): left until that record agrees, so "guardian access hasn't
+            # changed yet" stays true (the lead's reviewer on #1512). Once it agrees, the mark goes and the case runs.
+            from core import barn_age_corrections
+            if profile.get(barn_age_corrections.WAITS_FIELD):
+                if await barn_age_corrections.still_waits(db, profile):
+                    continue
+                await db[STUDENT_PROFILE_COLLECTION].update_one(
+                    {"id": profile["id"]}, {"$unset": {barn_age_corrections.WAITS_FIELD: ""}})
             had = await case_for(db, profile["id"])
             case = await open_case(db, profile, today=today)
             if not case:

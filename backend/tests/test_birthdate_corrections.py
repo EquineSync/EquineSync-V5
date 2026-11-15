@@ -540,6 +540,29 @@ def test_a_guardian_withheld_or_whose_link_lapsed_during_the_correction_is_not_t
     run_db(check)
 
 
+def test_a_guardian_whose_link_ends_between_the_two_reads_is_not_told_on_the_account_route(on, monkeypatch):
+    """The lead's reviewer (4): the account route joins its two guardian reads too."""
+    from core import birthdate_corrections as core_corrections
+    real, reads = core_corrections.guardians_who_may_be_told, []
+
+    async def revoked_after_the_first(db_, target):
+        read = await real(db_, target)
+        reads.append(read)
+        if len(reads) == 1:
+            assert "par-1" in read
+            await db_.guardian_links.update_one({"id": "gl-1"}, {"$set": {"status": "revoked"}})
+        return read
+    monkeypatch.setattr(core_corrections, "guardians_who_may_be_told", revoked_after_the_first)
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
+        assert resp.status_code == 200, resp.text
+        assert len(reads) == 2
+        assert {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)} == {"kid-1"}
+    run_db(check)
+
+
 def _withholding_fails_on(monkeypatch, n):
     from core import birthdate_corrections as core_corrections
     real, calls = core_corrections.withheld_guardians, []

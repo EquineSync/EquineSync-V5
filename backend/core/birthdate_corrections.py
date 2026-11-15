@@ -235,6 +235,12 @@ async def _come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Opti
     changed = {"student_profile_id": profile_id, "skipped": "birthdate_changed_meanwhile"}
     if expect_birthdate is not None and profile.get("birthdate") != expect_birthdate:
         return changed
+    # The guardians whose link this step itself ends are told so (the lead's reviewer on #1512): read before and after.
+    standing = await _active_guardian_ids(db, profile_id)
+    # The step runs now, so a support correction's "waits" mark (barn_age_corrections.WAITS_FIELD) is done with.
+    from core.barn_age_corrections import WAITS_FIELD
+    if profile.get(WAITS_FIELD):
+        await db[STUDENT_PROFILE_COLLECTION].update_one({"id": profile_id}, {"$unset": {WAITS_FIELD: ""}})
     if adulthood.enabled():
         case = await adulthood.case_for(db, profile_id)
         stamp = datetime.now(timezone.utc).isoformat()
@@ -255,7 +261,8 @@ async def _come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Opti
         outcome = await adulthood.complete(db, case["id"], today=today) if case else None
         # None: another run holds the case ("completing") and the sweep finishes it.
         return {"student_profile_id": profile_id, "adulthood_case_id": (case or {}).get("id"),
-                "outcome": outcome if outcome is not None else "already_completing"}
+                "outcome": outcome if outcome is not None else "already_completing",
+                RELEASED_KEY: sorted(standing - await _active_guardian_ids(db, profile_id))}
     now = datetime.now(timezone.utc).isoformat()
     moved = await db[STUDENT_PROFILE_COLLECTION].update_one(
         {"id": profile_id, **({"birthdate": expect_birthdate} if expect_birthdate is not None else {})},
@@ -263,7 +270,36 @@ async def _come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Opti
     if expect_birthdate is not None and not moved.matched_count:
         return changed   # a newer correction landed after the read: its band stands, and so do the guardian links
     revoked = await minor_safety.release_adult_guardian_links(db, {**profile, "minor_status": MINOR_STATUS_ADULT})
-    return {"student_profile_id": profile_id, "guardian_links_ended": revoked}
+    return {"student_profile_id": profile_id, "guardian_links_ended": revoked,
+            RELEASED_KEY: sorted(standing - await _active_guardian_ids(db, profile_id))}
+
+
+# The guardians a coming-of-age step released (user ids). Routes take it out of the row before noting or returning it.
+RELEASED_KEY = "guardians_released"
+
+
+def released_by(rows: List[Dict[str, Any]]) -> set:
+    """Every guardian the steps in these rows released, and the rows without that key (for the audit and response)."""
+    return {g for row in rows for g in (row.get(RELEASED_KEY) or [])}
+
+
+def without_released(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [{k: v for k, v in row.items() if k != RELEASED_KEY} for row in rows]
+
+
+async def _active_guardian_ids(db, profile_id: str) -> set:
+    from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION
+    links = await db[GUARDIAN_LINK_COLLECTION].find({"student_profile_id": profile_id, "status": GUARDIAN_LINK_ACTIVE},
+                                                    {"_id": 0, "guardian_user_id": 1}).to_list(200)
+    return {str(link["guardian_user_id"]) for link in links if link.get("guardian_user_id")}
+
+
+def join_guardian_reads(first: List[str], second: List[str], released: set) -> List[str]:
+    """The lead's reviewer on #1512: the guardians read just after the write are told only while they still stand at the
+    second read, or when this correction's own coming-of-age step released them (they are told their access ends). A
+    link revoked between the reads is never told. Those found only by the second read are told too."""
+    keep = [g for g in first if g in second or g in released]
+    return list(dict.fromkeys([*keep, *[g for g in second if g not in first]]))
 
 
 async def guardians_who_may_be_told(db, target: Dict[str, Any]) -> List[str]:
@@ -309,7 +345,8 @@ async def guardians_for_profile_ids(db, profile_ids: List[str], *, exclude: str 
     return out
 
 
-async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_before: List[str]) -> int:
+async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_before: List[str],
+               released: Optional[set] = None) -> int:
     """The holder's notice, then one for each guardian who may be told (checked before and after the change). While the
     minor-sender policy (C47) is in effect the holder's row goes through the one in-app writer, which routes a minor's
     notice by C47; each checked guardian still gets their own row (an adult told about their ward, so C47 is kept),
@@ -374,7 +411,7 @@ async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_
     unchecked = False
     try:
         withheld_now = await withheld_guardians(db, await linked_profile_ids(db, {**target, **change}))
-        recipients = [g for g in dict.fromkeys([*guardians_before, *after]) if g not in withheld_now]
+        recipients = [g for g in join_guardian_reads(guardians_before, after, released or set()) if g not in withheld_now]
     except Exception:
         logger.exception("withholding for %s not read again after a birthdate correction", target.get("id"))
         recipients, unchecked = [], True

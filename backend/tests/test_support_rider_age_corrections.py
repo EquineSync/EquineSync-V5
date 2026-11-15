@@ -340,8 +340,10 @@ def test_when_another_record_still_disagrees_the_notice_says_so(audit_rows):
         await db.riders.update_one({"id": "rider-1"}, {"$set": {"user_id": "kid-1"}})
         resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
         assert resp.status_code == 200, resp.text
-        assert resp.json()["linked_records_disagree"] == [{"kind": "account", "id": "kid-1",
-                                                           "minor_status": "minor_13_to_17"}]
+        # The profile itself waits at its old band (the lead's reviewer on #1512), so it is listed with the account.
+        assert resp.json()["linked_records_disagree"] == [
+            {"kind": "student_profile", "id": "stu-1", "minor_status": "minor_13_to_17"},
+            {"kind": "account", "id": "kid-1", "minor_status": "minor_13_to_17"}]
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
         assert n["summary"] == ("EquineSync support corrected the date of birth on Sam Rider's rider record at Synthetic "
                                 "Barn. Another record still holds a different age, so guardian access hasn't changed "
@@ -406,7 +408,13 @@ def test_an_unknown_age_with_a_standing_guardian_is_a_minor_here(audit_rows):
         intent = _intent(audit_rows)
         assert ok.status_code == 200 and (intent["old_minor_status"], intent["linked_minor_status"]) == (
             None, "minor_13_to_17"), ok.text   # a first recording: no band of its own
-        assert await db.notifications.count_documents({"user_id": "par-1"}) == 1
+        # The lead's reviewer (2): the row's profile holds no age, so it wasn't corrected, but the coming-of-age step
+        # still runs for it: the guardian's link ends, and the words say so because it did.
+        [step] = ok.json()["adulthood"]
+        assert step["student_profile_id"] == "stu-1" and "error" not in step and "skipped" not in step, ok.text
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] != "active"
+        [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
+        assert "so your guardian access ends as it does at 18" in n["summary"], n["summary"]
     run_db(check)
 
 
@@ -588,7 +596,9 @@ def test_a_stricter_linked_record_keeps_the_guardian_links_and_the_coming_of_age
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
         prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
         assert prof.get("minor_status_source") != "birthdate_correction"
-        assert prof.get("minor_status") is None   # its stored band waits for the step too (none was stored before)
+        # The lead's reviewer: the profile keeps its old effective band (13 to 17), so its adult date can't make it read
+        # adult before the step runs.
+        assert prof["minor_status"] == "minor_13_to_17"
         outcome = [meta for action, meta in audit_rows
                    if action == rider_ages.SUPPORT_AUDIT_ACTION and meta.get("phase") == "outcome"]
         assert [w["id"] for w in outcome[0]["adulthood_waits_for"]] == ["kid-1"]
@@ -612,13 +622,78 @@ def test_an_unreadable_check_before_the_coming_of_age_step_waits_and_keeps_the_w
         await _seed(db)
         resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
         assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
-        assert resp.json()["linked_records_disagree"] == [], resp.text
+        # Nothing else is stricter; the profile waiting at its old band is (the lead's reviewer on #1512).
+        assert resp.json()["linked_records_disagree"] == [
+            {"kind": "student_profile", "id": "stu-1", "minor_status": "minor_13_to_17"}], resp.text
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
         outcome = [meta for action, meta in audit_rows
                    if action == rider_ages.SUPPORT_AUDIT_ACTION and meta.get("phase") == "outcome"]
         assert outcome[0]["adulthood_waits_for"] == "unread"
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
         assert "guardian access hasn't changed yet" in n["summary"] and "ends as it does at 18" not in n["summary"]
+    run_db(check)
+
+
+def test_while_the_step_waits_a_guardian_read_of_the_profile_ends_no_link(audit_rows):
+    """The lead's reviewer (1): student_guardians' read releases the links of a profile that reads adult
+    (release_adult_guardian_links, on every read). While the step waits, the profile must not read adult."""
+    from routes.student_guardians import _load_student_or_404
+
+    async def check(db):
+        await _seed(db)
+        await db.users.insert_one({"id": "kid-1", "role": "rider", "barn_id": "barn-1", "full_name": "Sam Rider",
+                                   "birthdate": _born(15), "minor_status": "minor_13_to_17", "account_status": "active"})
+        await db.riders.update_one({"id": "rider-1"}, {"$set": {"user_id": "kid-1"}})
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
+        await _load_student_or_404(db, {"id": "own-1", "role": "barn_owner", "barn_id": "barn-1"}, "stu-1")
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+    run_db(check)
+
+
+def test_with_adulthood_on_the_sweep_leaves_a_waiting_step_until_the_stricter_record_agrees(monkeypatch, audit_rows):
+    """The lead's reviewer (3): adulthood.sweep would finish the waiting step on its next run whatever the stricter
+    record says. It skips the profile while the rider's account still says 15, and finishes once it says adult."""
+    from core import adulthood
+    monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
+
+    async def check(db):
+        await _seed(db)
+        await db.users.insert_one({"id": "kid-1", "role": "rider", "barn_id": "barn-1", "full_name": "Sam Rider",
+                                   "birthdate": _born(15), "minor_status": "minor_13_to_17", "account_status": "active"})
+        await db.riders.update_one({"id": "rider-1"}, {"$set": {"user_id": "kid-1"}})
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
+        await adulthood.sweep(db)
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+        assert await adulthood.case_for(db, "stu-1") is None
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(30), "minor_status": "adult"}})
+        await adulthood.sweep(db)
+        assert (await adulthood.case_for(db, "stu-1")) is not None
+        prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
+        assert prof["minor_status"] == "adult" and "adulthood_waits_for" not in prof
+    run_db(check)
+
+
+def test_a_guardian_whose_link_ends_between_the_two_reads_is_not_told(monkeypatch):
+    """The lead's reviewer (4): the two guardian reads are joined. A guardian in the first read whose link is revoked
+    before the second is not told (only those still standing, or released by this correction's own step, are)."""
+    real = rider_ages.guardians_for_rider
+    reads = []
+
+    async def revoked_after_the_first(db_, after_row):
+        read = await real(db_, after_row)
+        reads.append(read)
+        if len(reads) == 1:
+            assert "par-1" in read
+            await db_.guardian_links.update_one({"id": "gl-1"}, {"$set": {"status": "revoked"}})
+        return read
+    monkeypatch.setattr(rider_ages, "guardians_for_rider", revoked_after_the_first)
+
+    async def check(db):
+        await _seed(db)
+        assert (await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})).status_code == 200
+        assert len(reads) == 2 and await db.notifications.count_documents({"user_id": "par-1"}) == 0
     run_db(check)
 
 

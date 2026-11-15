@@ -314,6 +314,21 @@ def test_a_minor_near_the_line_corrected_younger_stays_the_barns_and_older_does_
     assert (no_old_date.status_code, no_old_date.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
 
 
+def test_the_barns_first_recording_near_the_line_is_still_support_only(client, isolated_app_database):
+    """The lead's ruling on #1512 (5): support's first-recording exception is support's alone. On the barn's route a
+    first date for a row whose linked profile holds only a band (no date) is refused when its boundary is within the
+    year, as the docstring says."""
+    db = isolated_app_database
+    _world(db, client)
+    db.student_profiles.update_one({"id": "stu_minor"}, {"$set": {"minor_status": "minor_13_to_17"},
+                                                         "$unset": {"birthdate": ""}})
+    db.riders.insert_one({"id": "rider-first", "barn_id": BARN, "full_name": "First", "student_profile_id": "stu_minor",
+                          "created_at": "2026-09-01T00:00:00+00:00"})
+    r = _put(client, "rider-first", birthdate=_born(17, days=300), reason=REASON)
+    assert (r.status_code, r.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
+    assert "birthdate" not in db.riders.find_one({"id": "rider-first"})
+
+
 @pytest.mark.parametrize("years, band", [(17, "minor_13_to_17"), (12, "under_13")])
 def test_a_first_recording_of_a_profile_known_minors_true_age_is_the_barns(client, isolated_app_database, years, band):
     """Lead's review (2c): Save age for a row with no age, whose profile says 17 (or 12), may record that true age; an

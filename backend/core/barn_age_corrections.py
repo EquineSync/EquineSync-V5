@@ -200,7 +200,7 @@ def _plus_years(day: date, years: int) -> date:
 
 
 def refuse_support_only(before: Before, *, new_status: str, new_age: Any, new_birthdate: Any,
-                        today: Optional[date] = None) -> None:
+                        today: Optional[date] = None, first_recording_exception: bool = False) -> None:
     """Founder 23-1, with the lead's next-boundary rule and review: for a rider who is a minor today, the barn may not
     move them to a looser band; within the band, not to a date whose next boundary is a year away or less and earlier
     than the old date's (or, with no old date, any within the year); nor to an age alone one below the boundary, except
@@ -222,9 +222,10 @@ def refuse_support_only(before: Before, *, new_status: str, new_age: Any, new_bi
             if old_born is not None:
                 if boundary < _plus_years(old_born, years):
                     raise HTTPException(403, SUPPORT_ONLY)   # sooner than the old date's: a minor made older
-            elif not (before.first_recording and not before.dated):
-                # No old date: refused, except on a first recording no linked record dates (the lead's review of
-                # #1512): nothing was set to move, so a true 17-and-a-half year old's first date is recorded.
+            elif not (first_recording_exception and before.first_recording and not before.dated):
+                # No old date: refused. Support alone (first_recording_exception, passed only by support_plan: the
+                # lead's ruling on #1512) is not, on a first recording no linked record dates: nothing was set to move,
+                # so a true 17-and-a-half year old's first date is recorded. The barn keeps the rule above.
                 raise HTTPException(403, SUPPORT_ONLY)
     elif new_age is not None and int(new_age) >= years - 1 and not before.first_recording:
         raise HTTPException(403, SUPPORT_ONLY)   # an age alone can't place the birthday: it may be within the year
@@ -326,7 +327,8 @@ def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reaso
             before = Before(p_band, p_date, before.first_recording,
                             before.dated or bool(_readable(profile.get("birthdate"))))
     try:
-        refuse_support_only(before, new_status=status, new_age=None, new_birthdate=raw, today=today)
+        refuse_support_only(before, new_status=status, new_age=None, new_birthdate=raw, today=today,
+                            first_recording_exception=True)
         loosens = False
     except HTTPException:
         loosens = True
@@ -339,11 +341,15 @@ def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reaso
     profile_change = None
     if with_profile:
         to_adult_profile = is_minor(before.band) and status == MINOR_STATUS_ADULT
-        # Moved to adult: the profile's band is left for the coming-of-age step (core.birthdate_corrections.come_of_age,
-        # run by the route), which honours a guardian's choice to continue (FF-04-R013), as the account route does.
+        # Moved to adult: the profile keeps its old effective band until the coming-of-age step
+        # (core.birthdate_corrections.come_of_age_profiles, run by the route) sets adult, honouring a guardian's choice
+        # to continue (FF-04-R013), as the account route does. Stored beside the adult date, that band keeps the
+        # fail-closed reading (minor_safety.minor_status_for_student) a minor, so no lazy release
+        # (release_adult_guardian_links, on every guardian read) ends the links while the step waits (the lead's
+        # reviewer on #1512).
         p_set: Dict[str, Any] = {"birthdate": raw, SUPPORT_SET_FIELD: raw,
                                  "updated_at": datetime.now(timezone.utc).isoformat(),
-                                 **({} if to_adult_profile else {"minor_status": status})}
+                                 "minor_status": record_band(profile, today=today) if to_adult_profile else status}
         p_unset: Dict[str, Any] = {}
         if status == MINOR_STATUS_UNDER_13:
             p_set[AGE_BASIS_FIELD] = AGE_BASIS_BIRTHDATE   # as support's account route writes an under-13 date
@@ -390,6 +396,34 @@ async def apply_support(db, rider: Dict[str, Any], change: Dict[str, Any]) -> bo
     return True
 
 
+# On a profile a support correction moved to adult while another record the age readers consult stays stricter (or
+# could not be read): {"rider_id", "since", "stricter"}. adulthood.sweep leaves such a profile until those records agree
+# (still_waits); the coming-of-age step removes it when it runs (the lead's reviewer on #1512).
+WAITS_FIELD = "adulthood_waits_for"
+
+
+def mark_waiting(change: Dict[str, Any], rider_id: str, stricter: Any) -> None:
+    """Add the waiting mark to the corrected profile's write, so it lands in the same transaction as the date."""
+    if change.get("profile"):
+        change["profile"]["ops"]["$set"][WAITS_FIELD] = {
+            "rider_id": rider_id, "since": datetime.now(timezone.utc).isoformat(),
+            "stricter": stricter if isinstance(stricter, str) else [dict(r) for r in stricter]}
+
+
+async def still_waits(db, profile: Dict[str, Any]) -> bool:
+    """Whether a profile carrying the waiting mark must still wait: its rider row still has a linked record stricter
+    than adult, or that can't be read (fail closed). A rider row that is gone leaves nothing to wait for."""
+    mark = profile.get(WAITS_FIELD) or {}
+    try:
+        rider = await db.riders.find_one({"id": str(mark.get("rider_id") or "")}, {"_id": 0})
+        if not rider:
+            return False
+        return bool(await records_that_disagree(db, rider, MINOR_STATUS_ADULT, skip_profile_ids=(profile.get("id"),)))
+    except Exception:
+        logger.exception("the records a waiting profile %s follows could not be read", profile.get("id"))
+        return True
+
+
 async def records_that_disagree(db, rider_after: Dict[str, Any], new_status: str, *,
                                 skip_profile_ids: tuple = ()) -> List[Dict[str, Any]]:
     """The linked records (profiles and accounts) that, read now, hold a STRICTER band than the new one: the age readers
@@ -409,7 +443,7 @@ async def records_that_disagree(db, rider_after: Dict[str, Any], new_status: str
 
 async def tell_after_support(db, rider: Dict[str, Any], change: Dict[str, Any], *, before: Before,
                              guardians_before: Optional[List[str]], corrected_by: Dict[str, Any],
-                             disagree: bool = False) -> Dict[str, Any]:
+                             disagree: bool = False, released: Optional[set] = None) -> Dict[str, Any]:
     """When the rider is a minor before or after: every guardian who may be told, before or after the change, gets one
     notice (no link, the new band, never the old date). A counts-only audit row records it; a failed guardian read is
     recorded as failed. Awaited, as support's account route does."""
@@ -417,14 +451,16 @@ async def tell_after_support(db, rider: Dict[str, Any], change: Dict[str, Any], 
     after_row = {**rider, **change["update"]}
     if not (is_minor(before.band) or is_minor(change.get("old_band")) or is_minor(change["minor_status"])):
         return {"guardians": 0, "told": 0}
-    told, failed, after = 0, guardians_before is None, []
+    told, failed, after, second_read = 0, guardians_before is None, [], True
     guardians_before = guardians_before or []   # None: the read just after the write failed (told nobody from it)
     try:
         after = await guardians_for_rider(db, after_row)
-    except Exception:   # the guardians read before the change are still told
-        failed = True
+    except Exception:   # the guardians read just after the write are still told
+        failed, second_read = True, False
         logger.exception("support's rider age correction: guardians of %s after the change not read", rider.get("id"))
-    guardians = list(dict.fromkeys([*guardians_before, *after]))
+    from core.birthdate_corrections import join_guardian_reads
+    guardians = join_guardian_reads(guardians_before, after, released or set()) if second_read \
+        else list(dict.fromkeys(guardians_before))
     # Those read before the change are checked again for withholding now (CodeRabbit on #1512): a protected report
     # opened during the correction withholds them. If that read fails, no guardian is told (fail closed); the counts
     # row says failed.
