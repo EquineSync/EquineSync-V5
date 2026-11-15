@@ -902,6 +902,7 @@ def test_a_plan_stored_while_stripe_was_read_is_not_handed_an_open_checkout_with
     ({"status": "canceled"}, False), ({"status": "unpaid"}, False), ({"status": "incomplete_expired"}, False),
     ({"status": "incomplete"}, False), ({"status": "paused"}, False),
     ({"status": "active", "billing_provider": "comped", "stripe_subscription_id": None}, False),   # nobody is billed for it
+    ({"status": "active", "billing_provider": "comped"}, False),         # nor for a comp whose row carries a Stripe id
     ({"status": "active", "plan_tier_code": "free"}, False),
 ], ids=lambda value: " ".join(f"{k}={v}" for k, v in value.items()) if isinstance(value, dict) else None)
 def test_which_plans_count_as_in_force(monkeypatch, state, in_force):
