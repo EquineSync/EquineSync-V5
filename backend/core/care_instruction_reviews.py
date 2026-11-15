@@ -299,23 +299,39 @@ def _needs_this_stay(horse: Mapping[str, Any]) -> Dict[str, Any]:
     return {**_scope(horse), **({"opened_at": {"$gte": arrived}} if isinstance(arrived, str) and arrived else {})}
 
 
-async def _unread_urgent_workers(db, horse: Mapping[str, Any], version: int, session=None) -> List[str]:
-    """Workers Care would hold for an urgent change on this horse in its current stay, now or at the next settle: an
-    urgent need up to ``version`` (the current one), open (not yet superseded: record_change's supersede is not
-    transactional, and after_write never raises) or superseded, that they have reviewed neither at its version nor at
-    any later one. A need closed as unassigned does not count. Reads only."""
+async def _unread_urgent(db, horse: Mapping[str, Any], version: int, *, below: bool = False,
+                         session=None) -> Dict[str, Optional[str]]:
+    """{worker: when the urgency began}: workers with an urgent need on this horse in its current stay, up to
+    ``version`` (below it, with ``below``), open (not yet superseded: record_change's supersede is not transactional,
+    and after_write never raises) or superseded, that they have reviewed neither at its version nor at any later one.
+    A need closed as unassigned does not count. Reads only. The one predicate for "this worker has an urgent change
+    they have not read": the carry (``_carriers``) and the merge's tick (``urgent_change_held``) both read it."""
     stay = _needs_this_stay(horse)
     urgent = await db[REVIEWS].find(
-        {**stay, "status": {"$in": [OPEN, SUPERSEDED]}, "urgent": True, "version": {"$lte": version}},
-        {"_id": 0, "worker_id": 1, "version": 1}, session=session).to_list(None)
+        {**stay, "status": {"$in": [OPEN, SUPERSEDED]}, "urgent": True,
+         "version": {"$lt" if below else "$lte": version}},
+        {"_id": 0, "worker_id": 1, "version": 1, "urgent_since": 1}, session=session).to_list(None)
     if not urgent:
-        return []
+        return {}
     reviewed: Dict[str, int] = {}
     for r in await db[REVIEWS].find(
             {**stay, "status": REVIEWED, "worker_id": {"$in": sorted({u["worker_id"] for u in urgent})}},
             {"_id": 0, "worker_id": 1, "version": 1}, session=session).to_list(None):
         reviewed[r["worker_id"]] = max(reviewed.get(r["worker_id"], 0), r["version"])
-    return sorted({u["worker_id"] for u in urgent if reviewed.get(u["worker_id"], 0) < u["version"]})
+    out: Dict[str, Optional[str]] = {}
+    for u in urgent:
+        if reviewed.get(u["worker_id"], 0) >= u["version"]:
+            continue
+        since, prior = u.get("urgent_since"), out.get(u["worker_id"])
+        out[u["worker_id"]] = min(x for x in (since, prior) if x) if (since or prior) else None
+    return out
+
+
+async def _unread_urgent_workers(db, horse: Mapping[str, Any], version: int, session=None) -> List[str]:
+    """Workers Care would hold for an urgent change on this horse in its current stay, now or at the next settle
+    (``_unread_urgent`` up to ``version``, the current one). True of the next settle since the carry reads the same
+    predicate. Reads only."""
+    return sorted(await _unread_urgent(db, horse, version, session=session))
 
 
 async def urgent_change_held(db, horse: Mapping[str, Any], session=None) -> Optional[Dict[str, Any]]:
@@ -374,14 +390,12 @@ async def _supersede_stale(db, horse: Mapping[str, Any], version: int, at: str) 
 
 
 async def _carriers(db, horse: Mapping[str, Any], version: int) -> Dict[str, Optional[str]]:
-    """Workers whose urgent need was superseded unread by ``version``, with when that urgency began."""
-    out: Dict[str, Optional[str]] = {}
-    async for r in db[REVIEWS].find({**_scope(horse), "status": SUPERSEDED, "superseded_by_version": version,
-                                     "urgent": True}, {"_id": 0, "worker_id": 1, "urgent_since": 1}):
-        since = r.get("urgent_since")
-        prior = out.get(r["worker_id"], since)
-        out[r["worker_id"]] = min(x for x in (since, prior) if x) if (since or prior) else None
-    return out
+    """Workers with an urgent change below ``version`` they have not read, with when that urgency began: every
+    superseded (or not yet superseded) urgent need of theirs in the stay that they reviewed neither at its version nor
+    later, not only one superseded by ``version`` itself. So a worker off the horse's work for the whole of an
+    intermediate version keeps the carry (the lead, 13 Nov 2026). The one predicate the merge's urgent_change_held
+    reads too (``_unread_urgent``), so the two never drift."""
+    return await _unread_urgent(db, horse, version, below=True)
 
 
 async def _apply_carry(db, horse: Mapping[str, Any], version: int) -> None:

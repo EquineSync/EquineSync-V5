@@ -111,3 +111,49 @@ def test_off_the_work_for_a_whole_routine_version_still_carries_the_unread_urgen
     status, body = as_(db, "groom_k", "post", "/api/care/instruction-reviews/horses/h_k/review", json={"version": 3})
     assert status == 200, body
     assert complete(client, "groom_k", "t_k", "carry-done-0002").status_code == 200
+
+
+def _off_for_v2(client, db):
+    """v1 urgent and unread; v2 routine while the groom is off the work; back on. Returns v1's urgent_since."""
+    task(db, "t_k", "groom_k")
+    change(client, "none", urgent=True)
+    since = need(db, "groom_k", 1)["urgent_since"]
+    db.tasks.update_one({"id": "t_k"}, {"$set": {"status": "cancelled"}})
+    change(client, "1 qt", urgent=False)
+    db.tasks.update_one({"id": "t_k"}, {"$set": {"status": "scheduled"}})
+    return since
+
+
+def test_the_carried_hold_keeps_when_the_unread_urgency_began(client, on, db):
+    since = _off_for_v2(client, db)
+    change(client, "1.5 qt", urgent=False)
+    assert need(db, "groom_k", 3)["urgent_since"] == since
+
+
+def test_a_later_review_ends_the_carry(client, on, db):
+    _off_for_v2(client, db)
+    status, body = as_(db, "groom_k", "get", "/api/care/instruction-reviews/mine")   # opens their v2 need, carried
+    assert status == 200 and need(db, "groom_k", 2)["urgent"] is True
+    status, body = as_(db, "groom_k", "post", "/api/care/instruction-reviews/horses/h_k/review", json={"version": 2})
+    assert status == 200, body                                     # reading v2 shows v1 too
+    change(client, "1.5 qt", urgent=False)
+    assert need(db, "groom_k", 3)["urgent"] is False               # nothing unread is carried
+
+
+def test_a_need_closed_as_unassigned_never_carries(client, on, db):
+    task(db, "t_k", "groom_k")
+    change(client, "none", urgent=True)
+    db.tasks.update_one({"id": "t_k"}, {"$set": {"status": "cancelled"}})
+    as_(db, "mgr_k", "get", "/api/care/instruction-reviews/horses/h_k")   # a read settles: v1 closes as unassigned
+    assert need(db, "groom_k", 1)["status"] == "unassigned"
+    change(client, "1 qt", urgent=False)
+    db.tasks.update_one({"id": "t_k"}, {"$set": {"status": "scheduled"}})
+    change(client, "1.5 qt", urgent=False)
+    assert need(db, "groom_k", 3)["urgent"] is False
+
+
+def test_an_earlier_stays_unread_urgent_need_never_carries_into_this_stay(client, on, db):
+    _off_for_v2(client, db)
+    db.horses.update_one({"id": "h_k"}, {"$set": {"moved_at": at()}})   # it left and came back, just now
+    change(client, "1.5 qt", urgent=False)
+    assert need(db, "groom_k", 3)["urgent"] is False
