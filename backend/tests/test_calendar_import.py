@@ -369,7 +369,56 @@ def test_a_utc_series_ending_before_the_clocks_change_is_ready(client, db):
     assert (row["status"], row["weekly"]["start_time"], row["weekly"]["ends_on"]) == ("ready", "11:00", "2099-03-02")
 
 
-@pytest.mark.parametrize("length", ["P", "-P", "PT", "P1DT", "PT1X", "-PT15M", "PT0M"])
+def test_a_lesson_a_substitute_took_over_is_theirs(client, db):
+    db.lessons.insert_one({"id": "l1", "barn_id": BARN, "rider_id": "r_ada", "substitute_rider_id": "r_bea",
+                           "trainer_id": "trainer_cal", "start_time": "2099-01-05T22:00:00+00:00"})
+    assert one(client, cal(ev("u1", "Lesson Bea Smith", "20990105T160000")))["status"] == "already_here"
+    assert one(client, cal(ev("u2", "Lesson Ada Lovelace", "20990105T160000")))["status"] == "ready"
+
+
+def test_extra_dates_added_to_an_event_are_held(client, db):
+    row = one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000", "RDATE;TZID=America/Chicago:20990112T160000")))
+    assert row["status"] == "held" and "RDATE" in row["reasons"][0]
+
+
+def test_a_hold_covering_part_of_the_series_is_held_not_already_here(client, db):
+    db.lesson_openings.insert_one({"id": "lop1", "barn_id": BARN, "trainer_user_id": "trainer_cal", "status": "active",
+                                   "weekday": 0, "start": "17:00"})
+    db.lesson_standing_commitments.insert_one({"id": "lsc1", "barn_id": BARN, "opening_id": "lop1", "rider_id": "r_bea",
+                                               "status": "active", "starts_on": "2099-01-05", "ends_on": "2099-01-11"})
+    row = one(client, cal(ev("u1", "Bea Smith lesson", "20990105T170000", "RRULE:FREQ=WEEKLY;UNTIL=20990223T230000Z")))
+    assert row["status"] == "held" and "only part of the series" in row["reasons"][0]
+
+
+def test_every_skipped_week_is_listed_and_an_unreadable_one_is_flagged(client, db):
+    row = one(client, cal(ev("u1", "Bea Smith lesson", "20990105T170000", "RRULE:FREQ=WEEKLY",
+                             "EXDATE;TZID=America/Chicago:20990112T170000,20990119T170000,20990126T170000,20990202T170000",
+                             "EXDATE:not-a-date")))
+    assert row["skipped_weeks"] == ["2099-01-12", "2099-01-19", "2099-01-26", "2099-02-02"]
+    assert "2099-02-02" in row["reasons"][0] and row["reasons"][1].startswith("The calendar skips weeks of this series that")
+
+
+def test_a_manager_removed_from_a_horse_doesnt_see_it_through_another_trainer(client, db):
+    from core import horse_ledger_grants as hlg
+    db.horses.update_one({"id": "h_apple"}, {"$set": {"owner_id": "someone", hlg.REMOVED_FIELD: ["manager_cal"]}})
+    row = one(client, cal(ev("p1", "Schooling Apple", past_stamp(3))), user="manager_cal", trainer_user_id="trainer_two")
+    assert row["horse_id"] is None and row["horses"] == []
+
+
+def test_until_on_the_clocks_back_night_keeps_the_repeated_hours_lesson(client, db):
+    # 01:45 Chicago on Sunday 1 Nov 2099 comes round twice; RFC 5545 takes the first (CDT, 06:45Z), before UNTIL 07:30Z.
+    row = one(client, cal(ev("u1", "Bea Smith lesson", "20991025T014500", "RRULE:FREQ=WEEKLY;UNTIL=20991101T073000Z")))
+    assert row["weekly"]["ends_on"] == "2099-11-01"
+
+
+def test_a_multi_day_series_with_one_day_moved_by_the_clocks_is_held(client, db):
+    # Mondays and Sundays at 17:00 UTC: Monday 2 Mar is 11:00 in Chicago, Sunday 8 Mar (clocks forward) is 12:00.
+    row = rows(client, cal(ev("u1", "Bea Smith lesson", "20990302T170000Z",
+                              "RRULE:FREQ=WEEKLY;BYDAY=MO,SU;UNTIL=20990308T170000Z")))[0]
+    assert row["status"] == "held" and "moves when the clocks change" in row["reasons"][0]
+
+
+@pytest.mark.parametrize("length", ["P", "-P", "PT", "P1DT", "PT1X", "-PT15M", "PT0M", ""])
 def test_a_length_naming_nothing_is_held(client, db, length):
     row = one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000", f"DURATION:{length}")))
     assert (row["status"], row["reasons"]) == ("held", ["Its length can't be read."])
