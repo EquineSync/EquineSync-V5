@@ -105,6 +105,32 @@ def _limited(entry: Dict[str, Any]) -> Dict[str, Any]:
     return {**entry, "person": shown, "source_record": entry["source_record"].split(":", 1)[0]}
 
 
+def _recorded_role(entry: Dict[str, Any]) -> Optional[str]:
+    """The role the source record gives the person here, never their home role (the lead, 15 Nov 2026, with the move
+    gap): owner for an owner, trainer for the assigned trainer, the role a removal records, lessee for a lease, and a
+    provider assignment's category. A ledger grant records none."""
+    source = entry["source_record"]
+    if entry["type"] == "owner":
+        return "owner_record" if (entry.get("person") or {}).get("role") == "owner_record" else "owner"
+    if source.endswith(":trainer"):
+        return "trainer"
+    if source.startswith(("custodian_removal:", "provider_assignment:")):
+        return next(iter(entry.get("scope") or []), None)
+    return "lessee" if entry["type"] == "lessee" else None
+
+
+def _as_recorded(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """For a full reader who does not act as the owner: each person without an account id, and with the role their
+    record gives them here. The horse's own barn stays as it is (it is the barn, not a person)."""
+    out = []
+    for e in entries:
+        if e["source_record"].startswith("barn:"):
+            out.append(e)
+            continue
+        out.append({**e, "person": {**(e.get("person") or {}), "id": None, "role": _recorded_role(e)}})
+    return out
+
+
 def _limited_view(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """What a reader who does not act sees: current and pending entries only, each limited. (Past owners are
     also never gathered for them; each rule holds on its own.)"""
@@ -112,7 +138,7 @@ def _limited_view(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool = True,
-                        viewer_id: Optional[str] = None) -> List[Dict[str, Any]]:
+                        viewer_id: Optional[str] = None, acts_as_owner: bool = True) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     hid = horse["id"]
 
@@ -192,7 +218,12 @@ async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool 
                     # As custodian_role_of: an assigned trainer acts only with a trainer account.
                     "authority": list(TRAINER_AUTHORITY) if (trainer.get("role") or "") == "trainer" else []})
     for r in removals:
-        out.append({"type": "custodian", "person": _person(people, r.get("target_user_id")), "status": HISTORICAL,
+        # The move gap (the lead, 15 Nov 2026): a removal another barn wrote names nobody to a reader who does not
+        # act as the owner; its role and date stay.
+        hidden = not acts_as_owner and hlg.written_elsewhere(r, horse)
+        person = {"id": None, "name": None, "role": None, "withheld": "removed at another barn"} if hidden \
+            else _person(people, r.get("target_user_id"))
+        out.append({"type": "custodian", "person": person, "status": HISTORICAL,
                     "since": None, "until": r.get("effective_at") or r.get("approved_at"),
                     "scope": [r.get("target_role") or "custodian"],
                     "source_record": f"custodian_removal:{r.get('id')}", "authority": []})
@@ -242,4 +273,4 @@ async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool 
             "source_record": f"provider_assignment:{a.get('id')}",
             "authority": list(READ_AUTHORITY) if current else [],
         })
-    return out
+    return out if acts_as_owner else _as_recorded(out)

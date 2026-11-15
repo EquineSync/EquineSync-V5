@@ -267,7 +267,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The whole roster for whoever acts as the owner and the grantor roles here; other owner-side readers
         # (a paying-account link, a guardian, a minor owner) see owners and custodians only (lead, under C27).
         full = owner or (here and hlg.may_view(user, horse, owner=False))
-        items = await rel.relationships(db, horse, now=now, full=full, viewer_id=user.get("id"))
+        items = await rel.relationships(db, horse, now=now, full=full, viewer_id=user.get("id"), acts_as_owner=owner)
         return {"horse_id": horse_id, "generated_at": now.isoformat(), "items": items, "count": len(items),
                 "notice": "Seeing a relationship gives no authority; every action is checked when it is taken."}
 
