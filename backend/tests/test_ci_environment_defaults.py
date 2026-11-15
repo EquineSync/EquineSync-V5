@@ -139,3 +139,14 @@ def test_every_loop_that_writes_an_audit_row_is_off_in_tests():
             assert value in (None, "false"), job.switch
     for loop, (switch, feature) in FEATURE_GATED_AUDIT_LOOPS.items():
         assert feature not in conftest.TEST_ENV_DEFAULTS.get(switch, ""), (loop, switch)
+
+
+def test_the_horse_merge_sweep_is_off_in_tests():
+    """Merge-run tests drive a run themselves through /continue. The app's background sweep, booted once per session,
+    would claim the same run every minute while a test has merge_moves_records on, and the test's own calls would
+    read it unworked: a gate failure on run 43517246616 (13 Nov 2026). Tests that need a sweep call it directly."""
+    from core import background_jobs
+
+    switch = {job.loop: job.switch for job in background_jobs.JOBS}["_horse_merge_sweep_loop"]
+    assert switch == "DISABLE_HORSE_MERGE_SWEEP"
+    assert conftest.TEST_ENV_DEFAULTS[switch] == "true"

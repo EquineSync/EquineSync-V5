@@ -6,6 +6,7 @@ import { Logo } from "../components/Logo";
 import { api } from "../lib/api";
 import { resolveLoginReturnPath } from "../lib/roleLanding";
 import { GUARDIAN_MANAGED_MESSAGE } from "../lib/guardianManaged";
+import { BRAND_FOOTLINE, SIGN_IN_PANEL } from "../lib/landingContent";
 import { recentLinkSentence, tooManyMessage } from "../lib/tooManyRequests";
 
 export default function Login() {
@@ -99,15 +100,13 @@ export default function Login() {
         <div className="relative z-10 h-full min-w-0 flex flex-col justify-between gap-8 p-8 xl:p-12 text-white [overflow-wrap:anywhere]">
           <div className="es-logo-frame"><Logo onNavy /></div>
           <div className="min-w-0 max-w-md">
-            <div className="es-label text-equine-icyLight mb-5">An operating system for the modern barn</div>
+            <div className="es-label text-equine-icyLight mb-5">{SIGN_IN_PANEL.eyebrow}</div>
             <h2 className="es-display text-white">
-              Quiet precision.<br/>Operational mastery.
+              {SIGN_IN_PANEL.title[0]}<em className="es-hero-accent">{SIGN_IN_PANEL.title[1]}</em>{SIGN_IN_PANEL.title[2]}
             </h2>
-            <p className="es-body mt-6 text-white/85 leading-relaxed">
-              EquineSync unites horse care, training, billing, and owner communication in one polished operating layer built for elite show barns, rehab facilities, and private equestrian operations.
-            </p>
+            <p className="es-body mt-6 text-white/85 leading-relaxed">{SIGN_IN_PANEL.body}</p>
           </div>
-          <div className="es-label text-equine-icyLight">© <span className="normal-case">EquineSync</span> · Crafted for elite equestrian operations</div>
+          <div className="es-label text-equine-icyLight">© <span className="normal-case">EquineSync</span> · {BRAND_FOOTLINE}</div>
         </div>
       </div>
 

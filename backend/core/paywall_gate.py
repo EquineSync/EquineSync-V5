@@ -46,8 +46,9 @@ from core.store_subscriptions import is_active
 
 DISABLE_ENV = "PAYWALL_GATE_DISABLED"
 STATUS_CODE = 402
-DETAIL = {"code": "payment_required",
-          "message": "Add a payment method to start using EquineSync. Your plan's free trial starts once you do."}
+# No promise of a free trial here: an account that has had a subscription before gets none (trial_days_for), and
+# these words reach every refused request. The pay button says what its own Checkout carries.
+DETAIL = {"code": "payment_required", "message": "Add a payment method to start using EquineSync."}
 
 # The paid self-serve owner plans this gate covers: the plan every public horse-owner sign-up now records (the one it
 # names, or DEFAULT_OWNER_PLAN when it names none; naming "free" is refused). An account recorded on "free" is not

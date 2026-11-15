@@ -127,5 +127,6 @@ test("turnout: a retained move opened from recovery is held too, before anything
   });
   await act(async () => { render(<MemoryRouter initialEntries={[`/turnout?recoverTask=out&recoverSource=${"a".repeat(64)}`]}><Turnout /></MemoryRouter>); });
   expect(await screen.findByTestId("turnout-recovery-entry")).toBeInTheDocument();
-  expect(await screen.findByTestId("turnout-held-out")).toHaveTextContent("Review the change before saving the move");
+  expect(await screen.findByTestId("turnout-held-out")).toHaveTextContent(
+    "An urgent care change you have not reviewed yet covers this task. Review it before you mark the task done. An exception can still be saved.");
 });

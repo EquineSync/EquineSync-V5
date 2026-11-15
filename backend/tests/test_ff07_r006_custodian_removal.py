@@ -313,3 +313,55 @@ def test_an_owner_who_asks_is_not_told_their_own_request_but_a_co_owner_is(_quie
     _requested(db, by=fd27.OWNER)
     asked = {n["user_id"] for n in db.notifications.rows if n.get("event_type") == "custodian_removal.requested"}
     assert asked == {fd27.DEP_OWNER["id"]}
+
+
+
+def _listed_removal(db, rid):
+    listing = fd27._client(db, fd27.OWNER).get("/api/horses/h-bella/ledger-access")
+    assert listing.status_code == 200, listing.text
+    return listing, next(r for r in listing.json()["custodian_removals"] if r["id"] == rid)
+
+
+def test_a_named_target_shows_the_role_held_here_never_their_home_role():
+    """The lead, 15 Nov: Gale is a groom at barn-9 and a manager here by membership. The listing names her with the
+    role the request records (target_role), never her home role, and nothing names barn-9."""
+    db = fd27._db()
+    _guest_manager(db)
+    row = _requested(db, target="guest-1")
+    listing, shown = _listed_removal(db, row["id"])
+    assert shown["target"] == {"full_name": "Gale", "role": "barn_manager"}
+    assert "groom" not in str(shown["target"]) and "barn-9" not in listing.text
+
+
+def test_a_named_successor_shows_the_role_held_here_never_their_home_role():
+    db = fd27._db()
+    _guest_manager(db)
+    row = _requested(db)
+    assert _approve(db, row["id"], successor_user_id="guest-1").status_code == 200
+    listing, shown = _listed_removal(db, row["id"])
+    assert shown["successor"] == {"full_name": "Gale", "role": "barn_manager"}
+    assert "barn-9" not in listing.text
+
+
+def test_a_named_person_whose_row_records_no_role_shows_the_name_alone():
+    db = fd27._db()
+    _guest_manager(db)
+    row = _requested(db, target="guest-1")
+    stored = next(x for x in db.custodian_removal_requests.rows if x["id"] == row["id"])
+    stored["target_role"] = None
+    _, shown = _listed_removal(db, row["id"])
+    assert shown["target"] == {"full_name": "Gale"}
+
+
+def test_a_grantee_is_named_with_no_role_in_the_listing_and_the_impact():
+    """A grant row records no role for its grantee (only the grant's category), so a grantee is named alone,
+    never with their home role (Vic is a veterinarian at barn-2)."""
+    db = fd27._db()
+    granted = fd27._grant(db, fd27.TRAINER, user_id="vet-1")
+    assert granted.status_code == 200, granted.text
+    listing = fd27._client(db, fd27.OWNER).get("/api/horses/h-bella/ledger-access")
+    grant = next(g for g in listing.json()["items"] if g.get("grantee"))
+    assert grant["grantee"] == {"full_name": "Vic"} and "barn-2" not in listing.text
+    row = _requested(db)
+    impact = _impact(db, row["id"]).json()
+    assert [g["grantee"] for g in impact["issued_grants"]] == [{"full_name": "Vic"}]

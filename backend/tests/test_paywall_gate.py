@@ -544,6 +544,13 @@ def test_a_gated_owner_can_delete_their_account(client, isolated_app_database, m
     assert again.status_code in (401, 403), again.text
 
 
+def test_the_refusal_promises_no_free_trial():
+    """Lead, 13 Nov 2026: an account that has had a subscription before gets no trial (routes/subscriptions
+    trial_days_for), and these words reach every refused request, so they make no promise about one."""
+    assert gate.DETAIL["code"] == "payment_required"
+    assert "trial" not in gate.DETAIL["message"].lower() and "free" not in gate.DETAIL["message"].lower()
+
+
 def test_the_your_data_page_is_one_an_unpaid_owner_can_reach():
     """The page App.js mounts for deletion sits under a path the payment gate lets through, and Settings (where the
     legal page sends people: "Settings, Your data, Delete account") and the unpaid owner's subscription page link to it."""
