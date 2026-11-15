@@ -903,9 +903,20 @@ def _list_field(step: str) -> str:
     return _PERSONAL_LIST_FIELDS.get(step, "owner_user_id")
 
 
+async def _remove_share_mark(db, uid: str) -> None:
+    """Founder 21m: on the user row, invited_by_id set by a share that came before the account (invited_via_grant_id
+    marks it) is part of how the provider was brought in, so it goes with them; one an invitation set stays. Run after
+    the tombstone (in the provider_brought_in step, and by finish_removals_of_deleted_accounts): core/provider_brought_in
+    writes a mark only onto an account that isn't deleted, so a mark that lands while the account is being deleted is
+    removed here or never written."""
+    await db.users.update_many({"id": uid, "invited_via_grant_id": {"$exists": True}},
+                               {"$unset": {"invited_by_id": "", "invited_via_grant_id": ""}})
+
+
 async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
     """Finish the removals a deletion could not complete: the tack list and recurring orders (B7 phases 1 and 4), saved
-    report settings (FF-37-R002), how owners and barns brought a provider in (founder 21m, by provider_user_id), all
+    report settings (FF-37-R002), how owners and barns brought a provider in (founder 21m, by provider_user_id, and a
+    share's mark on the user row), all
     personal data with no ledger role, and the Gmail connection
     (revoke_gmail_of_deleted_accounts). Selected: any deleted account that still owns tack items, recurring orders or
     report settings, whether or not its deletion recorded the step,
@@ -924,6 +935,10 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
                                      "deletion_cleanup_incomplete": {"$in": list(_PERSONAL_LIST_STEPS)}},
                                     {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1}):
         due.setdefault(user["id"], set()).update(set(user["deletion_cleanup_incomplete"]) & set(_PERSONAL_LIST_STEPS))
+    # A share's mark still on a deleted account's row (its step failed, or the deletion stopped short) is finished too.
+    async for user in db.users.find({"account_status": "deleted", "invited_via_grant_id": {"$exists": True}},
+                                    {"_id": 0, "id": 1}):
+        due.setdefault(user["id"], set()).add(PROVIDER_BROUGHT_IN_STEP)
     # 21f: a deleted account a legal hold covers keeps these rows until the hold is lifted (HoldsUnreadable: none go).
     held = await held_account_ids(db, due, collections=_PERSONAL_LIST_STEPS.values())
     for uid in held:
@@ -937,6 +952,8 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
                 try:
                     result = await db[_PERSONAL_LIST_STEPS[step]].delete_many({_list_field(step): uid})
                     counts["removed"] += int(getattr(result, "deleted_count", 0) or 0)
+                    if step == PROVIDER_BROUGHT_IN_STEP:
+                        await _remove_share_mark(db, uid)
                     await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": step}})
                 except Exception:
                     logger.exception("account deletion: %s for %s not finished", step, uid)
@@ -1193,12 +1210,6 @@ async def anonymize_and_deactivate_user(
             "$unset": {"provider_brought_in": ""},
         },
     )
-    # On the user row, invited_by_id set by a share that came before the account (invited_via_grant_id marks it) is
-    # part of that record, so it goes too; one an invitation set stays. This runs after the tombstone, and
-    # core/provider_brought_in writes a mark only onto an account that isn't deleted, so a mark that lands while the
-    # account is being deleted is removed here or never written.
-    await db.users.update_many({"id": uid, "invited_via_grant_id": {"$exists": True}},
-                               {"$unset": {"invited_by_id": "", "invited_via_grant_id": ""}})
     await db.guardian_links.update_many(
         # "continuing": a guardian kept on past a rider's adulthood (FF-04-R013).
         {"guardian_user_id": uid, "status": {"$in": [GUARDIAN_LINK_ACTIVE, "continuing"]}},
@@ -1309,6 +1320,7 @@ async def anonymize_and_deactivate_user(
         # provider's own and goes with them. Rows naming this person as the one who brought someone else in
         # (by_user_id) stay with that provider, as history of the share, like the grants the person gave.
         await db.provider_brought_in_records.delete_many({"provider_user_id": uid})
+        await _remove_share_mark(db, uid)   # after the tombstone (above), so a racing mark is removed or refused
     await _step(PROVIDER_BROUGHT_IN_STEP, _provider_brought_in)  # finish_removals_of_deleted_accounts finishes it
 
     async def _gmail():

@@ -413,3 +413,56 @@ def test_a_share_mark_that_lands_while_the_account_is_deleted_goes_too(monkeypat
         assert row["account_status"] == "deleted"
         assert "invited_by_id" not in row and "invited_via_grant_id" not in row
     run_db(check)
+
+
+def test_a_failed_mark_removal_stops_nothing_else_and_the_sweep_finishes_it(monkeypatch):
+    """When removing a share's mark fails, the deletion still ends what follows (the provider_brought_in step is
+    recorded as not ended, the later steps run), and the hourly sweep removes the mark (independent review on #1536)."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+
+    async def quiet(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", quiet)
+
+    async def no_purge(db_, user_id, *, at):
+        return {}
+    monkeypatch.setattr("core.rider_health.purge_for_account", no_purge)
+    real = AsyncIOMotorCollection.update_many
+
+    async def mark_removal_fails(self, filt, update, *a, **k):
+        if self.name == "users" and "invited_via_grant_id" in filt:
+            raise RuntimeError("synthetic database failure")
+        return await real(self, filt, update, *a, **k)
+
+    async def check(db):
+        user = await _deleted_person(db, "dp-fail")
+        await db.users.update_one({"id": "dp-fail"}, {"$set": {"invited_by_id": "owner_x",
+                                                              "invited_via_grant_id": "hlg_fail"}})
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_many", mark_removal_fails)
+        await al.anonymize_and_deactivate_user(db, user, performed_by=user)
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_many", real)
+        row = await db.users.find_one({"id": "dp-fail"})
+        assert row["account_status"] == "deleted" and row["invited_via_grant_id"] == "hlg_fail"
+        assert row["deletion_cleanup_incomplete"] == [al.PROVIDER_BROUGHT_IN_STEP]   # every other step ended
+        assert await db.owner_tack_items.count_documents({"owner_user_id": "dp-fail"}) == 0   # a later step ran
+        await al.finish_removals_of_deleted_accounts(db)
+        row = await db.users.find_one({"id": "dp-fail"})
+        assert "invited_by_id" not in row and "invited_via_grant_id" not in row
+        assert al.PROVIDER_BROUGHT_IN_STEP not in (row.get("deletion_cleanup_incomplete") or [])
+    run_db(check)
+
+
+def test_the_sweep_removes_a_share_mark_left_on_a_deleted_account(monkeypatch):
+    """A deleted account whose row still carries a share's mark, with no step recorded as not ended, is still found
+    and finished by the hourly sweep; a live account's mark and an invitation's invited_by_id stay."""
+    async def check(db):
+        await db.users.insert_many([
+            {"id": "dp-left", "account_status": "deleted", "invited_by_id": "owner_x", "invited_via_grant_id": "g1"},
+            {"id": "dp-live", "account_status": "active", "invited_by_id": "owner_y", "invited_via_grant_id": "g2"},
+            {"id": "dp-invite", "account_status": "deleted", "invited_by_id": "manager_z"}])
+        await al.finish_removals_of_deleted_accounts(db)
+        left, live, invite = [await db.users.find_one({"id": i}) for i in ("dp-left", "dp-live", "dp-invite")]
+        assert "invited_by_id" not in left and "invited_via_grant_id" not in left
+        assert live["invited_by_id"] == "owner_y" and live["invited_via_grant_id"] == "g2"
+        assert invite["invited_by_id"] == "manager_z"
+    run_db(check)
