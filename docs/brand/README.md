@@ -52,8 +52,8 @@ founder approved darkening them on 11 Nov 2026, because the app's earlier Smoky 
 
 On the Lilac Atmosphere gradient use mono dark, not on light: the on-light circuit lines are
 3.97:1 on its darker end as vectors, but at screen sizes, where thin lines are smoothed, they
-measure under 2.7:1 there at every horse height from 20 to 64px except 60px (where they land
-on whole pixels). Each gradient runs between two colours whose red, green and blue all move
+measure under 2.7:1 there at every horse height from 20 to 64px except 58 and 60px (where
+they land on whole pixels). Each gradient runs between two colours whose red, green and blue all move
 the same way, so measuring on both ends covers every colour between them.
 
 Don't put a dark-background version on a light background or the other way round, and
