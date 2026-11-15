@@ -1,0 +1,277 @@
+"""C65's urgent hold on recording a dose given (the lead's rulings, 15 Nov 2026).
+
+A worker owed an urgent care-instruction change on a horse can't record its task done until they review it
+(core/care_instruction_reviews.require_reviewed). Two other ways of recording a dose given went around that:
+
+- **Health Care Logs** (the ``medication-logs`` feature module): marking a record "administered", or creating one
+  that way. These records name the horse in free text, so the horse is found by the lead's name rule:
+  - a server-written top-level ``horse_id`` decides;
+  - otherwise the normalised ``horse_name`` is matched against every horse in the barn with that name or barn name,
+    and the worker is held if any of them holds them;
+  - a client ``data.horse_id`` can only add a horse;
+  - a name matching no horse holds nothing. That's a known limit (a typo of a held horse's name slips through), closed
+    by the horse-picker PR that follows.
+- **A held queued dose written on review** (sync conflicts, ``write_incoming`` or ``both_distinct``): barn management
+  writes it as the queued worker's record, so the queued worker's hold applies. The queue time is the device time,
+  judged against the dose's scheduled time the way a task's window is.
+
+Real app and MongoDB; the urgent change goes through the care-plan route. Dates are relative to now."""
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from core import care_instruction_reviews as cir
+from core.auth import create_token
+
+BARN = "barn_med_hold"
+USERS = {"mgr_m": "barn_manager", "groom_m": "groom", "groom_n": "groom"}
+RECORDS = "/api/feature-modules/medication-logs/records"
+DOSE = {"medication_name": "Bute", "dosage": "1 g"}
+
+
+def h(user):
+    return {"Authorization": f"Bearer {create_token(user, USERS[user], BARN)}", "X-Active-Barn": BARN,
+            "Content-Type": "application/json"}
+
+
+def at(**kw):
+    return (datetime.now(timezone.utc) + timedelta(**kw)).isoformat()
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv(cir.ENV, "1")
+    monkeypatch.setattr(cir, "_indexed", set())
+
+
+@pytest.fixture
+def db(isolated_app_database):
+    db = isolated_app_database
+    db.barns.insert_one({"id": BARN, "name": "Medication Hold Barn", "status": "active", "timezone": "America/Denver"})
+    db.users.insert_many([{"id": uid, "email": f"{uid}@example.test", "full_name": uid.title(), "role": role,
+                           "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                           "minor_status": "adult"} for uid, role in USERS.items()])
+    db.horses.insert_many([
+        {"id": "h_comet", "barn_id": BARN, "name": "Comet", "status": "active"},
+        {"id": "h_comet2", "barn_id": BARN, "name": "comet", "status": "active"},   # the same name, another horse
+        {"id": "h_star", "barn_id": BARN, "name": "Star", "barn_name": "Starlight", "status": "active"},
+    ])
+    for horse in ("h_comet", "h_comet2", "h_star"):
+        db.horse_care_profiles.insert_one({"id": f"hcp_{horse}", "horse_id": horse, "barn_id": BARN,
+                                           "feeding": {"grain_feed_type": "Senior", "amount": "2 qt"}})
+    return db
+
+
+def task(db, horse, user="groom_m"):
+    due = at(hours=-1)
+    db.tasks.insert_one({"id": f"t_{horse}_{user}", "tenant_id": "default", "barn_id": BARN, "category": "custom",
+                         "title": "Meds", "linked_horse_ids": [horse], "assignee_user_id": user, "assignee_role": None,
+                         "scheduled_at": due, "window_start": due, "window_end": at(hours=2), "status": "scheduled",
+                         "priority": "standard", "created_at": at(days=-1), "updated_at": at(days=-1)})
+
+
+def change(client, horse, *, urgent=True):
+    r = client.post(f"/api/horse-ledger/{horse}/care-plan-changes", headers=h("mgr_m"),
+                    json={"reason": "Vet: no grain", "urgent": urgent, "sections": {"feeding": {"amount": "none"}}})
+    assert r.status_code == 200, r.text
+    return r.json()["instruction_review"]
+
+
+def review(client, horse, version=1, user="groom_m"):
+    r = client.post(f"/api/care/instruction-reviews/horses/{horse}/review", headers=h(user), json={"version": version})
+    assert r.status_code == 200, r.text
+
+
+def planned(db, name="Comet", **top):
+    record_id = f"hcl_{uuid.uuid4().hex}"
+    db.medication_administration_logs.insert_one({
+        "id": record_id, "barn_id": BARN, "data": {**DOSE, "horse_name": name, "status": "scheduled"},
+        "created_at": at(hours=-2), "updated_at": at(hours=-2), "created_by": "mgr_m", "updated_by": "mgr_m", **top})
+    return record_id
+
+
+def stored(db, record_id):
+    return db.medication_administration_logs.find_one({"id": record_id}, {"_id": 0})
+
+
+def administer(client, record_id, user="groom_m", **data):
+    return client.patch(f"{RECORDS}/{record_id}", headers=h(user), json={"data": {"status": "administered", **data}})
+
+
+def held(response, horses):
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "instruction_review_required", detail
+    assert detail["horse_ids"] == horses
+    assert "Comet" not in detail["message"] and "comet" not in detail["message"]
+
+
+# ---------------- Health Care Logs: "Administered" ----------------
+
+def test_marking_a_planned_dose_administered_meets_the_hold_and_writes_nothing(client, on, db):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    rid = planned(db)
+    before = stored(db, rid)
+    held(administer(client, rid), ["h_comet"])
+    assert stored(db, rid) == before                                         # still a plan: nobody recorded it
+    review(client, "h_comet")
+    done = administer(client, rid)
+    assert done.status_code == 200, done.text
+    assert stored(db, rid)["recorded_by"] == "groom_m"
+
+
+def test_creating_a_dose_already_administered_meets_the_hold_too(client, on, db):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    made = client.post(RECORDS, headers=h("groom_m"), json={"data": {**DOSE, "horse_name": "Comet", "status": "administered"}})
+    held(made, ["h_comet"])
+    assert db.medication_administration_logs.count_documents({}) == 0
+    planned_ok = client.post(RECORDS, headers=h("groom_m"), json={"data": {**DOSE, "horse_name": "Comet", "status": "scheduled"}})
+    assert planned_ok.status_code == 200, planned_ok.text                    # a plan is not a dose given
+
+
+def test_the_name_is_matched_as_the_fence_matches_it(client, on, db):
+    task(db, "h_star")
+    change(client, "h_star")
+    held(administer(client, planned(db, name="  STAR ")), ["h_star"])        # spacing and case
+    held(administer(client, planned(db, name="starlight")), ["h_star"])     # the barn name
+
+
+def test_two_horses_with_the_name_hold_if_either_holds_the_worker(client, on, db):
+    task(db, "h_comet2")
+    change(client, "h_comet2")                                               # the other Comet's urgent change
+    held(administer(client, planned(db, name="Comet")), ["h_comet2"])
+
+
+def test_a_client_horse_id_can_add_a_horse_but_never_take_one_away(client, on, db):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    held(administer(client, planned(db, name="Nobody"), horse_id="h_comet"), ["h_comet"])   # adds
+    held(administer(client, planned(db, name="Comet"), horse_id="h_star"), ["h_comet"])     # can't release
+
+
+def test_a_server_written_horse_id_decides(client, on, db):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    held(administer(client, planned(db, name="Nobody", horse_id="h_comet")), ["h_comet"])
+
+
+def test_a_name_matching_no_horse_holds_nothing_known_limit(client, on, db):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    done = administer(client, planned(db, name="Comett"))                    # a typo: closed by the horse picker
+    assert done.status_code == 200, done.text
+
+
+@pytest.mark.parametrize("outcome", ["missed", "held"])
+def test_a_dose_not_given_is_never_held(client, on, db, outcome):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    rid = planned(db)
+    r = client.patch(f"{RECORDS}/{rid}", headers=h("groom_m"), json={"data": {"status": outcome}})
+    assert r.status_code == 200, r.text
+
+
+def test_correcting_a_missed_dose_to_administered_is_held_but_editing_a_given_dose_is_not(client, on, db):
+    task(db, "h_comet")
+    rid = planned(db)
+    assert client.patch(f"{RECORDS}/{rid}", headers=h("groom_m"), json={"data": {"status": "missed"}}).status_code == 200
+    given = planned(db)
+    assert administer(client, given).status_code == 200                      # before any change: not held
+    change(client, "h_comet")
+    held(client.patch(f"{RECORDS}/{rid}", headers=h("groom_m"),
+                      json={"data": {"status": "administered"}, "reason": "It was given after all"}), ["h_comet"])
+    noted = client.patch(f"{RECORDS}/{given}", headers=h("groom_m"),
+                         json={"data": {"notes": "Given with feed"}, "reason": "Add a note"})
+    assert noted.status_code == 200, noted.text                              # already given: not a new dose
+
+
+def test_the_hold_is_the_recorders_own(client, on, db):
+    task(db, "h_comet")                                                      # groom_m is owed it
+    change(client, "h_comet")
+    done = administer(client, planned(db), user="groom_n")                   # groom_n has nothing owed here
+    assert done.status_code == 200, done.text
+
+
+def test_reviews_off_is_as_before(client, db, monkeypatch):
+    monkeypatch.delenv(cir.ENV, raising=False)
+    task(db, "h_comet")
+    done = administer(client, planned(db))
+    assert done.status_code == 200, done.text
+
+
+# ---------------- a held queued dose written on review ----------------
+
+def _held_dose(db, *, queued_at, scheduled_time, status="given"):
+    """A queued dose held for review, opened by the real writer (core.field_reliability.open_sync_conflict) as the
+    medication-log route opens it."""
+    from core import field_reliability as fr
+    db.medications.insert_one({"id": "med_c", "barn_id": BARN, "horse_id": "h_comet", "name": "Bute", "active": True})
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await fr.open_sync_conflict(
+                mongo[db.name], kind="medication_log", barn_id=BARN, horse_id="h_comet", existing={"id": None},
+                incoming={"medication_id": "med_c", "scheduled_time": scheduled_time, "status": status, "notes": None},
+                client_write_id=f"cw_{uuid.uuid4().hex[:12]}", queued_at=queued_at,
+                user={"id": "groom_m", "role": "groom", "barn_id": BARN}, compare_keys=["scheduled_time"])
+        finally:
+            mongo.close()
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("decision", ["write_incoming", "both_distinct"])
+def test_writing_a_held_given_dose_meets_the_queued_workers_hold(client, on, db, decision):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    conflict = _held_dose(db, queued_at=at(minutes=-1), scheduled_time=at(minutes=-30))   # queued after the change
+    r = client.post(f"/api/sync-conflicts/{conflict['id']}/resolve", headers=h("mgr_m"), json={"decision": decision})
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "instruction_review_required" and detail["horse_ids"] == ["h_comet"]
+    assert "the person who recorded" in detail["message"].lower(), detail["message"]   # not the manager's own hold
+    assert db.medication_logs.count_documents({}) == 0
+    assert db.sync_conflicts.find_one({"id": conflict["id"]})["status"] == "open"
+    review(client, "h_comet")
+    r = client.post(f"/api/sync-conflicts/{conflict['id']}/resolve", headers=h("mgr_m"), json={"decision": decision})
+    assert r.status_code == 200, r.text
+    assert db.medication_logs.count_documents({"completed_by": "groom_m"}) == 1
+
+
+def test_a_dose_queued_before_the_change_is_the_truth_about_then(client, on, db):
+    task(db, "h_comet")
+    queued = at(minutes=-20)                                                  # on the device, before the change
+    change(client, "h_comet")
+    conflict = _held_dose(db, queued_at=queued, scheduled_time=at(minutes=-30))
+    r = client.post(f"/api/sync-conflicts/{conflict['id']}/resolve", headers=h("mgr_m"),
+                    json={"decision": "write_incoming"})
+    assert r.status_code == 200, r.text
+
+
+def test_an_implausible_queue_time_is_not_an_exception(client, on, db):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    conflict = _held_dose(db, queued_at=at(days=-3), scheduled_time=at(minutes=-30))    # long before the dose was due
+    r = client.post(f"/api/sync-conflicts/{conflict['id']}/resolve", headers=h("mgr_m"),
+                    json={"decision": "write_incoming"})
+    assert r.status_code == 409, r.text
+
+
+def test_keeping_the_existing_dose_or_a_held_dose_not_given_is_never_held(client, on, db):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    keep = _held_dose(db, queued_at=at(minutes=-1), scheduled_time=at(minutes=-30))
+    r = client.post(f"/api/sync-conflicts/{keep['id']}/resolve", headers=h("mgr_m"), json={"decision": "keep_existing"})
+    assert r.status_code == 200, r.text
+    db.medications.delete_many({})
+    missed = _held_dose(db, queued_at=at(minutes=-1), scheduled_time=at(minutes=-30), status="missed")
+    r = client.post(f"/api/sync-conflicts/{missed['id']}/resolve", headers=h("mgr_m"), json={"decision": "write_incoming"})
+    assert r.status_code == 200, r.text
