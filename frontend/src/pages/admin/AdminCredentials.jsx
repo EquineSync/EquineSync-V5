@@ -265,7 +265,7 @@ export default function AdminCredentials() {
       <div className="mb-5">
         <h1 className="font-display text-2xl text-equinesync-graphite">Credentials</h1>
         <p className="text-[13px] text-equinesync-graphite/65 mt-1 max-w-2xl">
-          Each provider credential is checked by hand with the licensing authority, and what was seen is recorded. A provider's own claim never counts as verified.
+          A credential counts as verified only after a hand check with the licensing authority; what it showed is recorded. A provider's own claim never counts as verified.
         </p>
       </div>
       {off && (

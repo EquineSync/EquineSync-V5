@@ -148,8 +148,8 @@ def test_a_support_admin_reads_the_directory_queue_and_reviews_but_makes_no_list
 
 
 def test_a_decider_is_not_offered_their_own_credential(client, isolated_app_database, monkeypatch, step_ups):
-    """A platform admin who is also a provider reads their own claim in the queue, but the detail says they don't
-    decide it, as the decision route refuses them (never your own)."""
+    """A platform admin who is also a provider reads their own claim's detail, which says they don't decide it, as
+    the decision route refuses them (never your own); another decider reading it is told they do."""
     monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
     db = tpc.seed(isolated_app_database)
     _as(db, tpc.VET, "platform_admin")
