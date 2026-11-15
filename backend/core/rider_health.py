@@ -745,6 +745,9 @@ async def confirm_ride(db, person, session_id: str, *, request_id: str, version:
             await _finish_check(db, person, session_id, request_id, copied)
         else:
             await _take_back(db, person, session_id, request_id, copied, still=None)
+        # A stamp that failed after an earlier take-back is retried here: the types already taken back are in
+        # left_out, not in values. Stamping is idempotent and leaves a grant in force alone.
+        await _restamp(db, person, set(prior.get("values") or {}) | set(prior.get("left_out") or []))
         return await _stored_confirmation(db, person, session_id)
     await require_consent(db, person["id"], ["workout"])
     draft = await ride_draft(db, person, session_id)
@@ -776,12 +779,32 @@ async def _finish_check(db, person, session_id: str, request_id: str, copied: Li
     gone is taken back, and the confirmation is marked checked, so a replay after a failure here finishes the check
     instead of skipping it."""
     still = {c["data_type"] for c in await consent_states(db, person["id"]) if c["effective"]}
-    pinned = {"id": session_id, "user_id": person["id"], "confirmed_ride.request_id": request_id}
+    # Only while the confirmation is still unchecked: another replay that finished the check first wins, and a revoke
+    # after that is a revoke after confirming, which keeps the figures (lead, 15 Nov 2026). Each update below both
+    # applies the consent result and marks the check done, so it happens once; a failure before it leaves the
+    # confirmation unchecked for the next replay.
+    unchecked = {"id": session_id, "user_id": person["id"], "confirmed_ride.request_id": request_id,
+                 "confirmed_ride.consent_checked": False}
     if "workout" not in still:
-        await db[SESSIONS].update_one(pinned, {"$unset": {"confirmed_ride": ""}})
-        fail("rider_health_consent_required", "Ride sharing was turned off while saving. Nothing was kept.", 403)
-    await _take_back(db, person, session_id, request_id, copied, still=still)
-    await db[SESSIONS].update_one(pinned, {"$set": {"confirmed_ride.consent_checked": True}})
+        removed = await db[SESSIONS].update_one(unchecked, {"$unset": {"confirmed_ride": ""}})
+        if removed.matched_count == 1:
+            await _restamp(db, person, copied)  # its last figures may have gone with it
+            fail("rider_health_consent_required", "Ride sharing was turned off while saving. Nothing was kept.", 403)
+        await _take_back(db, person, session_id, request_id, copied, still=None)
+        return
+    gone = [t for t in copied if t not in still
+            or not await db[SAMPLES].find_one({"user_id": person["id"], "session_id": session_id, "data_type": t},
+                                              {"_id": 1})]
+    change: Dict[str, Any] = {"$set": {"confirmed_ride.consent_checked": True}}
+    if gone:
+        change["$unset"] = {f"confirmed_ride.values.{t}": "" for t in gone}
+        change["$addToSet"] = {"confirmed_ride.left_out": {"$each": gone}}
+    claimed = await db[SESSIONS].update_one(unchecked, change)
+    if claimed.matched_count != 1:
+        # Checked by another request meanwhile: from here this is a checked replay, readings only.
+        await _take_back(db, person, session_id, request_id, copied, still=None)
+        return
+    await _restamp(db, person, gone)
 
 
 async def _take_back(db, person, session_id: str, request_id: str, types: List[str], *,
@@ -800,11 +823,15 @@ async def _take_back(db, person, session_id: str, request_id: str, types: List[s
             {"id": session_id, "user_id": person["id"], "confirmed_ride.request_id": request_id},
             {"$unset": {f"confirmed_ride.values.{t}": "" for t in gone},
              "$addToSet": {"confirmed_ride.left_out": {"$each": gone}}})
-        # The last copied figures of a type may have just gone: a grant they kept relied on (one already replaced)
-        # may now count down, as after a deletion. A grant in force is left as it is.
-        for data_type in gone:
-            await _stamp_retention_from(db, {"subject_user_id": person["id"], "data_type": data_type,
-                                             "purpose": PURPOSE}, at=now())
+        await _restamp(db, person, gone)
+
+
+async def _restamp(db, person, types) -> None:
+    """The last copied figures of these types may have gone: a grant they kept relied on (one already replaced) may
+    now count down, as after a deletion. A grant in force, or one whose data is still stored, is left as it is."""
+    for data_type in sorted(set(types) & SAMPLE_TYPES):
+        await _stamp_retention_from(db, {"subject_user_id": person["id"], "data_type": data_type,
+                                         "purpose": PURPOSE}, at=now())
 
 
 async def _stored_confirmation(db, person, session_id: str) -> Dict[str, Any]:

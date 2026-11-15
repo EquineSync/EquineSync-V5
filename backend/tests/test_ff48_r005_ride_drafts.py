@@ -692,6 +692,91 @@ def test_a_replay_that_takes_back_the_last_figures_restamps_a_replaced_grant(mon
     run(go())
 
 
+async def _crashed_after_deleting_heart_rate(h, monkeypatch, sid, version):
+    """A confirmation whose readings were deleted after its consent read, then a failure before the recheck: the
+    figures are stored and the confirmation is unchecked."""
+    import pytest
+    me = await rh.own_account(h.db, ADULT)
+
+    async def delete_heart_rate():
+        await rh.delete_data(h.db, me, request_id="fu_delete_hr_01", data_types=["heart_rate"])
+
+    async def crash():
+        raise RuntimeError("synthetic failure at the recheck")
+    restore = _on_call(monkeypatch, {2: delete_heart_rate, 3: crash})
+    with pytest.raises(RuntimeError):
+        await _confirm(h, sid, version)
+    restore()
+    stored = (await h.db[rh.SESSIONS].find_one({"id": sid}))["confirmed_ride"]
+    assert "heart_rate" in stored["values"] and stored["consent_checked"] is False
+
+
+def test_a_late_second_recheck_never_applies_a_revoke_made_after_the_first_finished(monkeypatch):
+    # CodeRabbit, 15 Nov 2026: two replays of one unchecked confirmation. The first finishes the check; the rider
+    # then revokes energy; the second, already inside _finish_check, must not take the confirmed energy figures back.
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                await _crashed_after_deleting_heart_rate(h, monkeypatch, sid, version)
+                first = (await _confirm(h, sid, version)).json()["confirmed_ride"]
+                assert first["consent_checked"] is True and "active_energy" in first["values"]
+                await h.grant("active_energy", action="revoke", version=None)
+                me = await rh.own_account(h.db, ADULT)
+                await rh._finish_check(h.db, me, sid, first["request_id"], ["active_energy"])  # the late second
+                kept = (await h.db[rh.SESSIONS].find_one({"id": sid}))["confirmed_ride"]["values"]
+                assert "active_energy" in kept, "a revoke after the check finished keeps the figures"
+    run(go())
+
+
+def test_ride_consent_withdrawn_before_a_replay_restamps_the_replaced_grant(monkeypatch):
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                await _crashed_after_deleting_heart_rate(h, monkeypatch, sid, version)
+                await h.grant("heart_rate", action="revoke", version=None)
+                await h.grant("workout", action="revoke", version=None)
+                grant = await h.db[rh.CONSENT_EVENTS].find_one(
+                    {"subject_user_id": ADULT["id"], "data_type": "heart_rate", "action": "grant"})
+                assert "retention_from" not in grant, "still relied on by the stored figures"
+                refused = await _confirm(h, sid, version)
+                assert refused.status_code == 403
+                assert (await h.db[rh.SESSIONS].find_one({"id": sid})).get("confirmed_ride") is None
+                assert (await h.db[rh.CONSENT_EVENTS].find_one({"id": grant["id"]})).get("retention_from")
+    run(go())
+
+
+def test_a_restamp_that_failed_after_a_take_back_is_retried_by_the_next_replay(monkeypatch):
+    import pytest
+
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                await _crashed_after_deleting_heart_rate(h, monkeypatch, sid, version)
+                await h.grant("heart_rate", action="revoke", version=None)
+                grant = await h.db[rh.CONSENT_EVENTS].find_one(
+                    {"subject_user_id": ADULT["id"], "data_type": "heart_rate", "action": "grant"})
+                original = rh._stamp_retention_from
+
+                async def failing(*args, **kwargs):
+                    raise RuntimeError("synthetic stamp failure")
+                monkeypatch.setattr(rh, "_stamp_retention_from", failing)
+                with pytest.raises(RuntimeError):
+                    await _confirm(h, sid, version)
+                monkeypatch.setattr(rh, "_stamp_retention_from", original)
+                stored = (await h.db[rh.SESSIONS].find_one({"id": sid}))["confirmed_ride"]
+                assert "heart_rate" not in stored["values"] and "heart_rate" in stored["left_out"]
+                assert "retention_from" not in await h.db[rh.CONSENT_EVENTS].find_one({"id": grant["id"]})
+                assert (await _confirm(h, sid, version)).status_code == 200
+                assert (await h.db[rh.CONSENT_EVENTS].find_one({"id": grant["id"]})).get("retention_from")
+    run(go())
+
+
 def test_a_delayed_older_permission_report_never_replaces_a_newer_one():
     async def go():
         with patch.dict("os.environ", ON):
