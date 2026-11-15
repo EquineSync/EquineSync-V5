@@ -180,3 +180,39 @@ def test_every_other_correction_stays_with_the_barn(client, isolated_app_databas
     if who == "manager":   # the adult rider is not trainer_a's
         assert _put(client, "rider-adult", headers=headers, age=16, reason=REASON).status_code == 200
         assert db.riders.find_one({"id": "rider-adult"})["minor_status"] == "minor_13_to_17"
+
+
+def test_a_guardian_withheld_for_the_riders_own_profile_is_not_told_through_another_linked_one(
+        client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1504: guardians are gathered from every profile linked to the rider's accounts; one withheld for
+    any of them (an open protected report, HLF-115) is told through none."""
+    db = isolated_app_database
+    _world(db, client)
+    # A second profile, linked to the rider's own account, with the same guardian standing for it.
+    db.riders.update_one({"id": "rider-minor"}, {"$set": {"user_id": "minor_rider"}})
+    db.student_profiles.insert_one({"id": "stu_other", "barn_id": BARN, "full_name": "Other", "birthdate": "2011-05-01",
+                                    "minor_status": "minor_13_17", "user_id": "minor_rider", "status": "lesson_ready",
+                                    "created_at": "2026-09-01T00:00:00+00:00"})
+    linked = client.post("/api/student-profiles/stu_other/guardian-links", headers=MANAGER,
+                         json={"guardian_user_id": "guardian", "relationship": "parent", "is_primary": True})
+    assert linked.status_code in (200, 201), linked.text
+    from core import safeguarding
+
+    async def withheld(db_, profile_id):
+        return {"guardian"} if profile_id == "stu_minor" else set()
+    monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", withheld)
+    assert _put(client, "rider-minor", birthdate="2012-05-01", reason=REASON).status_code == 200
+    import time
+    time.sleep(0.5)
+    assert _told(db, "guardian") == []
+
+
+def test_a_legacy_rider_with_only_an_age_records_its_old_band(client, isolated_app_database):
+    """CodeRabbit on #1504: an age-only row has no stored band; the audit keeps the band its age gives."""
+    db = isolated_app_database
+    _world(db, client)
+    db.riders.insert_one({"id": "rider-legacy", "barn_id": BARN, "full_name": "Legacy", "age": 14,
+                          "created_at": "2026-09-01T00:00:00+00:00"})
+    assert _put(client, "rider-legacy", age=15, reason=REASON).status_code == 200
+    intent = next(r for r in _audit(db, "rider-legacy") if r["metadata"]["phase"] == "intent")["metadata"]
+    assert (intent["old_minor_status"], intent["new_minor_status"]) == ("minor_13_to_17", "minor_13_to_17")

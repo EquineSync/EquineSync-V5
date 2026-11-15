@@ -460,7 +460,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await audit.record(action="rider.age_recorded", user=user, resource_type="rider", resource_id=rider_id,
                                metadata={"minor_status": status, "account_unlinked": "account_user_id" in update})
         else:
-            old_status = rider.get("minor_status")
+            old_status = corrections.band_now(rider)   # a legacy row with only an age still records its band
             async with audit.required_action(
                     action=corrections.AUDIT_ACTION, user=user, request=request, resource_type="rider",
                     resource_id=rider_id,

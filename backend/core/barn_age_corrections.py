@@ -148,7 +148,14 @@ async def guardians_for_rider(db, rider: Dict[str, Any]) -> List[str]:
             for pid in await birthdate_corrections.linked_profile_ids(db, {"id": str(rider[field])}):
                 if pid not in profile_ids:
                     profile_ids.append(pid)
-    return await birthdate_corrections.guardians_for_profile_ids(db, profile_ids)
+    # A guardian withheld for ANY of these profiles (an open protected report, HLF-115) is told through none of them:
+    # checked per profile alone, a guardian withheld for the rider's own profile could be told through another linked
+    # one (CodeRabbit on #1504). A failed withholding read raises, so nobody is told (fail closed).
+    from core.safeguarding import guardian_notice_exceptions
+    withheld: set = set()
+    for profile_id in profile_ids:
+        withheld |= set(await guardian_notice_exceptions(db, profile_id))
+    return [g for g in await birthdate_corrections.guardians_for_profile_ids(db, profile_ids) if g not in withheld]
 
 
 async def tell_guardians(db, rider: Dict[str, Any], guardian_ids: List[str], *, new_status: str,
