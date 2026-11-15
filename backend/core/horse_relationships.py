@@ -114,7 +114,7 @@ def _recorded_role(entry: Dict[str, Any]) -> Optional[str]:
         return "owner_record" if (entry.get("person") or {}).get("role") == "owner_record" else "owner"
     if source.endswith(":trainer"):
         return "trainer"
-    if source.startswith(("custodian_removal:", "provider_assignment:")):
+    if source.startswith(("custodian_removal", "provider_assignment:")):
         return next(iter(entry.get("scope") or []), None)
     return "lessee" if entry["type"] == "lessee" else None
 
@@ -138,7 +138,7 @@ def _limited_view(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool = True,
-                        viewer_id: Optional[str] = None, acts_as_owner: bool = True) -> List[Dict[str, Any]]:
+                        viewer_id: Optional[str] = None, acts_as_owner: bool = False) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     hid = horse["id"]
 
@@ -226,7 +226,9 @@ async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool 
         out.append({"type": "custodian", "person": person, "status": HISTORICAL,
                     "since": None, "until": r.get("effective_at") or r.get("approved_at"),
                     "scope": [r.get("target_role") or "custodian"],
-                    "source_record": f"custodian_removal:{r.get('id')}", "authority": []})
+                    # A hidden removal gives no row id either: the record's kind only.
+                    "source_record": "custodian_removal" if hidden else f"custodian_removal:{r.get('id')}",
+                    "authority": []})
 
     if not full:
         return _limited_view(out)
@@ -250,11 +252,18 @@ async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool 
         if not lease and g.get("redactions"):
             scope.append("redacted: " + ", ".join(sorted(g["redactions"])))
         person = _person(people, g.get("grantee_user_id"), g.get("grantee_email"))
+        source = f"grant:{g.get('id')}"
+        # The move gap (the lead, 15 Nov 2026): a ledger grant another barn wrote, for a reader who does not act as
+        # the owner. Still in effect: the grantee by name (as the listing's stub). Otherwise nobody named, no scope
+        # and no row id: what it was and when.
+        if not lease and not acts_as_owner and hlg.written_elsewhere(g, horse) \
+                and fd08.effective_status(g, now) not in (fd08.STATUS_ACTIVE, fd08.STATUS_PENDING):
+            person, scope, source = {"id": None, "name": None, "role": None, "withheld": "given at another barn"}, [], "grant"
         out.append({
             "type": kind, "person": _as_provider(person) if provider else person,
             "status": status, "since": g.get("activated_at") or g.get("starts_at") or g.get("created_at"),
             "until": g.get("revoked_at") or g.get("ends_at"), "scope": scope,
-            "source_record": f"grant:{g.get('id')}",
+            "source_record": source,
             "authority": (list(LEASE_AUTHORITY) if lease else list(READ_AUTHORITY)) if status == CURRENT else [],
         })
     for a in assignments:

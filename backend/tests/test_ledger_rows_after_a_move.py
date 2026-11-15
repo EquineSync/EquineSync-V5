@@ -146,21 +146,26 @@ def test_moved_away_and_back_each_barn_reads_its_own_rows_whole():
 
 
 def test_the_relationships_read_names_nobody_by_account_or_home_role_for_the_new_barn():
-    db, _live, _ended, _removal_row = _seeded()
+    db, live_id, ended_id, removal_row = _seeded()
     got = _client(db, NEW_MANAGER).get("/api/horses/h-bella/relationships")
     assert got.status_code == 200, got.text
     items = got.json()["items"]
     people = [i["person"] for i in items if not i["source_record"].startswith("barn:")]
     assert people and all(p.get("id") is None for p in people)
     said = _strings(items)
-    for word in ("barn-1", "trainer-1", "owner-1", "vet-1", "horse_owner", "Tess"):
+    for word in ("barn-1", "trainer-1", "owner-1", "vet-1", "horse_owner", "Tess", "Fay", ended_id,
+                 f"grant:{ended_id}", f"custodian_removal:{removal_row['id']}", removal_row["id"]):
         assert word not in said, word
     trainer = next(i for i in items if i["source_record"].endswith(":trainer"))
     assert trainer["person"]["role"] == "trainer"                # the assignment, not a home role
     (gone,) = [i for i in items if i["source_record"].startswith("custodian_removal")]
     assert gone["person"] == {"id": None, "name": None, "role": "trainer", "withheld": "removed at another barn"}
+    assert gone["source_record"] == "custodian_removal"
     grant = next(i for i in items if i["type"] == "provider" and i["status"] == "current")
-    assert grant["person"]["name"] == "Vic"
+    assert grant["person"]["name"] == "Vic" and grant["source_record"] == f"grant:{live_id}"
+    (ended,) = [i for i in items if i["source_record"] == "grant"]
+    assert ended["person"] == {"id": None, "name": None, "role": None, "withheld": "given at another barn"}
+    assert ended["scope"] == [] and ended["status"] == "historical"
     # The owner still reads everyone, by account id.
     owner_items = _client(db, OWNER).get("/api/horses/h-bella/relationships").json()["items"]
     assert next(i for i in owner_items if i["source_record"].startswith("custodian_removal"))["person"]["id"] == "trainer-1"
@@ -183,8 +188,8 @@ def test_the_access_editor_review_shows_the_new_barn_the_same_stubs():
     db, live_id, ended_id, removal = _seeded()
     snapshot, review = _review(db, NEW_MANAGER)
     said = _strings(review)
-    # (The horse's own viewer list still names who reads it now, as it does for every grantor here: not a row's.)
-    for word in ("Missed three shoeing visits", "trainer-1", "trainer-2", "farrier-1", ended_id, removal["id"]):
+    for word in ("Missed three shoeing visits", "trainer-1", "trainer-2", "vet-1", "farrier-1", ended_id,
+                 removal["id"]):
         assert word not in said, word
     grants = [r["values"] for r in review if r["label"] == "horse access grants"]
     assert {"id": live_id, "grant_type": "ledger_view", "category": "provider", "status": "active",
@@ -193,6 +198,7 @@ def test_the_access_editor_review_shows_the_new_barn_the_same_stubs():
             "values": {"status": "approved", "created_at": removal["created_at"], "written_elsewhere": True}} in review
     (horse,) = [r["values"] for r in review if r["label"] == "horses"]
     assert horse["removed_custodian_user_ids"] == [] and horse["removed_elsewhere"]["count"] == 1
+    assert horse["ledger_viewer_user_ids"] == []          # another barn's grantee by name only, never by account
     # The rows stay whole in the evidence, which guards the write; the owner's review is whole and carries no stubs.
     assert any(r.get("reason") == "Missed three shoeing visits" for r in snapshot["_access_rows"]["custodian_removal_requests"])
     owner_snapshot, owner_review = _review(db, OWNER)
@@ -206,3 +212,17 @@ def test_the_assigned_trainer_reads_as_trainer_never_by_their_home_role():
     trainer = next(i for i in items if i["source_record"].endswith(":trainer"))
     assert trainer["person"] == {"id": None, "name": "Mo", "role": "trainer"}
     assert "barn_manager" not in _strings(items)
+
+
+def test_a_grant_past_its_end_reads_as_ended_in_the_listing_and_the_editor_review():
+    db, live_id, _ended, _removal_row = _seeded()
+    row = next(g for g in db.horse_access_grants.rows if g["id"] == live_id)
+    row["ends_at"] = "2026-01-01T00:00:00+00:00"           # still stored active, but over
+    items = _list(db, NEW_MANAGER)["items"]
+    assert all(i.get("id") != live_id for i in items)
+    assert sum(1 for i in items if i.get("status") == "expired" and set(i) == ENDED_STUB) == 1
+    _snapshot, review = _review(db, NEW_MANAGER)
+    grants = [r["values"] for r in review if r["label"] == "horse access grants"]
+    assert {"grant_type": "ledger_view", "status": "expired", "created_at": row["created_at"],
+            "written_elsewhere": True} in grants
+    assert live_id not in _strings(review)
