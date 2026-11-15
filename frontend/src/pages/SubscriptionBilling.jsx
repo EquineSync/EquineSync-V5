@@ -51,7 +51,7 @@ import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
-  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, SUPPORT_EMAIL,
+  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, PLAN_BUYER_GONE_NOTE, SUPPORT_EMAIL,
   SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
   isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
   CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
@@ -347,6 +347,11 @@ function SubscriptionBillingWorkspace() {
   const inForceNote = PLAN_IN_FORCE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
     ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-lavenderDeep underline">{SUPPORT_EMAIL}</a>, part]
     : [part]));
+  // 21g-a: the server marks the barn's billing view, for its management only, when the plan's buyer has deleted
+  // their account (routes/subscriptions.py). The same link treatment as the sentence above.
+  const buyerGoneNote = PLAN_BUYER_GONE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
+    ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-lavenderDeep underline">{SUPPORT_EMAIL}</a>, part]
+    : [part]));
   if (ownOnly && !sub) {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
@@ -444,6 +449,11 @@ function SubscriptionBillingWorkspace() {
         action={refreshButton}
       />
 
+      {me?.account?.plan_buyer_gone === true && (
+        <p className="mb-6 text-[13.5px] text-equine-inkMuted max-w-2xl leading-relaxed" data-testid="subscription-plan-buyer-gone">
+          {buyerGoneNote}
+        </p>
+      )}
       {user?.payment_required === true && (
         <p className="mb-6 text-[13.5px] text-equine-inkMuted" data-testid="subscription-leave-note">
           Not ready to choose a plan? You can{" "}

@@ -1,0 +1,263 @@
+"""A barn's plan stays with the barn when its buyer's account is deleted (founder, 14 Nov 2026: "21g Keep Barn Plan";
+lead's ruling, 15 Nov 2026).
+
+Until now every plan a deleted account's Checkout or subscription event reported was cancelled at once. For a
+person's own plan that is right and unchanged. For a barn's plan it took the plan from the whole barn. Now:
+- the three webhook handlers store a REAL barn's plan and point the barn at it, as for a living buyer. "The barn's"
+  is judged by the rule plans are filed by (core.billing_workspace.billing_barn_for): the buyer could bill that
+  barn, it is not their own workspace, and the barn's record exists;
+- nothing is cancelled automatically (founder's "21g Alert only"): the plan keeps billing the card that person
+  entered, so support is told, from the rows as they are (admin alert ``barn_plan_buyer_deleted``; critical when
+  the barn has no manager left);
+- the barn's management reads one sentence on the Subscription page (a mark on the barn's billing view only).
+
+The real app over a real MongoDB; Stripe is test_checkout_after_deletion's fake, which keeps its own state.
+"""
+from __future__ import annotations
+
+import time
+from datetime import datetime, timezone
+import uuid
+
+import pytest
+
+from core.auth import create_token, hash_pwd
+from core.billing_workspace import personal_workspace_id
+from privileged_session_support import establish_privileged_session
+from test_checkout_after_deletion import stripe  # noqa: F401  (the fixture)
+
+WEBHOOK = "/api/webhook/stripe-subscriptions"
+KEY = "barn_plan_buyer_deleted"
+
+
+def _barn(db, name="Oak Hill"):
+    barn_id = f"barn_{uuid.uuid4().hex[:8]}"
+    db.barns.insert_one({"id": barn_id, "name": name, "stripe_customer_id": "cus_barn"})
+    return barn_id
+
+
+def _member(db, barn_id, role):
+    """An account whose home is this barn, with this role there."""
+    uid = f"u_{uuid.uuid4().hex[:10]}"
+    db.users.insert_one({"id": uid, "email": f"{uid}@example.com", "full_name": f"Barn {role}", "role": role,
+                         "barn_id": barn_id, "workspace": "barn", "minor_status": "adult",
+                         "password_hash": hash_pwd("securepass1")})
+    return uid, {"Authorization": f"Bearer {create_token(uid, role, barn_id)}"}
+
+
+def _delete(db, uid, seconds_ago=3600):
+    """What deleting an account leaves on its row (core/account_lifecycle.py): the role and barn stay."""
+    when = datetime.fromtimestamp(int(time.time()) - seconds_ago, timezone.utc).isoformat()
+    db.users.update_one({"id": uid}, {"$set": {"account_status": "deleted", "deleted_at": when,
+                                               "email": f"deleted-{uid}@deleted.invalid", "full_name": "Deleted User"}})
+
+
+def _plan(db):
+    """The plan row checkout reads its price from, so the handlers resolve the tier and its entitlements."""
+    db.plans.update_one({"tier_code": "starter_barn"},
+                        {"$set": {"tier_code": "starter_barn", "active": True, "stripe_price_id_monthly": "price_starter",
+                                  "feature_limits": {"horses": 10}}}, upsert=True)
+
+
+def _paid_checkout(buyer, account, sid, amount=6999):
+    """checkout.session.completed for a barn plan this person bought for ``account``, paid now."""
+    now = int(time.time())
+    return {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": "checkout.session.completed", "created": now,
+            "data": {"object": {"id": f"cs_{uuid.uuid4().hex[:8]}", "mode": "subscription", "subscription": sid,
+                                "customer": "cus_barn", "amount_total": amount, "payment_status": "paid",
+                                "created": now - 7200,
+                                "metadata": {"barn_id": account, "owner_user_id": buyer,
+                                             "plan_tier_code": "starter_barn", "billing_cycle": "monthly"}}}}
+
+
+def _subscription_event(kind, buyer, account, sid, status="active"):
+    now = int(time.time())
+    return {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": kind, "created": now,
+            "data": {"object": {"id": sid, "status": status, "customer": "cus_barn", "created": now - 60,
+                                "metadata": {"barn_id": account, "owner_user_id": buyer,
+                                             "plan_tier_code": "starter_barn", "billing_cycle": "monthly"},
+                                "items": {"data": [{"price": {"id": "price_starter", "unit_amount": 6999}}]}}}}
+
+
+def _sub(stripe, status="active"):  # noqa: F811
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_barn", "status": status,
+                        "items": {"data": [{"price": {"id": "price_starter", "unit_amount": 6999}}]}}
+    return sid
+
+
+def _support(client, db):
+    """The billing admin's alerts of this kind, as the admin page reads them."""
+    admin_id = f"plat_{uuid.uuid4().hex[:8]}"
+    db.users.insert_one({"id": admin_id, "email": f"{admin_id}@example.com", "full_name": "Platform", "role": "admin",
+                         "platform_role": "billing_admin", "barn_id": None, "password_hash": hash_pwd("securepass1"),
+                         "email_verified": True})
+    token = establish_privileged_session(db, admin_id)
+    answer = client.get("/api/admin/portal/alerts", headers={"Authorization": f"Bearer {token}"})
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    return [a for a in (body.get("items", body) if isinstance(body, dict) else body) if a["key"] == KEY]
+
+
+def _me(client, headers, **params):
+    answer = client.get("/api/subscriptions/me", headers=headers, params=params)
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+# --- the race: Checkout opened, the buyer's account deleted, the session paid ----------------------------------------
+def test_a_barn_plan_paid_after_its_buyer_was_deleted_stays_with_the_barn_and_support_is_told(
+        client, isolated_app_database, stripe):  # noqa: F811
+    db = isolated_app_database
+    _plan(db)
+    barn_id = _barn(db)
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    _delete(db, buyer)
+    sid = _sub(stripe)
+    event = _paid_checkout(buyer, barn_id, sid)
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    # Nothing is cancelled, and nothing marks a payment for a refund decision: the payment bought the barn its plan.
+    assert stripe.cancels == []
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert (row["barn_id"], row["status"], row["owner_user_id"], row["plan_tier_code"]) == (
+        barn_id, "active", buyer, "starter_barn")
+    assert "owner_deleted_payment_at" not in row and "canceled_reason" not in row
+    assert db.barns.find_one({"id": barn_id})["subscription_id"] == sid
+    assert db.audit_log.find_one({"action": "billing.subscription_cancelled_owner_deleted", "resource_id": sid}) is None
+    # Support is told. The buyer was the barn's only manager: nobody there can open its billing, so it is critical.
+    [alert] = _support(client, db)
+    assert (alert["severity"], alert["facility_id"], alert["count"]) == ("critical", barn_id, 1)
+    assert alert["drill_in"]["kind"] == "subscription"
+    # Stripe sends the session again under another event id: still one alert, and still nothing cancelled.
+    again = {**event, "id": f"evt_{uuid.uuid4().hex[:12]}"}
+    assert client.post(WEBHOOK, json=again).status_code == 200
+    assert stripe.cancels == [] and len(_support(client, db)) == 1
+    # With a living manager in the barn it is a warning: someone there can change the card.
+    _, manager = _member(db, barn_id, "barn_manager")
+    assert [a["severity"] for a in _support(client, db)] == ["warning"]
+    # That manager reads the barn's plan, with the mark for the page's sentence, and no name or id of the buyer.
+    mine = _me(client, manager)
+    assert (mine["barn_id"], mine["subscription"]["plan_tier_code"]) == (barn_id, "starter_barn")
+    assert mine["account"] == {"scope": "barn", "plan_buyer_gone": True}
+    assert buyer not in str(mine) and "Deleted User" not in str(mine)
+    # Never on a person's own view: the manager's own account, and a staff member of the barn.
+    assert "plan_buyer_gone" not in _me(client, manager, scope="own")["account"]
+    _, groom = _member(db, barn_id, "groom")
+    assert "plan_buyer_gone" not in _me(client, groom)["account"]
+
+
+@pytest.mark.parametrize("kind", ["customer.subscription.created", "customer.subscription.updated"])
+def test_a_subscription_event_arriving_first_keeps_the_barns_plan_too(client, isolated_app_database, stripe, kind):  # noqa: F811
+    """Stripe does not order its events. The plan's own event can arrive before the Checkout's: the same rule."""
+    db = isolated_app_database
+    _plan(db)
+    barn_id = _barn(db)
+    buyer, _ = _member(db, barn_id, "barn_owner")
+    _delete(db, buyer)
+    sid = _sub(stripe)
+    assert client.post(WEBHOOK, json=_subscription_event(kind, buyer, barn_id, sid)).status_code == 200
+    assert stripe.cancels == []
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert (row["barn_id"], row["status"], row["owner_user_id"]) == (barn_id, "active", buyer)
+    assert "owner_deleted_payment_at" not in row
+    assert db.barns.find_one({"id": barn_id})["subscription_id"] == sid
+    assert [a["facility_id"] for a in _support(client, db)] == [barn_id]
+    # The Checkout's event then finds the plan stored: nothing is cancelled and nothing is listed twice.
+    assert client.post(WEBHOOK, json=_paid_checkout(buyer, barn_id, sid)).status_code == 200
+    assert stripe.cancels == [] and len(_support(client, db)) == 1
+
+
+# --- what is still ended, as before ----------------------------------------------------------------------------------
+def test_a_barn_tier_plan_with_no_barn_is_still_ended(client, isolated_app_database, stripe):  # noqa: F811
+    """A barn plan bought in the buyer's own workspace, before any barn exists, has no barn to stay with."""
+    db = isolated_app_database
+    _plan(db)
+    buyer = f"u_{uuid.uuid4().hex[:10]}"
+    person = {"id": buyer, "email": f"{buyer}@example.com", "full_name": "Barn Owner", "role": "barn_owner",
+              "workspace": "private", "minor_status": "adult", "signup_source": "marketplace"}
+    person["barn_id"] = personal_workspace_id(person)
+    db.users.insert_one(dict(person))
+    _delete(db, buyer)
+    sid = _sub(stripe)
+    assert client.post(WEBHOOK, json=_paid_checkout(buyer, person["barn_id"], sid)).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [sid]
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["status"] == "canceled" and row["canceled_reason"] == "owner_deleted_before_payment"
+    assert _support(client, db) == []
+
+
+def test_a_plan_for_a_barn_its_buyer_could_not_bill_is_still_ended(client, isolated_app_database, stripe):  # noqa: F811
+    """Staff never bill the barn they work in: such a plan is filed on the person's own account, so it is theirs."""
+    db = isolated_app_database
+    _plan(db)
+    barn_id = _barn(db)
+    _member(db, barn_id, "barn_manager")                       # the barn has a living manager; it is not the buyer
+    buyer, _ = _member(db, barn_id, "groom")
+    _delete(db, buyer)
+    sid = _sub(stripe)
+    assert client.post(WEBHOOK, json=_paid_checkout(buyer, barn_id, sid)).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [sid]
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["status"] == "canceled"
+    assert (db.barns.find_one({"id": barn_id}) or {}).get("subscription_id") != sid
+    assert _support(client, db) == []
+
+
+def test_a_plan_for_a_barn_with_no_record_is_still_ended(client, isolated_app_database, stripe):  # noqa: F811
+    db = isolated_app_database
+    _plan(db)
+    buyer, _ = _member(db, "barn_never_made", "barn_manager")
+    _delete(db, buyer)
+    sid = _sub(stripe)
+    assert client.post(WEBHOOK, json=_paid_checkout(buyer, "barn_never_made", sid)).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [sid]
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["status"] == "canceled"
+    assert _support(client, db) == []
+
+
+# --- the alert is read from the rows ---------------------------------------------------------------------------------
+def test_support_is_told_of_a_buyer_deleted_by_any_route_and_the_alert_ends_when_the_buyer_is_a_living_manager(
+        client, isolated_app_database, stripe):  # noqa: F811
+    db = isolated_app_database
+    barn_id = _barn(db)
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    manager, headers = _member(db, barn_id, "barn_manager")
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    db.subscriptions.insert_one({"id": sid, "stripe_subscription_id": sid, "barn_id": barn_id, "owner_user_id": buyer,
+                                 "status": "active", "billing_provider": "stripe", "plan_tier_code": "starter_barn",
+                                 "stripe_customer_id": "cus_barn", "created_at": "2026-10-01T00:00:00+00:00"})
+    db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": sid}})
+    # A plan whose buyer is a living account is nobody's alert, and the page says nothing.
+    assert _support(client, db) == [] and _me(client, headers)["account"] == {"scope": "barn"}
+    # The buyer's account is deleted, by whatever route: no Stripe event is needed for support to be told.
+    _delete(db, buyer)
+    [alert] = _support(client, db)
+    assert (alert["severity"], alert["facility_id"]) == ("warning", barn_id)
+    assert _me(client, headers)["account"] == {"scope": "barn", "plan_buyer_gone": True}
+    # A plan that has ended is not listed, and nor is one that Stripe does not bill (a comp carries no Stripe id).
+    db.subscriptions.update_one({"id": sid}, {"$set": {"status": "canceled"}})
+    assert _support(client, db) == [] and "plan_buyer_gone" not in _me(client, headers)["account"]
+    db.subscriptions.update_one({"id": sid}, {"$set": {"status": "active", "billing_provider": "comped",
+                                                       "stripe_subscription_id": None}})
+    assert _support(client, db) == []
+    db.subscriptions.update_one({"id": sid}, {"$set": {"billing_provider": "stripe", "stripe_subscription_id": sid}})
+    assert len(_support(client, db)) == 1
+    # Once the plan's buyer is a living manager the alert ends by itself, and so does the page's sentence.
+    db.subscriptions.update_one({"id": sid}, {"$set": {"owner_user_id": manager}})
+    assert _support(client, db) == [] and _me(client, headers)["account"] == {"scope": "barn"}
+
+
+def test_a_persons_own_plan_is_never_listed_as_a_barns(client, isolated_app_database, stripe):  # noqa: F811
+    """A deleted person's own plan still in force (its cancel was not confirmed, say) is the other alert's."""
+    db = isolated_app_database
+    buyer = f"u_{uuid.uuid4().hex[:10]}"
+    person = {"id": buyer, "email": f"{buyer}@example.com", "full_name": "Owner", "role": "horse_owner",
+              "workspace": "private", "minor_status": "adult"}
+    person["barn_id"] = personal_workspace_id(person)
+    db.users.insert_one(dict(person))
+    db.barns.insert_one({"id": person["barn_id"], "account_type": "individual_owner", "owner_user_id": buyer})
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    db.subscriptions.insert_one({"id": sid, "stripe_subscription_id": sid, "barn_id": person["barn_id"],
+                                 "owner_user_id": buyer, "status": "active", "billing_provider": "stripe",
+                                 "plan_tier_code": "individual_owner"})
+    _delete(db, buyer)
+    assert _support(client, db) == []

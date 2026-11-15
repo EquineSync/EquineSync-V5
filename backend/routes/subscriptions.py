@@ -270,11 +270,11 @@ async def barn_plans_whose_buyer_is_deleted(db, *, limit: int = 500) -> list:
         if row["owner_user_id"] not in deleted:
             continue
         barn = await db.barns.find_one({"id": row["barn_id"]},
-                                       {"_id": 0, "id": 1, "name": 1, "billing_scope": 1, "account_type": 1})
+                                       {"_id": 0, "id": 1, "billing_scope": 1, "account_type": 1})
         if not barn or billing_workspace.is_personal_row(barn):
             continue
         since = deleted[row["owner_user_id"]]
-        found.append({"row_id": row["_id"], "account_id": row["barn_id"], "barn_name": barn.get("name"),
+        found.append({"row_id": row["_id"], "account_id": row["barn_id"],
                       "since": since if isinstance(since, str) and since else _stored_when(row),
                       "has_manager": bool(await member_ids(db, row["barn_id"], BARN_MANAGEMENT_ROLES))})
     found.sort(key=lambda entry: entry["since"])

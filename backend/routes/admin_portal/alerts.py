@@ -347,7 +347,7 @@ def register(router, ctx) -> None:
                     "alert_ref": _alert_ref("barn_plan_buyer_deleted", [str(found["row_id"])]),
                     "key": "barn_plan_buyer_deleted",
                     "severity": "warning" if found["has_manager"] else "critical",
-                    "facility_id": found["account_id"], "facility_name": found["barn_name"],
+                    "facility_id": found["account_id"], "facility_name": None,
                     "count": 1,
                     "oldest_at": found["since"], "newest_at": found["since"],
                     "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", found["row_id"])},
