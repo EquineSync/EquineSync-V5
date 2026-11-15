@@ -180,6 +180,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if full and not owner and hlg.written_elsewhere(row, horse):
                 # The lead, 15 Nov 2026 (the move gap): a grant another barn wrote reaches a reader here who does not
                 # act as the owner as a stub; one still in effect keeps its id (to end it) and the grantee's name.
+                item["granted_by_me"] = bool(user.get("id")) and row.get("granted_by_user_id") == user.get("id")
                 items.append(hlg.grant_stub(item, ((await _named(row.get("grantee_user_id"))) or {}).get("full_name")))
                 continue
             if full:

@@ -1236,8 +1236,9 @@ def removal_view(row: Dict[str, Any]) -> Dict[str, Any]:
 # A facility move or a sale leaves the horse's grants and removals on it, each with the barn it was written in. A reader
 # who does not act as the owner reads such a row as a stub: who reads the horse now and until when (so the new barn can
 # end it), and of anything else only what it was and when. Owners keep the rows whole. No stored row is rewritten.
+# granted_by_me says only whether this reader gave the grant (so a trainer may still end their own), naming nobody.
 LIVE_STUB_KEYS = ("id", "status", "category", "category_label", "redactions", "redacted_fields", "starts_at", "ends_at",
-                  "in_effect")
+                  "in_effect", "granted_by_me")
 ENDED_STUB_DATES = ("created_at", "starts_at", "ends_at", "revoked_at")
 REMOVAL_STUB_DATES = ("created_at", "approved_at", "effective_at", "cancelled_at", "undone_at")
 FENCE_DATED = (REMOVAL_APPROVED, REMOVAL_APPROVING, REMOVAL_UNDONE)

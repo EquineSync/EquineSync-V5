@@ -256,9 +256,11 @@ async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool 
         # The move gap (the lead, 15 Nov 2026): a ledger grant another barn wrote, for a reader who does not act as
         # the owner. Still in effect: the grantee by name (as the listing's stub). Otherwise nobody named, no scope
         # and no row id: what it was and when.
-        if not lease and not acts_as_owner and hlg.written_elsewhere(g, horse) \
-                and fd08.effective_status(g, now) not in (fd08.STATUS_ACTIVE, fd08.STATUS_PENDING):
-            person, scope, source = {"id": None, "name": None, "role": None, "withheld": "given at another barn"}, [], "grant"
+        if not lease and not acts_as_owner and hlg.written_elsewhere(g, horse):
+            if fd08.effective_status(g, now) not in (fd08.STATUS_ACTIVE, fd08.STATUS_PENDING):
+                person, scope, source = {"id": None, "name": None, "role": None, "withheld": "given at another barn"}, [], "grant"
+            else:   # still in effect: by name alone, never another barn's invitee address (CodeRabbit on #1483)
+                person = {k: v for k, v in person.items() if k != "invited_as"}
         out.append({
             "type": kind, "person": _as_provider(person) if provider else person,
             "status": status, "since": g.get("activated_at") or g.get("starts_at") or g.get("created_at"),
