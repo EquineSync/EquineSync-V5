@@ -90,7 +90,10 @@ def change(client, horse, *, urgent):
 def merge(client, source="h_dup", target="h_kept"):
     version = client.get(f"/api/horses/{target}/merge-preview?source_horse_id={source}", headers=h("admin_b")).json()["version"]
     r = client.post(f"/api/horses/{target}/merge", headers=h("admin_b"),
-                    json={"source_horse_id": source, "reason": "Entered twice", "preview_version": version})
+                    # The person merging has read the other profile's urgent change (#1469's tick); a tick where none
+                    # is asked changes nothing.
+                    json={"source_horse_id": source, "reason": "Entered twice", "preview_version": version,
+                          "urgent_change_read": True})
     assert r.status_code == 200, r.text
     run_id = r.json()["run"]["id"]
     for _ in range(20):
