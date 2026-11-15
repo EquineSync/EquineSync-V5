@@ -128,3 +128,17 @@ def test_a_correction_racing_another_change_is_refused_and_its_intent_says_so(cl
     assert db.riders.find_one({"id": "rider-adult"})["age"] == 39
     rows = {x["metadata"]["phase"]: x for x in _audit(db, "rider-adult")}
     assert rows["outcome"]["outcome"] == "refused"
+
+
+def test_no_correction_is_made_when_its_audit_row_cannot_be_written(client, isolated_app_database, monkeypatch):
+    """The intent row is required before the change: an audit store that refuses leaves the age as it was (503)."""
+    db = isolated_app_database
+    _world(db, client)
+    from core import audit
+
+    async def refused(**kwargs):
+        raise audit.AuditUnavailable(kwargs.get("action", "x"))
+    monkeypatch.setattr(audit, "record_required", refused)
+    r = _put(client, "rider-adult", age=41, reason=REASON)
+    assert r.status_code == 503, r.text
+    assert db.riders.find_one({"id": "rider-adult"})["age"] == 40
