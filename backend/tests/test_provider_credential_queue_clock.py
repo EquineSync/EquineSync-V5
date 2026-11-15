@@ -88,6 +88,23 @@ def test_the_queue_shows_each_waiting_claims_age_and_puts_the_oldest_first(clien
     assert first["waiting_since"] and body["overdue_after_working_days"] == 3
 
 
+def test_the_queue_orders_by_when_each_claim_went_back_to_waiting(client, isolated_app_database, monkeypatch,
+                                                                   step_ups):
+    """A claim sent long ago that went back to waiting an hour ago (``waiting_since``, set when it is answered, C3)
+    waits behind one sent five days ago, and its age counts from the hour ago."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    now = datetime.now(timezone.utc)
+    early = tpc.claim(client).json()["id"]
+    later = tpc.claim(client, body={**tpc.CLAIM, "license_number": "SYN-0002"}).json()["id"]
+    db.provider_credentials.update_one({"id": early}, {"$set": {"created_at": (now - timedelta(days=10)).isoformat(),
+                                                               "waiting_since": (now - timedelta(hours=1)).isoformat()}})
+    db.provider_credentials.update_one({"id": later}, {"$set": {"created_at": (now - timedelta(days=5)).isoformat()}})
+    items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
+    assert [r["id"] for r in items] == [later, early]
+    assert items[1]["working_days_waiting"] == 0 and items[1]["overdue"] is False
+
+
 def test_a_decided_claim_has_no_age(client, isolated_app_database, monkeypatch, step_ups):
     monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
     db = tpc.seed(isolated_app_database)
