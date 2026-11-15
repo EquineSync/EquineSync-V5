@@ -235,8 +235,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         that becomes given or completed; a log already given, a dose not given and a void are never held. A queued
         write's queue time is the device time, judged against the dose's scheduled time as a task's window is. These
         routes are kept, and held, until a later PR retires them (the lead: not before promotion 78)."""
-        if status not in _MED_LOG_GIVEN or before in _MED_LOG_GIVEN:
-            return
+        if status not in _MED_LOG_GIVEN or str(before or "").strip().lower() in _MED_LOG_GIVEN:
+            return   # the stored status as _validate_med_log_status reads it: a held queued dose keeps " Given"
         ids = [h for h in dict.fromkeys(horse_ids or []) if isinstance(h, str) and h]
         if not ids:
             return
