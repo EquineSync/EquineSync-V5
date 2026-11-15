@@ -100,7 +100,10 @@ def deleted(client, isolated_app_database, monkeypatch):
     # naming them as the one who brought another provider in.
     db.users.update_one({"id": uid}, {"$set": {"provider_brought_in": [{"via": "ledger_share", "grant_id": "g_1",
                                                                         "by_user_id": "owner_f", "at": "2026-11-01"}],
-                                               "invited_via_grant_id": "g_0"}})
+                                               "invited_via_grant_id": "g_0", "invited_by_id": "owner_f"}})
+    # Another provider's own list names this person as the one who brought them in: it stays with them.
+    db.users.insert_one({"id": "provider_g", "role": "veterinarian", "account_status": "active",
+                         "provider_brought_in": [{"via": "ledger_share", "grant_id": "g_2", "by_user_id": uid}]})
     db.provider_brought_in_records.insert_many([
         {"_id": f"{uid}:g_1", "provider_user_id": uid, "grant_id": "g_1", "by_user_id": "owner_f", "via": "ledger_share"},
         {"_id": "provider_g:g_2", "provider_user_id": "provider_g", "grant_id": "g_2", "by_user_id": uid,
@@ -132,8 +135,10 @@ def test_removed_is_what_deletion_removes(client, deleted):
     _line("removed", "If you are a provider, the record of how owners and barns brought you in")
     assert db.provider_brought_in_records.count_documents({"provider_user_id": uid}) == 0
     assert "provider_brought_in" not in row and "invited_via_grant_id" not in row
+    assert "invited_by_id" not in row                     # set by the share's mark, so it goes with it
     # Where this person brought another provider in, that provider's record stays, as history of the share.
     assert db.provider_brought_in_records.count_documents({"provider_user_id": "provider_g", "by_user_id": uid}) == 1
+    assert db.users.find_one({"id": "provider_g"})["provider_brought_in"][0]["by_user_id"] == uid
     assert not row.get("deletion_cleanup_incomplete"), "every step finished, so nothing is left to retry"
 
 
@@ -356,4 +361,24 @@ def test_a_legal_hold_stops_the_deletion_and_the_later_clean_up(monkeypatch):
         await retention.lift_legal_hold(db, hold["id"], lifted_by=support)
         await al.anonymize_and_deactivate_user(db, user, performed_by=user)
         assert await db.owner_tack_items.count_documents({"owner_user_id": "dp-held"}) == 0
+    run_db(check)
+
+
+
+def test_an_invited_by_id_from_an_invitation_stays(monkeypatch):
+    """invited_by_id with no invited_via_grant_id beside it was not set by a share's mark (founder 21m), so deletion
+    leaves it as it leaves every other field it does not name."""
+    async def quiet(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", quiet)
+
+    async def no_purge(db_, user_id, *, at):
+        return {}
+    monkeypatch.setattr("core.rider_health.purge_for_account", no_purge)
+
+    async def check(db):
+        user = await _deleted_person(db, "dp-inv")
+        await db.users.update_one({"id": "dp-inv"}, {"$set": {"invited_by_id": "manager_x"}})
+        await al.anonymize_and_deactivate_user(db, {**user, "invited_by_id": "manager_x"}, performed_by=user)
+        assert (await db.users.find_one({"id": "dp-inv"}))["invited_by_id"] == "manager_x"
     run_db(check)

@@ -49,8 +49,10 @@ async def _provider(db, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
     from core.provider_access import is_provider_user
     if not user_id:
         return None
-    row = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "role": 1, "created_at": 1})
-    return row if row and is_provider_user(row) else None
+    row = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "role": 1, "created_at": 1,
+                                                     "account_status": 1})
+    # A deleted account records nothing more: a write racing its deletion never puts the record back on it.
+    return row if row and is_provider_user(row) and row.get("account_status") != "deleted" else None
 
 
 async def record(db, *, provider_user_id: Optional[str], by_user_id: Optional[str], via: str,

@@ -290,3 +290,13 @@ def test_a_failed_list_write_leaves_the_grant_recordable(isolated_app_database, 
     monkeypatch.undo()
     assert _run(lambda m: pbi.record(m, **args)) is True
     assert [e["grant_id"] for e in db.users.find_one({"id": VET})[pbi.FIELD]] == ["pbi-g9"]
+
+
+def test_a_deleted_account_records_nothing_more(isolated_app_database):
+    """A share or approval racing the account's deletion never puts the record back on the tombstone (#1536)."""
+    db = isolated_app_database
+    _seed(db)
+    _provider(db, T0 - timedelta(days=5), account_status="deleted")
+    assert _run(lambda m: pbi.record(m, provider_user_id=VET, by_user_id=OWNER, via="ledger_share",
+                                     grant_id="pbi-gd", at=T0.isoformat())) is False
+    assert pbi.FIELD not in db.users.find_one({"id": VET}) and db[pbi.RECORDS].count_documents({}) == 0
