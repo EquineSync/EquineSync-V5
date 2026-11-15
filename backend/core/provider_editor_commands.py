@@ -23,17 +23,23 @@ def _pre_barn_id(user,adapter,request_id):
     return version([user['id'],adapter,request_id])
 async def find_command_row(db,collection,user,adapter,action,receipt,extra):
     """The row a pending receipt's command wrote: under command_id, or, for a command claimed before ids carried the
-    barn, under the old id. The old id has no barn, so it is used only when no receipt for this provider, editor,
-    action and request id exists under any other barn: then the old-id row can only be this receipt's. With two (the
-    same request id sent under two barns before the change), the receipt stays held rather than completing as the
-    other barn's record."""
+    barn, under the old id. The old id has no barn, so it is used only when every other receipt for this provider,
+    editor, action and request id (under another barn) is known not to have written it: rejected, or with its own row
+    under its own command_id. Otherwise (the same request id sent under two barns before the change, or one still in
+    flight) the receipt stays held rather than completing as another barn's record. Receipts are never deleted, so the
+    receipt that wrote an old-id row is always among them."""
     row=await db[collection].find_one({'id':command_id(user,adapter,receipt['request_id']),**extra})
     if row:return row
     row=await db[collection].find_one({'id':_pre_barn_id(user,adapter,receipt['request_id']),**extra})
     if not row:return None
     from core.editor_commands import COLLECTION as RECEIPTS
-    claims=await db[RECEIPTS].count_documents({'actor_id':user['id'],'adapter':adapter,'action':action,'request_id':receipt['request_id']},limit=2)
-    return row if claims==1 else None
+    others=await db[RECEIPTS].find({'actor_id':user['id'],'adapter':adapter,'action':action,'request_id':receipt['request_id'],
+                                    'barn_id':{'$ne':receipt.get('barn_id')}},{'_id':0,'barn_id':1,'state':1}).to_list(50)
+    for other in others:
+        if other.get('state')=='rejected':continue   # refused before any write
+        own=command_id({'id':user['id'],'barn_id':other.get('barn_id')},adapter,receipt['request_id'])
+        if not await db[collection].find_one({'id':own,**extra},{'_id':1}):return None   # it may have written the old row
+    return row
 def stamp(row):
     command=active_command.get()
     if command:row.update({'_id':command['id'],'id':command['id'],'recovery_request_id':command['request_id']})

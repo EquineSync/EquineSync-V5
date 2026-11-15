@@ -214,7 +214,7 @@ def test_client_request_same_barn_replay_returns_the_stored_receipt_writes_once_
 
 # ---- a receipt pending across the change (the lead, 15 Nov 2026: option b) ------------------------------------------
 
-WRITES = {   # adapter: (action, collection, how a command is sent)
+WRITES = {   # adapter: (action, collection)
     "provider_reminder_editor": ("create", "provider_care_schedules"),
     "provider_message_editor": ("send", "messages"),
     "provider_document_editor": ("attach", "provider_documents"),
@@ -293,5 +293,27 @@ def test_an_old_id_row_is_not_used_when_the_request_id_was_also_claimed_under_an
         checked = await c.get(f"/api/editor-commands/{adapter}/{WRITES[adapter][0]}/two-barns")
         assert checked.status_code == 200 and checked.json()["state"] != "completed", checked.text
         assert (await db.registered_editor_command_receipts.find_one(key))["state"] == "pending"
+    scenario(run)
+
+
+@_each_editor
+def test_a_receipt_pending_across_the_change_completes_even_after_the_request_id_is_used_in_another_barn(monkeypatch,
+                                                                                                        adapter):
+    """Review of e428f1ee: barn A's receipt was left pending before the change; after it, the provider sends the same
+    request id in barn B, which writes its own record under its own id. The old-id row can then only be barn A's, so
+    barn A's receipt still completes with it (not held for good, with an input that can never be discarded)."""
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        sent = await _send(c, adapter, "old-request")
+        assert sent.status_code == 200 and sent.json()["state"] == "completed", sent.text
+        old_id = await _as_before_the_change(db, actor, adapter, "old-request")
+        actor["barn_id"] = "another-barn"
+        later = await _send(c, adapter, "old-request", 1)   # barn B, after the change
+        assert later.status_code == 200 and later.json()["state"] == "completed", later.text
+        assert later.json()["result"]["id"] == command_id(actor, adapter, "old-request")
+        actor["barn_id"] = "barn"
+        checked = await c.get(f"/api/editor-commands/{adapter}/{WRITES[adapter][0]}/old-request")
+        assert checked.status_code == 200 and checked.json()["state"] == "completed", checked.text
+        assert checked.json()["result"]["id"] == old_id
     scenario(run)
 
