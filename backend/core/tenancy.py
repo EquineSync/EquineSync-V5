@@ -130,7 +130,9 @@ def make_require_active_facility(db, get_current_user):
         # revoke access they gave, and so are the calls that pay a bill already issued to them (BILL_PAYMENT_ROUTES)
         # and the billing age confirmation's draft, which paying one can need.
         from core import paywall_gate
-        if (paywall_gate.applies_to(user) and not await paywall_gate.has_paid(db, user)
+        # The same refusal for a barn's creator whose barn has no paid plan (core.paywall_gate, the creator rule).
+        if (((paywall_gate.applies_to(user) and not await paywall_gate.has_paid(db, user))
+             or await paywall_gate.creator_payment_required(db, user))
                 and not (request is not None and _route_key(request) in BILL_PAYMENT_ROUTES)
                 and not await _sharing_draft_call(db, user, request)):
             raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
@@ -476,7 +478,8 @@ def make_require_paid_owner_optional_auth(db, security):
                 await apply_active_barn(db, user, requested)
             except HTTPException:
                 return None   # not a member there: the route's own get_current_user refuses it
-        if paywall_gate.applies_to(user) and not await paywall_gate.has_paid(db, user):
+        if ((paywall_gate.applies_to(user) and not await paywall_gate.has_paid(db, user))
+                or await paywall_gate.creator_payment_required(db, user)):
             raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
         return None
 
