@@ -67,11 +67,11 @@ The limit on that answer, as the merge-queue lead proposed it with the question:
 - Wording inside the signed-in product stays true of what is switched on today. The answer covers marketing copy only.
 - "certified" remains forbidden.
 
-Not changed by the answer, because each rests on something else:
+Left as they are by this change:
 
-- Marketing copy may not contradict the build plan itself. A horse's transfer is a reviewed, managed process in the product (`backend/routes/horse_transfers.py`: the owner approves, the barn approves when the barn changes, the new owner accepts), not an automatic one. So the last stop rule still bars copy that implies a transfer is automatic; its "before a later gate" condition is lifted for marketing copy with the rest.
+- The last stop rule still bars copy that implies a horse changes owner automatically. In the product a change of owner is something people do and approve (`backend/routes/horse_transfers.py`). Marketing copy need not wait for a later gate to speak of ownership or buyer transfer.
 - Demonstrations stay synthetic and labelled, and a testimonial needs a recorded permission (FF-45-R004, FF-45-R005).
-- This change leaves the tests' lists of "... is live" phrases as they were. The list in `backend/tests/test_trust_workflow_tw9.py` scans six files together, three of them inside the product (the readiness panel, Subscription & Billing, the reports page), where it still applies. The list in `backend/tests/test_landing_horse_passport_copy.py` scans only the public landing files, so it rests on nothing but the August rule; it is kept for now as a guard on that exact wording, and whether it goes is the merge-queue lead's to say.
+- The tests' lists of "... is live" phrases. `backend/tests/test_trust_workflow_tw9.py` scans six files together, among them the readiness panel and Subscription & Billing, which are rendered inside the signed-in product, so its list still applies there. `backend/tests/test_landing_horse_passport_copy.py` scans only the public landing files; its list is kept for now as a guard on that exact wording, and whether it goes is the merge-queue lead's to say.
 
 ## Stop Rules
 
