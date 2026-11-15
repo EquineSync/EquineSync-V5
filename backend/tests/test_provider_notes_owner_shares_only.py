@@ -315,3 +315,20 @@ def test_a_withholding_preview_of_an_ended_share_says_both(client, isolated_app_
     body = seen.json()
     assert body["share_state"] == "revoked" and body["preview_notes_withheld"] is True
     assert body["provider_visit_notes"] == [] and body["sections"]["provider_visit_notes"] == EMPTY
+
+
+def test_the_recipient_opening_an_owner_issued_share_by_grant_id_reads_the_notes(client, isolated_app_database):
+    """Recipients open a share from their list by ?grant_id= (HorseLedgerAccessPanel's open link): the owner's share
+    (do-g1) carries the notes, a trainer's share opened the same way carries none."""
+    db = isolated_app_database
+    _world(db)
+    got = client.get("/api/horses/do-h1/ledger-view?grant_id=do-g1", headers=dorm.h(dorm.VET))
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert body["preview"] is False and [n["id"] for n in body["provider_visit_notes"]] == ["note-do-h1"]
+    assert "owner_only" not in body["sections"]["provider_visit_notes"] and "preview_notes_withheld" not in body
+    db.horse_access_grants.insert_one({**db.horse_access_grants.find_one({"id": "do-g1"}, {"_id": 0}), "id": "nf-g-tr",
+                                       "granted_by_user_id": TRAINER, "granted_by_role": "trainer"})
+    got = client.get("/api/horses/do-h1/ledger-view?grant_id=nf-g-tr", headers=dorm.h(dorm.VET))
+    assert got.status_code == 200 and got.json()["provider_visit_notes"] == []
+    assert got.json()["sections"]["provider_visit_notes"] == EMPTY

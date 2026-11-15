@@ -72,13 +72,13 @@ test("a share that isn't the owner's says its provider notes aren't included, no
 });
 
 test.each([
-  ["revoked", "It also showed the provider visit notes", "The person this share is with saw them."],
-  ["expired", "It also showed the provider visit notes", "The person this share is with saw them."],
-  ["pending", "It is set to include the provider visit notes", "The person this share is with is set to see them."],
-  ["not_listed", "It is set to include the provider visit notes", "The person this share is with is set to see them."],
+  ["revoked", "It also showed the provider visit notes", "The person this share is with saw this section."],
+  ["expired", "It also showed the provider visit notes", "The person this share is with saw this section."],
+  ["pending", "It is set to include the provider visit notes", "The person this share is with is set to see this section."],
+  ["not_listed", "It is set to include the provider visit notes", "The person this share is with is set to see this section."],
   // held after a transfer of ownership until the new owner reviews it: nobody sees it now
   ["held_for_new_owner_review", "In effect, it would also include the provider visit notes",
-    "The person this share is with would see them if this share were in effect."],
+    "The person this share is with would see this section if this share were in effect."],
 ])("a preview that withholds the notes speaks in the share's tense (%s)", async (state, banner, section) => {
   api.get.mockResolvedValue({ data: { ...VIEW, preview: true, preview_notes_withheld: true, share_state: state,
     provider_visit_notes: [],
@@ -94,7 +94,7 @@ test("a preview that withholds the notes says so in the section", async () => {
     sections: { ...VIEW.sections, provider_visit_notes: { shown: 0, truncated: false, cap: 100, owner_only: true } } } });
   mount();
   expect(await screen.findByTestId("ledger-view-provider-visit-notes-owner-only")).toHaveTextContent(
-    "Not shown in your preview. The person this share is with sees them.");
+    "Not shown in your preview. The person this share is with sees this section.");
 });
 
 test("a preview with nothing withheld makes no claim about notes", async () => {

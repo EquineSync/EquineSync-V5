@@ -52,11 +52,11 @@ const describe = (value) => {
 const OWNER_ONLY = "Not included: only a share from the horse's owner (or a minor owner's guardian who can share for them) includes provider visit notes.";
 // A preview that leaves the notes out says the recipient sees them, in the tense the share's state needs.
 const NOTES_PREVIEW_WITHHELD = {
-  now: { banner: "This share also includes the provider visit notes", section: "sees them" },
-  ended: { banner: "It also showed the provider visit notes", section: "saw them" },
-  later: { banner: "It is set to include the provider visit notes", section: "is set to see them" },
+  now: { banner: "This share also includes the provider visit notes", section: "sees this section" },
+  ended: { banner: "It also showed the provider visit notes", section: "saw this section" },
+  later: { banner: "It is set to include the provider visit notes", section: "is set to see this section" },
   // Held: keeping it may restore it, leave it pending or waiting on a listing, or find it expired, so only a condition.
-  held: { banner: "In effect, it would also include the provider visit notes", section: "would see them if this share were in effect" },
+  held: { banner: "In effect, it would also include the provider visit notes", section: "would see this section if this share were in effect" },
 };
 const withheldCopy = (state) => NOTES_PREVIEW_WITHHELD[
   ["revoked", "expired"].includes(state) ? "ended" : state === "held_for_new_owner_review" ? "held" : ["pending", "not_listed"].includes(state) ? "later" : "now"];

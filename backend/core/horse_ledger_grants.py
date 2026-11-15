@@ -1459,7 +1459,9 @@ async def removal_impact(db, *, row: Dict[str, Any], horse: Dict[str, Any]) -> D
         "effect": "On approval. Their forward access to this horse's ledger ends at that moment; nothing they "
                   "authored, and no invoice or payment made or due, is removed.",
         "issued_grants": grants,
-        "issued_grants_note": "Access they gave others stays unless you choose to end it with the approval.",
+        "issued_grants_note": ("Access they gave others stays unless you choose to end it with the approval. Once they "
+                               "are removed, none of it carries the horse's provider visit notes, unless they are on "
+                               "the horse's owner record."),
         "open_tasks": tasks,
         "open_tasks_note": ("These open tasks stay assigned to them; reassign them from the task list (each move "
                             "keeps its reason)." if tasks else None),

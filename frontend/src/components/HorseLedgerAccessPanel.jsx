@@ -642,6 +642,10 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
                   <span className={muted}> · on hold since the horse changed owners{g.held_waiting ? `, ${g.held_waiting}` : ""}.</span>
                 </li>
               ))}
+              {/* Keeping a held share leaves its issuer as it was (core/transfer_grant_review.confirm). */}
+              <li className={`text-[12px] ${muted}`} data-testid="held-grants-notes-rule">
+                Keeping one of these leaves who gave it unchanged, so it carries the horse's provider visit notes only if that person still decides as the horse's owner.
+              </li>
             </ul>
           )}
           {past.length > 0 && (
