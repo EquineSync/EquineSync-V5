@@ -589,6 +589,7 @@ RIDER_HEALTH_PERSON_COLLECTIONS: Dict[str, str] = {
 _RIDER_HEALTH_COUNTER = "rider_health_consent_seq"
 _RIDER_HEALTH_READINGS = ("rider_health_sessions", "rider_health_samples")
 _LOOKUP_CHUNK = 500
+_HOLDS_READ_CAP = 500  # list_legal_holds' to_list(500)
 
 
 async def _purge_rider_health_person_records(
@@ -598,16 +599,25 @@ async def _purge_rider_health_person_records(
     """Remove a deleted person's rider-health consent state and counter once the 90 days have passed.
 
     Not while the rider-health removal is unfinished (the step still marked on the account, the account given up for
-    support, or readings still stored): core/account_lifecycle.retry_rider_health_purges (hourly) then calls
-    purge_for_account again, which takes a counter value for each revoke it has to write, and a counter started over
-    would put the missing revokes out of order. Those accounts are counted and retried on a later
-    run. Held accounts stay, as in _purge_deleted_accounts. ``limit`` caps removals, not accounts looked at, so held
-    or unfinished accounts early in the order never keep a later eligible one waiting.
+    support, or readings still stored). core/account_lifecycle.retry_rider_health_purges (hourly) purges a marked
+    account, or one still holding readings, again; a given-up account it leaves until support has removed its
+    readings, then finishes its ledger. Either way purge_for_account takes a counter value for each revoke it still
+    has to write, and a counter started over would put those revokes out of order. Those accounts are counted and
+    retried on a later run. Held accounts stay, as in _purge_deleted_accounts; with more active holds than one read
+    returns, nothing is removed. ``limit`` caps removals, not accounts looked at, so held or unfinished accounts early
+    in the order never keep a later eligible one waiting. Unlike the other phases, every counter id is read each run
+    (only people who used rider health have one).
     """
     stats: Dict[str, Any] = {
         "candidates": 0, "held": 0, "unfinished": 0, "purged": 0,
         "rows_removed": {name: 0 for name in RIDER_HEALTH_PERSON_COLLECTIONS},
     }
+    if len(holds) >= _HOLDS_READ_CAP and await db[LEGAL_HOLDS_COLLECTION].count_documents(
+            {"status": HOLD_ACTIVE}) > len(holds):
+        # list_legal_holds reads at most 500 (newest first): past that, an older hold would be missed and a held
+        # person's rows removed. Fail closed: this phase removes nothing until every active hold can be read.
+        stats["refused"] = "more active legal holds than one read returns; nothing removed"
+        return stats
     ids = sorted(row["_id"] for row in await db[_RIDER_HEALTH_COUNTER].find({}, {"_id": 1}).to_list(None))
     for start in range(0, len(ids), _LOOKUP_CHUNK):
         if stats["purged"] >= limit:
@@ -624,7 +634,7 @@ async def _purge_rider_health_person_records(
             stats["candidates"] += 1
             uid = user["id"]
             # A hold on the account, its barn or the person, or one scoped to either collection, keeps both rows.
-            person = {"subject_user_id": uid, "barn_id": user.get("barn_id")}
+            person = {"id": uid, "subject_user_id": uid, "barn_id": user.get("barn_id")}  # id: the counter's _id
             if hold_for(user, "users", holds) or any(hold_for(person, name, holds)
                                                      for name in RIDER_HEALTH_PERSON_COLLECTIONS):
                 stats["held"] += 1
@@ -647,7 +657,9 @@ async def _purge_rider_health_person_records(
                 continue
             await audit.record(
                 action="retention.rider_health_person_records_purged", user=actor,
-                actor_role=None if actor else "system", barn_id=user.get("barn_id"),
+                # Filed under no barn (lead, 9 Nov 2026, as routes/rider_health files its own rows): that a named rider
+                # used rider health is itself health data, and a barn's audit read must not show it. Seven-year rows.
+                actor_role=None if actor else "system", barn_id=audit.PLATFORM_AUDIT_BARN_ID,
                 resource_type="user", resource_id=uid,
                 metadata={"run_id": run_id, "policy_version": RETENTION_POLICY_VERSION,
                           "deleted_at": user.get("deleted_at"), "rows_removed": removed},

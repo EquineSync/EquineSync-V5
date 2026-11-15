@@ -223,6 +223,7 @@ def test_the_state_and_counter_go_ninety_days_after_deletion_and_the_ledger_stay
     [entry] = [a for a in audit if a["action"] == "retention.rider_health_person_records_purged"]
     assert (entry["resource_id"], entry["metadata"]["rows_removed"]) == \
         ("rider-old", {rh.CONSENT_STATE: 3, rh.CONSENT_SEQ: 1})
+    assert entry["barn_id"] == retention.audit.PLATFORM_AUDIT_BARN_ID, "filed under no barn: it is health data"
 
     again = asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
     assert again["phases"]["rider_health_person_records"]["candidates"] == 0, "nothing left to select"
@@ -273,6 +274,39 @@ def test_a_hold_on_either_collection_or_the_barn_keeps_both_rows(monkeypatch, st
     asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
     assert _left(db, "rider-held") == (3, 1), "the state and the counter stay together"
     assert _left(db, "rider-free") == (0, 0)
+
+
+def test_a_reactivated_account_keeps_both_rows_although_its_deleted_at_is_old(monkeypatch, storage):
+    # Reactivation sets account_status back to active and leaves deleted_at (routes/admin_portal/users.py).
+    db = _person_db(_deleted("rider-back", 120, account_status="active"), _deleted("rider-gone", 120))
+    _capture_audit(monkeypatch)
+    asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    assert _left(db, "rider-back") == (3, 1), "an active account is never purged"
+    assert _left(db, "rider-gone") == (0, 0)
+
+
+def test_a_record_hold_on_the_counter_by_its_id_keeps_both_rows(monkeypatch, storage):
+    db = _person_db(_deleted("rider-held", 120), _deleted("rider-free", 120))
+    _capture_audit(monkeypatch)
+    asyncio.run(retention.place_legal_hold(db, reference="Notice 2026-44", reason="Regulator request about one rider",
+                                           scope={"collection": rh.CONSENT_SEQ, "record_id": "rider-held"},
+                                           placed_by=SUPPORT))
+    asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    assert _left(db, "rider-held") == (3, 1) and _left(db, "rider-free") == (0, 0)
+
+
+def test_past_the_holds_read_cap_the_phase_removes_nothing(monkeypatch, storage):
+    # list_legal_holds returns at most 500, newest first: an older hold could be missed, so the phase fails closed.
+    db = _person_db(_deleted("rider-old-hold", 120))
+    db.seed(retention.LEGAL_HOLDS_COLLECTION, [
+        {"id": f"hold-{i:03d}", "reference": f"N-{i}", "reason": "synthetic", "status": retention.HOLD_ACTIVE,
+         "scope": {"collection": None, "record_id": None, "user_id": None, "barn_id": f"unrelated-barn-{i}"},
+         "placed_at": _ago(1000 - i)} for i in range(retention._HOLDS_READ_CAP + 1)])
+    _capture_audit(monkeypatch)
+    run = asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    phase = run["phases"]["rider_health_person_records"]
+    assert phase["purged"] == 0 and "refused" in phase
+    assert _left(db, "rider-old-hold") == (3, 1)
 
 
 def test_the_policy_names_the_two_records():
@@ -340,6 +374,11 @@ def test_after_a_real_account_purge_the_ninety_day_run_leaves_only_the_ledger():
                 assert await db[rh.CONSENT_STATE].count_documents({"subject_user_id": adult["id"]}) == 0
                 assert await db[rh.CONSENT_SEQ].count_documents({"_id": adult["id"]}) == 0
                 assert await db[rh.CONSENT_EVENTS].count_documents({"subject_user_id": adult["id"]}) == events
+
+                # Deleted again after the removal: the counter carries on from the ledger, never from 1.
+                top = (await db[rh.CONSENT_EVENTS].find({"subject_user_id": adult["id"]}).sort("seq", -1)
+                       .to_list(1))[0]["seq"]
+                assert await rh._next_seq(db, adult["id"]) == top + 1
         finally:
             await client.drop_database(db.name)
             client.close()
@@ -349,3 +388,42 @@ def test_after_a_real_account_purge_the_ninety_day_run_leaves_only_the_ledger():
 
 async def _noop_audit(**_kwargs):
     return None
+
+
+BARN_RH = "barn_rh90"
+
+
+def test_a_barn_managers_audit_read_never_shows_a_removed_riders_health_records(client, isolated_app_database):
+    """The audit row of the 90-day removal is filed under the platform, so the deleted rider's barn never reads that
+    they used rider health (lead, 9 Nov 2026: that fact is itself health data)."""
+    from datetime import datetime, timezone
+    from core.auth import create_token
+    db = isolated_app_database
+    gone = (datetime.now(timezone.utc) - timedelta(days=100)).isoformat()
+    db.barns.insert_one({"id": BARN_RH, "name": "RH90", "status": "active", "timezone": "America/Denver"})
+    db.users.insert_many([
+        {"id": "rh90-manager", "email": "rh90-manager@example.test", "full_name": "Manager", "role": "barn_manager",
+         "barn_id": BARN_RH, "email_verified": True, "account_status": "active", "role_status": "active",
+         "minor_status": "adult"},
+        {"id": "rh90-rider", "email": "deleted@example.invalid", "role": "rider", "barn_id": BARN_RH,
+         "account_status": "deleted", "deleted_at": gone}])
+    db[rh.CONSENT_STATE].insert_one({"subject_user_id": "rh90-rider", "data_type": "heart_rate", "purpose": rh.PURPOSE,
+                                     "action": "revoke", "seq": 2})
+    db[rh.CONSENT_SEQ].insert_one({"_id": "rh90-rider", "seq": 2})
+
+    async def run():
+        from core.db import db as app_db
+        return await retention.run_retention_job(app_db, apply=True, trigger="test")
+    result = client.portal.call(run)
+    assert result["phases"]["rider_health_person_records"]["purged"] == 1
+    row = db.audit_log.find_one({"action": "retention.rider_health_person_records_purged"}, {"_id": 0})
+    assert row and row["resource_id"] == "rh90-rider" and row["barn_id"] == "platform"
+
+    headers = {"Authorization": "Bearer " + create_token("rh90-manager", "barn_manager", BARN_RH)}
+    got = client.get("/api/audit-logs", headers=headers, params={"limit": 200})
+    assert got.status_code == 200, got.text
+    items = got.json()["items"]
+    assert not [r for r in items if r.get("action") == "retention.rider_health_person_records_purged"], \
+        "the barn's audit read must not show the rider's rider-health removal"
+    # The ordinary 90-day account purge row stays filed under the barn; it names no rider-health record.
+    assert "rider_health" not in str([r for r in items if r.get("resource_id") == "rh90-rider"])
