@@ -84,6 +84,9 @@ function DeleteCard() {
   const [acknowledged, setAcknowledged] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState(null);
+  // 21f: what the server said about a refusal that already changed something (a plan cancelled before a hold was
+  // found), kept above the page's blocked message after the check is read again.
+  const [notice, setNotice] = useState(null);
   const busy = useRef(false);
 
   const load = useCallback(async () => {
@@ -116,8 +119,11 @@ function DeleteCard() {
     } catch (err) {
       busy.current = false; setDeleting(false);
       if (detailOf(err)?.code === "account_deletion_unavailable") {
-        // 21f: read the check again, so the page shows why in place of the form and a retry sends nothing more.
-        setError(null); setTyped(""); load();
+        // 21f: read the check again, so the page shows why in place of the form and a retry sends nothing more. When
+        // a plan was already cancelled, the server's own words (no refund) stay on the page (review of #1492).
+        setError(null); setTyped("");
+        setNotice(detailOf(err)?.plans_cancelled ? messageOf(err, null) : null);
+        load();
         return;
       }
       setError({ code: detailOf(err)?.code, message: messageOf(err, "Your account could not be deleted. Please try again or contact support.") });
@@ -194,6 +200,7 @@ function DeleteCard() {
   return (
     <Card className="mt-6 !border-equine-clay/30" data-testid="your-data-delete-card">
       <h2 className="font-display text-2xl">Delete account</h2>
+      {notice && <p role="alert" className="mt-2 text-sm text-equine-clay" data-testid="your-data-delete-notice">{notice}</p>}
       {body}
     </Card>
   );

@@ -507,3 +507,98 @@ def test_a_hold_beyond_the_first_500_still_refuses(client, isolated_app_database
     r = _delete(client, headers)
     assert r.status_code == 409, r.text
     assert not _deleted(db, user)
+
+
+# --- delta review of #1492: a failed Google revoke is retried, then raised to support; consent rows in the retry -----
+
+async def _held_mail_account(db, uid):
+    await db.users.insert_one(_deleted_account(uid))
+    await db[inbox_gmail.CONNECTIONS].insert_one({"id": f"conn-{uid}", "user_id": uid, "status": "active",
+                                                  "refresh_token_envelope": {"sealed": "synthetic"}})
+    return await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                            scope={"user_id": uid}, placed_by=SUPPORT)
+
+
+def test_a_held_accounts_google_revoke_that_fails_is_retried_then_raised_to_support(monkeypatch):
+    """Not revoked (Google unreachable or refusing, no Google client, a token that can't be opened): no mark, counted
+    as failed (so the loop records a job failure) and tried again on the next pass; after GMAIL_HELD_REVOKE_ATTEMPTS
+    the account is stamped and shows in admin Alerts, and is not tried again."""
+    from unittest.mock import patch
+    from core import audit
+    from test_rider_health_purge_retry import _portal, _staff
+    google = []
+
+    async def refused(db_, uid):
+        google.append(uid)
+        return False
+    monkeypatch.setattr(inbox_gmail, "revoke_grant_at_google", refused)
+
+    async def check(db):
+        await _held_mail_account(db, "mail-down")
+        for attempt in range(1, al.GMAIL_HELD_REVOKE_ATTEMPTS + 1):
+            counts = await al.revoke_gmail_of_deleted_accounts(db)
+            assert (counts["revoked"], counts["failed"]) == (0, 1), attempt
+            row = await db.users.find_one({"id": "mail-down"})
+            assert al.GMAIL_HELD_REVOKE_MARK not in row and row["gmail_held_revoke_attempts"] == attempt
+            assert (al.GMAIL_HELD_REVOKE_FAILED in row) is (attempt == al.GMAIL_HELD_REVOKE_ATTEMPTS), attempt
+        assert google == ["mail-down"] * al.GMAIL_HELD_REVOKE_ATTEMPTS
+        await al.revoke_gmail_of_deleted_accounts(db)
+        assert len(google) == al.GMAIL_HELD_REVOKE_ATTEMPTS          # stamped: not tried again
+        support = await _portal(db, _staff("support_admin"))
+        with patch.object(audit, "db", db):
+            async with support as http:
+                alerts = (await http.get("/api/admin/portal/alerts")).json()["items"]
+        mine = [a for a in alerts if a["key"] == "gmail_held_revoke_failed"]
+        assert len(mine) == 1 and mine[0]["drill_in"] == {"kind": "user", "admin_ref": "mail-down"}
+        assert mine[0]["severity"] == "critical"
+    run_db(check)
+
+
+def test_a_held_account_with_nothing_to_revoke_is_marked_and_not_called_again(monkeypatch):
+    calls = []
+
+    async def nothing(db_, uid):
+        calls.append(uid)
+        return None
+    monkeypatch.setattr(inbox_gmail, "revoke_grant_at_google", nothing)
+
+    async def check(db):
+        await _held_mail_account(db, "mail-empty")
+        counts = await al.revoke_gmail_of_deleted_accounts(db)
+        assert (counts["revoked"], counts["failed"]) == (1, 0)
+        row = await db.users.find_one({"id": "mail-empty"})
+        assert row[al.GMAIL_HELD_REVOKE_MARK] and row["gmail_held_revoke_confirmed"] is False
+        await al.revoke_gmail_of_deleted_accounts(db)
+        assert calls == ["mail-empty"]
+    run_db(check)
+
+
+def test_the_real_google_revoke_answers_none_with_nothing_to_revoke_and_false_with_no_client(monkeypatch):
+    async def check(db):
+        assert await inbox_gmail.revoke_grant_at_google(db, "nobody") is None
+        await db[inbox_gmail.CONNECTIONS].insert_one({"id": "conn-x", "user_id": "x", "status": "revoked"})
+        assert await inbox_gmail.revoke_grant_at_google(db, "x") is None              # no token left
+        await db[inbox_gmail.CONNECTIONS].insert_one({"id": "conn-y", "user_id": "y", "status": "active",
+                                                      "refresh_token_envelope": {"sealed": "synthetic"}})
+        monkeypatch.setattr(inbox_gmail, "config", lambda: None)
+        assert await inbox_gmail.revoke_grant_at_google(db, "y") is False             # no Google client: not done
+    run_db(check)
+
+
+@pytest.mark.parametrize("held_row", ["consent_state", "consent_event"])
+def test_the_rider_health_retry_keeps_a_held_accounts_rows_when_the_hold_is_on_a_consent_row(held_row):
+    """purge_for_account rewrites the consent state and stamps existing consent events, so the retry reads holds on
+    those rows too (delta review of #1492)."""
+    from core import rider_health as rh
+
+    async def check(db):
+        await db.users.insert_one(_deleted_account("gone-consent"))
+        await db[rh.SESSIONS].insert_one({"id": "rhs-consent", "user_id": "gone-consent"})
+        name = rh.CONSENT_STATE if held_row == "consent_state" else rh.CONSENT_EVENTS
+        await db[name].insert_one({"id": "consent-row", "subject_user_id": "gone-consent"})
+        await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                         scope={"record_id": "consent-row"}, placed_by=SUPPORT)
+        counts = await al.retry_rider_health_purges(db)
+        assert counts["held"] == 1 and counts["purged"] == 0
+        assert await db[rh.SESSIONS].count_documents({"user_id": "gone-consent"}) == 1
+    run_db(check)

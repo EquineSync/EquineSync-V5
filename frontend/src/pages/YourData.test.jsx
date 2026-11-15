@@ -183,6 +183,27 @@ test("an account found unavailable on deleting reads the check again and shows w
   expect(screen.queryByTestId("your-data-delete-error")).not.toBeInTheDocument();
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(checks).toBe(2);
+  expect(screen.queryByTestId("your-data-delete-notice")).not.toBeInTheDocument();
+});
+
+test("a held refusal after a plan was cancelled keeps the server's words above the blocked message", async () => {
+  // Review of #1492: the person must still read that their plan was cancelled with no refund.
+  const cancelled = "Your plan was cancelled, with no refund, but your account can't be deleted right now. Please contact support.";
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: {
+    code: "account_deletion_unavailable", message: cancelled, plans_cancelled: 1 } } } });
+  let checks = 0;
+  api.get.mockImplementation((url) => url === "/account/deletion-check"
+    ? Promise.resolve({ data: (checks += 1) === 1 ? ALLOW : { decision: "block", reason_code: "account_deletion_unavailable",
+        message: "Your account can't be deleted right now. Please contact support.", plans_to_cancel: [], store_subscriptions: [] } })
+    : url === "/account/deletion-preview" ? Promise.resolve({ data: { sections: PREVIEW } })
+      : Promise.resolve({ data: { account: { email: "o@example.test" } } }));
+  useAuth.mockReturnValue({ user: { id: "o", role: "horse_owner" }, logout: jest.fn() });
+  render(<MemoryRouter><YourData /></MemoryRouter>);
+  fireEvent.change(await confirmBox(), { target: { value: "DELETE" } });
+  fireEvent.click(deleteButton());
+  expect(await screen.findByTestId("your-data-delete-blocked")).toBeInTheDocument();
+  expect(screen.getByTestId("your-data-delete-notice")).toHaveTextContent(cancelled);
+  expect(screen.queryByRole("button", { name: /Delete my account/ })).not.toBeInTheDocument();
 });
 
 test("an account that may not be deleted is told why and offered no button", async () => {

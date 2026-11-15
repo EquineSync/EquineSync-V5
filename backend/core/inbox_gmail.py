@@ -415,13 +415,18 @@ async def disconnect(db, cfg: Optional[InboxConfig], user: Dict[str, Any]) -> Di
     return {"disconnected": True, "revocation_confirmed": confirmed, "connection_id": conn["id"]}
 
 
-async def revoke_grant_at_google(db, user_id: str) -> bool:
+async def revoke_grant_at_google(db, user_id: str) -> Optional[bool]:
     """21f (lead, 15 Nov 2026: a hold preserves records, it never keeps access open): revoke this person's grant at
     Google and write nothing here, for a deleted account a legal hold covers; revoke_for_user tidies the rows after
-    the lift. True when Google confirmed. Never raises for a Google or token failure; database errors propagate."""
+    the lift. True when Google confirmed; None when there is nothing to revoke (no connection, or no token); False
+    when it could not be done (no Google client configured, the token can't be opened, Google unreachable or
+    refusing), so the caller tries again. Never raises for a Google or token failure; database errors propagate."""
     conn = await db[CONNECTIONS].find_one({"user_id": user_id}, {"_id": 0})
+    if not conn or not conn.get("refresh_token_envelope"):
+        return None
     cfg = config()
-    if not conn or cfg is None or not conn.get("refresh_token_envelope"):
+    if cfg is None:
+        logger.warning("Inbox: no Google client configured; held connection %s not revoked", conn["id"])
         return False
     try:
         return bool(await revoke(open_token(cfg, conn)))

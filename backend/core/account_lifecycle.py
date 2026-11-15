@@ -709,6 +709,10 @@ GMAIL_STEP = "gmail_connection"
 
 
 GMAIL_HELD_REVOKE_MARK = "gmail_revoked_while_held_at"
+# A held account's Google revoke that keeps failing is tried at most this many times (Google answers 400 for a token
+# that is already dead), then stamped for support (admin Alerts, gmail_held_revoke_failed), as rider health does.
+GMAIL_HELD_REVOKE_ATTEMPTS = 5
+GMAIL_HELD_REVOKE_FAILED = "gmail_held_revoke_failed_at"
 
 
 async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
@@ -732,8 +736,9 @@ async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[st
                           {"refresh_token_envelope": {"$exists": True, "$nin": [None, "", {}]}}]}
     due, marked = set(), set()
     async for user in db.users.find({"account_status": "deleted"},
-                                    {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1, GMAIL_HELD_REVOKE_MARK: 1}):
-        if user.get(GMAIL_HELD_REVOKE_MARK):
+                                    {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1, GMAIL_HELD_REVOKE_MARK: 1,
+                                     GMAIL_HELD_REVOKE_FAILED: 1}):
+        if user.get(GMAIL_HELD_REVOKE_MARK) or user.get(GMAIL_HELD_REVOKE_FAILED):
             marked.add(user["id"])
         if GMAIL_STEP in (user.get("deletion_cleanup_incomplete") or []):
             due.add(user["id"])
@@ -746,9 +751,20 @@ async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[st
     revoked = failed = 0
     for uid in sorted(held - marked):
         try:
-            confirmed = await revoke_grant_at_google(db, uid)
+            outcome = await revoke_grant_at_google(db, uid)
+            if outcome is False:
+                # Not revoked (review of #1492): no mark, so the next pass tries again; counted as failed, so the loop
+                # records a job failure. After GMAIL_HELD_REVOKE_ATTEMPTS the account is stamped for support.
+                failed += 1
+                await db.users.update_one({"id": uid}, {"$inc": {"gmail_held_revoke_attempts": 1},
+                                                        "$addToSet": {"deletion_cleanup_incomplete": GMAIL_STEP}})
+                await db.users.update_one(
+                    {"id": uid, "gmail_held_revoke_attempts": {"$gte": GMAIL_HELD_REVOKE_ATTEMPTS},
+                     GMAIL_HELD_REVOKE_FAILED: {"$exists": False}},
+                    {"$set": {GMAIL_HELD_REVOKE_FAILED: _now_iso()}})
+                continue
             await db.users.update_one({"id": uid}, {
-                "$set": {GMAIL_HELD_REVOKE_MARK: _now_iso(), "gmail_held_revoke_confirmed": confirmed},
+                "$set": {GMAIL_HELD_REVOKE_MARK: _now_iso(), "gmail_held_revoke_confirmed": outcome is True},
                 "$addToSet": {"deletion_cleanup_incomplete": GMAIL_STEP}})
             revoked += 1
         except Exception:
@@ -761,8 +777,9 @@ async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[st
             if conn:
                 await db[CANDIDATES].delete_many({"connection_id": conn["id"]})
             await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": GMAIL_STEP},
-                                                    "$unset": {GMAIL_HELD_REVOKE_MARK: "",
-                                                               "gmail_held_revoke_confirmed": ""}})
+                                                    "$unset": {GMAIL_HELD_REVOKE_MARK: "", "gmail_held_revoke_confirmed": "",
+                                                               "gmail_held_revoke_attempts": "",
+                                                               GMAIL_HELD_REVOKE_FAILED: ""}})
             revoked += 1
         except Exception:
             logger.exception("Gmail revoke for deleted account %s not finished", uid)
@@ -820,7 +837,8 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
         if RIDER_HEALTH_STEP in (user.get("deletion_cleanup_incomplete") or []) or await holds_rows(uid):
             due.append(uid)
     # 21f: a deleted account a legal hold covers keeps its sessions and samples until the hold is lifted.
-    held = await held_account_ids(db, [*due, *resolved], collections=[rh.SESSIONS, rh.SAMPLES])
+    held = await held_account_ids(db, [*due, *resolved],
+                                  collections=[rh.SESSIONS, rh.SAMPLES, rh.CONSENT_STATE, rh.CONSENT_EVENTS])
     due = sorted(uid for uid in due if uid not in held)[:RIDER_HEALTH_PURGE_BATCH]
     resolved = [uid for uid in resolved if uid not in held]
     counts = {"due": len(due), "purged": 0, "failed": 0, "stopped": 0, "resolved": len(resolved),
@@ -1128,8 +1146,9 @@ async def anonymize_and_deactivate_user(
     """
     uid = user["id"]
     # 21f: read again just before the first write, so a hold placed after the route's own check (while Stripe was read
-    # and plans cancelled) still stops it. A hold placed after this read does not stop this deletion's later steps;
-    # the hourly retries then skip the rows it covers.
+    # and plans cancelled) still stops it. A hold placed after this read, in the milliseconds before a later step (the
+    # grant revokes that rewrite horse rows, say), does not stop that step; the hourly retries then keep the rows it
+    # covers.
     held = await deletion_holds(db, user)
     if held:
         raise AccountDeletionHeld(held)
