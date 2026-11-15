@@ -45,8 +45,15 @@ def test_tw8_gate_doc_declares_scope_and_boundaries():
         "Provider Access Contract",
         "does not authorize production launch",
         "No new backend provider grant lifecycle persistence",
+        # Ledger access grants for providers were built after this gate (#80, 10 Sep 2026). The gate document
+        # keeps its two approved lines and records, beside each and dated, what has been built since.
+        'Built since: under founder decision FD-2026-09-09-27, "Horse-ledger access grants"',
+        "stores a grant that gives a provider access to a horse's ledger, and is not behind a feature switch.",
         "No live provider invite creation",
         "No live provider revocation controls",
+        'Built since, on the server: under founder decision FD-2026-09-09-27, "Horse-ledger access grants"',
+        "ends such a grant, and is not behind a feature switch.",
+        "and is not behind a feature switch. Note added 2026-11-15.",
         "No live emergency provider access",
         "No provider document upload or document-signature activation",
         "No external SMS, push, email, or broad messaging delivery",

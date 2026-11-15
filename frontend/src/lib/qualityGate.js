@@ -1,3 +1,8 @@
+// Shown to platform admins on the admin portal's Features page (QualityGatePanel).
+// The claim-boundary line and the release-blockers line used to end with
+// multi-facility. Switching between barns went live in promotion 64 on
+// 6 Oct 2026 (docs/V5_PRODUCTION_CUTOVER_PLAN.md), so it was taken out of both
+// on 15 Nov 2026. The other items in those two lines were not re-checked then.
 export const TW10_QA_CHECKS = [
   {
     id: "visual_system",
@@ -38,7 +43,7 @@ export const TW10_QA_CHECKS = [
     id: "claim_boundary",
     label: "Claim Boundary",
     status: "blocked_until_verified",
-    proof: "Launch, payments, signatures, provider lifecycle, broad messaging, exports, AI mutation, and multi-facility remain gated.",
+    proof: "Launch, payments, signatures, provider lifecycle, broad messaging, exports, and AI mutation remain gated.",
     evidence: "Copy-drift scans must stay clean across public and app surfaces.",
   },
 ];
@@ -64,6 +69,6 @@ export const ROLE_ROUTE_QA_MATRIX = [
 export const LAUNCH_READINESS_EVIDENCE = [
   ["Approved Gates", "TW0 through TW9 are approved or implemented with tests."],
   ["TW10 Scope", "QA evidence, route contracts, accessibility posture, mobile checks, and copy-drift controls."],
-  ["Release Blockers", "Provider-backed payments, signatures, exports, external messages, AI mutation, and multi-facility still need separate proof."],
+  ["Release Blockers", "Provider-backed payments, signatures, exports, external messages, and AI mutation still need separate proof."],
   ["Visual Evidence", "Browser screenshots and mobile screenshots are required before founder launch review."],
 ];
