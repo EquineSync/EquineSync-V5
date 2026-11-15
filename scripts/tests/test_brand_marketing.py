@@ -93,10 +93,12 @@ class MarketingTests(unittest.TestCase):
         banned = {"#9A98A8", "#B5894A"}
         for name in ("inkSoft", "platinum", "amber"):
             self.assertRegex(tailwind, rf"{name}:\s*'(#9A98A8|#B5894A)'")
-        for c in mk.COLOURWAYS.values():
-            for colour in c["text"]:
-                with self.subTest(colour):
-                    self.assertNotIn(colour.upper(), banned)
+        text = [colour for c in mk.COLOURWAYS.values() for colour in c["text"]]
+        text += [colour for spec in mk.CARD_DESIGNS.values() for colour in spec["back"][1:]]
+        text += [v[key] for _, _, v in mk.BANNER_VERSIONS.values() for key in ("equine", "sync", "tagline")]
+        for colour in text:
+            with self.subTest(colour):
+                self.assertNotIn(colour.upper(), banned)
 
     def test_text_colours_read_on_their_background_ends(self):
         for cw, c in mk.COLOURWAYS.items():

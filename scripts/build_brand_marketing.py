@@ -78,6 +78,10 @@ COLOURWAYS = {
     "deep-lagoon": dict(bg=logo.DEEP_LAGOON, logo="lagoon-mist-on-deep-lagoon",
                         text=(logo.PEARL, logo.LAGOON_MIST), wash=logo.MIDNIGHT_ICE),
 }
+# The lockups' own floors as shown (docs/brand/README.md, "Minimum sizes"): the stacked lockup
+# 200px wide cropped tight, where its tagline reaches 14px. The horizontal lockup's floors
+# (323, 226 and 180px) are where its horse reaches its floor, which `put` checks already.
+LOCKUP_WIDTH_FLOORS = {"lockup-stacked": 200}
 POST_SIZES = ((1080, 1350), (1080, 1080))
 STORY = (1080, 1920)
 STORY_SAFE = (250, 340)  # kept clear of the app's bars at the top and bottom
@@ -166,8 +170,18 @@ class Marketing:
         paths, box, unit = self.k.piece(kind, version or version_of(vname))
         k = horse / unit
         w, h = (box[2] - box[0]) * k, (box[3] - box[1]) * k
+        if w * shown < LOCKUP_WIDTH_FLOORS.get(kind, 0) - 1e-6:
+            raise ValueError(f"{kind} {vname}: {w * shown:.0f}px wide as shown, under its {LOCKUP_WIDTH_FLOORS[kind]}px floor")
         dx, dy = x - ax * w - k * box[0], y - ay * h - k * box[1]
         return self.k.group(paths, k, dx, dy), (x - ax * w, y - ay * h, x - ax * w + w, y - ay * h + h)
+
+    def min_horse(self, kind, vname, shown):
+        """The smallest horse, in file pixels, at which `kind` holds every floor as shown."""
+        _, box, unit = self.k.piece(kind, version_of(vname))
+        need = FLOORS[vname] / shown
+        if kind in LOCKUP_WIDTH_FLOORS:
+            need = max(need, LOCKUP_WIDTH_FLOORS[kind] / shown * unit / (box[2] - box[0]))
+        return need + 1
 
     def wash(self, colour, width, cx, cy, opacity):
         """The horse in one colour, `width` wide, centred at (cx, cy), at a group opacity."""
@@ -245,20 +259,22 @@ class Marketing:
         left, top, right, bottom = inset
         gap = 0.04 * w
 
-        def size(fraction):
-            """The horse at `fraction` of the width, or just over its floor as shown if that is larger."""
-            return max(fraction * w, FLOORS[vname] / shown + 1)
+        def size(fraction, kind):
+            """The horse at `fraction` of the width, or just over its piece's floors as shown if that is larger."""
+            return max(fraction * w, self.min_horse(kind, vname, shown))
         body, area = "", None
         url_size, url_colour = 0.032 * w, c["text"][1]
+        url_base = bottom - 0.25 * url_size  # its descenders stay inside the margin
         if style == "a":
             if slide == "cover":
-                body, box = self.put("lockup-horizontal", vname, size(0.095), left, top, 0, 0, shown=shown)
+                body, box = self.put("lockup-horizontal", vname, size(0.095, "lockup-horizontal"), left, top, 0, 0, shown=shown)
                 area = (left, box[3] + 2 * gap, right, bottom)
             elif slide == "inner":
-                body, box = self.put("mark", vname, size(0.09), right, bottom, 1, 1, shown=shown)
+                body, box = self.put("mark", vname, size(0.09, "mark"), right, bottom, 1, 1, shown=shown)
                 area = (left, top, right, box[1] - gap)
             else:
-                body, box = self.put("lockup-horizontal", vname, size(0.1), left, bottom, 0, 1, shown=shown)
+                body, box = self.put("lockup-horizontal", vname, size(0.1, "lockup-horizontal"), left, url_base, 0, 1,
+                                     shown=shown)
                 u, ubox = self.url(right, box[3], url_size, url_colour, "end")
                 if ubox[0] < box[2] + gap:
                     u, ubox = self.url(left, box[1] - gap, url_size, url_colour, "start")
@@ -268,24 +284,25 @@ class Marketing:
         elif style == "b":
             colour, opacity = version["circuits"], version["circuits_opacity"]
             if slide == "inner":
-                body, box = self.put("mark", vname, size(0.09), w / 2, bottom, 0.5, 1, shown=shown)
+                body, box = self.put("mark", vname, size(0.09, "mark"), w / 2, bottom, 0.5, 1, shown=shown)
                 line, lbox = self.rule(w / 2, box[1] - gap, 0.3 * w, colour, opacity, 0.004 * w)
             else:
                 url, ubox = "", None
                 base = bottom
                 if slide == "closing":
-                    url, ubox = self.url(w / 2, bottom, url_size, url_colour, "middle")
+                    url, ubox = self.url(w / 2, url_base, url_size, url_colour, "middle")
                     base = ubox[1] - gap
-                body, box = self.put("lockup-stacked", vname, size((0.15 if slide == "cover" else 0.17)), w / 2, base,
-                                     0.5, 1, shown=shown)
+                horse = size(0.15 if slide == "cover" else 0.17, "lockup-stacked")
+                body, box = self.put("lockup-stacked", vname, horse, w / 2, base, 0.5, 1, shown=shown)
                 body += url
                 line, lbox = self.rule(w / 2, box[1] - 1.2 * gap, 0.42 * w, colour, opacity, 0.004 * w)
             body = line + body
             area = (left, top, right, lbox[1] - 1.5 * gap)
         else:  # c
             if slide == "closing":
-                url, ubox = self.url(w / 2, bottom, url_size, url_colour, "middle")
-                body, box = self.put("lockup-stacked", vname, size(0.18), w / 2, ubox[1] - gap, 0.5, 1, shown=shown)
+                url, ubox = self.url(w / 2, url_base, url_size, url_colour, "middle")
+                horse = size(0.18, "lockup-stacked")
+                body, box = self.put("lockup-stacked", vname, horse, w / 2, ubox[1] - gap, 0.5, 1, shown=shown)
                 body += url
                 area = (left, top, right, box[1] - 2 * gap)
             else:
@@ -293,6 +310,7 @@ class Marketing:
                 width = (1.35 if slide == "cover" else 1.1) * w
                 cx = w - width / 2 - 0.03 * w
                 cy = top + (0.62 if slide == "cover" else 0.55) * (bottom - top)
+                cy = min(cy, h - width * self.vb[3] / self.vb[2] / 2 - 0.03 * h)  # the ground line stays on the canvas
                 body = self.wash(c["wash"], width, cx, cy, wash_opacity)
                 area = (left, top, right, bottom)
         return body, area
@@ -452,8 +470,10 @@ class Marketing:
         for design, spec in CARD_DESIGNS.items():
             bg, vname = spec["front"]
             fill, defs, gate_colours = fill_of(bg)
-            # Front: the horizontal lockup centred, its horse 0.42 in tall (126 px at 300 dpi).
-            body, box = self.put("lockup-horizontal", vname, 0.42 * DPI, w / 2, h / 2, 0.5, 0.5, shown=1)
+            # Front: the horizontal lockup centred, its horse 0.36 in tall (108 px at 300 dpi), inside the safe line.
+            body, box = self.put("lockup-horizontal", vname, 0.36 * DPI, w / 2, h / 2, 0.5, 0.5, shown=1)
+            if box[0] < SAFE or box[1] < SAFE or box[2] > w - SAFE or box[3] > h - SAFE:
+                raise ValueError(f"business card {design}: the logo crosses the safe line")
             front = self.doc(w, h, fill, defs, body)
             self.save(f"print/business-card-{design}-front.svg", front, gate_on=gate_colours, size=(w, h))
             rows.append((design, "front", front, None, ()))
@@ -474,7 +494,8 @@ class Marketing:
             body += (f'<rect x="{qx:.1f}" y="{qy:.1f}" width="{q:.1f}" height="{q:.1f}" fill="none" stroke="{secondary}" '
                      f'stroke-width="3" stroke-dasharray="12 9"/>')
             for j, words in enumerate(("[QR code:", "address", "to come]")):
-                paths, _ = self.k.text(self.k.body, words, 0.075 * DPI, qx + q / 2, qy + q / 2 + (j - 1) * 0.1 * DPI + 0.03 * DPI,
+                baseline = qy + q / 2 + (j - 1) * 0.125 * DPI + 0.035 * DPI
+                paths, _ = self.k.text(self.k.body, words, 0.1 * DPI, qx + q / 2, baseline,
                                        secondary, "middle")
                 body += logo.path_markup(paths)
             back = self.doc(w, h, fill, defs, body)
@@ -505,14 +526,15 @@ class Marketing:
         for name, hexv in colours:
             px = Image.new("RGB", (1, 1), hexv)
             L, a, b = ImageCms.applyTransform(px, to_lab).getpixel((0, 0))
-            row = {"name": name, "hex": hexv, "lab_d50": [round(L * 100 / 255, 1), a - 128, b - 128]}
+            row = {"name": name, "hex": hexv, "lab_d50": [round(L * 100 / 255), a - 128, b - 128]}
             if to_cmyk:
                 row["cmyk_percent"] = [round(v * 100 / 255) for v in ImageCms.applyTransform(px, to_cmyk).getpixel((0, 0))]
             rows.append(row)
         doc = {
             "status": "draft: needs a printed proof before any order",
             "method": ("CMYK converted from sRGB with macOS's Generic CMYK Profile, relative colorimetric intent; "
-                       "Lab is CIE L*a*b* (D50) from sRGB. Printers' own profiles and paper stocks differ, so "
+                       "Lab is CIE L*a*b* (D50) from sRGB, in whole numbers (an 8-bit conversion). "
+                       "Printers' own profiles and paper stocks differ, so "
                        "these are a starting point, not a specification."),
             "pantone": ("Not matched here: Pantone's colour data is licensed. A printer matches each Lab value to "
                         "the nearest Pantone with a current Pantone guide or Pantone Connect, then proofs it."),
@@ -554,13 +576,13 @@ class Marketing:
             probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
             cell_w = max(max(t[1].width for t in thumbs), max(probe.textlength(t[0], font=small) for t in thumbs)) + 24
             cell_w = round(cell_w)
-            cell_h = max(t[1].height for t in thumbs) + 44
             n_rows = -(-len(thumbs) // cols)
-            sheet = Image.new("RGB", (cols * cell_w + 40, n_rows * cell_h + 80), "#F7F8FA")
+            row_h = [max(t[1].height for t in thumbs[r * cols:(r + 1) * cols]) + 44 for r in range(n_rows)]
+            sheet = Image.new("RGB", (cols * cell_w + 40, sum(row_h) + 80), "#F7F8FA")
             d = ImageDraw.Draw(sheet)
             d.text((20, 18), f"EquineSync marketing: {name}", fill=APP["ink"], font=font)
             for i, (label, image) in enumerate(thumbs):
-                x, y = 20 + (i % cols) * cell_w, 60 + (i // cols) * cell_h
+                x, y = 20 + (i % cols) * cell_w, 60 + sum(row_h[:i // cols])
                 d.text((x, y), label, fill=APP["inkMuted"], font=small)
                 sheet.paste(image, (x, y + 24))
             path = OUT / f"overview-{name}.png"
