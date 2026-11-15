@@ -419,7 +419,7 @@ def test_an_import_row_naming_one_of_two_delegators_is_judged_on_that_trainer(cl
                                "starts_at": "2020-01-01T00:00:00+00:00", "ends_at": "2999-01-01T00:00:00+00:00"})
     reviews = _preview(client, "assist_tp",
                        "horse,date,trainer\nApple,2099-01-10,trainer_2\nApple,2099-01-11,trainer_tp\n")["row_reviews"]
-    assert reviews[0]["messages"] == ["Trainer 'trainer_2' isn't named on or leading this horse on 2099-01-10."]
+    assert reviews[0]["messages"] == ["Trainer 'trainer_2' can't log sessions on this horse on 2099-01-10."]
     assert reviews[1]["status"] == "ready"
 
 
@@ -446,3 +446,256 @@ def test_a_refused_row_isnt_written_by_committing_it_anyway(client, db, restrict
 def test_an_import_with_the_switch_off_is_as_before(client, db, restricted, monkeypatch):
     monkeypatch.setenv("TRAINING_FEATURES", "programs")
     assert _preview(client, "trainer_3", "horse,date\nApple,2099-01-10\n")["row_reviews"][0]["status"] == "ready"
+
+
+# ---------------------------------------------------------------- founder 3b-1: an owner account the trainer invited
+
+NEW_OWNER = "invited-owner@example.com"
+
+
+def _invite(client, monkeypatch, trainer="trainer_2", email=NEW_OWNER, password="invited-pass-123"):
+    """The trainer invites a horse owner and the invitation is accepted, by the real routes (no mail is sent)."""
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    made = client.post("/api/invites", headers=h(trainer), json={"email": email, "role": "horse_owner"})
+    assert made.status_code in (200, 201), made.text
+    token = made.json()["dev_accept_url"].split("token=", 1)[1]
+    ok(client.post("/api/invites/accept", json={"token": token, "password": password, "full_name": "Invited Owner"}))
+
+
+def _owned_by_invited(client, db, monkeypatch, **kwargs):
+    _invite(client, monkeypatch, **kwargs)
+    owner = db.users.find_one({"email": kwargs.get("email", NEW_OWNER)}, {"_id": 0, "id": 1})["id"]
+    db.horses.update_one({"id": "h2"}, {"$set": {"owner_user_ids": [owner]}})   # as management names a horse's owner
+    return owner
+
+
+def test_a_trainer_logs_on_the_horses_of_an_owner_account_their_invitation_made(client, db, restricted, monkeypatch):
+    assert _refused(_log(client, "trainer_2", horse="h2"), leads=())
+    _owned_by_invited(client, db, monkeypatch)
+    ok(_log(client, "trainer_2", horse="h2"))
+    assert _loggable(client, "trainer_2")["horse_ids"] == ["h2"]
+    assert _refused(_log(client, "trainer_3", horse="h2"), leads=())   # another trainer's invitation, not theirs
+
+
+def test_a_covering_trainer_logs_on_the_invited_owners_horses_too(client, db, restricted, monkeypatch):
+    _owned_by_invited(client, db, monkeypatch)
+    _cover(db, grantor="trainer_2", grantee="trainer_3")
+    ok(_log(client, "trainer_3", horse="h2"))
+
+
+def test_an_existing_account_accepting_the_invitation_gives_nothing(client, db, restricted, monkeypatch):
+    from core.auth import hash_pwd
+    db.users.insert_one({"id": "known_owner", "email": "known@example.com", "full_name": "Known", "role": "horse_owner",
+                         "barn_id": "barn_tp_other", "workspace": "barn", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult", "password_hash": hash_pwd("known-pass-123")})
+    _invite(client, monkeypatch, email="known@example.com", password="known-pass-123")
+    db.horses.update_one({"id": "h2"}, {"$set": {"owner_user_ids": ["known_owner"]}})
+    assert _refused(_log(client, "trainer_2", horse="h2"), leads=())
+
+
+def test_the_ground_ends_when_the_horse_goes_to_another_owner(client, db, restricted, monkeypatch):
+    _owned_by_invited(client, db, monkeypatch)
+    db.horses.update_one({"id": "h2"}, {"$set": {"owner_user_ids": ["owner_minor"]}})
+    assert _refused(_log(client, "trainer_2", horse="h2"), leads=())
+
+
+def test_the_ground_ends_with_the_invitations_membership(client, db, restricted, monkeypatch):
+    owner = _owned_by_invited(client, db, monkeypatch)
+    db.account_memberships.update_many({"user_id": owner, "source": "invite"}, {"$set": {"membership_status": "ended"}})
+    assert _refused(_log(client, "trainer_2", horse="h2"), leads=())
+
+
+def test_the_ground_ends_once_the_owner_holds_an_individual_owner_account(client, db, restricted, monkeypatch):
+    # The founder's "made an independent horse owner profile" has no screen yet; the stored fact read is an
+    # individual_owner membership, written as core/account_memberships' mirror writes one.
+    owner = _owned_by_invited(client, db, monkeypatch)
+    db.account_memberships.insert_one({"id": "m_indep", "user_id": owner, "account_type": "individual_owner",
+                                       "account_id": "acct_owner_x", "barn_id": None, "membership_status": "active"})
+    assert _refused(_log(client, "trainer_2", horse="h2"), leads=())
+
+
+def test_the_owner_removing_the_trainer_ends_the_invited_ground_for_whoever_covers_them(client, db, restricted, monkeypatch):
+    # The removed trainer can't read the horse at all; their cover still can, and stands on nothing there for them.
+    from core import horse_ledger_grants as hlg
+    _owned_by_invited(client, db, monkeypatch)
+    _cover(db, grantor="trainer_2", grantee="trainer_3")
+    ok(_log(client, "trainer_3", horse="h2"))
+    db.horses.update_one({"id": "h2"}, {"$set": {hlg.REMOVED_FIELD: ["trainer_2"]}})
+    assert _refused(_log(client, "trainer_3", horse="h2", day="2099-01-11"), leads=())
+
+
+# ---------------------------------------------------------------- founder 3b-2: the facility's per-horse list
+# Nothing sets barns.runs_boarding_and_training yet (founder 3b-3's sign-up type is not built), so these set it.
+
+MANAGEMENT_ONLY = f"{NOT_YOURS} Ask barn management to add you."
+
+
+def _mark(db):
+    db.barns.update_one({"id": "barn_tp"}, {"$set": {logging_rules.BARN_MARK: True}})
+
+
+def _set_list(client, trainers, user="manager_tp", horse="h1"):
+    return client.put(f"/api/horses/{horse}/log-trainers", headers=h(user), json={"trainer_user_ids": trainers})
+
+
+def test_at_a_boarding_and_training_barn_the_list_replaces_the_other_grounds(client, db, restricted, monkeypatch):
+    _mark(db)
+    db.horses.update_one({"id": "h1"}, {"$set": {"trainer_id": "trainer_2"}})
+    for trainer in ("trainer_tp", "trainer_2"):   # the lead and the named trainer stand on nothing here
+        response = _log(client, trainer)
+        assert response.status_code == 403 and response.json()["detail"] == MANAGEMENT_ONLY, response.text
+    view = ok(_set_list(client, ["trainer_3"]))
+    assert (view["applies"], view["trainer_user_ids"]) == (True, ["trainer_3"])
+    ok(_log(client, "trainer_3"))
+    assert _loggable(client, "trainer_3")["horse_ids"] == ["h1"]
+    assert _loggable(client, "trainer_tp")["horse_ids"] == []
+    audit = db.audit_log.find_one({"action": "training_log_trainers.set"}, {"_id": 0})
+    assert audit["metadata"] == {"trainer_user_ids": ["trainer_3"], "before": []}
+
+
+def test_the_invited_owner_ground_is_replaced_too(client, db, restricted, monkeypatch):
+    _owned_by_invited(client, db, monkeypatch)
+    _mark(db)
+    response = _log(client, "trainer_2", horse="h2")
+    assert response.status_code == 403 and response.json()["detail"] == MANAGEMENT_ONLY, response.text
+
+
+def test_specialty_grants_still_count_at_such_a_barn(client, db, restricted):
+    _mark(db)
+    _grant(client)
+    ok(_log(client, "trainer_2"))
+
+
+def test_cover_passes_on_a_listed_trainers_horses(client, db, restricted):
+    _mark(db)
+    ok(_set_list(client, ["trainer_tp"]))
+    _cover(db)
+    ok(_log(client, "trainer_3"))
+
+
+def test_an_import_at_such_a_barn_sends_the_trainer_to_management(client, db, restricted):
+    _mark(db)
+    assert _preview(client, "trainer_tp", "horse,date\nApple,2099-01-10\n")["row_reviews"][0]["messages"] == [MANAGEMENT_ONLY]
+
+
+def test_who_reads_and_sets_the_list(client, db, restricted, person):
+    person("barn_owner_tp", "barn_owner")
+    assert ok(client.get("/api/horses/h1/log-trainers", headers=h("owner_tp")))["applies"] is False
+    assert _set_list(client, ["trainer_3"]).json()["detail"]["code"] == "not_boarding_and_training"
+    _mark(db)
+    assert _set_list(client, ["trainer_3"], user="trainer_tp").status_code == 403
+    assert _set_list(client, ["owner_tp"]).status_code == 422          # not a trainer here
+    assert _set_list(client, "trainer_3").status_code == 422           # not a list
+    ok(_set_list(client, ["trainer_3", "trainer_3"], user="barn_owner_tp"))
+    assert ok(client.get("/api/horses/h1/log-trainers", headers=h("owner_tp")))["trainer_user_ids"] == ["trainer_3"]
+    assert client.get("/api/horses/h1/log-trainers", headers=h("trainer_3")).status_code == 403
+    ok(_set_list(client, ["trainer_3"]))                                # unchanged: no second audit row
+    ok(_set_list(client, [], horse="h2"))                               # an empty list where there was none: no write
+    assert db.training_log_trainers.count_documents({"horse_id": "h2"}) == 0
+    assert db.audit_log.count_documents({"action": "training_log_trainers.set"}) == 1
+    ok(_set_list(client, []))                                           # clearing a list is a change
+    assert db.audit_log.find_one({"action": "training_log_trainers.set", "metadata.trainer_user_ids": []},
+                                 {"_id": 0})["metadata"]["before"] == ["trainer_3"]
+
+
+def test_the_list_routes_are_hidden_with_the_switch_off(client, db, restricted, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "programs,secondary_trainers")
+    _mark(db)
+    assert client.get("/api/horses/h1/log-trainers", headers=h("manager_tp")).status_code == 404
+    assert _set_list(client, ["trainer_3"]).status_code == 404
+    ok(_log(client, "trainer_3"))   # and nothing restricts logging
+
+
+# ---------------------------------------------------------------- two managers writing a horse's first list at once
+# Routes can't interleave two writers in-process, so these drive set_log_trainers against a one-collection stand-in
+# that lets "the other manager" write at an exact point.
+
+class _Rows:
+    """training_log_trainers with its unique (barn_id, horse_id) key; ``before`` hooks run the other manager's write."""
+
+    def __init__(self, hooks):
+        self.row, self.hooks = None, hooks
+
+    def _other(self, at, ids):
+        if self.hooks.get(at):
+            self.hooks.pop(at)
+            self.row = {"barn_id": "barn_tp", "horse_id": "h1", "trainer_user_ids": ids}
+
+    async def create_index(self, *args, **kwargs):
+        return None
+
+    async def find_one_and_update(self, query, update, projection=None, return_document=None):
+        self._other("update", self.hooks.get("update"))
+        if self.row is None or self.row["trainer_user_ids"] == query["trainer_user_ids"]["$ne"]:
+            return None
+        before, self.row = dict(self.row), {**self.row, **update["$set"]}
+        self._other("after_write", self.hooks.get("after_write"))
+        return before
+
+    async def find_one(self, query, projection=None):
+        self._other("check", self.hooks.get("check"))
+        return dict(self.row) if self.row else None
+
+    async def insert_one(self, doc):
+        from pymongo.errors import DuplicateKeyError
+        self._other("insert", self.hooks.get("insert"))
+        if self.row is not None:
+            raise DuplicateKeyError("training_log_trainers_one")
+        self.row = dict(doc)
+
+
+class _Users:
+    def find(self, *args, **kwargs):
+        class _Cursor:
+            async def to_list(self, length):
+                return []
+        return _Cursor()
+
+
+class _Db:
+    def __init__(self, rows):
+        self.rows, self.users = rows, _Users()
+
+    def __getitem__(self, name):
+        assert name == logging_rules.LOG_TRAINERS
+        return self.rows
+
+
+def _race(monkeypatch, **hooks):
+    """set_log_trainers(["trainer_y"]) by a manager while the other manager writes where ``hooks`` says."""
+    import asyncio
+    from core import barn_members
+
+    async def horse(db_, user, horse_id):
+        return {"id": "h1", "barn_id": "barn_tp", "owner_id": "owner_tp"}
+
+    async def marked(db_, barn_id):
+        return True
+
+    async def members(db_, barn_id, roles, only=None):
+        return {i: "trainer" for i in only}
+    monkeypatch.setattr(logging_rules, "_horse", horse)
+    monkeypatch.setattr(logging_rules, "boarding_and_training", marked)
+    monkeypatch.setattr(barn_members, "members", members)
+    rows = _Rows(hooks)
+    view, before = asyncio.run(logging_rules.set_log_trainers(
+        _Db(rows), {"id": "manager_tp", "role": "barn_manager", "barn_id": "barn_tp"}, "h1",
+        {"trainer_user_ids": ["trainer_y"]}))
+    return view["trainer_user_ids"], before, rows.row["trainer_user_ids"]
+
+
+def test_another_managers_first_list_landing_before_the_check_is_replaced(monkeypatch):
+    assert _race(monkeypatch, check=["trainer_x"]) == (["trainer_y"], ["trainer_x"], ["trainer_y"])
+
+
+def test_another_managers_first_list_winning_the_insert_is_replaced(monkeypatch):
+    assert _race(monkeypatch, insert=["trainer_x"]) == (["trainer_y"], ["trainer_x"], ["trainer_y"])
+
+
+def test_another_manager_setting_the_same_first_list_makes_this_write_none(monkeypatch):
+    assert _race(monkeypatch, insert=["trainer_y"]) == (["trainer_y"], None, ["trainer_y"])
+
+
+def test_the_view_is_this_writes_list_when_another_writes_after_it(monkeypatch):
+    # The row holds trainer_x when this write starts; trainer_z lands just after it: the audit still names trainer_y.
+    assert _race(monkeypatch, update=["trainer_x"], after_write=["trainer_z"]) == (["trainer_y"], ["trainer_x"], ["trainer_z"])
