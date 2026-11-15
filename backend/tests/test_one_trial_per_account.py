@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import pytest
 
-from core import billing_workspace, paywall_gate
 from routes import subscriptions as S
 from test_barn_plan_follows_new_barn import ORIGIN, _scenario, _signed_up
 
@@ -100,101 +99,3 @@ def test_a_trial_checkout_always_asks_for_a_card(monkeypatch, role, tier):
         assert "payment_method_collection" not in params
         assert "trial_settings" not in (params.get("subscription_data") or {})
     _scenario(check, monkeypatch, person=_signed_up(uid=f"u_card_{role}", role=role, plan=tier))
-
-
-# --- the barn's creator can always buy the barn its plan (lead, 15 Nov 2026) --------------------------------------
-# The barn rule (core/paywall_gate.py) refuses a never-paid barn's creator whatever their role there now, so that
-# demotion cannot free the barn. A person refused must be able to pay: checkout sold a barn plan only to the barn's
-# management, so a creator demoted to staff with no manager left was refused for good.
-
-def test_a_creator_demoted_to_staff_with_no_manager_left_buys_the_barn_its_plan_and_is_let_back_in(monkeypatch):
-    monkeypatch.delenv(paywall_gate.DISABLE_ENV, raising=False)
-    monkeypatch.setenv(paywall_gate.ROLES_ENV, "barn_owner,trainer")
-
-    async def check(w):
-        params, sub_id = await w.buy("starter_barn")
-        barn_id = await w.create_barn()
-        # The trial is cancelled before its first charge, and they are staff in the barn now; nobody manages it.
-        await w.subscription_event("customer.subscription.deleted", params, sub_id, "canceled")
-        await w.db.users.update_one({"id": w.person["id"]}, {"$set": {"role": "groom"}})
-        person = await w.user()
-        assert (person["role"], person["barn_id"]) == ("groom", barn_id)
-        assert await paywall_gate.barn_payment_required(w.db, person) is True
-        # The Subscription page's read: the barn's account, as its manager would see it, with no plan.
-        mine = await w.me()
-        assert (mine["barn_id"], mine["subscription"], mine["account"]) == (barn_id, None, {"scope": "barn"})
-        assert mine["plan_in_force_tiers"] == []                 # judged for the barn they will buy for: nothing refused
-        # The barn's Stripe portal (its card, its invoices) stays its management's: they are refused it.
-        portal = await w.c.post("/api/subscriptions/customer-portal", json=ORIGIN)
-        assert portal.status_code == 403, portal.text
-        # A plan of another family is not sold to them as the barn's.
-        own = await _press(w, "individual_owner")
-        assert own.status_code == 403, own.text
-        # They buy the barn its plan through the real checkout, and the webhook files it on the barn.
-        _reads_back_as_paid(w, sub_id)
-        pressed = await _press(w, "advanced_barn")
-        assert pressed.status_code == 200, pressed.text
-        session = w.stripe.sessions[-1]
-        assert session["metadata"]["barn_id"] == barn_id
-        await w.checkout_completed(session, "sub_bought_as_staff")
-        stored = await w.db.subscriptions.find_one({"stripe_subscription_id": "sub_bought_as_staff"}, {"_id": 0})
-        assert (stored["barn_id"], stored["plan_tier_code"], stored["owner_user_id"]) == (barn_id, "advanced_barn", w.person["id"])
-        assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] == "sub_bought_as_staff"
-        assert await paywall_gate.barn_payment_required(w.db, await w.user()) is False
-        # Paid, they are read as the staff member they are: their own account, not the barn's billing.
-        assert (await w.me())["account"]["scope"] == "own"
-    _scenario(check, monkeypatch)
-
-
-def test_only_the_creator_and_only_while_the_rule_is_on(monkeypatch):
-    monkeypatch.delenv(paywall_gate.DISABLE_ENV, raising=False)
-    monkeypatch.setenv(paywall_gate.ROLES_ENV, "barn_owner")
-
-    async def check(w):
-        params, sub_id = await w.buy("starter_barn")
-        barn_id = await w.create_barn()
-        await w.subscription_event("customer.subscription.deleted", params, sub_id, "canceled")
-        await w.db.users.update_one({"id": w.person["id"]}, {"$set": {"role": "groom"}})
-        creator = await w.user()
-        assert await billing_workspace.may_bill_barn(w.db, creator, barn_id) is True
-        # Another staff member of the same barn, who did not create it: not the barn's buyer.
-        other = {"id": "u_other_groom", "role": "groom", "barn_id": barn_id, "minor_status": "adult"}
-        await w.db.users.insert_one(dict(other))
-        assert await billing_workspace.may_bill_barn(w.db, other, barn_id) is False
-        assert await S._as_the_barns_buyer(w.db, other) == other
-        # The creator, for a barn that is not theirs.
-        await w.db.barns.insert_one({"id": "barn_elsewhere", "name": "Elsewhere", "source": "self_serve_signup",
-                                     "created_by": "u_someone_else"})
-        assert await billing_workspace.may_bill_barn(w.db, {**creator, "barn_id": "barn_elsewhere"}, "barn_elsewhere") is False
-        # With the setting empty nothing is sold that was not sold before: staff reach no Checkout for a barn.
-        monkeypatch.delenv(paywall_gate.ROLES_ENV)
-        assert await S._as_the_barns_buyer(w.db, creator) == creator
-        refused = await _press(w, "advanced_barn")
-        assert refused.status_code == 403, refused.text
-        assert (await w.me())["account"]["scope"] == "own"
-    _scenario(check, monkeypatch)
-
-
-def test_a_plan_the_creator_bought_is_filed_on_the_barn_even_if_the_setting_is_off_when_its_event_arrives(monkeypatch):
-    """A Checkout stays open for up to a day, and the emergency switch may be thrown meanwhile. Where the plan is
-    filed must not depend on the setting at that moment: filed on the creator's own account, the barn would have no
-    plan and they could not manage it online (independent review, 15 Nov 2026)."""
-    monkeypatch.delenv(paywall_gate.DISABLE_ENV, raising=False)
-    monkeypatch.setenv(paywall_gate.ROLES_ENV, "barn_owner")
-
-    async def check(w):
-        params, sub_id = await w.buy("starter_barn")
-        barn_id = await w.create_barn()
-        await w.subscription_event("customer.subscription.deleted", params, sub_id, "canceled")
-        await w.db.users.update_one({"id": w.person["id"]}, {"$set": {"role": "groom"}})
-        _reads_back_as_paid(w, sub_id)
-        pressed = await _press(w, "starter_barn")
-        assert pressed.status_code == 200, pressed.text
-        session = w.stripe.sessions[-1]
-        monkeypatch.setenv(paywall_gate.DISABLE_ENV, "1")              # the emergency switch, before the event arrives
-        await w.checkout_completed(session, "sub_after_the_switch")
-        stored = await w.db.subscriptions.find_one({"stripe_subscription_id": "sub_after_the_switch"}, {"_id": 0})
-        assert stored["barn_id"] == barn_id
-        assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] == "sub_after_the_switch"
-        assert await w.db.subscriptions.count_documents({"barn_id": w.workspace}) == 0
-    _scenario(check, monkeypatch)

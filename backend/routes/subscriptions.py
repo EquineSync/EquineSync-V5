@@ -358,7 +358,7 @@ def _billing_scope(scope: Optional[str]) -> Optional[str]:
     return OWN_SCOPE
 
 
-async def _billing_account(db, user: dict, scope: Optional[str] = None, *, barns_buyer: bool = True) -> tuple:
+async def _billing_account(db, user: dict, scope: Optional[str] = None) -> tuple:
     """The account a billing read or the Stripe portal resolves to: ``(row, subscription, own)``.
 
     FD-2026-10-02-43 item 5: the barn's plan, period, entitlements and seat counts are management's. So barn
@@ -379,8 +379,6 @@ async def _billing_account(db, user: dict, scope: Optional[str] = None, *, barns
     from core import barn_scope, billing_access
     billing_access.require_not_minor(user)
     scope = _billing_scope(scope)
-    if barns_buyer:      # the reads the Subscription page makes; never the Stripe portal (``create_customer_portal``)
-        user = await _as_the_barns_buyer(db, user)
     if scope != OWN_SCOPE and barn_scope.is_barn_management(user):
         barn = await _resolve_barn(db, user)
         subscription = None
@@ -402,21 +400,6 @@ async def _billing_account(db, user: dict, scope: Optional[str] = None, *, barns
             elif not found.get("owner_user_id"):
                 subscription = {**found, _OWNER_UNCONFIRMED_MARK: True}
     return row, subscription, True
-
-
-async def _as_the_barns_buyer(db, user: dict) -> dict:
-    """The barn's creator while the barn rule refuses them and they are no longer its management: for the barn's
-    billing reads and for a Checkout of a barn plan they are read as its manager, so the Subscription page on the
-    web shows them the barn's plans and Stripe Checkout sells them one (core/paywall_gate.py: they are refused
-    whatever their role, so they must always be able to pay; lead, 15 Nov 2026). Not the Stripe portal, and not a
-    store purchase inside the native app, which is filed by the stored row. Anyone else, and the creator once the
-    barn has paid, is read as they are."""
-    from core import barn_scope, paywall_gate
-    if barn_scope.is_barn_management(user) or not await billing_workspace.created_the_barn_they_are_in(db, user):
-        return user
-    if not await paywall_gate.barn_payment_required(db, user):
-        return user
-    return {**user, "role": "barn_manager"}
 
 
 def _held_for_review(user: dict) -> bool:
@@ -896,10 +879,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
             })
             return {"url": None, "session_id": None, "tier": tier}
 
-        # A barn's creator whom the barn rule refuses buys the barn its plan whatever their role there now.
-        from core import paywall_gate
-        if tier in paywall_gate.ROLE_PLANS[paywall_gate.BARN_RULE_ROLE]:
-            user = await _as_the_barns_buyer(db, user)
         # Paid tiers: self-service roles for owner/trainer/barn plans; fail
         # closed to barn:manage for future tiers.
         _require_checkout_permission(user, tier)
@@ -1095,9 +1074,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # no customer on it, return a clear 400.
         # Barn management opens the barn's portal, as before. Anyone else, and a manager asking for "own", opens the
         # portal for the plan on their own account, whatever their role or tier, and never the barn's.
-        # ``barns_buyer=False``: a barn's creator who is staff there buys the barn its plan at Checkout; the barn's
-        # Stripe portal (its card, its invoices) stays management's (independent review, 15 Nov 2026).
-        barn, sub, own = await _billing_account(db, user, body.scope, barns_buyer=False)
+        barn, sub, own = await _billing_account(db, user, body.scope)
         if own and not sub:
             # Nobody else has a portal to open: 403, as before. The denial is filed under the account they asked
             # about, their own, so a facility's audit readers do not see a member's refused attempt at their billing.
@@ -1164,10 +1141,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # account shown; ``plan_in_force_tiers`` is every tier a press would be refused for, whichever account it bills.
         shown = await _stripe_plan_in_force(db, barn["id"])
         in_force = {"stripe_plan_in_force": shown,
-                    # Judged for the person checkout will read: the barn's creator who is staff there buys for the
-                    # barn (``_as_the_barns_buyer``), not for their own account.
-                    "plan_in_force_tiers": await _tiers_a_plan_in_force_refuses(
-                        db, await _as_the_barns_buyer(db, user), {barn["id"]: shown})}
+                    "plan_in_force_tiers": await _tiers_a_plan_in_force_refuses(db, user, {barn["id"]: shown})}
         if not sub:
             return {"barn_id": barn["id"], "subscription": None, "account": account, **in_force}
         # An allowlist, not a list of what to strip: the row's own id IS the raw Stripe subscription id, and rows

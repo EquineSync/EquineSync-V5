@@ -75,9 +75,6 @@ const refusalWords = (error, fallback) => {
 // G1 A17: the shared formatter reads a date-only value as a local day.
 const fmtDate = (iso) => (iso ? fmtDateShared(iso) : "—");
 
-// The barn family (backend core/paywall_gate.py ROLE_PLANS["barn_owner"]).
-const BARN_PLAN_TIERS = new Set(["starter_barn", "advanced_barn", "elite_barn"]);
-
 export default function SubscriptionBilling() {
   const { user } = useAuth();
   if (!user || isMinorAccount(user) || riderAgeUnknown(user)) return <p role="status">Billing is not available on this account.</p>;
@@ -101,12 +98,7 @@ function SubscriptionBillingWorkspace() {
   const [params, setParams] = useSearchParams();
   const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setOwnMe(null); setUsage(null); setPlans([]); setUsageUnread(false); setPlansUnread(false); });
   useRefreshWhenPaid(me?.subscription?.status);
-  // Also the barn's creator while the barn needs a plan, whatever their role there now: the server reads them as
-  // its manager for billing then (routes/subscriptions.py, _as_the_barns_buyer), so they can always pay.
-  // On the web only: inside the native app the store sells the plan, and a store purchase is filed by the person's
-  // own role, not as the barn's.
-  const barnsBuyer = user?.barn_plan_required === true && !canManageBilling(user) && !isNativeShell();
-  const managesBilling = canManageBilling(user) || barnsBuyer;   // booleans, so load() does not depend on the user object's identity
+  const managesBilling = canManageBilling(user);   // booleans, so load() does not depend on the user object's identity
   const isHorseOwner = user?.role === "horse_owner";
 
   const load = useCallback(async () => {
@@ -414,9 +406,7 @@ function SubscriptionBillingWorkspace() {
   // The plan shown is itself in force, Stripe-billed and behind on payment: its card says so, and how to pay.
   const pastDueInForce = resumeRefused && canManageStripe && sub?.status === "past_due";
   // The plans this person can start a Checkout for, and whether any is left out because of a plan in force.
-  // The barn's creator who is no longer its management is sold the barn's plans and no others (the server refuses
-  // them the rest), so every card under "Choose one below" is one they can take.
-  const sold = plans.filter((p) => p.tier_code !== "free" && (!barnsBuyer || BARN_PLAN_TIERS.has(p.tier_code)));
+  const sold = plans.filter((p) => p.tier_code !== "free");
   const openPlans = sold.filter((p) => !refusedTiers.has(p.tier_code));
   const someRefused = openPlans.length < sold.length;
   // Nothing a Checkout sells is left. The catalog also lists plans sold by contact and a free provider plan, which no
@@ -454,7 +444,7 @@ function SubscriptionBillingWorkspace() {
         action={refreshButton}
       />
 
-      {user?.payment_required === true && user?.barn_plan_required === true && (canManageBilling(user) || barnsBuyer) && (
+      {user?.payment_required === true && user?.barn_plan_required === true && (
         <p className="mb-6 text-[13.5px] text-equine-inkMuted" data-testid="subscription-barn-plan-note">
           This barn needs its own barn plan. Choose one below to keep using it.
         </p>

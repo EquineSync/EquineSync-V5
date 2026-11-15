@@ -321,8 +321,8 @@ def test_checkout_still_finalizes_free_for_a_role_the_setting_does_not_name(clie
 # A barn with no plan in force is restricted by nothing else (the facility gate stops a disabled barn and one in
 # dunning; plan limits only warn), so "payment before access" would end in free use: start a trial, create the barn,
 # cancel before the first charge. One rule, read from the barn: made by self-serve sign-up, as a barn owner or a
-# horse owner, it needs a barn plan in force or once paid for. While it has none, its creator and its management are
-# refused. Staff and members are not read. A horse owner, who could create a barn on the owner plan, can no longer
+# horse owner, it needs a barn plan in force or once paid for. While it has none, its management is refused, its
+# creator included while they manage it. Staff and members are not read, a demoted creator among them. A horse owner, who could create a barn on the owner plan, can no longer
 # create one; a barn they made before is read like any other.
 
 def _in_a_barn(**over):
@@ -341,7 +341,7 @@ _COULD_BE_REFUSED = [
     # An account made by accepting an invite has no workspace on its row (routes/invites.py).
     ("a_manager_invited_as_a_new_account", BOTH,
      {"id": "u-invited", "role": "barn_manager", "barn_id": "barn-they-created", "via_invite_id": "inv_1"}, True),
-    ("a_creator_demoted_to_staff", BOTH, _in_a_barn(role="groom"), True),
+    ("a_creator_demoted_to_staff", BOTH, _in_a_barn(role="groom"), False),         # staff, like any other
     ("created_as_a_horse_owner", BOTH, _in_a_barn(created_barn_as_role="horse_owner"), True),
     ("created_as_a_trainer", BOTH, _in_a_barn(created_barn_as_role="trainer"), True),     # the barn's read says no
     ("setting_unset", None, _in_a_barn(), False),
@@ -436,7 +436,7 @@ def _let_in(client, headers):
             and _me(client, headers) == (False, False))
 
 
-def test_a_barn_that_has_never_paid_refuses_its_creator_and_its_management(client, isolated_app_database, monkeypatch):
+def test_a_barn_that_has_never_paid_refuses_its_management_the_creator_included(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     user, headers, barn_id = _created_barn(client, db, monkeypatch)
     plan = db.subscriptions.find_one({"barn_id": barn_id})
@@ -455,10 +455,12 @@ def test_a_barn_that_has_never_paid_refuses_its_creator_and_its_management(clien
         assert client.get(path, headers=second_manager).status_code != 402, path
     # The barn's staff and members are not read by this rule.
     assert _let_in(client, groom) and _let_in(client, _joins(db, barn_id, "horse_owner"))
-    # Nor does being demoted open it for the one who created the barn.
+    # A creator who is demoted is staff there like any other: not read, until the founder says whether the staff
+    # of a barn that has never paid are refused (21m-members). They can no longer manage it or change its plan.
     db.users.update_one({"id": user["id"]}, {"$set": {"role": "groom"}})
-    assert _refused(client, headers)
+    assert _let_in(client, headers)
     db.users.update_one({"id": user["id"]}, {"$set": {"role": "barn_manager"}})
+    assert _refused(client, headers)
 
     # A barn plan in force again (a trial counts) lets them all back in.
     db.subscriptions.insert_one({"id": "sub_back", "barn_id": barn_id, "status": "trialing",
