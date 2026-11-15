@@ -493,3 +493,54 @@ def test_a_templates_task_is_never_cancelled_against_a_one_off_task_on_the_kept_
     _merged(client)
     moved = db.tasks.find_one({"id": "d_i"})
     assert (moved["status"], moved["linked_horse_ids"]) == ("scheduled", ["h_main"]) and "duplicate_of" not in moved
+
+
+# -- CodeRabbit on #1531 (15 Nov 2026) -----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kept_start, dup_start, rrule, verdict", [
+    ("2026-11-02T15:00:00+00:00", "2026-11-05T15:00:00+00:00", "FREQ=WEEKLY", "differs"),        # Monday, Thursday
+    ("2026-11-02T15:00:00+00:00", "2026-11-16T15:00:00+00:00", "FREQ=WEEKLY", "same"),           # both Mondays
+    ("2026-11-02T15:00:00+00:00", "2026-11-03T15:00:00+00:00", "FREQ=DAILY;INTERVAL=2", "differs"),   # other days
+    ("2026-11-02T15:00:00+00:00", "2026-11-09T15:00:00+00:00", "FREQ=DAILY", "same"),            # every day either way
+], ids=["weekly_other_weekday", "weekly_same_weekday", "every_other_day_out_of_step", "daily_any_start"])
+def test_a_rule_that_takes_its_day_from_the_start_compares_the_start(client, isolated_app_database, kept_start, dup_start, rrule, verdict):
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main", rrule=rrule, dtstart=kept_start),
+                                   _tpl("dup", "h_dup", rrule=rrule, dtstart=dup_start)])
+    shown = _preview(client)["same_work"]
+    if verdict == "same":
+        assert len(shown["will_end"]) == 1 and shown["check"] == []
+    else:
+        assert shown["will_end"] == [] and [p["why"] for p in shown["check"]] == ["differs"]
+
+
+def test_restoring_skips_a_template_edited_since_the_merge(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup")])
+    db.tasks.insert_one(_task("i_a", "h_dup", _soon(2), template_id="dup"))
+    merge_id = _merge(client).json()["run"]["id"]
+    _finish(client, merge_id)
+    db.task_templates.update_one({"id": "dup"}, {"$set": {"rrule": "FREQ=WEEKLY", "updated_at": "2099-01-01T00:00:00+00:00"}})
+    assert _restore(db, merge_id) == {"restored": 0, "skipped": 2}
+    assert db.task_templates.find_one({"id": "dup"})["active"] is False
+
+
+def test_restoring_reads_the_time_at_each_check(client, isolated_app_database, monkeypatch):
+    """A task that comes due while the restore runs stays ended: each check reads the clock, not one read at the start."""
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup")])
+    db.tasks.insert_one(_task("i_a", "h_dup", _soon(2), template_id="dup"))
+    merge_id = _merge(client).json()["run"]["id"]
+    _finish(client, merge_id)
+    start, calls = datetime.now(timezone.utc), []
+
+    def clock():
+        calls.append(1)
+        return start if len(calls) == 1 else start + timedelta(days=5)   # the task is past by the time it is checked
+
+    monkeypatch.setattr(run_module, "_now", clock)
+    assert _restore(db, merge_id) == {"restored": 1, "skipped": 1}
+    assert db.tasks.find_one({"id": "i_a"})["status"] == "cancelled"
