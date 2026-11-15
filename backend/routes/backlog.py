@@ -1062,13 +1062,19 @@ async def _meet_the_dose_hold(db, user: Dict[str, Any], barn_id: str, module_key
     if not cir.enabled() or status({"data": data}) != "administered":
         return
     top = {k: (existing or {}).get(k) for k in ("horse_id", "horse_ids")}
-    ids = await health_fence.horses_named_by(db, barn_id, {**top, "data": data})
-    if not ids:   # a name that matches no horse fails closed: every horse here that could hold this worker
+    given_before = status(existing) == "administered"
+    renamed = not existing or not health_fence.same_name((existing.get("data") or {}).get("horse_name"), data.get("horse_name"))
+    # Decided on the name and a server id alone: a client id naming no horse can't stand in for a match (CodeRabbit).
+    ids = await health_fence.horses_named_by(db, barn_id, {**top, "data": data}, client_ids=False)
+    if not ids and (not given_before or renamed):
+        # A name that matches no horse fails closed (the lead): every horse here that could hold this worker. A dose
+        # already given only meets it when its name is changed, since otherwise the edit points it at no new horse.
         ids = set(await cir.urgent_horses_of(db, barn_id, user.get("id")))
+    ids |= health_fence.client_horse_ids(data)
     before = await health_fence.horses_named_by(db, barn_id, existing) if existing else set()
     # A dose already given is held only on a horse the edit points it at (the independent review, 15 Nov 2026): it is
     # then a dose given on that horse. Otherwise the horses before and after the change both count.
-    ids = ids - before if status(existing) == "administered" else ids | before
+    ids = ids - before if given_before else ids | before
     if not ids:
         return
     try:

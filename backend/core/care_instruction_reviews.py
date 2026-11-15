@@ -448,14 +448,19 @@ def _needs_this_stay(horse: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 async def urgent_horses_of(db, barn_id: str, worker_id: str) -> List[str]:
-    """The horses in this barn where this worker has an urgent need of any status that could still hold them (open,
-    superseded or unassigned), for a caller that can't tell which horse a record is about and must fail closed (a
-    dose whose horse name matches no horse: the lead, 15 Nov 2026). ``require_reviewed`` then decides which of them
-    hold the worker now. Which horses, never the rows, so it is bounded by the barn's horses. Reads only."""
+    """The horses in this barn that could hold this worker for an urgent change, for a caller that can't tell which
+    horse a record is about and must fail closed (a dose whose horse name matches no horse: the lead, 15 Nov 2026):
+    - every horse where they have an urgent need of any status that could still hold them (open, superseded or
+      unassigned);
+    - every horse with an urgent change recorded in this barn, so a worker put on its work after the change, who has
+      no need there yet, is found too (CodeRabbit on #1509).
+    ``require_reviewed`` settles each (so that worker is given their need) and decides which hold them now. Which
+    horses, never the rows, so it is bounded by the barn's horses. Reads only."""
     if not isinstance(worker_id, str) or not worker_id:
         return []
-    ids = await db[REVIEWS].distinct("horse_id", {"worker_id": worker_id, "barn_id": barn_id, "urgent": True,
-                                                  "status": {"$in": [OPEN, SUPERSEDED, UNASSIGNED]}})
+    ids = set(await db[REVIEWS].distinct("horse_id", {"worker_id": worker_id, "barn_id": barn_id, "urgent": True,
+                                                      "status": {"$in": [OPEN, SUPERSEDED, UNASSIGNED]}}))
+    ids |= set(await db[CHANGES].distinct("horse_id", {"barn_id": barn_id, "urgent": True}))
     return sorted(h for h in ids if isinstance(h, str) and h)
 
 
