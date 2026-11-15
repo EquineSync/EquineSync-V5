@@ -15,12 +15,20 @@ Founder 19d: "Trainer's may log sessions for horses of which they have been name
   grants don't (a grant is its trainer's own, each session under it counted as they log it), and their cover or
   delegations don't chain. A delegate naming the session's trainer names one they act for.
 * An import counts no grant, for the same reason: it logs many sessions at once, uncounted.
+* (c) founder 3b-1 (15 Nov 2026, "an owner account"): a trainer logs on the horses owned by an owner account made from
+  that trainer's invitation to this barn: an accepted ``invites`` row the trainer sent, for the horse_owner role, that
+  made a new account (not an existing one accepting it), while that invitation's membership here is active. It ends
+  when the horse is no longer that owner's (a transfer), and when the owner holds an individual Horse Owner account
+  (``individual_owner``), the nearest the code has to the founder's "made an independent horse owner profile". Like
+  (a), it passes on through cover and delegation.
+* Founder 3b-2 (15 Nov 2026, "replace"): at a boarding-and-training barn (``barns.runs_boarding_and_training``), the
+  facility's per-horse list (``training_log_trainers``, set by the barn's owner or managers) replaces (a) and (c): a
+  trainer stands on the horses whose list names them, and passes that on through cover and delegation as above.
+  Specialty and clinic grants still count. A refusal there sends the trainer to barn management, who keep the list.
+  Nothing sets that mark yet: founder 3b-3 chose a sign-up type of its own, which is not built.
 
 Management (admin, barn manager) keeps logging and names the session's trainer as today. Substituting a session is not
 logging one, so it stays unrestricted. Sessions already logged are never touched. With the switch off nothing here runs.
-
-The founder's third ground (profiles made from a trainer's invitation) and the facility's own per-horse list wait on
-founder questions Q1 and Q2.
 """
 from __future__ import annotations
 
@@ -92,6 +100,75 @@ class Grounds:
         return Grounds(self.named | other.named, self.spans + other.spans)
 
 
+LOG_TRAINERS = "training_log_trainers"          # founder 3b-2: per horse, the trainers the facility lets log sessions
+BARN_MARK = "runs_boarding_and_training"         # founder 3b-3's sign-up type will set it; nothing does yet
+MAX_LISTED = 50
+
+
+async def boarding_and_training(db, barn_id: Optional[str]) -> bool:
+    """Founder 3b-2: does this barn run boarding and training as one business? Only a stored True counts."""
+    from core import training_programs as tp
+    try:
+        barn = await tp._barn_doc(db, barn_id) or {}
+    except Exception:
+        raise HTTPException(503, {"code": "barn_unavailable",
+                                  "message": "The barn's settings can't be read right now. Try again in a moment."}) from None
+    return barn.get(BARN_MARK) is True
+
+
+def _unfenced(trainer_ids: Iterable[str], horse: Dict[str, Any]) -> bool:
+    """One of these trainers stands on the horse: the owner hasn't removed them from it (the owner rule, as below)."""
+    from core import horse_ledger_grants as hlg
+    return any(not hlg.is_removed_custodian({"id": t}, horse) for t in trainer_ids)
+
+
+async def _listed(db, barn_id: str, trainer_ids: List[str]) -> Set[str]:
+    """Founder 3b-2: the horses here whose facility list names one of these trainers."""
+    from core import horse_ledger_grants as hlg
+    wanted = set(trainer_ids)
+    rows = await db[LOG_TRAINERS].find({"barn_id": barn_id, "trainer_user_ids": {"$in": trainer_ids}},
+                                       {"_id": 0, "horse_id": 1, "trainer_user_ids": 1}).to_list(None)
+    on = {r["horse_id"]: wanted & set(r.get("trainer_user_ids") or []) for r in rows if r.get("horse_id")}
+    horses = await db.horses.find({"barn_id": barn_id, "id": {"$in": sorted(on)}},
+                                  {"_id": 0, "id": 1, **hlg.FENCE_FIELDS}).to_list(None)
+    return {h["id"] for h in horses if _unfenced(on[h["id"]], h)}
+
+
+async def _invited_owners_horses(db, barn_id: str, trainer_ids: List[str]) -> Set[str]:
+    """Founder 3b-1: the horses here owned by an owner account made from one of these trainers' invitations, while
+    that invitation's membership is active and the owner holds no individual Horse Owner account."""
+    from core import horse_ledger_grants as hlg
+    from core.account_memberships import ACCOUNT_TYPE_INDIVIDUAL_OWNER, MEMBERSHIP_COLLECTION, MEMBERSHIP_STATUS_ACTIVE
+    from core.leasee_grants import owner_clause
+    invites = await db.invites.find(
+        {"barn_id": barn_id, "invited_by_id": {"$in": trainer_ids}, "role": "horse_owner", "status": "accepted",
+         "accepted_existing_user": False},
+        {"_id": 0, "id": 1, "invited_by_id": 1, "accepted_user_id": 1}).to_list(None)
+    invites = [i for i in invites if i.get("id") and i.get("accepted_user_id")]
+    if not invites:
+        return set()
+    owner_ids = sorted({i["accepted_user_id"] for i in invites})
+    rows = await db[MEMBERSHIP_COLLECTION].find({"user_id": {"$in": owner_ids}},
+                                                {"_id": 0, "user_id": 1, "invite_id": 1, "barn_id": 1,
+                                                 "account_type": 1, "membership_status": 1}).to_list(None)
+    independent = {r["user_id"] for r in rows if r.get("account_type") == ACCOUNT_TYPE_INDIVIDUAL_OWNER}
+    standing = {(r["user_id"], r["invite_id"]) for r in rows if r.get("invite_id") and r.get("barn_id") == barn_id
+                and r.get("membership_status") == MEMBERSHIP_STATUS_ACTIVE}
+    inviters: Dict[str, Set[str]] = {}   # owner id: the trainers whose invitation made that account
+    for i in invites:
+        if i["accepted_user_id"] not in independent and (i["accepted_user_id"], i["id"]) in standing:
+            inviters.setdefault(i["accepted_user_id"], set()).add(i["invited_by_id"])
+    if not inviters:
+        return set()
+    out: Set[str] = set()
+    for horse in await db.horses.find({"barn_id": barn_id, "$or": [owner_clause(o) for o in sorted(inviters)]},
+                                      {"_id": 0, "id": 1, **hlg.FENCE_FIELDS}).to_list(None):
+        by = set().union(*(t for o, t in inviters.items() if hlg.is_owner_of({"id": o}, horse)))
+        if horse.get("id") and _unfenced(by, horse):
+            out.add(horse["id"])
+    return out
+
+
 async def grounds(db, barn_id: str, trainer_ids: List[str], today: str, *, grants: bool = True) -> Grounds:
     """``grants``: count specialty or clinic grants (only for a trainer's own sessions, logged one at a time)."""
     from core import training_programs as tp
@@ -102,21 +179,25 @@ async def grounds(db, barn_id: str, trainer_ids: List[str], today: str, *, grant
         return Grounds(set(), [])
     wanted = set(trainer_ids)
     named: Set[str] = set()
-    # A trainer the horse's owner removed from it stands on nothing there, whoever logs for them. Judged by the owner
-    # rule (is_removed_custodian: the fence never reaches one of the horse's owners).
-    for row in await db.horses.find({"barn_id": barn_id, "$or": [{f: {"$in": trainer_ids}} for f in TRAINER_FIELDS]},
-                                    {"_id": 0, "id": 1, **hlg.FENCE_FIELDS, **{f: 1 for f in TRAINER_FIELDS}}).to_list(None):
-        if row.get("id") and any(row.get(f) in wanted and not hlg.is_removed_custodian({"id": row.get(f)}, row)
-                                 for f in TRAINER_FIELDS):
-            named.add(row["id"])
     held: List[Tuple[str, str, str, Optional[str]]] = []   # (trainer, horse, first day, last day or None)
-    # (a) an accepted enrollment, or one ended after it was accepted, which runs to its end date.
-    for row in await db[tp.ENROLLMENTS].find(
-            {"barn_id": barn_id, "trainer_user_id": {"$in": trainer_ids},
-             "$or": [{"state": tp.ACCEPTED}, {"state": tp.ENDED, "ended_from_state": tp.ACCEPTED}]},
-            {"_id": 0, "trainer_user_id": 1, "horse_id": 1, "effective_from": 1, "effective_to": 1}).to_list(None):
-        if row.get("horse_id") and row.get("effective_from"):
-            held.append((row["trainer_user_id"], row["horse_id"], row["effective_from"], row.get("effective_to")))
+    if await boarding_and_training(db, barn_id):
+        named = await _listed(db, barn_id, trainer_ids)     # 3b-2: the facility's list replaces (a) and (c)
+    else:
+        # A trainer the horse's owner removed from it stands on nothing there, whoever logs for them. Judged by the
+        # owner rule (is_removed_custodian: the fence never reaches one of the horse's owners).
+        for row in await db.horses.find({"barn_id": barn_id, "$or": [{f: {"$in": trainer_ids}} for f in TRAINER_FIELDS]},
+                                        {"_id": 0, "id": 1, **hlg.FENCE_FIELDS, **{f: 1 for f in TRAINER_FIELDS}}).to_list(None):
+            if row.get("id") and any(row.get(f) in wanted and not hlg.is_removed_custodian({"id": row.get(f)}, row)
+                                     for f in TRAINER_FIELDS):
+                named.add(row["id"])
+        named |= await _invited_owners_horses(db, barn_id, trainer_ids)   # (c), founder 3b-1
+        # (a) an accepted enrollment, or one ended after it was accepted, which runs to its end date.
+        for row in await db[tp.ENROLLMENTS].find(
+                {"barn_id": barn_id, "trainer_user_id": {"$in": trainer_ids},
+                 "$or": [{"state": tp.ACCEPTED}, {"state": tp.ENDED, "ended_from_state": tp.ACCEPTED}]},
+                {"_id": 0, "trainer_user_id": 1, "horse_id": 1, "effective_from": 1, "effective_to": 1}).to_list(None):
+            if row.get("horse_id") and row.get("effective_from"):
+                held.append((row["trainer_user_id"], row["horse_id"], row["effective_from"], row.get("effective_to")))
     # (b) a specialty or clinic grant in force, over its dates.
     if grants and secondary.enabled():
         rows = await db[secondary.GRANTS].find({"barn_id": barn_id, "trainer_user_id": {"$in": trainer_ids},
@@ -198,6 +279,8 @@ async def _refusals(db, barn_id: str, pairs: List[Tuple[str, str]]) -> Dict[Tupl
     """Each (horse, day)'s refusal, from one read of their horses' enrollments and of the leads' names."""
     from core import training_programs as tp
     from core.barn_members import members  # call time: harnesses stub core modules
+    if await boarding_and_training(db, barn_id):   # 3b-2: barn management keeps the list, so only they can add anyone
+        return {pair: f"{NOT_YOURS} Ask barn management to add you." for pair in pairs}
     horse_ids = sorted({h for h, _ in pairs})
     rows = await db[tp.ENROLLMENTS].find(
         {"barn_id": barn_id, "horse_id": {"$in": horse_ids},
@@ -292,3 +375,85 @@ async def import_rules(db, user: Dict[str, Any], barn_id: str, pairs: Iterable[t
     today = await barn_today(db, barn_id)
     may_name = {tid: await grounds(db, barn_id, [tid], today, grants=False) for tid in others}
     return {"refusals": out, "may_name": may_name}
+
+
+# ---------------------------------------------------------------- founder 3b-2: the facility's per-horse list
+
+LIST_READ_REFUSED = "Only barn management and the horse's owner can see who may log sessions on it."
+LIST_WRITE_REFUSED = "Only the barn's owner or managers can choose who logs sessions on a horse."
+NOT_MARKED = {"code": "not_boarding_and_training",
+              "message": "Only a barn that runs boarding and training as one business chooses who logs sessions on each horse."}
+BAD_LIST = f"Choose up to {MAX_LISTED} trainers, as a list of their ids."
+NOT_A_TRAINER = "Choose only current trainers at this barn."
+REMOVED_TRAINER = "A trainer this horse's owner removed from it can't be chosen."
+
+
+async def _horse(db, user: Dict[str, Any], horse_id: Any) -> Dict[str, Any]:
+    from core import training_programs as tp
+    return await tp._horse(db, user, horse_id)
+
+
+async def _owner_side(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    from core import leasee_grants
+    from core import training_programs as tp
+    from core.barn_members import person_is_current  # call time: harnesses stub core modules
+    return tp._is_owner(user, horse) or (person_is_current(user) and await leasee_grants.reads_as_owner(db, user, horse))
+
+
+async def _view(db, horse: Dict[str, Any], row: Optional[Dict[str, Any]], marked: bool) -> Dict[str, Any]:
+    ids = sorted((row or {}).get("trainer_user_ids") or [])
+    users = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1, "name": 1}).to_list(None) if ids else []
+    names = {u["id"]: u.get("full_name") or u.get("name") for u in users}
+    return {"horse_id": horse["id"], "applies": marked, "trainer_user_ids": ids,
+            "trainers": [{"id": i, "name": names.get(i)} for i in ids],
+            "updated_at": (row or {}).get("updated_at"), "updated_by_user_id": (row or {}).get("updated_by_user_id")}
+
+
+async def log_trainers(db, user: Dict[str, Any], horse_id: Any) -> Dict[str, Any]:
+    """The horse's list. ``applies``: the barn runs boarding and training, so the list decides who logs."""
+    from core import barn_scope
+    horse = await _horse(db, user, horse_id)
+    if not (barn_scope.is_barn_management(user) or await _owner_side(db, user, horse)):
+        raise HTTPException(403, LIST_READ_REFUSED)
+    row = await db[LOG_TRAINERS].find_one({"barn_id": horse["barn_id"], "horse_id": horse["id"]}, {"_id": 0})
+    return await _view(db, horse, row, await boarding_and_training(db, horse["barn_id"]))
+
+
+async def ensure_indexes(db) -> None:
+    await db[LOG_TRAINERS].create_index([("barn_id", 1), ("horse_id", 1)], unique=True, name="training_log_trainers_one")
+
+
+async def set_log_trainers(db, user: Dict[str, Any], horse_id: Any, body: Any) -> Tuple[Dict[str, Any], Optional[List[str]]]:
+    """Replace the horse's list. Returns (the view, the list before), the list before None when nothing changed."""
+    import uuid
+    from pymongo.errors import DuplicateKeyError
+    from core import barn_scope
+    from core import horse_ledger_grants as hlg
+    from core.barn_members import members  # call time: harnesses stub core modules
+    horse = await _horse(db, user, horse_id)
+    if not barn_scope.is_barn_management(user):
+        raise HTTPException(403, LIST_WRITE_REFUSED)
+    if not await boarding_and_training(db, horse["barn_id"]):
+        raise HTTPException(409, NOT_MARKED)
+    ids = body.get("trainer_user_ids") if isinstance(body, dict) else None
+    if not isinstance(ids, list) or len(ids) > MAX_LISTED or not all(isinstance(i, str) and i.strip() for i in ids):
+        raise HTTPException(422, BAD_LIST)
+    ids = sorted({i.strip() for i in ids})
+    if ids and set(await members(db, horse["barn_id"], {"trainer"}, only=ids)) != set(ids):
+        raise HTTPException(422, NOT_A_TRAINER)
+    if any(hlg.is_removed_custodian({"id": i}, horse) for i in ids):
+        raise HTTPException(422, REMOVED_TRAINER)
+    key = {"barn_id": horse["barn_id"], "horse_id": horse["id"]}
+    before_row = await db[LOG_TRAINERS].find_one(key, {"_id": 0})
+    before = sorted((before_row or {}).get("trainer_user_ids") or [])
+    if before_row and before == ids:
+        return await _view(db, horse, before_row, True), None
+    await ensure_indexes(db)
+    update = {"$set": {"trainer_user_ids": ids, "updated_at": datetime.now(timezone.utc).isoformat(),
+                       "updated_by_user_id": user.get("id")},
+              "$setOnInsert": {"id": f"tlt_{uuid.uuid4().hex}", **key}}
+    try:
+        await db[LOG_TRAINERS].update_one(key, update, upsert=True)
+    except DuplicateKeyError:   # a second first write to this horse at the same moment: it exists now, so this updates it
+        await db[LOG_TRAINERS].update_one(key, {"$set": update["$set"]})
+    return await _view(db, horse, await db[LOG_TRAINERS].find_one(key, {"_id": 0}), True), before
