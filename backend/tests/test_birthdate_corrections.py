@@ -525,3 +525,44 @@ def test_a_guardian_withheld_during_the_correction_is_not_told_and_a_before_only
         told = {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)}
         assert told == {"kid-1", "par-3"}
     run_db(check)
+
+
+def _withholding_fails_on(monkeypatch, n):
+    from core import birthdate_corrections as core_corrections
+    real, calls = core_corrections.withheld_guardians, []
+
+    async def fails(db_, profile_ids):
+        calls.append(1)
+        if len(calls) >= n:
+            raise RuntimeError("synthetic withholding read failure")
+        return await real(db_, profile_ids)
+    monkeypatch.setattr(core_corrections, "withheld_guardians", fails)
+
+
+def test_if_the_withholding_cannot_be_read_again_no_guardian_is_told(on, monkeypatch, audit_rows):
+    """CodeRabbit on #1512: fail closed. Reads: before the change, after it, then the re-check (fails)."""
+    _withholding_fails_on(monkeypatch, 3)
+
+    async def check(db):
+        await _seed(db)
+        assert (await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})).status_code == 200
+        assert {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)} == {"kid-1"}
+        held = [meta for action, meta in audit_rows if action == "account.birthdate_corrected.notice_held"]
+        assert held and "could not be read again" in held[0]["reason"]
+    run_db(check)
+
+
+def test_with_c47_on_a_withholding_read_that_fails_before_the_send_tells_nobody(on, monkeypatch, audit_rows):
+    """CodeRabbit on #1512: the withheld set is read before the holder's notice is written, so no copy can reach a
+    withheld guardian; if that read fails, nothing is sent. Reads: before the change, then before the send (fails)."""
+    from core import minor_sender_policy
+    monkeypatch.setattr(minor_sender_policy, "in_effect", lambda: True)
+    _withholding_fails_on(monkeypatch, 2)
+
+    async def check(db):
+        await _seed(db)
+        assert (await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})).status_code == 200
+        assert await db.notifications.count_documents({}) == 0
+        held = [meta for action, meta in audit_rows if action == "account.birthdate_corrected.notice_held"]
+        assert held and "could not be read" in held[0]["reason"]
+    run_db(check)

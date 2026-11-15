@@ -312,7 +312,23 @@ async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_
                  f"If this is wrong, contact {SUPPORT}.")
     c47 = in_effect()
     told, held, guardians_told = 0, [], 0
-    result = await send(holder, not c47)
+    from core import audit
+    withheld_pre: set = set()
+    if c47:
+        # The writer routes through one profile and checks withholding for that one alone; the account's profiles are
+        # one person's, so every guardian withheld for ANY of them is read first and left out before any copy is
+        # written (the lead's and CodeRabbit's reviews of #1512). If that read fails, nothing is sent: fail closed.
+        try:
+            withheld_pre = await withheld_guardians(db, await linked_profile_ids(db, target))
+        except Exception:
+            logger.exception("withholding for %s not read before a birthdate correction notice", target.get("id"))
+            await audit.record(action=f"{AUDIT_ACTION}.notice_held", resource_type="user", resource_id=str(target["id"]),
+                               outcome="held", metadata={
+                                   "held_for": [str(target["id"])], "guardians_told": 0,
+                                   "reason": "the guardian withholding could not be read, so nobody was told"})
+            return 0
+    with in_app_notices.excluding_guardians(withheld_pre):
+        result = await send(holder, not c47)
     if result is not None:
         state = in_app_notices.outcome(result)
         if state == in_app_notices.HELD:
@@ -325,27 +341,19 @@ async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_
                                             "id": {"$regex": "^" + re.escape(holder["id"]) + ":guardian:"}},
                                            {"_id": 0, "user_id": 1}).to_list(50)
         copied = {str(r["user_id"]) for r in rows}
-        # The writer routes through one profile and checks withholding for that one alone; the account's profiles are
-        # one person's, so a copy to a guardian withheld for ANY of them is dropped (the lead's review of #1512).
-        withheld = await withheld_guardians(db, await linked_profile_ids(db, target))
-        dropped = sorted(copied & withheld)
-        if dropped:
-            await db.notifications.delete_many({"guardian_copy_for": holder["user_id"], "user_id": {"$in": dropped},
-                                                "id": {"$regex": "^" + re.escape(holder["id"]) + ":guardian:"}})
-            copied -= set(dropped)
-            if state == in_app_notices.GUARDIAN_ONLY and not copied:
-                held.append(holder["user_id"])   # its only copies went to withheld guardians: it reached nobody
         told += len(copied)
         guardians_told += len(copied)
     after = await guardians_who_may_be_told(db, {**target, **change})
     # Those read before the change are checked again for withholding now (CodeRabbit on #1512): a protected report
-    # opened during the correction withholds them. If that read fails, only those just read (already checked) are told.
+    # opened during the correction withholds them. If that read fails, no guardian is told (fail closed) and it is
+    # recorded for support.
+    unchecked = False
     try:
         withheld_now = await withheld_guardians(db, await linked_profile_ids(db, {**target, **change}))
         recipients = [g for g in dict.fromkeys([*guardians_before, *after]) if g not in withheld_now]
     except Exception:
         logger.exception("withholding for %s not read again after a birthdate correction", target.get("id"))
-        recipients = list(dict.fromkeys(after))
+        recipients, unchecked = [], True
     for guardian_id in recipients:
         if guardian_id in copied:
             continue
@@ -359,9 +367,13 @@ async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_
                           f"{change['birthdate']}.{ended} If this is wrong, contact {SUPPORT}."), True) is not None:
             told += 1
             guardians_told += 1
+    if unchecked:
+        await audit.record(action=f"{AUDIT_ACTION}.notice_held", resource_type="user", resource_id=str(target["id"]),
+                           outcome="held", metadata={
+                               "held_for": [], "guardians_told": guardians_told,
+                               "reason": "the guardian withholding could not be read again, so no guardian was told"})
     if held:
         # Lead, 9 Nov 2026: support can see that the person was not told, and why.
-        from core import audit
         await audit.record(action=f"{AUDIT_ACTION}.notice_held", resource_type="user", resource_id=str(target["id"]),
                            outcome="held", metadata={
                                "held_for": held, "guardians_told": guardians_told,

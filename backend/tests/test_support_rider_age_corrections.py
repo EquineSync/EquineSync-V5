@@ -500,3 +500,24 @@ def test_a_guardian_withheld_during_the_correction_is_not_told_and_a_before_only
         told = {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)}
         assert told == {"par-2"}
     run_db(check)
+
+
+def test_if_the_withholding_cannot_be_read_again_no_guardian_is_told(monkeypatch, audit_rows):
+    """CodeRabbit on #1512: fail closed. The third withholding read (the re-check before the notice) fails."""
+    from core import birthdate_corrections as core_corrections
+    real, calls = core_corrections.withheld_guardians, []
+
+    async def third_fails(db_, profile_ids):
+        calls.append(1)
+        if len(calls) >= 3:
+            raise RuntimeError("synthetic withholding read failure")
+        return await real(db_, profile_ids)
+    monkeypatch.setattr(core_corrections, "withheld_guardians", third_fails)
+
+    async def check(db):
+        await _seed(db)
+        assert (await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})).status_code == 200
+        assert await db.notifications.count_documents({}) == 0
+        counts = next(meta for action, meta in audit_rows if action == rider_ages.SUPPORT_AUDIT_ACTION + ".notice")
+        assert counts == {"guardians": 0, "told": 0, "failed": True}
+    run_db(check)
