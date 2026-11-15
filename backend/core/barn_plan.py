@@ -64,7 +64,26 @@ AUDIT_ACTION = "billing.barn_plan_moved"
 COLLECTIONS = ("users", "barns", "subscriptions", "subscription_invoices", "payments", LEDGER)
 _PLAN_FIELDS = ("subscription_id", "subscription_entitlements", "subscription_tier_code")
 # What says which row a subscription is, as against what state it is in.
-_ROW_IDENTITY = frozenset({"_id", "id", "barn_id", "created_at", "moved_from_account_id", "moved_at",
+# A plan that can still be in force and that the move left on its buyer's own account, with why and since when
+# (``{"reason", "barn_id", "at"}``). What the move left was returned to its caller and stored nowhere, so someone
+# paying for a barn plan their barn does not have reached no one; the admin alerts read this (the lead's review,
+# 15 Nov 2026). It goes when the plan moves, ends or stops being a barn's plan. The move clears it when it runs, and
+# the end of a Stripe plan or a comp clears it too, but no move runs for an account nothing ever moved off: so the
+# alert also judges the row as it is NOW (still a barn tier, in a status that can be in force) and never lists a
+# stale mark (independent review, 15 Nov 2026). Each reason is its own kind of alert.
+LEFT_FIELD = "plan_move_left"          # a stored field's name: renaming it would orphan the marks already written
+# Stored statuses that are plainly an end, as they are usually spelt. The alert's query leaves these rows out, to
+# read fewer; it walks the other marked rows oldest first, ``left_now`` judges each as it is read, and it stops once
+# 500 are listed.
+LEFT_NEVER_LISTED = ("canceled", "cancelled", "incomplete_expired")
+LEFT_ALERT_KEYS = {
+    "barn_already_has_a_plan": "barn_plan_left_barn_has_plan",
+    "workspace_points_elsewhere": "barn_plan_left_account_holds_another",
+    "barn_has_its_own_store_plan": "barn_plan_left_barn_has_store_plan",
+    "barn_has_its_own_comped_plan": "barn_plan_left_barn_has_comp",
+}
+_ROW_IDENTITY = frozenset({"_id", "id", "barn_id", "created_at", "moved_from_account_id", "moved_at", "moved_from_row_id",
+                           LEFT_FIELD,
                            "plan_move_audited_at", "plan_move_audit_claimed_at", "plan_mirrors_stale",
                            "plan_mirrors_stale_account_id"})
 _DUNNING_MIRRORS = ("dunning_stage", "dunning_restricted", "dunning_read_only")
@@ -78,6 +97,8 @@ TRANSIENT_WAITS = (0.1, 0.2, 0.4, 0.8, 1.5, 2.0)
 _NAMESPACE_EXISTS = 48
 _NOTHING: Dict[str, Any] = {"owner_user_id": None, "moved": [], "refiled": [], "left": []}
 AUDIT_CLAIM_STALE = timedelta(minutes=10)
+# How long the follow-up of a barn creation waits before each further try (``finish``).
+FINISH_WAITS = (0.2, 1.0)
 _ensured: set = set()
 
 
@@ -242,6 +263,41 @@ def _same_store_plan(sub: Dict[str, Any], target: Dict[str, Any], workspace: str
     return status in MOVES or (sub.get("store_last_event_at_ms") or 0) >= (target.get("store_last_event_at_ms") or 0)
 
 
+def left_now(sub: Dict[str, Any]) -> bool:
+    """Whether a row's mark is still worth showing: it carries one, it is still a barn's plan, and it can still be
+    in force. The tier and the status are read with the normalizers the move itself uses (a row with no status reads
+    as active there; a tier is compared lowercased), so a row the move would mark is a row the alert lists. Whether
+    the reason still holds (the barn still has its other plan, say) is the move's to judge, when it next runs.
+
+    Never raises: the alerts route reads every marked row through this, and one odd row (a field of another type,
+    from an import or a hand edit) must not take every alert away from support (independent reviews, 15 Nov 2026)."""
+    left, tier, status = sub.get(LEFT_FIELD), sub.get("plan_tier_code"), sub.get("status")
+    # The reason is one of the known ones, as text: the alert uses it as a key (a list there would raise).
+    if not (isinstance(left, dict) and isinstance(left.get("reason"), str) and left["reason"] in LEFT_ALERT_KEYS):
+        return False
+    if not isinstance(tier, str) or not (status is None or isinstance(status, str)):
+        return False
+    return tier.strip().lower() in BARN_TIERS and normalize_subscription_status(status) in MOVES
+
+
+async def _leave(db, outcome: Dict[str, Any], sub: Dict[str, Any], name: str, reason: str, barn_id: str, session) -> None:
+    """The move leaves this plan where it is. Said to the caller, and kept on the row (``LEFT_FIELD``) while the plan
+    can still be in force: an ended plan stays on the account it ended on and bills nobody, so it carries no mark.
+    Written once for a reason: a repeat keeps the first time."""
+    outcome["left"].append({"subscription_id": name, "reason": reason})
+    if normalize_subscription_status(sub.get("status")) in MOVES:
+        await db.subscriptions.update_one(
+            {"_id": sub["_id"], f"{LEFT_FIELD}.reason": {"$ne": reason}},
+            {"$set": {LEFT_FIELD: {"reason": reason, "barn_id": barn_id, "at": _now()}}}, session=session)
+    else:
+        await _unmark_left(db, sub, session)
+
+
+async def _unmark_left(db, sub: Dict[str, Any], session) -> None:
+    if sub.get(LEFT_FIELD):
+        await db.subscriptions.update_one({"_id": sub["_id"]}, {"$unset": {LEFT_FIELD: ""}}, session=session)
+
+
 async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any]:
     """The move itself, inside the caller's transaction. Returns what moved, what was put right, and what was left,
     with reasons.
@@ -265,6 +321,7 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
                                        session=session).to_list(length=None)
     for sub in rows:
         if (sub.get("plan_tier_code") or "").strip().lower() not in BARN_TIERS:
+            await _unmark_left(db, sub, session)   # changed to a plan that is not a barn's: nothing is left to move
             continue
         ids = [value for value in (sub.get("id"), sub.get("stripe_subscription_id")) if value]
         name = sub.get("stripe_subscription_id") or sub.get("id")
@@ -282,14 +339,14 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
         if comp and target is not None:
             # The barn has a comp record of its own under that id (in force or ended): nothing is merged or
             # overwritten, and the row here stays where it is.
-            outcome["left"].append({"subscription_id": name, "reason": "barn_has_its_own_comped_plan"})
+            await _leave(db, outcome, sub, name, "barn_has_its_own_comped_plan", barn_id, session)
             continue
         if target is not None and not _same_store_plan(sub, target, workspace, status):
             # A store row's id is made from its account, so the barn's store row has this id whatever plan it is.
             # This one is the barn's own purchase, made after the barn existed: a different plan. The row here is
             # left where it is (an ended plan stays on the account it ended on), and the barn's own plan is not
             # touched (lead's review, 14 Nov 2026).
-            outcome["left"].append({"subscription_id": name, "reason": "barn_has_its_own_store_plan"})
+            await _leave(db, outcome, sub, name, "barn_has_its_own_store_plan", barn_id, session)
             continue
         known = ids + [new_id]
         # The barn already holds it (points at it, or let it go last): it was moved, and a write made from an older
@@ -297,16 +354,17 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
         the_barns_already = (barn.get("subscription_id") in known
                              or (not barn.get("subscription_id") and barn.get("last_inactive_subscription_id") in known))
         if status not in MOVES and not the_barns_already:
+            await _unmark_left(db, sub, session)
             continue   # an ended plan the barn never held stays on the account it ended on
         pointer = personal.get("subscription_id")
         # The account's plan is the one it points at, or, with no pointer, the one it let go last: a plan that went
         # unpaid has its pointer cleared and is remembered there (as billing_workspace.subscription_holds_barn reads).
         held_here = pointer in ids or (not pointer and personal.get("last_inactive_subscription_id") in ids)
         if not (held_here or the_barns_already):
-            outcome["left"].append({"subscription_id": name, "reason": "workspace_points_elsewhere"})
+            await _leave(db, outcome, sub, name, "workspace_points_elsewhere", barn_id, session)
             continue
         if barn.get("subscription_id") and barn["subscription_id"] not in known:
-            outcome["left"].append({"subscription_id": name, "reason": "barn_already_has_a_plan"})
+            await _leave(db, outcome, sub, name, "barn_already_has_a_plan", barn_id, session)
             continue
         stamp = {"moved_from_account_id": workspace, "moved_at": _now()}
         state = sub
@@ -326,10 +384,14 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
                     session=session)
             await db.subscriptions.delete_one({"_id": sub["_id"], "barn_id": workspace}, session=session)
         else:
+            # A store or comped row takes a new id here. What it was called is kept on the row, for the audit and
+            # for anyone tracing a record that names the old id (the lead's review, 15 Nov 2026).
+            renamed = {"moved_from_row_id": sub.get("id")} if new_id != sub.get("id") else {}
             moved = await db.subscriptions.update_one(
                 {"_id": sub["_id"], "barn_id": workspace},
                 {"$set": {"barn_id": barn_id, "id": new_id, "updated_at": stamp["moved_at"], "plan_mirrors_stale": _mark(),
-                          **stamp}}, session=session)
+                          **stamp, **renamed},
+                 "$unset": {LEFT_FIELD: ""}}, session=session)
             if moved.matched_count != 1:
                 outcome["left"].append({"subscription_id": name, "reason": "changed_while_moving"})
                 continue
@@ -396,10 +458,23 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
         else:
             counts = await _refile(db, sub, workspace, barn_id,
                                    {"moved_from_account_id": workspace, "moved_at": _now()}, session)
-        if cleared or any(counts.values()):
+        # A barn that points at a plan has that plan's limits. A change of plan writes the new limits on the row and
+        # then on the account that holds it; the move can commit between the two, giving the barn the limits it
+        # found on the old account (the old ones) while the second write goes to an account that no longer holds
+        # the plan. Written again here from the row. Only for a row that records its limits (an older row may not),
+        # and only while the barn still points at this plan (CodeRabbit on #1466, 15 Nov 2026).
+        limits = sub.get("entitlements_snapshot")
+        limits_put_right = False
+        if isinstance(limits, dict) and limits:
+            put = await db.barns.update_one(
+                {"id": barn_id, "subscription_id": {"$in": ids}, "subscription_entitlements": {"$ne": limits}},
+                {"$set": {"subscription_entitlements": limits, "subscription_updated_at": _now()}}, session=session)
+            limits_put_right = put.modified_count == 1
+        if cleared or any(counts.values()) or limits_put_right:
             await db.subscriptions.update_one({"_id": sub["_id"]}, {"$set": {"plan_mirrors_stale": _mark()}}, session=session)
             outcome["refiled"].append({"subscription_id": name, "row_id": sub.get("id"), "from_account_id": workspace,
-                                       "to_account_id": barn_id, "account_fields_cleared": sorted(cleared), **counts})
+                                       "to_account_id": barn_id, "account_fields_cleared": sorted(cleared),
+                                       "limits_put_right": limits_put_right, **counts})
     return outcome
 
 
@@ -474,11 +549,14 @@ async def after_commit(db, outcome: Optional[Dict[str, Any]]) -> None:
         {"owner_user_id": owner_user_id, "moved_from_account_id": {"$nin": [None, ""]},
          "plan_move_audited_at": {"$in": [None]}},
         {"_id": 1, "id": 1, "stripe_subscription_id": 1, "barn_id": 1, "moved_from_account_id": 1, "moved_at": 1,
-         "plan_tier_code": 1}).to_list(length=20)
-    by_name = {move["subscription_id"]: move for move in (outcome or {}).get("moved", [])}
+         "plan_tier_code": 1, "moved_from_row_id": 1}).to_list(length=20)
+    # Keyed on the row's id as it is NOW (``row_id``). A store or comped row is renamed by the move, and a move's
+    # ``subscription_id`` is what it was called before: looked up under that, such a plan's audit had no counts.
+    by_row = {move["row_id"]: move for move in (outcome or {}).get("moved", [])}
     for sub in unaudited:
         name = sub.get("stripe_subscription_id") or sub.get("id")
-        counts = {key: by_name[name][key] for key in ("invoices", "payments", "ledger_facts")} if name in by_name else None
+        moved = by_row.get(sub.get("id"))
+        counts = {key: moved[key] for key in ("invoices", "payments", "ledger_facts")} if moved else None
         # Two calls can arrive here together (a webhook and barn creation). The row is claimed first, in one write,
         # so one of them audits it; the claim is given back on any failure, and a claim left by a process that died
         # is taken over after AUDIT_CLAIM_STALE.
@@ -500,6 +578,8 @@ async def after_commit(db, outcome: Optional[Dict[str, Any]]) -> None:
                     action=AUDIT_ACTION, user={"id": owner_user_id}, barn_id=sub.get("barn_id"),
                     resource_type="subscription", resource_id=name, outcome="success",
                     metadata={"from_account_id": sub.get("moved_from_account_id"), "to_account_id": sub.get("barn_id"),
+                              # What the record was called on that account, when the move renamed it; else None.
+                              "from_row_id": sub.get("moved_from_row_id"),
                               "plan_tier_code": sub.get("plan_tier_code"), "moved_at": sub.get("moved_at"),
                               # None when this row is being audited by a later call than the one that moved it.
                               "rows_moved": counts},
@@ -595,12 +675,19 @@ async def finish(db, owner_user_id: str, outcome: Optional[Dict[str, Any]]) -> N
 
     The second ``settle`` is what makes the two orders converge: a webhook that stored the plan while the creation
     was committing saw no barn yet, and the creation's transaction did not see its row."""
-    try:
-        await after_commit(db, outcome or {**_NOTHING, "owner_user_id": owner_user_id})
-        await settle(db, owner_user_id)
-    except Exception:
-        logger.exception("barn plan: follow-up after barn creation failed for user %s; the next plan event repeats it",
-                         owner_user_id)
+    # Tried again here, a few times, before it is left to the next plan event: a comped plan has no later event, so
+    # one failed read left its mirrors and its audit undone for good (CodeRabbit on #1466, 14 Nov 2026). Every step
+    # is safe to repeat. What still fails after these tries is left as before, and the marks on the rows remain.
+    for wait in (0, *FINISH_WAITS):
+        if wait:
+            await asyncio.sleep(wait)
+        try:
+            await after_commit(db, outcome or {**_NOTHING, "owner_user_id": owner_user_id})
+            await settle(db, owner_user_id)
+            return
+        except Exception:
+            logger.exception("barn plan: follow-up after barn creation failed for user %s; tried again, then left "
+                             "to the next plan event", owner_user_id)
 
 
 async def settle_for_subscription(db, *, stripe_subscription_id: Optional[str] = None,

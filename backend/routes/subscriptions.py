@@ -395,9 +395,14 @@ def _held_for_review(user: dict) -> bool:
     """An account awaiting review, or rejected (``core.auth.pending_account_blocked``): it reaches this router and
     nothing of the product. Nothing is sold to a person who cannot use it (lead, 13 Nov 2026): a Checkout would start
     a trial and charge the card at day 14 while every product route still answered "awaiting review", and a rejected
-    account could subscribe. Managing or cancelling a plan they already have stays open: that is the portal."""
+    account could subscribe. Managing or cancelling a plan they already have stays open: that is the portal.
+
+    Judged from the role the person signed up in (``home_role``), as ``_rider_age_unknown`` is: core.active_barn puts
+    a request in another barn with the role held there, and a marketplace sign-up in a reviewed role with no review
+    status on its record (held: a damaged record is never an approval) read as whatever it was in that barn, was not
+    held, and was sold a plan (review of #1463, 14 Nov 2026)."""
     from core.auth import pending_account_blocked
-    return pending_account_blocked(user, None)
+    return pending_account_blocked({**user, "role": user.get("home_role") or user.get("role")}, None)
 
 
 async def _own_account_view(db, user: dict, row: dict, subscription: Optional[dict]) -> dict:
@@ -1024,6 +1029,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if stored_meanwhile:
             await checkout_in_flight.take_back(db, client, session["id"])
             raise HTTPException(409, dict(PLAN_IN_FORCE))
+        # And the count, as after Stripe was read: a row stored in that window that is not in force (a plan still
+        # incomplete, a free plan finalized in another tab) changes the count the trial was decided from, and this
+        # session carries a trial the account no longer has (CodeRabbit on #1477, 15 Nov 2026).
+        if await db.subscriptions.count_documents({"barn_id": barn["id"]}) != prior_sub_count:
+            await checkout_in_flight.take_back(db, client, session["id"])
+            raise HTTPException(409, dict(checkout_in_flight.JUST_CONFIRMED))
         return {
             "url": session["url"],
             "session_id": session["id"],

@@ -302,6 +302,40 @@ async def take_back(db, client, session_id: str) -> None:
     await forget(db, session_id)
 
 
+async def expire_others(db, get_client, *, account_ids, keep: Optional[str]) -> List[str]:
+    """A plan has just been stored for an account: every OTHER session still remembered for it is expired and
+    forgotten, so it cannot be paid into a second plan beside the one now in force. The checkout route refuses a new
+    session there, but a session opened earlier stays payable at Stripe until it expires by itself: another
+    manager's whose account half was lost, or one opened on a barn that a plan bought before the barn existed then
+    moved to (the lead's review of #1477, 15 Nov 2026).
+
+    Best effort, for the webhook that stored the plan: it never raises. A session that cannot be expired keeps its
+    memory, so it is still accounted for; if it was paid in that instant, the route's next read finds it complete and
+    the admin alert lists it. ``get_client`` makes the Stripe client, and is called only when there is a session to
+    expire: an ordinary event reads one collection and nothing else. Returns the sessions expired."""
+    wanted = sorted({account_id for account_id in account_ids if isinstance(account_id, str) and account_id})
+    if not wanted:
+        return []
+    expired: List[str] = []
+    try:
+        # Every one: a session left unread here stays payable (CodeRabbit, 15 Nov 2026).
+        docs = await db[COLLECTION].find({"account_id": {"$in": wanted}}).to_list(length=None)
+    except Exception:
+        logger.exception("checkout: the sessions remembered for %s could not be read; none was expired", wanted)
+        return expired
+    client = None
+    for session_id in sorted({doc.get("session_id") for doc in docs} - {None, "", keep}):
+        try:
+            client = client or get_client()
+            await asyncio.to_thread(client.v1.checkout.sessions.expire, session_id)
+            await forget(db, session_id)
+            expired.append(session_id)
+        except Exception as error:
+            logger.warning("checkout: session %s, remembered for an account a plan has just been stored on, could "
+                           "not be expired (%s); it stays remembered", session_id, type(error).__name__)
+    return expired
+
+
 async def withdraw(client, session_id: str) -> None:
     """Expire a session this request made and lost the race to remember. If it cannot be expired the request is
     refused, and the session is named as an error: it is open at Stripe and nothing here remembers it."""
