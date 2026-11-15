@@ -42,13 +42,40 @@ GATED = list(OWNER)
 WRITES = {
     "/api/trainer-packages/tp_probe/purchase": 422,
 }
-# Founder 21h ("let them pay"): the calls My bills makes to price, show and pay a provider's bill stay open to an owner
-# who has not paid EquineSync. The probe bill does not exist, so each route answers it itself (measured on this branch).
+# Founder 21h ("let them pay"; scope, lead 15 Nov 2026): every call My bills makes to list, show, accept and pay a bill
+# already issued (a barn's, a provider's, a trainer's) stays open to an owner who has not paid EquineSync. The probe ids
+# do not exist and this owner has no bills or confirmed billing age, so each route answers it itself (measured on this
+# branch). core.tenancy.BILL_PAYMENT_ROUTES must list exactly these.
 BILL_PAYMENT = [
+    ("get", "/api/billing/capabilities", None, 200),
+    ("get", "/api/billing/age-eligibility", None, 200),
+    ("post", "/api/billing/age-confirmation", {}, 422),
+    ("get", "/api/billing/age-confirmation/receipts/req_probe", None, 404),
+    ("get", "/api/billing/my-responsibilities", None, 409),
+    ("post", "/api/billing/responsibilities/pa_probe/accept", {}, 422),
+    ("get", "/api/billing/my-history", None, 403),
+    ("get", "/api/billing/my-package-purchases", None, 200),
+    ("get", "/api/billing/my-invoices", None, 200),
+    ("post", "/api/invoices/inv_probe/viewed", {}, 404),
+    ("get", "/api/invoices/inv_probe/fee-preview", None, 404),
+    ("post", "/api/invoices/inv_probe/checkout", {"payment_rail": "card"}, 404),
+    ("get", "/api/billing/my-provider-invoices", None, 200),
     ("get", "/api/provider-invoices/payment-options", None, 200),
     ("get", "/api/provider-invoices/pi_probe/pricing", None, 404),
     ("get", "/api/provider-invoices/pi_probe/branding", None, 404),
     ("post", "/api/provider-invoices/pi_probe/checkout", {"payment_rail": "card"}, 404),
+    ("get", "/api/billing/trainer-invoices", None, 409),
+    ("get", "/api/billing/trainer-invoices/ti_probe/payment-preview", None, 404),
+    ("post", "/api/billing/trainer-invoices/ti_probe/checkout", {}, 404),
+]
+# Not bills already issued: buying something new, changing or disputing a bill, and the product reads.
+STILL_GATED = [
+    ("post", "/api/trainer-packages/tp_probe/purchase", {}),
+    ("post", "/api/billing/trainer-invoices", {}),
+    ("post", "/api/billing/responsibilities/pa_probe/revoke", {}),
+    ("get", "/api/billing/my-invoices/inv_probe/disputes", None),
+    ("get", "/api/provider-invoices", None),
+    ("get", "/api/horses", None),
 ]
 OWNER_ALL = {**OWNER, **WRITES}
 STAFF = {
@@ -255,17 +282,41 @@ def test_an_unpaid_owner_revokes_sharing_through_the_editor(client, isolated_app
     assert client.get("/api/horses", headers=headers).status_code == 402
 
 
-def test_an_unpaid_owner_can_still_pay_a_bill_a_provider_sent(client, isolated_app_database, gate_on):
-    """Founder 21h: money owed to a provider can be paid whatever the owner's own plan. Each opened route answers the
-    request itself; the provider bill list and a trainer package purchase are still refused."""
-    _, headers = _signup(client)
-    for method, path, body, status in BILL_PAYMENT:
+def _bill_calls(client, headers, calls):
+    out = []
+    for method, path, body, *_ in calls:
         r = getattr(client, method)(path, headers=headers, **({"json": body} if body is not None else {}))
-        assert r.status_code == status, (method, path, r.status_code, r.text)
-    assert client.get("/api/provider-invoices", headers=headers).status_code == 402
-    r = client.post("/api/trainer-packages/tp_probe/purchase", headers=headers, json={})
-    assert (r.status_code, r.json()["detail"]) == PAYMENT
-    assert client.get("/api/horses", headers=headers).status_code == 402
+        out.append((method, path, r.status_code, r.json().get("detail") if r.status_code == 402 else None))
+    return out
+
+
+def test_an_unpaid_owner_can_still_pay_a_bill_already_issued(client, isolated_app_database, gate_on):
+    """Founder 21h: money owed to a barn, a provider or a trainer can be paid whatever the owner's own plan. Each call
+    reaches its route and gets the route's own answer; anything new, and every product read, is still refused."""
+    _, headers = _signup(client)
+    for (method, path, status, detail), (_, _, _, expected) in zip(_bill_calls(client, headers, BILL_PAYMENT), BILL_PAYMENT):
+        assert (status, detail) == (expected, None), (method, path, status, detail)
+    for method, path, status, detail in _bill_calls(client, headers, STILL_GATED):
+        assert (status, detail) == PAYMENT, (method, path, status)
+
+
+def test_each_bill_route_answers_an_unpaid_owner_as_it_answers_a_paying_one(client, isolated_app_database, gate_on):
+    """The exemption only lets the call through: the route's answer is the one an owner with a plan in force gets."""
+    db = isolated_app_database
+    _, unpaid = _signup(client)
+    user, paid = _signup(client)
+    _pay(db, user, "active")
+    assert [c[2] for c in _bill_calls(client, unpaid, BILL_PAYMENT)] == [c[2] for c in _bill_calls(client, paid, BILL_PAYMENT)]
+
+
+def test_the_exempt_list_is_exactly_the_bill_calls():
+    """A route added to core.tenancy.BILL_PAYMENT_ROUTES without a test here (or the reverse) fails."""
+    import re
+    from core.tenancy import BILL_PAYMENT_ROUTES
+    def template(path):
+        return re.sub(r"/(req|pa|inv|pi|ti)_probe", lambda m: {"req": "/{request_id}", "pa": "/{assignment_id}"}.get(
+            m.group(1), "/{invoice_id}"), path)
+    assert {(m.upper(), template(p)) for m, p, *_ in BILL_PAYMENT} == set(BILL_PAYMENT_ROUTES)
 
 
 def test_the_bill_pages_are_ones_an_unpaid_owner_can_reach():

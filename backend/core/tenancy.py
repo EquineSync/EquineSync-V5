@@ -127,9 +127,10 @@ def make_require_active_facility(db, get_current_user):
         # (their workspace often has no barns row yet, and the horse-owner dunning carve-out is for paying customers).
         # Pure check first, so only that account pays the reads. PAYWALL_GATE_DISABLED=1 turns it off (core/paywall_gate).
         # The sharing editor's own private-draft calls are let past it (_sharing_draft_call), so an owner can always
-        # revoke access they gave.
+        # revoke access they gave, and so are the calls that pay a bill already issued to them (BILL_PAYMENT_ROUTES).
         from core import paywall_gate
         if (paywall_gate.applies_to(user) and not await paywall_gate.has_paid(db, user)
+                and not (request is not None and _route_key(request) in BILL_PAYMENT_ROUTES)
                 and not await _sharing_draft_call(db, user, request)):
             raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
         barn_id = user.get("barn_id") or resolve_barn_id(user)
@@ -276,16 +277,38 @@ SHARING_ROUTES = frozenset({
     ("POST", "/api/editor-commands/" + SHARING_ADAPTER + "/save"),
     ("GET", "/api/editor-commands/" + SHARING_ADAPTER + "/save/{request_id}"),
 })
-# Founder 21h, 14 Nov 2026 ("let them pay"): an owner who has not paid EquineSync can still pay a bill a provider has
-# already sent them, because that money is owed to someone else. These are the calls My bills' provider-bill card makes
-# to price, show and pay one bill (components/OwnerProviderInvoicesCard, pages/InvoicePaymentReturn); the checkout
-# route checks the person is that bill's payer. The provider bill list, and buying anything new (a trainer's package),
-# stay behind the gate. Matched on method and route template, as SHARING_ROUTES is.
+# Founder 21h, 14 Nov 2026 ("let them pay"; scope, lead 15 Nov 2026): an owner who has not paid EquineSync can still
+# pay a bill already issued to them, a barn's, a provider's or a trainer's, because that money is owed to someone else.
+# These are the calls My bills makes to list, show, accept and pay such a bill (pages/MyBills, components/
+# OwnerBillingCard, OwnerProviderInvoicesCard, TrainerPayerInvoices, BillingAgeConfirmation, HistoricalInvoices, and the
+# provider bill's own page). Each route still checks the person may see or pay that bill. Buying anything new (a
+# trainer's package), disputes and every product read stay refused. Matched on method and route template, never the
+# URL; both payment checks read it (the facility gate and the paid-owner gate).
 BILL_PAYMENT_ROUTES = frozenset({
+    # what is owed and who pays it
+    ("GET", "/api/billing/capabilities"),
+    ("GET", "/api/billing/age-eligibility"),
+    ("POST", "/api/billing/age-confirmation"),
+    ("GET", "/api/billing/age-confirmation/receipts/{request_id}"),
+    ("GET", "/api/billing/my-responsibilities"),
+    ("POST", "/api/billing/responsibilities/{assignment_id}/accept"),
+    ("GET", "/api/billing/my-history"),
+    ("GET", "/api/billing/my-package-purchases"),   # past purchases only; buying one stays refused
+    # a barn's bill
+    ("GET", "/api/billing/my-invoices"),
+    ("POST", "/api/invoices/{invoice_id}/viewed"),
+    ("GET", "/api/invoices/{invoice_id}/fee-preview"),
+    ("POST", "/api/invoices/{invoice_id}/checkout"),
+    # a provider's bill
+    ("GET", "/api/billing/my-provider-invoices"),
     ("GET", "/api/provider-invoices/payment-options"),
     ("GET", "/api/provider-invoices/{invoice_id}/pricing"),
     ("GET", "/api/provider-invoices/{invoice_id}/branding"),
     ("POST", "/api/provider-invoices/{invoice_id}/checkout"),
+    # a trainer's bill
+    ("GET", "/api/billing/trainer-invoices"),
+    ("GET", "/api/billing/trainer-invoices/{invoice_id}/payment-preview"),
+    ("POST", "/api/billing/trainer-invoices/{invoice_id}/checkout"),
 })
 _OPEN_TO_UNPAID = SHARING_ROUTES | BILL_PAYMENT_ROUTES
 _SHARING_DRAFT_OPEN = ("POST", "/api/recovery-drafts/open")
@@ -402,8 +425,8 @@ def make_require_paid_owner_optional_auth(db, security):
     Refinements (review, 12 Nov 2026):
     - sharing a horse stays open (SHARING_ROUTES, matched on method and route template), so an owner can always revoke
       access they gave;
-    - paying a bill a provider already sent stays open (BILL_PAYMENT_ROUTES; founder 21h, 14 Nov 2026), so money owed to
-      someone else can always be paid; buying something new does not;
+    - paying a bill already issued stays open (BILL_PAYMENT_ROUTES; founder 21h, 14 Nov 2026), so money owed to someone
+      else can always be paid; buying something new does not;
     - the request is judged in the barn it names with ``X-Active-Barn``, as get_current_user does, so an owner working
       in a facility they belong to is not refused where the facility gate lets them in;
     - an account the route itself refuses (suspended, deleted or disabled, signed out everywhere, email not verified,
