@@ -1,0 +1,598 @@
+import React from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import SubscriptionBilling from "./SubscriptionBilling";
+import { api } from "../lib/api";
+import { presentStorePaywall, restoreStorePurchases } from "../native/storeBilling";
+import { toast } from "sonner";
+
+// 13 Nov 2026 (lead's ruling): anyone who pays through Stripe for a plan on their own account manages it from this
+// page, and only that plan. A trainer, provider or rider used to get the Forbidden page here and 403 from the portal.
+// The server decides which account each read returns (account.scope); this page words it truthfully.
+let mockUser;
+let mockNative;
+let mockStoreBilling;
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (v) => v }));
+jest.mock("sonner", () => ({ toast: { error: jest.fn(), message: jest.fn(), success: jest.fn() } }));
+jest.mock("../components/AddOnCatalogCard", () => () => <div data-testid="addon-catalog" />);
+jest.mock("../components/BusinessReadinessPanel", () => () => null);
+jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => mockNative, storeManagedNote: (through) => `Managed through ${through}`,
+  NATIVE_BILLING_NOTE: "Managed outside the app", STORE_BILLING_UNAVAILABLE_NOTE: "Unavailable" }));
+jest.mock("../native/storeBilling", () => ({ STORE_PROVIDERS: new Set(["apple", "google"]), storeBillingAvailable: () => mockStoreBilling,
+  presentStorePaywall: jest.fn(), restoreStorePurchases: jest.fn(), openStoreCustomerCenter: jest.fn(),
+  waitForStoreSubscription: jest.fn() }));
+
+const PLANS = [
+  { tier_code: "starter_barn", name: "Starter Barn", monthly_price_cents: 9900, has_monthly: true },
+  { tier_code: "trainer_no_lesson", name: "Trainer", monthly_price_cents: 2900, has_monthly: true },
+  { tier_code: "service_provider_premium", name: "Provider Premium", monthly_price_cents: 1900, has_monthly: true },
+  { tier_code: "individual_owner", name: "Individual Owner", monthly_price_cents: 1500, has_monthly: true },
+];
+const stripePlan = (tier, extra = {}) => ({ plan_tier_code: tier, status: "active", billing_provider: "stripe", billing_cycle: "monthly",
+  current_period_end: "2026-12-13", ...extra });
+const OWN = { scope: "own", in_barn: false, plan_awaiting_payment: null };
+
+// What the server answers: `mine` for the caller's default account, `own` for ?scope=own (a manager's own account).
+// billingReads "refused": /billing/usage and /billing/plans answer 403, as they do for an account held for review.
+const HELD = { response: { status: 403, data: { detail: "Your account is awaiting review. You will be able to use this once it is approved." } } };
+function serve({ mine, own = null, billingReads = "ok" }) {
+  api.get.mockImplementation((path, config) => {
+    if (path === "/billing/plans") return billingReads === "ok" ? Promise.resolve({ data: PLANS }) : Promise.reject(HELD);
+    if (path === "/billing/usage") {
+      return billingReads === "ok"
+        ? Promise.resolve({ data: { plan_tier_code: mine.subscription?.plan_tier_code || "free", usage: {}, limits: {} } })
+        : Promise.reject(HELD);
+    }
+    if (path === "/subscriptions/me") {
+      if (config?.params?.scope === "own") return own ? Promise.resolve({ data: own }) : Promise.reject({ response: { status: 500 } });
+      return Promise.resolve({ data: mine });
+    }
+    return Promise.reject(new Error(`unexpected read ${path}`));
+  });
+}
+
+// The loading state carries the page's test id too, so wait for what only the loaded page draws. The page stops
+// loading only after every read has settled, a manager's own-account read included.
+const show = async () => {
+  render(<MemoryRouter initialEntries={["/billing/subscription"]}><SubscriptionBilling /></MemoryRouter>);
+  await waitFor(() => expect(
+    screen.queryByTestId("subscription-status-card") || screen.queryByTestId("subscription-own-no-plan")).toBeInTheDocument());
+};
+const person = (role, extra = {}) => ({ id: `u-${role}`, role, barn_id: "barn-a", barn_name: "Willow Barn", minor_status: "adult", ...extra });
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockNative = false;
+  mockStoreBilling = false;
+  api.post.mockResolvedValue({ data: { url: "https://stripe.test/portal" } });
+  delete window.location;
+  window.location = { origin: "http://localhost", assign: jest.fn() };
+});
+
+test.each([
+  ["trainer", "trainer_no_lesson", "trainer_no_lesson"],
+  ["service_provider", "service_provider_premium", "service_provider_premium"],
+  ["farrier", "service_provider_premium", "service_provider_premium"],
+  ["veterinarian", "service_provider_premium", "service_provider_premium"],
+  ["rider", "individual_owner", "individual_owner"],
+])("a %s with a plan of their own sees it and manages it in Stripe, with no barn usage and no plan grid", async (role, tier, shown) => {
+  mockUser = person(role);
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan(tier), account: OWN } });
+  await show();
+  expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent(shown);
+  expect(screen.getByTestId("subscription-status-pill")).toHaveTextContent("Active");   // a label in words, not colour alone
+  expect(screen.queryByTestId("subscription-usage-grid")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("addon-catalog")).not.toBeInTheDocument();
+  expect(screen.queryByText("Why this matters")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-own-plan-card")).not.toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByTestId("subscription-manage-stripe-btn")); });
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post.mock.calls[0][0]).toBe("/subscriptions/customer-portal");
+  expect(api.post.mock.calls[0][1]).toEqual({ origin_url: "http://localhost" });       // no scope: the server picks their own
+  expect(window.location.assign).toHaveBeenCalledWith("https://stripe.test/portal");
+  // Only management asks for a second, "own" account.
+  expect(api.get.mock.calls.filter(([path]) => path === "/subscriptions/me")).toHaveLength(1);
+});
+
+test.each([
+  ["in a barn, with no plan of their own", { ...OWN, in_barn: true }, "You don't have a plan of your own. Your access here comes from Willow Barn."],
+  ["in no barn, with no plan", OWN, "You don't have a plan of your own."],
+])("a trainer %s is told so, with nothing to manage", async (_name, account, words) => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: null, account } });
+  await show();
+  expect(screen.getByTestId("subscription-own-no-plan-words").textContent).toBe(words);
+  expect(screen.queryByTestId("subscription-own-awaiting-payment")).not.toBeInTheDocument();
+  for (const absent of ["subscription-manage-stripe-btn", "subscription-status-card", "subscription-usage-grid", "subscription-plan-grid"]) {
+    expect(screen.queryByTestId(absent)).not.toBeInTheDocument();
+  }
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("with no barn name on record the barn sentence says \"your barn\"", async () => {
+  mockUser = person("rider", { barn_name: undefined });
+  serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: { ...OWN, in_barn: true } } });
+  await show();
+  expect(screen.getByTestId("subscription-own-no-plan-words").textContent)
+    .toBe("You don't have a plan of your own. Your access here comes from your barn.");
+});
+
+test.each([[true], [false]])("a plan chosen at sign-up and not paid for is called not active yet (in a barn: %p)", async (in_barn) => {
+  mockUser = person("service_provider");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: null,
+    account: { scope: "own", in_barn, plan_awaiting_payment: "service_provider_premium" } } });
+  await show();
+  const card = screen.getByTestId("subscription-own-no-plan");
+  expect(screen.getByTestId("subscription-own-awaiting-payment").textContent).toBe("Provider Premium is not active yet");
+  expect(card).toHaveTextContent("You chose this plan when you signed up. It has not been paid for, so it is not active.");
+  expect(card).not.toHaveTextContent("You don't have a plan of your own");
+  expect(screen.queryByTestId("subscription-manage-stripe-btn")).not.toBeInTheDocument();
+  // The way to pay for it is on the card (its words and request are tested below, in their own block).
+  expect(screen.getByRole("button", { name: "Continue to monthly payment" })).toBeInTheDocument();
+});
+
+test("a horse owner reading their own account keeps the page they had, plan grid included", async () => {
+  mockUser = person("horse_owner");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });
+  await show();
+  expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
+  expect(screen.getByTestId("subscription-usage-grid")).toBeInTheDocument();
+  expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-own-no-plan")).not.toBeInTheDocument();
+});
+
+test("a manager with a plan of their own sees both, and each Manage button opens its own portal", async () => {
+  mockUser = person("barn_manager");
+  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } },
+    own: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "trialing" }), account: { ...OWN, in_barn: true } } });
+  await show();
+  expect(api.get).toHaveBeenCalledWith("/subscriptions/me", expect.objectContaining({ params: { scope: "own" } }));
+  expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent("starter_barn");
+  expect(screen.getByTestId("subscription-usage-grid")).toBeInTheDocument();
+  const own = screen.getByTestId("subscription-own-plan-card");
+  expect(screen.getByTestId("subscription-own-plan-tier")).toHaveTextContent("Trainer");
+  expect(screen.getByTestId("subscription-own-plan-status")).toHaveTextContent("Free trial");
+  expect(own).toHaveTextContent("Separate from the barn's plan above. It bills you, not the barn.");
+  await act(async () => { fireEvent.click(screen.getByTestId("subscription-manage-stripe-btn")); });
+  expect(api.post.mock.calls[0][1]).toEqual({ origin_url: "http://localhost" });
+  await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-plan-manage-btn")); });
+  expect(api.post.mock.calls[1][1]).toEqual({ origin_url: "http://localhost", scope: "own" });
+});
+
+test.each([
+  ["no plan of their own", { barn_id: "acct_owner_x", subscription: null, account: { ...OWN, in_barn: true } }],
+  ["an own-account read that failed", null],
+  ["an answer that names no own account (an older server)", { barn_id: "barn-a", subscription: stripePlan("starter_barn") }],
+])("a manager with %s sees the barn's page as before and no second card", async (_name, own) => {
+  mockUser = person("barn_manager");
+  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } }, own });
+  await show();
+  expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
+  expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-own-plan-card")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-load-error")).not.toBeInTheDocument();
+});
+
+test.each([
+  ["a plan the App Store sold", stripePlan("trainer_no_lesson", { billing_provider: "apple", manage_through: "the App Store" }), "Managed through the App Store"],
+  ["a founder-managed plan", stripePlan("trainer_no_lesson", { billing_provider: "comped" }), null],
+  ["a free plan", stripePlan("service_provider_free", { billing_provider: "manual" }), null],
+])("a manager's own card offers no Stripe button for %s", async (_name, plan, note) => {
+  mockUser = person("barn_manager");
+  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } },
+    own: { barn_id: "acct_owner_x", subscription: plan, account: OWN } });
+  await show();
+  expect(screen.getByTestId("subscription-own-plan-card")).toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-own-plan-manage-btn")).not.toBeInTheDocument();
+  if (note) expect(screen.getByTestId("subscription-own-plan-store-note")).toHaveTextContent(note);
+});
+
+test.each([
+  ["a minor rider", { minor_status: "minor_13_to_17" }],
+  ["a rider with no age on record", { minor_status: undefined }],
+  ["a rider whose status is unknown", { minor_status: "unknown" }],
+  ["a minor trainer", { role: "trainer", minor_status: "under_13" }],
+])("%s gets no billing card and nothing is read", (_name, extra) => {
+  mockUser = person("rider", extra);
+  render(<MemoryRouter><SubscriptionBilling /></MemoryRouter>);
+  expect(screen.getByRole("status")).toHaveTextContent("Billing is not available on this account.");
+  expect(screen.queryByTestId("subscription-billing-page")).not.toBeInTheDocument();
+  expect(api.get).not.toHaveBeenCalled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("inside the app a web-bought own plan shows the outside-the-app note, not a Stripe button", async () => {
+  mockNative = true;
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson"), account: OWN } });
+  await show();
+  expect(screen.getByTestId("subscription-native-portal-note")).toHaveTextContent("Managed outside the app");
+  expect(screen.queryByTestId("subscription-manage-stripe-btn")).not.toBeInTheDocument();
+});
+
+test.each(["trainer", "service_provider", "rider"])("when a %s's own account cannot be read, only the error shows", async (role) => {
+  mockUser = person(role);
+  api.get.mockRejectedValue({ response: { status: 503, data: { detail: "Service unavailable" } } });
+  render(<MemoryRouter><SubscriptionBilling /></MemoryRouter>);
+  expect(await screen.findByTestId("subscription-load-error")).toHaveTextContent("Service unavailable");
+  for (const absent of ["subscription-status-card", "subscription-usage-grid", "subscription-plan-grid", "subscription-own-no-plan",
+    "subscription-manage-stripe-btn"]) {
+    expect(screen.queryByTestId(absent)).not.toBeInTheDocument();
+  }
+  expect(screen.queryByText("Why this matters")).not.toBeInTheDocument();
+});
+
+// Inside the app a plan bought in the store may not have reached the server yet: restore stays reachable there.
+test("on the web the no-plan card has no Restore purchases", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: { ...OWN, in_barn: true } } });
+  await show();
+  expect(screen.queryByTestId("subscription-store-restore-btn")).not.toBeInTheDocument();
+});
+
+test("inside the app Restore purchases on the no-plan card runs the store restore and reloads", async () => {
+  mockNative = true;
+  mockUser = person("trainer");
+  restoreStorePurchases.mockResolvedValue({ restored: false });
+  serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: { ...OWN, in_barn: true } } });
+  await show();
+  const reads = api.get.mock.calls.length;
+  await act(async () => { fireEvent.click(screen.getByTestId("subscription-store-restore-btn")); });
+  expect(restoreStorePurchases).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(api.get.mock.calls.length).toBeGreaterThan(reads));
+  expect(screen.getByTestId("subscription-own-no-plan")).toBeInTheDocument();
+});
+
+test("Refresh on the error view reads again and shows the plan once it loads", async () => {
+  mockUser = person("trainer");
+  api.get.mockRejectedValue({ response: { status: 503, data: { detail: "Service unavailable" } } });
+  render(<MemoryRouter><SubscriptionBilling /></MemoryRouter>);
+  await screen.findByTestId("subscription-load-error");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson"), account: OWN } });
+  await act(async () => { fireEvent.click(screen.getByTestId("subscription-refresh-btn")); });
+  expect(await screen.findByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-load-error")).not.toBeInTheDocument();
+});
+
+test("the no-plan view has Refresh too", async () => {
+  mockUser = person("rider");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: OWN } });
+  await show();
+  expect(screen.getByTestId("subscription-refresh-btn")).toBeInTheDocument();
+});
+
+// Lead's review, 13 Nov 2026.
+test("a barn owner whose barn is their own workspace sees one plan card, not the same plan twice", async () => {
+  mockUser = person("barn_owner", { barn_id: "acct_owner_x" });
+  const plan = stripePlan("starter_barn");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: plan, account: { scope: "barn" } },
+    own: { barn_id: "acct_owner_x", subscription: plan, account: OWN } });       // both reads return the same account
+  await show();
+  expect(api.get).toHaveBeenCalledWith("/subscriptions/me", expect.objectContaining({ params: { scope: "own" } }));
+  expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent("starter_barn");
+  expect(screen.queryByTestId("subscription-own-plan-card")).not.toBeInTheDocument();
+  expect(screen.queryByText(/It bills you, not the barn/)).not.toBeInTheDocument();
+});
+
+test.each([
+  ["a billing account that needs review", { code: "billing_customer_shared", message: "This billing account needs a review before it can be managed online. Contact EquineSync support." },
+    "This billing account needs a review before it can be managed online. Contact EquineSync support."],
+  ["a plan the store manages", { code: "subscription_source_conflict", message: "This subscription is managed through the App Store." },
+    "This subscription is managed through the App Store."],
+  ["a refusal in plain words", "Owner / Barn Manager access required", "Owner / Barn Manager access required"],
+  ["a refusal with no words", { code: "something_new" }, "Could not open the Stripe portal."],
+])("the portal's refusal (%s) is shown in words, never as an object", async (_name, detail, words) => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson"), account: OWN } });
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail } } });
+  await show();
+  await act(async () => { fireEvent.click(screen.getByTestId("subscription-manage-stripe-btn")); });
+  expect(toast.error).toHaveBeenCalledTimes(1);
+  expect(toast.error).toHaveBeenCalledWith(words);
+  expect(window.location.assign).not.toHaveBeenCalled();
+});
+
+// Founder, 12 Nov 2026: cancelling must work. An account held for review may read /subscriptions but not /billing.
+test.each(["trainer", "service_provider"])("a held %s whose usage and plan reads are refused still sees their plan and Manage in Stripe", async (role) => {
+  mockUser = person(role);
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson"), account: OWN }, billingReads: "refused" });
+  await show();
+  expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent("trainer_no_lesson");
+  expect(screen.queryByTestId("subscription-load-error")).not.toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByTestId("subscription-manage-stripe-btn")); });
+  expect(api.post).toHaveBeenCalledWith("/subscriptions/customer-portal", { origin_url: "http://localhost" }, expect.anything());
+});
+
+test("a held provider with no plan still gets the no-plan card, without the plan's name when plans cannot be read", async () => {
+  mockUser = person("service_provider");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: { ...OWN, plan_awaiting_payment: "service_provider_premium" } },
+    billingReads: "refused" });
+  await show();
+  expect(screen.getByTestId("subscription-own-awaiting-payment").textContent).toBe("Your plan is not active yet");
+});
+
+// CodeRabbit, 13 Nov 2026: the plan read decides the page for everyone. A failed usage or plan-list read is said, and
+// its section is left out, but it never takes the plan or Manage in Stripe away.
+test.each(["barn_manager", "horse_owner"])("for a %s a refused usage and plan-list read is said, and the plan and Manage in Stripe stay", async (role) => {
+  mockUser = person(role);
+  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: role === "horse_owner" ? OWN : { scope: "barn" } },
+    billingReads: "refused" });
+  await show();
+  expect(screen.getByTestId("subscription-load-error")).toHaveTextContent("Your account is awaiting review");
+  expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent("starter_barn");
+  expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
+  // No meter shows a zero that was never counted, and there is no empty plan grid.
+  expect(screen.queryByTestId("subscription-usage-grid")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
+});
+
+test("a manager whose usage read is refused still gets their own plan read and its card", async () => {
+  mockUser = person("barn_manager");
+  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } },
+    own: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson"), account: OWN }, billingReads: "refused" });
+  await show();
+  expect(api.get).toHaveBeenCalledWith("/subscriptions/me", expect.objectContaining({ params: { scope: "own" } }));
+  expect(screen.getByTestId("subscription-own-plan-card")).toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-plan-manage-btn")); });
+  expect(api.post.mock.calls[0][1]).toEqual({ origin_url: "http://localhost", scope: "own" });
+});
+
+test("when the plan itself cannot be read, a manager sees the error and nothing is offered", async () => {
+  mockUser = person("barn_manager");
+  api.get.mockImplementation((path) => (path === "/subscriptions/me"
+    ? Promise.reject({ response: { status: 503, data: { detail: "Service unavailable" } } })
+    : Promise.resolve({ data: path === "/billing/plans" ? PLANS : { plan_tier_code: "free", usage: {}, limits: {} } })));
+  render(<MemoryRouter><SubscriptionBilling /></MemoryRouter>);
+  expect(await screen.findByTestId("subscription-load-error")).toHaveTextContent("Service unavailable");
+  expect(screen.queryByTestId("subscription-manage-stripe-btn")).not.toBeInTheDocument();
+  expect(api.get.mock.calls.filter(([, config]) => config?.params?.scope === "own")).toHaveLength(0);
+});
+
+test("with everything read, a manager sees usage and the plan grid and no error", async () => {
+  mockUser = person("barn_manager");
+  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } } });
+  await show();
+  expect(screen.getByTestId("subscription-usage-grid")).toBeInTheDocument();
+  expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-load-error")).not.toBeInTheDocument();
+});
+
+test("the Resume card on a person's own plan offers only what is there: no change of plan", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN } });
+  await show();
+  const card = screen.getByTestId("subscription-resume-card");
+  expect(card).toHaveTextContent("Pick a cycle to restart the same plan.");
+  expect(card).not.toHaveTextContent("change plans");
+});
+
+test("the Resume card on a barn's plan keeps its words", async () => {
+  mockUser = person("barn_manager");
+  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn", { status: "past_due" }), account: { scope: "barn" } } });
+  await show();
+  expect(screen.getByTestId("subscription-resume-card")).toHaveTextContent("or change plans anytime.");
+});
+
+test("when the plan list cannot be read, the Resume card says so and does not claim billing setup is pending", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN },
+    billingReads: "refused" });
+  await show();
+  const card = screen.getByTestId("subscription-resume-card");
+  expect(card).toHaveTextContent("The options to restart it could not be loaded. Refresh to try again.");
+  expect(card).not.toHaveTextContent("Pick a cycle");
+  expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-resume-trainer_no_lesson-monthly")).not.toBeInTheDocument();
+  expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();     // the plan can still be managed
+});
+
+test("with the plan list read, a person's own past-due plan offers its cycles", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN } });
+  await show();
+  expect(screen.getByTestId("subscription-resume-card")).not.toHaveTextContent("could not be loaded");
+  expect(screen.getByTestId("subscription-resume-trainer_no_lesson-monthly")).toBeEnabled();
+  expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
+});
+
+// Lead, 13 Nov 2026 (founder item 21m): a plan chosen at sign-up and never paid for said "not active yet" and offered
+// no way to pay. It now has one, and what the button's Checkout does today is said beside it.
+describe("a plan chosen at sign-up and never paid for", () => {
+  const awaiting = (tier, trialDays, extra = {}) => ({ barn_id: "acct_owner_x", subscription: null,
+    account: { ...OWN, plan_awaiting_payment: tier, awaiting_trial_days: trialDays }, ...extra });
+
+  test("with a trial: the button opens Checkout for that plan, and the words say today is free", async () => {
+    mockUser = person("trainer");
+    api.post.mockResolvedValue({ data: { url: "https://stripe.test/checkout" } });
+    serve({ mine: awaiting("trainer_no_lesson", 14) });
+    await show();
+    expect(screen.getByTestId("subscription-own-awaiting-payment")).toHaveTextContent("Trainer is not active yet");
+    expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent)
+      .toBe("14-day free trial, then $29 / mo. You are not charged today.");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue to monthly payment" })); });
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(api.post).toHaveBeenCalledWith("/subscriptions/checkout",
+      { plan_tier_code: "trainer_no_lesson", billing_cycle: "monthly", origin_url: "http://localhost" }, expect.anything());
+    await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("https://stripe.test/checkout"));
+  });
+
+  test("with no trial: the words say today is charged, and promise no free days", async () => {
+    mockUser = person("service_provider");
+    serve({ mine: awaiting("service_provider_premium", 0) });
+    await show();
+    const words = screen.getByTestId("subscription-own-pay-words-monthly").textContent;
+    expect(words).toBe("You are charged $19 today, then $19 / mo.");
+    expect(words).not.toMatch(/free|trial/i);
+  });
+
+  test("with no tax at checkout the words say nothing about tax", async () => {
+    mockUser = person("service_provider");
+    serve({ mine: awaiting("service_provider_premium", 0) });
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent).not.toMatch(/tax/i);
+  });
+
+  test.each([[0, "You are charged $19 today, then $19 / mo. Any tax is added at checkout."],
+    [14, "14-day free trial, then $19 / mo. You are not charged today. Any tax is added at checkout."]])(
+    "with tax at checkout and a trial of %p days the words are: %s", async (days, words) => {
+      mockUser = person("service_provider");
+      const mine = awaiting("service_provider_premium", days);
+      mine.account.awaiting_tax_at_checkout = true;
+      serve({ mine });
+      await show();
+      expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent).toBe(words);
+    });
+
+  test("when the trial could not be worked out, nothing is promised either way", async () => {
+    mockUser = person("service_provider");
+    serve({ mine: awaiting("service_provider_premium", null) });
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent)
+      .toBe("Checkout shows what you pay today before you confirm.");
+  });
+
+  test("a plan sold on two cycles gets a button for each, with its own price", async () => {
+    mockUser = person("trainer");
+    api.get.mockImplementation((path) => Promise.resolve({ data: path === "/billing/plans"
+      ? [{ tier_code: "trainer_no_lesson", name: "Trainer", monthly_price_cents: 2900, annual_price_cents: 29000, has_monthly: true, has_annual: true }]
+      : path === "/subscriptions/me" ? awaiting("trainer_no_lesson", 14) : { plan_tier_code: "free", usage: {}, limits: {} } }));
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-words-annual").textContent)
+      .toBe("14-day free trial, then $290 / yr. You are not charged today.");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue to annual payment" })); });
+    expect(api.post.mock.calls[0][1]).toMatchObject({ plan_tier_code: "trainer_no_lesson", billing_cycle: "annual" });
+  });
+
+  // Changed with the lead's review of 13 Nov 2026. This test used to stand for an account held for review, which is
+  // refused /billing/plans; such an account is now offered no button at all (the tests below). What it pins now is
+  // the plan list failing to load for someone who may pay.
+  test("with the plan list unread there is still a way to pay, and no price is made up", async () => {
+    mockUser = person("service_provider");
+    serve({ mine: awaiting("service_provider_premium", 14), billingReads: "refused" });
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent).toBe("14-day free trial. You are not charged today.");
+    await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly")); });
+    expect(api.post.mock.calls[0][1]).toMatchObject({ plan_tier_code: "service_provider_premium", billing_cycle: "monthly" });
+  });
+
+  test("with the plan list unread and no trial, the words say today is charged and name no amount", async () => {
+    mockUser = person("service_provider");
+    serve({ mine: awaiting("service_provider_premium", 0), billingReads: "refused" });
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent).toBe("You are charged today.");
+  });
+
+  test("when the server says nothing about a trial at all, nothing is promised either way", async () => {
+    mockUser = person("service_provider");
+    const mine = awaiting("service_provider_premium", 14);
+    delete mine.account.awaiting_trial_days;          // absent, not null: an older server, or a field renamed
+    serve({ mine });
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent)
+      .toBe("Checkout shows what you pay today before you confirm.");
+  });
+
+  // Lead, 13 Nov 2026: an account awaiting review, or rejected, reaches this page and nothing of the product. Checkout
+  // refuses it, so the page offers no button: a trial would run and a card be charged for a product it cannot open.
+  test.each([["on the web", false], ["inside the app", true]])(
+    "an account awaiting review is offered no pay button %s, and is told when it can pay", async (_where, native) => {
+      mockNative = native;
+      mockStoreBilling = native;
+      mockUser = person("service_provider");
+      const mine = awaiting("service_provider_premium", 14);
+      mine.account.awaiting_review = true;
+      serve({ mine, billingReads: "refused" });
+      await show();
+      expect(screen.getByTestId("subscription-own-awaiting-payment")).toBeInTheDocument();
+      expect(screen.getByTestId("subscription-own-pay-after-review").textContent)
+        .toBe("You can pay for this plan once your account has been approved.");
+      expect(screen.queryByTestId("subscription-own-pay")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("subscription-own-pay-btn-monthly")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("subscription-own-pay-store-btn")).not.toBeInTheDocument();
+      expect(screen.getByTestId("subscription-own-no-plan").textContent).not.toMatch(/free trial|charged/i);
+      expect(api.post).not.toHaveBeenCalled();
+    });
+
+  test("on the web a second press while Checkout is opening starts nothing, on either cycle's button", async () => {
+    mockUser = person("trainer");
+    api.post.mockReturnValue(new Promise(() => {}));        // the first request is still in flight
+    api.get.mockImplementation((path) => Promise.resolve({ data: path === "/billing/plans"
+      ? [{ tier_code: "trainer_no_lesson", name: "Trainer", monthly_price_cents: 2900, annual_price_cents: 29000, has_monthly: true, has_annual: true }]
+      : path === "/subscriptions/me" ? awaiting("trainer_no_lesson", 14) : { plan_tier_code: "free", usage: {}, limits: {} } }));
+    await show();
+    await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly")); });
+    expect(screen.getByTestId("subscription-own-pay-btn-monthly")).toBeDisabled();
+    expect(screen.getByTestId("subscription-own-pay-btn-annual")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("subscription-own-pay-btn-annual"));
+    fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly"));
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("a plan that cannot be bought online yet has no button that would fail, and says who to ask", async () => {
+    mockUser = person("trainer");
+    api.get.mockImplementation((path) => Promise.resolve({ data: path === "/billing/plans"
+      ? [{ tier_code: "trainer_no_lesson", name: "Trainer", monthly_price_cents: 2900, has_monthly: false }]
+      : path === "/subscriptions/me" ? awaiting("trainer_no_lesson", 14) : { plan_tier_code: "free", usage: {}, limits: {} } }));
+    await show();
+    expect(screen.getByTestId("subscription-own-pay-unavailable")).toHaveTextContent("Contact EquineSync support");
+    expect(screen.queryByTestId("subscription-own-pay")).not.toBeInTheDocument();
+  });
+
+  test("a refused Checkout says why and leaves the button usable", async () => {
+    mockUser = person("trainer");
+    api.post.mockRejectedValue({ response: { status: 503, data: { detail: "Billing is not open yet." } } });
+    serve({ mine: awaiting("trainer_no_lesson", 14) });
+    await show();
+    await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly")); });
+    expect(toast.error).toHaveBeenCalledWith("Billing is not open yet.");
+    expect(screen.getByTestId("subscription-own-pay-btn-monthly")).not.toBeDisabled();
+    expect(window.location.assign).not.toHaveBeenCalled();
+  });
+
+  test("inside the app the button opens the store's sheet, never a web checkout, and claims no price or trial", async () => {
+    mockNative = true;
+    mockStoreBilling = true;
+    mockUser = person("trainer");
+    presentStorePaywall.mockResolvedValue({ outcome: "cancelled" });
+    serve({ mine: awaiting("trainer_no_lesson", 14) });
+    await show();
+    const card = screen.getByTestId("subscription-own-no-plan");
+    expect(card.textContent).not.toMatch(/\$|free trial|charged/i);
+    expect(screen.queryByTestId("subscription-own-pay")).not.toBeInTheDocument();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Choose Trainer" })); });
+    expect(presentStorePaywall).toHaveBeenCalledWith("trainer_no_lesson");
+    expect(api.post).not.toHaveBeenCalled();
+    expect(window.location.assign).not.toHaveBeenCalled();
+  });
+
+  test("inside the app a purchase and a restore cannot run at the same time", async () => {
+    mockNative = true;
+    mockStoreBilling = true;
+    mockUser = person("trainer");
+    let closeSheet;
+    presentStorePaywall.mockReturnValue(new Promise((resolve) => { closeSheet = resolve; }));
+    serve({ mine: awaiting("trainer_no_lesson", 14) });
+    await show();
+    await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-store-btn")); });
+    // The store's sheet is open: neither control can start a second operation.
+    expect(screen.getByTestId("subscription-own-pay-store-btn")).toBeDisabled();
+    expect(screen.getByTestId("subscription-store-restore-btn")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("subscription-store-restore-btn"));
+    expect(restoreStorePurchases).not.toHaveBeenCalled();
+    await act(async () => { closeSheet({ outcome: "cancelled" }); });
+    expect(screen.getByTestId("subscription-own-pay-store-btn")).not.toBeDisabled();
+    expect(screen.getByTestId("subscription-store-restore-btn")).not.toBeDisabled();
+    expect(presentStorePaywall).toHaveBeenCalledTimes(1);
+  });
+
+  test("someone with no plan and nothing chosen is offered no payment", async () => {
+    mockUser = person("trainer");
+    serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: { ...OWN, in_barn: true } } });
+    await show();
+    expect(screen.queryByTestId("subscription-own-pay")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-own-pay-store-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-own-pay-unavailable")).not.toBeInTheDocument();
+  });
+});

@@ -26,6 +26,10 @@ const statusLabel = (status) => String(status || "pending").replace(/_/g, " ");
 export default function OwnerDocuments() {
   const [documents, setDocuments] = useState([]);
   const [liveSigningEnabled, setLiveSigningEnabled] = useState(false);
+  // FF-30-R004 (COMMS_FEATURES=owner_document_contexts): the barns the list was read from, active first.
+  const [barns, setBarns] = useState(null);
+  // How many of the person's other barns were left out because that barn isn't open to them now (never named).
+  const [withheld, setWithheld] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -36,6 +40,8 @@ export default function OwnerDocuments() {
       const response = await api.get("/owner-portal/documents");
       setDocuments(response.data.documents || []);
       setLiveSigningEnabled(Boolean(response.data.live_signing_enabled));
+      setBarns(response.data.contexts === true ? response.data.barns || [] : null);
+      setWithheld(response.data.contexts === true ? Number(response.data.withheld_barns) || 0 : 0);
     } catch (err) {
       setError(err?.response?.data?.detail || "Could not load documents.");
     } finally {
@@ -44,6 +50,14 @@ export default function OwnerDocuments() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  // Each barn's documents under that barn, in the order the server listed the barns; a barn with none is left out.
+  const groups = useMemo(() => {
+    if (!barns) return null;
+    return barns
+      .map((barn) => ({ barn, docs: documents.filter((doc) => doc.barn_id === barn.barn_id) }))
+      .filter((group) => group.docs.length > 0);
+  }, [barns, documents]);
 
   const counts = useMemo(() => {
     const next = { pending: 0, completed: 0, expired: 0 };
@@ -73,7 +87,9 @@ export default function OwnerDocuments() {
         <div className="flex items-start gap-3">
           <ShieldCheck className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
           <div className="text-[13px] text-equine-inkMuted leading-relaxed">
-            These are the documents your barn has shared with you. Sending a document for signature isn't available here yet.
+            {barns
+              ? "These are the documents your barns have shared with you, grouped by the barn that asked."
+              : "These are the documents your barn has shared with you."} Sending a document for signature isn't available here yet.
           </div>
         </div>
       </Card>
@@ -84,6 +100,13 @@ export default function OwnerDocuments() {
         <Metric label="Expired" value={counts.expired} tone="critical" />
       </div>
 
+      {!loading && !error && withheld > 0 && (
+        <p className="mb-4 text-[13px] text-equine-inkMuted" data-testid="owner-documents-withheld">
+          {withheld === 1
+            ? "One of your barns isn't available to you right now, so its documents aren't shown."
+            : `${withheld} of your barns aren't available to you right now, so their documents aren't shown.`}
+        </p>
+      )}
       {loading ? (
         <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading documents...</div></Card>
       ) : error ? (
@@ -100,40 +123,70 @@ export default function OwnerDocuments() {
           <div className="font-display text-2xl text-equine-ivory mb-1">No documents shared yet</div>
           <div className="text-[13px] text-equine-inkMuted">Document requests and local acknowledgements will appear here when the barn shares them.</div>
         </Empty>
+      ) : groups ? (
+        <div className="space-y-8" data-testid="owner-documents-list">
+          {groups.map(({ barn, docs }) => (
+            <section key={barn.barn_id} aria-labelledby={`owner-documents-barn-${barn.barn_id}`} data-testid={`owner-documents-barn-${barn.barn_id}`}>
+              <div className="mb-3">
+                <h2 id={`owner-documents-barn-${barn.barn_id}`} className="font-display text-2xl text-equine-ink">
+                  {barn.name || "Your barn"}
+                </h2>
+                {barn.active && <p className="text-[12.5px] text-equine-inkMuted">The barn you're working in</p>}
+              </div>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {docs.map((doc) => (
+                  <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts />
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5" data-testid="owner-documents-list">
           {documents.map((doc) => (
-            <Card key={`${doc.kind}:${doc.id}`} hover={false} data-testid={`owner-document-card-${doc.id}`}>
-              <div className="flex items-start justify-between gap-3 mb-4">
-                <div className="min-w-0">
-                  <div className="label-eyebrow-muted mb-1">{KIND_LABEL[doc.kind] || "Document"}</div>
-                  <div className="font-display text-2xl text-equine-ink truncate">{doc.display_name || "Document"}</div>
-                  <div className="text-[12.5px] text-equine-inkMuted capitalize">
-                    {String(doc.document_type || "document").replace(/_/g, " ")}
-                  </div>
-                </div>
-                <div className="flex flex-col items-end gap-1">
-                  <StatusPill tone={STATUS_TONE[doc.status] || "neutral"}>{statusLabel(doc.status)}</StatusPill>
-                  {doc.provider_attention && <StatusPill tone="warning">Needs attention</StatusPill>}
-                </div>
-              </div>
-
-              <div className="space-y-2 text-[13px] text-equine-inkMuted">
-                {doc.expires_at && <Detail label="Expires" value={fmtDate(doc.expires_at)} />}
-                {doc.signed_at && <Detail label="Acknowledged" value={fmtDate(doc.signed_at)} />}
-                {/* No signer count: per-signer state isn't tracked (signed_count stays 0 after creation), so "0 of N
-                    complete" was false on completed agreements; the status above says where the agreement stands. */}
-                <Detail label="Delivery" value={liveSigningEnabled ? "Provider enabled" : "Status only"} />
-                {doc.delivery_state === "autoresponded" && (
-                  <Detail label="Email" value="An automatic reply came back; the email may not have been delivered." />
-                )}
-              </div>
-              {doc.sent_text_available && <SentAgreementText doc={doc} />}
-            </Card>
+            <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts={false} />
           ))}
         </div>
       )}
     </div>
+  );
+}
+
+// One document's card. With contexts on it also says why the barn asked, who asked, when it's due (not the expiry)
+// and when it was requested.
+function DocumentCard({ doc, liveSigningEnabled, contexts }) {
+  return (
+    <Card hover={false} data-testid={`owner-document-card-${doc.id}`}>
+      <div className="flex items-start justify-between gap-3 mb-4">
+        <div className="min-w-0">
+          <div className="label-eyebrow-muted mb-1">{KIND_LABEL[doc.kind] || "Document"}</div>
+          <div className="font-display text-2xl text-equine-ink truncate">{doc.display_name || "Document"}</div>
+          <div className="text-[12.5px] text-equine-inkMuted capitalize">
+            {String(doc.document_type || "document").replace(/_/g, " ")}
+          </div>
+        </div>
+        <div className="flex flex-col items-end gap-1">
+          <StatusPill tone={STATUS_TONE[doc.status] || "neutral"}>{statusLabel(doc.status)}</StatusPill>
+          {doc.provider_attention && <StatusPill tone="warning">Needs attention</StatusPill>}
+        </div>
+      </div>
+
+      <div className="space-y-2 text-[13px] text-equine-inkMuted">
+        {contexts && doc.purpose && <Detail label="Purpose" value={doc.purpose} />}
+        {contexts && doc.requested_by_name && <Detail label="Asked by" value={doc.requested_by_name} />}
+        {contexts && doc.due_at && <Detail label="Due" value={fmtDate(doc.due_at)} />}
+        {doc.expires_at && <Detail label="Expires" value={fmtDate(doc.expires_at)} />}
+        {contexts && doc.created_at && <Detail label="Requested" value={fmtDate(doc.created_at)} />}
+        {doc.signed_at && <Detail label="Acknowledged" value={fmtDate(doc.signed_at)} />}
+        {/* No signer count: per-signer state isn't tracked (signed_count stays 0 after creation), so "0 of N
+            complete" was false on completed agreements; the status above says where the agreement stands. */}
+        <Detail label="Delivery" value={liveSigningEnabled ? "Provider enabled" : "Status only"} />
+        {doc.delivery_state === "autoresponded" && (
+          <Detail label="Email" value="An automatic reply came back; the email may not have been delivered." />
+        )}
+      </div>
+      {doc.sent_text_available && <SentAgreementText doc={doc} />}
+    </Card>
   );
 }
 

@@ -15,7 +15,7 @@ import bcrypt
 import jwt as pyjwt
 import uuid
 
-from fastapi import Response, APIRouter, Depends, HTTPException, Request
+from fastapi import Response, APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr
 
@@ -44,6 +44,7 @@ from core.config import (
 )
 from core.client_ip import client_ip
 from core.rate_limit import auth_rate_limiter
+from core import auth_abuse
 from mailer import send as send_email
 from core.auth_tokens import (
     issue_token,
@@ -73,13 +74,18 @@ ROLES = ["admin", "barn_manager", "trainer", "groom", "working_student",
          "barn_owner", "service_provider"]
 
 # Marketplace signup roles (Equine Sync public signup flow).
-# horse_owner + rider auto-approve. trainer/barn_owner/service_provider are
-# flagged pending_review for admin verification; they still get a session
-# (login-with-banner UX) but their role-status is recorded explicitly.
+# Founder, 12 Nov 2026 (supersedes FD-2026-09-09-07): barns, facilities,
+# trainers and providers need no additional verification, so no public
+# sign-up role is held for review and every one starts "active". A new
+# sign-up acts only in its own private workspace (FD-2026-10-02-44), which is
+# what removed the harm audit finding A0 described. The pending_review and
+# rejected statuses, and the guard in core/auth.py, remain for accounts an
+# admin rejects and for accounts held before this decision.
 # FD-2026-09-09-30: the Parent / Guardian of Rider profile type creates a
 # ``parent`` account on the limited-trial path.
 MARKETPLACE_ROLES = ["horse_owner", "rider", "parent", "trainer", "barn_owner", "service_provider"]
-MARKETPLACE_PENDING_REVIEW_ROLES = {"trainer", "barn_owner", "service_provider"}
+# Empty by the decision above. Naming a role here holds its new sign-ups again.
+MARKETPLACE_PENDING_REVIEW_ROLES: frozenset = frozenset()
 MARKETPLACE_TIERS = {
     "free",
     "owner_rider",
@@ -107,6 +113,13 @@ MODERN_STRIPE_PLAN_TIERS = {
     "trainer_lesson_15",
     "trainer_lesson_50",
 }
+FREE_SIGNUP_TIERS = {"free", "service_provider_free"}
+# P1 (lead, 12 Nov 2026): a sign-up is never stored in an entitlement-active status without Stripe. Every paid tier
+# Stripe Checkout does not sell (today the Phase 14 marketplace tiers owner_rider, trainer_provider, barn_facility,
+# whose local seven-day no-card trial nothing ended and whose checkout is 410) is refused, for every role and path.
+RETIRED_SIGNUP_TIERS = frozenset(MARKETPLACE_TIERS - MODERN_STRIPE_PLAN_TIERS - FREE_SIGNUP_TIERS)
+RETIRED_TIER_DETAIL = {"code": "plan_retired",
+                       "message": "That plan is no longer offered. Choose a current plan to create your account."}
 
 
 # ---------------- helpers ----------------
@@ -267,7 +280,7 @@ async def user_safe_with_context(db, user: dict) -> dict:
         barns = []
     if len(barns) > 1:
         safe["barns"] = barns
-    for internal in ("home_role", "active_membership_id"):
+    for internal in ("home_role", "home_workspace", "active_membership_id"):
         safe.pop(internal, None)
     if role in {"admin", "barn_owner"} and not safe.get("platform_role"):
         # FF-05-R001: progress is per person and barn. Setup counts as complete for this barn when this person
@@ -295,7 +308,12 @@ async def user_safe_with_context(db, user: dict) -> dict:
     elif rider_age_missing(user):
         safe["needs_birthdate"] = True
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
-    trial = limited_trial.limited_trial_state(user)
+    # It is the state the write guards enforce: converted is the workspace's paid plan, never the user row. A plan
+    # that cannot be read must not stop a sign-in; the state then makes no claim, and the guards answer 503.
+    try:
+        trial = await limited_trial.state_for(db, user)
+    except HTTPException:
+        trial = limited_trial.unavailable_state(user)
     if trial:
         safe["limited_trial"] = trial
     # Founder, 10 Nov 2026: payment info before access (core/paywall_gate.py). The app sends a self-serve horse owner
@@ -429,12 +447,39 @@ class MarketplaceSignupBody(BaseModel):
 
 # ---------------- transactional email helpers ----------------
 
-async def _send_verification_email(user: dict, raw: str, ttl_hours: int):
+def _accepted(result) -> bool:
+    """Whether the provider may have taken the mail. Only a definite refusal ("error", "sandbox") is False; anything
+    else counts as sent, including "unknown" (a timeout or a 5xx that may follow acceptance, which the mailer reports when
+    asked to preserve ambiguity) and no answer. Read by FF-03-R007 to give back a refused mail's claim; other callers
+    ignore it."""
+    return not (isinstance(result, dict) and result.get("status") in ("error", "sandbox"))
+
+
+def _recovery_rate_limiter(ip_limiter, db):
+    """The two recovery routes' visible limit. With IDENTITY_FEATURES=uniform_auth_limits it is auth_abuse's per-client
+    limit, shared by both screens, so a person meets one limit with one set of words; otherwise today's per-IP-and-path
+    limit, bound here as the decorator bound it before. As a dependency it runs before the body is validated, so a
+    request whose body doesn't fit the schema is counted too, as the IP limit counts it (a body that isn't JSON at all
+    is refused before either runs), and nothing about it depends on the address."""
+    import inspect
+    if not inspect.iscoroutinefunction(ip_limiter):   # the IP limiters are async; anything else is a wiring mistake
+        raise TypeError("the recovery routes' IP limiter must be an async function")
+    takes_request = bool(inspect.signature(ip_limiter).parameters)   # none, or the request, as the IP limiters take
+
+    async def recovery_rate_limiter(request: Request) -> None:
+        if auth_abuse.enabled():
+            await auth_abuse.check_client(db, client_ip(request))
+            return
+        await (ip_limiter(request) if takes_request else ip_limiter())
+    return recovery_rate_limiter
+
+
+async def _send_verification_email(user: dict, raw: str, ttl_hours: int, preserve_ambiguity: bool = False):
     base = app_base_url()
     verify_url = f"{base}/verify-email?token={raw}" if base else f"/verify-email?token={raw}"
     verify_url_html = html_lib.escape(verify_url, quote=True)
     try:
-        await send_email(
+        sent = await send_email(
             to=user["email"],
             subject="Confirm your EquineSync email",
             template="verify_email",
@@ -445,9 +490,12 @@ async def _send_verification_email(user: dict, raw: str, ttl_hours: int):
                 "ttl_label": f"{ttl_hours} hours",
             },
             base="_base_auth",
+            **({"preserve_ambiguity": True} if preserve_ambiguity else {}),
         )
     except Exception:
         logger.exception("verification email send failed")
+        return False
+    return _accepted(sent)
 
 
 async def _send_email_verified_app_download(user: dict):
@@ -478,12 +526,12 @@ def _app_download_url() -> str:
     return base or "https://www.equine-sync.com"
 
 
-async def _send_reset_email(user: dict, raw: str, ttl_hours: int):
+async def _send_reset_email(user: dict, raw: str, ttl_hours: int, preserve_ambiguity: bool = False):
     base = app_base_url()
     reset_url = f"{base}/reset-password?token={raw}" if base else f"/reset-password?token={raw}"
     label = "1 hour" if ttl_hours == 1 else f"{ttl_hours} hours"
     try:
-        await send_email(
+        sent = await send_email(
             to=user["email"],
             subject="Reset your EquineSync password",
             template="password_reset",
@@ -493,15 +541,22 @@ async def _send_reset_email(user: dict, raw: str, ttl_hours: int):
                 "ttl_label": label,
             },
             base="_base_auth",
+            **({"preserve_ambiguity": True} if preserve_ambiguity else {}),
         )
     except Exception:
         logger.exception("reset email send failed")
+        return False
+    return _accepted(sent)
 
 
 # ---------------- router factory ----------------
 
 def build_router(db) -> APIRouter:
+    if auth_abuse.enabled():
+        auth_abuse.warm()   # FF-03-R007: the first unknown address must not also pay for making the fixed hash
     router = APIRouter()
+    # Bound here, where the route decorators read auth_rate_limiter before FF-03-R007, so it is the same limiter.
+    recovery_rate_limiter = _recovery_rate_limiter(auth_rate_limiter, db)
     get_current_user = make_current_user_dependency(db)
 
     @router.post("/auth/register", dependencies=[Depends(auth_rate_limiter)])
@@ -587,8 +642,8 @@ def build_router(db) -> APIRouter:
     async def marketplace_signup(request: Request, body: MarketplaceSignupBody):
         """EquineSync public marketplace signup (riders, owners, trainers,
         barns, service providers). Distinct from /auth/register — that path
-        remains role-locked per Security Patch 2E. Privileged marketplace
-        roles get role_status='pending_review' for admin verification.
+        remains role-locked per Security Patch 2E. No role is held for review
+        (founder, 12 Nov 2026); see MARKETPLACE_PENDING_REVIEW_ROLES.
         """
         role = (body.role or "").strip().lower()
         # FD-2026-09-09-30: the profile type is the public selector; it fixes
@@ -607,7 +662,7 @@ def build_router(db) -> APIRouter:
             raise HTTPException(400, f"Invalid role. Choose one of {MARKETPLACE_ROLES}.")
         enrollment_path = ptype.enrollment_path if ptype else ((body.enrollment_path or "").strip() or None)
         if body.tier and body.tier not in MARKETPLACE_TIERS:
-            raise HTTPException(400, f"Invalid tier. Choose one of {sorted(MARKETPLACE_TIERS)}.")
+            raise HTTPException(400, f"Invalid tier. Choose one of {sorted(MARKETPLACE_TIERS - RETIRED_SIGNUP_TIERS)}.")
         if len(body.password) < 8:
             raise HTTPException(400, "Password must be at least 8 characters")
         existing = await db.users.find_one({"email": body.email.lower()})
@@ -661,24 +716,28 @@ def build_router(db) -> APIRouter:
         # Lead's rulings, 10 Nov 2026: "free" is never a self-serve horse owner's choice, and one who names no plan is
         # put on the owner plan, so they choose and pay before access (core/paywall_gate.py).
         from core import paywall_gate
+
+        async def refuse_plan(detail: dict, tier: str) -> None:
+            # The plan refusals are recorded like the fields-required one, with nothing the person typed: the tier is
+            # one of MARKETPLACE_TIERS (checked above) and the profile type one of the catalogue's ids.
+            await audit.record(
+                action="auth.signup_rejected", request=request, resource_type="user", outcome="denied",
+                status_code=422, metadata={"role": role, "profile_type": ptype.id if ptype else None,
+                                           "code": detail["code"], "tier": tier},
+            )
+            raise HTTPException(422, detail)
+
         if body.tier and paywall_gate.refuses_signup_tier(role, body.tier, enrollment_path):
-            raise HTTPException(422, paywall_gate.SIGNUP_DETAIL)
+            await refuse_plan(paywall_gate.SIGNUP_DETAIL, body.tier)
         chosen_tier = body.tier or paywall_gate.default_signup_tier(role, enrollment_path)
         is_modern_stripe_plan = chosen_tier in MODERN_STRIPE_PLAN_TIERS
-        is_paid = chosen_tier not in {"free", "service_provider_free"}
-        # Legacy Phase 14 marketplace tiers used a local 7-day no-card trial.
-        # Modern subscription plans must complete Stripe Checkout first; Stripe
-        # owns the 14-day trial/payment state after checkout.session.completed.
-        if is_modern_stripe_plan:
-            sub_status = "pending_payment"
-            trial_expires_at = None
-        elif is_paid:
-            sub_status = "trialing"
-            from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-            trial_expires_at = (_dt.now(_tz.utc) + _td(days=7)).isoformat()
-        else:
-            sub_status = "free"
-            trial_expires_at = None
+        # A paid plan is a Stripe Checkout plan: the account waits at "pending_payment" and Stripe owns the trial and
+        # payment state after checkout.session.completed. Any other paid tier is refused (RETIRED_SIGNUP_TIERS); the
+        # limited-trial paths included, which the paywall gate's own refusal spares.
+        if chosen_tier not in FREE_SIGNUP_TIERS and not is_modern_stripe_plan:
+            await refuse_plan(RETIRED_TIER_DETAIL, chosen_tier)
+        sub_status = "pending_payment" if is_modern_stripe_plan else "free"
+        trial_expires_at = None
         user = {
             "id": new_id(),
             "email": body.email.lower(),
@@ -720,7 +779,7 @@ def build_router(db) -> APIRouter:
             ),
             "subscription_status": sub_status,
             "trial_expires_at": trial_expires_at,
-            "trial_used": is_paid and not is_modern_stripe_plan,
+            "trial_used": False,
             "signup_source": "marketplace",
             "created_at": now_iso(),
         }
@@ -743,9 +802,9 @@ def build_router(db) -> APIRouter:
             extra = ""
             if role_status == "pending_review":
                 extra = (
-                    "Our team is reviewing your application to make sure your "
-                    "credentials check out. You'll have full read access in the "
-                    "meantime — we'll email you the moment you're verified."
+                    "Our team is reviewing your account. You can finish setting it "
+                    "up in the meantime, and the workspace opens once it is approved. "
+                    "We'll email you when that happens."
                 )
             else:
                 extra = welcome_trial_line(user, chosen_tier, tier_label,
@@ -803,45 +862,87 @@ def build_router(db) -> APIRouter:
             resp["dev_verification_token"] = raw_verify
         return resp
 
+    def _attempt_identity(email, user):
+        """FF-03-R007: who an auth event names. A real account is named by its address; with uniform_auth_limits on, an
+        address with no account is never stored as typed (it may be a password in the wrong box), only as a short keyed
+        tag that groups repeated attempts."""
+        if user or not auth_abuse.enabled():
+            return {"actor_email": email, "metadata": {}}
+        return {"actor_email": None, "metadata": {"identifier": auth_abuse.identifier_tag(email)}}
+
+    async def _issue_and_send(kind, user, ttl, epoch=None, address=None, claim=None):
+        """FF-03-R007: the token and the mail, after the answer, so a real account takes no longer to answer than an
+        address with no account. (Outside production the token is returned for testing, so it is issued inline.)"""
+        try:
+            if kind == "reset":
+                raw = await issue_token(db, user["id"], PURPOSE_PASSWORD_RESET, ttl, session_version=epoch)
+            else:
+                raw = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, ttl)
+        except Exception:  # noqa: BLE001 - after the answer there is nobody to tell; keep it in the log
+            logger.exception("FF-03-R007: recovery %s after the answer failed", kind)
+            await auth_abuse.release(db, address or user["email"], kind, claim)
+            return
+        await _send_and_settle(kind, address or user["email"], user, raw, ttl, claim)
+
+    async def _send_and_settle(kind, address, user, raw, ttl, claim):
+        """FF-03-R007: send, and if the provider refuses the mail, give back what this request claimed against the
+        address, so a refused send never counts as a link the address holds."""
+        sender = _send_reset_email if kind == "reset" else _send_verification_email
+        if await sender(user, raw, ttl, preserve_ambiguity=True) is False:   # only a definite refusal is given back
+            await auth_abuse.release(db, address, kind, claim)
+
     @router.post("/auth/login", dependencies=[Depends(auth_rate_limiter)])
     async def login(request: Request, body: LoginBody):
-        email = body.email.lower()
+        # FF-03-R007: with the switch on, one normal form for the lookup, the lockout key and the tag, so " a@b" can't
+        # be counted apart from "a@b" (which would tell an account from none by when the lockout lands).
+        email = body.email.strip().lower() if auth_abuse.enabled() else body.email.lower()
         ua, ip = await client_meta(request)
+        # FF-03-R007: with uniform_auth_limits on, the account is read first so failures for an address with no account
+        # are counted under its keyed tag rather than what was typed.
+        uniform = auth_abuse.enabled()
+        user = await db.users.find_one({"email": email}) if uniform else None
+        attempts = auth_abuse.lockout_key(email, bool(user)) if uniform else email
         # Account-level brute-force lockout (Phase 2D).
         if login_lockout_enabled():
-            remaining = await check_lockout(db, email)
+            remaining = await check_lockout(db, attempts)
             if remaining:
                 mins = (remaining + 59) // 60
+                who = _attempt_identity(email, user)
                 await audit.record(
-                    action="auth.login.locked", actor_email=email, request=request,
+                    action="auth.login.locked", actor_email=who["actor_email"], request=request,
                     resource_type="session", outcome="denied", status_code=423,
-                    metadata={"reason": "account_locked", "retry_after_minutes": mins},
+                    metadata={"reason": "account_locked", "retry_after_minutes": mins, **who["metadata"]},
                 )
                 raise HTTPException(
                     423,
                     f"Account temporarily locked due to repeated failed attempts. "
                     f"Try again in {mins} minute(s).",
                 )
-        user = await db.users.find_one({"email": email})
-        if not user or not verify_pwd(body.password, user.get("password_hash", "")):
+        if uniform:   # FF-03-R007: exactly one bcrypt check, whatever is (or isn't) stored
+            matched = auth_abuse.password_matches(body.password, (user or {}).get("password_hash"))
+        else:
+            user = await db.users.find_one({"email": email})
+            matched = bool(user) and verify_pwd(body.password, user.get("password_hash", ""))
+        if not user or not matched:
             if login_lockout_enabled():
                 await record_failure(
-                    db, email,
+                    db, attempts,
                     max_attempts=login_max_attempts(),
                     window_minutes=login_attempt_window_minutes(),
                     lockout_minutes=login_lockout_minutes(),
                     ip=ip,
                 )
+            who = _attempt_identity(email, user)
             await audit.record(
-                action="auth.login.failure", actor_email=email, request=request,
+                action="auth.login.failure", actor_email=who["actor_email"], request=request,
                 barn_id=(resolve_barn_id(user) if user else None),
                 resource_type="session", outcome="failure", status_code=401,
-                metadata={"reason": "invalid_credentials"},
+                metadata={"reason": "invalid_credentials", **who["metadata"]},
             )
             raise HTTPException(401, "Invalid credentials")
         # Successful auth — clear any failed-attempt history.
         if login_lockout_enabled():
-            await clear_attempts(db, email)
+            await clear_attempts(db, attempts)
         # Admin-3 (round-2 Codex blocker): block login for suspended
         # accounts. Generic 401 so a probing client cannot distinguish
         # bad password vs suspended account; the audit row carries the
@@ -1175,12 +1276,15 @@ def build_router(db) -> APIRouter:
         # receive a fresh session via refresh. Revoke the consumed
         # refresh token (already done by consume) and the in-flight
         # rotation here, then 401 with the same generic message.
-        if (user.get("account_status") or "").strip().lower() == "suspended":
+        # A deleted or disabled account is refused the same way (get_current_user already refuses all three), so a
+        # refresh token its deletion could not revoke never mints a session (money review, 12 Nov 2026).
+        ended_status = (user.get("account_status") or "").strip().lower()
+        if ended_status in ("suspended", "deleted", "disabled"):
             await revoke_refresh_token(db, body.refresh_token)
             await audit.record(
                 action="auth.token.refresh_denied", user=user, request=request,
                 resource_type="session", outcome="denied", status_code=401,
-                metadata={"reason": "account_suspended"},
+                metadata={"reason": f"account_{ended_status}"},
             )
             raise HTTPException(401, "Session unavailable")
         if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
@@ -1270,34 +1374,53 @@ def build_router(db) -> APIRouter:
 
     # ---------------- password reset ----------------
 
-    @router.post("/auth/forgot-password", dependencies=[Depends(auth_rate_limiter)])
-    async def forgot_password(request: Request, body: ForgotPasswordBody):
+    @router.post("/auth/forgot-password", dependencies=[Depends(recovery_rate_limiter)])
+    async def forgot_password(request: Request, body: ForgotPasswordBody, background: BackgroundTasks):
+        uniform = auth_abuse.enabled()
+        # With the switch on a link lasts at least an hour, so the token, the words and the link rule agree.
+        ttl = max(password_reset_ttl_hours(), 1) if uniform else password_reset_ttl_hours()
+        # FF-03-R007: per client (visible, in recovery_rate_limiter, before the body is read) and per address (silent,
+        # never leaving the address without a valid link), known or not, shared with resend.
         user = await db.users.find_one({"email": body.email.lower()})
-        # Always return the same response to avoid leaking which emails exist.
-        resp = {
-            "ok": True,
-            "message": "If an account exists for that email, a reset link has been sent.",
-        }
-        email_dispatched = False
+        source_epoch = None
         if user:
-            ttl = password_reset_ttl_hours()
             try:
                 source_epoch = user_epoch(user)
             except ValueError:
                 # Damaged private state cannot create a legacy proof or make
                 # the public recovery response enumerate an existing account.
                 source_epoch = None
+        mails = source_epoch is not None
+        allowance = (await auth_abuse.address_allows(db, body.email, "reset", ttl, mails=mails)) if uniform else None
+        send = allowance.send if uniform else True
+        held = uniform and mails and not send
+        # Always return the same response to avoid leaking which emails exist.
+        resp = {
+            "ok": True,
+            "message": "If an account exists for that email, a reset link has been sent.",
+        }
+        if uniform:   # the same words whether mail went out now or a recent link still holds
+            resp.update(message=auth_abuse.sent_message("reset", ttl), link_lasts_hours=ttl)
+        email_dispatched = False
+        if user and send:
             if source_epoch is not None:
-                raw = await issue_token(db, user["id"], PURPOSE_PASSWORD_RESET, ttl, session_version=source_epoch)
-                await _send_reset_email(user, raw, ttl)
+                if uniform and is_production():
+                    background.add_task(_issue_and_send, "reset", user, ttl, source_epoch, body.email, allowance.claim)
+                else:
+                    raw = await issue_token(db, user["id"], PURPOSE_PASSWORD_RESET, ttl, session_version=source_epoch)
+                    if uniform:
+                        background.add_task(_send_and_settle, "reset", body.email, user, raw, ttl, allowance.claim)
+                    else:
+                        await _send_reset_email(user, raw, ttl)
+                    if not is_production():
+                        resp["dev_token"] = raw
                 email_dispatched = True
-                if not is_production():
-                    resp["dev_token"] = raw
+        who = _attempt_identity(body.email.lower(), user)
         await audit.record(
             action="auth.password_reset.requested", request=request,
-            user=(user or None), actor_email=body.email.lower(),
+            user=(user or None), actor_email=who["actor_email"],
             resource_type="user", resource_id=(user["id"] if user else None),
-            metadata={"email_dispatched": email_dispatched},
+            metadata={"email_dispatched": email_dispatched, **({"held": True} if held else {}), **who["metadata"]},
         )
         return resp
 
@@ -1344,19 +1467,37 @@ def build_router(db) -> APIRouter:
         )
         return {"ok": True, "message": "Email verified."}
 
-    @router.post("/auth/resend-verification", dependencies=[Depends(auth_rate_limiter)])
-    async def resend_verification(request: Request, body: ResendVerificationBody):
+    @router.post("/auth/resend-verification", dependencies=[Depends(recovery_rate_limiter)])
+    async def resend_verification(request: Request, body: ResendVerificationBody, background: BackgroundTasks):
+        uniform = auth_abuse.enabled()
+        ttl = max(email_verify_ttl_hours(), 1) if uniform else email_verify_ttl_hours()
+        # FF-03-R007: the same limits as a password reset (the client's in recovery_rate_limiter), with this link's lifetime.
         user = await db.users.find_one({"email": body.email.lower()})
+        wanted = bool(user and not user.get("email_verified", True))
+        allowance = (await auth_abuse.address_allows(db, body.email, "verify", ttl, mails=wanted)) if uniform else None
+        send = allowance.send if uniform else True
         resp = {
             "ok": True,
             "message": "If an account exists and is unverified, a new link has been sent.",
         }
-        if user and not user.get("email_verified", True):
-            ttl = email_verify_ttl_hours()
-            raw = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, ttl)
-            await _send_verification_email(user, raw, ttl)
-            if not is_production():
-                resp["dev_token"] = raw
+        if uniform:
+            resp.update(message=auth_abuse.sent_message("verify", ttl), link_lasts_hours=ttl)
+        if wanted and not send:
+            who = _attempt_identity(body.email.lower(), user)
+            background.add_task(audit.record, action="auth.verification_resend.held", request=request, user=(user or None),
+                                actor_email=who["actor_email"], resource_type="user", outcome="denied",
+                                metadata={"held": True, **who["metadata"]})
+        elif user and not user.get("email_verified", True):
+            if uniform and is_production():
+                background.add_task(_issue_and_send, "verify", user, ttl, None, body.email, allowance.claim)
+            else:
+                raw = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, ttl)
+                if uniform:
+                    background.add_task(_send_and_settle, "verify", body.email, user, raw, ttl, allowance.claim)
+                else:
+                    await _send_verification_email(user, raw, ttl)
+                if not is_production():
+                    resp["dev_token"] = raw
         return resp
 
     return router

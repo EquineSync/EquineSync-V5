@@ -57,7 +57,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from fastapi import HTTPException
 from pymongo import ReturnDocument
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, OperationFailure
 
 ENV = "CARE_INSTRUCTION_REVIEWS_ENABLED"
 HEADS = "care_instruction_heads"
@@ -71,10 +71,18 @@ OPEN_TASK_STATUSES = ("scheduled", "due", "overdue", "in_progress")
 RECORDED_TASK_STATUSES = ("completed", "skipped")
 RECORDED_GRACE = timedelta(days=1)
 OPEN, REVIEWED, SUPERSEDED, UNASSIGNED = "open", "reviewed", "superseded", "unassigned"
+# FF-06-R005 on these reviews (the lead, 12 Nov 2026). A merged profile keeps working while a task on it can still be
+# completed (merge moves off): needs open, reopen, carry and hold there as on any horse, and reviewing one is its
+# ending. A need closed as unassigned on a merged profile records closed_reason "profile_merged", whether its
+# worker's tasks left with the merge or were cancelled or reassigned there (a superseded or fenced close does not);
+# no read shows the label yet. A review with nothing to review there sends the person to the kept horse.
+PROFILE_MERGED = "profile_merged"
+MERGED_NOTHING_TO_REVIEW = "there is nothing to review here"
 # Outcomes that say the care was done; a need for an urgent version blocks only these (C65).
 COMPLETING_OUTCOMES = frozenset({"done", "partial"})
 SOURCES = ("care_plan_change", "care_profile_edit", "stall_rest_started", "stall_rest_ended", "turnout_request",
-           "stall_rest_restrictions")   # FF-10-R007: a revised stall-rest restriction
+           "stall_rest_restrictions",   # FF-10-R007: a revised stall-rest restriction
+           "merge_care_plan")           # a merge brought a care plan across without a history current here (core/horse_merge_run)
 # Descriptive care-profile fields that are not instructions anyone carries out.
 NOT_MATERIAL: Mapping[str, frozenset] = {
     "riding_training": frozenset({"discipline", "current_level", "goals_short_term", "goals_long_term",
@@ -103,6 +111,17 @@ async def _ensure_indexes(db) -> None:
     if name in _indexed:
         return
     await db[HEADS].create_index([("horse_id", 1), ("barn_id", 1)], unique=True, name="cih_horse_barn_unique")
+    # One brought-across change per merge, whatever the workers do: a second insert fails (core/horse_merge_run).
+    await db[CHANGES].create_index([("horse_id", 1), ("barn_id", 1), ("source_id", 1)], unique=True, name="cic_merge_once",
+                                   partialFilterExpression={"source": "merge_care_plan"})
+    # And across barns: a kept horse that moves barns between two workers' reads gets one, not one in each. A backstop
+    # only (the merge looks in any barn first), so a store that can't build it (two such changes already sharing a
+    # merge) is logged and never stops a care-instruction write.
+    try:
+        await db[CHANGES].create_index([("source_id", 1)], unique=True, name="cic_merge_once_any_barn",
+                                       partialFilterExpression={"source": "merge_care_plan"})
+    except OperationFailure:
+        _log.warning("care_instruction_reviews: cic_merge_once_any_barn not built", exc_info=True)
     await db[CHANGES].create_index([("horse_id", 1), ("barn_id", 1), ("version", 1)], unique=True,
                                    name="cic_horse_barn_version_unique")
     await db[REVIEWS].create_index([("horse_id", 1), ("barn_id", 1), ("worker_id", 1), ("version", 1)], unique=True,
@@ -264,13 +283,66 @@ def _this_stay(horse: Mapping[str, Any]) -> Dict[str, Any]:
     return {"created_at": {"$gte": arrived}} if isinstance(arrived, str) and arrived else {}
 
 
-async def _current_change(db, horse: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+async def _current_change(db, horse: Mapping[str, Any], session=None) -> Optional[Dict[str, Any]]:
     """The newest recorded change for the horse in this barn during its current stay. Read from the changes, not
     the counter, so a version number taken by a writer that failed before recording it is skipped rather than
-    leaving the horse stuck."""
+    leaving the horse stuck. ``session``: read at a transaction's snapshot (urgent_change_held)."""
     rows = await db[CHANGES].find({**_scope(horse), **_this_stay(horse)},
-                                  {"_id": 0}).sort("version", -1).limit(1).to_list(1)
+                                  {"_id": 0}, session=session).sort("version", -1).limit(1).to_list(1)
     return rows[0] if rows else None
+
+
+def _needs_this_stay(horse: Mapping[str, Any]) -> Dict[str, Any]:
+    """Needs opened in the horse's current stay (_close_earlier_stay closes only open ones, so a superseded row from
+    an earlier stay would otherwise still match)."""
+    arrived = horse.get("moved_at")
+    return {**_scope(horse), **({"opened_at": {"$gte": arrived}} if isinstance(arrived, str) and arrived else {})}
+
+
+async def _unread_urgent_workers(db, horse: Mapping[str, Any], version: int, session=None) -> List[str]:
+    """Workers Care would hold for an urgent change on this horse in its current stay, now or at the next settle: an
+    urgent need up to ``version`` (the current one), open (not yet superseded: record_change's supersede is not
+    transactional, and after_write never raises) or superseded, that they have reviewed neither at its version nor at
+    any later one. A need closed as unassigned does not count. Reads only."""
+    stay = _needs_this_stay(horse)
+    urgent = await db[REVIEWS].find(
+        {**stay, "status": {"$in": [OPEN, SUPERSEDED]}, "urgent": True, "version": {"$lte": version}},
+        {"_id": 0, "worker_id": 1, "version": 1}, session=session).to_list(None)
+    if not urgent:
+        return []
+    reviewed: Dict[str, int] = {}
+    for r in await db[REVIEWS].find(
+            {**stay, "status": REVIEWED, "worker_id": {"$in": sorted({u["worker_id"] for u in urgent})}},
+            {"_id": 0, "worker_id": 1, "version": 1}, session=session).to_list(None):
+        reviewed[r["worker_id"]] = max(reviewed.get(r["worker_id"], 0), r["version"])
+    return sorted({u["worker_id"] for u in urgent if reviewed.get(u["worker_id"], 0) < u["version"]})
+
+
+async def urgent_change_held(db, horse: Mapping[str, Any], session=None) -> Optional[Dict[str, Any]]:
+    """The urgent change Care is still asking about on this horse in its current stay, or None. Reads only (it never
+    settles), with ``session`` when given, so a caller inside a transaction reads it at that transaction's snapshot.
+
+    - The current change (``_current_change``'s rule: the newest version in the horse's barn during its stay) when it
+      is itself urgent: returned with ``carried`` False.
+    - Otherwise, while Care would hold anyone for an urgent change there, now or as soon as they are back on its work
+      (``_unread_urgent_workers``: an open urgent need on the current version, or a superseded urgent need never
+      reviewed at its version or later; the lead's wider rule, 13 Nov 2026), the newest change of the stay that was
+      itself urgent, returned with ``carried`` True because a later change followed it; the current change, carried,
+      when none is found, so it is never None while someone is held.
+
+    The one definition for anyone outside this module who must know whether Care is still holding people for an
+    urgent change (a merge's tick, a care plan brought across in a merge: core/horse_merge_preview, horse_merge_run)."""
+    stay = {**_scope(horse), **_this_stay(horse)}
+    current = await _current_change(db, horse, session=session)
+    if not current:
+        return None
+    if current.get("urgent"):
+        return {**current, "carried": False}
+    if not await _unread_urgent_workers(db, horse, current["version"], session=session):
+        return None
+    earlier = await db[CHANGES].find({**stay, "urgent": True, "version": {"$lt": current["version"]}}, {"_id": 0},
+                                     session=session).sort("version", -1).limit(1).to_list(1)
+    return {**(earlier[0] if earlier else current), "carried": True}   # (A): never None while someone is held
 
 
 async def _close_earlier_stay(db, horse: Mapping[str, Any], at: str) -> None:
@@ -344,6 +416,7 @@ async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = N
     rows = {r["worker_id"]: r for r in await db[REVIEWS].find(
         {**_scope(horse), "version": version}, {"_id": 0}).to_list(None)}
     opened, reopened, closed, told = 0, 0, 0, []
+    merged = horse.get("lifecycle_state") == "merged"
     for uid in sorted(workers):
         row = rows.get(uid)
         if row is None:
@@ -361,12 +434,17 @@ async def reconcile(db, horse: Mapping[str, Any], *, now: Optional[datetime] = N
                 continue   # another reader opened it
         elif row["status"] == UNASSIGNED:
             done = await db[REVIEWS].update_one({"id": row["id"], "status": UNASSIGNED},
-                                                {"$set": {"status": OPEN, "closed_at": None, "reopened_at": at}})
+                                                {"$set": {"status": OPEN, "closed_at": None, "reopened_at": at},
+                                                 # keyed on the horse this request read, not the row read
+                                                 # earlier, so a label written meanwhile is dropped too when the
+                                                 # horse was seen merged; never on an unmerged horse
+                                                 **({"$unset": {"closed_reason": ""}} if merged else {})})
             reopened += done.modified_count
+    ended = {"closed_reason": PROFILE_MERGED} if merged else {}
     for uid, row in rows.items():
         if uid not in workers and row["status"] == OPEN:
             done = await db[REVIEWS].update_one({"id": row["id"], "status": OPEN, "version": version},
-                                                {"$set": {"status": UNASSIGNED, "closed_at": at}})
+                                                {"$set": {"status": UNASSIGNED, "closed_at": at, **ended}})
             closed += done.modified_count
     newest = await _current_change(db, horse) or change
     await _supersede_stale(db, horse, newest["version"], at)   # also one opened here while a newer change landed
@@ -438,7 +516,26 @@ async def after_write(db, **kwargs) -> Optional[Dict[str, Any]]:
 # ---------------- reads ----------------
 
 _HORSE_FIELDS = {"_id": 0, "id": 1, "barn_id": 1, "name": 1, "removed_custodian_user_ids": 1, "moved_at": 1,
-                 "owner_id": 1, "primary_owner_id": 1, "owner_user_id": 1, "secondary_owner_ids": 1, "owner_user_ids": 1}
+                 "owner_id": 1, "primary_owner_id": 1, "owner_user_id": 1, "secondary_owner_ids": 1, "owner_user_ids": 1,
+                 "lifecycle_state": 1, "merged_into_horse_id": 1}
+
+
+async def _merged_into(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> Dict[str, Any]:
+    """Where a merged profile went: the kept horse's id, and its name only when the person can read it."""
+    from core.horse_scope import horse_read_filter
+    kept_id = horse.get("merged_into_horse_id")
+    kept = await db.horses.find_one(horse_read_filter(dict(user), {"id": kept_id}), {"_id": 0, "name": 1}) \
+        if kept_id else None
+    name = (kept or {}).get("name")
+    return {"id": kept_id, "name": name.strip() if isinstance(name, str) and name.strip() else None}
+
+
+async def _nothing_to_review(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> HTTPException:
+    """No review waiting for this person here. On a merged profile that answer sends them to the kept horse
+    (409 ``horse_merged``); otherwise it is the 404 it has always been."""
+    from core.horse_scope import refuse_merged
+    await refuse_merged(db, dict(user), dict(horse), then=MERGED_NOTHING_TO_REVIEW)
+    return _refuse(404, "instruction_review_not_needed", "There is no review waiting for you on this horse.")
 
 
 def _horse_query(user: Mapping[str, Any], barn_id: str, extra: Mapping[str, Any]) -> Dict[str, Any]:
@@ -540,13 +637,13 @@ async def review(db, user: Mapping[str, Any], barn_id: str, horse_id: str, versi
     now = now or _now()
     current = await settle(db, horse, now)
     if not current:   # nothing changed in this stay (an earlier stay's need was just closed)
-        raise _refuse(404, "instruction_review_not_needed", "There is no review waiting for you on this horse.")
+        raise await _nothing_to_review(db, user, horse)
     if version != current["version"]:
         raise _superseded(current)
     need = {**_scope(horse), "worker_id": user.get("id"), "version": version}
     row = await db[REVIEWS].find_one(need, {"_id": 0})
     if row is None or row["status"] == UNASSIGNED:
-        raise _refuse(404, "instruction_review_not_needed", "There is no review waiting for you on this horse.")
+        raise await _nothing_to_review(db, user, horse)
     if row["status"] == REVIEWED:
         return {"replayed": True, "review": row}
     if row["status"] == SUPERSEDED:
@@ -562,7 +659,7 @@ async def review(db, user: Mapping[str, Any], barn_id: str, horse_id: str, versi
         if latest.get("status") == REVIEWED:
             return {"replayed": True, "review": latest}
         if latest.get("status") == UNASSIGNED:
-            raise _refuse(404, "instruction_review_not_needed", "There is no review waiting for you on this horse.")
+            raise await _nothing_to_review(db, user, horse)
         raise _superseded(await _current_change(db, horse))
     return {"replayed": False, "review": done}
 
@@ -638,4 +735,5 @@ async def horse_status(db, user: Mapping[str, Any], barn_id: str, horse_id: str,
                        "status": n["status"], "urgent": n.get("urgent", False), "opened_at": n["opened_at"],
                        "reviewed_at": n.get("reviewed_at"), "closed_at": n.get("closed_at")}
                       for n in sorted(needs, key=lambda n: n["opened_at"])],
-            "history": [_change_view(c) for c in history]}
+            "history": [_change_view(c) for c in history],
+            **({"merged_into": await _merged_into(db, user, horse)} if horse.get("lifecycle_state") == "merged" else {})}

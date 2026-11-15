@@ -135,8 +135,9 @@ JOBS: Tuple[JobSpec, ...] = (
             "failed; at most five tries per account, then the account is marked so support sees the purge failed "
             "(FF-48-R005, consent draft 7.3).", "AI owner", (DATA_DELETE, DATA_WRITE), "hourly after a 9 min warm-up"),
     JobSpec("deletion_removal_retry", "_deletion_removal_retry_loop", "DISABLE_DELETION_REMOVAL_RETRY", True,
-            "Finishes removing a deleted account's tack list and recurring orders, and revoking its Gmail "
-            "connection, when the deletion's own step failed (FF-43-R002: the deletion preview promises it).",
+            "Finishes removing a deleted account's tack list, recurring orders and saved report settings, and "
+            "revoking its Gmail connection, when the deletion's own step failed (FF-43-R002: the deletion preview "
+            "promises it).",
             "Identity owner", (DATA_DELETE, DATA_WRITE, PROVIDER_CALL), "hourly after an 11 min warm-up"),
     JobSpec("provider_succession_handover", "_provider_succession_handover_loop",
             "DISABLE_PROVIDER_SUCCESSION_HANDOVER", True,

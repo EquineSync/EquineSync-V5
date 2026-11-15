@@ -61,7 +61,7 @@ _ALERTS_TAB_ROLES = {
 }
 _BILLING_ADMIN_ALERT_KEYS = {
     "billing_webhook_retry", "payment_failure",
-    "pending_subscription_email_stale",
+    "pending_subscription_email_stale", "deleted_owner_payment",
 }
 
 
@@ -211,6 +211,28 @@ def register(router, ctx) -> None:
                     "actor_email": actor, "count": r.get("count", 0),
                     "oldest_at": r.get("oldest"), "newest_at": r.get("newest"),
                     "drill_in": None,
+                })
+
+        # 5b) deleted_owner_payment: a Checkout session paid after its owner's account was deleted (lead, 12 Nov 2026).
+        # The plan is cancelled at once by the webhook; the payment taken stays for support (refunding is the founder's
+        # call), and the alert is critical while Stripe has not confirmed the cancellation.
+        if (not scoped) or "deleted_owner_payment" in _BILLING_ADMIN_ALERT_KEYS:
+            rows = await db.subscriptions.find(
+                {"$or": [{"owner_deleted_payment_at": {"$exists": True}},
+                         {"owner_deleted_cancel_failed_at": {"$exists": True}}]},
+                {"_id": 1, "barn_id": 1, "owner_deleted_payment_at": 1, "owner_deleted_cancel_failed_at": 1},
+            # Unconfirmed cancels first, so the cap never drops a plan Stripe may still bill (newest first).
+            ).sort([("owner_deleted_cancel_failed_at", -1), ("owner_deleted_payment_at", -1)]).to_list(length=500)
+            for r in rows:
+                alerts.append({
+                    "alert_ref": _alert_ref("deleted_owner_payment", [str(r["_id"])]),
+                    "key": "deleted_owner_payment",
+                    "severity": "critical" if r.get("owner_deleted_cancel_failed_at") else "warning",
+                    "facility_id": r.get("barn_id"), "facility_name": None,
+                    "count": 1,
+                    "oldest_at": r.get("owner_deleted_payment_at") or r.get("owner_deleted_cancel_failed_at"),
+                    "newest_at": r.get("owner_deleted_cancel_failed_at") or r.get("owner_deleted_payment_at"),
+                    "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
                 })
 
         # 6) rider_health_purge_failed (NOT in billing_admin scope): a deleted account whose rider-health readings

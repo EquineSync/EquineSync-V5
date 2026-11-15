@@ -1016,7 +1016,8 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
                                       source: Dict[str, Any], template: Optional[str] = None,
                                       actor_user: Optional[Dict[str, Any]] = None,
                                       request: Any = None, off_switches: Iterable[str] = (),
-                                      requested_by: Optional[str] = None) -> Dict[str, Any]:
+                                      requested_by: Optional[str] = None,
+                                      audit_barn_id: Optional[str] = None) -> Dict[str, Any]:
     """Resolve who an email or SMS may go to, and where, before anything is
     handed to Resend or Twilio.
 
@@ -1032,6 +1033,12 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
     off isn't copied, which holds a 13 to 17 recipient as an unreachable
     guardian does. ``requested_by`` asked for this mail, so their own switches
     don't stop it.
+
+    ``audit_barn_id`` files the ``minor_communication.delivery_resolved`` row under that barn, as a system row with
+    no actor (the sender's id goes in its metadata as ``sender_user_id``). A provider's client request passes the
+    platform barn: the row exists only when the address is a minor's account, so filed in the provider's workspace,
+    or as their own actor row (which their data export lists), it would tell them so before the owner answers (P2,
+    lead 12 Nov 2026).
     """
     from core import minor_contact_restrictions as mcr  # local: avoids an import cycle
     if channel not in DELIVERY_CHANNELS:
@@ -1136,14 +1143,16 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
         "guardians_copied": sorted({g for a in applied for g in (a.get("guardian_copies") or [])}),
     }
     if applied:  # only when a minor was involved: an adult-only delivery is not a minor-communication event
+        sender = {"sender_user_id": (actor_user or {}).get("id")} if audit_barn_id else {}
         await audit.record(
-            action="minor_communication.delivery_resolved", user=actor_user, request=request,
+            action="minor_communication.delivery_resolved", user=None if audit_barn_id else actor_user,
+            request=request, barn_id=audit_barn_id,
             resource_type=str(source.get("kind") or "delivery"), resource_id=str(source.get("id") or "") or None,
             metadata={"policy_version": DELIVERY_POLICY_VERSION, "channel": channel, "template": template,
                       "recipients": len(ids), "delivered": len(deliveries), "held": len(held),
                       "guardian_copies": len(policy["guardian_copies_added"]),
                       "held_reasons": sorted({h["reason"] for h in held}),
-                      "minors": len(applied)},
+                      "minors": len(applied), **sender},
         )
     return {"deliveries": deliveries, "held": held, "policy": policy}
 

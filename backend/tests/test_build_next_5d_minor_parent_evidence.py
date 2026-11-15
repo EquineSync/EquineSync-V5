@@ -188,8 +188,8 @@ def test_bn5d_privacy_projection_evidence_omits_forbidden_fields():
 def test_bn5d_guardian_invite_and_lesson_ready_source_evidence():
     assert 'STUDENT_MANAGER_ROLES = {"admin", "barn_manager", "trainer"}' in STUDENT_GUARDIANS_SRC
     assert '"$addToSet": {"intended_student_profile_ids": student_id}' in STUDENT_GUARDIANS_SRC
-    assert '"token_hash": 0' in STUDENT_GUARDIANS_SRC
-    assert '"existing_user_id": existing_user.get("id") if existing_user else None' in STUDENT_GUARDIANS_SRC
+    assert "RESPONSE_PROJECTION" in STUDENT_GUARDIANS_SRC   # no token hash, no account id (R1(b))
+    assert "existing_user" not in STUDENT_GUARDIANS_SRC
     assert "_user_has_barn_access(db, guardian_user_id, barn_id)" in STUDENT_GUARDIANS_SRC
     assert "_user_is_guardian_candidate(db, guardian_user_id, barn_id)" in STUDENT_GUARDIANS_SRC
     assert 'GUARDIAN_USER_ROLES = {"parent", "horse_owner"}' in STUDENT_GUARDIANS_SRC

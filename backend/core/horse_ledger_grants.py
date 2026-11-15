@@ -314,9 +314,42 @@ async def set_listing(db, *, horse: Dict[str, Any], actor: Dict[str, Any], state
 
 # --- redaction ------------------------------------------------------------------------------
 
-def validate_redactions(redactions: Optional[Iterable[str]]) -> List[str]:
+# Providers 5c (founder 20d and 20g, lead 9 Nov 2026): a provider with access sees the horse's owner by default, and an
+# owner may still hide billing identity or emergency contacts from them, never the owner identity. Only new provider
+# grants: a hide an owner already set stays (no migration), and every other category keeps every hide. Behind
+# PROVIDER_FEATURES=provider_identity_shown.
+IDENTITY_SHOWN_FEATURE = "provider_identity_shown"
+SHOWN_TO_PROVIDERS = ("owner_identity",)
+PROVIDER_IDENTITY_RULE = ("A provider with access to a horse sees who owns it, so owner identity can't be hidden from "
+                          "them. Billing identity and emergency contacts may still be hidden.")
+
+
+def identity_shown_enabled(env=None) -> bool:
+    from core import provider_features
+    return provider_features.enabled(IDENTITY_SHOWN_FEATURE, env)
+
+
+def hideable(category: Optional[str], env=None) -> tuple:
+    """The redactions a grant of this category may carry."""
+    if category == CATEGORY_PROVIDER and identity_shown_enabled(env):
+        return tuple(k for k in REDACTION_KEYS if k not in SHOWN_TO_PROVIDERS)
+    return REDACTION_KEYS
+
+
+def provider_hides(redactions: Iterable[str], env=None) -> List[str]:
+    """A departing provider's hides carried onto their successor's new grant: those a provider grant may still choose
+    (all of them, unchanged, while the switch is off)."""
+    if not identity_shown_enabled(env):
+        return list(redactions)
+    keep = hideable(CATEGORY_PROVIDER, env)
+    return [k for k in redactions if k in keep]
+
+
+def validate_redactions(redactions: Optional[Iterable[str]], category: Optional[str] = None) -> List[str]:
     """The identity-only allowlist. Anything else, and any attempt to name a
-    material record, is refused with the no-hide rule."""
+    material record, is refused with the no-hide rule; owner identity on a new
+    provider grant, while provider_identity_shown is on, with its own rule."""
+    allowed = hideable(category)
     out: List[str] = []
     for key in redactions or []:
         key = (key or "").strip()
@@ -324,6 +357,8 @@ def validate_redactions(redactions: Optional[Iterable[str]]) -> List[str]:
             continue
         if key not in REDACTIONS:
             raise ValueError(NO_HIDE_RULE)
+        if key not in allowed:
+            raise ValueError(PROVIDER_IDENTITY_RULE)
         if key not in out:
             out.append(key)
     return out
@@ -447,12 +482,16 @@ async def _remove_viewer(db, horse_id: str, user_id: Optional[str]) -> None:
 async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str, category: str,
                 grantee: Optional[Dict[str, Any]], grantee_email: Optional[str], redactions: Iterable[str],
                 ends_at: Optional[str], note: Optional[str], request=None,
-                now: Optional[datetime] = None, review: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                now: Optional[datetime] = None, review: Optional[Dict[str, Any]] = None,
+                carried: bool = False) -> Dict[str, Any]:
+    """``carried``: for a caller that passes only hides already in force on the grantee (a handover's successor), so
+    they are checked against the allowlist only, not against what a new provider grant may choose (5c): a hide that
+    exists stays. grant() does not check that they are in force; the caller does."""
     current = now or now_utc()
     doc = new_grant(horse=horse, grantor=grantor, grantor_kind=grantor_kind, category=category,
                     grantee_user_id=(grantee or {}).get("id"),
                     grantee_email=grantee_email or (grantee or {}).get("email"),
-                    redactions=validate_redactions(redactions), ends_at=ends_at, note=note, now=current,
+                    redactions=validate_redactions(redactions, None if carried else category), ends_at=ends_at, note=note, now=current,
                     review=review)
     staged = await insert_grant_pending(db, COLLECTION, doc)
     if doc["status"] == STATUS_ACTIVE:
@@ -878,7 +917,7 @@ async def check_share(db, *, horse_id: str, user: Dict[str, Any], body: Dict[str
     if not listing_allows(category, listing_state(horse)):
         raise ShareRefused(409, f"This horse is not {listing_requirement(category)}; set the listing first.")
     try:
-        redactions = validate_redactions(body.get("redactions"))
+        redactions = validate_redactions(body.get("redactions"), category)
     except ValueError as exc:
         raise ShareRefused(422, str(exc)) from None
     purpose = body.get("purpose")
@@ -1024,26 +1063,32 @@ async def require_reviewed(db, checked: Dict[str, Any], version: Optional[str]) 
 
 # --- custodian removal (reasoned, standing-checked, owner-approved transfer of care) ---------------
 
+# What a removal request says, at rest and in every view, about the owner's account standing. The request is read by
+# the facility's own custodians, so it never tells them how the owner stands elsewhere: every reason the owner's access
+# does not rest on the facility (their own Horse Owner account, an individual owner membership, a membership elsewhere)
+# is stored and shown as one sentence, so the reasons can't be told apart by elimination (FF-07; the lead, 13 Nov 2026).
+STANDING_APART = "the owner's account does not rest on this facility"
+NO_OWNER_ACCOUNT = "owner account not found"
+ONLY_THIS_FACILITY = "only membership is the horse's facility"
+DEPENDENT_BASES = (NO_OWNER_ACCOUNT, ONLY_THIS_FACILITY)   # the only bases a view passes through; each names nothing elsewhere
+
+
 async def owner_account_standing(db, owner: Optional[Dict[str, Any]], facility_barn_id: Optional[str]) -> Dict[str, Any]:
-    """Does this owner's platform access rest on the horse's attachment to
-    the facility? Not dependent when the owner holds an individual Horse
-    Owner account (a standalone owner, or an ``individual_owner`` membership)
-    or a membership in another account. Dependent otherwise."""
+    """Does this owner's platform access rest on the horse's attachment to the facility? Not dependent when the owner
+    holds an individual Horse Owner account (a standalone owner, or an ``individual_owner`` membership) or an active
+    membership elsewhere, all stored as STANDING_APART. Dependent otherwise."""
     if not owner:
-        return {"dependent_on_facility": True, "basis": "owner account not found", "remedy": ACCOUNT_STANDING_REMEDY}
+        return {"dependent_on_facility": True, "basis": NO_OWNER_ACCOUNT, "remedy": ACCOUNT_STANDING_REMEDY}
+    apart = {"dependent_on_facility": False, "basis": STANDING_APART, "remedy": None}
     if _role(owner) == "horse_owner" and not owner.get("barn_id"):
-        return {"dependent_on_facility": False, "basis": "standalone horse owner account", "remedy": None}
+        return apart
     rows = await db[MEMBERSHIP_COLLECTION].find({"user_id": owner.get("id")}, {"_id": 0}).to_list(100)
-    for row in rows:
-        if row.get("account_type") == ACCOUNT_TYPE_INDIVIDUAL_OWNER:
-            return {"dependent_on_facility": False, "basis": "individual owner membership", "remedy": None}
-    for row in rows:
-        if row.get("barn_id") and row.get("barn_id") != facility_barn_id \
-                and (row.get("membership_status") or "active") == "active":
-            return {"dependent_on_facility": False, "basis": f"membership in another account ({row.get('barn_id')})",
-                    "remedy": None}
-    return {"dependent_on_facility": True, "basis": "only membership is the horse's facility",
-            "remedy": ACCOUNT_STANDING_REMEDY}
+    if any(row.get("account_type") == ACCOUNT_TYPE_INDIVIDUAL_OWNER for row in rows):
+        return apart
+    if any(row.get("barn_id") and row.get("barn_id") != facility_barn_id
+           and (row.get("membership_status") or "active") == "active" for row in rows):
+        return apart
+    return {"dependent_on_facility": True, "basis": ONLY_THIS_FACILITY, "remedy": ACCOUNT_STANDING_REMEDY}
 
 
 def _horse_owner_id(horse: Dict[str, Any]) -> Optional[str]:
@@ -1161,8 +1206,30 @@ REMOVAL_VIEW_KEYS = ("id", "barn_id", "horse_id", "owner_user_id", "target_user_
                      "undone_by_user_id")
 
 
+def _standing_view(standing: Any) -> Dict[str, Any]:
+    """Fails closed: exactly the three keys, passed through only for a dependent standing whose basis is one of the two
+    that name nothing elsewhere; anything else (a not-dependent standing, a basis stored before STANDING_APART, a
+    missing or odd one) reads as STANDING_APART."""
+    if isinstance(standing, dict) and standing.get("dependent_on_facility") is True \
+            and standing.get("basis") in DEPENDENT_BASES:
+        return {"dependent_on_facility": True, "basis": standing["basis"], "remedy": ACCOUNT_STANDING_REMEDY}
+    return {"dependent_on_facility": False, "basis": STANDING_APART, "remedy": None}
+
+
+def _history_view(history: Any) -> List[Dict[str, Any]]:
+    """Fails closed too: dict entries only ([] when the history isn't a list), and an entry keeps its basis only when
+    it is one of DEPENDENT_BASES (a blocked request's)."""
+    if not isinstance(history, list):
+        return []
+    return [{k: v for k, v in entry.items() if k != "basis" or v in DEPENDENT_BASES}
+            for entry in history if isinstance(entry, dict)]
+
+
 def removal_view(row: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: row.get(k) for k in REMOVAL_VIEW_KEYS}
+    view = {k: row.get(k) for k in REMOVAL_VIEW_KEYS}
+    view["account_standing"] = _standing_view(view.get("account_standing"))
+    view["history"] = _history_view(view.get("history"))
+    return view
 
 
 async def request_removal(db, *, horse: Dict[str, Any], initiator: Dict[str, Any], initiator_role: str,

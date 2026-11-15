@@ -4,11 +4,12 @@ Covers:
 - Admin review-queue: list pending, approve, reject (soft, with reason),
   history endpoint, 403 for non-admins, 404 for missing user, 409 for
   already-decided.
-- 7-day trial on signup: paid-tier signup sets trialing + trial_expires_at;
-  /membership/start-trial endpoint flips status and consumes the trial
-  (cannot be re-used).
-- MVP billing lifecycle: /membership/cancel flips local subscription_status
-  to cancelled without touching Stripe.
+- Sign-up never starts a no-card trial (lead, 12 Nov 2026): a legacy paid tier
+  is refused (422) and nothing is stored as trialing.
+- /membership/start-trial is retired (lead, 12 Nov 2026): it answers 410 and
+  writes nothing (in-process coverage: tests/test_no_card_trial_retired.py).
+- /membership/cancel is retired (lead, 13 Nov 2026): it answers 410 and writes
+  nothing (in-process coverage: tests/test_no_card_trial_retired.py).
 """
 from __future__ import annotations
 
@@ -50,6 +51,24 @@ def _signup(role: str, *, tier: str | None = None):
     return r.json()
 
 
+def _held(role: str):
+    """A sign-up held for review. No public sign-up is held since the founder's
+    decision of 12 Nov 2026, so the hold is written to the user row, which is
+    how an account held before that decision carries it."""
+    out = _signup(role)
+    from pymongo import MongoClient
+    client = MongoClient(os.environ["MONGO_URL"])
+    try:
+        written = client[os.environ.get("DB_NAME") or "test_database"].users.update_one(
+            {"id": out["user"]["id"]}, {"$set": {"role_status": "pending_review"}})
+    finally:
+        client.close()
+    # A write that matched nothing would leave an active account under every test built on this one.
+    assert written.matched_count == 1, "the signed-up user row was not found, so no hold was written"
+    out["user"]["role_status"] = "pending_review"
+    return out
+
+
 def _admin_session():
     """Promote a fresh marketplace owner to admin and return its session.
 
@@ -73,7 +92,7 @@ def _admin_session():
 # ---------- Admin review queue ----------
 
 def test_review_queue_lists_pending_user():
-    trainer = _signup("trainer")
+    trainer = _held("trainer")
     tid = trainer["user"]["id"]
     admin_tok, _ = _admin_session()
     r = requests.get(f"{API}/admin/review-queue", headers={"Authorization": f"Bearer {admin_tok}"}, timeout=15)
@@ -90,7 +109,7 @@ def test_review_queue_forbidden_to_owners():
 
 
 def test_review_queue_approve_flow():
-    trainer = _signup("trainer")
+    trainer = _held("trainer")
     tid = trainer["user"]["id"]
     admin_tok, _ = _admin_session()
     h = {"Authorization": f"Bearer {admin_tok}"}
@@ -105,7 +124,7 @@ def test_review_queue_approve_flow():
 
 
 def test_review_queue_reject_with_reason():
-    barn = _signup("barn_owner")
+    barn = _held("barn_owner")
     bid = barn["user"]["id"]
     admin_tok, _ = _admin_session()
     h = {"Authorization": f"Bearer {admin_tok}"}
@@ -131,7 +150,7 @@ def test_review_queue_404_for_unknown_user():
 
 def test_review_queue_history_lists_decisions():
     # Create a fresh rejected user so history is non-empty.
-    trainer = _signup("trainer")
+    trainer = _held("trainer")
     tid = trainer["user"]["id"]
     admin_tok, _ = _admin_session()
     h = {"Authorization": f"Bearer {admin_tok}"}
@@ -145,12 +164,18 @@ def test_review_queue_history_lists_decisions():
 
 # ---------- 7-day trial ----------
 
-def test_paid_tier_signup_starts_trial():
-    out = _signup("horse_owner", tier="owner_rider")
-    u = out["user"]
-    assert u["subscription_status"] == "trialing"
-    assert u.get("trial_expires_at")
-    assert u.get("trial_used") is True
+def test_legacy_paid_tier_signup_is_refused():
+    for role in ("horse_owner", "trainer", "service_provider"):
+        p = {
+            "email": f"r14_{role}_{time.time_ns()}@test.com",
+            "password": "testpass123",
+            "full_name": f"R14 {role}",
+            "role": role,
+            "tier": "owner_rider",
+            **signup_fields(role),
+        }
+        r = requests.post(f"{API}/auth/signup", json=p, timeout=15)
+        assert r.status_code == 422, r.text
 
 
 def test_free_tier_signup_no_trial():
@@ -161,38 +186,35 @@ def test_free_tier_signup_no_trial():
     assert u.get("trial_used") is False
 
 
-def test_start_trial_endpoint_idempotent_once():
-    # Free signup → call /start-trial to begin a paid-tier trial.
+def test_start_trial_is_retired():
+    # Free signup → /start-trial answers 410 and the account stays as it was.
     out = _signup("horse_owner")
     h = {"Authorization": f"Bearer {out['token']}"}
-    r = requests.post(f"{API}/membership/start-trial",
-                      json={"tier": "owner_rider", "origin_url": BASE}, headers=h, timeout=15)
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["user"]["subscription_status"] == "trialing"
-    assert body["user"]["trial_used"] is True
-    # Second call must 409.
-    r2 = requests.post(f"{API}/membership/start-trial",
-                       json={"tier": "barn_facility", "origin_url": BASE}, headers=h, timeout=15)
-    assert r2.status_code == 409, r2.text
+    for tier in ("owner_rider", "barn_facility"):
+        r = requests.post(f"{API}/membership/start-trial",
+                          json={"tier": tier, "origin_url": BASE}, headers=h, timeout=15)
+        assert r.status_code == 410, r.text
+        assert r.json()["detail"]["successor"] == "/api/subscriptions/checkout"
+    me = requests.get(f"{API}/auth/me", headers=h, timeout=15).json()
+    assert me["subscription_status"] == out["user"]["subscription_status"]
+    assert me.get("trial_used") in (False, None)
 
 
-def test_start_trial_rejects_free_tier():
+def test_start_trial_is_retired_for_the_free_tier_too():
     out = _signup("horse_owner")
     h = {"Authorization": f"Bearer {out['token']}"}
     r = requests.post(f"{API}/membership/start-trial",
                       json={"tier": "free", "origin_url": BASE}, headers=h, timeout=15)
-    assert r.status_code == 400
+    assert r.status_code == 410
 
 
-# ---------- MVP billing lifecycle ----------
+# ---------- retired billing lifecycle ----------
 
-def test_cancel_membership_flips_local_status():
-    # Trialing → cancelled.
-    out = _signup("horse_owner", tier="owner_rider")
+def test_cancel_membership_is_retired():
+    out = _signup("horse_owner")
     h = {"Authorization": f"Bearer {out['token']}"}
     r = requests.post(f"{API}/membership/cancel", headers=h, timeout=15)
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["user"]["subscription_status"] == "cancelled"
-    assert body["user"]["membership_tier"] == "free"
+    assert r.status_code == 410, r.text
+    assert r.json()["detail"]["successor"] == "/api/subscriptions/customer-portal"
+    me = requests.get(f"{API}/auth/me", headers=h, timeout=15).json()
+    assert me["subscription_status"] == out["user"]["subscription_status"]

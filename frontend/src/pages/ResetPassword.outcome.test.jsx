@@ -97,3 +97,16 @@ test("an old link response cannot claim completion for a newly opened link or au
   expect(await screen.findByTestId("reset-success")).toBeInTheDocument();
   expect(api.post.mock.calls[1][1].token).toBe("another-link");
 });
+
+// FF-03-R007: a limit that names its wait says so; the new password stays in the box.
+test.each([
+  ["the server's words", { response: { status: 429, data: { detail: "Too many requests. Try again in 3 minutes." } } },
+   "Too many requests. Try again in 3 minutes."],
+  ["Retry-After alone", { response: { status: 429, headers: { "retry-after": "30" }, data: {} } }, "Too many requests. Try again in 30 seconds."],
+])("a limited reset names the wait from %s", async (_how, error, words) => {
+  api.post.mockRejectedValueOnce(error); open();
+  fireEvent.submit(screen.getByTestId("reset-form"));
+  expect(await screen.findByTestId("reset-error")).toHaveTextContent(words);
+  expect(screen.queryByTestId("reset-success")).not.toBeInTheDocument();
+  expect(screen.getByTestId("reset-password-input")).toHaveValue("synthetic-new-password");
+});

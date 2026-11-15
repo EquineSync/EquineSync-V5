@@ -24,8 +24,10 @@ RF5 documented the limited seven-day individual-owner trial for riders, guardian
 - A limited-trial account is a `horse_owner` created through the `limited_individual_owner_trial` enrollment path (FD-06 stores the path at sign-up).
 - The window is seven days from account creation; `limited_trial_expires_at` is stamped at sign-up and backfilled by category 6.
 - While the window is open the account may hold one horse (`409 limited_trial_horse_cap`). A horse the trial account creates is owned by that account.
-- After the window closes, and until a paid plan is active or trialing through Stripe, creating or editing a horse is refused with `402 limited_trial_expired`. Reads continue: the horse-owner data-continuity carve-out that governs dunning applies here too.
-- `/auth/me` carries `limited_trial` (`expires_at`, `expired`, `converted`, `horse_cap`, `days_remaining`) so the shell can show the state.
+- After the window closes, and until the account converts, creating or editing a horse is refused with `402 limited_trial_expired`. Reads continue: the horse-owner data-continuity carve-out that governs dunning applies here too.
+- Converted is `core.paywall_gate.has_paid` for the account's own workspace (13 Nov 2026): a paid plan in force there, or a payment once collected and kept. The user row's `subscription_status` and `membership_tier` are not read: Checkout and its webhooks do not write them (only sign-up and the legacy membership routes do). A converted account has no horse cap and no expiry.
+- If the plan cannot be read, the guards answer `503 plan_check_unavailable` with `Retry-After`: the limits are not lifted and nobody is told their trial has ended. A Quick Add form's attempt is released, so it can be sent again.
+- `/auth/me` carries `limited_trial` (`expires_at`, `expired`, `converted`, `horse_cap`, `days_remaining`), the same state the guards enforce. When the plan cannot be read it carries `unavailable: true` with `expired` and `converted` null.
 
 ## Payroll staff-name filter (FD-25)
 

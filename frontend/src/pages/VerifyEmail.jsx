@@ -3,6 +3,7 @@ import { useSearchParams, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { Logo } from "../components/Logo";
 import { CheckCircle2, AlertTriangle, MailCheck, Loader2 } from "lucide-react";
+import { recentLinkSentence, tooManyMessage } from "../lib/tooManyRequests";
 
 // Brand Guide 22 palette — scoped to this auth page.
 const C = {
@@ -25,6 +26,7 @@ export default function VerifyEmail() {
   const [error, setError] = useState("");
   const [resendEmail, setResendEmail] = useState("");
   const [resent, setResent] = useState(false);
+  const [resendLinkNote, setResendLinkNote] = useState("");
   const [resendLoading, setResendLoading] = useState(false);
   const [resendError, setResendError] = useState("");
   const resending = useRef(false);
@@ -53,10 +55,11 @@ export default function VerifyEmail() {
     setResendError("");
     setResendLoading(true);
     try {
-      await api.post("/auth/resend-verification", { email: resendEmail });
+      const sent = await api.post("/auth/resend-verification", { email: resendEmail });
+      setResendLinkNote(recentLinkSentence(sent?.data, "verification"));
       setResent(true);
-    } catch {
-      setResendError("We couldn't confirm your verification request. Please try again.");
+    } catch (err) {
+      setResendError(tooManyMessage(err, null) || "We couldn't confirm your verification request. Please try again.");
     } finally {
       resending.current = false;
       setResendLoading(false);
@@ -112,7 +115,7 @@ export default function VerifyEmail() {
 
               {resent ? (
                 <div className="flex items-center justify-center gap-2 text-sm" style={{ color: C.lilac }} data-testid="verify-resent">
-                  <MailCheck size={16} /> Request accepted. If an account exists and is unverified, check your inbox for verification instructions.
+                  <MailCheck size={16} /> Request accepted. If an account exists and is unverified, check your inbox for verification instructions.{resendLinkNote}
                 </div>
               ) : (
                 <form onSubmit={resend} className="space-y-3 text-left" data-testid="verify-resend-form">

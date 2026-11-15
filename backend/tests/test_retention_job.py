@@ -938,3 +938,99 @@ def test_the_export_names_an_abandoned_upload_only_to_its_uploader():
     row = {"status": "upload_abandoned", "uploaded_by_user_id": "u-owner"}
     assert _listable_omission({"id": "u-owner"}, row) is True
     assert _listable_omission({"id": "u-buyer"}, row) is False
+
+
+def test_a_claim_younger_than_the_lease_is_left_to_the_run_that_holds_it(monkeypatch, storage):
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    _capture_audit(monkeypatch)
+    db = _DB()
+    fresh_claim = (NOW - timedelta(minutes=retention.ABANDONED_CLAIM_LEASE_MINUTES - 5)).isoformat()
+    db.seed("provider_documents", [{**_pending("pd-held-by-a"), "status": "upload_abandoned", "abandoned_at": fresh_claim}])
+    run = _run(db, apply=True, actor=SUPER)
+    assert _swept(run, "provider_documents")["candidates"] == 0 and storage.deleted == []
+    assert _ids(db, "provider_documents") == ["pd-held-by-a"]
+
+
+def test_a_second_run_cannot_claim_a_row_another_run_just_claimed(monkeypatch, storage):
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    _capture_audit(monkeypatch)
+    db = _abandoned_world()
+    coll = db["provider_documents"]
+    real = coll.update_one
+
+    async def other_run_first(query, update, **kw):
+        if update.get("$set", {}).get("status") == "upload_abandoned":   # run A claims between B's read and claim
+            await real({"id": "pd-old"}, {"$set": {"status": "upload_abandoned", "abandoned_at": NOW.isoformat(),
+                                                   "retention_run_id": "run-a"}})
+        return await real(query, update, **kw)
+    monkeypatch.setattr(coll, "update_one", other_run_first)
+    run = _run(db, apply=True, actor=SUPER)
+    assert _swept(run, "provider_documents")["purged"] == 0 and "barn-1/up/pd-old.pdf" not in storage.deleted
+    row = next(r for r in coll.rows if r["id"] == "pd-old")
+    assert row["retention_run_id"] == "run-a"
+
+
+def test_a_claim_is_stamped_when_it_is_made_not_when_the_run_began(monkeypatch, storage):
+    """A run over an hour long must not make claims that are already past their lease."""
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    _capture_audit(monkeypatch)
+    later = NOW + timedelta(hours=2)
+    monkeypatch.setattr(retention, "now_utc", lambda: later)
+    db = _abandoned_world()
+    coll = db["provider_documents"]
+    real, stamps = coll.update_one, []
+
+    async def record(query, update, **kw):
+        if update.get("$set", {}).get("status") == "upload_abandoned":
+            stamps.append(update["$set"]["abandoned_at"])
+        return await real(query, update, **kw)
+    monkeypatch.setattr(coll, "update_one", record)
+    _run(db, apply=True, actor=SUPER)
+    assert stamps == [later.isoformat()]
+
+
+def test_a_purge_another_run_took_over_is_neither_counted_nor_audited(monkeypatch, storage):
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    audit = _capture_audit(monkeypatch)
+    db = _abandoned_world()
+    coll = db["lease_agreement_copies"]
+    real = coll.delete_many
+
+    async def taken_over(query):
+        # Run B retook this run's (stale) claim between its object delete and its row delete.
+        for r in coll.rows:
+            if r.get("id") == "lc-old":
+                r["retention_run_id"] = "run-b"
+        return await real(query)
+    monkeypatch.setattr(coll, "delete_many", taken_over)
+    run = _run(db, apply=True, actor=SUPER)
+    stats = _swept(run, "lease_agreement_copies")
+    assert (stats["purged"], stats["claim_lost"]) == (0, 1)
+    assert _ids(db, "lease_agreement_copies") == ["lc-old"]
+    assert not any(e.get("action") == "retention.abandoned_uploads_purged" and e.get("resource_id") == "lease_agreement_copies"
+                   for e in audit)
+
+
+def test_a_failed_delete_never_undoes_a_claim_another_run_took_over(monkeypatch, storage):
+    monkeypatch.setenv("RETENTION_UPLOAD_SWEEP", "true")
+    monkeypatch.setenv("RETENTION_JOB_APPLY", "true")
+    _capture_audit(monkeypatch)
+    storage.fail = True
+    db = _abandoned_world()
+    coll = db["provider_documents"]
+    real = coll.update_one
+
+    async def taken_over(query, update, **kw):
+        if update.get("$set", {}).get("status") == "upload_pending":     # this run's revert, after its failed delete
+            for r in coll.rows:
+                if r.get("id") == "pd-old":
+                    r["retention_run_id"] = "run-b"
+        return await real(query, update, **kw)
+    monkeypatch.setattr(coll, "update_one", taken_over)
+    _run(db, apply=True, actor=SUPER)
+    row = next(r for r in coll.rows if r["id"] == "pd-old")
+    assert (row["status"], row["retention_run_id"]) == ("upload_abandoned", "run-b")

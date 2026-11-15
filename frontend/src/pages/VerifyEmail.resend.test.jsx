@@ -128,3 +128,33 @@ test("resend failure leaves the rejected token status and back-to-login action i
   fireEvent.click(screen.getByTestId("verify-back-login"));
   expect(mockNavigate).toHaveBeenCalledWith("/login");
 });
+
+// FF-03-R007: a limit that names its wait says so, known or unknown address alike; the address stays in the box.
+test.each([
+  ["the server's words", { response: { status: 429, data: { detail: "Too many recovery requests. Try again in 12 minutes." } } },
+   "Too many recovery requests. Try again in 12 minutes."],
+  ["Retry-After alone", { response: { status: 429, headers: { "retry-after": "45" }, data: {} } }, "Too many requests. Try again in 45 seconds."],
+])("a limited request names the wait from %s", async (_how, error, words) => {
+  api.post.mockRejectedValue(error);
+  const form = openResend("someone@example.test");
+  await act(async () => { fireEvent.submit(form); });
+  expect(screen.getByRole("alert")).toHaveTextContent(words);
+  expect(screen.getByTestId("verify-resend-email")).toHaveValue("someone@example.test");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("with the server's link lifetime, the sent words add which email to use and how long a link lasts", async () => {
+  api.post.mockResolvedValue({ status: 200, data: { ok: true, message: "server words", link_lasts_hours: 48 } });
+  const form = openResend("anyone@example.test");
+  await act(async () => { fireEvent.submit(form); });
+  expect(screen.getByTestId("verify-resent").textContent.trim()).toBe(
+    `${accepted} Use the most recent email from us: a verification link lasts 48 hours.`);
+  expect(screen.queryByText(/server words/)).not.toBeInTheDocument();
+});
+
+test("without it (the server's switch off), the sent words are exactly today's", async () => {
+  api.post.mockResolvedValue({ status: 200, data: { ok: true, message: "server words" } });
+  const form = openResend("anyone@example.test");
+  await act(async () => { fireEvent.submit(form); });
+  expect(screen.getByTestId("verify-resent").textContent.trim()).toBe(accepted);
+});

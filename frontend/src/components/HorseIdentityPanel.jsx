@@ -11,6 +11,7 @@ import { Link } from "react-router-dom";
 import { BookOpen, GitMerge, History } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
+import { isNativeShell } from "../lib/nativeShell";
 import { Card, StatusPill } from "./Primitives";
 import HorsePassportView from "./HorsePassportView";
 
@@ -208,14 +209,14 @@ function MergeRunStatus({ horseId, run, onDone }) {
 }
 
 // Founder C81: what a merge would do, before it does. Only while the server offers it (merge_moves_records).
-function MergePreview({ horseId, sourceId, read, onRefused, readAgain }) {
+function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRead, onUrgentRead }) {
   const [preview, setPreview] = useState(null);
   useEffect(() => {
     let live = true;
     setPreview(null);
     onRefused(Boolean(sourceId), undefined);   // no merge until the preview has answered
     if (sourceId) read(`/horses/${horseId}/merge-preview?source_horse_id=${encodeURIComponent(sourceId)}`)
-      .then((r) => { if (live) { setPreview(r.data); onRefused((r.data?.refused || []).length > 0, r.data?.version); } })
+      .then((r) => { if (live) { setPreview(r.data); onRefused((r.data?.refused || []).length > 0, r.data?.version, r.data?.other_urgent_change || null); } })
       .catch(() => { if (live) { setPreview(null); onRefused(false, undefined); } });
     return () => { live = false; };
   }, [horseId, sourceId, read, onRefused, readAgain]);
@@ -227,6 +228,18 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain }) {
       <p>{moved ? `Moves to this horse: ${moved}.` : "Nothing to move."}</p>
       {preview.owner_comes_across && <p data-testid="merge-owner-comes-across">This horse has no owner on file, so the other profile's owner comes across.</p>}
       {preview.kept_as_they_are?.length > 0 && <p>Both profiles have some of the same one-per-horse records. This horse's stay, and the other's stay on the old profile.</p>}
+      {/* The server says when the other profile's care plan stays (own_care_plan_stays): never inferred here. */}
+      {preview.care_plan_comes_across === true && <p data-testid="merge-care-plan-comes-across">{carePlanComesAcross(preview)}</p>}
+      {preview.other_urgent_change && (
+        <div className="space-y-1" data-testid="merge-urgent-change">
+          <p role="alert">{urgentChangeSentence(preview.other_urgent_change)}</p>
+          {/* Read it before ticking. On the web it opens in a new tab; in the native shell in-app (never a WebView's
+              new tab, which can open a signed-out browser), and this form's draft comes back on return (useCareEditor). */}
+          <p><OtherPlanLink sourceId={sourceId} /></p>
+          <label className="flex items-start gap-2"><input type="checkbox" checked={urgentRead === true} onChange={(e) => onUrgentRead(e.target.checked)} data-testid="merge-urgent-change-read" className="mt-0.5" /><span>I've read the urgent change, and this horse's plan covers it.</span></label>
+        </div>
+      )}
+      {preview.own_care_plan_stays === true && <p data-testid="merge-care-plan-stays">The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from "Reconciled into this profile" on this page.</p>}
       {Object.keys(preview.stays || {}).length > 0 && <p data-testid="merge-stays">Signed, financial and finished records, and records of work done, stay on the old profile, linked from this horse.</p>}
       {Object.keys(preview.running_money || {}).length > 0 && <p data-testid="merge-running-money">Recurring charges stay as they are. End them and set them up again here.</p>}
       {preview.same_medications?.length > 0 && <p>Both profiles list {preview.same_medications.join(", ")}. Check for doubles after the merge.</p>}
@@ -234,6 +247,38 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain }) {
       <p className="text-equine-inkMuted">{preview.name_only_note}</p>
     </div>
   );
+}
+
+function OtherPlanLink({ sourceId }) {
+  const to = `/horses/${encodeURIComponent(sourceId)}?tab=care`;
+  const label = "Open the other profile's care plan";
+  if (isNativeShell()) return <Link to={to} data-testid="merge-urgent-change-open-plan" className="underline">{label}</Link>;
+  return <><a href={to} target="_blank" rel="noopener noreferrer" data-testid="merge-urgent-change-open-plan" className="underline">{label}</a> (opens in a new tab)</>;
+}
+
+// The other profile's urgent care change, when its plan stays behind (the lead's wording, 13 Nov 2026). changed_at is
+// the barn's local date from the server ("YYYY-MM-DD"), shown as that calendar day, never shifted by the viewer's zone.
+export function urgentChangeSentence(change) {
+  const [y, m, d] = String(change.changed_at || "").split("-").map(Number);
+  const date = y && m && d ? new Date(y, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "recently";
+  const why = change.reason ? `, "${change.reason}"` : "";
+  const later = change.followed_by_later_change === true ? " A later change followed it, but staff there haven't all read the urgent one yet." : "";
+  return `The other profile has an urgent care change from ${date}: ${change.what}${why}.${later} It stays on the old profile with its plan, so people working on this horse's own tasks will not be asked about it. Make sure this horse's plan covers it before you merge.`;
+}
+
+// The other profile's care plan comes across to a horse with none (the lead, 12 Nov 2026). Each part is the server's own
+// field: whether its history stays behind, and whether anyone will be asked to review it (only while reviews are on).
+export function carePlanComesAcross(preview) {
+  const history = preview.other_history_stays === true;
+  const asked = preview.staff_asked_to_review === true;
+  if (history) {
+    return asked
+      ? "This horse has no care plan yet, so the other profile's care plan comes across. Its change history stays on the old profile, and staff on this horse will be asked to review the plan."
+      : "This horse has no care plan yet, so the other profile's care plan comes across. Its change history stays on the old profile.";
+  }
+  return asked
+    ? "This horse has no care plan yet, so the other profile's care plan comes across, and staff on this horse will be asked to review it."
+    : "This horse has no care plan yet, so the other profile's care plan comes across.";
 }
 
 function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved, disabled, read }) {
@@ -245,12 +290,14 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
   const options = horses.filter((h) => h.id !== horseId && h.lifecycle_state !== "merged");
   const [refused, setRefused] = useState(false);
   const [previewVersion, setPreviewVersion] = useState(undefined);
-  const previewed = useCallback((no, version) => { setRefused(no); setPreviewVersion(version); }, []);
+  const [urgent, setUrgent] = useState(null);   // the other profile's urgent change: the merge waits for the tick
+  const [urgentRead, setUrgentRead] = useState(false);
+  const previewed = useCallback((no, version, urgentChange) => { setRefused(no); setPreviewVersion(version); setUrgent(urgentChange || null); setUrgentRead(false); }, []);
   const [readAgain, setReadAgain] = useState(0);   // a refused merge may mean the preview changed
-  const canSubmit = sourceId && reason.trim().length > 0 && !busy && !editor.disabled && !refused;
+  const canSubmit = sourceId && reason.trim().length > 0 && !busy && !editor.disabled && !refused && (!urgent || urgentRead);
   const submit = async (e) => {
     e.preventDefault(); if (!canSubmit) return; setBusy(true);
-    try { if (!await editor.execute("merge", { source_horse_id: sourceId, reason: reason.trim(), ...(previewVersion ? { preview_version: previewVersion } : {}) })) { setReadAgain((n) => n + 1); return; } toast.success("Duplicate reconciled into this profile"); setSourceId(""); setReason(""); onSaved(); }
+    try { if (!await editor.execute("merge", { source_horse_id: sourceId, reason: reason.trim(), ...(previewVersion ? { preview_version: previewVersion } : {}), ...(urgent && urgentRead ? { urgent_change_read: true } : {}) })) { setReadAgain((n) => n + 1); return; } toast.success("Duplicate reconciled into this profile"); setSourceId(""); setReason(""); onSaved(); }
     catch (err) { setReadAgain((n) => n + 1); toast.error(err?.response?.data?.detail?.message || err?.response?.data?.detail || "Could not reconcile"); }
     finally { setBusy(false); }
   };
@@ -277,8 +324,9 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
             <select disabled={editor.busy || editor.pending || editor.locked} value={sourceId} onChange={(e) => setSourceId(e.target.value)} data-testid="horse-reconcile-source" className={input}><option value="">Choose a horse…</option>{options.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}</select>
           </label>
           <label className="block"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="horse-reconcile-reason" className={input} /></label>
-          <div className="flex items-end"><button type="submit" disabled={!canSubmit} data-testid="horse-reconcile-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Reconciling…" : `Merge into ${horse.name || "this profile"}`}</button></div>
-          <div className="md:col-span-3"><MergePreview horseId={horseId} sourceId={sourceId} read={read} onRefused={previewed} readAgain={readAgain} /></div>
+          {/* The preview (and its tick) comes before the button, so a keyboard user ticks and then reaches Merge. */}
+          <div className="md:col-span-3"><MergePreview horseId={horseId} sourceId={sourceId} read={read} onRefused={previewed} readAgain={readAgain} urgentRead={urgentRead} onUrgentRead={setUrgentRead} /></div>
+          <div className="flex items-end md:col-start-3"><button type="submit" disabled={!canSubmit} data-testid="horse-reconcile-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Reconciling…" : `Merge into ${horse.name || "this profile"}`}</button></div>
         </form>
       )}
       {mergedFrom.length > 0 && (

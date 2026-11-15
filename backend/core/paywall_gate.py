@@ -16,7 +16,8 @@ Lead's rulings, 10 Nov 2026 (from the founder's words):
   subscription does not count as paid here.
 
 Paid status is read from the workspace's subscriptions only, never the user row: sign-up leaves the user row at
-"pending_payment" and nothing moves it, and the legacy /membership/start-trial can set it to "trialing" with no card.
+"pending_payment" and nothing moves it, and the legacy /membership/start-trial (retired, 410) set it to "trialing"
+with no card.
 
 A workspace with a paid plan in force now (active, trialing or past due) is let in. Once that ends, it is let in only
 if money was actually collected for it at some point (or EquineSync comped it): it then falls through to the dunning
@@ -46,8 +47,9 @@ from core.store_subscriptions import is_active
 
 DISABLE_ENV = "PAYWALL_GATE_DISABLED"
 STATUS_CODE = 402
-DETAIL = {"code": "payment_required",
-          "message": "Add a payment method to start using EquineSync. Your plan's free trial starts once you do."}
+# No promise of a free trial here: an account that has had a subscription before gets none (trial_days_for), and
+# these words reach every refused request. The pay button says what its own Checkout carries.
+DETAIL = {"code": "payment_required", "message": "Add a payment method to start using EquineSync."}
 
 # The paid self-serve owner plans this gate covers: the plan every public horse-owner sign-up now records (the one it
 # names, or DEFAULT_OWNER_PLAN when it names none; naming "free" is refused). An account recorded on "free" is not
@@ -174,14 +176,18 @@ async def _ever_paid(db, workspace_id: str) -> bool:
     return comp is not None
 
 
-async def has_paid(db, user: Dict[str, Any]) -> bool:
-    """The workspace has a paid plan in force, or money was once collected for one. A subscription in force with no plan
-    recorded counts as paid, so a paying customer is never refused over a missing field."""
-    workspace_id = personal_workspace_id(user)
+async def workspace_has_paid(db, workspace_id: str) -> bool:
+    """A workspace (a barn) has a paid plan in force, or money was once collected for one. A subscription in force with
+    no plan recorded counts as paid, so a paying customer is never refused over a missing field."""
     status = await _in_force_status(db, workspace_id)
     if status and status != "past_due":
         return True
     return await _ever_paid(db, workspace_id)
+
+
+async def has_paid(db, user: Dict[str, Any]) -> bool:
+    """``workspace_has_paid`` for the person's own workspace."""
+    return await workspace_has_paid(db, personal_workspace_id(user))
 
 
 async def payment_required(db, user: Optional[Dict[str, Any]]) -> bool:

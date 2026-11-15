@@ -152,7 +152,8 @@ jobs:
           if-no-files-found: warn
 
   # ---------------------------------------------------------------------------
-  # The non-live suite, split by file across four runners (31 Oct 2026). On one
+  # The non-live suite, split by file across six runners (four from 31 Oct 2026,
+  # six from 12 Nov, when four ran 25-26 minutes against the 30-minute cap). On one
   # runner it took ~42 minutes and the whole gate ~47. Each shard has its own
   # MongoDB replica set (tests share DB_NAME and session-scoped app fixtures,
   # so workers in one job would collide). backend/scripts/ci_shards.py
@@ -162,11 +163,11 @@ jobs:
   # single run would report.
   # ---------------------------------------------------------------------------
   backend-shards:
-    name: Backend tests (shard ${{ matrix.shard }} of 4)
+    name: Backend tests (shard ${{ matrix.shard }} of 6)
     # Skipped on draft pull requests (28 Oct 2026, to cut Actions minutes).
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    # A shard is planned at about 20 minutes (12 Nov 2026: ~76 minutes of tests
+    # A shard is planned at about 13 minutes (12 Nov 2026: ~77 minutes of tests
     # in all, the frontend build counted on its shard), plus ~2 minutes of setup;
     # 30 leaves room for a slow runner without hiding a hang. Refresh
     # ci_shard_durations.json when a shard nears 25 (backend/tests/README.md).
@@ -174,7 +175,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
 
     env:
       MONGO_URL: mongodb://localhost:27017
@@ -211,7 +212,7 @@ jobs:
       - name: Choose this shard's test files
         id: split
         run: |
-          python backend/scripts/ci_shards.py split --shards 4 --index ${{ matrix.shard }} \
+          python backend/scripts/ci_shards.py split --shards 6 --index ${{ matrix.shard }} \
             --out shard-files.txt --github-output "$GITHUB_OUTPUT"
 
       # RF16 (native shell readiness) grades the frontend production build as
@@ -305,7 +306,7 @@ jobs:
 
       - name: Lay out the shard reports
         run: |
-          for index in 1 2 3 4; do
+          for index in 1 2 3 4 5 6; do
             if [ -d "shards/backend-shard-${index}" ]; then
               mv "shards/backend-shard-${index}" "shards/shard-${index}"
             fi
@@ -315,7 +316,7 @@ jobs:
       # writes the same three files a single run wrote.
       - name: Merge the shard reports
         run: |
-          python backend/scripts/ci_shards.py merge --shards 4 --dir shards \
+          python backend/scripts/ci_shards.py merge --shards 6 --dir shards \
             --junit junit-backend.xml --output pytest-output.txt \
             --exit-code pytest-exit-code.txt
 
@@ -426,10 +427,13 @@ jobs:
         working-directory: .
         run: python -m unittest discover -s scripts/tests -p 'test_brand_*.py' -v
 
-      # Every committed logo SVG on every background it is meant for must reach 3:1.
+      # Every committed logo SVG on every background it is meant for must reach 3:1, and so
+      # must every brand kit file with a logo on it (docs/brand/kit/).
       - name: Measure the logo files' contrast
         working-directory: .
-        run: python scripts/brand_logo_contrast.py file --manifest docs/brand/contrast.json
+        run: |
+          python scripts/brand_logo_contrast.py file --manifest docs/brand/contrast.json
+          python scripts/brand_logo_contrast.py file --manifest docs/brand/kit/contrast.json
 
       - name: Verify rendered logo naming and capitalization
         run: CI=true npm test -- --watchAll=false --ci --runInBand --runTestsByPath src/components/Logo.test.jsx

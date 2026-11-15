@@ -97,6 +97,22 @@ BARN_BACKFILL_COLLECTIONS = [
 _PRESERVE_EXPLICIT_NULL_COLLECTIONS = frozenset({"users"})
 
 
+async def _ensure_index_on_keys(collection, keys) -> None:
+    """A plain index on exactly these keys, created only if no index on them exists under any name. MongoDB refuses a
+    second index on the same key pattern under a different name (IndexOptionsConflict), whichever name asks, and the
+    block this runs in stops a production start when a create fails. An index made by hand or by Atlas serves the
+    read just as well, so it is left as it is."""
+    wanted = [(field, int(direction)) for field, direction in keys]
+    for info in await collection.list_indexes().to_list(200):
+        try:
+            have = [(field, int(direction)) for field, direction in dict(info.get("key") or {}).items()]
+        except (TypeError, ValueError):   # a text, hashed or geo index: its direction is not a number
+            continue
+        if have == wanted:
+            return
+    await collection.create_index(wanted)
+
+
 async def _ensure_partial_unique_stripe_subscription_index(db) -> None:
     """Unique on ``subscriptions.stripe_subscription_id`` only when the field
     is a string. Replaces the earlier sparse unique index (same name) in
@@ -343,6 +359,10 @@ def register_lifecycle(app, *, send_nudges):
             await db.store_billing_events.create_index("event_id", unique=True)
             await db.subscription_invoices.create_index("stripe_invoice_id", unique=True)
             await db.payments.create_index("stripe_payment_intent_id", unique=True)
+            # core.paywall_gate._ever_paid reads an account's payments by barn_id and status on /auth/me and on each
+            # guarded horse write of an unconverted limited-trial account. Not unique; created only if no index on
+            # those keys exists under any name (_ensure_index_on_keys), so one made by hand cannot stop a start.
+            await _ensure_index_on_keys(db.payments, [("barn_id", 1), ("status", 1)])
             # FF-01-R010: one open pending purchase per buyer, package and rider, so
             # two clicks that race reuse one row and one Checkout Session.
             await db.trainer_package_purchases.create_index(
@@ -792,8 +812,8 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_RIDER_HEALTH_PURGE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_rider_health_purge_retry_loop())
 
-        # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders or Gmail connection that a
-        # deletion could not remove is finished on the next hourly pass.
+        # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders, saved report settings or a Gmail
+        # connection that a deletion could not remove is finished on the next hourly pass.
         async def _deletion_removal_retry_loop():
             await asyncio.sleep(11 * 60)
             while True:
@@ -1280,5 +1300,12 @@ def register_lifecycle(app, *, send_nudges):
 
     @app.on_event("shutdown")
     async def shutdown_db_client():
+        # P2 (12 Nov 2026): a provider's client-request delivery runs after the answer; let the ones already
+        # started finish (bounded) before the database closes, so a restart rarely drops an inbox row or invite.
+        try:
+            from routes import provider_client_requests as client_requests
+            await asyncio.wait_for(client_requests.drain_deliveries(), timeout=10)
+        except Exception as exc:   # a slow or failed delivery never blocks shutdown
+            logger.warning("shutdown: client-request deliveries not drained", extra={"error_class": type(exc).__name__})
         logger.info("shutting down: closing database client")
         client.close()

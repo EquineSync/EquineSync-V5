@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
@@ -40,6 +41,7 @@ NAME_LIMIT = 80
 SETTINGS_PER_PERSON = 50
 NOT_RECORDED = "(not recorded)"
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
 
 # The filters a named setting may keep: the ones a report context describes (core/report_selection.VISIBLE_CRITERIA,
 # less the provider reports' own dates). Any other key is refused when saving, never dropped, so a saved narrowing is
@@ -244,7 +246,7 @@ def shape_rows(records: List[Dict[str, Any]], defn: Definition, source_key: str,
                permitted: Sequence[str]) -> List[Dict[str, Any]]:
     """Detail rows held to the chosen columns and ordered by the group-by (stable, so ties keep newest first)."""
     if defn.group_by and defn.group_by in permitted:  # before the columns are cut, which may leave it out
-        records = sorted(records, key=lambda r: _group_value(r.get(defn.group_by)))
+        records = sorted(records, key=lambda r: _group_order(r.get(defn.group_by)))
     chosen = defn.columns.get(source_key)
     if chosen:
         records = [{c: r.get(c) for c in chosen if c in r} for r in records]
@@ -257,15 +259,47 @@ def _group_value(value: Any) -> str:
     return NOT_RECORDED if value in (None, "") else str(rx._cell(value))
 
 
+def _group_order(value: Any) -> Tuple[int, Decimal, str]:
+    """Numbers first, in number order (2 before 10), then every other label in text order. Sorting labels as text alone
+    put 10 before 2. A number stored as text ("10") or as a Decimal sorts as a number too, so Summary and Detail agree;
+    a yes/no, NaN or infinity is text. Compared exactly, as Decimals: a float key would make 2**53 + 1 equal 2**53."""
+    number = _as_number(value)
+    if number is not None:
+        return (0, number, _group_value(value))
+    return (1, Decimal(0), _group_value(value))
+
+
+def _as_number(value: Any) -> Optional[Decimal]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.strip()
+        if not _NUMBER.match(value):
+            return None
+    elif type(value).__name__ == "Decimal128":  # bson, without importing it here
+        value = value.to_decimal()
+    elif not isinstance(value, (int, float, Decimal)):
+        return None
+    try:
+        number = value if isinstance(value, Decimal) else Decimal(value)  # exact for int, float and number text
+    except (TypeError, ValueError, ArithmeticError):
+        return None
+    return number if number.is_finite() else None
+
+
 def summary_sheet(title: str, records: List[Dict[str, Any]], defn: Definition, permitted: Sequence[str], *,
                   source_key: str, collection: str) -> rx.Sheet:
     """Records counted by the group-by column, or one total when this source cannot be grouped by it."""
     if defn.group_by in permitted:
         counts: Dict[str, int] = {}
+        order: Dict[str, Tuple[int, Decimal, str]] = {}
         for r in records:
-            g = _group_value(r.get(defn.group_by))
+            value = r.get(defn.group_by)
+            g = _group_value(value)
             counts[g] = counts.get(g, 0) + 1
-        rows = [[g, n] for g, n in sorted(counts.items())]
+            key = _group_order(value)
+            order[g] = min(order.get(g, key), key)
+        rows = [[g, counts[g]] for g in sorted(counts, key=lambda g: (order[g], g))]
         columns = [defn.group_by, "records"]
     else:
         rows = [["All records", len(records)]]
