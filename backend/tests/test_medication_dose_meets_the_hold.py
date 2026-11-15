@@ -382,3 +382,31 @@ def test_marking_a_scheduled_legacy_log_given_is_held_but_editing_a_given_log_is
     r = client.patch(f"/api/medication-logs/{planned_log.json()['id']}", headers=h("groom_m"),
                      json={"status": "given", "reason": "Given at the scheduled time"})
     assert r.status_code == 200, r.text
+
+
+# ---------------- the independent review's points (15 Nov 2026) ----------------
+
+def test_renaming_a_record_while_marking_it_administered_still_holds_on_the_old_name(client, on, db):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    held(administer(client, planned(db, name="Comet"), horse_name="Star"), ["h_comet"])   # before and after are read
+
+
+def test_pointing_a_given_dose_at_a_held_horse_is_held_on_that_horse(client, on, db):
+    task(db, "h_comet")
+    given = planned(db, name="Star")
+    assert administer(client, given).status_code == 200                      # given on Star, nobody owed anything
+    change(client, "h_comet")
+    r = client.patch(f"{RECORDS}/{given}", headers=h("groom_m"),
+                     json={"data": {"horse_name": "Comet"}, "reason": "It was Comet's dose"})
+    held(r, ["h_comet"])                                                      # a dose given, now on Comet
+    assert stored(db, given)["data"]["horse_name"] == "Star"
+
+
+def test_a_held_queued_dose_with_an_untidy_status_is_still_a_dose_given(client, on, db):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    conflict = _held_dose(db, queued_at=at(), scheduled_time=at(minutes=-30), status=" Given")
+    r = client.post(f"/api/sync-conflicts/{conflict['id']}/resolve", headers=h("mgr_m"), json={"decision": "write_incoming"})
+    assert r.status_code == 409, r.text
+    assert db.medication_logs.count_documents({}) == 0
