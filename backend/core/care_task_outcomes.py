@@ -229,9 +229,8 @@ async def _meet_the_hold(db, user: Dict[str, Any], barn_id: str, task_id: str, b
     ``instruction_review_required``. The device-time exception is the same rule: it reads a time the request reports
     for the act it records, and a correction reports none (it is made now, online), so like a completion sent without
     one it has no exception. The stored ``completed_at`` is not used: it falls back to the server's time when no device
-    sent one, which would excuse a correction made after the change. A correction the other way, or between two
-    covered outcomes, is never held. The task is read with its stored ``_id`` for the hold, so work a merge moved off a
-    profile counts too (design B)."""
+    sent one, which would excuse a correction made after the change. A correction away from done is never held. The
+    task is read with its stored ``_id`` for the hold, so work a merge moved off a profile counts too (design B)."""
     from core import care_instruction_reviews as cir
     # Partial to done is held too (the lead, 15 Nov 2026): with outcomes on, a partial is a progress record and the
     # task stays open, so correcting it to done completes it. Only done itself, and a move away from a covered

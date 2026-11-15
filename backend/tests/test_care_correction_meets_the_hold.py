@@ -3,9 +3,9 @@
 A worker with an open need for an urgent care-instruction change cannot record that horse's task as done or partly done
 until they review it (core/care_instruction_reviews.require_reviewed). Before this file, a correction of a recorded
 outcome (POST /tasks/{id}/outcome-corrections, core/care_task_outcomes.correct) never met that hold: record "skipped",
-then correct it to "done", and the task settled as completed with the urgent change unread. A correction whose new
-outcome the hold covers (done, partial) and whose old outcome it did not, meets the hold exactly as completing the task
-would; a correction the other way is never held.
+then correct it to "done", and the task settled as completed with the urgent change unread. A correction to an outcome
+the hold covers (done, partial) from anything but done (an uncovered outcome, or a partial, which leaves the task open)
+meets the hold exactly as completing the task would (the lead, 15 Nov 2026); a correction away from done is never held.
 
 Real app and a local replica set, as in test_care_instruction_reviews_merged; the correction routes are mounted over
 the same database as the server mounts them (they exist only with CARE_TASK_OUTCOMES_ENABLED on). No screen sends a
@@ -28,7 +28,7 @@ from routes.care_instruction_reviews import build_router as build_reviews_router
 from routes.care_task_corrections import build_router as build_corrections_router
 
 BARN = "barn_corr"
-USERS = {"mgr_c": "barn_manager", "groom_c": "groom", "groom_d": "groom"}
+USERS = {"mgr_c": "barn_manager", "groom_c": "groom", "groom_d": "groom", "trainer_c": "trainer"}
 
 
 def h(user):
@@ -130,7 +130,7 @@ def test_a_correction_the_other_way_is_never_held(client, on, db):
     assert status == 200 and body["task_status"] == "skipped", body
 
 
-def test_a_correction_to_partial_is_held_and_between_covered_or_uncovered_outcomes_is_not(client, on, db, monkeypatch):
+def test_a_correction_to_partial_is_held_and_between_uncovered_outcomes_is_not(client, on, db, monkeypatch):
     skipped = record(client, "skipped", "corr-skip-0002")
     change(client)
     cid = skipped.json()["completion"]["id"]
@@ -182,6 +182,30 @@ def test_a_lead_correcting_someone_elses_record_meets_their_own_hold_not_the_rec
     change(client)
     skipped = record(client, "skipped", "corr-skip-0102")
     status, body = correct(db, skipped.json()["completion"]["id"], "done", uid="mgr_c")
+    assert status == 200 and body["task_status"] == "completed", body
+
+
+def test_a_lead_owed_the_urgent_change_is_held_correcting_someone_elses_record(client, on, db):
+    """The other side of the test above: a trainer with their own task on the horse, owed an urgent change another
+    person made, corrects the groom's skipped to done. The hold checks the trainer, so it refuses; once the trainer
+    reviews, the same correction goes through."""
+    due = at(hours=-1)
+    db.tasks.insert_one({"id": "t_t", "tenant_id": "default", "barn_id": BARN, "category": "custom", "title": "Lunge",
+                         "linked_horse_ids": ["h_c"], "assignee_user_id": "trainer_c", "assignee_role": None,
+                         "scheduled_at": due, "window_start": due, "window_end": at(hours=2), "status": "scheduled",
+                         "priority": "standard", "created_at": at(days=-1), "updated_at": at(days=-1)})
+    change(client)                                                          # urgent, by mgr_c
+    skipped = record(client, "skipped", "corr-skip-0103")
+    cid = skipped.json()["completion"]["id"]
+    status, body = correct(db, cid, "done", uid="trainer_c")
+    assert status == 409 and body["detail"]["code"] == "instruction_review_required", body
+    assert body["detail"]["horse_ids"] == ["h_c"]
+    assert db.tasks.find_one({"id": "t_c"})["status"] == "skipped"          # nothing settled
+    assert db[outcomes.CORRECTIONS].count_documents({}) == 0
+    status, body = as_groom(db, "post", "/api/care/instruction-reviews/horses/h_c/review", uid="trainer_c",
+                            json={"version": 1})
+    assert status == 200, body
+    status, body = correct(db, cid, "done", key="fix-000104", uid="trainer_c")
     assert status == 200 and body["task_status"] == "completed", body
 
 
