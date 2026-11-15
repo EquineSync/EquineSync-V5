@@ -667,3 +667,52 @@ def test_a_configured_client_with_a_token_it_cannot_open_is_try_again(monkeypatc
         monkeypatch.setattr(inbox_gmail, "config", lambda: SimpleNamespace(keys={}))
         assert await inbox_gmail.revoke_grant_at_google(db, "z") is False
     run_db(check)
+
+
+# --- follow-ups from CodeRabbit on #1492 ---------------------------------------------------------------------------
+
+def test_a_failed_read_inside_the_deletion_after_stripe_was_read_does_not_say_nothing_changed(
+        client, isolated_app_database, stripe, monkeypatch):
+    """Stripe was read (an ended plan), so open checkouts may already have been closed: the words say so, not "nothing
+    was changed". No plan was cancelled, so it is the 503, not the plan-cancelled refusal."""
+    db = isolated_app_database
+    user, headers = _owner(client)
+    _plan(db, stripe, user, status="canceled")
+    _route_read_finds_nothing(monkeypatch)
+
+    async def unreadable(db_, target, **kw):
+        raise al.HoldsUnreadable()
+    monkeypatch.setattr(al, "deletion_holds", unreadable)
+    r = _delete(client, headers)
+    assert (r.status_code, r.json()["detail"]) == (503, account_routes.HOLDS_UNREAD_AFTER_CHECKOUT_MESSAGE)
+    assert "nothing was changed" not in r.json()["detail"] and not _deleted(db, user)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_the_reconcile_script_says_the_gmail_step_did_not_run_when_holds_cannot_be_read(monkeypatch, apply):
+    """It fails closed (nothing revoked), says so in one line instead of a traceback, and records it in its audit row."""
+    from scripts import reconcile_grant_access
+
+    async def broken(db_):
+        raise RuntimeError("synthetic holds read failure")
+    monkeypatch.setattr(retention, "all_active_legal_holds", broken)
+    from core import audit
+    lines, recorded = [], []
+
+    async def capture(**kwargs):
+        recorded.append(kwargs)
+    monkeypatch.setattr(audit, "record", capture)
+
+    async def check(db):
+        await db.users.insert_one({**_deleted_account("gone-script"), "deletion_cleanup_incomplete": [al.GMAIL_STEP]})
+        result = await reconcile_grant_access.run(db, apply=apply, reason="synthetic" if apply else None,
+                                                  out=lines.append)
+        assert result["gmail"]["holds_unreadable"] is True and result["gmail"]["revoked"] == 0
+        assert any(line.startswith("Gmail connections of deleted accounts: NOT checked") for line in lines)
+    run_db(check)
+    reconciled = [r for r in recorded if r.get("action") == "grant_access.reconciled"]
+    if apply:
+        [row] = reconciled
+        assert row["metadata"]["gmail_holds_unreadable"] is True
+    else:
+        assert reconciled == []   # a dry run records nothing
