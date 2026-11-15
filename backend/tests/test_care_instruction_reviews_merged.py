@@ -283,7 +283,7 @@ def test_a_person_who_cannot_read_the_kept_horse_is_not_told_its_name(client, on
     status, body = review(db, "groom_b", "h_dup")
     assert (status, body["detail"]["message"]) == (409, "This profile was merged into another horse; there is nothing to review here.")
     status, body = call(db, "trainer_m", "get", "/api/care/instruction-reviews/horses/h_dup")
-    assert status == 200 and body["merged_into"] == {"id": "h_kept", "name": None}, body
+    assert status == 200 and body["merged_into"] == {"id": None, "name": None}, body   # neither, for one who can't read it
 
 
 # ---------------- a horse that is not merged: exactly as before ----------------

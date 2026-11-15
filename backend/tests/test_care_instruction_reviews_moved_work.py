@@ -148,6 +148,7 @@ def held_on(response):
     detail = response.json()["detail"]
     assert detail["code"] == "instruction_review_required" and set(detail) == {"code", "message", "horse_ids", "versions"}
     assert not NAMES.search(detail["message"]), detail["message"]
+    assert detail["message"] == cir.HOLD_MESSAGE   # one sentence, true for moved work and work that stayed
     assert set(detail["versions"]) == set(detail["horse_ids"])
     return detail["horse_ids"]
 
@@ -661,6 +662,43 @@ def test_the_workers_list_reads_the_journal_once_however_many_profiles_were_merg
     db.horses.insert_many([{"id": f"h_old_{i:02d}", "barn_id": BARN, "name": f"Old {i}", "status": "active",
                             "lifecycle_state": "merged", "merged_into_horse_id": "h_kept"} for i in range(30)])
     spy = Spy(monkeypatch)
-    item = mine(db, "groom_a")["h_dup"]
+    db.command("profile", 0)
+    db.system.profile.drop()
+    db.command("profile", 2)                      # every operation on this database, to count the journal reads
+    try:
+        item = mine(db, "groom_a")["h_dup"]
+    finally:
+        db.command("profile", 0)
+    runs_reads = db.system.profile.count_documents({"ns": f"{db.name}.{journal.COLLECTION}", "op": "query"})
     assert item["task_ids"] == ["t_a"]
-    assert spy.calls.count("moved_out_of") <= 1   # only the profile this worker's list settles, not thirty
+    # Exactly: the list's own one pass reads the runs once, and settling the one profile this worker works reads them
+    # once more through moved_out_of. A loop over the thirty merged profiles, by moved_out_of or by direct reads,
+    # would read them thirty times or more.
+    assert spy.calls.count("moved_out_of") == 1
+    assert runs_reads == 2, runs_reads
+
+
+def test_a_worker_who_cannot_read_the_kept_horse_is_told_neither_its_name_nor_its_id(client, on, moves, db):
+    """The lead, 15 Nov 2026: where the reader may not read the kept horse, both are withheld."""
+    kept_has_a_plan(db)
+    task(db, "t_b", "groom_b")
+    change(client, "h_dup", urgent=True)
+    merge(client)
+    db.horses.update_one({"id": "h_kept"}, {"$set": {"removed_custodian_user_ids": ["groom_b"]}})
+    assert mine(db, "groom_b")["h_dup"]["merged_into"] == {"id": None, "name": None}
+    assert mine(db, "groom_a") == {}   # (nothing of groom_b's reaches anyone else)
+
+
+def test_managements_urgent_notice_is_sent_even_when_asking_the_workers_fails(client, on, moves, db, monkeypatch):
+    """The lead, 15 Nov 2026: the change stands whatever happens after it (after_write never fails the writer), so
+    management is told of an urgent one whether or not bringing the workers' needs up to date raises."""
+    task(db, "t_a", "groom_a")
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("reconcile failed")
+    monkeypatch.setattr(cir, "reconcile", broken)
+    r = client.post("/api/horse-ledger/h_dup/care-plan-changes", headers=h("mgr_b"),
+                    json={"reason": "Vet: no grain", "urgent": True, "sections": {"feeding": {"soaking": True}}})
+    assert r.status_code == 200 and r.json()["instruction_review"] == {"recorded": False}, r.text
+    told = sorted(n["user_id"] for n in db.notifications.find({"event_type": f"{cir.NOTICE_CATEGORY}.urgent_change"}))
+    assert told == ["admin_b"]   # management, not the author
