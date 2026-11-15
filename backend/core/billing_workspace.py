@@ -30,10 +30,10 @@ def manages_own_barn(user: Optional[Dict[str, Any]]) -> bool:
 
 
 async def created_the_barn_they_are_in(db, user: Optional[Dict[str, Any]]) -> bool:
-    """The person stands in a barn they made by self-serve sign-up, whatever their role there now, while the barn
-    rule is on. One read of the barn; none while the rule is off, so nothing changes with the setting empty."""
+    """The person stands in a barn they made by self-serve sign-up, whatever their role there now. One read of
+    the barn. It does not ask whether the barn rule is on: see ``may_bill_barn``."""
     from core import paywall_gate
-    if not user or not user.get("id") or not user.get("barn_id") or not paywall_gate.barn_rule_on():
+    if not user or not user.get("id") or not user.get("barn_id"):
         return False
     if user["barn_id"] == personal_workspace_id(user):
         return False
@@ -59,9 +59,13 @@ async def may_bill_barn(db, user: Optional[Dict[str, Any]], barn_id: Optional[st
         return barn.get("owner_user_id") == user.get("id")
     if role_of(user) in BARN_MANAGEMENT_ROLES and user.get("barn_id") == barn_id:
         return True
-    # The barn's creator, while the barn rule is on (core/paywall_gate): it refuses them whatever their role there
-    # now, so they can always buy the barn its plan (lead, 15 Nov 2026). Not tied to the barn being unpaid at this
-    # moment: webhooks replay this on stored rows, and the plan they bought must stay the barn's once it is paid.
+    # The barn's creator, standing in it (core/paywall_gate, the barn rule): the rule refuses them whatever their
+    # role there now, so they can always buy the barn its plan (lead, 15 Nov 2026). Tied neither to the barn being
+    # unpaid at this moment nor to the setting: webhooks replay this on stored rows, a Checkout stays open for up to
+    # a day, and a plan they bought while the rule was on must be filed on the barn, and stay there, whatever the
+    # setting says when its event arrives (independent review, 15 Nov 2026). Only checkout opens that door, and
+    # only while the rule refuses them (routes/subscriptions.py, _as_the_barns_buyer): with the setting empty a
+    # creator who is staff reaches no Checkout for the barn, so nothing is sold that was not sold before.
     if user.get("barn_id") == barn_id and await created_the_barn_they_are_in(db, user):
         return True
     # Otherwise where the read path places them (core/barn_members.first_rows): at their home barn their home role

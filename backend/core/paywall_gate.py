@@ -382,7 +382,8 @@ async def barn_payment_required(db, user: Optional[Dict[str, Any]]) -> bool:
     ``workspace_has_paid`` reads for the barn (two reads when a plan is in force and not past due, and it stops
     there; the payments, ledger and comp reads as well otherwise); then, for a barn that has not paid, its
     creator's row for a manager who is not the creator, and the creator's own account. A manager of a barn a
-    trainer made pays all of that on every request: no such barn can be made while the rule is on."""
+    trainer made pays the reads up to the creator's row on every request: no such barn can be made while the rule
+    is on."""
     if not barn_rule_may_apply(user):
         return False
     barn = await db.barns.find_one({"id": user["barn_id"], "source": BARN_SOURCE}, {"_id": 0, "id": 1, "created_by": 1})
