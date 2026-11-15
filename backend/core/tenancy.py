@@ -301,7 +301,6 @@ BILL_PAYMENT_ROUTES = frozenset({
     ("GET", "/api/invoices/{invoice_id}/fee-preview"),
     ("POST", "/api/invoices/{invoice_id}/checkout"),
     ("GET", "/api/invoices/{invoice_id}/document"),
-    ("GET", "/api/invoices/{invoice_id}/attachment-review"),
     ("GET", "/api/invoices/{invoice_id}/attachments/{attachment_id}"),
     # a provider's bill
     ("GET", "/api/billing/my-provider-invoices"),

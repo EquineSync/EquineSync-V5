@@ -60,7 +60,6 @@ BILL_PAYMENT = [
     ("get", "/api/invoices/inv_probe/fee-preview", None, 404),
     ("post", "/api/invoices/inv_probe/checkout", {"payment_rail": "card"}, 404),
     ("get", "/api/invoices/inv_probe/document", None, 403),
-    ("get", "/api/invoices/inv_probe/attachment-review", None, 404),
     ("get", "/api/invoices/inv_probe/attachments/att_probe", None, 404),
     ("get", "/api/billing/my-provider-invoices", None, 200),
     ("get", "/api/provider-invoices/payment-options", None, 200),
@@ -337,9 +336,14 @@ def test_an_unpaid_owner_can_confirm_their_billing_age(client, isolated_app_data
     discarded = client.delete(f"/api/recovery-drafts/{draft['draft_id']}", headers=headers,
                               params={"expected_revision": saved.json()["revision"]})
     assert discarded.status_code == 200, discarded.text
-    # Still refused: another editor's draft, and the product.
+    # Still refused: another editor's draft, someone else's age draft, and the product.
     other = {**descriptor, "adapter": "care_editor_access_ledger", "subject_id": "h_probe"}
     assert client.post("/api/recovery-drafts/open", headers=headers, json=other).status_code == 402
+    from core.input_recovery import COLLECTION
+    someone_elses = str(uuid4())
+    isolated_app_database[COLLECTION].insert_one({"draft_id": someone_elses, "user_id": "someone_else",
+                                                  "adapter": "billing_age_confirmation"})
+    assert client.get(f"/api/recovery-drafts/{someone_elses}", headers=headers).status_code == 402
     assert client.get("/api/horses", headers=headers).status_code == 402
 
 
