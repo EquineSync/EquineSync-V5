@@ -709,6 +709,7 @@ def test_the_reconcile_script_says_the_gmail_step_did_not_run_when_holds_cannot_
                                                   out=lines.append)
         assert result["gmail"]["holds_unreadable"] is True and result["gmail"]["revoked"] == 0
         assert any(line.startswith("Gmail connections of deleted accounts: NOT checked") for line in lines)
+        assert not any(line.startswith("unrevoked Gmail connections") for line in lines)   # no count it never read
     run_db(check)
     reconciled = [r for r in recorded if r.get("action") == "grant_access.reconciled"]
     if apply:
@@ -716,3 +717,23 @@ def test_the_reconcile_script_says_the_gmail_step_did_not_run_when_holds_cannot_
         assert row["metadata"]["gmail_holds_unreadable"] is True
     else:
         assert reconciled == []   # a dry run records nothing
+
+
+@pytest.mark.parametrize("unreadable, code", [(True, 1), (False, None)])
+def test_the_reconcile_script_exits_1_when_the_gmail_step_did_not_run(monkeypatch, unreadable, code):
+    """An operator (or a scheduler) reads the exit code: 1 means run it again. No server is contacted (run is stubbed
+    and Motor connects lazily)."""
+    import asyncio
+    from scripts import reconcile_grant_access
+
+    async def stub_run(db, *, apply, reason=None, out=print):
+        return {"gmail": {"holds_unreadable": True} if unreadable else {"open_connections": 0, "revoked": 0, "failed": 0}}
+    monkeypatch.setattr(reconcile_grant_access, "run", stub_run)
+    monkeypatch.setattr("sys.argv", ["reconcile_grant_access.py"])
+    monkeypatch.setenv("MONGO_URL", "mongodb://127.0.0.1:1/unused_db")
+    if code is None:
+        asyncio.run(reconcile_grant_access._main())
+    else:
+        with pytest.raises(SystemExit) as exited:
+            asyncio.run(reconcile_grant_access._main())
+        assert exited.value.code == code
