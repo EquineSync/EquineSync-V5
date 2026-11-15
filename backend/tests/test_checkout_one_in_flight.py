@@ -730,6 +730,31 @@ def test_a_plan_stored_while_stripe_was_making_the_session_withdraws_that_sessio
     _scenario(check, monkeypatch)
 
 
+@pytest.mark.parametrize("stored_as", ["incomplete", "free"])
+def test_a_plan_counted_while_stripe_was_making_the_session_takes_that_session_back(monkeypatch, stored_as):
+    """CodeRabbit on #1477, 15 Nov 2026 (follow-up). After the session was made the route asked again only whether a
+    plan is IN FORCE. A row stored in that window that is not in force (a plan still incomplete, or a free plan
+    finalized in another tab) changes the count the trial was decided from, and the session just made carries a
+    trial the account no longer has. The count is compared again: the session is withdrawn and forgotten, and the
+    request gets the words of plans that have just changed."""
+    async def check(w):
+        real = checkout_in_flight.remember
+        row = ({**_ROW, "status": "incomplete"} if stored_as == "incomplete" else
+               {"id": f"free_{TRAINER['barn_id']}", "barn_id": TRAINER["barn_id"], "owner_user_id": TRAINER["id"],
+                "plan_tier_code": "free", "status": "active", "amount_cents": 0})
+
+        async def a_row_lands_while_the_session_is_made(db, **kwargs):
+            await w.db.subscriptions.insert_one(dict(row))
+            return await real(db, **kwargs)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(checkout_in_flight, "remember", a_row_lands_while_the_session_is_made)
+            pressed = await w.press(TRAINER, "trainer_lesson_15")
+        assert pressed.status_code == 409 and pressed.json()["detail"] == checkout_in_flight.JUST_CONFIRMED, pressed.text
+        assert len(w.stripe.made) == 1 and w.stripe.open_ones() == []          # made, and withdrawn
+        assert await w.memory("person", TRAINER["id"]) is None and await w.memory("account", TRAINER["barn_id"]) is None
+    _scenario(check, monkeypatch)
+
+
 def test_a_checkout_opened_from_another_origin_is_not_handed_back(monkeypatch):
     """A session returns the person to the origin it was opened from. Asked for from another allowed origin, it is
     replaced, or paying would land them where they may not be signed in."""

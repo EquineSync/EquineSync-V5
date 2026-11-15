@@ -1024,6 +1024,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if stored_meanwhile:
             await checkout_in_flight.take_back(db, client, session["id"])
             raise HTTPException(409, dict(PLAN_IN_FORCE))
+        # And the count, as after Stripe was read: a row stored in that window that is not in force (a plan still
+        # incomplete, a free plan finalized in another tab) changes the count the trial was decided from, and this
+        # session carries a trial the account no longer has (CodeRabbit on #1477, 15 Nov 2026).
+        if await db.subscriptions.count_documents({"barn_id": barn["id"]}) != prior_sub_count:
+            await checkout_in_flight.take_back(db, client, session["id"])
+            raise HTTPException(409, dict(checkout_in_flight.JUST_CONFIRMED))
         return {
             "url": session["url"],
             "session_id": session["id"],
