@@ -93,6 +93,7 @@ _WAITING_AT = [
     ], "default": None}}}},
 ]
 _WAITING_PROJECT = {"$project": {"_id": 0, "_waiting_from": 0, "_waiting_text": 0, "_waiting_at": 0}}
+_WAITING_PROJECT_KEEP_AT = {"$project": {"_id": 0, "_waiting_from": 0, "_waiting_text": 0}}
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -201,16 +202,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # it gives the 500 earliest of those; every other waiting claim (normally none: no writer stores another
             # shape) is fetched too, and the two are merged on the parsed instant, where a time parse_instant reads in
             # any other shape takes its place and an unreadable one sorts last. CodeRabbit and review on #1530.
+            # The database's dates hold milliseconds and $dateFromString truncates, so its order agrees with the
+            # parsed instant except that times within one millisecond tie; every claim tying with the 500th is
+            # fetched too, so such a tie is settled on the parsed instant as well.
             readable = {"_waiting_at": {"$ne": None}}
             fields = [{"$match": {"status": status}}, *_WAITING_AT, {"$match": readable}]
             earliest = await db[pc.COLLECTION].aggregate(
-                fields + [{"$sort": {"_waiting_at": 1, "created_at": 1}}, {"$limit": 500}, _WAITING_PROJECT]
+                fields + [{"$sort": {"_waiting_at": 1, "created_at": 1}}, {"$limit": 500}, _WAITING_PROJECT_KEEP_AT]
             ).to_list(500)
+            ties = []
+            if len(earliest) == 500:
+                ties = await db[pc.COLLECTION].aggregate(
+                    fields + [{"$match": {"_waiting_at": earliest[-1]["_waiting_at"]}}, _WAITING_PROJECT]
+                ).to_list(None)
             others = await db[pc.COLLECTION].aggregate(
                 [{"$match": {"status": status}}, *_WAITING_AT, {"$match": {"_waiting_at": None}}, _WAITING_PROJECT]
             ).to_list(None)
+            merged = {}
+            for row in earliest + ties + others:
+                row.pop("_waiting_at", None)
+                merged.setdefault(row.get("id"), row)
             far = pc.now_utc()
-            rows = sorted(earliest + others,
+            rows = sorted(merged.values(),
                           key=lambda r: (lambda at: (at is None, at or far))(pc.waiting_instant(r)))[:500]
         else:
             rows = await db[pc.COLLECTION].find({"status": status}, {"_id": 0}).sort("created_at", 1).to_list(500)

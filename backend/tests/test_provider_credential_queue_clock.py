@@ -414,3 +414,23 @@ def test_500_dates_alone_wait_from_the_end_of_their_day_in_the_database_order_to
                                           "waiting_since": day.isoformat()} for n in range(500)])
     items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
     assert len(items) == 500 and items[0]["id"] == target
+
+
+def test_times_within_one_millisecond_are_ordered_on_the_parsed_instant(client, isolated_app_database, monkeypatch,
+                                                                       step_ups):
+    """500 claims created earlier, back to waiting on a date alone (23:59:59.999999 that day, UTC), and one created
+    later at 23:59:59.999000 that day: the database holds both as the same millisecond, but the later-created claim
+    waited first, so it is first and in the 500 (CodeRabbit on #1530)."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    now = datetime.now(timezone.utc)
+    day = now.date() - timedelta(days=3)
+    target = tpc.claim(client).json()["id"]
+    base = db.provider_credentials.find_one({"id": target}, {"_id": 0})
+    db.provider_credentials.update_one({"id": target}, {"$set": {
+        "created_at": now.isoformat(), "waiting_since": f"{day.isoformat()}T23:59:59.999000+00:00"}})
+    db.provider_credentials.insert_many([{**base, "id": f"tie-{n}", "license_key": f"tie{n}",
+                                          "created_at": (now - timedelta(days=30)).isoformat(),
+                                          "waiting_since": day.isoformat()} for n in range(500)])
+    items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
+    assert len(items) == 500 and items[0]["id"] == target
