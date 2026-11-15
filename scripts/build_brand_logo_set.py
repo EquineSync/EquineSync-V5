@@ -52,6 +52,7 @@ WORDMARK_FONT = FONTS / "libre-bodoni-normal-v2.005-b31a6bf57f1b.woff2"
 TAGLINE_FONT = FONTS / "source-sans-3-normal-v3.052-5f16566f7a40.woff2"
 
 GRAPHITE, NAVY, FROST, LILAC, SILVER, WHITE = "#232734", "#2E3550", "#F7F8FA", "#B8AECF", "#BCC9D6", "#FFFFFF"
+PEARL = "#F6F3F1"  # extended palette (founder, 15 Nov 2026): a warm light surface
 # Light-tone colours the Logo component already uses: ink "Equine", deep lilac "Sync", muted tagline.
 INK, LILAC_DEEP, MUTED, CANVAS = "#2A2A32", "#6E5A99", "#667085", "#F7F5FA"
 CIRCUIT_OPACITY = 0.65  # the approved art draws its circuit lines at about 65% opacity
@@ -80,14 +81,224 @@ EMAIL = dict(VERSIONS["on-dark"], circuits=FROST, circuits_opacity=1)
 # one end and darker than the other: measuring on both ends bounds the whole gradient.
 # Sidebar runs Graphite to Navy; Frost runs Frost White to #ECEFF4; Lilac Atmosphere
 # runs #D8D2E3 to #E8E3EF. On Lilac Atmosphere only mono-dark: on-light's thin circuit
-# lines measure 2.67:1 or less on #D8D2E3 at every height check-sizes sweeps (20-64px)
-# except 60px, where they land on whole pixels (the vector is 3.97).
+# lines measure under 2.7:1 on #D8D2E3 at every height from 20 to 64px in a sweep with
+# check-sizes' method (the vector is 3.97); check-sizes itself does not measure on-light there.
 FROST_END, LILAC_ATMOSPHERE = "#ECEFF4", ["#D8D2E3", "#E8E3EF"]
-INTENDED = {"on-light": [WHITE, FROST, CANVAS, FROST_END], "on-dark": [GRAPHITE, NAVY, "#2E3448"],
-            "mono-dark": [WHITE, FROST, FROST_END] + LILAC_ATMOSPHERE, "mono-white": [GRAPHITE, NAVY]}
+INTENDED = {"on-light": [WHITE, FROST, CANVAS, FROST_END, PEARL], "on-dark": [GRAPHITE, NAVY, "#2E3448"],
+            "mono-dark": [WHITE, FROST, FROST_END, PEARL] + LILAC_ATMOSPHERE, "mono-white": [GRAPHITE, NAVY]}
+
+# Extended palette (founder, 15 Nov 2026; docs/brand/brand-colors.json "extended").
+ICE, ICE_MIST, DEEP_ICE, MIDNIGHT_ICE = "#DCEAF4", "#EEF4F9", "#3A6788", "#233C4D"
+LAGOON, LAGOON_MIST, DEEP_LAGOON = "#73B2B4", "#E9F6F7", "#3A6B6C"
+EUCALYPTUS_MIST, DEEP_EUCALYPTUS = "#EAF5F0", "#446B59"
+
+
+def _on_light(deep):
+    return dict(outline=GRAPHITE, circuits=deep, circuits_opacity=1, equine=INK, sync=deep, tagline=MUTED)
+
+
+# Logo variations with the extended palette (founder, 15 Nov 2026), and the backgrounds
+# each is measured on. Built by build_brand_kit.py into docs/brand/kit/logo-variations/,
+# not into the served folder; check-sizes sweeps them with the versions above.
+VARIATIONS = {
+    "ice-on-dark": (dict(outline=FROST, circuits=ICE, circuits_opacity=CIRCUIT_OPACITY, equine=FROST, sync=ICE,
+                         tagline=ICE), [NAVY, GRAPHITE, MIDNIGHT_ICE]),
+    "ice-lilac-on-dark": (dict(outline=FROST, circuits=ICE, circuits_opacity=CIRCUIT_OPACITY, equine=FROST, sync=LILAC,
+                               tagline=SILVER), [MIDNIGHT_ICE, NAVY, GRAPHITE]),
+    # Lagoon at 65% only just passes on navy (3.02:1), so its lines are solid.
+    "lagoon-on-dark": (dict(outline=FROST, circuits=LAGOON, circuits_opacity=1, equine=FROST, sync=LAGOON,
+                            tagline=SILVER), [GRAPHITE, NAVY, MIDNIGHT_ICE]),
+    "lagoon-mist-on-deep-lagoon": (dict(outline=PEARL, circuits=LAGOON_MIST, circuits_opacity=1, equine=PEARL,
+                                        sync=LAGOON_MIST, tagline=LAGOON_MIST), [DEEP_LAGOON]),
+    "eucalyptus-mist-on-deep-eucalyptus": (dict(outline=PEARL, circuits=EUCALYPTUS_MIST, circuits_opacity=1, equine=PEARL,
+                                                sync=EUCALYPTUS_MIST, tagline=EUCALYPTUS_MIST), [DEEP_EUCALYPTUS]),
+    "deep-ice": (_on_light(DEEP_ICE), [WHITE, ICE_MIST, PEARL]),
+    "deep-lagoon": (_on_light(DEEP_LAGOON), [WHITE, LAGOON_MIST, PEARL]),
+    "deep-eucalyptus": (_on_light(DEEP_EUCALYPTUS), [WHITE, EUCALYPTUS_MIST, PEARL]),
+}
+# Variations whose two inks are within the PNG estimate's 16 levels of each other: check-sizes
+# sweeps each as one colour, once in its outline colour and once in its circuit colour, and
+# the worse floor counts (the estimate merges near-identical inks and misreads what is left).
+ONE_COLOUR_SWEEP = {"eucalyptus-mist-on-deep-eucalyptus"}
 
 
 # --------------------------------------------------------------------------- trace
+
+# The approved PNG is 798x568, so long shallow curves (the back, the belly, the chest) are
+# stair-stepped, and a trace follows the steps as small bumps. Each traced contour is
+# therefore sampled finely and its gentle stretches are smoothed along their length, while
+# its tight bends keep their traced shape (see _tight); the result is retraced for compact
+# curves (see _retrace). Strengths are in source pixels, chosen by eye at 6x.
+OUTLINE_SMOOTHING, CIRCUIT_SMOOTHING = 4.0, 2.0
+# A stretch keeps its traced shape when it turns more than the first limit within _TIGHT_SPAN
+# either side and, if a second limit is given, more than that within _NET_SPAN either side.
+# Measured on the outline's trace: every bend kept (among them the hooves, knee, hock, throat,
+# nose, muzzle, poll and the ends of the inner lines) turns more than 20.0 degrees within 8px;
+# the stair-step bumps on the tail, the back and the belly turn 16.6-20.2 within 3px but only 13.2-14.5 within 8px,
+# because a bump turns one way and back. 17 sits in the middle of that gap. One mild bend on
+# the hind leg above the hoof (13.3 within 3px, 13.8 within 8px) falls below it and is
+# smoothed too. The circuits keep one limit, 30: their dash ends are kept, their connector
+# rings' arcs are smoothed.
+OUTLINE_TIGHT, CIRCUIT_TIGHT = (12.0, 17.0), (30.0, None)
+_STEP, _KNOT = 0.25, 2.5  # sampling step and refitted point spacing, source pixels
+_JOIN_KNOT = 1.0  # point spacing of a line with kept stretches, the same for every stretch
+# Tight bends keep their traced shape (see _tight): a stretch turning more than the layer's limits
+# within _TIGHT_SPAN (and _NET_SPAN) either side. A ring shorter than _MIN_CORNER_LOOP (a connector's hole) is
+# smoothed whole. A gentle run shorter than _MIN_SMOOTH_RUN is left as traced too: stair-step
+# bumps only show on long shallow edges.
+_TIGHT_SPAN, _NET_SPAN, _MIN_CORNER_LOOP = 3.0, 8.0, 30.0  # source pixels
+_MIN_SMOOTH_RUN = 12.0  # source pixels
+
+
+def _bezier(p0, p1, p2, p3, n):
+    import numpy as np
+    t = np.linspace(0, 1, n, endpoint=False)[:, None]
+    return (1 - t) ** 3 * p0 + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t * t * p2 + t ** 3 * p3
+
+
+def _resample(points, step, closed):
+    """Points at equal spacing along a polyline (a closed one wraps)."""
+    import numpy as np
+    p = np.vstack([points, points[:1]]) if closed else points
+    d = np.r_[0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
+    n = max(3, int(d[-1] / step))
+    s = np.linspace(0, d[-1], n, endpoint=not closed)
+    return np.c_[np.interp(s, d, p[:, 0]), np.interp(s, d, p[:, 1])]
+
+
+def _gauss(points, sigma, closed):
+    """Gaussian smoothing along the points; an open run keeps both ends where they are."""
+    import numpy as np
+    if sigma <= 0:
+        return points
+    r = int(3 * sigma) + 1
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+    k /= k.sum()
+    if closed:  # wrap by index, so a ring shorter than the kernel still comes back its own length
+        padded = points[np.arange(-r, len(points) + r) % len(points)]
+    else:
+        a, b = points[0], points[-1]
+        padded = np.vstack([2 * a - points[1:r + 1][::-1], points, 2 * b - points[-r - 1:-1][::-1]])
+    return np.c_[np.convolve(padded[:, 0], k, "valid"), np.convolve(padded[:, 1], k, "valid")]
+
+
+def _through(points, closed):
+    """Cubic curves through the points (Catmull-Rom), as path commands after the first point."""
+    n = len(points)
+    out = []
+    for i in range(n if closed else n - 1):
+        p0 = points[(i - 1) % n] if closed or i > 0 else points[i]
+        p1, p2 = points[i], points[(i + 1) % n]
+        p3 = points[(i + 2) % n] if closed or i + 2 < n else p2
+        c1, c2 = p1 + (p2 - p0) / 6, p2 - (p3 - p1) / 6
+        out.append(f"C{c1[0]:.2f},{c1[1]:.2f} {c2[0]:.2f},{c2[1]:.2f} {p2[0]:.2f},{p2[1]:.2f}")
+    return out
+
+
+def _tight(ring, limits):
+    """Which samples of a closed, evenly sampled ring lie where the line bends tightly: it
+    turns more than limits[0] degrees between _TIGHT_SPAN before and after a sample (and, if
+    limits[1] is set, more than limits[1] degrees between _NET_SPAN before and after it), widened by
+    _TIGHT_SPAN either side. Those stretches (ends, corners, hooves, the ear and nose, the
+    tail's tip) keep their traced shape; only the gentle stretches between them, where the
+    approved PNG's stair steps show as bumps, are smoothed. Found from the shape itself, so
+    a square end potrace drew as a small curve is kept too."""
+    import numpy as np
+    n = len(ring)
+    if n * _STEP < _MIN_CORNER_LOOP:
+        return np.zeros(n, bool)  # a small ring, such as a connector's hole, is one smooth curve
+
+    def turn(span):
+        k = max(2, round(span / _STEP))
+        before, after = ring - np.roll(ring, k, axis=0), np.roll(ring, -k, axis=0) - ring
+        cos = (before * after).sum(1) / (np.linalg.norm(before, axis=1) * np.linalg.norm(after, axis=1) + 1e-12)
+        return np.degrees(np.arccos(np.clip(cos, -1, 1)))
+    limit, net = limits
+    w = max(2, round(_TIGHT_SPAN / _STEP))
+    tight = turn(_TIGHT_SPAN) > limit
+    if net is not None:
+        tight &= turn(_NET_SPAN) > net
+    widened = np.zeros(n, bool)
+    for shift in range(-w, w + 1):
+        widened |= np.roll(tight, shift)
+    return widened
+
+
+def smooth_contour(curve, scale, sigma, tight):
+    """One potrace curve as a smoothed closed path, in source pixels."""
+    import numpy as np
+
+    def xy(p):
+        return np.array([p.x, p.y]) / scale
+    pts, p0 = [], xy(curve.start_point)
+    for seg in curve.segments:
+        end = xy(seg.end_point)
+        if seg.is_corner:
+            c = xy(seg.c)
+            for a, b in ((p0, c), (c, end)):
+                n = max(2, int(np.linalg.norm(b - a) / 0.05))
+                pts.append(a + (b - a) * np.linspace(0, 1, n, endpoint=False)[:, None])
+        else:
+            c1, c2 = xy(seg.c1), xy(seg.c2)
+            n = max(4, int((np.linalg.norm(c1 - p0) + np.linalg.norm(c2 - c1) + np.linalg.norm(end - c2)) / 0.05))
+            pts.append(_bezier(p0, c1, c2, end, n))
+        p0 = end
+    ring = _resample(np.vstack(pts), _STEP, True)
+    keep = _tight(ring, tight)
+    if not keep.any():
+        knots = _resample(_gauss(ring, sigma / _STEP, True), _KNOT, True)
+        return f"M{knots[0][0]:.2f},{knots[0][1]:.2f}" + "".join(_through(knots, True)) + "Z"
+    # Start where a kept stretch begins, then walk the ring stretch by stretch: kept
+    # stretches as traced, gentle ones smoothed with their ends pinned to their neighbours.
+    n = len(ring)
+    start = int(np.flatnonzero(keep & ~np.roll(keep, 1))[0]) if (~keep).any() else 0
+    ring, keep = np.roll(ring, -start, axis=0), np.roll(keep, -start)
+    edges = [0] + [i for i in range(1, n) if keep[i] != keep[i - 1]] + [n]
+    # One closed curve through every run's points, so a kept stretch and a smoothed one meet
+    # without a kink: each point's tangent comes from its neighbours on both sides.
+    points = []
+    for a, b in zip(edges, edges[1:]):
+        run = np.vstack([ring[a:b], ring[b % n][None]])
+        smooth = not keep[a]
+        if smooth and len(run) * _STEP >= _MIN_SMOOTH_RUN:
+            sig = min(sigma / _STEP, (len(run) - 2) / 6)
+            # Fade the smoothing in from each end over two widths, so the run leaves its kept
+            # neighbours along their own line instead of bending just before the join.
+            ends = np.minimum(np.arange(len(run)), np.arange(len(run))[::-1])
+            fade = np.clip(ends / (2 * sig), 0, 1)[:, None]
+            run = run + (_gauss(run, sig, False) - run) * fade
+        # One spacing for every run: a Catmull-Rom curve overshoots where its point spacing jumps.
+        points.append(_resample(run, _JOIN_KNOT, False)[:-1])  # the next run starts here
+    knots = np.vstack(points)
+    out = [f"M{knots[0][0]:.2f},{knots[0][1]:.2f}"] + _through(knots, True)
+    return "".join(out) + "Z"
+
+
+def _retrace(d, width, height, k=8):
+    """A smoothed layer as compact curves: rendered at k times and traced again. The smoothed
+    path has a point every pixel; at 8x its render's steps are an eighth of a pixel, which
+    potrace's curve fitting absorbs, so the result is smooth, a tenth of the size, and keeps
+    the traced corners."""
+    import numpy as np
+    import potrace
+    import resvg_py
+    from PIL import Image
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width * k}" '
+           f'height="{height * k}"><path d="{d}"/></svg>')
+    ink = np.asarray(Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).getchannel("A")) >= 128
+    curves = potrace.Bitmap(~ink).trace(turdsize=k * k * 2, alphamax=1.0, opticurve=True, opttolerance=0.2)
+
+    def pt(p):
+        return f"{p.x / k:.2f},{p.y / k:.2f}"
+    parts = []
+    for curve in curves:
+        part = ["M" + pt(curve.start_point)]
+        for seg in curve.segments:
+            part.append("L" + pt(seg.c) + "L" + pt(seg.end_point) if seg.is_corner
+                        else "C" + pt(seg.c1) + " " + pt(seg.c2) + " " + pt(seg.end_point))
+        parts.append("".join(part) + "Z")
+    return "".join(parts)
+
 
 def trace(_args) -> int:
     import numpy as np
@@ -102,7 +313,7 @@ def trace(_args) -> int:
     is_circuit = np.abs(rgb - [0xB8, 0xAE, 0xCF]).sum(-1) < 6
     scale = 4
 
-    def to_path(mask, blur):
+    def to_path(mask, blur, sigma, tight):
         big = Image.fromarray((np.clip(mask, 0, 1) * 255).astype("uint8"))
         big = big.resize((image.width * scale, image.height * scale), Image.LANCZOS)
         big = big.filter(ImageFilter.GaussianBlur(scale * blur))
@@ -110,20 +321,7 @@ def trace(_args) -> int:
         # potracer traces False pixels, so pass the inverse of the ink.
         curves = potrace.Bitmap(~ink).trace(turdsize=scale * scale * 6, alphamax=1.0,
                                             opticurve=True, opttolerance=0.4)
-        out = []
-
-        def pt(p):
-            return f"{p.x / scale:.2f},{p.y / scale:.2f}"
-
-        for curve in curves:
-            part = ["M" + pt(curve.start_point)]
-            for seg in curve.segments:
-                if seg.is_corner:
-                    part.append("L" + pt(seg.c) + "L" + pt(seg.end_point))
-                else:
-                    part.append("C" + pt(seg.c1) + " " + pt(seg.c2) + " " + pt(seg.end_point))
-            out.append("".join(part) + "Z")
-        return out
+        return [smooth_contour(curve, scale, sigma, tight) for curve in curves]
 
     def raster(d):
         svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {image.width} {image.height}" '
@@ -131,9 +329,10 @@ def trace(_args) -> int:
         return np.asarray(Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).getchannel("A")) >= 128
 
     # The outline has stair-stepped edges, so it gets more smoothing than the circuits.
-    outline = "".join(to_path(alpha * is_outline, 1.3))
+    outline = "".join(to_path(alpha * is_outline, 1.3, OUTLINE_SMOOTHING, OUTLINE_TIGHT))
     # Pixels under 25% opacity are a faint glow, not circuit lines.
-    circuit_parts = to_path(np.where(alpha >= 0.25, alpha, 0) * is_circuit / CIRCUIT_OPACITY, 0.6)
+    circuit_parts = to_path(np.where(alpha >= 0.25, alpha, 0) * is_circuit / CIRCUIT_OPACITY, 0.6,
+                            CIRCUIT_SMOOTHING, CIRCUIT_TIGHT)
     # Drop the thin lilac rim the PNG has around the outline: circuit pieces lying
     # almost wholly within 2px of the outline.
     near_outline = np.asarray(Image.fromarray(raster(outline).astype("uint8") * 255).filter(ImageFilter.MaxFilter(5))) > 0
@@ -144,6 +343,7 @@ def trace(_args) -> int:
             continue
         kept.append(part)
     circuits = "".join(kept)
+    outline, circuits = _retrace(outline, image.width, image.height), _retrace(circuits, image.width, image.height)
     print(f"outline: {len(outline)} chars; circuits: kept {len(kept)} of {len(circuit_parts)} pieces")
 
     import svgelements as se
@@ -155,7 +355,7 @@ def trace(_args) -> int:
         '<svg xmlns="http://www.w3.org/2000/svg" '
         f'viewBox="{x0:.2f} {y0:.2f} {x1 - x0:.2f} {y1 - y0:.2f}" role="img" aria-label="EquineSync">\n'
         '<title>EquineSync</title>\n'
-        f'<!-- Master of the horse mark: a smooth trace of {APPROVED_PNG.relative_to(ROOT)}. '
+        f'<!-- Master of the horse mark: a smoothed trace of {APPROVED_PNG.relative_to(ROOT)}. '
         'Two layers; build_brand_logo_set.py recolours them. -->\n'
         f'<path id="circuits" fill="{LILAC}" fill-opacity="{CIRCUIT_OPACITY}" d="{circuits}"/>\n'
         f'<path id="outline" fill="{GRAPHITE}" d="{outline}"/>\n'
@@ -519,8 +719,17 @@ def check_sizes(_args) -> int:
     offsets = [(dx / 8, dy / 8) for dx in range(8) for dy in range(8)]
     heights = list(range(20, 65))
     with tempfile.TemporaryDirectory() as tmp:
-        for name, version in list(VERSIONS.items()) + [("email", EMAIL)]:
-            backgrounds = INTENDED.get(name, [NAVY])
+        sweep = list(VERSIONS.items()) + [("email", EMAIL)]
+        for k, (v, _) in VARIATIONS.items():
+            if k in ONE_COLOUR_SWEEP:
+                for key in ("outline", "circuits"):
+                    one = {part: v[key] for part in ("outline", "circuits", "equine", "sync", "tagline")}
+                    sweep.append((f"{k} (as one colour, {v[key]})", dict(v, **one)))
+            else:
+                sweep.append((k, v))
+        for name, version in sweep:
+            base = name.split(" (")[0]
+            backgrounds = VARIATIONS[base][1] if base in VARIATIONS else INTENDED.get(name, [NAVY])
             paths, box = mark_paths(version, 0, 0, vb[3], vb, layers)
             design = [contrast.parse_hex(version[key]) for key in ("outline", "circuits")]
 
