@@ -7,7 +7,7 @@ jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options 
 }) }));
 beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
@@ -64,9 +64,13 @@ test("a link to the plan's changes lands on them once they have loaded", async (
   window.location.hash = "#care-plan-changes";
   Element.prototype.scrollIntoView = scroll;
   try {
-    api.get.mockResolvedValue({ data: { owner_view: false, changes: [] } });
+    let arrive;
+    api.get.mockReturnValue(new Promise((resolve) => { arrive = resolve; }));   // the changes load after the ledger
     render(<CarePlanChangesPanel horseId="h1" />);
     expect(screen.getByTestId("care-plan-changes")).toHaveAttribute("id", "care-plan-changes");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(scroll).not.toHaveBeenCalled();   // not while they are still loading: the card has no height yet
+    await act(async () => { arrive({ data: { owner_view: false, changes: [] } }); });
     await waitFor(() => expect(scroll).toHaveBeenCalled());
     expect(scroll.mock.instances[0]).toBe(screen.getByTestId("care-plan-changes"));
   } finally {
