@@ -73,7 +73,8 @@ _PLAN_FIELDS = ("subscription_id", "subscription_entitlements", "subscription_ti
 # stale mark (independent review, 15 Nov 2026). Each reason is its own kind of alert.
 LEFT_FIELD = "plan_move_left"          # a stored field's name: renaming it would orphan the marks already written
 # Stored statuses that are plainly an end, as they are usually spelt. The alert's query leaves these rows out, to
-# read fewer; it reads every other marked row and ``left_now`` judges each, before any cap.
+# read fewer; it walks the other marked rows oldest first, ``left_now`` judges each as it is read, and it stops once
+# 500 are listed.
 LEFT_NEVER_LISTED = ("canceled", "cancelled", "incomplete_expired")
 LEFT_ALERT_KEYS = {
     "barn_already_has_a_plan": "barn_plan_left_barn_has_plan",
