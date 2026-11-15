@@ -191,7 +191,12 @@ def test_corrections_and_permission_reports_go_with_the_export_and_the_account_d
                 [session] = export["sessions"]
                 assert len(session["corrections"]) == 1 and len(session["source_permissions"]) == 1
                 assert session["confirmed_ride"]["status"] == "confirmed_by_rider"
+                stored = await h.db[rh.SESSIONS].find_one({"id": sid}, {"_id": 0})
+                assert stored["corrections"] and stored["source_permissions"] and stored["confirmed_ride"], \
+                    "the new fields exist before the purge"
+                assert await h.db[rh.SAMPLES].count_documents({"user_id": ADULT["id"], "confidence": 0.8}) == 1
                 await rh.purge_for_account(h.db, ADULT["id"], at=END)
+                assert await h.db[rh.SAMPLES].count_documents({"user_id": ADULT["id"]}) == 0
                 assert await h.db[rh.SESSIONS].count_documents({"user_id": ADULT["id"]}) == 0
     run(go())
 
@@ -366,7 +371,7 @@ def test_a_confirmation_leaves_out_a_type_whose_consent_was_revoked():
     run(go())
 
 
-def test_a_correction_after_confirming_marks_the_confirmed_ride_out_of_date():
+def test_a_correction_after_confirming_sets_corrected_since_confirmed():
     async def go():
         with patch.dict("os.environ", ON):
             async with Harness() as h:
@@ -374,9 +379,9 @@ def test_a_correction_after_confirming_marks_the_confirmed_ride_out_of_date():
                 version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
                 await _confirm(h, sid, version)
                 got = (await h.http.get(f"/api/rider-health/sessions/{sid}")).json()["session"]
-                assert got["confirmed_ride_out_of_date"] is False
+                assert got["corrected_since_confirmed"] is False
                 later = (await _correct(h, sid)).json()["session"]
-                assert later["confirmed_ride_out_of_date"] is True
+                assert later["corrected_since_confirmed"] is True
     run(go())
 
 
@@ -391,6 +396,112 @@ def test_a_resend_with_a_different_confidence_is_a_conflict_not_a_duplicate():
                 readings = (await h.http.get(f"/api/rider-health/sessions/{sid}/readings")).json()
                 energy = readings["session"]["segments"][0]["readings"]["active_energy"]
                 assert energy[0]["confidence"] == 0.8, "shown with the reading, never overwritten"
+    run(go())
+
+
+def _interleave(monkeypatch, action):
+    """Run ``action`` right after confirm_ride's first consent read, before its write: the window the lead's review
+    found (15 Nov 2026)."""
+    original, done = rh.consent_states, []
+
+    async def wrapped(db, user_id):
+        result = await original(db, user_id)
+        if not done:
+            done.append(True)
+            await action()
+        return result
+    monkeypatch.setattr(rh, "consent_states", wrapped)
+
+
+def test_a_deletion_landing_during_a_confirmation_leaves_no_figures_anywhere(monkeypatch):
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                me = await rh.own_account(h.db, ADULT)
+
+                async def delete_heart_rate():
+                    await rh.delete_data(h.db, me, request_id="race_delete_hr1", data_types=["heart_rate"])
+                _interleave(monkeypatch, delete_heart_rate)
+                ride = (await _confirm(h, sid, version)).json()["confirmed_ride"]
+                assert "heart_rate" not in ride["values"] and "heart_rate" in ride["left_out"]
+                stored = (await h.db[rh.SESSIONS].find_one({"id": sid}))["confirmed_ride"]
+                assert "heart_rate" not in stored["values"] and "active_energy" in stored["values"]
+                export = await rh.export_for_account(h.db, ADULT["id"])
+                assert "heart_rate" not in export["sessions"][0]["confirmed_ride"]["values"]
+    run(go())
+
+
+def test_a_revoke_landing_during_a_confirmation_takes_its_type_back_out(monkeypatch):
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+
+                async def revoke_energy():
+                    await h.grant("active_energy", action="revoke", version=None)
+                _interleave(monkeypatch, revoke_energy)
+                ride = (await _confirm(h, sid, version)).json()["confirmed_ride"]
+                assert "active_energy" not in ride["values"] and ride["left_out"] == ["active_energy"]
+                assert "heart_rate" in ride["values"]
+    run(go())
+
+
+def test_a_correction_between_the_draft_read_and_the_write_refuses_the_confirmation(monkeypatch):
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+
+                async def correct():
+                    assert (await _correct(h, sid, "race_correction")).status_code == 200
+                _interleave(monkeypatch, correct)
+                refused = await _confirm(h, sid, version)
+                assert refused.status_code == 409 and refused.json()["detail"]["code"] == "rider_health_draft_changed"
+                assert (await h.db[rh.SESSIONS].find_one({"id": sid})).get("confirmed_ride") is None
+    run(go())
+
+
+def test_a_revoke_after_confirming_keeps_the_figures_until_the_rider_deletes_that_type():
+    # Lead, 15 Nov 2026: revoking stops new copies; confirmed figures follow the raw readings and go when deleted.
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                await _confirm(h, sid, version)
+                await h.grant("heart_rate", action="revoke", version=None)
+                kept = (await h.db[rh.SESSIONS].find_one({"id": sid}))["confirmed_ride"]["values"]
+                assert "heart_rate" in kept
+                export = await rh.export_for_account(h.db, ADULT["id"])
+                assert "heart_rate" in export["sessions"][0]["confirmed_ride"]["values"]
+                await h.http.post("/api/rider-health/data/delete",
+                                  json={"request_id": "after_revoke_del", "data_types": ["heart_rate"]})
+                assert "heart_rate" not in (await h.db[rh.SESSIONS].find_one({"id": sid}))["confirmed_ride"]["values"]
+                export = await rh.export_for_account(h.db, ADULT["id"])
+                assert "heart_rate" not in export["sessions"][0]["confirmed_ride"]["values"]
+                assert await h.db[rh.SAMPLES].count_documents({"user_id": ADULT["id"], "data_type": "heart_rate"}) == 0
+    run(go())
+
+
+def test_another_rider_cannot_correct_or_report_on_a_session_that_is_not_theirs():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                before = await h.db[rh.SESSIONS].find_one({"id": sid}, {"_id": 0})
+                h.actor = {"id": "other-adult", "role": "trainer", "barn_id": "barn-r", "minor_status": "adult",
+                           "birthdate": "1985-01-01"}
+                for t in ("workout",):
+                    assert (await h.grant(t)).status_code == 200
+                assert (await _correct(h, sid, "other_correct_1")).status_code == 404
+                perm = await h.http.post(f"/api/rider-health/sessions/{sid}/source-permissions",
+                                         json={"reported_at": END, "statuses": {"heart_rate": "granted"}})
+                assert perm.status_code == 404
+                assert await h.db[rh.SESSIONS].find_one({"id": sid}, {"_id": 0}) == before
     run(go())
 
 

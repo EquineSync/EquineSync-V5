@@ -301,12 +301,13 @@ def _project(session: Dict[str, Any], counts: Optional[Dict[str, int]] = None) -
         "segments": segments, "missing_segments": gaps, "sample_counts": counts or {},
         "corrections": list(session.get("corrections") or []), "effective": _effective_times(session),
         "source_permissions": _permissions(session), "confirmed_ride": session.get("confirmed_ride"),
-        "confirmed_ride_out_of_date": _confirmed_out_of_date(session),
+        "corrected_since_confirmed": _corrected_since_confirmed(session),
         "basis": "observation", "proves_ride_occurred": False, "training_record_id": None}
 
 
-def _confirmed_out_of_date(session: Dict[str, Any]) -> bool:
-    """A correction made after the rider confirmed: the confirmed ride shows the times before it."""
+def _corrected_since_confirmed(session: Dict[str, Any]) -> bool:
+    """A correction made after the rider confirmed: the confirmed ride shows the times before it. Only corrections:
+    a late reading or a deletion is not flagged here (a deletion removes its type from the confirmed ride)."""
     confirmed = (session.get("confirmed_ride") or {}).get("confirmed_at")
     return bool(confirmed) and any(c["created_at"] > confirmed for c in session.get("corrections") or [])
 
@@ -703,7 +704,8 @@ async def ride_draft(db, person, session_id: str) -> Dict[str, Any]:
             fields[data_type] = field(summary[data_type], segment_ids=every_segment,
                                       readings=int(counts.get(data_type) or 0),
                                       readings_cut=bool(data.get("truncated")))
-    # The version covers what the rider reads: a correction, a late reading or a permission report changes it.
+    # The version covers the figures the rider reads: a correction or a late reading that changes them changes it.
+    # Permission reports are not confirmed and leave updated_at alone, so they do not.
     version = hashlib.sha256(json.dumps({"updated_at": session.get("updated_at"),
                                          "values": {k: v["value"] for k, v in fields.items()}},
                                         sort_keys=True, default=str).encode()).hexdigest()
@@ -744,6 +746,23 @@ async def confirm_ride(db, person, session_id: str, *, request_id: str, version:
         {"$set": {"confirmed_ride": confirmed, "updated_at": now()}})
     if result.matched_count != 1:
         fail("rider_health_draft_changed", "The ride changed since you read it. Read the draft again.")
+    # A deletion or a revoke that landed during the confirmation wins, as in add_samples: a deletion never changes
+    # updated_at, so the guard above cannot see it. Recheck each copied type now and take back any whose consent is
+    # no longer in force or whose readings in this session are gone.
+    copied = sorted(set(values) & SAMPLE_TYPES)
+    if copied:
+        still = {c["data_type"] for c in await consent_states(db, person["id"]) if c["effective"]}
+        gone = [t for t in copied if t not in still
+                or not await db[SAMPLES].find_one({"user_id": person["id"], "session_id": session_id,
+                                                   "data_type": t}, {"_id": 1})]
+        if gone:
+            await db[SESSIONS].update_one(
+                {"id": session_id, "user_id": person["id"], "confirmed_ride.request_id": request_id},
+                {"$unset": {f"confirmed_ride.values.{t}": "" for t in gone},
+                 "$addToSet": {"confirmed_ride.left_out": {"$each": gone}}})
+            stored = (await own_session(db, person, session_id)).get("confirmed_ride") or {}
+            if stored.get("request_id") == request_id:
+                confirmed = stored
     return {"confirmed_ride": confirmed, "label": CONFIRMED_RIDE_LABEL}
 
 async def delete_data(db, person, *, request_id: str, data_types: List[str]) -> Dict[str, Any]:
