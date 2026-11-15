@@ -283,3 +283,21 @@ def test_the_longest_waiting_claim_shows_even_past_the_first_500_created(client,
                                           "waiting_since": (now - timedelta(hours=1)).isoformat()} for n in range(earlier)])
     items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
     assert len(items) == 500 and items[0]["id"] == target
+
+
+
+def test_an_empty_waiting_since_falls_back_to_created_at_in_the_database_order(client, isolated_app_database,
+                                                                                monkeypatch, step_ups):
+    """500 newer claims whose waiting_since is empty wait from their own (recent) created_at, as pc.waiting_instant
+    reads them, so an older claim that has waited a week still shows first (CodeRabbit on #1530)."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    now = datetime.now(timezone.utc)
+    target = tpc.claim(client).json()["id"]
+    base = db.provider_credentials.find_one({"id": target}, {"_id": 0})
+    db.provider_credentials.update_one({"id": target}, {"$set": {"created_at": (now - timedelta(days=7)).isoformat()}})
+    db.provider_credentials.insert_many([{**base, "id": f"empty-{n}", "license_key": f"empty{n}",
+                                          "created_at": (now - timedelta(hours=1)).isoformat(), "waiting_since": ""}
+                                         for n in range(500)])
+    items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
+    assert len(items) == 500 and items[0]["id"] == target

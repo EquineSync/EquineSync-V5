@@ -174,7 +174,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # parsed instant, where an unreadable time sorts last (after any future one) and never breaks the queue.
             rows = await db[pc.COLLECTION].aggregate([
                 {"$match": {"status": status}},
-                {"$addFields": {"_waiting_from": {"$ifNull": ["$waiting_since", "$created_at"]}}},
+                # waiting_since when it holds a value, else created_at: the fallback pc.waiting_instant makes (a
+                # missing, null or empty waiting_since all fall back).
+                {"$addFields": {"_waiting_from": {"$cond": [{"$gt": ["$waiting_since", ""]}, "$waiting_since",
+                                                            "$created_at"]}}},
                 {"$sort": {"_waiting_from": 1, "created_at": 1}},
                 {"$limit": 500},
                 {"$project": {"_id": 0, "_waiting_from": 0}},
