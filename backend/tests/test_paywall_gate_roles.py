@@ -1,0 +1,245 @@
+"""Payment before access for a self-serve barn owner and trainer (founder's 21m; core/paywall_gate.py).
+
+Founder: "we need to collect payment info before access is granted" (10 Nov 2026); "21m start at 78" (15 Nov 2026).
+Promotion 78 also ends the sign-up review for barns and trainers, so without this a public sign-up in those roles
+would reach the product with no card. The gate that covers self-serve horse owners covers them too, role by role,
+when ``PAYWALL_GATE_ROLES`` names the role. With the setting empty nothing changes: tests/test_paywall_gate.py holds
+that, and it runs with the setting unset.
+
+The real app over a real MongoDB; synthetic people only. Helpers are the horse-owner gate's own.
+"""
+from __future__ import annotations
+
+import pytest
+
+from core import paywall_gate as gate
+from core.billing_workspace import personal_workspace_id
+from test_paywall_gate import PRODUCT, _owner, _paid, _signup, _signup_response
+
+BOTH = "barn_owner,trainer"
+BARN_PLANS = ("starter_barn", "advanced_barn", "elite_barn")
+TRAINER_PLANS = ("trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50")
+
+
+def _switch(monkeypatch, value=BOTH):
+    monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
+    if value is None:
+        monkeypatch.delenv(gate.ROLES_ENV, raising=False)
+    else:
+        monkeypatch.setenv(gate.ROLES_ENV, value)
+
+
+def _barn_owner(**over):
+    return _owner(**{"role": "barn_owner", "subscription_plan_code": "starter_barn", **over})
+
+
+def _trainer(**over):
+    return _owner(**{"role": "trainer", "subscription_plan_code": "trainer_no_lesson", **over})
+
+
+# --- who the gate applies to (pure) -------------------------------------------------------------------------------
+
+_WHO = [
+    # Named in the setting: every plan of the role's own family.
+    *[(f"barn_owner_{plan}", BOTH, _barn_owner(subscription_plan_code=plan), True) for plan in BARN_PLANS],
+    *[(f"trainer_{plan}", BOTH, _trainer(subscription_plan_code=plan), True) for plan in TRAINER_PLANS],
+    # Not named: as before.
+    ("unset_barn_owner", None, _barn_owner(), False),
+    ("unset_trainer", None, _trainer(), False),
+    ("empty_barn_owner", "", _barn_owner(), False),
+    ("only_barn_owner_trainer", "barn_owner", _trainer(), False),
+    ("only_barn_owner_barn_owner", "barn_owner", _barn_owner(), True),
+    ("only_trainer_barn_owner", "trainer", _barn_owner(), False),
+    ("only_trainer_trainer", "trainer", _trainer(), True),
+    # Read as a person would type it.
+    ("typed_loosely_trainer", " Trainer , BARN_OWNER ", _trainer(), True),
+    ("typed_loosely_barn_owner", " Trainer , BARN_OWNER ", _barn_owner(), True),
+    # A name the gate has no plans for covers nobody, and does not stop the names beside it.
+    ("unknown_name_provider", "service_provider,trainer",
+     _owner(role="service_provider", subscription_plan_code="service_provider_premium"), False),
+    ("unknown_name_beside_trainer", "service_provider,trainer", _trainer(), True),
+    ("unknown_name_alone", "everyone", _trainer(), False),
+    # Horse owners are covered whatever the setting says, and only on their own plans.
+    ("owner_with_setting", BOTH, _owner(), True),
+    ("owner_empty_setting", "", _owner(), True),
+    ("owner_on_a_barn_plan", BOTH, _owner(subscription_plan_code="starter_barn"), False),
+    # The same never-gated cases as a horse owner's.
+    ("barn_owner_free_plan", BOTH, _barn_owner(subscription_plan_code="free"), False),     # from before the setting
+    ("barn_owner_trainer_plan", BOTH, _barn_owner(subscription_plan_code="trainer_no_lesson"), False),
+    ("trainer_owner_plan", BOTH, _trainer(subscription_plan_code="individual_owner"), False),
+    ("barn_owner_in_their_barn", BOTH, _barn_owner(barn_id="barn-they-created"), False),   # the barn's rules apply
+    ("trainer_in_a_barn", BOTH, _trainer(barn_id="barn-that-invited-them"), False),
+    ("trainer_invited", BOTH, _trainer(signup_source="invite"), False),
+    ("barn_owner_legacy", BOTH, _barn_owner(signup_source=None), False),
+    ("trainer_no_workspace", BOTH, _trainer(workspace=None), False),
+    ("barn_owner_platform_staff", BOTH, _barn_owner(platform_role="billing_admin"), False),
+    ("trainer_unknown_platform_role", BOTH, _trainer(platform_role="hacker"), True),       # no exemption
+]
+
+
+@pytest.mark.parametrize("switch,user,applies", [row[1:] for row in _WHO], ids=[row[0] for row in _WHO])
+def test_the_setting_names_the_roles_the_gate_also_covers(switch, user, applies, monkeypatch):
+    _switch(monkeypatch, switch)
+    assert gate.applies_to(user) is applies
+
+
+def test_the_off_switch_turns_the_gate_off_for_every_role(monkeypatch):
+    _switch(monkeypatch)
+    monkeypatch.setenv(gate.DISABLE_ENV, "1")
+    assert gate.applies_to(_barn_owner()) is False and gate.applies_to(_trainer()) is False
+    assert gate.refuses_signup_tier("trainer", "free", None) is False
+    assert gate.default_signup_tier("barn_owner", None) == "free"
+
+
+# --- the real app ---------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("role,tier", [("barn_owner", "starter_barn"), ("trainer", "trainer_lesson_15")])
+def test_a_self_serve_barn_owner_or_trainer_pays_before_access(client, isolated_app_database, monkeypatch, role, tier):
+    _switch(monkeypatch)
+    user, headers = _signup(client, role=role, tier=tier)
+    refused = client.get(PRODUCT, headers=headers)
+    assert refused.status_code == 402 and refused.json()["detail"] == gate.DETAIL
+    assert client.post("/api/horses", json={"name": "Hay"}, headers=headers).status_code == 402
+    assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is True
+    # What they need to pay, and to leave, stays open.
+    for path in ("/api/billing/plans", "/api/subscriptions/me", "/api/account/export"):
+        assert client.get(path, headers=headers).status_code != 402, path
+    # The plan chosen at sign-up is the one their own account awaits payment for, with the trial its Checkout
+    # carries: the card is asked for there, and a trial counts as paid. (A trainer's Subscription page shows this as
+    # the pay card; a barn owner's shows the barn plans to choose from, their workspace being the barn they manage.)
+    mine = client.get("/api/subscriptions/me", params={"scope": "own"}, headers=headers).json()
+    assert mine["subscription"] is None and mine["account"]["plan_awaiting_payment"] == tier
+    assert mine["account"]["awaiting_trial_days"] == 14
+    _paid(isolated_app_database, user, status="trialing", plan=tier)
+    assert client.get(PRODUCT, headers=headers).status_code != 402
+    assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is False
+
+
+def test_the_same_sign_ups_are_let_in_while_the_setting_does_not_name_them(client, isolated_app_database, monkeypatch):
+    _switch(monkeypatch, "trainer")
+    _, headers = _signup(client, role="barn_owner", tier="starter_barn")
+    assert client.get(PRODUCT, headers=headers).status_code != 402
+    assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is False
+    _, headers = _signup(client, role="trainer", tier="trainer_no_lesson")
+    assert client.get(PRODUCT, headers=headers).status_code == 402
+
+
+def test_an_unpaid_barn_owner_cannot_create_the_barn_and_a_paid_one_can(client, isolated_app_database, monkeypatch):
+    """Creating a barn puts the person in that barn, where this gate no longer reads them: it must not be a way in."""
+    _switch(monkeypatch)
+    user, headers = _signup(client, role="barn_owner", tier="starter_barn")
+    barn = {"name": "Escape Stables", "facility_type": "boarding"}
+    made = client.post("/api/barn-access/create", json=barn, headers=headers)
+    assert made.status_code == 402 and made.json()["detail"]["code"] == "payment_required", made.text
+    assert isolated_app_database.users.find_one({"id": user["id"]})["barn_id"] == personal_workspace_id(user)
+    _paid(isolated_app_database, user, status="trialing", plan="starter_barn")
+    made = client.post("/api/barn-access/create", json={**barn, "name": "Paid Stables"}, headers=headers)
+    assert made.status_code == 201, made.text
+    assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is False
+
+
+def test_a_trial_that_ended_unpaid_is_refused_again(client, isolated_app_database, monkeypatch):
+    _switch(monkeypatch)
+    user, headers = _signup(client, role="trainer", tier="trainer_no_lesson")
+    _paid(isolated_app_database, user, status="canceled", plan="trainer_no_lesson", pointer=False)
+    assert client.get(PRODUCT, headers=headers).status_code == 402
+
+
+# --- sign-up: a plan of the role's own family, never a free one ---------------------------------------------------
+
+@pytest.mark.parametrize("role,tier", [
+    ("trainer", "free"), ("trainer", "service_provider_free"), ("trainer", "starter_barn"),
+    ("trainer", "individual_owner"), ("trainer", "trainer_provider"),
+    ("barn_owner", "free"), ("barn_owner", "trainer_no_lesson"), ("barn_owner", "private_owner_plus"),
+    ("barn_owner", "barn_facility"),
+])
+def test_a_covered_role_cannot_sign_up_on_a_free_or_another_roles_plan(client, isolated_app_database, monkeypatch,
+                                                                       role, tier):
+    _switch(monkeypatch)
+    r = _signup_response(client, role=role, tier=tier)
+    assert r.status_code == 422 and r.json()["detail"] == gate.signup_detail(role), r.text
+    assert isolated_app_database.users.count_documents({"role": role}) == 0
+
+
+@pytest.mark.parametrize("role,plans", [("barn_owner", BARN_PLANS), ("trainer", TRAINER_PLANS)])
+def test_a_covered_role_signs_up_on_any_plan_of_its_own(client, isolated_app_database, monkeypatch, role, plans):
+    _switch(monkeypatch)
+    for tier in plans:
+        user, _ = _signup(client, role=role, tier=tier)
+        row = isolated_app_database.users.find_one({"id": user["id"]})
+        assert (row["subscription_plan_code"], row["subscription_status"]) == (tier, "pending_payment")
+
+
+@pytest.mark.parametrize("role,default", [("barn_owner", "starter_barn"), ("trainer", "trainer_no_lesson")])
+def test_a_covered_role_that_names_no_plan_gets_the_pages_default_and_pays_before_access(
+        client, isolated_app_database, monkeypatch, role, default):
+    _switch(monkeypatch)
+    user, headers = _signup(client, role=role, tier=None)
+    row = isolated_app_database.users.find_one({"id": user["id"]})
+    assert (row["subscription_plan_code"], row["subscription_status"]) == (default, "pending_payment")
+    assert client.get(PRODUCT, headers=headers).status_code == 402
+
+
+def test_sign_up_is_as_before_for_a_role_the_setting_does_not_name(client, isolated_app_database, monkeypatch):
+    _switch(monkeypatch, None)
+    for role in ("barn_owner", "trainer"):
+        user, headers = _signup(client, role=role, tier=None)
+        assert isolated_app_database.users.find_one({"id": user["id"]})["subscription_plan_code"] == "free"
+        assert _signup_response(client, role=role, tier="free").status_code == 200
+        assert client.get(PRODUCT, headers=headers).status_code != 402
+
+
+def test_the_sign_up_rules_role_by_role(monkeypatch):
+    _switch(monkeypatch)
+    for role, plans, default in (("barn_owner", BARN_PLANS, "starter_barn"),
+                                 ("trainer", TRAINER_PLANS, "trainer_no_lesson")):
+        assert all(gate.refuses_signup_tier(role, plan, None) is False for plan in plans)
+        assert gate.refuses_signup_tier(role, "free", None) is True
+        assert gate.refuses_signup_tier(role, " FREE ", None) is True
+        assert gate.default_signup_tier(role, None) == default
+        assert default in plans
+    # A horse owner's rules are untouched, a limited trial included.
+    assert gate.refuses_signup_tier("horse_owner", "free", "limited_trial_prospective_owner") is False
+    assert gate.default_signup_tier("horse_owner", "limited_trial_prospective_owner") == "free"
+    assert gate.default_signup_tier("horse_owner", None) == gate.DEFAULT_OWNER_PLAN
+    # Roles the gate has no plans for.
+    for role in ("rider", "parent", "service_provider"):
+        assert gate.refuses_signup_tier(role, "free", None) is False and gate.default_signup_tier(role, None) == "free"
+    _switch(monkeypatch, None)
+    assert gate.refuses_signup_tier("trainer", "free", None) is False
+    assert gate.default_signup_tier("barn_owner", None) == "free"
+
+
+def test_the_refusal_names_the_kind_of_plan_to_choose():
+    """One code for the app; the sentence says which plans, and promises no trial (an earlier plan means none)."""
+    assert gate.signup_detail("horse_owner") == gate.SIGNUP_DETAIL
+    assert gate.signup_detail("barn_owner") == {
+        "code": "plan_required", "message": "Choose a barn plan to create your account."}
+    assert gate.signup_detail(" Trainer ") == {
+        "code": "plan_required", "message": "Choose a trainer plan to create your account."}
+    assert gate.signup_detail("rider") == gate.SIGNUP_DETAIL and gate.signup_detail(None) == gate.SIGNUP_DETAIL
+    for role in ("horse_owner", "barn_owner", "trainer"):
+        assert "trial" not in gate.signup_detail(role)["message"].lower()
+
+
+# --- checkout: paying stays open, the free plan is not a way round ------------------------------------------------
+
+@pytest.mark.parametrize("role,tier", [("barn_owner", "starter_barn"), ("trainer", "trainer_no_lesson")])
+def test_checkout_never_finalizes_free_for_a_covered_role(client, isolated_app_database, monkeypatch, role, tier):
+    _switch(monkeypatch)
+    user, headers = _signup(client, role=role, tier=tier)
+    body = {"billing_cycle": "monthly", "origin_url": "http://localhost:3000"}
+    paid = client.post("/api/subscriptions/checkout", headers=headers, json={**body, "plan_tier_code": tier})
+    assert paid.status_code != 402, paid.text   # Stripe is not configured here; the gate never answers
+    free = client.post("/api/subscriptions/checkout", headers=headers, json={**body, "plan_tier_code": "free"})
+    assert free.status_code == 422 and free.json()["detail"] == gate.signup_detail(role), free.text
+    assert isolated_app_database.subscriptions.count_documents({"barn_id": personal_workspace_id(user)}) == 0
+    assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is True
+
+
+def test_checkout_still_finalizes_free_for_a_role_the_setting_does_not_name(client, isolated_app_database, monkeypatch):
+    _switch(monkeypatch, None)
+    user, headers = _signup(client, role="trainer", tier="trainer_no_lesson")
+    free = client.post("/api/subscriptions/checkout", headers=headers,
+                       json={"billing_cycle": "monthly", "origin_url": "http://localhost:3000", "plan_tier_code": "free"})
+    assert free.status_code == 200 and free.json()["url"] is None, free.text

@@ -1,4 +1,4 @@
-"""Payment before access for a self-serve horse owner.
+"""Payment before access for a self-serve horse owner, and for the roles ``PAYWALL_GATE_ROLES`` names.
 
 Founder, 10 Nov 2026: "we need to collect payment info before access is granted". A horse owner who signed up on
 the public sign-up page onto a paid owner plan, in their own private workspace, reaches the product only once that
@@ -28,6 +28,16 @@ Never gated: platform roles (with or without a privileged session), barn staff, 
 is no longer their own workspace, parents and guardians, limited trials, riders, providers, trainers and facility
 owners, and legacy accounts with no sign-up source.
 
+Barn owners and trainers (founder's 21m: "21m start at 78", 15 Nov 2026). Promotion 78 ends the sign-up review for
+barns and trainers, so a public sign-up in those roles would reach the product with no card. ``PAYWALL_GATE_ROLES``
+(a comma-separated list; today ``barn_owner`` and ``trainer`` mean something) puts a role under this same gate, on
+the plans of its own family (``ROLE_PLANS``): the sign-up records one of them, never a free one, and the account
+reaches the product once a paid plan is in force on its own workspace. A barn owner buys the barn plan there before
+the barn exists (core/barn_plan.py moves it to the barn they then create); once they are in a barn this gate no
+longer reads them and the barn's own rules apply, which is why an unpaid one may not create it. Empty, the setting
+changes nothing: those roles are in the never-gated list below, and accounts made before it was set keep the plan
+they were recorded on. A name with no plans here (a typing mistake, a role not built yet) covers nobody.
+
 Emergency off switch: ``PAYWALL_GATE_DISABLED=1`` stops every refusal this gate makes (no 402, /auth/me reports
 ``payment_required: false``, a "free" sign-up and checkout are allowed again), so a wrong refusal never needs a code
 change to undo. It does not bring back the app's old redirect of a ``pending_payment`` user row to billing: that row is
@@ -36,7 +46,7 @@ never updated after checkout, so the redirect sent paying owners to billing at e
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, FrozenSet, Mapping, Optional
 
 from core.billing_provisioning import PLAN_CATALOG
 from core.billing_workspace import personal_workspace_id
@@ -46,6 +56,7 @@ from core.entitlements import normalize_subscription_status
 from core.store_subscriptions import is_active
 
 DISABLE_ENV = "PAYWALL_GATE_DISABLED"
+ROLES_ENV = "PAYWALL_GATE_ROLES"
 STATUS_CODE = 402
 # No promise of a free trial here: an account that has had a subscription before gets none (trial_days_for), and
 # these words reach every refused request. The pay button says what its own Checkout carries.
@@ -57,6 +68,16 @@ DETAIL = {"code": "payment_required", "message": "Add a payment method to start 
 # on the user row, and a "free" subscription never counts as paid, so they stay gated.
 GATED_PLANS = frozenset({"individual_owner", "private_owner_plus"})
 DEFAULT_OWNER_PLAN = "individual_owner"   # the sign-up page's recommended owner plan (Signup.jsx ROLE_TO_PLAN)
+OWNER_ROLE = "horse_owner"
+# Each role this gate can cover, with the paid plans of its own family: the only plans its public sign-up may record,
+# and the only ones it is gated on. Horse owners are always covered; another role only while PAYWALL_GATE_ROLES names
+# it. The default is the sign-up page's recommended plan for the role (Signup.jsx ROLE_TO_PLAN).
+ROLE_PLANS: Dict[str, FrozenSet[str]] = {
+    OWNER_ROLE: GATED_PLANS,
+    "barn_owner": frozenset({"starter_barn", "advanced_barn", "elite_barn"}),
+    "trainer": frozenset({"trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50"}),
+}
+DEFAULT_PLANS = {OWNER_ROLE: DEFAULT_OWNER_PLAN, "barn_owner": "starter_barn", "trainer": "trainer_no_lesson"}
 # A plan with no price and no Stripe product (as routes/subscriptions.py's LOCAL_FREE_TIERS reads the catalog).
 FREE_PLANS = frozenset(
     tier["tier_code"] for tier in PLAN_CATALOG
@@ -78,6 +99,11 @@ _SCAN = 500   # payments or ledger facts read per workspace; a self-serve owner 
 COMP_PROVIDER = "comped"   # core.comped_plans.PROVIDER (not imported: that module reaches core.tenancy)
 SIGNUP_DETAIL = {"code": "plan_required",
                  "message": "Choose an owner plan to create your account. The free plan is for owners a barn invites."}
+# The same refusal for the other roles: one code for the app, and the kind of plan to choose. No promise of a trial.
+_SIGNUP_DETAILS = {
+    "barn_owner": {"code": "plan_required", "message": "Choose a barn plan to create your account."},
+    "trainer": {"code": "plan_required", "message": "Choose a trainer plan to create your account."},
+}
 # Stripe keeps a subscription past_due for weeks after a failed charge, the trial's first charge included, so past_due
 # counts as paid only for a workspace that was once charged.
 
@@ -87,18 +113,44 @@ def disabled(env: Optional[Mapping[str, str]] = None) -> bool:
     return value in ("1", "true", "yes", "on")
 
 
+def _role(role: Optional[str]) -> str:
+    return (role or "").strip().lower()
+
+
+def switched_roles(env: Optional[Mapping[str, str]] = None) -> FrozenSet[str]:
+    """The roles PAYWALL_GATE_ROLES puts under the gate beside horse owners. Only a role with plans here counts."""
+    raw = (env if env is not None else os.environ).get(ROLES_ENV) or ""
+    return frozenset(name for name in (_role(part) for part in raw.split(","))
+                     if name in ROLE_PLANS and name != OWNER_ROLE)
+
+
+def gated_plans_for(role: Optional[str]) -> FrozenSet[str]:
+    """The plans this role is gated on now: its own family's when the gate covers the role, else none."""
+    name = _role(role)
+    if disabled() or not (name == OWNER_ROLE or name in switched_roles()):
+        return frozenset()
+    return ROLE_PLANS.get(name, frozenset())
+
+
+def signup_detail(role: Optional[str]) -> Dict[str, str]:
+    """The plan_required refusal in the words for this role's plans."""
+    return dict(_SIGNUP_DETAILS.get(_role(role), SIGNUP_DETAIL))
+
+
 def applies_to(user: Optional[Dict[str, Any]]) -> bool:
-    """Whether this account is a self-serve horse owner on a paid owner plan in their own workspace. Pure: no reads."""
-    if not user or disabled():
+    """Whether this account is a self-serve sign-up in a role the gate covers, on a paid plan of that role's family,
+    in their own workspace. Pure: no reads."""
+    if not user:
         return False
-    if (user.get("role") or "").strip().lower() != "horse_owner":
+    plans = gated_plans_for(user.get("role"))
+    if not plans:
         return False
     if user.get("signup_source") != "marketplace" or user.get("workspace") != "private":
         return False
     if not user.get("id") or user.get("barn_id") != personal_workspace_id(user):
         return False
     plan = (user.get("subscription_plan_code") or user.get("membership_tier") or "").strip().lower()
-    if plan not in GATED_PLANS or is_limited_trial_account(user):
+    if plan not in plans or is_limited_trial_account(user):
         return False
     # Platform staff are never gated, with or without a privileged session: without one, the route's own refusal
     # (no_session, step_up_required) must reach the app, not a 402 that sends an operator to billing.
@@ -106,23 +158,24 @@ def applies_to(user: Optional[Dict[str, Any]]) -> bool:
 
 
 def refuses_signup_tier(role: Optional[str], tier: Optional[str], enrollment_path: Optional[str]) -> bool:
-    """A public horse-owner sign-up naming any plan but a gated owner plan: "free" (ruling (b)), or another role's or a
-    legacy tier, which this gate would not cover. A limited trial keeps its own plan."""
-    if disabled() or (role or "").strip().lower() != "horse_owner":
+    """A public sign-up, in a role the gate covers, naming any plan but one of that role's own: "free" (ruling (b)), or
+    another role's or a legacy tier, which this gate would not cover. A limited trial keeps its own plan."""
+    plans = gated_plans_for(role)
+    if not plans or (tier or "").strip().lower() in plans:
         return False
-    if (tier or "").strip().lower() in GATED_PLANS:
-        return False
-    return not is_limited_trial_path(enrollment_path, "horse_owner")
+    return not is_limited_trial_path(enrollment_path, _role(role))
 
 
 def default_signup_tier(role: Optional[str], enrollment_path: Optional[str]) -> str:
     """The plan recorded for a public sign-up that names none. Lead's ruling, 10 Nov 2026: only an invitation (an
     invited owner, or an account a trainer or barn makes, none of which come through /auth/signup) lands on the $0
     plan, so a self-serve horse owner who names no plan is put on the owner plan and gated until they pay. A limited
-    trial keeps "free", and with the gate off this is the server's old default."""
-    if disabled() or (role or "").strip().lower() != "horse_owner" or is_limited_trial_path(enrollment_path, "horse_owner"):
+    trial keeps "free", and with the gate off this is the server's old default. The same for each role the gate
+    covers, with that role's default plan."""
+    name = _role(role)
+    if not gated_plans_for(name) or is_limited_trial_path(enrollment_path, name):
         return "free"
-    return DEFAULT_OWNER_PLAN
+    return DEFAULT_PLANS[name]
 
 
 async def _in_force_status(db, workspace_id: str) -> Optional[str]:
