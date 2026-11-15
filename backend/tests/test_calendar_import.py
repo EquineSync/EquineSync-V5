@@ -420,6 +420,14 @@ def test_until_on_the_clocks_back_night_keeps_the_repeated_hours_lesson(client, 
     assert row["weekly"]["ends_on"] == "2099-11-01"
 
 
+def test_a_long_running_series_is_checked_on_the_weeks_still_to_come(client, db):
+    # Begun in 2005, when Mexico City and Chicago changed clocks together; Mexico City stopped in 2022, so its 17:00 is
+    # now 18:00 in Chicago from March to November. A check on DTSTART's first year would pass it.
+    row = one(client, cal(ev("u1", "Bea Smith lesson", "x", "DTSTART;TZID=America/Mexico_City:20050105T170000",
+                             "RRULE:FREQ=WEEKLY")))
+    assert row["status"] == "held" and "moves when the clocks change" in row["reasons"][0]
+
+
 def test_a_multi_day_series_with_one_day_moved_by_the_clocks_is_held(client, db):
     # Mondays and Sundays at 17:00 UTC: Monday 2 Mar is 11:00 in Chicago, Sunday 8 Mar (clocks forward) is 12:00.
     row = rows(client, cal(ev("u1", "Bea Smith lesson", "20990302T170000Z",

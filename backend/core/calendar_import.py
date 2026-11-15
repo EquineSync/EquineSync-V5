@@ -540,7 +540,7 @@ def _rows_for(event: Dict[str, Any], ctx: Dict[str, Any], existing: Dict[str, An
             return [_row(_key(uid, None), uid, STANDING, HELD, [problem], **when)]
         if until is not None and until < today:
             return [_row(_key(uid, None), uid, STANDING, SKIPPED, ["This repeating lesson has already ended."], **when)]
-        if not _keeps_barn_time(start, local, zone, until, weekdays):
+        if not _keeps_barn_time(start, local, zone, until, weekdays, today):
             return [_row(_key(uid, None), uid, STANDING, HELD,
                          ["Its time at the barn moves when the clocks change (the calendar sets it in another time zone). "
                           "Set it in the barn's time zone and import it again."], **when)]
@@ -564,14 +564,16 @@ def _rows_for(event: Dict[str, Any], ctx: Dict[str, Any], existing: Dict[str, An
 
 
 def _keeps_barn_time(start: datetime, local: datetime, zone: ZoneInfo, until: Optional[date],
-                     weekdays: List[int]) -> bool:
-    """A weekly series keeps one weekday and time at the barn for every lesson across a year (each lesson at its own
-    zone's wall clock, as RFC 5545 repeats it). A series set in UTC, or in a zone whose clocks change on other dates,
-    doesn't. Every day of the series is checked, from DTSTART to its last lesson: clocks change on any weekday."""
+                     weekdays: List[int], today: date) -> bool:
+    """A weekly series keeps the weekday and time it had at the barn on DTSTART for every lesson of the year the hold
+    starts with (each lesson at its own zone's wall clock, as RFC 5545 repeats it). A series set in UTC, in a zone whose
+    clocks change on other dates, or begun years ago under rules that have since changed, doesn't. Every day of the
+    series is checked, from the later of DTSTART and today to its last lesson: clocks change on any weekday."""
     wall = start.replace(tzinfo=None)
     shift = (local.date() - start.date()).days
     own = {(w - shift) % 7 for w in weekdays}   # the series' days in its own zone
-    for offset in range(0, 371):
+    first = max(0, (today - timedelta(days=shift) - wall.date()).days)   # the lessons the hold will hold, not 2005's
+    for offset in range(first, first + 371):
         day = wall + timedelta(days=offset)
         if day.weekday() not in own:
             continue
