@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from pymongo.errors import DuplicateKeyError
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from core import field_reliability as _fr
 from pydantic import BaseModel, EmailStr, Field, FiniteFloat
@@ -76,9 +76,11 @@ class RiderIn(BaseModel):
 
 
 class RiderAgeIn(BaseModel):
-    """F-25-1: record or correct a rider's age or date of birth."""
+    """F-25-1: record or correct a rider's age or date of birth. A correction (an age already on record) needs a
+    reason (founder answer 23; core/barn_age_corrections)."""
     age: Optional[int] = None
     birthdate: Optional[str] = None
+    reason: Optional[str] = Field(None, max_length=500)
 
 
 class RiderAccountIn(BaseModel):
@@ -420,27 +422,62 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return [{**r, "needs_age": rider_access.rider_needs_age(r)} for r in rows]
 
     @router.put("/riders/{rider_id}/age")
-    async def set_rider_age(rider_id: str, body: RiderAgeIn, user=Depends(get_current_user)):
+    async def set_rider_age(rider_id: str, body: RiderAgeIn, request: Request, user=Depends(get_current_user)):
         """Record or correct a rider's age or date of birth (F-25-1). Staff
         only. If the rider turns out to be a minor, a paying-account link is
-        removed: a minor is reached through a verified guardian."""
+        removed: a minor is reached through a verified guardian.
+
+        A correction (founder answer 23; core/barn_age_corrections): a reason, a trainer only for riders in their
+        programs, a required audit row with the old and new age and date before the change, and the guardians of a
+        minor told after the response."""
         if user.get("role") not in rider_access.RIDER_MANAGE_ROLES:
             raise HTTPException(403, "Only barn staff can edit rider records")
         rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
         if not rider:
             raise HTTPException(404, "Rider not found")
+        from core import barn_age_corrections as corrections
         from core.finance_editor_commands import assert_source_record, proven_update
         assert_source_record("riders", rider)
         status = rider_access.minor_status_for_rider_fields(body.age, body.birthdate)
         if status == "unknown":
             raise HTTPException(422, "Enter a valid age or date of birth")
+        reason = corrections.reason_for(rider, body.reason)
+        await corrections.refuse_if_not_theirs(db, user, rider)
         update = {"age": body.age, "birthdate": body.birthdate, "minor_status": status}
         if status != "adult" and rider.get("account_user_id"):
             update["account_user_id"] = None
-        changed = await db.riders.update_one({**barn_filter(user, {"id": rider_id}), **{key: rider[key] if key in rider else {"$exists": False} for key in ("age", "birthdate", "minor_status", "account_user_id")}}, proven_update({"$set": update}))
-        if changed.matched_count != 1: raise HTTPException(409, "Rider identity changed; review the current record.")
-        await audit.record(action="rider.age_recorded", user=user, resource_type="rider", resource_id=rider_id,
-                           metadata={"minor_status": status, "account_unlinked": "account_user_id" in update})
+        guard = {**barn_filter(user, {"id": rider_id}), **{key: rider[key] if key in rider else {"$exists": False}
+                                                           for key in ("age", "birthdate", "minor_status", "account_user_id")}}
+
+        async def write():
+            changed = await db.riders.update_one(guard, proven_update({"$set": update}))
+            if changed.matched_count != 1:
+                raise HTTPException(409, "Rider identity changed; review the current record.")
+
+        if reason is None:
+            await write()
+            await audit.record(action="rider.age_recorded", user=user, resource_type="rider", resource_id=rider_id,
+                               metadata={"minor_status": status, "account_unlinked": "account_user_id" in update})
+        else:
+            old_status = rider.get("minor_status")
+            async with audit.required_action(
+                    action=corrections.AUDIT_ACTION, user=user, request=request, resource_type="rider",
+                    resource_id=rider_id,
+                    metadata={"old_age": rider.get("age"), "old_birthdate": rider.get("birthdate"),
+                              "old_minor_status": old_status, "new_age": body.age, "new_birthdate": body.birthdate,
+                              "new_minor_status": status, "reason": reason,
+                              "account_unlinked": "account_user_id" in update}):
+                await write()
+            if corrections.is_minor(old_status) or corrections.is_minor(status):
+                async def tell():
+                    try:
+                        guardians = await corrections.guardians_for_rider(db, {**rider, **update})
+                        await corrections.tell_guardians(db, {**rider, **update}, guardians, new_status=status,
+                                                         corrected_by=user)
+                    except Exception:
+                        import logging
+                        logging.getLogger(__name__).exception("rider age correction: guardians of %s not told", rider_id)
+                corrections.spawn(tell())
         from core import hlc_notices
         from core.minor_communication import _RIDER_USER_FIELDS
         await hlc_notices.an_age_was_recorded(db, user_ids=[rider.get(field) for field in _RIDER_USER_FIELDS])

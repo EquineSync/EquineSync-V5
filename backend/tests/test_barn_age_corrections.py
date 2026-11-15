@@ -1,0 +1,130 @@
+"""Founder answer 23 (14 Nov 2026: "23 correct. Barn owner/ managers and Trainers may fix typos for profiles within
+their barns or programs"), lead's rulings 15 Nov: correcting a rider's age (core/barn_age_corrections) needs a reason,
+is audited with the old and new age before the change, is limited for a trainer to riders in their programs, and tells
+a minor's guardians. Recording a missing age is unchanged. The real app over a real MongoDB; sent as the screen and the
+API send it (PUT /api/riders/{id}/age)."""
+from __future__ import annotations
+
+import pytest
+
+from core import barn_age_corrections as corrections
+from core import trainer_clients
+from test_c103_minor_owner_writes import BARN, _headers, _person, _seed
+
+MANAGER = _headers("manager", "barn_manager")
+REASON = "Typed the wrong year at intake"
+
+
+def _world(db, client):
+    _seed(db, client)   # C103: student profile stu_minor (13-17) with guardian "guardian" linked and standing
+    db.users.insert_many([_person("trainer_a", "trainer", minor_status="adult"),
+                          _person("trainer_b", "trainer", minor_status="adult")])
+    db.riders.insert_many([
+        {"id": "rider-minor", "barn_id": BARN, "full_name": "Minor Rider", "student_profile_id": "stu_minor",
+         "birthdate": "2011-05-01", "minor_status": "minor_13_to_17", "trainer_id": "trainer_a",
+         "created_at": "2026-09-01T00:00:00+00:00"},
+        {"id": "rider-adult", "barn_id": BARN, "full_name": "Adult Rider", "age": 40, "minor_status": "adult",
+         "account_user_id": "adult", "created_at": "2026-09-01T00:00:00+00:00"},
+        {"id": "rider-noage", "barn_id": BARN, "full_name": "No Age Rider", "created_at": "2026-09-01T00:00:00+00:00"},
+    ])
+
+
+def _put(client, rider_id, headers=MANAGER, **body):
+    return client.put(f"/api/riders/{rider_id}/age", headers=headers, json=body)
+
+
+def _audit(db, rider_id):
+    return list(db.audit_log.find({"resource_id": rider_id, "action": {"$regex": "^rider.age_corrected"}}, {"_id": 0}))
+
+
+def _told(db, user_id, *, expect=0):
+    """The notices written for this guardian; they are written after the response, so wait (at most 3 s) for the
+    expected number."""
+    import time
+    for _ in range(30):
+        rows = list(db.notifications.find({"user_id": user_id, "event_type": corrections.AUDIT_ACTION}, {"_id": 0}))
+        if len(rows) >= expect:
+            return rows
+        time.sleep(0.1)
+    return rows
+
+
+def test_a_correction_needs_a_reason_and_is_audited_with_the_old_and_new_age_before_it_changes(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db, client)
+    refused = _put(client, "rider-adult", age=41)
+    assert (refused.status_code, refused.json()["detail"]) == (422, corrections.REASON_MISSING)
+    assert db.riders.find_one({"id": "rider-adult"})["age"] == 40
+    done = _put(client, "rider-adult", age=41, reason=REASON)
+    assert done.status_code == 200, done.text
+    assert db.riders.find_one({"id": "rider-adult"})["age"] == 41
+    rows = {r["metadata"]["phase"]: r for r in _audit(db, "rider-adult")}
+    assert set(rows) == {"intent", "outcome"} and rows["outcome"]["outcome"] == "success"
+    meta = rows["intent"]["metadata"]
+    assert (meta["old_age"], meta["new_age"], meta["old_minor_status"], meta["new_minor_status"], meta["reason"]) == (
+        40, 41, "adult", "adult", REASON)
+    assert rows["intent"]["actor_user_id"] == "manager"
+    import time
+    time.sleep(0.5)                              # time for a notice that should not come
+    assert _told(db, "guardian") == []          # an adult before and after: no guardian notice
+
+
+def test_recording_a_missing_age_needs_no_reason_and_any_trainer_may_record_it(client, isolated_app_database):
+    """Unchanged: the missing-ages prompt sends only the date, and trainers are asked to record the barn's riders."""
+    db = isolated_app_database
+    _world(db, client)
+    saved = _put(client, "rider-noage", headers=_headers("trainer_b", "trainer"), birthdate="1990-01-01")
+    assert saved.status_code == 200, saved.text
+    assert db.riders.find_one({"id": "rider-noage"})["minor_status"] == "adult"
+    assert _audit(db, "rider-noage") == []
+    assert db.audit_log.find_one({"action": "rider.age_recorded", "resource_id": "rider-noage"})
+
+
+def test_a_trainer_corrects_only_riders_in_their_programs(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db, client)
+    outsider = _put(client, "rider-adult", headers=_headers("trainer_b", "trainer"), age=41, reason=REASON)
+    assert (outsider.status_code, outsider.json()["detail"]) == (403, corrections.TRAINER_REFUSED)
+    assert db.riders.find_one({"id": "rider-adult"})["age"] == 40 and _audit(db, "rider-adult") == []
+    # Their current trainer: allowed.
+    assert _put(client, "rider-minor", headers=_headers("trainer_a", "trainer"), birthdate="2011-06-01",
+                reason=REASON).status_code == 200
+    # An active trainer-client link with the rider's account: allowed.
+    db[trainer_clients.LINKS].insert_one({"id": "tcl-1", "barn_id": BARN, "trainer_user_id": "trainer_b",
+                                          "client_user_id": "adult", "state": trainer_clients.ACTIVE, "live": True})
+    assert _put(client, "rider-adult", headers=_headers("trainer_b", "trainer"), age=41, reason=REASON).status_code == 200
+    # An ended link does not count.
+    db[trainer_clients.LINKS].update_one({"id": "tcl-1"}, {"$set": {"state": trainer_clients.ENDED, "live": False}})
+    assert _put(client, "rider-adult", headers=_headers("trainer_b", "trainer"), age=42, reason=REASON).status_code == 403
+
+
+@pytest.mark.parametrize("new_birthdate, band", [("2012-05-01", "13 to 17"), ("2000-05-01", "18 or over")])
+def test_a_minors_guardian_is_told_with_no_link_and_never_the_old_date(client, isolated_app_database, new_birthdate, band):
+    """Crossing to 18 or over stays allowed for barn management with the reason, audit and notice until the founder
+    answers 23-1 (lead, 15 Nov 2026)."""
+    db = isolated_app_database
+    _world(db, client)
+    done = _put(client, "rider-minor", birthdate=new_birthdate, reason=REASON)
+    assert done.status_code == 200, done.text
+    [notice] = _told(db, "guardian", expect=1)
+    assert notice["title"] == "Minor Rider's age was corrected"
+    assert notice["summary"] == f"The barn corrected the age on Minor Rider's rider record. Minor Rider is now recorded as {band}."
+    assert "2011" not in notice["summary"] and notice["task_id"] is None
+    assert not any(key in notice for key in ("url", "link", "href"))
+
+
+def test_a_correction_racing_another_change_is_refused_and_its_intent_says_so(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _world(db, client)
+    from core import finance_editor_commands
+    real = finance_editor_commands.proven_update
+
+    def moved(update):
+        db.riders.update_one({"id": "rider-adult"}, {"$set": {"age": 39}})   # someone else changed it meanwhile
+        return real(update)
+    monkeypatch.setattr(finance_editor_commands, "proven_update", moved)
+    r = _put(client, "rider-adult", age=41, reason=REASON)
+    assert r.status_code == 409, r.text
+    assert db.riders.find_one({"id": "rider-adult"})["age"] == 39
+    rows = {x["metadata"]["phase"]: x for x in _audit(db, "rider-adult")}
+    assert rows["outcome"]["outcome"] == "refused"
