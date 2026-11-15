@@ -624,8 +624,18 @@ async def process_event(db, event: dict) -> tuple[int, dict]:
                     {"stripe_subscription_id": plan_id}, {"_id": 0, "barn_id": 1}) if plan_id else None
                 from routes.subscriptions import _stripe_plan_in_force
                 if landed and await _stripe_plan_in_force(db, landed.get("barn_id")):
+                    # Also the session the barn's creator opened on their own workspace for a barn plan, before the
+                    # barn existed: it is remembered there, not for the barn (the lead's money review, 15 Nov 2026).
+                    from core import barn_plan
+                    try:
+                        creator_account = await _creators_own_account(db, landed.get("barn_id"))
+                    except Exception:
+                        # A failed lookup must not cost the barn's own sessions their expiry (independent review).
+                        logger.exception("billing_events: the creator of the account of event %s could not be read", event_id)
+                        creator_account = None
                     await checkout_in_flight.expire_others(
-                        db, stripe_client, account_ids=[landed.get("barn_id")], keep=completed.get("id"))
+                        db, stripe_client, account_ids=[landed.get("barn_id")], keep=completed.get("id"),
+                        creator_account=creator_account, creator_tiers=barn_plan.BARN_TIERS)
             except Exception:
                 logger.exception("billing_events: other checkouts of the account of event %s could not be expired", event_id)
     await _finalize(db, event_id, STATUS_OK, summary=_summary(event_type, *summary_parts), barn_id=barn_id)
@@ -1027,6 +1037,18 @@ async def _h_checkout_session_completed(db, event):
     )
     await sync_account_subscription_records(db, sub_doc)
     return barn_id, ("checkout_created", stripe_subscription_id)
+
+
+async def _creators_own_account(db, barn_id) -> Optional[str]:
+    """The own workspace of the person who created this barn by sign-up (core.barn_joining.create_own_barn), or None
+    for any other account: a barn made another way, or a person's own workspace."""
+    from core import barn_plan
+    from core.billing_workspace import personal_workspace_id
+    if not isinstance(barn_id, str) or not barn_id:
+        return None
+    barn = await db.barns.find_one({"id": barn_id, "source": barn_plan.BARN_SOURCE}, {"_id": 0, "created_by": 1})
+    creator = (barn or {}).get("created_by")
+    return personal_workspace_id({"id": creator}) if isinstance(creator, str) and creator else None
 
 
 async def _h_subscription_created(db, event):

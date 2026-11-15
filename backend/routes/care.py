@@ -226,6 +226,32 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if cur in _MED_LOG_TERMINAL_STATUSES and nxt != "voided":
             raise HTTPException(422, "Terminal medication logs cannot return to active status")
 
+    _MED_LOG_GIVEN = frozenset({"given", "completed"})
+
+    async def _meet_the_dose_hold(user, barn_id: str, horse_ids, status: str, before: Optional[str] = None, *,
+                                  queued_at: Optional[str] = None, scheduled_time: Optional[str] = None) -> None:
+        """C65 (the lead, 15 Nov 2026): recording a dose given here meets the urgent-instruction hold as marking its
+        task done would, on the log's own horse (the medication's, stamped by the server, so exact). Only a dose
+        that becomes given or completed; a log already given, a dose not given and a void are never held. A queued
+        write's queue time is the device time, judged against the dose's scheduled time as a task's window is. These
+        routes are kept, and held, until a later PR retires them (the lead: not before promotion 78)."""
+        if status not in _MED_LOG_GIVEN or str(before or "").strip().lower() in _MED_LOG_GIVEN:
+            return   # the stored status as _validate_med_log_status reads it: a held queued dose keeps " Given"
+        ids = [h for h in dict.fromkeys(horse_ids or []) if isinstance(h, str) and h]
+        if not ids:
+            return
+        from core import care_instruction_reviews
+        from core.quick_add_commands import refusal_writes_nothing
+        async with refusal_writes_nothing():   # a refusal here writes no log
+            try:
+                await care_instruction_reviews.require_reviewed(
+                    db, user, barn_id, ids, "done", queued_at, {"scheduled_at": scheduled_time} if queued_at else None)
+            except HTTPException as refusal:   # a dose, not a task: the same hold in words true of a dose
+                detail = refusal.detail if isinstance(refusal.detail, dict) else {}
+                if refusal.status_code == 409 and detail.get("code") == "instruction_review_required":
+                    raise HTTPException(409, {**detail, "message": care_instruction_reviews.DOSE_HOLD_MESSAGE}) from None
+                raise
+
     def _require_med_log_amender(user, existing_log: Dict) -> None:
         """C59: the person who logged the dose, within 24 hours of logging it, or barn management at any time."""
         dose_corrections.require_corrector(user, recorded_by=existing_log.get("completed_by"),
@@ -642,6 +668,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if voided:
                 raise HTTPException(409, {"code": "medication_log_slot_voided", "voided_log_id": voided["id"],
                                           "message": "This dose was voided after your note was queued; it was not recorded again."})
+        await _meet_the_dose_hold(user, med["barn_id"], [med.get("horse_id")], _validate_med_log_status(body.status),
+                                  queued_at=body.queued_at if queued else None, scheduled_time=body.scheduled_time)
         conflict = await _classify_medication_log_conflict(
             barn_id=med["barn_id"],
             medication_id=body.medication_id,
@@ -754,6 +782,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if "status" in incoming:
             status = _validate_med_log_status(incoming["status"])
             _validate_med_log_transition(existing.get("status"), status)
+            await _meet_the_dose_hold(user, med["barn_id"], [existing.get("horse_id"), med.get("horse_id")], status,
+                                      existing.get("status"))
             updates["status"] = status
         if updates.get("status", existing.get("status")) == "voided":  # a voided log holds no dose, whatever else changed
             updates.pop(MED_OCCURRENCE_FIELD, None)
