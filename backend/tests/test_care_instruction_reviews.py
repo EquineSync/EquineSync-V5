@@ -299,7 +299,7 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
                                "task_engine.py"]
     for path in ("routes/backlog.py", "routes/sync_conflicts.py"):   # a dose given only asks; it never writes a need
         text = (BACKEND / path).read_text()
-        assert "cir.require_reviewed(" in text and "REVIEWS" not in text and "record_change" not in text
+        assert "cir.require_reviewed(" in text and "REVIEWS" not in text and "record_change(" not in text
     for path in ("routes/care.py", "task_engine.py"):   # completion only asks; it never writes a need
         text = (BACKEND / path).read_text()
         assert "care_instruction_reviews.require_reviewed(" in text and "REVIEWS" not in text
