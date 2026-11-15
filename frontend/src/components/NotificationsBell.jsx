@@ -36,12 +36,12 @@ const REQUEST_TYPE_LABEL = {
 // The stored title, above the summary (lead, 15 Nov 2026: a "Lesson cancelled" card did not say so). A row written
 // without a title stores its event type (notifications._deliver_inbox), which is not words for a reader, so that is
 // left out, and so is a title the summary already starts with (most task notices: "Feed" / "Feed marked done"). A
-// guardian's copy keeps its "For <name>" prefix (core/in_app_notices), and is judged on the title after it; a barn
+// guardian's copy (guardian_copy_for) keeps its "For <name>" prefix (core/in_app_notices), and is judged on the title after it; a barn
 // prefix added for a second barn ("Barn X: ...") does not hide an event-type fallback.
 export function noticeTitle(n) {
   const title = typeof n?.title === "string" ? n.title.trim() : "";
   if (!title) return "";
-  const prefix = /^(For [^:]+):\s*(.*)$/.exec(title);
+  const prefix = n.guardian_copy_for ? /^(For [^:]+):\s*(.*)$/.exec(title) : null;   // only a guardian's copy has one
   const forWhom = prefix ? prefix[1] : "";
   const base = (prefix ? prefix[2] : title).trim();
   const type = typeof n.event_type === "string" ? n.event_type : "";

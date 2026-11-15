@@ -22,7 +22,7 @@ const items = [
   { id: "untitled", read_at: null, event_type: "document.requested", title: "document.requested",
     summary: "A document was requested", occurred_at: at },
   { id: "task", read_at: null, event_type: "task.completed", title: "Feed", summary: "Feed marked done", occurred_at: at },
-  { id: "ward", read_at: null, event_type: "lesson.booked", title: "For Sam: Lesson booked",
+  { id: "ward", read_at: null, event_type: "lesson.booked", title: "For Sam: Lesson booked", guardian_copy_for: "sam",
     summary: "Sun 16 Nov, 09:00", occurred_at: at },
 ];
 
@@ -55,11 +55,15 @@ test("an event-type fallback or a title the summary already says is not repeated
 });
 
 test("a guardian's copy of an untitled or repeated title keeps only who it is for", () => {
-  expect(noticeTitle({ title: "For Sam: Feed", event_type: "task.completed", summary: "Feed marked done" })).toBe("For Sam");
-  expect(noticeTitle({ title: "For Sam: Barn X: document.requested", event_type: "document.requested",
+  const g = { guardian_copy_for: "sam" };
+  expect(noticeTitle({ ...g, title: "For Sam: Feed", event_type: "task.completed", summary: "Feed marked done" })).toBe("For Sam");
+  expect(noticeTitle({ ...g, title: "For Sam: Barn X: document.requested", event_type: "document.requested",
     summary: "Barn X: a document was requested" })).toBe("For Sam");
   expect(noticeTitle({ title: "Barn X: document.requested", event_type: "document.requested", summary: "y" })).toBe("");
-  expect(noticeTitle({ title: "For Sam:", event_type: "x.y", summary: "y" })).toBe("For Sam");
+  expect(noticeTitle({ ...g, title: "For Sam:", event_type: "x.y", summary: "y" })).toBe("For Sam");
+  // A title that only starts like a guardian's copy is a title (routes/community_help: "For your information: ...").
+  expect(noticeTitle({ title: "For your information: Feed", event_type: "community.help", summary: "Feed marked done" }))
+    .toBe("For your information: Feed");
 });
 
 test("a summary that only starts with the same letters does not hide the title", () => {
@@ -67,7 +71,7 @@ test("a summary that only starts with the same letters does not hide the title",
 });
 
 test("a guardian's copy of an untitled row keeps only who it is for", () => {
-  expect(noticeTitle({ title: "For Sam: task.created", event_type: "task.created", summary: "x" })).toBe("For Sam");
+  expect(noticeTitle({ guardian_copy_for: "sam", title: "For Sam: task.created", event_type: "task.created", summary: "x" })).toBe("For Sam");
   expect(noticeTitle({ title: "  ", summary: "x" })).toBe("");
   expect(noticeTitle({ summary: "x" })).toBe("");
 });
