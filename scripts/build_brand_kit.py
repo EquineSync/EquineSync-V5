@@ -451,7 +451,6 @@ class Kit:
                    creationDate=SHEET_DATE, modDate=SHEET_DATE)
         self.written.append(str(pdf.relative_to(ROOT)))
 
-
     # ------------------------------------------------------------------ colour card
 
     def colour_card(self, title, subtitle, rows, stem, under=KIT,
@@ -566,7 +565,8 @@ class Kit:
             ("Text in the app", "text", [{"name": "ink", "hex": app["ink"]["hex"], "on": logo.WHITE},
                                          {"name": "inkMuted", "hex": app["inkMuted"]["hex"], "on": logo.WHITE},
                                          {"name": "clay (warnings)", "hex": app["clay"]["hex"], "on": logo.WHITE},
-                                         {"name": "lavender on navy", "hex": app["lavender"]["hex"], "on": t["core"]["navy"]["hex"]}]),
+                                         {"name": "lavender on navy", "hex": app["lavender"]["hex"],
+                                          "on": t["core"]["navy"]["hex"]}]),
         ]
         self.colour_card("Brand colours", "Every approved colour, from the brand guide", rows, "brand-colour-card")
 
