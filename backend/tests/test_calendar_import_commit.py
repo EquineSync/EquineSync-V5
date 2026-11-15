@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
+
 from tests.test_calendar_import import BARN, cal, db, ev, h, past_stamp, rows  # noqa: F401
 
 LESSON_ADA = "20990105T160000"
@@ -117,6 +119,66 @@ def test_session_logging_rules_apply_to_imported_training(client, db, monkeypatc
     assert result["status"] == "refused" and result["detail"].startswith("You can log sessions only for horses you train here.")
     db.horses.update_one({"id": "h_apple"}, {"$set": {"trainer_id": "trainer_cal"}})
     assert ok_commit(client, text, [{"key": key}])[key]["status"] == "created"
+
+
+def test_two_events_on_one_day_or_at_one_time_go_in_once(client, db):
+    stamp = past_stamp(3)
+    later = stamp.replace("T150000Z", "T210000Z")
+    text = cal(ev("p1", "Schooling Apple", stamp), ev("p2", "Schooling Apple again", later),
+               ev("l1", "Lesson Ada Lovelace", LESSON_ADA), ev("l2", "Ada Lovelace lesson (copy)", LESSON_ADA))
+    results = ok_commit(client, text, [{"key": r["key"]} for r in rows(client, text)])
+    assert sorted(r["status"] for r in results.values()) == ["already_here", "already_here", "created", "created"]
+    assert db.training.count_documents({}) == 1 and db.lessons.count_documents({}) == 1
+
+
+def test_an_import_racing_another_finds_its_record_already_there(client, db):
+    # What the second of two simultaneous commits meets inside its own transaction: a record holding the same key
+    # (here written first, as the winner's would be). The write is refused, not doubled.
+    text = cal(ev("p1", "Schooling Apple", past_stamp(3)), ev("l1", "Lesson Ada Lovelace", LESSON_ADA))
+    keys = {r["uid"]: r["key"] for r in rows(client, text)}
+    db.training.insert_one({"id": "t_won", "barn_id": BARN, "horse_id": "h_berry", "trainer_id": "trainer_two",
+                            "date": "2020-01-01", "calendar_event_key": keys["p1"]})
+    db.lessons.insert_one({"id": "l_won", "barn_id": BARN, "rider_id": "r_bea", "trainer_id": "trainer_two",
+                           "start_time": "2099-02-01T15:00:00+00:00", "calendar_event_key": keys["l1"]})
+    import core.calendar_import as ci
+    real = ci._existing
+
+    async def blind(*args, **kwargs):   # the plan read before the winner wrote: it saw no key
+        got = await real(*args, **kwargs)
+        got["keys"] = set()
+        return got
+    from unittest import mock
+    with mock.patch.object(ci, "_existing", blind):
+        results = ok_commit(client, text, [{"key": k} for k in keys.values()])
+    assert {r["status"] for r in results.values()} == {"refused"}
+    assert {r["detail"] for r in results.values()} == {"Already imported from this calendar."}
+    assert db.training.count_documents({"calendar_event_key": keys["p1"]}) == 1
+    assert db.lessons.count_documents({"calendar_event_key": keys["l1"]}) == 1
+
+
+def test_a_barn_owner_who_cant_book_or_log_cant_import(client, db, monkeypatch):
+    from tests import test_calendar_import as base
+    monkeypatch.setitem(base.ROLES, "owner_cal", "barn_owner")
+    db.users.insert_one({"id": "owner_cal", "email": "owner_cal@example.test", "full_name": "Owner", "role": "barn_owner",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA))
+    previewed = client.post("/api/calendar-import/preview", headers=h("owner_cal"),
+                            json={"ics": text, "trainer_user_id": "trainer_cal"})
+    assert previewed.status_code == 403
+
+
+def test_a_commit_that_stops_partway_is_still_audited(client, db, monkeypatch):
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA))
+    key = rows(client, text)[0]["key"]
+    import core.lesson_notices as notices
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("delivery broke")
+    monkeypatch.setattr(notices, "deliver_safely", boom)   # after the lesson is written, inside _book_lesson
+    with pytest.raises(RuntimeError):
+        commit(client, text, [{"key": key}])
+    row = db.audit_log.find_one({"action": "calendar_import.committed"}, {"_id": 0})
+    assert row is not None and row["outcome"] == "failure"
 
 
 def test_who_may_commit(client, db, monkeypatch):

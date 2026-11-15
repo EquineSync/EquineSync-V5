@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
 
+IMPORTING_MANAGEMENT = frozenset({"admin", "barn_manager"})   # hold training:write (core/permissions), as trainers do
 MAX_TEXT = 5_000_000          # characters of calendar text read
 MAX_EVENTS = 2000             # events read; the rest are reported, not read
 MAX_LINE = 20_000             # an unfolded line longer than this is unreadable
@@ -378,8 +379,10 @@ async def _importer(db, user: Dict[str, Any], trainer_user_id: Any) -> Tuple[str
         if trainer_user_id not in (None, "", user.get("id")):
             raise HTTPException(403, "A trainer imports only their own calendar.")
         return barn_id, user["id"]
-    if not barn_scope.is_barn_management(user):
-        raise HTTPException(403, "Only trainers and barn management can import a calendar.")
+    # Management who book lessons and log training (admin, barn manager): a barn owner, who has neither, can't import
+    # what they couldn't then create.
+    if barn_scope.role_of(user) not in IMPORTING_MANAGEMENT:
+        raise HTTPException(403, "Only trainers and barn managers can import a calendar.")
     if not isinstance(trainer_user_id, str) or not trainer_user_id:
         raise HTTPException(422, "Choose whose calendar this is: a trainer at this barn.")
     if trainer_user_id not in await members(db, barn_id, tp.TRAINER_ROLES, only=[trainer_user_id]):
@@ -495,6 +498,7 @@ async def preview(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any =
 # ---------------------------------------------------------------- step C2: what a commit creates
 
 MAX_COMMIT = 300   # rows confirmed in one commit; each is its own checked write
+ALREADY_IMPORTED = "Already imported from this calendar."
 LATER = ("Standing weekly lessons and planned training are imported in a later step; this one imports lessons still to "
          "come and past training.")
 
@@ -553,6 +557,7 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
                                        kind=LESSON))
                 continue
             horse_id = picked_horse or (row["horses"][0]["id"] if len(row.get("horses") or []) == 1 else None)
+            existing["starts"].add((rider_id, start.astimezone(timezone.utc)))   # a second event at the same time: here
             actions.append({"key": key, "kind": LESSON, "stamp": stamp, "fields": {
                 "rider_id": rider_id, "horse_id": horse_id, "trainer_id": trainer_id, "start_time": row["start"],
                 "duration_min": row["duration_min"], "focus": (row.get("title") or None),
@@ -567,6 +572,7 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
                 results.append(_result(key, ALREADY, ["This horse already has training logged with this trainer that day."],
                                        kind=PAST_TRAINING))
                 continue
+            existing["trained"].add((horse_id, day))   # founder: the horse's training that day is already here
             actions.append({"key": key, "kind": PAST_TRAINING, "stamp": stamp, "fields": {
                 "horse_id": horse_id, "date": day, "trainer_id": trainer_id,
                 "notes": row.get("title") or "Imported from the trainer's calendar."}})

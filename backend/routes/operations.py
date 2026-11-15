@@ -1721,8 +1721,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # a time, so a refusal stops that row only. Each record keeps the calendar event's key, so a re-import skips it.
     @router.post("/calendar-import/commit", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def calendar_import_commit(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
-        from pydantic import ValidationError
-        from core import calendar_import, refusal_detail
+        from core import calendar_import
         if not calendar_import.enabled():
             raise HTTPException(404, "Not found")
         if not isinstance(body, dict):
@@ -1730,11 +1729,34 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         plan = await calendar_import.commit_plan(db, user, body.get("ics"), trainer_user_id=body.get("trainer_user_id"),
                                                  choices=body.get("rows"))
         results = list(plan["results"])
+        finished = False
+        try:
+            await _commit_calendar_rows(plan, results, request, user)
+            finished = True
+        finally:   # every commit is audited, one that stopped partway too: rows written before it stopped are counted
+            counts: Dict[str, int] = {}
+            for row in results:
+                counts[row["status"]] = counts.get(row["status"], 0) + 1
+            await audit.record(action="calendar_import.committed", user=user, request=request,
+                               resource_type="calendar_import", resource_id=plan["trainer_id"],
+                               outcome="success" if finished else "failure", status_code=200 if finished else 500,
+                               metadata={"trainer_user_id": plan["trainer_id"], "counts": counts})
+        return {"trainer_user_id": plan["trainer_id"], "results": results, "counts": counts}
+
+    async def _commit_calendar_rows(plan, results, request, user) -> None:
+        from pydantic import ValidationError
+        from core import calendar_import, refusal_detail
         for action in plan["actions"]:
             key, kind, stamp = action["key"], action["kind"], action["stamp"]
             try:
                 if kind == calendar_import.LESSON:
                     async def also(session, doc, stamp=stamp):   # in the lesson's own transaction
+                        # Re-checked here, after the rider's, horse's and trainer's fences are bumped: two imports of
+                        # the same calendar at once collide on them, and the retry sees the other's lesson.
+                        if await db.lessons.find_one({"barn_id": doc["barn_id"], "id": {"$ne": doc["id"]},
+                                                      "calendar_event_key": stamp["calendar_event_key"]},
+                                                     {"_id": 1}, session=session):
+                            raise HTTPException(409, calendar_import.ALREADY_IMPORTED)
                         await db.lessons.update_one({"id": doc["id"]}, {"$set": stamp}, session=session)
                     lesson, _ = await _book_lesson(action["fields"], request, user, also)
                     results.append({"key": key, "status": "created", "kind": kind, "id": lesson["id"], "reasons": []})
@@ -1747,13 +1769,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     results.append({"key": key, "status": "created", "kind": kind, "id": doc["id"], "reasons": []})
             except HTTPException as error:   # this row's own check refused it; the others go on
                 results.append({"key": key, "status": "refused", "kind": kind, "detail": error.detail, "reasons": []})
-        counts: Dict[str, int] = {}
-        for row in results:
-            counts[row["status"]] = counts.get(row["status"], 0) + 1
-        await audit.record(action="calendar_import.committed", user=user, request=request, resource_type="calendar_import",
-                           resource_id=plan["trainer_id"], outcome="success", status_code=200,
-                           metadata={"trainer_user_id": plan["trainer_id"], "counts": counts})
-        return {"trainer_user_id": plan["trainer_id"], "results": results, "counts": counts}
 
     @router.get("/training/loggable-horses", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def loggable_training_horses(date: Optional[str] = None, user=Depends(get_current_user)):
@@ -1886,6 +1901,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # As a lesson booking: the horse's and trainer's fences, then the stop check and the insert in one snapshot
             # transaction, so a lesson booked, substituted or moved, or a stop raised, on them meanwhile is serialised.
             await _fenced_stop_check(user, subjects, [doc["horse_id"]], session)
+            if extra and extra.get("calendar_event_key") and await db.training.find_one(
+                    {"barn_id": doc.get("barn_id"), "calendar_event_key": extra["calendar_event_key"]}, {"_id": 1},
+                    session=session):   # after the fences: two imports of one calendar at once can't both log it
+                from core.calendar_import import ALREADY_IMPORTED
+                raise HTTPException(409, ALREADY_IMPORTED)
             await training_secondary_grants.mark_session(db, doc, secondary_grant, session)
             if needs_grant and not doc.get("secondary_grant_id"):   # 19d: only that grant let them, and it's used up
                 raise HTTPException(403, training_log_authority.GRANT_FULL)
