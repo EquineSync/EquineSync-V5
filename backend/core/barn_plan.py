@@ -399,10 +399,23 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
         else:
             counts = await _refile(db, sub, workspace, barn_id,
                                    {"moved_from_account_id": workspace, "moved_at": _now()}, session)
-        if cleared or any(counts.values()):
+        # A barn that points at a plan has that plan's limits. A change of plan writes the new limits on the row and
+        # then on the account that holds it; the move can commit between the two, giving the barn the limits it
+        # found on the old account (the old ones) while the second write goes to an account that no longer holds
+        # the plan. Written again here from the row. Only for a row that records its limits (an older row may not),
+        # and only while the barn still points at this plan (CodeRabbit on #1466, 15 Nov 2026).
+        limits = sub.get("entitlements_snapshot")
+        limits_put_right = False
+        if isinstance(limits, dict) and limits:
+            put = await db.barns.update_one(
+                {"id": barn_id, "subscription_id": {"$in": ids}, "subscription_entitlements": {"$ne": limits}},
+                {"$set": {"subscription_entitlements": limits, "subscription_updated_at": _now()}}, session=session)
+            limits_put_right = put.modified_count == 1
+        if cleared or any(counts.values()) or limits_put_right:
             await db.subscriptions.update_one({"_id": sub["_id"]}, {"$set": {"plan_mirrors_stale": _mark()}}, session=session)
             outcome["refiled"].append({"subscription_id": name, "row_id": sub.get("id"), "from_account_id": workspace,
-                                       "to_account_id": barn_id, "account_fields_cleared": sorted(cleared), **counts})
+                                       "to_account_id": barn_id, "account_fields_cleared": sorted(cleared),
+                                       "limits_put_right": limits_put_right, **counts})
     return outcome
 
 

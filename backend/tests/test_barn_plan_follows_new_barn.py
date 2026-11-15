@@ -853,6 +853,40 @@ def test_a_comped_barn_plan_moves_and_takes_none_of_the_accounts_other_money_row
     _scenario(check, monkeypatch)
 
 
+def test_a_plan_change_landing_while_the_plan_moved_does_not_leave_the_old_limits_on_the_barn(monkeypatch):
+    """CodeRabbit on #1466, 15 Nov 2026. A change of plan writes the new limits twice: on the plan's row, then on
+    the account that holds it. The move can commit between the two. It gave the barn the limits it found on the old
+    account, the OLD ones, and the second write then went to an account that no longer held the plan. The barn kept
+    the old plan's limits for good. A barn that points at a plan has that plan's limits: the put-right pass writes
+    them again from the row."""
+    new_limits = {"horse_limit": 99, "staff_limit": 12}
+
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        old_limits = (await w.db.barns.find_one({"id": w.workspace}))["subscription_entitlements"]
+        assert old_limits and old_limits != new_limits
+        # The first of the two writes has landed; the second has not.
+        await w.db.subscriptions.update_one({"stripe_subscription_id": sub_id}, {"$set": {"entitlements_snapshot": new_limits}})
+        barn_id = await w.create_barn()
+        barn = await w.db.barns.find_one({"id": barn_id}, {"_id": 0})
+        assert barn["subscription_id"] == sub_id and barn["subscription_entitlements"] == new_limits
+        # Done once: a later call finds nothing to put right.
+        again = await barn_plan.settle(w.db, OWNER)
+        assert again["moved"] == [] and again["refiled"] == []
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_with_no_limits_recorded_on_its_row_leaves_the_barns_limits_alone(monkeypatch):
+    """An older row may carry no snapshot of its limits. The barn's limits are then all there is, and stay."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        old_limits = (await w.db.barns.find_one({"id": w.workspace}))["subscription_entitlements"]
+        await w.db.subscriptions.update_one({"stripe_subscription_id": sub_id}, {"$unset": {"entitlements_snapshot": ""}})
+        barn_id = await w.create_barn()
+        assert (await w.db.barns.find_one({"id": barn_id}))["subscription_entitlements"] == old_limits
+    _scenario(check, monkeypatch)
+
+
 async def _the_one_move_audit(w):
     rows = await w.db.audit_log.find({"action": barn_plan.AUDIT_ACTION}, {"_id": 0}).to_list(length=5)
     assert len(rows) == 1, rows
