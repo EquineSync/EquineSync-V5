@@ -117,10 +117,16 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
 
 
 def _optional_item(item: Dict[str, Any]) -> Dict[str, Any]:
-    """An optional consent (FF-30-R002) keeps the review's own ``reason``, which says exactly what the records show,
-    with the templates and requests it cites, but no ``finding``: "gap" would mean something owed, and not giving an
-    optional consent is a choice. No summary word replaces the reason; one word could not say it truthfully."""
+    """An optional consent (FF-30-R002) keeps the review's own ``reason`` and the templates and requests it cites, but
+    no ``finding``: "gap" would mean something owed, and not giving an optional consent is a choice. No summary word
+    replaces the reason; one word could not say it truthfully.
+
+    An optional item is only listed where the person has a request of the type, so ``no_request`` there always means
+    every such request sits on a template that is not the current version (replaced, gone, or none recorded); it is
+    renamed to say so, and each request's own status is in ``sources``."""
     item.pop("finding")
+    if item.get("reason") == "no_request":
+        item["reason"] = "requested_only_on_a_template_not_current"
     return {**item, "consent": "optional"}
 
 

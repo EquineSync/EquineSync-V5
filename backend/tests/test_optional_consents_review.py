@@ -104,6 +104,13 @@ REASON_CASES = [
      "request_past_its_expiry_date"),
     ("given on a template whose version is unknown", [template("t-m", "media_photo_release", version=2)],
      [request("r-m", "t-gone", "media_photo_release", "completed")], "completed_on_template_of_unknown_version"),
+    # Asked, but only on a version since replaced: never "no_request", which would say nothing was asked.
+    ("still open on a version since replaced",
+     [template("t-m1", "media_photo_release", status="retired"), template("t-m2", "media_photo_release", version=2)],
+     [request("r-m", "t-m1", "media_photo_release", "sent")], "requested_only_on_a_template_not_current"),
+    ("ended on a version since replaced",
+     [template("t-m1", "media_photo_release", status="retired"), template("t-m2", "media_photo_release", version=2)],
+     [request("r-m", "t-m1", "media_photo_release", "voided")], "requested_only_on_a_template_not_current"),
 ]
 
 
