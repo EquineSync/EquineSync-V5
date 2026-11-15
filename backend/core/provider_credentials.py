@@ -245,7 +245,7 @@ def queue_age(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, 
         return {"waiting_since": None, "working_days_waiting": None, "overdue": False}
     since = row.get("waiting_since") or row.get("created_at")
     start, current = waiting_instant(row), now or now_utc()
-    return {"waiting_since": since,
+    return {"waiting_since": iso(start) if start else since,
             "working_days_waiting": working_days.working_days_between(start, current) if start else None,
             "overdue": bool(start) and working_days.is_overdue(start, current, OVERDUE_WORKING_DAYS)}
 

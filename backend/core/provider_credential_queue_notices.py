@@ -59,6 +59,7 @@ async def run_tick(db, *, now: Optional[datetime] = None) -> Dict[str, Any]:
     day = current.astimezone(ZoneInfo(DEFAULT_TIMEZONE)).date().isoformat()
     deciders = await db.users.find({"platform_role": {"$in": list(pc.DECIDER_ROLES)},
                                     "account_status": {"$nin": ["disabled", "deleted", "suspended", "closed", "inactive"]},
+                                    "status": {"$nin": ["disabled", "deleted", "suspended", "closed", "inactive"]},
                                     "disabled": {"$ne": True}},
                                    {"_id": 0, "id": 1}).to_list(500)
     from core import in_app_notices

@@ -169,8 +169,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(422, f"status must be one of: {', '.join(pc.STORED_STATUSES)}")
         rows = await db[pc.COLLECTION].find({"status": status}, {"_id": 0}).sort("created_at", 1).to_list(500)
         if status == pc.PENDING_REVIEW:   # Q24-2: oldest waiting first, by when each went (back) to waiting
-            far = pc.now_utc()   # an unreadable time sorts last, never breaks the queue
-            rows.sort(key=lambda r: pc.waiting_instant(r) or far)
+            far = pc.now_utc()   # an unreadable time sorts last (after any future one), never breaks the queue
+            rows.sort(key=lambda r: (pc.waiting_instant(r) is None, pc.waiting_instant(r) or far))
         ids = sorted({r.get("provider_user_id") for r in rows if r.get("provider_user_id")})
         people = {u["id"]: u for u in await db.users.find(
             {"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1}).to_list(len(ids) or 1)}

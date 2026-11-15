@@ -48,13 +48,13 @@ def test_days_turn_at_midnight_in_new_york_not_utc():
 
 def test_a_clock_change_does_not_shorten_a_day():
     """US clocks only change on a Sunday, which never counts, so the rule is shown in a zone whose clocks changed on a
-    weekday: Tehran went forward at midnight on Monday 22 Mar 2021 (a 23-hour day). Counted in wall-clock time, that
-    Monday is a full working day."""
+    weekday: Tehran went forward at midnight on Monday 22 Mar 2021 (a 23-hour day). From Sunday noon to Tuesday noon
+    is 47 real hours; Sunday doesn't count, Monday counts 24 wall-clock hours and Tuesday morning 12."""
     tehran = ZoneInfo("Asia/Tehran")
-    start, end = datetime(2021, 3, 22, 0, 0, tzinfo=tehran), datetime(2021, 3, 23, 0, 0, tzinfo=tehran)
+    start, end = datetime(2021, 3, 21, 12, 0, tzinfo=tehran), datetime(2021, 3, 23, 12, 0, tzinfo=tehran)
     utc = timezone.utc
-    assert (end.astimezone(utc) - start.astimezone(utc)).total_seconds() == 23 * 60 * 60   # an hour short in real time
-    assert wd.working_seconds_between(start, end, tz="Asia/Tehran") == 24 * 60 * 60
+    assert (end.astimezone(utc) - start.astimezone(utc)).total_seconds() == 47 * 60 * 60   # an hour short in real time
+    assert wd.working_seconds_between(start, end, tz="Asia/Tehran") == 36 * 60 * 60
 
 
 def test_a_naive_time_is_read_as_utc():
