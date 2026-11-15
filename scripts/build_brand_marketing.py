@@ -289,8 +289,10 @@ class Marketing:
                 body += url
                 area = (left, top, right, box[1] - 2 * gap)
             else:
+                # The head stays on the canvas, just inside the right edge; the tail runs off the left.
                 width = (1.35 if slide == "cover" else 1.1) * w
-                cx, cy = (0.6 * w, top + 0.62 * (bottom - top)) if slide == "cover" else (0.5 * w, top + 0.55 * (bottom - top))
+                cx = w - width / 2 - 0.03 * w
+                cy = top + (0.62 if slide == "cover" else 0.55) * (bottom - top)
                 body = self.wash(c["wash"], width, cx, cy, wash_opacity)
                 area = (left, top, right, bottom)
         return body, area
