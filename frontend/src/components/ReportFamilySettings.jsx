@@ -123,9 +123,13 @@ export function FamilySettings({ family, choice, onChange, disabled, onPreview, 
   </details>;
 }
 
+// core/report_settings.in_period: a source with no event date is never narrowed; a dated record with no usable date
+// is left out of a bounded period.
 function undatedNote(family) {
   const undated = (family.sources || []).filter((source) => source.readable && !(source.date_fields || []).length);
-  return undated.length ? ` A period does not narrow ${undated.map((source) => source.label).join(", ")}: they have no event date.` : "";
+  const named = undated.map((source) => source.label).join(", ");
+  const sources = undated.length ? ` A period does not narrow ${named}: ${undated.length === 1 ? "it has" : "they have"} no event date.` : "";
+  return `${sources} A record with no date is left out when a period is chosen.`;
 }
 
 export function PreviewResult({ preview }) {

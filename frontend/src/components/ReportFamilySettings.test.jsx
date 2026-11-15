@@ -238,3 +238,17 @@ test("deleting a setting already deleted elsewhere says so; Keep cancels a delet
   expect(screen.queryByText("Report settings are not available right now. Refresh report downloads.")).toBeNull();
   expect(screen.queryByRole("button", { name: "Use report setting Paid this month" })).toBeNull();
 });
+
+test("the period note names a source a period does not narrow, and a saved group-by stays visible", async () => {
+  const sources = [...SOURCES, { key: "notes", label: "Notes", readable: true, permitted_columns: ["id", "kind"], date_fields: [] }];
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/reports/families"
+    ? { items: [{ key: "finance", label: "Finance", readable: true, sources }], settings: SETTINGS }
+    : { items: [{ id: "rset_4", name: "By gone column", readable: true, definition: { family: "finance", view: "summary",
+      period: { kind: "all" }, columns: {}, group_by: "retired_column", filters: {} } }] } }));
+  render(<ReportFamilyDownloads />);
+  await userEvent.click(await screen.findByRole("button", { name: "Use report setting By gone column" }));
+  await openSettings();
+  expect(screen.getByText(/A period does not narrow Notes: it has no event date\./)).toBeInTheDocument();
+  expect(screen.getByText(/A record with no date is left out when a period is chosen\./)).toBeInTheDocument();
+  expect(screen.getByRole("combobox", { name: /Group by/ })).toHaveDisplayValue("retired_column (saved)");
+});
