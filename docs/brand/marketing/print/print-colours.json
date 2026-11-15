@@ -1,0 +1,293 @@
+{
+  "status": "draft: needs a printed proof before any order",
+  "method": "CMYK converted from sRGB with macOS's Generic CMYK Profile, relative colorimetric intent; Lab is CIE L*a*b* (D50) from sRGB. Printers' own profiles and paper stocks differ, so these are a starting point, not a specification.",
+  "pantone": "Not matched here: Pantone's colour data is licensed. A printer matches each Lab value to the nearest Pantone with a current Pantone guide or Pantone Connect, then proofs it.",
+  "cmyk_profile_md5": "64f4b9c42f7a0ae40f05294fe2502ac6",
+  "colours": [
+    {
+      "name": "Midnight Graphite",
+      "hex": "#232734",
+      "lab_d50": [
+        15.7,
+        1,
+        -9
+      ],
+      "cmyk_percent": [
+        84,
+        75,
+        47,
+        51
+      ]
+    },
+    {
+      "name": "Slate Navy",
+      "hex": "#2E3550",
+      "lab_d50": [
+        22.4,
+        3,
+        -18
+      ],
+      "cmyk_percent": [
+        85,
+        75,
+        30,
+        33
+      ]
+    },
+    {
+      "name": "Frost White",
+      "hex": "#F7F8FA",
+      "lab_d50": [
+        97.6,
+        0,
+        -1
+      ],
+      "cmyk_percent": [
+        3,
+        2,
+        1,
+        0
+      ]
+    },
+    {
+      "name": "Platinum Mist",
+      "hex": "#E3E6EB",
+      "lab_d50": [
+        91.0,
+        0,
+        -3
+      ],
+      "cmyk_percent": [
+        9,
+        6,
+        4,
+        0
+      ]
+    },
+    {
+      "name": "Smoky Lilac",
+      "hex": "#B8AECF",
+      "lab_d50": [
+        72.9,
+        8,
+        -15
+      ],
+      "cmyk_percent": [
+        27,
+        27,
+        2,
+        0
+      ]
+    },
+    {
+      "name": "Frosted Lavender Gray",
+      "hex": "#D8D2E3",
+      "lab_d50": [
+        85.1,
+        4,
+        -8
+      ],
+      "cmyk_percent": [
+        15,
+        14,
+        4,
+        0
+      ]
+    },
+    {
+      "name": "Ice Blue",
+      "hex": "#DCEAF4",
+      "lab_d50": [
+        91.8,
+        -3,
+        -7
+      ],
+      "cmyk_percent": [
+        13,
+        5,
+        3,
+        0
+      ]
+    },
+    {
+      "name": "Glacier Silver Blue",
+      "hex": "#BCC9D6",
+      "lab_d50": [
+        80.4,
+        -3,
+        -8
+      ],
+      "cmyk_percent": [
+        24,
+        13,
+        7,
+        0
+      ]
+    },
+    {
+      "name": "Ice Mist",
+      "hex": "#EEF4F9",
+      "lab_d50": [
+        95.7,
+        -1,
+        -3
+      ],
+      "cmyk_percent": [
+        6,
+        3,
+        2,
+        0
+      ]
+    },
+    {
+      "name": "Ice Steel",
+      "hex": "#8EADC2",
+      "lab_d50": [
+        69.0,
+        -7,
+        -14
+      ],
+      "cmyk_percent": [
+        42,
+        19,
+        9,
+        0
+      ]
+    },
+    {
+      "name": "Deep Ice",
+      "hex": "#3A6788",
+      "lab_d50": [
+        41.6,
+        -8,
+        -23
+      ],
+      "cmyk_percent": [
+        80,
+        47,
+        18,
+        11
+      ]
+    },
+    {
+      "name": "Midnight Ice",
+      "hex": "#233C4D",
+      "lab_d50": [
+        23.9,
+        -6,
+        -14
+      ],
+      "cmyk_percent": [
+        87,
+        60,
+        37,
+        38
+      ]
+    },
+    {
+      "name": "Lagoon Mist",
+      "hex": "#E9F6F7",
+      "lab_d50": [
+        96.1,
+        -4,
+        -2
+      ],
+      "cmyk_percent": [
+        7,
+        2,
+        2,
+        0
+      ]
+    },
+    {
+      "name": "Lagoon",
+      "hex": "#73B2B4",
+      "lab_d50": [
+        68.2,
+        -21,
+        -8
+      ],
+      "cmyk_percent": [
+        53,
+        10,
+        22,
+        1
+      ]
+    },
+    {
+      "name": "Deep Lagoon",
+      "hex": "#3A6B6C",
+      "lab_d50": [
+        42.0,
+        -17,
+        -6
+      ],
+      "cmyk_percent": [
+        79,
+        38,
+        45,
+        16
+      ]
+    },
+    {
+      "name": "Eucalyptus Mist",
+      "hex": "#EAF5F0",
+      "lab_d50": [
+        95.7,
+        -4,
+        1
+      ],
+      "cmyk_percent": [
+        7,
+        2,
+        4,
+        0
+      ]
+    },
+    {
+      "name": "Deep Eucalyptus",
+      "hex": "#446B59",
+      "lab_d50": [
+        42.0,
+        -18,
+        6
+      ],
+      "cmyk_percent": [
+        75,
+        38,
+        64,
+        18
+      ]
+    },
+    {
+      "name": "Pearl",
+      "hex": "#F6F3F1",
+      "lab_d50": [
+        96.1,
+        1,
+        1
+      ],
+      "cmyk_percent": [
+        3,
+        3,
+        3,
+        0
+      ]
+    },
+    {
+      "name": "Stone",
+      "hex": "#AEA6A0",
+      "lab_d50": [
+        68.6,
+        2,
+        4
+      ],
+      "cmyk_percent": [
+        29,
+        28,
+        28,
+        0
+      ]
+    }
+  ]
+}

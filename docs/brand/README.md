@@ -329,6 +329,16 @@ The banners carry a gradient tile, so their inks are judged against the gradient
 beneath them (the range under the ink is in the Background column). The medallion picture's
 ring is a gradient of many inks, as in the logo folder's medallion.
 
+## Marketing backgrounds and print pieces
+
+`docs/brand/marketing/` holds carousel post backgrounds in three styles (a corner logo, a
+bottom-centre logo with a line above it, and a faded horse behind the text), story
+backgrounds, story highlight covers, avatars and banners in the extended palette, and draft
+business cards with draft print colour values. They are built by
+`scripts/build_brand_marketing.py`; `docs/brand/marketing/README.md` describes each piece,
+how style c's opacity is measured, and what is still a placeholder. CI gates
+`docs/brand/marketing/contrast.json` with the same tool and command as the kit.
+
 ## Source
 
 Every logo file is generated from one vector master, `docs/brand/source/mark-layers.svg`, by
@@ -387,6 +397,7 @@ python scripts/build_brand_logo_set.py check-trace  # prints the match figures a
 python scripts/build_brand_logo_set.py build        # every logo file and docs/brand/contrast.json
 python scripts/build_brand_logo_set.py check-sizes  # the minimum sizes above
 python scripts/build_brand_kit.py build              # the brand kit and docs/brand/kit/contrast.json
+python scripts/build_brand_marketing.py build --png-dir <a folder outside the repo>  # docs/brand/marketing/
 ```
 
 ## Contrast

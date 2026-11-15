@@ -1,0 +1,1709 @@
+{
+ "target": "every text colour reaches 4.5:1 on every pixel of its text area, as rendered",
+ "wash_opacity": {
+  "slate-navy": 0.16,
+  "midnight-ice": 0.16,
+  "frost-white": 0.16,
+  "ice-mist": 0.16,
+  "pearl": 0.145,
+  "deep-lagoon": 0.16
+ },
+ "rows": [
+  {
+   "file": "print/business-card-slate-navy-back.svg",
+   "text_area": [
+    75,
+    75,
+    1050,
+    600
+   ],
+   "lowest": {
+    "#2A2A32": 12.45,
+    "#666674": 4.94
+   },
+   "note": "placeholders only"
+  },
+  {
+   "file": "print/business-card-midnight-ice-back.svg",
+   "text_area": [
+    75,
+    75,
+    1050,
+    600
+   ],
+   "lowest": {
+    "#2A2A32": 11.72,
+    "#3A6788": 4.97
+   },
+   "note": "placeholders only"
+  },
+  {
+   "file": "carousel/a/slate-navy-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    283,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#F7F8FA": 11.53,
+    "#D8D2E3": 8.31
+   }
+  },
+  {
+   "file": "carousel/a/slate-navy-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    283,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#F7F8FA": 11.53,
+    "#D8D2E3": 8.31
+   }
+  },
+  {
+   "file": "carousel/a/slate-navy-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1134
+   ],
+   "lowest": {
+    "#F7F8FA": 11.72,
+    "#D8D2E3": 8.45
+   }
+  },
+  {
+   "file": "carousel/a/slate-navy-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    864
+   ],
+   "lowest": {
+    "#F7F8FA": 11.88,
+    "#D8D2E3": 8.57
+   }
+  },
+  {
+   "file": "carousel/a/slate-navy-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    994
+   ],
+   "lowest": {
+    "#F7F8FA": 12.06,
+    "#D8D2E3": 8.69
+   }
+  },
+  {
+   "file": "carousel/a/slate-navy-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    724
+   ],
+   "lowest": {
+    "#F7F8FA": 12.25,
+    "#D8D2E3": 8.83
+   }
+  },
+  {
+   "file": "carousel/a/midnight-ice-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    283,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#F7F8FA": 10.97,
+    "#DCEAF4": 9.5
+   }
+  },
+  {
+   "file": "carousel/a/midnight-ice-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    283,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#F7F8FA": 10.98,
+    "#DCEAF4": 9.51
+   }
+  },
+  {
+   "file": "carousel/a/midnight-ice-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1134
+   ],
+   "lowest": {
+    "#F7F8FA": 11.27,
+    "#DCEAF4": 9.76
+   }
+  },
+  {
+   "file": "carousel/a/midnight-ice-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    864
+   ],
+   "lowest": {
+    "#F7F8FA": 11.41,
+    "#DCEAF4": 9.89
+   }
+  },
+  {
+   "file": "carousel/a/midnight-ice-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    994
+   ],
+   "lowest": {
+    "#F7F8FA": 11.71,
+    "#DCEAF4": 10.14
+   }
+  },
+  {
+   "file": "carousel/a/midnight-ice-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    724
+   ],
+   "lowest": {
+    "#F7F8FA": 11.85,
+    "#DCEAF4": 10.27
+   }
+  },
+  {
+   "file": "carousel/a/frost-white-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    283,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#2A2A32": 12.44,
+    "#666674": 4.94
+   }
+  },
+  {
+   "file": "carousel/a/frost-white-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    283,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#2A2A32": 12.44,
+    "#666674": 4.94
+   }
+  },
+  {
+   "file": "carousel/a/frost-white-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1134
+   ],
+   "lowest": {
+    "#2A2A32": 12.48,
+    "#666674": 4.95
+   }
+  },
+  {
+   "file": "carousel/a/frost-white-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    864
+   ],
+   "lowest": {
+    "#2A2A32": 12.56,
+    "#666674": 4.98
+   }
+  },
+  {
+   "file": "carousel/a/frost-white-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    994
+   ],
+   "lowest": {
+    "#2A2A32": 12.59,
+    "#666674": 4.99
+   }
+  },
+  {
+   "file": "carousel/a/frost-white-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    724
+   ],
+   "lowest": {
+    "#2A2A32": 12.69,
+    "#666674": 5.03
+   }
+  },
+  {
+   "file": "carousel/a/ice-mist-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    283,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#2A2A32": 11.84,
+    "#233C4D": 9.58
+   }
+  },
+  {
+   "file": "carousel/a/ice-mist-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    283,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#2A2A32": 11.94,
+    "#233C4D": 9.66
+   }
+  },
+  {
+   "file": "carousel/a/ice-mist-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1134
+   ],
+   "lowest": {
+    "#2A2A32": 11.69,
+    "#233C4D": 9.45
+   }
+  },
+  {
+   "file": "carousel/a/ice-mist-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    864
+   ],
+   "lowest": {
+    "#2A2A32": 11.69,
+    "#233C4D": 9.45
+   }
+  },
+  {
+   "file": "carousel/a/ice-mist-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    994
+   ],
+   "lowest": {
+    "#2A2A32": 11.69,
+    "#233C4D": 9.45
+   }
+  },
+  {
+   "file": "carousel/a/ice-mist-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    724
+   ],
+   "lowest": {
+    "#2A2A32": 11.69,
+    "#233C4D": 9.45
+   }
+  },
+  {
+   "file": "carousel/a/pearl-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    283,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "carousel/a/pearl-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    283,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "carousel/a/pearl-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1134
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "carousel/a/pearl-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    864
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "carousel/a/pearl-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    994
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "carousel/a/pearl-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    724
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "carousel/a/deep-lagoon-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    283,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "carousel/a/deep-lagoon-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    283,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "carousel/a/deep-lagoon-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1134
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "carousel/a/deep-lagoon-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    864
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "carousel/a/deep-lagoon-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    994
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "carousel/a/deep-lagoon-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    724
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "carousel/b/slate-navy-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    858
+   ],
+   "lowest": {
+    "#F7F8FA": 12.27,
+    "#D8D2E3": 8.85
+   }
+  },
+  {
+   "file": "carousel/b/slate-navy-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    588
+   ],
+   "lowest": {
+    "#F7F8FA": 12.49,
+    "#D8D2E3": 9.0
+   }
+  },
+  {
+   "file": "carousel/b/slate-navy-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1059
+   ],
+   "lowest": {
+    "#F7F8FA": 11.88,
+    "#D8D2E3": 8.57
+   }
+  },
+  {
+   "file": "carousel/b/slate-navy-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    789
+   ],
+   "lowest": {
+    "#F7F8FA": 12.08,
+    "#D8D2E3": 8.71
+   }
+  },
+  {
+   "file": "carousel/b/slate-navy-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    752
+   ],
+   "lowest": {
+    "#F7F8FA": 12.47,
+    "#D8D2E3": 8.99
+   }
+  },
+  {
+   "file": "carousel/b/slate-navy-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    482
+   ],
+   "lowest": {
+    "#F7F8FA": 12.83,
+    "#D8D2E3": 9.25
+   }
+  },
+  {
+   "file": "carousel/b/midnight-ice-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    858
+   ],
+   "lowest": {
+    "#F7F8FA": 12.0,
+    "#DCEAF4": 10.39
+   }
+  },
+  {
+   "file": "carousel/b/midnight-ice-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    588
+   ],
+   "lowest": {
+    "#F7F8FA": 12.3,
+    "#DCEAF4": 10.65
+   }
+  },
+  {
+   "file": "carousel/b/midnight-ice-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1059
+   ],
+   "lowest": {
+    "#F7F8FA": 11.54,
+    "#DCEAF4": 10.0
+   }
+  },
+  {
+   "file": "carousel/b/midnight-ice-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    789
+   ],
+   "lowest": {
+    "#F7F8FA": 11.71,
+    "#DCEAF4": 10.14
+   }
+  },
+  {
+   "file": "carousel/b/midnight-ice-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    752
+   ],
+   "lowest": {
+    "#F7F8FA": 12.17,
+    "#DCEAF4": 10.54
+   }
+  },
+  {
+   "file": "carousel/b/midnight-ice-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    482
+   ],
+   "lowest": {
+    "#F7F8FA": 12.61,
+    "#DCEAF4": 10.93
+   }
+  },
+  {
+   "file": "carousel/b/frost-white-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    858
+   ],
+   "lowest": {
+    "#2A2A32": 12.69,
+    "#666674": 5.03
+   }
+  },
+  {
+   "file": "carousel/b/frost-white-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    588
+   ],
+   "lowest": {
+    "#2A2A32": 12.8,
+    "#666674": 5.08
+   }
+  },
+  {
+   "file": "carousel/b/frost-white-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1059
+   ],
+   "lowest": {
+    "#2A2A32": 12.56,
+    "#666674": 4.98
+   }
+  },
+  {
+   "file": "carousel/b/frost-white-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    789
+   ],
+   "lowest": {
+    "#2A2A32": 12.59,
+    "#666674": 4.99
+   }
+  },
+  {
+   "file": "carousel/b/frost-white-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    752
+   ],
+   "lowest": {
+    "#2A2A32": 12.8,
+    "#666674": 5.08
+   }
+  },
+  {
+   "file": "carousel/b/frost-white-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    482
+   ],
+   "lowest": {
+    "#2A2A32": 12.91,
+    "#666674": 5.12
+   }
+  },
+  {
+   "file": "carousel/b/ice-mist-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    858
+   ],
+   "lowest": {
+    "#2A2A32": 11.69,
+    "#233C4D": 9.45
+   }
+  },
+  {
+   "file": "carousel/b/ice-mist-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    588
+   ],
+   "lowest": {
+    "#2A2A32": 11.69,
+    "#233C4D": 9.45
+   }
+  },
+  {
+   "file": "carousel/b/ice-mist-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1059
+   ],
+   "lowest": {
+    "#2A2A32": 11.69,
+    "#233C4D": 9.45
+   }
+  },
+  {
+   "file": "carousel/b/ice-mist-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    789
+   ],
+   "lowest": {
+    "#2A2A32": 11.69,
+    "#233C4D": 9.45
+   }
+  },
+  {
+   "file": "carousel/b/ice-mist-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    752
+   ],
+   "lowest": {
+    "#2A2A32": 11.69,
+    "#233C4D": 9.45
+   }
+  },
+  {
+   "file": "carousel/b/ice-mist-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    482
+   ],
+   "lowest": {
+    "#2A2A32": 11.69,
+    "#233C4D": 9.45
+   }
+  },
+  {
+   "file": "carousel/b/pearl-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    858
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "carousel/b/pearl-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    588
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "carousel/b/pearl-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1059
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "carousel/b/pearl-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    789
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "carousel/b/pearl-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    752
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "carousel/b/pearl-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    482
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "carousel/b/deep-lagoon-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    858
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "carousel/b/deep-lagoon-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    588
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "carousel/b/deep-lagoon-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1059
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "carousel/b/deep-lagoon-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    789
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "carousel/b/deep-lagoon-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    752
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "carousel/b/deep-lagoon-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    482
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "carousel/c/slate-navy-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#F7F8FA": 7.15,
+    "#D8D2E3": 5.16
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/slate-navy-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#F7F8FA": 7.15,
+    "#D8D2E3": 5.16
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/slate-navy-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#F7F8FA": 7.29,
+    "#D8D2E3": 5.25
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/slate-navy-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#F7F8FA": 7.17,
+    "#D8D2E3": 5.17
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/slate-navy-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    773
+   ],
+   "lowest": {
+    "#F7F8FA": 12.47,
+    "#D8D2E3": 8.99
+   }
+  },
+  {
+   "file": "carousel/c/slate-navy-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    503
+   ],
+   "lowest": {
+    "#F7F8FA": 12.68,
+    "#D8D2E3": 9.14
+   }
+  },
+  {
+   "file": "carousel/c/midnight-ice-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#F7F8FA": 7.1,
+    "#DCEAF4": 6.15
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/midnight-ice-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#F7F8FA": 7.1,
+    "#DCEAF4": 6.15
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/midnight-ice-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#F7F8FA": 7.38,
+    "#DCEAF4": 6.39
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/midnight-ice-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#F7F8FA": 7.28,
+    "#DCEAF4": 6.31
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/midnight-ice-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    773
+   ],
+   "lowest": {
+    "#F7F8FA": 12.17,
+    "#DCEAF4": 10.54
+   }
+  },
+  {
+   "file": "carousel/c/midnight-ice-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    503
+   ],
+   "lowest": {
+    "#F7F8FA": 12.46,
+    "#DCEAF4": 10.8
+   }
+  },
+  {
+   "file": "carousel/c/frost-white-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#2A2A32": 11.75,
+    "#666674": 4.66
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/frost-white-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#2A2A32": 11.75,
+    "#666674": 4.66
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/frost-white-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#2A2A32": 11.86,
+    "#666674": 4.7
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/frost-white-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#2A2A32": 11.76,
+    "#666674": 4.66
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/frost-white-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    773
+   ],
+   "lowest": {
+    "#2A2A32": 12.8,
+    "#666674": 5.08
+   }
+  },
+  {
+   "file": "carousel/c/frost-white-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    503
+   ],
+   "lowest": {
+    "#2A2A32": 12.91,
+    "#666674": 5.12
+   }
+  },
+  {
+   "file": "carousel/c/ice-mist-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#2A2A32": 9.72,
+    "#233C4D": 7.85
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/ice-mist-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#2A2A32": 9.63,
+    "#233C4D": 7.78
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/ice-mist-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#2A2A32": 9.72,
+    "#233C4D": 7.85
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/ice-mist-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#2A2A32": 9.63,
+    "#233C4D": 7.78
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/ice-mist-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    773
+   ],
+   "lowest": {
+    "#2A2A32": 11.69,
+    "#233C4D": 9.45
+   }
+  },
+  {
+   "file": "carousel/c/ice-mist-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    503
+   ],
+   "lowest": {
+    "#2A2A32": 11.69,
+    "#233C4D": 9.45
+   }
+  },
+  {
+   "file": "carousel/c/pearl-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#2A2A32": 11.68,
+    "#666674": 4.63
+   },
+   "note": "faded horse at 14%"
+  },
+  {
+   "file": "carousel/c/pearl-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#2A2A32": 11.68,
+    "#666674": 4.63
+   },
+   "note": "faded horse at 14%"
+  },
+  {
+   "file": "carousel/c/pearl-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#2A2A32": 11.68,
+    "#666674": 4.63
+   },
+   "note": "faded horse at 14%"
+  },
+  {
+   "file": "carousel/c/pearl-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#2A2A32": 11.68,
+    "#666674": 4.63
+   },
+   "note": "faded horse at 14%"
+  },
+  {
+   "file": "carousel/c/pearl-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    773
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "carousel/c/pearl-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    503
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "carousel/c/deep-lagoon-cover-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/deep-lagoon-cover-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/deep-lagoon-inner-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1274
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/deep-lagoon-inner-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    1004
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "carousel/c/deep-lagoon-closing-1080x1350.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    773
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "carousel/c/deep-lagoon-closing-1080x1080.svg",
+   "text_area": [
+    76,
+    76,
+    1004,
+    503
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "stories/a-slate-navy-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1422
+   ],
+   "lowest": {
+    "#F7F8FA": 12.06,
+    "#D8D2E3": 8.69
+   }
+  },
+  {
+   "file": "stories/a-midnight-ice-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1440
+   ],
+   "lowest": {
+    "#F7F8FA": 11.56,
+    "#DCEAF4": 10.01
+   }
+  },
+  {
+   "file": "stories/a-frost-white-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1440
+   ],
+   "lowest": {
+    "#2A2A32": 12.59,
+    "#666674": 4.99
+   }
+  },
+  {
+   "file": "stories/a-ice-mist-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1440
+   ],
+   "lowest": {
+    "#2A2A32": 11.72,
+    "#233C4D": 9.48
+   }
+  },
+  {
+   "file": "stories/a-pearl-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1440
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "stories/a-deep-lagoon-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1440
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "stories/b-slate-navy-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1347
+   ],
+   "lowest": {
+    "#F7F8FA": 12.08,
+    "#D8D2E3": 8.71
+   }
+  },
+  {
+   "file": "stories/b-midnight-ice-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1364
+   ],
+   "lowest": {
+    "#F7F8FA": 11.71,
+    "#DCEAF4": 10.14
+   }
+  },
+  {
+   "file": "stories/b-frost-white-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1364
+   ],
+   "lowest": {
+    "#2A2A32": 12.67,
+    "#666674": 5.03
+   }
+  },
+  {
+   "file": "stories/b-ice-mist-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1364
+   ],
+   "lowest": {
+    "#2A2A32": 11.72,
+    "#233C4D": 9.48
+   }
+  },
+  {
+   "file": "stories/b-pearl-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1364
+   ],
+   "lowest": {
+    "#2A2A32": 12.88,
+    "#666674": 5.11
+   }
+  },
+  {
+   "file": "stories/b-deep-lagoon-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1364
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   }
+  },
+  {
+   "file": "stories/c-slate-navy-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1580
+   ],
+   "lowest": {
+    "#F7F8FA": 7.3,
+    "#D8D2E3": 5.26
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "stories/c-midnight-ice-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1580
+   ],
+   "lowest": {
+    "#F7F8FA": 7.38,
+    "#DCEAF4": 6.39
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "stories/c-frost-white-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1580
+   ],
+   "lowest": {
+    "#2A2A32": 11.86,
+    "#666674": 4.7
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "stories/c-ice-mist-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1580
+   ],
+   "lowest": {
+    "#2A2A32": 9.73,
+    "#233C4D": 7.87
+   },
+   "note": "faded horse at 16%"
+  },
+  {
+   "file": "stories/c-pearl-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1580
+   ],
+   "lowest": {
+    "#2A2A32": 11.68,
+    "#666674": 4.63
+   },
+   "note": "faded horse at 14%"
+  },
+  {
+   "file": "stories/c-deep-lagoon-1080x1920.svg",
+   "text_area": [
+    76,
+    250,
+    1004,
+    1580
+   ],
+   "lowest": {
+    "#F6F3F1": 5.43,
+    "#E9F6F7": 5.42
+   },
+   "note": "faded horse at 16%"
+  }
+ ]
+}
