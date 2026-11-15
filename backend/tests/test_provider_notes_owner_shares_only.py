@@ -127,3 +127,47 @@ def test_support_reads_the_notes_whoever_issued_the_share(isolated_app_database)
     db = isolated_app_database
     _world(db)
     assert _notes(_view(db, "do-h1", "do-staff", every_barn=True)) == ["note-do-h1"]
+
+
+def _review(db, issuer):
+    horse = db.horses.find_one({"id": "do-h1"}, {"_id": 0})
+    checked = {"horse": horse, "issuer_id": issuer, "kind": "share", "category": "buyer", "redactions": [],
+               "ends_at": None, "grantee": None, "email": "buyer@example.invalid", "purpose": "Pre-purchase look",
+               "note": None}
+
+    async def review():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await hlg.review_share(motor[os.environ["DB_NAME"]], checked)
+        finally:
+            motor.close()
+    return asyncio.run(review())
+
+
+@pytest.mark.parametrize("issuer, shown", [(dorm.OWNER, ["note-do-h1"]), (TRAINER, [])])
+def test_the_review_shows_what_the_issued_share_will_and_its_version_is_hashed_over_it(isolated_app_database,
+                                                                                       issuer, shown):
+    """Review (FF-07-R003, "the exact projection"): the reviewer is the issuer, so the owner reviews the notes the
+    recipient will read, and a trainer's review shows none, as their share will."""
+    db = isolated_app_database
+    _world(db)
+    review = _review(db, issuer)
+    assert [n["id"] for n in review["projection"]["provider_visit_notes"]] == shown
+    issued = _view(db, "do-h1", issuer)
+    assert _notes(issued) == shown
+
+
+def test_a_recipient_with_several_shares_keeps_the_owner_approved_notes(client, isolated_app_database):
+    """The ledger view shows the least-redacted of a recipient's shares. When that one was issued by the barn and
+    another by the owner, the owner's approval still carries the notes."""
+    db = isolated_app_database
+    _world(db)
+    db.horse_access_grants.update_one({"id": "do-g1"}, {"$set": {"redactions": ["owner_identity"]}})   # the owner's
+    db.horse_access_grants.insert_one({**db.horse_access_grants.find_one({"id": "do-g1"}, {"_id": 0}), "id": "nf-barn-g",
+                                       "granted_by_user_id": "do-staff", "granted_by_role": "admin", "redactions": []})
+    got = client.get("/api/horses/do-h1/ledger-view", headers=dorm.h(dorm.VET))
+    assert got.status_code == 200, got.text
+    assert [n["id"] for n in got.json()["provider_visit_notes"]] == ["note-do-h1"]
+    db.horse_access_grants.delete_one({"id": "do-g1"})   # only the barn's share left: no notes
+    got = client.get("/api/horses/do-h1/ledger-view", headers=dorm.h(dorm.VET))
+    assert got.status_code == 200 and got.json()["provider_visit_notes"] == []

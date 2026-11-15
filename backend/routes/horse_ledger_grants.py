@@ -449,9 +449,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 if hlg.in_effect(r, horse, _now())]  # FF-07-R004: a withdrawn listing ends prospective access
         if not rows:
             raise HTTPException(404, "Horse not found")
-        # Several active grants on one horse: the least-redacted view wins.
+        # Several active grants on one horse: the least-redacted view wins, and it carries the provider notes when any
+        # of the recipient's shares does (an owner-issued share's notes are not lost to a less-redacted barn-issued one).
         row = min(rows, key=lambda r: len(r.get("redactions") or []))
-        return {**(await hlg.compose_granted_view(db, horse, row)), "preview": False}
+        carries = False
+        for candidate in rows:
+            if await hlg.share_carries_provider_notes(db, horse, candidate):
+                carries = True
+                break
+        return {**(await hlg.compose_granted_view(db, horse, row, carries_notes=carries)), "preview": False}
 
     @router.get("/me/ledger-access")
     async def my_ledger_access(user=Depends(get_current_user)):

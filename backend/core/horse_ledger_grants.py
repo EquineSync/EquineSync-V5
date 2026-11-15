@@ -742,7 +742,7 @@ async def share_carries_provider_notes(db, horse: Dict[str, Any], grant_row: Dic
 
 
 async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, Any], *,
-                               every_barn: bool = False) -> Dict[str, Any]:
+                               every_barn: bool = False, carries_notes: Optional[bool] = None) -> Dict[str, Any]:
     """What a grantee sees: the horse's ledger with only the grant's identity
     redactions applied. Every material record section is always present
     (empty when nothing is recorded), which is how the no-hide rule reads.
@@ -828,7 +828,10 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     note_query = {"$or": [{"horse_id": horse_id}, *merged]} if merged else {"horse_id": horse_id}
     # Provider notes only on a share the owner side issued (share_carries_provider_notes); EquineSync support's
     # every-barn view reads them whatever the share. The section stays present, empty when withheld.
-    carries_notes = every_barn or await share_carries_provider_notes(db, horse, grant_row)
+    # ``carries_notes`` given: decided by the caller over several shares (the ledger view of a recipient who holds more
+    # than one on this horse).
+    if carries_notes is None:
+        carries_notes = every_barn or await share_carries_provider_notes(db, horse, grant_row)
     if carries_notes:
         notes = [without_account_ids(shared_note(n)) for n in await capped(
             "provider_visit_notes", db.provider_visit_notes.find(note_query, {"_id": 0}).sort("created_at", -1), 100)]
@@ -1000,7 +1003,7 @@ async def check_share(db, *, horse_id: str, user: Dict[str, Any], body: Dict[str
              "status": STATUS_PENDING}, {"_id": 0, "id": 1})
         if dup:
             raise ShareRefused(409, "A pending grant of this category already exists for that email.")
-    return {"horse": horse, "kind": kind, "category": category, "redactions": redactions, "ends_at": ends_at,
+    return {"horse": horse, "issuer_id": user.get("id"), "kind": kind, "category": category, "redactions": redactions, "ends_at": ends_at,
             "grantee": grantee, "email": email, "purpose": purpose, "note": body.get("note")}
 
 
@@ -1030,8 +1033,11 @@ async def review_share(db, checked: Dict[str, Any]) -> Dict[str, Any]:
     duration, the material limitations, and the exact projection with its
     version and the moment it was composed."""
     horse = checked["horse"]
+    # The reviewer is the share's issuer, so the review shows what the issued share will (provider notes included only
+    # when the issuer acts as the owner: share_carries_provider_notes); its version is hashed over that.
     projection = await compose_granted_view(db, horse, {"id": None, "category": checked["category"],
-                                                         "redactions": checked["redactions"]})
+                                                         "redactions": checked["redactions"],
+                                                         "granted_by_user_id": checked.get("issuer_id")})
     terms = share_terms(checked)
     grantee = checked.get("grantee")
     if grantee and grantee.get("barn_id") and grantee.get("barn_id") == horse.get("barn_id"):
