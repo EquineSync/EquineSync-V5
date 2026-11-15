@@ -364,7 +364,8 @@ test("with everything read, a manager sees usage and the plan grid and no error"
 
 test("the Resume card on a person's own plan offers only what is there: no change of plan", async () => {
   mockUser = person("trainer");
-  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN } });
+  // A plan that resumes by Checkout (an unpaid one). A past-due plan's card is the test further down.
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "unpaid" }), account: OWN } });
   await show();
   const card = screen.getByTestId("subscription-resume-card");
   expect(card).toHaveTextContent("Pick a cycle to restart the same plan.");
@@ -373,14 +374,15 @@ test("the Resume card on a person's own plan offers only what is there: no chang
 
 test("the Resume card on a barn's plan keeps its words", async () => {
   mockUser = person("barn_manager");
-  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn", { status: "past_due" }), account: { scope: "barn" } } });
+  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn", { status: "unpaid" }), account: { scope: "barn" } } });
   await show();
   expect(screen.getByTestId("subscription-resume-card")).toHaveTextContent("or change plans anytime.");
+  expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();          // "below" is there to pick from
 });
 
 test("when the plan list cannot be read, the Resume card says so and does not claim billing setup is pending", async () => {
   mockUser = person("trainer");
-  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN },
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "unpaid" }), account: OWN },
     billingReads: "refused" });
   await show();
   const card = screen.getByTestId("subscription-resume-card");

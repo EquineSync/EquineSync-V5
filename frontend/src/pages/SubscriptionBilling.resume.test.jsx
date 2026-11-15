@@ -43,7 +43,11 @@ test("the resumable statuses are the four the webhook lifecycle takes off paid a
   expect([...RESUMABLE_STATUSES].sort()).toEqual(["canceled", "incomplete_expired", "past_due", "unpaid"]);
 });
 
-test.each([...RESUMABLE_STATUSES])(
+// 14 Nov 2026: past due is still in force, and checkout starts no second plan beside a plan in force. So a past-due
+// plan's card offers no Checkout (its own test is below); the statuses that resume by Checkout are the other three.
+const RESUMED_BY_CHECKOUT = [...RESUMABLE_STATUSES].filter((status) => status !== "past_due");
+
+test.each(RESUMED_BY_CHECKOUT)(
   "a %s card plan opens Billing with a Resume button for each cycle the plan sells", async (status) => {
     serve(SOLD, status);
     render(view());
@@ -54,7 +58,18 @@ test.each([...RESUMABLE_STATUSES])(
     expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
   });
 
-test.each([...RESUMABLE_STATUSES])("a %s plan whose tier sells no cycle says billing setup is pending", async (status) => {
+test("a past_due card plan opens Billing with the card, and no Resume button the server would refuse", async () => {
+  serve(SOLD, "past_due");
+  render(view());
+  const card = await screen.findByTestId("subscription-resume-card");
+  expect(card).toHaveTextContent("Your subscription payment is past due.");
+  expect(card).toHaveTextContent("Update your payment method in Manage in Stripe on this page.");
+  expect(screen.queryByTestId("subscription-resume-individual_owner-monthly")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-resume-individual_owner-annual")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
+});
+
+test.each(RESUMED_BY_CHECKOUT)("a %s plan whose tier sells no cycle says billing setup is pending", async (status) => {
   serve(NOT_SOLD, status);
   render(view());
   expect((await screen.findByTestId("subscription-resume-billing-setup-pending")).textContent)
@@ -88,7 +103,7 @@ test("a plan sold only on the six-month cycle resumes on it", async () => {
 });
 
 test("a plan missing from the catalog says billing setup is pending", async () => {
-  serve(null, "past_due");
+  serve(null, "canceled");
   render(view());
   expect((await screen.findByTestId("subscription-resume-billing-setup-pending")).textContent)
     .toBe(" Billing setup pending — contact support to resume");
