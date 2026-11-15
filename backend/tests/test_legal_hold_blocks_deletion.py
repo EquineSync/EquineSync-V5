@@ -688,6 +688,21 @@ def test_a_failed_read_inside_the_deletion_after_stripe_was_read_does_not_say_no
     assert "nothing was changed" not in r.json()["detail"] and not _deleted(db, user)
 
 
+def test_a_failed_read_inside_the_deletion_with_no_plan_still_says_nothing_was_changed(
+        client, isolated_app_database, stripe, monkeypatch):
+    """The other side: no plan, so Stripe was never read and no checkout was closed; "nothing was changed" is true."""
+    db = isolated_app_database
+    user, headers = _owner(client)
+    _route_read_finds_nothing(monkeypatch)
+
+    async def unreadable(db_, target, **kw):
+        raise al.HoldsUnreadable()
+    monkeypatch.setattr(al, "deletion_holds", unreadable)
+    r = _delete(client, headers)
+    assert (r.status_code, r.json()["detail"]) == (503, account_routes.HOLDS_UNREAD_MESSAGE)
+    assert stripe.lists == [] and not _deleted(db, user)
+
+
 @pytest.mark.parametrize("apply", [False, True])
 def test_the_reconcile_script_says_the_gmail_step_did_not_run_when_holds_cannot_be_read(monkeypatch, apply):
     """It fails closed (nothing revoked), says so in one line instead of a traceback, and records it in its audit row."""
