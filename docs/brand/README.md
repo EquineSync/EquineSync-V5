@@ -345,11 +345,12 @@ down.
   end so it meets its neighbours without a kink. Every stretch that bends tightly keeps its
   traced shape, so it matches the plain trace.
   - On the outline, a tight bend turns more than 12° within 3px either side and more than
-    17° within 8px: the ground line's square ends, where the legs meet the ground, the
-    hooves, the knee, hock and throat, the nose and muzzle, the poll, the ear and tail tips.
-    Each of these turns more than 20° within 8px.
-  - The stair-step bumps on the rump, the back and the belly turn 17–20° within 3px but
-    only 13–15° within 8px, because a bump turns one way and back, so they are smoothed.
+    17° within 8px. Among them: the ground line's square ends, where the legs meet the
+    ground, the hooves, the knee, hock and throat, the nose and muzzle, the poll, the ear and
+    tail tips, the tail's root and the ends of the inner lines. Each turns more than 20°
+    within 8px.
+  - The stair-step bumps on the tail, the back and the belly turn 16.6–20.2° within 3px but
+    only 13.2–14.5° within 8px, because a bump turns one way and back, so they are smoothed.
   - One real bend is smoothed too: a mild one on the hind leg above the hoof, which turns
     about 13–14° at both spans and so falls under the 17° limit. It is softened, not removed.
   - Everything else that is smoothed turns at most 12° within 3px.

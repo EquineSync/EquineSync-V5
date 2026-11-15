@@ -132,9 +132,9 @@ ONE_COLOUR_SWEEP = {"eucalyptus-mist-on-deep-eucalyptus"}
 OUTLINE_SMOOTHING, CIRCUIT_SMOOTHING = 4.0, 2.0
 # A stretch keeps its traced shape when it turns more than the first limit within _TIGHT_SPAN
 # either side and, if a second limit is given, more than that within _NET_SPAN either side.
-# Measured on the outline's trace: every bend kept (hooves, fetlocks, knee, hock, throat,
-# nose, muzzle, poll) turns more than 20.0 degrees within 8px; the stair-step bumps on the
-# rump, the back and the belly turn 16.6-20.2 within 3px but only 13.2-14.5 within 8px,
+# Measured on the outline's trace: every bend kept (among them the hooves, knee, hock, throat,
+# nose, muzzle, poll and the ends of the inner lines) turns more than 20.0 degrees within 8px;
+# the stair-step bumps on the tail, the back and the belly turn 16.6-20.2 within 3px but only 13.2-14.5 within 8px,
 # because a bump turns one way and back. 17 sits in the middle of that gap. One mild bend on
 # the hind leg above the hoof (13.3 within 3px, 13.8 within 8px) falls below it and is
 # smoothed too. The circuits keep one limit, 30: their dash ends are kept, their connector
