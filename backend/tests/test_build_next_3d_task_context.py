@@ -92,7 +92,10 @@ def test_task_selected_active_facility_survives_disabled_legacy_barn():
 
     barn_id = asyncio.run(resolve_read_facility_barn_id(
         FakeDb(rows, barns=barns),
-        {"id": "u_1", "role": "horse_owner", "barn_id": "barn_disabled"},
+        # As core.auth.get_current_user leaves the person once X-Active-Barn named barn_active (lead, 13 Nov 2026: a
+        # read is served only from the request's active barn; naming any other account answers the generic 404).
+        {"id": "u_1", "role": "horse_owner", "barn_id": "barn_active", "home_barn_id": "barn_disabled",
+         "home_role": "horse_owner"},
         account_id="barn_active",
     ))
 
