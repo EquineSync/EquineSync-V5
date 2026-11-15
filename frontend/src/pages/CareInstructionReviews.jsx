@@ -87,6 +87,9 @@ function ChangeList({ changes }) {
 // The approved words for a review item on a merged profile; urgency is said in words, not by colour alone.
 export const MERGED_LINE = "This profile was merged into another horse, and its care instructions changed. That change still applies to the work you have from it.";
 export const MERGED_URGENT = "Review it before you mark that work done.";
+// A merged profile listed only because its unread urgent change still holds the worker, with no work of theirs from it
+// (the lead's words, 15 Nov 2026): never "the work you have from it".
+export const MERGED_NO_WORK = "This horse has an urgent change you haven't reviewed. Review it before you mark any work on this horse done.";
 
 function ReviewCard({ item, lead, onDone }) {
   const [busy, setBusy] = useState(false);
@@ -134,7 +137,8 @@ function ReviewCard({ item, lead, onDone }) {
       </div>
       {merged ? (
         <p className="text-[13px] text-equine-ink mt-1" data-testid={`instruction-review-merged-${item.horse_id}`}>
-          {item.urgent ? `${MERGED_LINE} ${MERGED_URGENT}` : MERGED_LINE}
+          {item.urgent && !(item.task_ids || []).length ? MERGED_NO_WORK
+            : item.urgent ? `${MERGED_LINE} ${MERGED_URGENT}` : MERGED_LINE}
         </p>
       ) : null}
       <p className="text-[12px] text-equine-inkMuted mt-1">

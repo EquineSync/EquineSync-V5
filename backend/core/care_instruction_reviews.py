@@ -445,13 +445,13 @@ def _needs_this_stay(horse: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 async def _unread_urgent(db, horse: Mapping[str, Any], version: int, *, below: bool = False,
-                         session=None) -> Dict[str, Optional[str]]:
+                         worker_id: Optional[str] = None, session=None) -> Dict[str, Optional[str]]:
     """{worker: when the urgency began}, from ``_unread_urgent_needs``: the earliest urgency of each worker's unread
     urgent needs. The one predicate for "this worker has an urgent change they have not read": the carry
     (``_carriers``), the hold (``require_reviewed``), the review (``review``) and the merge's tick
     (``urgent_change_held``) all read it."""
     out: Dict[str, Optional[str]] = {}
-    for u in await _unread_urgent_needs(db, horse, version, below=below, session=session):
+    for u in await _unread_urgent_needs(db, horse, version, below=below, worker_id=worker_id, session=session):
         since, prior = u.get("urgent_since"), out.get(u["worker_id"])
         out[u["worker_id"]] = min(x for x in (since, prior) if x) if (since or prior) else None
     return out
@@ -804,11 +804,14 @@ async def mine(db, user: Mapping[str, Any], barn_id: str, now: Optional[datetime
                                   {"_id": 0, "horse_id": 1}).to_list(MAX_HORSES_PER_READ)
     # The whole-stay rule (the lead's ruling (b), 15 Nov 2026): the hold names a worker with an unread urgent need
     # whatever its status, so the list must show those horses too, or no screen could clear the hold.
-    owed_rows = await db[REVIEWS].find({"worker_id": uid, "barn_id": barn_id, "urgent": True,
-                                        "status": {"$in": [SUPERSEDED, UNASSIGNED]}},
-                                       {"_id": 0, "horse_id": 1}).to_list(MAX_HORSES_PER_READ)
+    # Which horses those rows name, never a page of the rows: old ones pile up (cleared, earlier stays, horses gone),
+    # nothing prunes them, and a capped page could leave out the horse that holds them (the lead, 15 Nov 2026). The
+    # horses read below are this barn's, so the list is bounded by the barn's horses.
+    owed_on = await db[REVIEWS].distinct("horse_id", {"worker_id": uid, "barn_id": barn_id, "urgent": True,
+                                                      "status": {"$in": [SUPERSEDED, UNASSIGNED]}})
     worked, came_from = await _my_horse_ids(db, user, barn_id, now)
-    horse_ids = list(dict.fromkeys([r["horse_id"] for r in held] + worked + [r["horse_id"] for r in owed_rows]))
+    horse_ids = list(dict.fromkeys([r["horse_id"] for r in held] + worked
+                                   + [h for h in owed_on if isinstance(h, str)]))
     horses = {h["id"]: h for h in await db.horses.find(_horse_query(user, barn_id, {"id": {"$in": horse_ids}}),
                                                         _HORSE_FIELDS).to_list(None)}
     gone = sorted({r["horse_id"] for r in held} - set(horses))
@@ -828,7 +831,7 @@ async def mine(db, user: Mapping[str, Any], barn_id: str, now: Optional[datetime
     for horse_id, change in current.items():
         if horse_id in open_on:
             continue
-        owed = await _unread_urgent(db, horses[horse_id], change["version"])
+        owed = await _unread_urgent(db, horses[horse_id], change["version"], worker_id=uid)
         if uid in owed:
             rows.append({"horse_id": horse_id, "version": change["version"], "urgent": True,
                          "opened_at": owed[uid] or now.isoformat()})
@@ -878,7 +881,7 @@ async def review(db, user: Mapping[str, Any], barn_id: str, horse_id: str, versi
         # The whole-stay rule (the lead's ruling (b), 15 Nov 2026): a worker still owed an urgent change is held
         # whatever their need's status, so they may review it here with no open need, or the hold could never clear.
         uid = user.get("id")
-        owed = await _unread_urgent(db, horse, version)
+        owed = await _unread_urgent(db, horse, version, worker_id=uid)
         if uid not in owed:
             raise await _nothing_to_review(db, user, horse)
         # Written as reviewed in one step, never opened first: an open need here could be closed again as unassigned
@@ -919,6 +922,17 @@ async def review(db, user: Mapping[str, Any], barn_id: str, horse_id: str, versi
         if latest.get("status") == REVIEWED:
             return {"replayed": True, "review": latest}
         if latest.get("status") == UNASSIGNED:
+            # A settle closed it while this review read it. A worker still owed the urgent change is held whatever the
+            # need's status, so the review is written in one step from unassigned, as above (the lead's low, 15 Nov).
+            if user.get("id") in await _unread_urgent(db, horse, version, worker_id=user.get("id")):
+                done = await db[REVIEWS].find_one_and_update(
+                    {**need, "id": latest["id"], "status": UNASSIGNED},
+                    {"$set": {"status": REVIEWED, "reviewed_at": now.isoformat(), "closed_at": now.isoformat(),
+                              "review_digest": _digest(shown), "reviewed_versions": [c["version"] for c in shown]},
+                     "$unset": {"closed_reason": ""}},
+                    return_document=ReturnDocument.AFTER, projection={"_id": 0})
+                if done is not None:
+                    return {"replayed": False, "review": done}
             raise await _nothing_to_review(db, user, horse)
         raise _superseded(await _current_change(db, horse))
     return {"replayed": False, "review": done}
