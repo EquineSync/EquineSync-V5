@@ -39,6 +39,8 @@ def test_a_confirmed_lesson_is_booked_with_its_calendar_key(client, db):
         "r_ada", "trainer_cal", "h_apple", 45)
     assert (lesson["calendar_event_key"], lesson["imported_from"], lesson["imported_by_user_id"],
             lesson["calendar_trainer_id"]) == (key, "calendar", "trainer_cal", "trainer_cal")
+    # The calendar's title stays out of the lesson: focus is what the rider's family reads in rider history.
+    assert lesson.get("focus") is None and "Apple" not in str(lesson.get("notes"))
     # Imported once: the next preview and commit say so, and write nothing more.
     assert rows(client, text)[0]["status"] == "already_here"
     assert ok_commit(client, text, [{"key": key}])[key]["status"] == "already_here"
@@ -89,6 +91,35 @@ def test_standing_lessons_and_planned_training_wait_for_the_next_step(client, db
     results = ok_commit(client, text, [{"key": k} for k in keys])
     assert {r["status"] for r in results.values()} == {"later"}
     assert db.lessons.count_documents({}) == 0 and db.lesson_standing_commitments.count_documents({}) == 0
+
+
+def test_a_held_standing_lesson_is_held_not_promised_a_later_step(client, db):
+    db.lesson_openings.insert_one({"id": "lop1", "barn_id": BARN, "trainer_user_id": "trainer_cal", "status": "active",
+                                   "weekday": 0, "start": "17:00"})
+    db.lesson_standing_commitments.insert_one({"id": "lsc1", "barn_id": BARN, "opening_id": "lop1", "rider_id": "r_bea",
+                                               "status": "active", "starts_on": "2099-01-05", "ends_on": "2099-01-11"})
+    text = cal(ev("s1", "Bea Smith lesson", "20990105T170000", "RRULE:FREQ=WEEKLY;UNTIL=20990223T230000Z"))
+    key = key_of(client, text)
+    result = ok_commit(client, text, [{"key": key}])[key]
+    assert result["status"] == "held" and "only part of the series" in result["reasons"][0]
+
+
+def test_two_events_sharing_an_id_are_both_held(client, db):
+    # An export that reuses one UID for two times: the key can't say which is which, so neither goes in.
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA), ev("u1", "Lesson Bea Smith", "20990106T160000"))
+    got = rows(client, text)
+    assert [r["status"] for r in got] == ["held", "held"] and got[0]["key"] == got[1]["key"]
+    assert got[0]["reasons"][0].startswith("Another event in this calendar file has the same event ID")
+    assert ok_commit(client, text, [{"key": got[0]["key"], "rider_id": "r_ada"}])[got[0]["key"]]["status"] == "held"
+    assert db.lessons.count_documents({}) == 0
+
+
+def test_a_pick_that_isnt_an_id_needs_a_choice_not_a_server_error(client, db):
+    text = cal(ev("u1", "Private lesson", LESSON_ADA), ev("p1", "Schooling", past_stamp(3)))
+    got = {r["uid"]: r["key"] for r in rows(client, text)}
+    results = ok_commit(client, text, [{"key": got["u1"], "rider_id": {"a": 1}}, {"key": got["p1"], "horse_id": []}])
+    assert {r["status"] for r in results.values()} == {"needs_choice"}
+    assert db.lessons.count_documents({}) == 0 and db.training.count_documents({}) == 0
 
 
 def test_skipped_held_and_unknown_rows_write_nothing(client, db):
@@ -198,6 +229,9 @@ def test_a_barn_owner_who_cant_book_or_log_cant_import(client, db, monkeypatch):
     previewed = client.post("/api/calendar-import/preview", headers=h("owner_cal"),
                             json={"ics": text, "trainer_user_id": "trainer_cal"})
     assert previewed.status_code == 403
+    key = key_of(client, text)
+    assert commit(client, text, [{"key": key}], user="owner_cal", trainer_user_id="trainer_cal").status_code == 403
+    assert db.lessons.count_documents({}) == 0
 
 
 def test_a_commit_that_stops_partway_is_still_audited(client, db, monkeypatch):

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -484,8 +485,12 @@ async def _plan(db, user: Dict[str, Any], text: Any, trainer_user_id: Any, conne
         except Exception:  # noqa: BLE001 - untrusted text (a date at the calendar's edge, say) holds its event only
             uid = str((event["props"].get("UID") or ({}, ""))[1]).strip()[:500] or "unreadable"
             rows.append(_row(_key(uid, None), uid, SKIPPED, HELD, ["Part of this event can't be read."]))
+    # Two events sharing an ID (an export that reuses a UID) can't be told apart by key, so neither is imported.
+    shared = {key for key, n in Counter(row["key"] for row in rows).items() if n > 1}
     for row in rows:
         row["connection_id"] = connection_id
+        if row["key"] in shared and row["status"] != SKIPPED:
+            row["status"], row["reasons"] = HELD, [SAME_ID]
     return {"barn_id": barn_id, "trainer_id": trainer_id, "ctx": ctx, "existing": existing, "zone": zone, "now": now,
             "today": today, "rows": rows, "problems": read["problems"]}
 
@@ -506,10 +511,12 @@ async def preview(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any =
 MAX_COMMIT = 300   # rows confirmed in one commit; each is its own checked write
 ALREADY_IMPORTED = "Already imported from this calendar."
 DUPLICATE = "duplicate"   # a commit-only status: a second copy of a row in the same file
-DUPLICATE_LESSON = ("Another event in this file is the same lesson (same rider, trainer and start); only the first is "
-                    "imported.")
-DUPLICATE_TRAINING = ("Another event in this file is this horse's training with this trainer that day; only the first "
-                      "is imported.")
+DUPLICATE_LESSON = ("Another event in this file is the same lesson (same rider, trainer and start), so this copy is "
+                    "left out.")
+DUPLICATE_TRAINING = ("Another event in this file is this horse's training with this trainer that day, so this copy is "
+                      "left out.")
+SAME_ID = ("Another event in this calendar file has the same event ID, so neither can be told apart; fix it in the "
+           "calendar, or add it by hand.")
 LATER = ("Standing weekly lessons and planned training are imported in a later step; this one imports lessons still to "
          "come and past training.")
 
@@ -546,21 +553,21 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
         if row is None:
             results.append(_result(key, "not_found", ["This event isn't in the calendar file any more."]))
             continue
+        if row["status"] in (SKIPPED, HELD, ALREADY):   # first: a held repeating lesson isn't promised a later step
+            results.append(_result(key, row["status"], row["reasons"], kind=row["kind"]))
+            continue
         if row["kind"] in (STANDING, FUTURE_TRAINING):
             results.append(_result(key, "later", [LATER], kind=row["kind"]))
-            continue
-        if row["status"] in (SKIPPED, HELD, ALREADY):
-            results.append(_result(key, row["status"], row["reasons"], kind=row["kind"]))
             continue
         stamp = {"calendar_event_key": key, "calendar_uid": row["uid"], "calendar_connection_id": connection_id,
                  "calendar_trainer_id": trainer_id, "imported_from": "calendar", "imported_by_user_id": user.get("id"), "imported_at": stamped_at}
         picked_horse = choice.get("horse_id")
-        if picked_horse is not None and picked_horse not in horses:
+        if picked_horse is not None and not (isinstance(picked_horse, str) and picked_horse in horses):
             results.append(_result(key, "needs_choice", ["Pick a horse at this barn."], kind=row["kind"]))
             continue
         if row["kind"] == LESSON:
             rider_id = choice.get("rider_id") or row.get("rider_id")
-            if rider_id not in riders:
+            if not (isinstance(rider_id, str) and rider_id in riders):
                 results.append(_result(key, "needs_choice", ["Pick the rider: one at this barn."], kind=LESSON))
                 continue
             slot = (rider_id, datetime.fromisoformat(row["start"]).astimezone(timezone.utc))
@@ -575,7 +582,9 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
             queued_starts.add(slot)
             actions.append({"key": key, "kind": LESSON, "stamp": stamp, "fields": {
                 "rider_id": rider_id, "horse_id": horse_id, "trainer_id": trainer_id, "start_time": row["start"],
-                "duration_min": row["duration_min"], "focus": (row.get("title") or None),
+                # No calendar title: focus is shown to the rider's family (rider history), and a trainer's private
+                # titles can name others or say anything; the trainer still has it in their own calendar.
+                "duration_min": row["duration_min"], "focus": None,
                 "notes": "Imported from the trainer's calendar."}})
         else:   # past training: a training-log entry for that day
             horse_id = picked_horse or row.get("horse_id")
