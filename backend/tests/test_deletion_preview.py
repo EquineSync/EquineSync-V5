@@ -96,6 +96,15 @@ def deleted(client, isolated_app_database, monkeypatch):
     db.incidents.insert_one({"id": "inc_1", "barn_id": barn, "reported_by_user_id": uid, "reported_by": "Pat Preview"})
     db.audit_log.insert_one({"id": "a_1", "actor_user_id": uid, "actor_email": email, "action": "horse.updated",
                              "barn_id": barn})
+    # Founder 21m (core/provider_brought_in): how owners and barns brought this person in as a provider, and a record
+    # naming them as the one who brought another provider in.
+    db.users.update_one({"id": uid}, {"$set": {"provider_brought_in": [{"via": "ledger_share", "grant_id": "g_1",
+                                                                        "by_user_id": "owner_f", "at": "2026-11-01"}],
+                                               "invited_via_grant_id": "g_0"}})
+    db.provider_brought_in_records.insert_many([
+        {"_id": f"{uid}:g_1", "provider_user_id": uid, "grant_id": "g_1", "by_user_id": "owner_f", "via": "ledger_share"},
+        {"_id": "provider_g:g_2", "provider_user_id": "provider_g", "grant_id": "g_2", "by_user_id": uid,
+         "via": "ledger_share"}])
     assert client.post("/api/account/delete", headers=headers, json={"confirm": True}).status_code == 200
     return db, uid, email, calls
 
@@ -119,6 +128,12 @@ def test_removed_is_what_deletion_removes(client, deleted):
     # "Your Gmail connection, if you connected one."
     _line("removed", "Your Gmail connection")
     assert calls["gmail"] == uid
+    # "If you are a provider, the record of how owners and barns brought you in."
+    _line("removed", "If you are a provider, the record of how owners and barns brought you in")
+    assert db.provider_brought_in_records.count_documents({"provider_user_id": uid}) == 0
+    assert "provider_brought_in" not in row and "invited_via_grant_id" not in row
+    # Where this person brought another provider in, that provider's record stays, as history of the share.
+    assert db.provider_brought_in_records.count_documents({"provider_user_id": "provider_g", "by_user_id": uid}) == 1
     assert not row.get("deletion_cleanup_incomplete"), "every step finished, so nothing is left to retry"
 
 
@@ -269,6 +284,23 @@ def test_a_failed_step_is_tried_again_until_it_is_done(monkeypatch):
         assert await db.owner_tack_items.count_documents({"owner_user_id": "dp-live"}) == 1
         assert await db.recurring_orders.count_documents({"owner_user_id": "dp-live"}) == 1
         assert (await al.finish_removals_of_deleted_accounts(db))["accounts"] == 0, "nothing left to finish"
+    run_db(check)
+
+
+def test_the_sweep_finishes_a_providers_brought_in_records_by_their_own_field(monkeypatch):
+    """Founder 21m: the record of how a provider was brought in names them as provider_user_id, not owner_user_id; a
+    deleted account's rows left behind (a failed step, or a racing write) go on the next pass, and a live provider's
+    rows stay."""
+    async def check(db):
+        await db.users.insert_one({"id": "dp-pbi", "account_status": "deleted"})
+        await db.users.insert_one({"id": "dp-pbi-live", "account_status": "active"})
+        await db.provider_brought_in_records.insert_many([
+            {"_id": "dp-pbi:g1", "provider_user_id": "dp-pbi", "grant_id": "g1"},
+            {"_id": "dp-pbi-live:g2", "provider_user_id": "dp-pbi-live", "grant_id": "g2"}])
+        done = await al.finish_removals_of_deleted_accounts(db)
+        assert done["removed"] == 1 and done["failed"] == 0
+        assert await db.provider_brought_in_records.count_documents({"provider_user_id": "dp-pbi"}) == 0
+        assert await db.provider_brought_in_records.count_documents({"provider_user_id": "dp-pbi-live"}) == 1
     run_db(check)
 
 

@@ -891,8 +891,16 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
 OWNER_TACK_STEP = "owner_tack"
 RECURRING_ORDERS_STEP = "recurring_orders"
 REPORT_SETTINGS_STEP = "report_settings"
+PROVIDER_BROUGHT_IN_STEP = "provider_brought_in"
 _PERSONAL_LIST_STEPS = {OWNER_TACK_STEP: "owner_tack_items", RECURRING_ORDERS_STEP: "recurring_orders",
-                        REPORT_SETTINGS_STEP: "report_settings"}
+                        REPORT_SETTINGS_STEP: "report_settings",
+                        PROVIDER_BROUGHT_IN_STEP: "provider_brought_in_records"}   # core.provider_brought_in.RECORDS
+# The field each step's rows name the person by; owner_user_id unless listed.
+_PERSONAL_LIST_FIELDS = {PROVIDER_BROUGHT_IN_STEP: "provider_user_id"}
+
+
+def _list_field(step: str) -> str:
+    return _PERSONAL_LIST_FIELDS.get(step, "owner_user_id")
 
 
 async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
@@ -907,8 +915,9 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
     counts = {"accounts": 0, "removed": 0, "failed": 0}
     due = {}
     for step, collection in _PERSONAL_LIST_STEPS.items():
+        field = _list_field(step)
         for start in range(0, len(deleted), 500):
-            for uid in await db[collection].distinct("owner_user_id", {"owner_user_id": {"$in": deleted[start:start + 500]}}):
+            for uid in await db[collection].distinct(field, {field: {"$in": deleted[start:start + 500]}}):
                 due.setdefault(uid, set()).add(step)
     async for user in db.users.find({"account_status": "deleted",
                                      "deletion_cleanup_incomplete": {"$in": list(_PERSONAL_LIST_STEPS)}},
@@ -925,7 +934,7 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
         for uid in sorted(due):
             for step in sorted(due[uid]):
                 try:
-                    result = await db[_PERSONAL_LIST_STEPS[step]].delete_many({"owner_user_id": uid})
+                    result = await db[_PERSONAL_LIST_STEPS[step]].delete_many({_list_field(step): uid})
                     counts["removed"] += int(getattr(result, "deleted_count", 0) or 0)
                     await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": step}})
                 except Exception:
@@ -951,6 +960,7 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "sign in.",
         "Your rider health records, your tack list, your recurring orders and the report settings you saved.",
         "Your Gmail connection, if you connected one.",
+        "If you are a provider, the record of how owners and barns brought you in.",
         "If one of these steps fails, it is tried again automatically, and support finishes it if it keeps failing.",
     ]},
     {"kind": "ended", "title": "Ended now, kept as history", "items": [
@@ -1036,6 +1046,7 @@ def deletion_rows() -> Dict[str, tuple]:
         "owner_tack_items": ("owner_user_id",),
         "recurring_orders": ("owner_user_id",),
         "report_settings": ("owner_user_id",),
+        "provider_brought_in_records": ("provider_user_id",),   # founder 21m: core.provider_brought_in.RECORDS
         inbox_gmail.CONNECTIONS: ("user_id",),
         inbox_gmail.CANDIDATES: ("user_id",),
     }
@@ -1176,7 +1187,9 @@ async def anonymize_and_deactivate_user(
                 "password_hash": unusable_hash,
                 "account_status": "deleted",
                 "deleted_at": now,
-            }
+            },
+            # Founder 21m (core/provider_brought_in): how owners and barns brought a provider in goes with them.
+            "$unset": {"provider_brought_in": "", "invited_via_grant_id": ""},
         },
     )
     await db.guardian_links.update_many(
@@ -1283,6 +1296,13 @@ async def anonymize_and_deactivate_user(
         # personal data with no ledger role, in every barn, so it goes with them (whether or not the switch is on).
         await db.report_settings.delete_many({"owner_user_id": uid})
     await _step(REPORT_SETTINGS_STEP, _report_settings)  # finish_removals_of_deleted_accounts finishes it
+
+    async def _provider_brought_in():
+        # Founder 21m: the record of how owners and barns brought a provider in (core/provider_brought_in) is the
+        # provider's own and goes with them. Rows naming this person as the one who brought someone else in
+        # (by_user_id) stay with that provider, as history of the share, like the grants the person gave.
+        await db.provider_brought_in_records.delete_many({"provider_user_id": uid})
+    await _step(PROVIDER_BROUGHT_IN_STEP, _provider_brought_in)  # finish_removals_of_deleted_accounts finishes it
 
     async def _gmail():
         # FF-05-R009: a Gmail grant given for inbox import is revoked at
