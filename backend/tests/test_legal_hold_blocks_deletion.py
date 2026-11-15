@@ -491,3 +491,19 @@ def test_the_rider_health_and_gmail_retries_remove_nothing_when_the_holds_cannot
         assert await db[rider_health.SESSIONS].count_documents({"user_id": "gone-unread2"}) == 1
         assert calls == []
     run_db(check)
+
+
+def test_a_hold_beyond_the_first_500_still_refuses(client, isolated_app_database, stripe):
+    """Review of #1492: the holds are read with no cap. The person's hold is the oldest of 501; a read cut at 500
+    (newest first, as the admin list reads them) would miss it."""
+    db = isolated_app_database
+    user, headers = _owner(client)
+    hold = _place(db, user_id=user["id"])
+    db[retention.LEGAL_HOLDS_COLLECTION].update_one({"id": hold["id"]}, {"$set": {"placed_at": "2026-01-01T00:00:00+00:00"}})
+    db[retention.LEGAL_HOLDS_COLLECTION].insert_many([
+        {"id": f"other-{n}", "reference": "Notice synthetic", "reason": "Synthetic reason", "status": retention.HOLD_ACTIVE,
+         "scope": {"collection": None, "record_id": f"nothing-{n}", "user_id": None, "barn_id": None},
+         "placed_at": f"2026-11-{1 + n // 100:02d}T00:00:{n % 60:02d}+00:00"} for n in range(500)])
+    r = _delete(client, headers)
+    assert r.status_code == 409, r.text
+    assert not _deleted(db, user)
