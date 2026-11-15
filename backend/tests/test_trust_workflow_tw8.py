@@ -45,13 +45,29 @@ def test_tw8_gate_doc_declares_scope_and_boundaries():
         "Provider Access Contract",
         "does not authorize production launch",
         "No new backend provider grant lifecycle persistence",
+        # Ledger access grants for providers were built after this gate (#80, 10 Sep 2026). The gate document
+        # keeps its two approved lines and records, beside each and dated, what has been built since.
+        'Built since: under founder decision FD-2026-09-09-27, headed "Horse-ledger access grants"',
+        "#80 added the route named here, on main since 2026-09-10. `POST /horses/{horse_id}/ledger-access` in",
+        "stores a grant that gives a provider access to a horse's ledger, and needs no feature switch to be on. "
+        "Note added 2026-11-15.",
         "No live provider invite creation",
         "No live provider revocation controls",
+        'Built since, on the server: under founder decision FD-2026-09-09-27, headed "Horse-ledger access grants"',
+        "`POST /horses/{horse_id}/ledger-access/{grant_id}/revoke` in `backend/routes/horse_ledger_grants.py`",
+        "ends a grant that gave a provider access to a horse's ledger, and needs no feature switch to be on. "
+        "Note added 2026-11-15.",
         "No live emergency provider access",
         "No provider document upload or document-signature activation",
         "No external SMS, push, email, or broad messaging delivery",
         "No provider payment processing or invoice collection",
         "No multi-facility switching",
+        # Switching between barns went live on 6 Oct 2026 (promotion 64). The gate document keeps its approved
+        # line and records, beside it and dated, that it has been built since.
+        'Built since: the founder approved one sign-in across several barns on 2026-10-05 (FD-2026-10-05-50: '
+        '"Build for sign across multiple barns approved"',
+        "it went live in promotion 64 on 2026-10-06",
+        "Note added 2026-11-15.",
     ]:
         assert phrase in text
 

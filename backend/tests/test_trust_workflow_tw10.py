@@ -70,6 +70,12 @@ def test_tw10_gate_doc_declares_scope_and_boundaries():
         "No native app or app-store launch",
         "No service worker or broad offline sync engine",
         "No multi-facility switching",
+        # Switching between barns went live on 6 Oct 2026 (promotion 64). The gate document keeps its approved
+        # line and records, beside it and dated, that it has been built since.
+        'Built since: the founder approved one sign-in across several barns on 2026-10-05 (FD-2026-10-05-50: '
+        '"Build for sign across multiple barns approved"',
+        "it went live in promotion 64 on 2026-10-06",
+        "Note added 2026-11-15.",
         "founder launch review still needs browser screenshots",
     ]:
         assert phrase in text
@@ -103,9 +109,15 @@ def test_quality_gate_source_covers_routes_evidence_and_claim_boundaries():
         "Route taxonomy tests must pass before any launch-readiness handoff.",
         "Review data-loaded pages for empty/error state parity before launch.",
         "Copy-drift scans must stay clean across public and app surfaces.",
-        "Provider-backed payments, signatures, exports, external messages, AI mutation, and multi-facility still need separate proof.",
+        # Multi-facility was the last item of this line until 15 Nov 2026; switching between barns is live
+        # (promotion 64), so the line no longer lists it.
+        "Provider-backed payments, signatures, exports, external messages, and AI mutation still need separate proof.",
     ]:
         assert phrase in text
+
+    # The two old endings may not come back as they were.
+    assert "multi-facility remain gated" not in text
+    assert "multi-facility still need separate proof" not in text
 
     for role, route in EXPECTED_ROLE_ROUTES.items():
         assert role in text

@@ -568,9 +568,48 @@ async def process_event(db, event: dict) -> tuple[int, dict]:
                         barn_id=None, last_error_class=type(ex).__name__)
         raise HTTPException(status_code=502, detail="Webhook handler transient failure; retry expected.")
 
+    # A barn plan whose buyer has already created their barn is that barn's (core.barn_plan). Stripe returns the
+    # person to the app before checkout.session.completed arrives, so the barn can exist before the row does; the
+    # same call inside barn creation covers the other order. Idempotent, and one read for any other plan.
+    if event_type in _SETTLES_BARN_PLAN:
+        try:
+            from core import barn_plan
+            settled = await barn_plan.settle_for_subscription(db, stripe_subscription_id=_event_subscription_id(event))
+        except Exception as ex:
+            logger.exception("billing_events barn plan settle failed event_id=%s type=%s", event_id, event_type)
+            await _finalize(db, event_id, STATUS_RETRY_502, summary=_summary(event_type, "barn_plan_settle"),
+                            barn_id=barn_id, last_error_class=type(ex).__name__)
+            raise HTTPException(status_code=502, detail="Webhook handler transient failure; retry expected.")
+        for move in barn_plan.moved_rows(settled):
+            barn_id = move["to_account_id"]
+            summary_parts = (*summary_parts, "moved_to_created_barn")
+    elif isinstance(barn_id, str) and barn_id:
+        # Any other event (an invoice, a payment, a refund, a dispute) is filed on the account its handler read from
+        # the stored row. If a barn plan moved off that account while the handler ran, what it just filed goes with
+        # the plan. One read by id; a failure is retried like any handler failure.
+        try:
+            from core import barn_plan
+            for move in barn_plan.moved_rows(await barn_plan.settle_for_account(db, barn_id)):
+                barn_id = move["to_account_id"]
+                summary_parts = (*summary_parts, "refiled_on_created_barn")
+        except Exception as ex:
+            logger.exception("billing_events barn plan re-file failed event_id=%s type=%s", event_id, event_type)
+            await _finalize(db, event_id, STATUS_RETRY_502, summary=_summary(event_type, "barn_plan_refile"),
+                            barn_id=barn_id, last_error_class=type(ex).__name__)
+            raise HTTPException(status_code=502, detail="Webhook handler transient failure; retry expected.")
+
     # ---------- 5. Success ----------
     await _finalize(db, event_id, STATUS_OK, summary=_summary(event_type, *summary_parts), barn_id=barn_id)
     return 200, {"received": True, "handled": True, "type": event_type, "idempotent": False}
+
+
+_SETTLES_BARN_PLAN = frozenset({"checkout.session.completed", "customer.subscription.created",
+                                "customer.subscription.updated"})
+
+
+def _event_subscription_id(event: dict) -> Optional[str]:
+    obj = (event.get("data") or {}).get("object") or {}
+    return _ref_id(obj.get("subscription")) if event.get("type") == "checkout.session.completed" else obj.get("id")
 
 
 async def _finalize(db, event_id: str, status: str, *, summary: str,
@@ -1609,7 +1648,10 @@ async def _h_charge_dispute(db, event):
     await ledger.record(db, key=f"stripe:dispute:{obj.get('id')}:{'closed' if closed else 'created'}", account_id=barn_id,
                         source=ledger.SOURCE_STRIPE, kind=kind, at=_ts_to_iso(event.get("created")),
                         amount_cents=obj.get("amount"),
-                        refs={"stripe_dispute_id": obj.get("id"), "status": obj.get("status"), "reason": obj.get("reason")})
+                        # The payment it disputes, so the fact can follow a plan that moves to its barn
+                        # (core.barn_plan): a dispute names no subscription or invoice of its own.
+                        refs={"stripe_dispute_id": obj.get("id"), "status": obj.get("status"), "reason": obj.get("reason"),
+                              **({"stripe_payment_intent_id": pi_id} if pi_id else {})})
     if pi_id:
         await db.payments.update_one({"stripe_payment_intent_id": pi_id},
                                      {"$set": {"stripe_dispute_status": obj.get("status"), "stripe_disputed_at": _now_iso()}})

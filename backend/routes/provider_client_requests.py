@@ -174,11 +174,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/service-provider/client-requests")
     async def create_request(body: ClientRequestIn, request: Request, user=Depends(get_current_user)):
-        await _gate(user, request)
         now = pcr.now_utc()
-        # P2 (lead, 12 Nov 2026): every refusal reads only this provider's own rows, so it is the same for an address
-        # with an account and one without.
-        email = await pcr.check_can_send(db, user, body.email, now)
+        try:
+            await _gate(user, request)
+            # P2 (lead, 12 Nov 2026): every refusal reads only this provider's own rows, so it is the same for an
+            # address with an account and one without.
+            email = await pcr.check_can_send(db, user, body.email, now)
+        except HTTPException as refusal:
+            # Before the mail is counted and before anything is written: marked so the editor can say nothing was saved.
+            raise pcr.RefusedBeforeWrite(refusal.status_code, refusal.detail, headers=refusal.headers) from refusal
         # R1 (lead, 13 Nov 2026): the request's mail is counted before anything is written, against this provider's
         # own budgets (no barn: per provider and address, and per provider), before the address is looked up, so a
         # refusal is the same for an address with an account and one without. Given back only when the request is

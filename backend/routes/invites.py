@@ -460,6 +460,12 @@ def build_router(
                 barn_id=invite_barn,
                 is_primary=(not accepted_existing_user) or attached_from_private,
             )
+            # 21n (lead, 15 Nov 2026): the barn's invitation answers the person's own request to join that barn, so the
+            # request does not linger (as core.barn_joining.decide withdraws the others when one is approved).
+            await db.barn_join_requests.update_many(
+                {"user_id": accepted_user["id"], "barn_id": invite_barn, "status": "pending"},
+                {"$set": {"status": "withdrawn", "decided_at": _iso(_now_utc())}},
+            )
             # FD-08: leasee grants issued to this email on horses in the
             # invite's barn become active once the account is in that barn.
             # The invite reached this email, so accepting it proves the inbox, verified flag or not.

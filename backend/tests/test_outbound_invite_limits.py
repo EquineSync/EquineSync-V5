@@ -151,8 +151,45 @@ def test_settings_fall_back_on_anything_unreadable(monkeypatch):
     monkeypatch.setenv("OUTBOUND_INVITE_ADDRESS_CAP", "7")
     assert oi._setting("OUTBOUND_INVITE_ADDRESS_CAP") == 7
     assert oi.DEFAULTS == {"OUTBOUND_INVITE_WINDOW_HOURS": 24, "OUTBOUND_INVITE_ADDRESS_CAP": 3,
-                           "OUTBOUND_INVITE_PERSON_CAP": 50, "OUTBOUND_INVITE_BARN_CAP": 50,
-                           "OUTBOUND_INVITE_NEVER_PAID_CAP": 50, "OUTBOUND_INVITE_PROVIDER_CAP": 20}
+                           "OUTBOUND_INVITE_PERSON_CAP": 50, "OUTBOUND_INVITE_BARN_CAP": 100,
+                           "OUTBOUND_INVITE_NEVER_PAID_CAP": 100, "OUTBOUND_INVITE_PROVIDER_CAP": 20}
+
+
+@pytest.mark.parametrize("paid", [True, False])
+def test_the_founders_numbers_by_default_barn_100_person_50_provider_20_address_3_for_every_barn(monkeypatch, paid):
+    """Founder answer 21p (15 Nov 2026): "Barn 100"; one person 50, one provider 20, the same address 3 stay. One number
+    for every barn, paid or not ("lower while unpaid" was offered and not chosen), so no paid state is looked up."""
+    import asyncio
+    from core import outbound_invites as oi
+    from core import paywall_gate
+    looked = []
+
+    async def has_paid(db, barn_id):
+        looked.append(barn_id)
+        return paid
+    monkeypatch.setattr(paywall_gate, "workspace_has_paid", has_paid)
+    staff = {"id": "m", "role": "barn_manager"}
+    provider = {"id": "p", "role": "farrier"}
+    assert asyncio.run(oi._caps(None, staff, BARN)) == {"address": 3, "person": 50, "barn": 100}
+    assert asyncio.run(oi._caps(None, provider, None))["person"] == 20
+    assert looked == []
+
+
+def test_by_default_two_people_send_100_from_one_barn_and_a_third_is_held_at_the_barns_number(
+        client, isolated_app_database):
+    """The default numbers through the real app: one person stops at 50, the barn's people together at 100."""
+    db = isolated_app_database
+    _world(db, client)
+    db.users.insert_one({"id": "manager3", "email": "manager3@example.com", "full_name": "Third Manager",
+                         "role": "barn_manager", "barn_id": BARN, "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    second, third = _headers("manager2", "barn_manager"), _headers("manager3", "barn_manager")
+    for n in range(50):
+        assert _invite(client, f"first-{n}@example.com").status_code in (200, 201), n
+    _refused(_invite(client, "first-50@example.com"), "person")
+    for n in range(50):
+        assert _invite(client, f"second-{n}@example.com", headers=second).status_code in (200, 201), n
+    _refused(_invite(client, "third-0@example.com", headers=third), "barn")
 
 
 @pytest.mark.requires_mongo

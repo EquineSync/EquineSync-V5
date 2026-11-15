@@ -83,6 +83,23 @@ def test_a_barn_plan_is_comped_to_the_facility_and_reads_as_an_active_free_plan(
     on_mongo(scenario)
 
 
+def test_a_comp_is_refused_when_the_record_under_this_workspaces_id_is_filed_on_another_account(on_mongo):
+    """The lead's review of #1466, 15 Nov 2026: a backstop. A comp row's id is made from its account; a row found
+    under this account's id but filed on another account (a comped plan that moved to a barn and kept its id) must
+    not be written back here: that account would lose its plan."""
+    async def scenario(db, api):
+        workspace = personal_workspace_id(OWNER)
+        moved = {"id": f"comp_{workspace}", "barn_id": "a-barn-it-moved-to", "owner_user_id": OWNER["id"],
+                 "plan_tier_code": "starter_barn", "status": "active", "billing_provider": "comped"}
+        await db.subscriptions.insert_one(dict(moved))
+        r = await grant(api, plan_tier_code="individual_owner", user_id=OWNER["id"])
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "comp_record_on_another_account", r.text
+        assert await db.subscriptions.find_one({"id": moved["id"]}, {"_id": 0}) == moved      # untouched
+        assert await db.subscriptions.count_documents({}) == 1
+        assert not ((await db.barns.find_one({"id": workspace})) or {}).get("subscription_id")
+    on_mongo(scenario)
+
+
 @pytest.mark.parametrize("tier", sorted(cp.PERSONAL_TIERS))
 def test_a_persons_plan_goes_on_their_private_workspace_as_checkout_would(on_mongo, tier):
     async def scenario(db, api):
