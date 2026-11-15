@@ -64,9 +64,12 @@ def _tpl(tid, horse, **extra):
 
 
 def _feed(tid, horse, name, **ration):
+    """As core/feed_schedule.task_template_doc makes it: the description is the ration's own text."""
+    from core.feed_schedule import ration_text
+    payload = {"meal": "am", "hay_type": "timothy", "hay_lbs": 6, "grain_type": "senior", "grain_lbs": 2,
+               "supplements": "biotin, salt", "instructions": TEXT, **ration}
     return _tpl(tid, horse, category="feed", title=f"AM feed · {name}", feed_horse_id=horse, feed_template_id=f"ft_{tid}",
-                payload_defaults={"meal": "am", "hay_type": "timothy", "hay_lbs": 6, "grain_type": "senior", "grain_lbs": 2,
-                                  "supplements": "biotin, salt", "instructions": TEXT, **ration})
+                description=ration_text(payload) or None, payload_defaults=payload)
 
 
 def _task(tid, horse, at, **extra):
@@ -362,3 +365,93 @@ def test_restoring_leaves_an_instance_that_has_passed_or_changed_since(client, i
     assert done == {"restored": 1, "skipped": 2}   # the template comes back; neither instance reopens
     assert db.tasks.find_one({"id": "i_a"})["status"] == "cancelled"
     assert db.tasks.find_one({"id": "i_b"})["status"] == "cancelled"
+
+
+# -- the review's findings (15 Nov 2026) -------------------------------------------------------------------------------
+
+def test_a_restore_that_fails_part_way_finishes_on_the_next_call(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup")])
+    db.tasks.insert_many([_task("i_a", "h_dup", _soon(2), template_id="dup"), _task("i_b", "h_dup", _soon(3), template_id="dup")])
+    merge_id = _merge(client).json()["run"]["id"]
+    _finish(client, merge_id)
+    from core import horse_merge_same_work as same_work
+    real, calls = same_work._parse, []
+
+    def flaky(value):
+        calls.append(value)
+        if len(calls) == 2:
+            raise RuntimeError("the database went away")
+        return real(value)
+
+    monkeypatch.setattr(same_work, "_parse", flaky)
+    with pytest.raises(RuntimeError):
+        _restore(db, merge_id)
+    monkeypatch.setattr(same_work, "_parse", real)
+    assert _restore(db, merge_id) == {"restored": 3, "skipped": 0}
+    assert db.task_templates.find_one({"id": "dup"})["active"] is True
+    assert {db.tasks.find_one({"id": t})["status"] for t in ("i_a", "i_b")} == {"scheduled"}
+
+
+def test_a_restore_whose_template_is_gone_reopens_none_of_its_tasks(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup")])
+    db.tasks.insert_one(_task("i_a", "h_dup", _soon(2), template_id="dup"))
+    merge_id = _merge(client).json()["run"]["id"]
+    _finish(client, merge_id)
+    db.task_templates.delete_one({"id": "dup"})
+    assert _restore(db, merge_id) == {"restored": 0, "skipped": 2}
+    assert db.tasks.find_one({"id": "i_a"})["status"] == "cancelled"
+
+
+def test_the_kept_template_paused_during_the_move_keeps_the_other_live(client, isolated_app_database, monkeypatch):
+    """Write skew: the run reads the kept template, someone pauses it, and the run must not then pause the other."""
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup")])
+    from core import horse_merge_same_work as same_work
+    real, raced = same_work.kept_work, []
+
+    async def racing(mdb, collection, target, session=None, not_ids=None):
+        rows = await real(mdb, collection, target, session=session, not_ids=not_ids)
+        if session is not None and collection == "task_templates" and not raced:
+            raced.append(True)   # a manager pauses it while the move is under way
+            db.task_templates.update_one({"id": "kept"}, {"$set": {"active": False}})
+        return rows
+
+    monkeypatch.setattr(same_work, "kept_work", racing)
+    _merged(client)
+    dup = db.task_templates.find_one({"id": "dup"})
+    assert raced and dup["active"] is True and "duplicate_of" not in dup and dup["linked_horse_ids"] == ["h_main"]
+
+
+def test_a_template_with_more_open_future_tasks_than_one_step_ends_stays_whole(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    from core import horse_merge_same_work as same_work
+    monkeypatch.setattr(same_work, "INSTANCES_MAX", 2)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup")])
+    db.tasks.insert_many([_task(f"past_{n}", "h_dup", _soon(-n - 1), template_id="dup") for n in range(3)]
+                         + [_task(f"next_{n}", "h_dup", _soon(n + 1), template_id="dup") for n in range(3)])
+    run = _merged(client)
+    dup = db.task_templates.find_one({"id": "dup"})
+    assert run["left"] >= 1 and dup["active"] is True and dup["linked_horse_ids"] == ["h_dup"]
+    assert db.tasks.count_documents({"cancel_reason": "merged_duplicate"}) == 0
+
+
+def test_a_feed_template_named_only_by_its_feed_horse_is_listed(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_feed("kept", "h_main", "Comet"), {**_feed("dup", "h_dup", "comet"), "linked_horse_ids": ["h_other"]}])
+    assert [p["why"] for p in _preview(client)["same_work"]["check"]] == ["shared"]
+
+
+def test_a_start_time_that_cannot_be_read_on_the_barns_clock_never_stops_the_move(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup", dtstart="0001-01-01T00:00:00+00:00")])
+    assert [p["why"] for p in _preview(client)["same_work"]["check"]] == ["differs"]
+    assert _merged(client)["state"] == "completed"
+    assert db.task_templates.find_one({"id": "dup"})["linked_horse_ids"] == ["h_main"]
