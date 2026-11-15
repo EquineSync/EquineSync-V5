@@ -578,3 +578,22 @@ def test_an_earlier_decided_request_to_that_barn_is_left_as_it_was(client, isola
                                       "decided_at": "2026-10-01T00:00:00+00:00", "requested_role": "horse_owner"})
     assert _accept(client, _token(_invite(client))).status_code == 200
     assert _status(db, "bjr_pat_declined") == {"status": "declined", "decided_at": "2026-10-01T00:00:00+00:00"}
+
+
+def test_a_failed_withdrawal_never_fails_the_acceptance(client, isolated_app_database, monkeypatch):
+    """Withdrawing the stale request is clean-up: if it fails, the person stays linked and a member, the invitation is
+    accepted, and the request is simply left pending (an independent review of #1487)."""
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    _join_requests(db)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("join requests store unavailable")
+
+    monkeypatch.setattr(links, "withdraw_own_join_requests", broken)
+    accepted = _accept(client, _token(_invite(client)))
+    assert accepted.status_code == 200 and accepted.json()["joined_barn"] is True
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") == PAT
+    assert db[links.COLLECTION].find_one({"owner_record_id": "own_rec"})["status"] == links.ACCEPTED
+    assert _status(db, "bjr_pat_here")["status"] == "pending"
