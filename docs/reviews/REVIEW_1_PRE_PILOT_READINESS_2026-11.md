@@ -51,7 +51,7 @@ Recorded 2026-11-12T18:34:10Z from `origin` of `EquineSync/EquineSync-V5` after 
 
 ## 3. Findings register
 
-Severity is the reviewer's proposal; the Founder sets the final level. Where severity was unclear the higher level is recorded. IDs are PPR-001 onward, ordered P0, P1, P2. Every finding's status is in section 3a (verified, rejected, needs Founder input, or candidate awaiting verification). **Model of record:** Fable 5.1 reviewer (direct read) unless "agent map" is noted; verifier Opus 5.5 at high (PR #1447); no reroute. Fields the Founder fills (decision, fix reference, re-test, closure) are left for triage.
+Severity is the reviewer's proposal; the Founder sets the final level. Where severity was unclear the higher level is recorded. IDs are PPR-001 onward, ordered P0, P1, P2. Every finding's status is in section 3a (verified, rejected, or needs Founder input). **Model of record:** Fable 5.1 reviewer (direct read) unless "agent map" is noted; verifier Opus 5.5 at high (PR #1447); no reroute. Fields the Founder fills (decision, fix reference, re-test, closure) are left for triage.
 
 ### P0 candidates
 
