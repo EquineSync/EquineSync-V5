@@ -243,6 +243,10 @@ async def join_barn(db, *, user: Dict[str, Any], record: Dict[str, Any], invitat
                                       {"$set": before, "$unset": {"previous_workspace_id": "", "joined_barn_at": "",
                                                                   "joined_via_invite_id": ""}})
         raise
+    # The lead, 15 Nov 2026, after 21n (#1479): joining by this invitation answers the person's own request to join this
+    # barn, so it does not linger, as a barn's invitation does (routes/invites.py). Only theirs, only to this barn.
+    await db.barn_join_requests.update_many({"user_id": uid, "barn_id": barn_id, "status": "pending"},
+                                            {"$set": {"status": "withdrawn", "decided_at": now}})
     return {"attached": True, "barn_id": barn_id, "role": OWNER_ROLE, "membership_id": membership.get("id"),
             "moved_from_private_workspace": private, "home_barn": private}
 
