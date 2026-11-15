@@ -27,10 +27,15 @@ def project(snapshot, context):
     def add(label, row):
         if row: output.append({'label': label, 'values': row})
     if name.startswith('access_') or name in recovery.TRANSITION_FORMS:
+        stubs = snapshot.get('_review_stubs') or {}   # the move gap: rows another barn wrote, as this reader sees them
         for collection, rows in snapshot.get('_access_rows', {}).items():
             allowed = ACCESS.get(collection, set())
             if not allowed: continue
-            for row in rows: add(collection.replace('_', ' '), pick(row, allowed))
+            for row in rows:
+                stub = (stubs.get(collection) or {}).get(row.get('id')) if isinstance(row, dict) else None
+                if stub is not None and collection == 'horses':
+                    stub = {**pick(row, allowed), **stub}
+                add(collection.replace('_', ' '), stub if stub is not None else pick(row, allowed))
         return output
     horse = snapshot.get('horse') or {}
     add('Horse', pick(horse, {'name', 'owner_id', 'status'}))

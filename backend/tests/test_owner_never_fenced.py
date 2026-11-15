@@ -132,7 +132,9 @@ def test_every_direct_read_of_the_list_is_on_the_owner_rule_or_an_audience_liste
                  "core/care_lifecycle.py",
                  "core/care_owner_requests.py", "core/care_rehab_limits.py", "core/horse_documents.py",
                  "core/horse_ledger_grants.py", "core/horse_ownership_transfers.py", "core/horse_relationships.py",
-                 "core/horse_scope.py", "core/message_recipients.py", "routes/horse_ledger_grants.py"}
+                 "core/horse_scope.py", "core/message_recipients.py", "routes/horse_ledger_grants.py",
+                 # The move gap (15 Nov 2026): the access editor's review shows the list as its reader may see it.
+                 "core/recovery_access_editors.py"}
     backend = Path(__file__).resolve().parents[1]
     reads = re.compile(r"""(?:\.get\(|\[)\s*(?:["']removed_custodian_user_ids["']|(?:\w+\.)?REMOVED_FIELD)"""
                        r"""|(?:["']removed_custodian_user_ids["']|(?:\w+\.)?REMOVED_FIELD)\s*:(?!\s*[01]\b)""")
