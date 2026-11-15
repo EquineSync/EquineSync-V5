@@ -119,8 +119,9 @@ export const HOLD_SENTENCE = "An urgent care change you have not reviewed yet co
 // an issue still record.
 export const HOLD_OUTCOMES = ["done", "partial"];
 
-// The worker's open reviews plus the client side of the C65 hold, shared by Today and the engine task pages so the
-// rule and its words are the same everywhere. The server enforces the hold whatever this says.
+// The worker's open reviews plus the client side of the C65 hold, shared by Today and the engine task pages, so the
+// rule is the same on each. Their toast names the horse whose instructions changed (true in every case); Turnout's
+// held line prints HOLD_SENTENCE, the server's own refusal. The server enforces the hold whatever this says.
 export function useInstructionReviewHold(enabled = true) {
   const reviews = useMyInstructionReviews(enabled);
   const { byHorse } = reviews;

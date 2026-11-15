@@ -82,7 +82,9 @@ MERGED_NOTHING_TO_REVIEW = "there is nothing to review here"
 COMPLETING_OUTCOMES = frozenset({"done", "partial"})
 # The hold's refusal, one sentence true in every case (the lead, 15 Nov 2026): the task held may be one whose own
 # instructions did not change (an urgent feeding change holds that horse's farrier task), or work moved to the kept
-# horse. It names no horse. The screens say the same (frontend/src/lib/instructionReviews.js HOLD_SENTENCE).
+# horse. It names no horse. Turnout's held line prints the same sentence (frontend/src/lib/instructionReviews.js
+# HOLD_SENTENCE, pinned to this one by a test). Today and the engine task pages say "Care instructions for {horse}
+# changed urgently...", which names the horse whose instructions did change and is true too.
 HOLD_MESSAGE = "An urgent care change you have not reviewed yet covers this task. Review it before you mark the task done."
 SOURCES = ("care_plan_change", "care_profile_edit", "stall_rest_started", "stall_rest_ended", "turnout_request",
            "stall_rest_restrictions",   # FF-10-R007: a revised stall-rest restriction
@@ -370,7 +372,7 @@ async def _notify(db, *, key: str, event: str, horse: Mapping[str, Any], recipie
         stamp = _now().isoformat()
         for uid in recipients:
             nid = "ntf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{key}|{event}|{uid}").hex
-            try:
+            try:   # one recipient at a time: a failed notice for one never costs the rest theirs (the lead, 15 Nov)
                 from core import in_app_notices  # C47: the one in-app notice writer (call time)
                 await in_app_notices.insert_one(db, {
                     "_id": nid, "id": nid, "user_id": uid, "event_id": key, "barn_id": horse.get("barn_id"),
@@ -381,6 +383,8 @@ async def _notify(db, *, key: str, event: str, horse: Mapping[str, Any], recipie
                 written += 1
             except DuplicateKeyError:
                 continue
+            except Exception:  # noqa: BLE001 - logged; the next recipient is still told
+                _log.exception("Instruction review notice %s for %s to %s failed", event, key, uid)
     except Exception:  # noqa: BLE001 - logged; the need itself stands
         _log.exception("Instruction review notice %s for %s failed", event, key)
     return written
@@ -622,14 +626,14 @@ async def record_change(db, *, horse: Mapping[str, Any], actor: Mapping[str, Any
         "created_at": now.isoformat(),
     }
     await db[CHANGES].insert_one(dict(change))
-    await _close_earlier_stay(db, horse, now.isoformat())   # never carried into this stay's first change
-    superseded = await _supersede_stale(db, horse, version, now.isoformat())
-    escalated = 0
+    superseded, escalated = 0, 0
     try:
+        await _close_earlier_stay(db, horse, now.isoformat())   # never carried into this stay's first change
+        superseded = await _supersede_stale(db, horse, version, now.isoformat())
         counts = await reconcile(db, horse, now=now, change=change)
     finally:
-        # The change stands whatever follows it, so management hears of an urgent one even when bringing the
-        # workers' needs up to date raises (the lead, 15 Nov 2026); the error still goes up to after_write.
+        # The change stands once it is recorded, so management hears of an urgent one whatever follows the record
+        # raises (the lead, 15 Nov 2026); the error still goes up to after_write.
         if change["urgent"]:
             from core.barn_scope import BARN_MANAGEMENT_ROLES
             skip = _removed(horse) | {actor.get("id")}
