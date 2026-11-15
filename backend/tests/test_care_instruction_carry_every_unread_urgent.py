@@ -345,8 +345,9 @@ def test_a_worker_with_more_than_a_hundred_open_needs_still_sees_the_urgent_one(
     change(client, "none", urgent=True)
     held = complete(client, "groom_k", "t_k", "carry-done-0401")
     assert held.status_code == 409, held.text
-    item = _listed(db, "groom_k", "h_k")
-    assert (item["version"], item["urgent"]) == (1, True)
+    items = _items(db, "groom_k")
+    assert (items["h_k"]["version"], items["h_k"]["urgent"]) == (1, True)
+    assert set(others) <= set(items)              # every open need is listed, routine ones too: no page of rows
 
 
 def test_a_review_raced_by_a_new_version_is_told_to_review_the_current_one(client, on, db, monkeypatch):
