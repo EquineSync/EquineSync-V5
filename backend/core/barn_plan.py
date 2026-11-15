@@ -72,9 +72,8 @@ _PLAN_FIELDS = ("subscription_id", "subscription_entitlements", "subscription_ti
 # alert also judges the row as it is NOW (still a barn tier, in a status that can be in force) and never lists a
 # stale mark (independent review, 15 Nov 2026). Each reason is its own kind of alert.
 LEFT_FIELD = "plan_move_left"          # a stored field's name: renaming it would orphan the marks already written
-# Stored statuses that are plainly an end, as they are usually spelt. The alert's query leaves these rows out, so
-# the commonest stale marks do not count toward its page; ``left_now`` then judges every row that is left. Another
-# spelling of an end, or a row no longer a barn tier, still counts toward the page before ``left_now`` drops it.
+# Stored statuses that are plainly an end, as they are usually spelt. The alert's query leaves these rows out, to
+# read fewer; it reads every other marked row and ``left_now`` judges each, before any cap.
 LEFT_NEVER_LISTED = ("canceled", "cancelled", "incomplete_expired")
 LEFT_ALERT_KEYS = {
     "barn_already_has_a_plan": "barn_plan_left_barn_has_plan",

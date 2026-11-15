@@ -562,6 +562,14 @@ def test_support_is_shown_each_plan_a_move_left_behind_and_why(client, isolated_
     assert sorted(str(a["facility_id"]) for a in shown) == ["None", "barn_left_2", "barn_left_3"]
     assert [a["key"] for a in shown if a["facility_id"] is None] == [barn_plan.LEFT_ALERT_KEYS[reason]]
     db.subscriptions.delete_many({"id": {"$in": ["sub_odd_reason", "sub_odd_barn"]}})
+    # Eligibility before the cap (CodeRabbit, 15 Nov 2026). 501 older marks on plans changed to a tier that is not a
+    # barn's filled the page of 500 before any was judged, and the live ones behind them were never shown.
+    db.subscriptions.insert_many([{
+        "id": f"sub_stale_{n}", "stripe_subscription_id": f"sub_stale_{n}", "barn_id": f"acct_stale_{n}", "status": "active",
+        "plan_tier_code": "individual_owner",
+        barn_plan.LEFT_FIELD: {"reason": reason, "barn_id": f"barn_stale_{n}", "at": "2026-11-01T00:00:00+00:00"}} for n in range(501)])
+    assert sorted(a["facility_id"] for a in listed()) == ["barn_left_2", "barn_left_3"]
+    db.subscriptions.delete_many({"id": {"$regex": "^sub_stale_"}})
     # An end the query does not know by its spelling is still an end: the row is read as the move reads it.
     db.subscriptions.update_one({"id": "sub_left_2"}, {"$set": {"status": " Canceled "}})
     assert sorted(a["facility_id"] for a in listed()) == ["barn_left_3"]

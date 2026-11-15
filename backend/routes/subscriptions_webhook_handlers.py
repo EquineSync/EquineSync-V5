@@ -610,18 +610,20 @@ async def process_event(db, event: dict) -> tuple[int, dict]:
         except Exception:
             logger.exception("billing_events: the checkout memory of event %s could not be cleared", event_id)
         # A plan now stands on the account: any other session still remembered for it must not be paid into a second
-        # one. The account is the one the plan is STORED on now (after a barn plan's move), and only while the plan
-        # is in force there: a session whose plan was cancelled at once (its owner's account was deleted) or filed
-        # elsewhere leaves nothing standing on the account it named (independent review, 15 Nov 2026). Only for a
-        # session that sold a plan, and only when the event names its session: that is what tells the others from
-        # it. Best effort, as above.
+        # one. The account is the one the plan is STORED on now (after a barn plan's move), and only while a paid
+        # Stripe plan is in force there, by the question checkout itself asks (``_stripe_plan_in_force``): a session
+        # whose plan was cancelled at once (its owner's account was deleted) leaves nothing standing, and beside an
+        # active row that is comped yet carries a Stripe id checkout is allowed, so a session open there must stay
+        # (independent review and CodeRabbit, 15 Nov 2026). Only for a session that sold a plan, and only when the
+        # event names its session: that is what tells the others from it. Best effort, as above.
         if completed.get("mode") == "subscription" and completed.get("id"):
             try:
                 from core import checkout_in_flight
                 plan_id = _ref_id(completed.get("subscription"))
                 landed = await db.subscriptions.find_one(
-                    {"stripe_subscription_id": plan_id}, {"_id": 0, "barn_id": 1, "status": 1}) if plan_id else None
-                if landed and str(landed.get("status") or "").strip().lower() in _PLAN_STANDS:
+                    {"stripe_subscription_id": plan_id}, {"_id": 0, "barn_id": 1}) if plan_id else None
+                from routes.subscriptions import _stripe_plan_in_force
+                if landed and await _stripe_plan_in_force(db, landed.get("barn_id")):
                     await checkout_in_flight.expire_others(
                         db, stripe_client, account_ids=[landed.get("barn_id")], keep=completed.get("id"))
             except Exception:
@@ -630,8 +632,6 @@ async def process_event(db, event: dict) -> tuple[int, dict]:
     return 200, {"received": True, "handled": True, "type": event_type, "idempotent": False}
 
 
-# The statuses in which a stored Stripe plan is in force (routes.subscriptions._stripe_plan_in_force reads the same).
-_PLAN_STANDS = frozenset({"active", "trialing", "past_due"})
 _SETTLES_BARN_PLAN = frozenset({"checkout.session.completed", "customer.subscription.created",
                                 "customer.subscription.updated"})
 

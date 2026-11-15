@@ -274,16 +274,22 @@ def register(router, ctx) -> None:
         left_kinds = {reason: key for reason, key in _LEFT_KEYS.items() if (not scoped) or key in _BILLING_ADMIN_ALERT_KEYS}
         if left_kinds:
             rows = await db.subscriptions.find(
-                # Rows ended in the usual spellings are left out here, so the commonest stale marks do not count
-                # toward the 500; ``_left_now`` then judges each row that is left.
+                # Rows ended in the usual spellings are left out here, to read fewer. Every other marked row is read
+                # (there is at most one for each plan a move ever left behind), each is judged by ``_left_now``, and
+                # the first 500 that pass are listed: capped before judging, 500 stale marks (a plan changed to a
+                # tier that is not a barn's, an end spelt another way) hid every live one (CodeRabbit, 15 Nov 2026).
                 {f"{_LEFT}.reason": {"$in": sorted(left_kinds)}, "status": {"$nin": list(_LEFT_ENDED)}},
                 {"_id": 1, _LEFT: 1, "status": 1, "plan_tier_code": 1},
-            ).sort(f"{_LEFT}.at", 1).to_list(length=500)
+            ).sort(f"{_LEFT}.at", 1).to_list(length=None)
+            listed = 0
             for r in rows:
                 # The row as it is now, whatever its mark says: an ended plan, or one changed to a plan that is not a
                 # barn's, may still carry a mark nothing came to clear.
                 if not _left_now(r):
                     continue
+                if listed >= 500:
+                    break
+                listed += 1
                 left = r[_LEFT]
                 alerts.append({
                     "alert_ref": _alert_ref(left_kinds[left["reason"]], [str(r["_id"])]),

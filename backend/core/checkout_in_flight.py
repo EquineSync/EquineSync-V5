@@ -318,7 +318,8 @@ async def expire_others(db, get_client, *, account_ids, keep: Optional[str]) -> 
         return []
     expired: List[str] = []
     try:
-        docs = await db[COLLECTION].find({"account_id": {"$in": wanted}}).to_list(length=50)
+        # Every one: a session left unread here stays payable (CodeRabbit, 15 Nov 2026).
+        docs = await db[COLLECTION].find({"account_id": {"$in": wanted}}).to_list(length=None)
     except Exception:
         logger.exception("checkout: the sessions remembered for %s could not be read; none was expired", wanted)
         return expired

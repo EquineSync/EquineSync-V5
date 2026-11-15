@@ -836,6 +836,46 @@ def test_a_checkout_whose_plan_is_not_in_force_where_it_was_stored_expires_nothi
     _scenario(check, monkeypatch)
 
 
+def test_a_checkout_beside_a_comped_row_that_carries_a_stripe_id_is_not_expired(monkeypatch):
+    """CodeRabbit, 15 Nov 2026. The other sessions go because a PAID Stripe plan stands on their account, by the
+    question checkout itself asks. An active row that is comped yet carries a Stripe id is not one (checkout is
+    allowed beside it, ``test_which_plans_count_as_in_force``): judged by its status alone, its completion expired a
+    Checkout the person was entitled to open."""
+    async def check(w):
+        from core import barn_plan
+        other = (await w.press(MANAGER_B, "starter_barn")).json()["session_id"]
+        assert (await _half_remembered(w, other)).deleted_count == 1
+        mine = (await w.press(MANAGER_A, "starter_barn")).json()["session_id"]
+        plan_id = w.stripe.pay(mine)
+        real = barn_plan.settle_for_subscription
+
+        async def the_stored_row_is_a_comp(db, **kwargs):          # after the handler stored it, before the others are looked at
+            await w.db.subscriptions.update_one({"stripe_subscription_id": plan_id}, {"$set": {"billing_provider": "comped"}})
+            return await real(db, **kwargs)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(barn_plan, "settle_for_subscription", the_stored_row_is_a_comp)
+            await w.webhook(mine)
+        row = await w.db.subscriptions.find_one({"stripe_subscription_id": plan_id})
+        assert (row["billing_provider"], row["barn_id"]) == ("comped", FACILITY) and row["status"] in ("active", "trialing")
+        assert w.stripe.sessions[other]["status"] == "open"
+        assert (await w.memory("person", MANAGER_B["id"]))["session_id"] == other
+    _scenario(check, monkeypatch)
+
+
+def test_every_session_remembered_for_the_account_is_expired_however_many(monkeypatch):
+    """CodeRabbit, 15 Nov 2026. The memories were read fifty at a time and only the first fifty: a session beyond
+    them stayed payable."""
+    async def check(w):
+        sessions = [w.stripe.v1.checkout.sessions.create(params={})["id"] for _ in range(60)]
+        await w.db[checkout_in_flight.COLLECTION].insert_many([
+            {"_id": f"person:u_many_{n}", "holder": "person", "session_id": session_id, "account_id": FACILITY,
+             "user_id": f"u_many_{n}"} for n, session_id in enumerate(sessions)])
+        expired = await checkout_in_flight.expire_others(w.db, lambda: w.stripe, account_ids=[FACILITY], keep=None)
+        assert sorted(expired) == sorted(sessions) and w.stripe.open_ones() == []
+        assert await w.db[checkout_in_flight.COLLECTION].count_documents({"account_id": FACILITY}) == 0
+    _scenario(check, monkeypatch)
+
+
 def test_a_session_that_cannot_be_expired_when_a_plan_lands_never_fails_the_event(monkeypatch):
     """Best effort: Stripe unreachable for the expire leaves the event handled and the other session's memory in
     place, so it is still accounted for (the next press about it reads it from Stripe)."""
