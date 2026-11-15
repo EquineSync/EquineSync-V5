@@ -376,3 +376,24 @@ def test_a_date_alone_waits_from_the_end_of_that_day(client, isolated_app_databa
     db.provider_credentials.update_one({"id": timed}, {"$set": {"waiting_since": noon.isoformat()}})
     items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
     assert [r["id"] for r in items] == [timed, dated]
+
+
+@pytest.mark.parametrize("shape", ["{d} {t}+00:00", "{d}T{t}+0000", " {d}T{t}+00:00 "])
+def test_a_time_python_reads_in_another_shape_still_takes_its_place(client, isolated_app_database, monkeypatch,
+                                                                     step_ups, shape):
+    """A claim that has waited a week, its time stored in a shape pc.parse_instant reads but the database order does
+    not (a space for the T, an offset without its colon, padding), and 500 that went back to waiting an hour ago: the
+    week-old wait is first and in the 500 (CodeRabbit on #1530)."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    now = datetime.now(timezone.utc)
+    week = now - timedelta(days=7)
+    target = tpc.claim(client).json()["id"]
+    base = db.provider_credentials.find_one({"id": target}, {"_id": 0})
+    db.provider_credentials.update_one({"id": target}, {"$set": {
+        "waiting_since": shape.format(d=week.strftime("%Y-%m-%d"), t=week.strftime("%H:%M:%S"))}})
+    db.provider_credentials.insert_many([{**base, "id": f"iso-{n}", "license_key": f"iso{n}",
+                                          "created_at": (now - timedelta(days=30)).isoformat(),
+                                          "waiting_since": (now - timedelta(hours=1)).isoformat()} for n in range(500)])
+    items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
+    assert len(items) == 500 and items[0]["id"] == target and items[0]["working_days_waiting"] >= 4

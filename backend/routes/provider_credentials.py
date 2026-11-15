@@ -68,10 +68,31 @@ def _instant(value: Optional[str], field: str) -> Optional[str]:
     return pc.iso(parsed) if parsed else None
 
 
-# The string shapes pc.parse_instant reads from a pc.iso writer, for the queue's database order: a date alone, or a
-# time with its offset (Z or +hh:mm). A naive time is unreadable there, as in parse_instant.
+# The string shapes the queue's database order reads, all of which pc.parse_instant reads the same way: a date alone, or
+# a time with its offset (Z or +hh:mm), as pc.iso writes. A string in any other shape is merged in by Python.
 _DATE_ONLY = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
 _TIME_WITH_OFFSET = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]{1,6})?)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+
+
+# The time each waiting claim waits from, as the database can read it exactly as pc.parse_instant does, or null:
+# waiting_since when it holds a value, else created_at (pc.waiting_instant's ``or``: a missing, null, empty, zero or
+# false waiting_since falls back); then a stored date as it is, or a string (trimmed) in a pc.iso shape the database
+# parses, a date alone being good through the end of that day, UTC.
+_WAITING_AT = [
+    {"$addFields": {"_waiting_from": {"$cond": [
+        {"$in": [{"$ifNull": ["$waiting_since", None]}, [None, "", 0, False]]}, "$created_at", "$waiting_since"]}}},
+    {"$addFields": {"_waiting_text": {"$cond": [{"$eq": [{"$type": "$_waiting_from"}, "string"]},
+                                                {"$trim": {"input": "$_waiting_from"}}, ""]}}},
+    {"$addFields": {"_waiting_at": {"$switch": {"branches": [
+        {"case": {"$eq": [{"$type": "$_waiting_from"}, "date"]}, "then": "$_waiting_from"},
+        {"case": {"$regexMatch": {"input": "$_waiting_text", "regex": _DATE_ONLY}},
+         "then": {"$add": [{"$dateFromString": {"dateString": "$_waiting_text", "timezone": "UTC", "onError": None}},
+                           86_399_999]}},
+        {"case": {"$regexMatch": {"input": "$_waiting_text", "regex": _TIME_WITH_OFFSET}},
+         "then": {"$dateFromString": {"dateString": "$_waiting_text", "onError": None}}},
+    ], "default": None}}}},
+]
+_WAITING_PROJECT = {"$project": {"_id": 0, "_waiting_from": 0, "_waiting_text": 0, "_waiting_at": 0}}
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -174,41 +195,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if status not in pc.STORED_STATUSES:
             raise HTTPException(422, f"status must be one of: {', '.join(pc.STORED_STATUSES)}")
         if status == pc.PENDING_REVIEW:
-            # Q24-2: oldest waiting first, by when each went (back) to waiting. The database orders every waiting
-            # claim by that time before the 500 shown are taken, so the longest wait is never left out, however many
-            # wait. Writers store UTC ISO strings (pc.iso), which sort as times. The 500 are then ordered again on the
-            # parsed instant, where an unreadable time sorts last (after any future one) and never breaks the queue.
-            rows = await db[pc.COLLECTION].aggregate([
-                {"$match": {"status": status}},
-                # waiting_since when it holds a value, else created_at: the fallback pc.waiting_instant makes with
-                # Python's ``or`` (a missing, null, empty, zero or false waiting_since falls back; any other value,
-                # readable or not, is used).
-                {"$addFields": {"_waiting_from": {"$cond": [
-                    {"$in": [{"$ifNull": ["$waiting_since", None]}, [None, "", 0, False]]},
-                    "$created_at", "$waiting_since"]}}},
-                # The sort key is the instant, as pc.parse_instant reads it: a stored date as it is; a string (trimmed)
-                # only in a shape parse_instant reads, a date alone (good through the end of that day, UTC) or a time
-                # with its offset, and only when the database reads it as a real date. Anything else is unreadable
-                # and sorts last here too, so it never takes the place of a readable wait in the 500 (CodeRabbit and
-                # review on #1530).
-                {"$addFields": {"_waiting_text": {"$cond": [{"$eq": [{"$type": "$_waiting_from"}, "string"]},
-                                                            {"$trim": {"input": "$_waiting_from"}}, ""]}}},
-                {"$addFields": {"_waiting_at": {"$switch": {"branches": [
-                    {"case": {"$eq": [{"$type": "$_waiting_from"}, "date"]}, "then": "$_waiting_from"},
-                    {"case": {"$regexMatch": {"input": "$_waiting_text", "regex": _DATE_ONLY}},
-                     "then": {"$add": [{"$dateFromString": {"dateString": "$_waiting_text", "timezone": "UTC",
-                                                            "onError": None}}, 86_399_999]}},
-                    {"case": {"$regexMatch": {"input": "$_waiting_text", "regex": _TIME_WITH_OFFSET}},
-                     "then": {"$dateFromString": {"dateString": "$_waiting_text", "onError": None}}},
-                ], "default": None}}}},
-                {"$addFields": {"_waiting_unreadable": {"$eq": [{"$ifNull": ["$_waiting_at", None]}, None]}}},
-                {"$sort": {"_waiting_unreadable": 1, "_waiting_at": 1, "created_at": 1}},
-                {"$limit": 500},
-                {"$project": {"_id": 0, "_waiting_from": 0, "_waiting_text": 0, "_waiting_at": 0,
-                              "_waiting_unreadable": 0}},
-            ]).to_list(500)
+            # Q24-2: oldest waiting first, by when each went (back) to waiting, as pc.waiting_instant reads it, and the
+            # 500 shown are the 500 longest waits however many wait. The database can order only the times it reads
+            # exactly as parse_instant does (``_waiting_at``: a stored date, or a pc.iso-shaped string it parses), so
+            # it gives the 500 earliest of those; every other waiting claim (normally none: no writer stores another
+            # shape) is fetched too, and the two are merged on the parsed instant, where a time parse_instant reads in
+            # any other shape takes its place and an unreadable one sorts last. CodeRabbit and review on #1530.
+            readable = {"_waiting_at": {"$ne": None}}
+            fields = [{"$match": {"status": status}}, *_WAITING_AT, {"$match": readable}]
+            earliest = await db[pc.COLLECTION].aggregate(
+                fields + [{"$sort": {"_waiting_at": 1, "created_at": 1}}, {"$limit": 500}, _WAITING_PROJECT]
+            ).to_list(500)
+            others = await db[pc.COLLECTION].aggregate(
+                [{"$match": {"status": status}}, *_WAITING_AT, {"$match": {"_waiting_at": None}}, _WAITING_PROJECT]
+            ).to_list(None)
             far = pc.now_utc()
-            rows = sorted(rows, key=lambda r: (lambda at: (at is None, at or far))(pc.waiting_instant(r)))
+            rows = sorted(earliest + others,
+                          key=lambda r: (lambda at: (at is None, at or far))(pc.waiting_instant(r)))[:500]
         else:
             rows = await db[pc.COLLECTION].find({"status": status}, {"_id": 0}).sort("created_at", 1).to_list(500)
         ids = sorted({r.get("provider_user_id") for r in rows if r.get("provider_user_id")})
