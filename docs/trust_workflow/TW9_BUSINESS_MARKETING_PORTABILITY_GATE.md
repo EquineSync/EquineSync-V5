@@ -60,14 +60,18 @@ The landing capability matrix must distinguish:
 
 The horse ledger and horse passport may be positioned as a product hero and record foundation. Buyer transfer, ownership transfer, data export, payment collection, document signature, external messaging, AI mutation, and multi-facility claims remain blocked until separately approved and verified.
 
-Superseded for public marketing copy on 2026-11-15 by the founder (answer 21e: "21e yes"), confirming the founder's direction of 2026-11-11: "Marketing, landing page, content creation, and anything in this vein or subject should operate under the assumption that everything details in the build plan is fully operational and available to customers and clients". Public marketing copy, the landing capability matrix included, is written against the build plan. The matrix lists what the reader sets up (`Ready to use`, `Needs setup`) in place of the six build states above, and the sentence above and the first stop rule below no longer bind public marketing copy.
+Superseded for public marketing copy on 2026-11-15 by the founder (answer 21e: "21e yes"). The question was whether the founder's direction of 2026-11-11 replaces this gate for marketing copy. That direction reads: "Marketing, landing page, content creation, and anything in this vein or subject should operate under the assumption that everything details in the build plan is fully operational and available to customers and clients". Public marketing copy, the landing capability matrix included, is written against the build plan. The matrix lists what the reader sets up (`Ready to use`, `Needs setup`) in place of the six build states above. The sentence above that begins "Buyer transfer, ownership transfer" and the first stop rule below no longer bind public marketing copy, and any other line of this document that limits what public marketing copy may say about a capability in the build plan is read the same way.
 
-What still holds after that answer:
+The limit on that answer, as the merge-queue lead proposed it with the question:
 
 - Wording inside the signed-in product stays true of what is switched on today. The answer covers marketing copy only.
 - Compliance claims stay out of all copy: "certified" remains forbidden.
+
+Not changed by the answer, because each rests on something else:
+
+- Marketing copy may not contradict the build plan itself. A horse's transfer is a reviewed, managed process there, not an automatic one, so the last stop rule's point stands on those terms.
 - Demonstrations stay synthetic and labelled, and a testimonial needs a recorded permission (FF-45-R004, FF-45-R005).
-- The other stop rules below are unchanged.
+- The tests keep their lists of "... is live" phrases. Those lists also scan files inside the product, where they still apply.
 
 ## Stop Rules
 

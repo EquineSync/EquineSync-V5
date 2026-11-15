@@ -67,6 +67,8 @@ Stop before merge or release if:
 - A gated or pending state does not identify the review/dependency boundary.
 - A new registry row lacks owner, status, user-facing promise, evidence path, and next action.
 
+Note, 2026-11-15: for public marketing copy the founder superseded the second rule above (answer 21e); see the note under Public Capability Contract in `TW9_BUSINESS_MARKETING_PORTABILITY_GATE.md`. It still binds every statement inside the signed-in product.
+
 ## Accepted TW-0/TW-1 Deliverables
 
 - `docs/trust_workflow/TRUST_WORKFLOW_BASELINE.md`
