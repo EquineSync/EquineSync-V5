@@ -89,6 +89,106 @@ INTENDED = {"on-light": [WHITE, FROST, CANVAS, FROST_END], "on-dark": [GRAPHITE,
 
 # --------------------------------------------------------------------------- trace
 
+# The approved PNG is 798x568, so long shallow curves (the back, the belly, the chest) are
+# stair-stepped, and a trace follows the steps as small bumps. Each traced contour is
+# therefore sampled finely, smoothed along its length with potrace's corners pinned, and
+# refitted as cubic curves. Strengths are in source pixels, chosen by eye at 6x.
+OUTLINE_SMOOTHING, CIRCUIT_SMOOTHING = 4.0, 2.0
+_STEP, _KNOT = 0.25, 2.5  # sampling step and refitted point spacing, source pixels
+# Only a corner that turns more than this is pinned: potrace also marks the shallow bends
+# of a stair-stepped circle as corners, which would keep the connector rings octagonal.
+_SHARP = 60.0  # degrees
+
+
+def _bezier(p0, p1, p2, p3, n):
+    import numpy as np
+    t = np.linspace(0, 1, n, endpoint=False)[:, None]
+    return (1 - t) ** 3 * p0 + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t * t * p2 + t ** 3 * p3
+
+
+def _resample(points, step, closed):
+    """Points at equal spacing along a polyline (a closed one wraps)."""
+    import numpy as np
+    p = np.vstack([points, points[:1]]) if closed else points
+    d = np.r_[0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
+    n = max(3, int(d[-1] / step))
+    s = np.linspace(0, d[-1], n, endpoint=not closed)
+    return np.c_[np.interp(s, d, p[:, 0]), np.interp(s, d, p[:, 1])]
+
+
+def _gauss(points, sigma, closed):
+    """Gaussian smoothing along the points; an open run keeps both ends where they are."""
+    import numpy as np
+    if sigma <= 0:
+        return points
+    r = int(3 * sigma) + 1
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+    k /= k.sum()
+    if closed:
+        padded = np.vstack([points[-r:], points, points[:r]])
+    else:
+        a, b = points[0], points[-1]
+        padded = np.vstack([2 * a - points[1:r + 1][::-1], points, 2 * b - points[-r - 1:-1][::-1]])
+    return np.c_[np.convolve(padded[:, 0], k, "valid"), np.convolve(padded[:, 1], k, "valid")]
+
+
+def _through(points, closed):
+    """Cubic curves through the points (Catmull-Rom), as path commands after the first point."""
+    n = len(points)
+    out = []
+    for i in range(n if closed else n - 1):
+        p0 = points[(i - 1) % n] if closed or i > 0 else points[i]
+        p1, p2 = points[i], points[(i + 1) % n]
+        p3 = points[(i + 2) % n] if closed or i + 2 < n else p2
+        c1, c2 = p1 + (p2 - p0) / 6, p2 - (p3 - p1) / 6
+        out.append(f"C{c1[0]:.2f},{c1[1]:.2f} {c2[0]:.2f},{c2[1]:.2f} {p2[0]:.2f},{p2[1]:.2f}")
+    return out
+
+
+def smooth_contour(curve, scale, sigma):
+    """One potrace curve as a smoothed closed path, in source pixels."""
+    import numpy as np
+
+    def xy(p):
+        return np.array([p.x, p.y]) / scale
+    pts, corner, p0 = [], [], xy(curve.start_point)
+    for seg in curve.segments:
+        end = xy(seg.end_point)
+        if seg.is_corner:
+            c = xy(seg.c)
+            u, v = c - p0, end - c
+            turn = np.degrees(np.arccos(np.clip(u @ v / (np.linalg.norm(u) * np.linalg.norm(v) + 1e-12), -1, 1)))
+            sharp = bool(turn > _SHARP)
+            for a, b, mark in ((p0, c, False), (c, end, sharp)):
+                n = max(2, int(np.linalg.norm(b - a) / 0.05))
+                pts.append(a + (b - a) * np.linspace(0, 1, n, endpoint=False)[:, None])
+                corner.append(np.r_[mark, np.zeros(n - 1, bool)])
+        else:
+            c1, c2 = xy(seg.c1), xy(seg.c2)
+            n = max(4, int((np.linalg.norm(c1 - p0) + np.linalg.norm(c2 - c1) + np.linalg.norm(end - c2)) / 0.05))
+            pts.append(_bezier(p0, c1, c2, end, n))
+            corner.append(np.zeros(n, bool))
+        p0 = end
+    pts, corner = np.vstack(pts), np.concatenate(corner)
+    idx = np.flatnonzero(corner)
+    if not len(idx):
+        ring = _gauss(_resample(pts, _STEP, True), sigma / _STEP, True)
+        knots = _resample(ring, _KNOT, True)
+        return f"M{knots[0][0]:.2f},{knots[0][1]:.2f}" + "".join(_through(knots, True)) + "Z"
+    # From corner to corner, each run smoothed with its ends pinned.
+    pts, corner = np.roll(pts, -idx[0], axis=0), np.roll(corner, -idx[0])
+    idx = list(np.flatnonzero(corner)) + [len(pts)]
+    out = [f"M{pts[0][0]:.2f},{pts[0][1]:.2f}"]
+    for a, b in zip(idx, idx[1:]):
+        run = _resample(np.vstack([pts[a:b], pts[b % len(pts)][None]]), _STEP, False)
+        if len(run) > 6:
+            run = _gauss(run, min(sigma / _STEP, (len(run) - 2) / 6), False)
+        knots = _resample(run, _KNOT, False)
+        knots[0], knots[-1] = run[0], run[-1]
+        out.extend(_through(knots, False) if len(knots) >= 3 else [f"L{knots[-1][0]:.2f},{knots[-1][1]:.2f}"])
+    return "".join(out) + "Z"
+
+
 def trace(_args) -> int:
     import numpy as np
     import potrace
@@ -102,7 +202,7 @@ def trace(_args) -> int:
     is_circuit = np.abs(rgb - [0xB8, 0xAE, 0xCF]).sum(-1) < 6
     scale = 4
 
-    def to_path(mask, blur):
+    def to_path(mask, blur, sigma):
         big = Image.fromarray((np.clip(mask, 0, 1) * 255).astype("uint8"))
         big = big.resize((image.width * scale, image.height * scale), Image.LANCZOS)
         big = big.filter(ImageFilter.GaussianBlur(scale * blur))
@@ -110,20 +210,7 @@ def trace(_args) -> int:
         # potracer traces False pixels, so pass the inverse of the ink.
         curves = potrace.Bitmap(~ink).trace(turdsize=scale * scale * 6, alphamax=1.0,
                                             opticurve=True, opttolerance=0.4)
-        out = []
-
-        def pt(p):
-            return f"{p.x / scale:.2f},{p.y / scale:.2f}"
-
-        for curve in curves:
-            part = ["M" + pt(curve.start_point)]
-            for seg in curve.segments:
-                if seg.is_corner:
-                    part.append("L" + pt(seg.c) + "L" + pt(seg.end_point))
-                else:
-                    part.append("C" + pt(seg.c1) + " " + pt(seg.c2) + " " + pt(seg.end_point))
-            out.append("".join(part) + "Z")
-        return out
+        return [smooth_contour(curve, scale, sigma) for curve in curves]
 
     def raster(d):
         svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {image.width} {image.height}" '
@@ -131,9 +218,9 @@ def trace(_args) -> int:
         return np.asarray(Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=svg)))).getchannel("A")) >= 128
 
     # The outline has stair-stepped edges, so it gets more smoothing than the circuits.
-    outline = "".join(to_path(alpha * is_outline, 1.3))
+    outline = "".join(to_path(alpha * is_outline, 1.3, OUTLINE_SMOOTHING))
     # Pixels under 25% opacity are a faint glow, not circuit lines.
-    circuit_parts = to_path(np.where(alpha >= 0.25, alpha, 0) * is_circuit / CIRCUIT_OPACITY, 0.6)
+    circuit_parts = to_path(np.where(alpha >= 0.25, alpha, 0) * is_circuit / CIRCUIT_OPACITY, 0.6, CIRCUIT_SMOOTHING)
     # Drop the thin lilac rim the PNG has around the outline: circuit pieces lying
     # almost wholly within 2px of the outline.
     near_outline = np.asarray(Image.fromarray(raster(outline).astype("uint8") * 255).filter(ImageFilter.MaxFilter(5))) > 0
@@ -155,7 +242,7 @@ def trace(_args) -> int:
         '<svg xmlns="http://www.w3.org/2000/svg" '
         f'viewBox="{x0:.2f} {y0:.2f} {x1 - x0:.2f} {y1 - y0:.2f}" role="img" aria-label="EquineSync">\n'
         '<title>EquineSync</title>\n'
-        f'<!-- Master of the horse mark: a smooth trace of {APPROVED_PNG.relative_to(ROOT)}. '
+        f'<!-- Master of the horse mark: a smoothed trace of {APPROVED_PNG.relative_to(ROOT)}. '
         'Two layers; build_brand_logo_set.py recolours them. -->\n'
         f'<path id="circuits" fill="{LILAC}" fill-opacity="{CIRCUIT_OPACITY}" d="{circuits}"/>\n'
         f'<path id="outline" fill="{GRAPHITE}" d="{outline}"/>\n'
