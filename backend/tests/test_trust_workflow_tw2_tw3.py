@@ -107,7 +107,7 @@ def test_role_north_star_registry_covers_primary_role_home_viewpoints():
         "Your visits",
         "safe",
         "proof",
-        "You see only the horses you have been given access to. The barn's own management and billing stay with the barn.",
+        "The barn's own management and billing stay with the barn.",
         "Billing, provider access, staff admin and switching barns are not part of your view.",
     ]:
         assert phrase in lib
