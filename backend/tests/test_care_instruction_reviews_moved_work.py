@@ -250,7 +250,8 @@ def test_a_worker_taken_off_moved_work_and_put_back_is_reopened_and_held(client,
     merge(client)
     assert mine(db, "groom_a")["h_dup"]["urgent"] is True
     db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_b"}})
-    assert "h_dup" not in mine(db, "groom_a")
+    off = mine(db, "groom_a")["h_dup"]   # off the work, still owed the unread urgent change (the whole-stay rule)
+    assert (off["urgent"], off["task_ids"]) == (True, [])
     assert need(db, "h_dup", "groom_a")["status"] == "unassigned"
     db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_a"}})
     assert held_on(complete(client, "groom_a", "t_a")) == ["h_dup"]   # reopened through the moved work, then held
@@ -359,7 +360,8 @@ def test_a_worker_reassigned_onto_a_moved_task_is_asked_and_held(client, on, mov
     db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_b"}})
     assert mine(db, "groom_b")["h_dup"]["urgent"] is True
     assert held_on(complete(client, "groom_b", "t_a")) == ["h_dup"]
-    assert "h_dup" not in mine(db, "groom_a")                                 # off it now
+    off = mine(db, "groom_a")["h_dup"]   # off it now: no moved task, but still owed the unread urgent change
+    assert (off["urgent"], off["task_ids"]) == (True, [])
     closed = need(db, "h_dup", "groom_a")
     assert (closed["status"], closed["closed_reason"]) == ("unassigned", "profile_merged")
 
