@@ -216,8 +216,9 @@ def test_a_barn_reader_reads_both_dormancy_reasons_as_written_and_never_the_mino
 def test_showing_the_reason_widens_no_reader_beyond_the_barns_admins_and_managers(client, isolated_app_database,
                                                                                  enabled):
     """21i shows the reason to whoever reads the barn's audit log, so who that is must not grow: audit:read is held by
-    admins and managers only and cannot be delegated; a provider, a delegate's capabilities, or the guardian
-    themselves get a 403 on the barn's log."""
+    admins and managers only and cannot be delegated (checked on the permission core, with every delegable capability
+    merged in); the vet and the guardian from the dormancy flow are sent to the barn's log and refused for audit:read.
+    Which barn a row is filed in is not checked here (see the PR's known limits)."""
     from core.delegation import DELEGABLE_CAPABILITIES
     from core.permissions import _DENY_MESSAGES, CAPABILITIES, has_capability
     assert CAPABILITIES["audit:read"] == {"admin", "barn_manager"}
