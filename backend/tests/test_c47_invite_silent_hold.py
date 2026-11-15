@@ -11,10 +11,9 @@ ADDRESSES = ("teen@example.com", "adult@example.com", "nobody@example.com")   # 
 
 
 def _shape(body):
-    """What a sender can compare between two answers: every key, with ids, times and the address taken out."""
-    out = {k: v for k, v in body.items() if k not in ("id", "email", "created_at", "expires_at", "updated_at")}
-    out["sends"] = [{k: v for k, v in s.items() if k != "at"} for s in body.get("sends") or []]
-    return out
+    """What a sender can compare between two answers: every key, with the row's own id, address and times taken out.
+    Sends are compared whole: a sender reads no time or provider id on a send."""
+    return {k: v for k, v in body.items() if k not in ("id", "email", "created_at", "expires_at", "updated_at")}
 
 
 async def _make(db, email, sent):
@@ -145,7 +144,102 @@ def test_the_guardian_invitation_route_holds_a_minors_address_too():
     async def check(db):
         from routes import student_guardians
         source = __import__("inspect").getsource(student_guardians)
-        assert "invite_holds.is_minor_address(db, email_l)" in source and "held=True" in source
+        assert "invite_holds.classify_and_send(" in source and "held=True" in source
         held = await invite_holds.is_minor_address(db, "teen@example.com")
         assert held is True and await invite_holds.is_minor_address(db, "adult@example.com") is False
     _world(check)
+
+
+def test_rows_written_under_the_policy_read_alike_after_it_is_turned_off():
+    """Turning the policy off later must not list the minors' invitations: every send written while it was on reads
+    the same, held or sent (review of #1516)."""
+    import os
+
+    async def check(db):
+        for email in ADDRESSES:
+            await _make(db, email, [])
+        os.environ["COMMS_FEATURES"] = ""
+        try:
+            async with _invite_app(db, []) as api:
+                rows = {r["email"]: r for r in (await api.get("/api/invites")).json()}
+        finally:
+            os.environ["COMMS_FEATURES"] = "minor_sender_policy"
+        assert rows["teen@example.com"]["sends"] == rows["adult@example.com"]["sends"] == rows["nobody@example.com"]["sends"]
+        assert rows["teen@example.com"]["sends"] == [{"status": "saved"}, {"status": "saved", "resend": True}]
+    _world(check)
+
+
+def test_a_resend_decides_the_hold_again(monkeypatch):
+    """An adult held by a passing failure of the age check is mailed on the next reminder."""
+    async def check(db):
+        from core import minor_communication
+        real = minor_communication.resolve_minor_recipients
+        calls = {"n": 0}
+
+        async def flaky(*a, **k):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("down")
+            return await real(*a, **k)
+        monkeypatch.setattr(minor_communication, "resolve_minor_recipients", flaky)
+        sent = []
+        await _make(db, "adult@example.com", sent)
+        assert [m["to"] for m in sent if "accept_url" in (m.get("variables") or {})] == ["adult@example.com"]   # the reminder
+        statuses = [s["status"] for s in (await db.invites.find_one({"email": "adult@example.com"}))["sends"]]
+        assert statuses == ["held_for_guardian", "sent"]
+    _world(check)
+
+
+def test_a_send_that_raises_is_recorded_and_reads_saved(monkeypatch):
+    async def check(db):
+        import httpx
+        from fastapi import FastAPI
+        from routes import invites
+
+        async def broken(**_kwargs):
+            raise RuntimeError("provider down")
+
+        async def track(*_a, **_k):
+            return None
+        admin = {"id": "boss", "role": "barn_manager", "barn_id": BARN, "full_name": "Bo Ss"}
+        app = FastAPI()
+        app.include_router(invites.build_router(
+            db=db, get_current_user=lambda: admin, require_setup_role=lambda _u: None, roles=["rider"],
+            role_labels={"rider": "Rider"}, onboarding_steps=[], mailer_send=broken, track=track,
+            base_url_from_request=lambda _r: "http://app.test", create_token=lambda *a, **k: "t", hash_pwd=lambda p: p,
+            verify_pwd=lambda *a: True, user_safe=lambda u: u, client_meta=lambda _r: {}, issue_refresh_token=None,
+            jwt_exp_hours=1, new_id=lambda: uuid.uuid4().hex, include_public=False), prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
+            made = await api.post("/api/invites", json={"email": "adult@example.com", "role": "rider", "full_name": "A"})
+            await invite_holds.drain()
+            listed = (await api.get("/api/invites")).json()
+        assert made.status_code == 200
+        row = await db.invites.find_one({"email": "adult@example.com"})
+        assert [s["status"] for s in row["sends"]] == ["unknown"]
+        assert [s["status"] for s in listed[0]["sends"]] == ["saved"]
+    _world(check)
+
+
+def test_the_guardian_invitation_route_holds_a_minors_address_through_the_real_app(client, isolated_app_database, monkeypatch):
+    """The student guardian invitation, called for real: a minor's address and an adult's get the same answer, and only
+    the adult's is mailed."""
+    import time
+    from test_invite_existence_answers import KNOWN, MANAGER, _alike, _seed_known
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    db = isolated_app_database
+    _seed_known(db, client)
+    db.users.update_one({"id": "minor"}, {"$set": {"email": "minor-person@example.com"}})
+
+    def invite(email):
+        return client.post("/api/student-profiles/stu_minor/guardian-invites", headers=MANAGER,
+                           json={"email": email, "relationship": "parent"})
+    minor, adult = _alike(invite("minor-person@example.com"), invite(KNOWN))
+    assert minor["sends"] == adult["sends"] == [{"status": "saved"}]
+    assert "dev_accept_url" not in minor and "dev_accept_url" not in adult   # no private link while the policy is on
+    deadline = time.time() + 10
+    while time.time() < deadline and not all((db.invites.find_one({"id": r["id"]}) or {}).get("sends") for r in (minor, adult)):
+        time.sleep(0.1)
+    held, mailed = db.invites.find_one({"id": minor["id"]}), db.invites.find_one({"id": adult["id"]})
+    assert held.get("held_for_guardian") is True and [s["status"] for s in held["sends"]] == ["held_for_guardian"]
+    assert not mailed.get("held_for_guardian") and [s["status"] for s in mailed["sends"]] == ["dev_logged"]

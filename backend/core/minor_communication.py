@@ -984,8 +984,9 @@ async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send:
     if held:
         # C47 silent hold (core/invite_holds): no invitation went to the child, at any age, and the notice does not
         # say the child can accept (under 13, acceptance is refused). The barn adds them through their guardian.
-        text = (f"{name} was invited to join {place}. Because {name} is under 18, the invitation was not sent to them. "
-                f"If {name} should join, ask {barn_name} to add them through you as their parent or guardian.")
+        text = (f"{name} was invited to join {place}. The invitation was not sent to {name}: on EquineSync, a rider "
+                f"under 18, or whose age is not recorded, joins through a parent or guardian. If {name} should join, ask "
+                f"{barn_name} to add them through you.")
     else:
         text = f"{name} has been invited to join {place}. They will accept from their own email."
     sent = 0

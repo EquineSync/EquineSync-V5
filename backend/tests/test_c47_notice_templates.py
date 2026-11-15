@@ -199,7 +199,7 @@ def _invite_app(db, sent):
         return {"status": "sent", "id": "m"}
 
     async def track(*_a, **_k):
-        return None
+        await asyncio.sleep(0.02)   # as production's analytics write does: the after-response send may run meanwhile
     admin = {"id": "boss", "role": "barn_manager", "barn_id": BARN, "full_name": "Bo Ss"}
     app = FastAPI()
     app.include_router(invites.build_router(
@@ -234,7 +234,7 @@ def test_an_invited_minor_gets_no_link_and_their_guardian_gets_a_link_free_notic
         assert [m["to"] for m in sent] == ["mom@example.com"]
         notice = sent[0]
         assert "variables" not in notice and notice["subject"] == "Tia was invited to Sunny Barn"
-        assert "the invitation was not sent to them" in notice["text"] and "through you as their parent or guardian" in notice["text"]
+        assert "The invitation was not sent to Tia" in notice["text"] and "joins through a parent or guardian" in notice["text"]
         assert _holds_no_credential(notice)
     _world(check)
 

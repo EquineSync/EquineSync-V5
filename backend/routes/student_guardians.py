@@ -515,7 +515,8 @@ def build_router(
                 await outbound_invites.release(db, claim)
             await db.invites.update_one(
                 {"id": invite["id"]},
-                {"$push": {"sends": {"at": _iso(_now_utc()), "status": mail.get("status"), "id": mail.get("id")}}},
+                {"$push": {"sends": {"at": _iso(_now_utc()), "status": mail.get("status"), "id": mail.get("id"),
+                                     **invite_holds.send_marker()}}},
             )
             if mail.get("status") != "error":   # R1: a refused send was given back; its guardian copies would go uncounted
                 from core.minor_communication import tell_guardians_of_invite
@@ -523,22 +524,27 @@ def build_router(
                                                source={"kind": "guardian_invite", "id": invite["id"]})
             return mail
 
-        async def send_guardian_invite(held: bool) -> Dict[str, Any]:
+        async def hold_guardian_invite() -> None:
             """C47 silent hold (core/invite_holds): no invitation goes to a minor's address, this one included."""
-            if held:
-                await db.invites.update_one({"id": invite["id"]}, {
-                    "$set": {invite_holds.HELD: True},
-                    "$push": {"sends": {"at": _iso(_now_utc()), "status": invite_holds.HELD}}})
-                from core.minor_communication import tell_guardians_of_invite
-                await tell_guardians_of_invite(db, email=email_l, barn_name="EquineSync", send=mailer_send,
-                                               source={"kind": "guardian_invite", "id": invite["id"]}, held=True)
-                return {"status": invite_holds.HELD}
-            return await send_guardian_invite_mail()
+            await db.invites.update_one({"id": invite["id"]}, {
+                "$set": {invite_holds.HELD: True},
+                "$push": {"sends": {"at": _iso(_now_utc()), "status": invite_holds.HELD, **invite_holds.send_marker()}}})
+            from core.minor_communication import tell_guardians_of_invite
+            await tell_guardians_of_invite(db, email=email_l, barn_name="EquineSync", send=mailer_send,
+                                           source={"kind": "guardian_invite", "id": invite["id"]}, held=True)
 
+        async def record_unknown_guardian_invite() -> None:
+            await db.invites.update_one({"id": invite["id"]}, {"$push": {"sends": {
+                "at": _iso(_now_utc()), "status": "unknown", **invite_holds.send_marker()}}})
+
+        out = None
         if invite_holds.in_effect():
-            held = await invite_holds.is_minor_address(db, email_l)
-            invite_holds.after_response(send_guardian_invite(held))
-            mail = {"status": invite_holds.SAVED, "dev": (not held) and invite_holds.dev_mailer()}
+            # As in routes/invites: the answer is built before the address is read or mailed.
+            out = invite_holds.public_invite(await db.invites.find_one({"id": invite["id"]}, RESPONSE_PROJECTION),
+                                             answered_now=True)
+            invite_holds.after_response(invite_holds.classify_and_send(
+                db, email_l, hold_guardian_invite, send_guardian_invite_mail, record_unknown_guardian_invite))
+            mail = {"status": invite_holds.SAVED, "dev": False}
         else:
             mail = await send_guardian_invite_mail()
         await _audit_minor_event(
@@ -552,8 +558,8 @@ def build_router(
             resource_type="invite",
             resource_id=invite["id"],
         )
-        out = invite_holds.public_invite(await db.invites.find_one({"id": invite["id"]}, RESPONSE_PROJECTION),
-                                         answered_now=invite_holds.in_effect())
+        if out is None:
+            out = invite_holds.public_invite(await db.invites.find_one({"id": invite["id"]}, RESPONSE_PROJECTION))
         if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
             out["dev_accept_url"] = accept_url
         return out

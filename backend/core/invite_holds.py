@@ -35,7 +35,10 @@ NOT_SENT_OUTSIDE_PRODUCTION = frozenset({"dev_logged", "sandbox"})
 
 # What a sender reads of each send. A real send also records the provider's message id, which a held one has none of,
 # so anything beyond these would tell the two apart (review of this change, 15 Nov 2026).
-PUBLIC_SEND_FIELDS = ("at", "status", "resend")
+PUBLIC_SEND_FIELDS = ("status", "resend")   # not "at" either: a real send is stamped after the provider answers
+# Every send written while the policy is on carries this, held or not, so turning the policy off later never sets those
+# rows apart from each other (review of #1516).
+MARKER = "hold_policy"
 
 _PENDING: Set["asyncio.Task[Any]"] = set()
 
@@ -59,6 +62,10 @@ async def is_minor_address(db: Any, email: str) -> bool:
         return True
 
 
+def send_marker() -> Dict[str, Any]:
+    return {MARKER: True} if in_effect() else {}
+
+
 def dev_mailer() -> bool:
     """The mailer logs instead of sending (no mail key): the only case a held-or-not answer can name a link."""
     return not os.environ.get("RESEND_API_KEY", "").strip()
@@ -79,16 +86,38 @@ def public_invite(row: Optional[Dict[str, Any]], *, answered_now: bool = False) 
     ``answered_now``: the create or resend response, whose own send runs after it, reads as saved."""
     if row is None:
         return row
-    ever_held = row.get(HELD) or any(isinstance(s, dict) and s.get("status") == HELD for s in row.get("sends") or [])
-    if not in_effect() and not ever_held:
-        return row   # the policy off and nothing ever held: today's row, unchanged
+    def marked(s: Dict[str, Any]) -> bool:
+        return bool(s.get(MARKER)) or s.get("status") == HELD
+    raw_sends = [s for s in (row.get("sends") or []) if isinstance(s, dict)]
+    on = in_effect()
+    if not on and not row.get(HELD) and not any(marked(s) for s in raw_sends):
+        return row   # the policy off and no send written under it: today's row, unchanged
     out = {k: v for k, v in row.items() if k != HELD}
-    sends = [{k: (public_status(v) if k == "status" else v) for k, v in s.items() if k in PUBLIC_SEND_FIELDS}
-             for s in (row.get("sends") or []) if isinstance(s, dict)]
-    if answered_now:
-        sends.append({"at": datetime.now(timezone.utc).isoformat(), "status": SAVED})
+
+    def collapse(s: Dict[str, Any]) -> Dict[str, Any]:
+        status = s.get("status")
+        word = status if status in FAILED or (on and status in NOT_SENT_OUTSIDE_PRODUCTION) else SAVED
+        return {"status": word, **({"resend": True} if s.get("resend") else {})}
+    sends = [collapse(s) if (on or marked(s)) else s for s in raw_sends]
+    if answered_now == "resend":
+        sends.append({"status": SAVED, "resend": True})
+    elif answered_now:
+        sends.append({"status": SAVED})
     out["sends"] = sends
     return out
+
+
+async def classify_and_send(db: Any, email: str, hold: Any, send: Any, record_unknown: Any) -> None:
+    """After the response: decide the hold, then send or hold. Nothing about the address is read before the answer, so
+    an adult's answer and a minor's take the same time. A send that raises is recorded as unknown (it may have gone)."""
+    if await is_minor_address(db, email):
+        await hold()
+        return
+    try:
+        await send()
+    except Exception:
+        await record_unknown()
+        raise
 
 
 def after_response(coro: Any) -> None:
