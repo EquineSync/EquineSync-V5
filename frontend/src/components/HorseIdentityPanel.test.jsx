@@ -14,7 +14,7 @@ import { MemoryRouter } from "react-router-dom";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
 import { api } from "../lib/api";
-import HorseIdentityPanel from "./HorseIdentityPanel";
+import HorseIdentityPanel, { urgentChangeSentence } from "./HorseIdentityPanel";
 
 const identity = (over = {}) => ({
   horse: { id: "h1", name: "Comet", breed: "Warmblood", microchip_number: "985", tattoo_number: null, registry_numbers: ["KWPN 1"], lifecycle_state: null },
@@ -241,7 +241,7 @@ test("the other profile's urgent change: the sentence, the tick, and the merge w
   expect(box).toHaveTextContent(`The other profile has an urgent care change from ${day}: feeding, "Colic watch: soak all feed". It stays on the old profile with its plan, so people working on this horse's own tasks will not be asked about it. Make sure this horse's plan covers it before you merge.`);
   expect(box).toHaveTextContent("I've read the urgent change, and this horse's plan covers it.");
   const link = screen.getByTestId("merge-urgent-change-open-plan");   // something to read it in, without losing the form
-  expect(link).toHaveAttribute("href", "/horses/h2?tab=care");
+  expect(link).toHaveAttribute("href", "/horses/h2?tab=care#care-plan");   // lands on the plan's changes, not the tab's top
   expect(link).toHaveAttribute("target", "_blank");
   const tick = screen.getByTestId("merge-urgent-change-read");        // the tick comes before Merge in page order
   expect(tick.compareDocumentPosition(screen.getByTestId("horse-reconcile-submit")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -294,6 +294,29 @@ test("an urgent change a later one followed says so, and names the urgent one", 
   await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
   const box = await screen.findByTestId("merge-urgent-change");
   expect(box).toHaveTextContent('feeding, "Colic watch". A later change followed it, but staff there haven\'t all read the urgent one yet.');
+});
+
+// Care's fallback: someone on the other profile is held for an urgent change, but none is found, so the server shows its
+// current routine change with urgent false. The screen must not call that change urgent (#1469 B items, 15 Nov 2026).
+test("held with no urgent change to name, the sentence does not call the change shown urgent", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  const shown = { change_id: "cic_2", change_version: 4, what: "turnout", reason: "Wet field", changed_at: "2026-11-14", followed_by_later_change: true, urgent: false };
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: {}, refused: [], version: "v6", own_care_plan_stays: true, other_urgent_change: shown } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  const box = await screen.findByTestId("merge-urgent-change");
+  const day = new Date(2026, 10, 14).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  expect(box).toHaveTextContent(`Staff on the other profile still have an urgent care change to read. Its latest change is from ${day}: turnout, "Wet field". The plan stays on the old profile, so people working on this horse's own tasks will not be asked about it. Read the other profile's plan and make sure this horse's plan covers it before you merge.`);
+  expect(box).not.toHaveTextContent("has an urgent care change from");
+  expect(box).not.toHaveTextContent("A later change followed it");
+  expect(box).toHaveTextContent("I've read the other profile's care plan, and this horse's plan covers it.");
+  expect(screen.getByTestId("merge-urgent-change-open-plan")).toHaveAttribute("href", "/horses/h2?tab=care#care-plan");
+});
+
+test("an older server with no urgent field keeps the urgent wording", () => {
+  const words = urgentChangeSentence({ what: "feeding", changed_at: "2026-11-13" });
+  expect(words).toMatch(/^The other profile has an urgent care change from /);
 });
 
 // The lead, 14 Nov 2026 (before promotion 78): with the switch off the merge form lays out as it did before #1469,

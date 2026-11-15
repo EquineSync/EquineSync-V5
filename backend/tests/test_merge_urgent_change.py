@@ -89,7 +89,7 @@ def test_the_preview_names_the_other_profiles_urgent_change_when_its_plan_stays(
     assert preview["own_care_plan_stays"] is True
     assert preview["other_urgent_change"] == {"change_id": change["id"], "change_version": change["version"],
                                               "what": "feeding", "reason": REASON, "changed_at": "2026-11-13",
-                                              "followed_by_later_change": False}
+                                              "followed_by_later_change": False, "urgent": True}
 
 
 @pytest.mark.parametrize("case", ["plan_moves", "head_moves", "no_urgent_change", "superseded_by_routine_nobody_held",
