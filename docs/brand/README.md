@@ -153,6 +153,18 @@ separate step.
 | Stacked lockup | 200px wide cropped tight, 254px with clear space: where the tagline reaches 14px | Use the horizontal lockup |
 | Wordmark | 24px type size (the brand guide's compact wordmark) | Use the mark alone |
 
+The extended-palette variations (see "Variations with the extended palette"), on every
+background each is for:
+
+| Variation | The horse at least | Notes |
+|---|---|---|
+| `ice-on-dark`, `ice-lilac-on-dark` | 25 device pixels | Ice Blue at 65% reads stronger than lilac at 65% |
+| `lagoon-on-dark` | 26 device pixels | |
+| `lagoon-mist-on-deep-lagoon` | 24 device pixels | |
+| `eucalyptus-mist-on-deep-eucalyptus` | 24 device pixels | Measured as one colour, both as all-Pearl and as all-Eucalyptus Mist: its two inks differ by 15 levels, which the PNG estimate merges (see below) |
+| `deep-ice`, `deep-lagoon` | 28 device pixels | The same as the approved light logo |
+| `deep-eucalyptus` | 40 device pixels | Conservative: the limiting pixels (under 1% of the image) are where the green lines blend into the graphite outline, a mix that falls exactly at the 16-level tolerance for an ink of its own. Its blue and teal siblings hold from 28 |
+
 The horse floors are measured by `python scripts/build_brand_logo_set.py check-sizes`; the
 type floors (24px wordmark, 14px tagline) are the brand guide's minimums, not measured here.
 - **How it measures:** it renders each version's horse at every whole-pixel height from 20
@@ -170,6 +182,9 @@ type floors (24px wordmark, 14px tagline) are the brand guide's minimums, not me
 - **Junctions don't count:** where a circuit line meets the outline, a few smoothed pixels
   mix the two colours into neither. Those belong to the junction, so the sweep judges only
   the version's own ink colours.
+- **Near-identical inks merge:** the PNG estimate treats colours within 16 levels as one ink.
+  A version whose two inks are that close (Pearl and Eucalyptus Mist) leaves only a faint
+  fringe as a separate "ink", so it is swept as one colour instead.
 
 "Device pixels" means physical pixels:
 - `png/mark-*-36.png` holds a 24px horse, so the on-dark and on-light 36px files fall short at
