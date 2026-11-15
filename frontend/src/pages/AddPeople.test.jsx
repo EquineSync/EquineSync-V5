@@ -8,10 +8,12 @@ jest.mock("../lib/api", () => {
   const actual = jest.requireActual("../lib/api");
   return { ...actual, api: { get: jest.fn(), post: jest.fn() } };
 });
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), message: jest.fn() } }));
 jest.mock("../hooks/useProtectedDraft", () => ({__esModule:true,default:()=>({status:"account",ready:true,preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true)})}));
 let mockUser = { id: "t1", role: "trainer", barn_id:"barn" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 import { api } from "../lib/api";
+import { toast } from "sonner";
 import AddPeople, { rolesFor } from "./AddPeople";
 
 beforeEach(() => {
@@ -188,4 +190,19 @@ test("a completed invitation reads both versions before the list, and nothing af
   await waitFor(() => expect(reads.map(([u]) => u)).toContain("/invites"));
   await settle();
   expect(reads.map(([u]) => u)).toEqual(["/editor-sources/workspace_invite", "/editor-sources/workspace_invite_action", "/invites"]);
+});
+
+// C47 silent hold (core/invite_holds): with the minor sender policy on, every invitation that did not fail reads
+// "saved", whatever its address, so the screen says only that.
+test("an invitation the server reads as saved says Invitation saved, nothing about the email", async () => {
+  mockUser = { id: "t1", role: "trainer", barn_id:"barn" };
+  api.post.mockImplementation(async(url,b)=>({data:{state:"completed",request_id:b.request_id,adapter:url.split("/")[2],action:url.split("/")[3],result:{id:"i1",mail_status:"saved"}}}));
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  await waitFor(()=>expect(screen.getByTestId("add-people-name")).toBeEnabled());
+  await userEvent.type(screen.getByTestId("add-people-name"), "Riley Rider");
+  await userEvent.type(screen.getByTestId("add-people-email"), "riley@example.com");
+  await userEvent.selectOptions(screen.getByTestId("add-people-role"), "rider");
+  await userEvent.click(screen.getByTestId("add-people-send"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Invitation saved"));
+  expect(toast.success.mock.calls.flat().join(" ")).not.toMatch(/email/);
 });
