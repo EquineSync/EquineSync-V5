@@ -842,6 +842,36 @@ def test_the_old_accounts_mirrors_are_removed_even_when_the_first_attempt_failed
         from core import subscription_records
         params, sub_id = await w.buy()
         assert await w.db.account_subscriptions.count_documents({"account_id": w.workspace}) == 1
+        real, down = subscription_records.sync_account_subscription_by_id, [True]
+
+        async def fails_while_down(db, **kwargs):
+            if down:
+                raise ConnectionError("the store did not answer")
+            return await real(db, **kwargs)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(subscription_records, "sync_account_subscription_by_id", fails_while_down)
+            patch.setattr(barn_plan, "FINISH_WAITS", (0.01, 0.01))
+            barn_id = await w.create_barn()                       # the creation does not fail, whatever its tries did
+            assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 0
+            down.clear()
+            await w.subscription_event("customer.subscription.updated", params, sub_id, "active")
+        assert await w.db.account_subscriptions.count_documents({"account_id": w.workspace}) == 0
+        assert await w.db.account_subscriptions.count_documents({"account_id": barn_id}) == 1
+        assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
+    _scenario(check, monkeypatch)
+
+
+def test_a_follow_up_that_fails_once_is_tried_again_at_once_with_no_plan_event(monkeypatch):
+    """CodeRabbit on #1466, 14 Nov 2026. The follow-up of a barn creation (the mirrors, the audit) that failed was
+    left to "the next plan event". A comped plan has none: one failed read left the barn's mirrors and the audit of
+    its move undone for good. It is tried again where it failed."""
+    async def check(w):
+        from core import subscription_records
+        old_id = comped_plans.comp_id(w.workspace)
+        await w.db.subscriptions.insert_one({"id": old_id, "stripe_subscription_id": None, "barn_id": w.workspace,
+                                             "owner_user_id": OWNER, "status": "active", "plan_tier_code": "starter_barn",
+                                             "billing_provider": "comped", "entitlements_snapshot": {"horse_limit": 20}})
+        await w.db.barns.insert_one({"id": w.workspace, "subscription_id": old_id, "owner_user_id": OWNER})
         real, failed = subscription_records.sync_account_subscription_by_id, []
 
         async def fails_once(db, **kwargs):
@@ -851,12 +881,12 @@ def test_the_old_accounts_mirrors_are_removed_even_when_the_first_attempt_failed
             return await real(db, **kwargs)
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(subscription_records, "sync_account_subscription_by_id", fails_once)
-            barn_id = await w.create_barn()                       # the creation does not fail
-            assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 0
-            await w.subscription_event("customer.subscription.updated", params, sub_id, "active")
-        assert await w.db.account_subscriptions.count_documents({"account_id": w.workspace}) == 0
+            patch.setattr(barn_plan, "FINISH_WAITS", (0.01, 0.01), raising=False)
+            barn_id = await w.create_barn()
+        assert failed                                                    # it did fail once
         assert await w.db.account_subscriptions.count_documents({"account_id": barn_id}) == 1
         assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
+        assert not (await w.db.subscriptions.find_one({"id": comped_plans.comp_id(barn_id)})).get("plan_mirrors_stale")
     _scenario(check, monkeypatch)
 
 

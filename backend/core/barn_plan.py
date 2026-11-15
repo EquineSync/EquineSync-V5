@@ -90,6 +90,8 @@ TRANSIENT_WAITS = (0.1, 0.2, 0.4, 0.8, 1.5, 2.0)
 _NAMESPACE_EXISTS = 48
 _NOTHING: Dict[str, Any] = {"owner_user_id": None, "moved": [], "refiled": [], "left": []}
 AUDIT_CLAIM_STALE = timedelta(minutes=10)
+# How long the follow-up of a barn creation waits before each further try (``finish``).
+FINISH_WAITS = (0.2, 1.0)
 _ensured: set = set()
 
 
@@ -648,12 +650,19 @@ async def finish(db, owner_user_id: str, outcome: Optional[Dict[str, Any]]) -> N
 
     The second ``settle`` is what makes the two orders converge: a webhook that stored the plan while the creation
     was committing saw no barn yet, and the creation's transaction did not see its row."""
-    try:
-        await after_commit(db, outcome or {**_NOTHING, "owner_user_id": owner_user_id})
-        await settle(db, owner_user_id)
-    except Exception:
-        logger.exception("barn plan: follow-up after barn creation failed for user %s; the next plan event repeats it",
-                         owner_user_id)
+    # Tried again here, a few times, before it is left to the next plan event: a comped plan has no later event, so
+    # one failed read left its mirrors and its audit undone for good (CodeRabbit on #1466, 14 Nov 2026). Every step
+    # is safe to repeat. What still fails after these tries is left as before, and the marks on the rows remain.
+    for wait in (0, *FINISH_WAITS):
+        if wait:
+            await asyncio.sleep(wait)
+        try:
+            await after_commit(db, outcome or {**_NOTHING, "owner_user_id": owner_user_id})
+            await settle(db, owner_user_id)
+            return
+        except Exception:
+            logger.exception("barn plan: follow-up after barn creation failed for user %s; tried again, then left "
+                             "to the next plan event", owner_user_id)
 
 
 async def settle_for_subscription(db, *, stripe_subscription_id: Optional[str] = None,
