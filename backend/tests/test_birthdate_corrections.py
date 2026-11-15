@@ -459,3 +459,45 @@ def test_a_guardian_is_told_their_access_ends_when_the_rider_is_moved_to_adult(o
         notice = await db.notifications.find_one({"user_id": "par-1"}, {"_id": 0})
         assert "guardian access ends as it does at 18" in notice["summary"]
     run_db(check)
+
+
+# ------------------------------------------------------------------ the lead's review of #1512
+
+def test_support_never_corrects_someone_it_is_a_guardian_of(on):
+    async def check(db):
+        await _seed(db)
+        await db.guardian_links.insert_one({**_link("gl-pa", "pa-1"), "status": "revoked"})   # any link at all
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
+        assert resp.status_code == 403 and resp.json()["detail"].startswith("Another member of EquineSync support corrects")
+        assert (await db.users.find_one({"id": "kid-1"}))["birthdate"] == "2019-08-15"
+    run_db(check)
+
+
+def test_with_c47_on_a_copy_to_a_guardian_withheld_on_another_profile_is_dropped(on, monkeypatch, audit_rows):
+    """The writer routes through one profile (stu-2 here) and checks withholding there only; the guardian is withheld
+    on stu-1, the same person's other profile, so their copy is dropped and the holder's notice is recorded as held."""
+    from core import minor_sender_policy
+    monkeypatch.setattr(minor_sender_policy, "in_effect", lambda: True)
+
+    async def check(db):
+        await _seed(db)
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"student_profile_id": "stu-2"}})
+        await db.student_profiles.insert_one({"id": "stu-2", "barn_id": "barn-1", "linked_user_id": "kid-1",
+                                              "status": "lesson_ready", "display_name": "Sam Rider"})
+        await db.guardian_links.insert_one({**_link("gl-3", "par-1"), "student_profile_id": "stu-2"})
+        await db.safeguarding_reports.insert_one({"id": "rep-1", "student_profile_id": "stu-1", "about_user_id": "par-1",
+                                                  "guardian_notice_exception": True, "status": "open"})
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
+        assert resp.status_code == 200, resp.text
+        assert await db.notifications.count_documents({"user_id": "par-1"}) == 0
+        assert any(action == "account.birthdate_corrected.notice_held" for action, _ in audit_rows)
+    run_db(check)
+
+
+def test_an_unknown_age_moved_to_adult_needs_the_evidence_note(on):
+    async def check(db):
+        await _seed(db)
+        await db.users.update_one({"id": "kid-1"}, {"$unset": {"birthdate": "", "minor_status": ""}})
+        resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON})
+        assert resp.status_code == 422 and "evidence" in resp.json()["detail"]
+    run_db(check)

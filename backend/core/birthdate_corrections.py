@@ -42,6 +42,11 @@ MIN_REASON = 10
 MIN_EVIDENCE = 10
 MAX_TEXT = 500            # the audit store keeps 500 characters of a metadata string (core.audit)
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# The date support's rider-record route (POST .../riders/{id}) set on a rider row and its profile. While the record still
+# holds that date it is support's own entry, not the barn's, so this route may correct the account behind it (the
+# lead's review of #1512: otherwise the account route's 409 is a dead end). A barn's later correction changes the date,
+# and the record is the barn's again.
+SUPPORT_SET_FIELD = "birthdate_set_by_support"
 _ENDED = {"deleted", "disabled", "suspended"}
 
 
@@ -58,6 +63,30 @@ def refuse_target(caller: Dict[str, Any], target: Optional[Dict[str, Any]]) -> N
         raise HTTPException(403, "Another member of EquineSync support corrects your own date of birth.")
     if target.get("platform_role") and caller.get("platform_role") != "super_admin":
         raise HTTPException(403, "Only a super admin corrects a platform account's date of birth.")
+
+
+def support_entry(record: Optional[Dict[str, Any]]) -> bool:
+    """A rider row or profile whose date is the one support's rider-record route set (and no age of another kind)."""
+    if not record or record.get("age") is not None:
+        return False
+    marked = str(record.get(SUPPORT_SET_FIELD) or "").strip()
+    return bool(marked) and str(record.get("birthdate") or "").strip()[:10] == marked
+
+
+async def refuse_linked_caller(db, caller: Dict[str, Any], profile_ids: List[str]) -> None:
+    """Support never corrects the age of someone it is linked to (the lead's review of #1512): refused when the caller
+    has any guardian link to these profiles, or is named on one of them (the person themself)."""
+    from core.minor_communication import _STUDENT_USER_FIELDS
+    from core.minor_safety import GUARDIAN_LINK_COLLECTION
+    uid = str(caller.get("id") or "")
+    if not uid or not profile_ids:
+        return
+    if await db[GUARDIAN_LINK_COLLECTION].find_one({"student_profile_id": {"$in": profile_ids}, "guardian_user_id": uid},
+                                                   {"_id": 1}):
+        raise HTTPException(403, "Another member of EquineSync support corrects the age of someone you are a guardian of.")
+    if await db[STUDENT_PROFILE_COLLECTION].find_one(
+            {"id": {"$in": profile_ids}, "$or": [{field: uid} for field in _STUDENT_USER_FIELDS]}, {"_id": 1}):
+        raise HTTPException(403, "Another member of EquineSync support corrects your own date of birth.")
 
 
 async def _age_from_a_correction(db, profile: Dict[str, Any]) -> bool:
@@ -86,7 +115,7 @@ async def barn_record_holds_age(db, target: Dict[str, Any]) -> bool:
     if target.get("student_profile_id"):
         match.append({"id": str(target["student_profile_id"])})
     for profile in await db[STUDENT_PROFILE_COLLECTION].find({"$or": match}, {"_id": 0}).to_list(50):
-        if _holds_age(profile) and not await _age_from_a_correction(db, profile):
+        if _holds_age(profile) and not support_entry(profile) and not await _age_from_a_correction(db, profile):
             return True
     for rider in await db.riders.find({"$or": [{field: uid} for field in _RIDER_USER_FIELDS]}, {"_id": 0}).to_list(50):
         linked = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0}) \
@@ -96,9 +125,9 @@ async def barn_record_holds_age(db, target: Dict[str, Any]) -> bool:
         # (no date or age of its own, its profile support's own entry) is support's too.
         settled = (from_correction and not str(rider.get("birthdate") or "").strip() and rider.get("age") is None
                    and normalize_minor_status(rider.get("minor_status")) in (MINOR_STATUS_ADULT, MINOR_STATUS_UNKNOWN))
-        if _holds_age(rider) and not settled:
+        if _holds_age(rider) and not settled and not support_entry(rider):
             return True
-        if _holds_age(linked) and not from_correction:
+        if _holds_age(linked) and not from_correction and not support_entry(linked):
             return True
     return False
 
@@ -289,6 +318,19 @@ async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_
                                             "id": {"$regex": "^" + re.escape(holder["id"]) + ":guardian:"}},
                                            {"_id": 0, "user_id": 1}).to_list(50)
         copied = {str(r["user_id"]) for r in rows}
+        # The writer routes through one profile and checks withholding for that one alone; the account's profiles are
+        # one person's, so a copy to a guardian withheld for ANY of them is dropped (the lead's review of #1512).
+        from core.safeguarding import guardian_notice_exceptions
+        withheld: set = set()
+        for profile_id in await linked_profile_ids(db, target):
+            withheld |= set(await guardian_notice_exceptions(db, profile_id))
+        dropped = sorted(copied & withheld)
+        if dropped:
+            await db.notifications.delete_many({"guardian_copy_for": holder["user_id"], "user_id": {"$in": dropped},
+                                                "id": {"$regex": "^" + re.escape(holder["id"]) + ":guardian:"}})
+            copied -= set(dropped)
+            if state == in_app_notices.GUARDIAN_ONLY and not copied:
+                held.append(holder["user_id"])   # its only copies went to withheld guardians: it reached nobody
         told += len(copied)
         guardians_told += len(copied)
     after = await guardians_who_may_be_told(db, {**target, **change})

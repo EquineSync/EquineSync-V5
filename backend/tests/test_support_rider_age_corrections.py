@@ -296,3 +296,184 @@ def test_a_failed_guardian_read_after_the_change_still_tells_those_read_before(m
         counts = next(meta for action, meta in audit_rows if action == rider_ages.SUPPORT_AUDIT_ACTION + ".notice")
         assert counts == {"guardians": 1, "told": 1, "failed": True}
     run_db(check)
+
+
+# --- the lead's review of #1512 ---------------------------------------------------------------------------------------
+
+def test_the_linked_profile_is_corrected_in_the_same_change_and_audited(audit_rows):
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})
+        assert resp.status_code == 200 and resp.json()["profile_corrected"] is True, resp.text
+        prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
+        assert (prof["birthdate"], prof["minor_status"], prof["birthdate_set_by_support"]) == (
+            _born(14), "minor_13_to_17", _born(14))
+        intent = _intent(audit_rows)
+        assert (intent["profile_id"], intent["old_profile_birthdate"], intent["old_profile_minor_status"]) == (
+            "stu-1", _born(15), "minor_13_to_17")
+    run_db(check)
+
+
+def test_a_profile_that_changed_meanwhile_refuses_both_writes(monkeypatch):
+    real = rider_ages.apply_support
+
+    async def moved(db_, rider, change):
+        await db_.student_profiles.update_one({"id": "stu-1"}, {"$set": {"birthdate": _born(16)}})
+        return await real(db_, rider, change)
+    monkeypatch.setattr(rider_ages, "apply_support", moved)
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})
+        assert resp.status_code == 409, resp.text
+        assert (await _row(db))["birthdate"] == _born(15)                       # the rider row is rolled back too
+        assert (await db.student_profiles.find_one({"id": "stu-1"}))["birthdate"] == _born(16)
+    run_db(check)
+
+
+def test_when_another_record_still_disagrees_the_notice_says_so(audit_rows):
+    """The rider's own account still holds 15: guardian access follows the stricter, so the words don't claim a change."""
+    async def check(db):
+        await _seed(db)
+        await db.users.insert_one({"id": "kid-1", "role": "rider", "barn_id": "barn-1", "full_name": "Sam Rider",
+                                   "birthdate": _born(15), "minor_status": "minor_13_to_17", "account_status": "active"})
+        await db.riders.update_one({"id": "rider-1"}, {"$set": {"user_id": "kid-1"}})
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["linked_records_disagree"] == [{"kind": "account", "id": "kid-1",
+                                                           "minor_status": "minor_13_to_17"}]
+        [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
+        assert n["summary"] == ("EquineSync support corrected the date of birth on Sam Rider's rider record at Synthetic "
+                                "Barn. Another record still holds a different date, so guardian access hasn't changed "
+                                "yet.")
+    run_db(check)
+
+
+def test_after_a_rider_and_profile_correction_the_account_route_is_no_dead_end(monkeypatch):
+    """The account route refused while the barn's records held the age; once support set them, the account is support's
+    to correct, and its 409 says exactly where to go before that."""
+    monkeypatch.setenv("IDENTITY_FEATURES", "birthdate_required")
+
+    async def check(db):
+        await _seed(db)
+        await db.users.insert_one({"id": "kid-1", "role": "rider", "barn_id": "barn-1", "full_name": "Sam Rider",
+                                   "birthdate": _born(15), "minor_status": "minor_13_to_17", "account_status": "active"})
+        await db.riders.update_one({"id": "rider-1"}, {"$set": {"user_id": "kid-1"}})
+        account = "/api/admin/identity/birthdate-corrections/kid-1"
+        app = FastAPI()
+
+        async def get_user():
+            return dict(PA)
+        app.include_router(routes.build_router(db=db, get_current_user=get_user), prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            first = await client.post(account, json={"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+            assert (first.status_code, first.json()["detail"]) == (
+                409, "A barn record holds this person's age. Correct it on the rider's record (the barn, or support for "
+                     "a change the barn may not make).")
+            rider = await client.post(PATH.format("rider-1"),
+                                      json={"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+            assert rider.status_code == 200, rider.text
+            again = await client.post(account, json={"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+            assert again.status_code == 200, again.text
+        assert (await db.users.find_one({"id": "kid-1"}))["birthdate"] == _born(30)
+    run_db(check)
+
+
+@pytest.mark.parametrize("link", ["guardian", "named"])
+def test_support_never_corrects_someone_it_is_linked_to(link):
+    async def check(db):
+        await _seed(db)
+        if link == "guardian":
+            await db.guardian_links.insert_one({**_link("gl-pa", "pa-1"), "status": "revoked"})   # any link at all
+        else:
+            await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"linked_user_id": "pa-1"}})
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 403 and resp.json()["detail"].startswith("Another member of EquineSync support corrects")
+        assert (await _row(db))["birthdate"] == _born(15)
+    run_db(check)
+
+
+def test_an_unknown_age_with_a_standing_guardian_is_a_minor_here(audit_rows):
+    """Lead's review (4): no age anywhere, but a guardian's link stands for the profile, so moving the rider to adult
+    needs the evidence note, and the guardian is told."""
+    async def check(db):
+        await _seed(db)
+        await db.riders.update_one({"id": "rider-1"}, {"$unset": {"birthdate": "", "minor_status": ""}})
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$unset": {"birthdate": ""}})
+        r = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON})
+        assert (r.status_code, r.json()["detail"]) == (422, rider_ages.EVIDENCE_MISSING)
+        ok = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert ok.status_code == 200 and _intent(audit_rows)["old_minor_status"] == "minor_13_to_17", ok.text
+        assert await db.notifications.count_documents({"user_id": "par-1"}) == 1
+    run_db(check)
+
+
+def test_an_ended_rider_record_is_refused():
+    async def check(db):
+        await _seed(db)
+        await db.riders.update_one({"id": "rider-1"}, {"$set": {"archived_at": "2026-10-01T00:00:00+00:00"}})
+        assert (await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})).status_code == 404
+    run_db(check)
+
+
+@pytest.mark.parametrize("who", ["own", "platform"])
+def test_the_own_and_platform_refusals_read_the_paying_account_too(who):
+    async def check(db):
+        await _seed(db)
+        if who == "own":
+            await db.riders.update_one({"id": "rider-1"}, {"$set": {"account_user_id": "pa-1"}})
+        else:
+            await db.users.insert_one({"id": "pa-3", "role": "admin", "platform_role": "platform_admin",
+                                       "barn_id": "platform", "account_status": "active"})
+            await db.riders.update_one({"id": "rider-1"}, {"$set": {"account_user_id": "pa-3"}})
+        assert (await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})).status_code == 403
+    run_db(check)
+
+
+def test_an_evidence_note_under_ten_characters_is_refused_on_a_loosening_change():
+    async def check(db):
+        await _seed(db)
+        r = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": "  seen it "})
+        assert (r.status_code, r.json()["detail"]) == (422, rider_ages.EVIDENCE_MISSING)
+    run_db(check)
+
+
+def test_a_change_the_barn_may_make_near_the_line_needs_no_note(audit_rows):
+    """17 and a half corrected younger: 18 moves later, so the barn may make it, and support needs no evidence."""
+    async def check(db):
+        await _seed(db)
+        for coll in ("riders", "student_profiles"):
+            await db[coll].update_one({"id": "rider-1" if coll == "riders" else "stu-1"},
+                                      {"$set": {"birthdate": _born(17, 182)}})
+        r = await _call(db, PA, "rider-1", {"birthdate": _born(17, 90), "reason": REASON})
+        assert r.status_code == 200 and _intent(audit_rows)["loosens"] is False, r.text
+    run_db(check)
+
+
+def test_a_guardian_linked_while_the_correction_writes_is_told(monkeypatch):
+    """The guardians are read before and after the change: one linked meanwhile is told too."""
+    real = rider_ages.apply_support
+
+    async def linked(db_, rider, change):
+        await db_.users.insert_one({"id": "par-2", "role": "parent", "barn_id": "barn-1", "full_name": "New Parent",
+                                    "account_status": "active"})
+        await db_.guardian_links.insert_one(_link("gl-new", "par-2"))
+        return await real(db_, rider, change)
+    monkeypatch.setattr(rider_ages, "apply_support", linked)
+
+    async def check(db):
+        await _seed(db)
+        assert (await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})).status_code == 200
+        assert await db.notifications.count_documents({"user_id": "par-2"}) == 1
+    run_db(check)
+
+
+def test_the_intent_keeps_the_old_age_and_whether_the_payer_was_unlinked(audit_rows):
+    async def check(db):
+        await _seed(db)
+        await db.riders.update_one({"id": "rider-1"}, {"$set": {"age": 15}})
+        assert (await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})).status_code == 200
+        intent = _intent(audit_rows)
+        assert (intent["old_age"], intent["account_unlinked"]) == (15, True)
+        assert (await _row(db))["account_user_id"] is None
+    run_db(check)

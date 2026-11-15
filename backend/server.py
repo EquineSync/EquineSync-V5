@@ -1238,8 +1238,8 @@ api_router.include_router(build_break_glass_router(
     get_current_user=get_current_user,
 ))
 
-# Correcting a recorded date of birth (core/birthdate_corrections.py, lead 9 Nov 2026),
-# behind IDENTITY_FEATURES=birthdate_required (the route is 404 while it is off).
+# Correcting a recorded date of birth (core/birthdate_corrections.py, lead 9 Nov 2026): an account's own date behind
+# IDENTITY_FEATURES=birthdate_required (404 while it is off); a barn's rider record, unswitched (founder 23-1).
 api_router.include_router(build_birthdate_corrections_router(
     db=db,
     get_current_user=get_current_user,

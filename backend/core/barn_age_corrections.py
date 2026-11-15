@@ -116,30 +116,16 @@ async def before_for(db, rider: Dict[str, Any], *, today: Optional[date] = None)
             own = rider.get("birthdate") if minor_status_from_birthdate(rider.get("birthdate"), as_of=today) == band \
                 and _readable(rider.get("birthdate")) else None
             return Before(band, own, False)
-    from core import birthdate_corrections
-    from core.minor_communication import _RIDER_USER_FIELDS
-    from core.minor_safety import AGE_BASIS_FIELD, STUDENT_PROFILE_COLLECTION, minor_status_for_student
-    accounts = [str(rider[f]) for f in _RIDER_USER_FIELDS if f != "id" and rider.get(f)]
-    profile_ids = [str(rider["student_profile_id"])] if rider.get("student_profile_id") else []
-    for uid in accounts:
-        for pid in await birthdate_corrections.linked_profile_ids(db, {"id": uid}):
-            if pid not in profile_ids:
-                profile_ids.append(pid)
-    records = []
-    if profile_ids:
-        records += await db[STUDENT_PROFILE_COLLECTION].find({"id": {"$in": profile_ids}}, {"_id": 0}).to_list(50)
-    if accounts:
-        # The basis too (as guardian_managed_login does): an under-13 written from a date reads 13-17 once it says so.
-        records += await db.users.find({"id": {"$in": accounts}},
-                                       {"_id": 0, "birthdate": 1, "minor_status": 1, AGE_BASIS_FIELD: 1}).to_list(50)
-
-    def band_of(record: Dict[str, Any]) -> str:
-        band = normalize_minor_status(minor_status_for_student(record, as_of=today))
-        # A stored band with a date that can't be read reads unknown there; the stored band still speaks (lead).
-        return band if band in _RANK else normalize_minor_status(record.get("minor_status"))
-    known = [(band_of(r), r.get("birthdate")) for r in records]
+    profile_ids = await profile_ids_for_rider(db, rider)
+    records = [record for _kind, record in await linked_records(db, rider, profile_ids=profile_ids)]
+    known = [(record_band(r, today=today), r.get("birthdate")) for r in records]
     known = [(b, d) for b, d in known if b in _RANK]
     if not known:
+        # Lead's review (4): the app treats an unknown age as needing a guardian (minor_safety.requires_guardian), so
+        # a guardian link standing for a linked profile makes the rider a minor here (13-17: the looser minor band, so
+        # the barn still records a true age; moving them to adult is support's, with evidence).
+        if await a_guardian_stands_for(db, profile_ids):
+            return Before(MINOR_STATUS_MINOR_13_TO_17, None, first)
         return Before(MINOR_STATUS_UNKNOWN, None, first)
     band = min((b for b, _ in known), key=_RANK.get)
     # Only a date that itself gives the band (as the row's own path): a record stored stricter than its date (under 13
@@ -147,6 +133,61 @@ async def before_for(db, rider: Dict[str, Any], *, today: Optional[date] = None)
     dates = [_readable(d) for b, d in known
              if b == band and _readable(d) and minor_status_from_birthdate(d, as_of=today) == band]
     return Before(band, max(dates).isoformat() if dates else None, first)
+
+
+def record_band(record: Optional[Dict[str, Any]], *, today: Optional[date] = None) -> str:
+    """A linked profile's or account's band, through minor_status_for_student. A stored band with a date that can't be
+    read reads unknown there; the stored band still speaks (lead's review)."""
+    from core.minor_safety import minor_status_for_student
+    if not record:
+        return MINOR_STATUS_UNKNOWN
+    band = normalize_minor_status(minor_status_for_student(record, as_of=today))
+    return band if band in _RANK else normalize_minor_status(record.get("minor_status"))
+
+
+async def profile_ids_for_rider(db, rider: Dict[str, Any]) -> List[str]:
+    """The row's student profile and the profiles linked to each account it names (_RIDER_USER_FIELDS, not the row's own
+    id and not the payer): every profile the age readers and the guardian rule read for this rider."""
+    from core import birthdate_corrections
+    from core.minor_communication import _RIDER_USER_FIELDS
+    profile_ids = [str(rider["student_profile_id"])] if rider.get("student_profile_id") else []
+    for uid in [str(rider[f]) for f in _RIDER_USER_FIELDS if f != "id" and rider.get(f)]:
+        for pid in await birthdate_corrections.linked_profile_ids(db, {"id": uid}):
+            if pid not in profile_ids:
+                profile_ids.append(pid)
+    return profile_ids
+
+
+async def linked_records(db, rider: Dict[str, Any], *, profile_ids: Optional[List[str]] = None) -> List[tuple]:
+    """(kind, record) for every linked profile and every account the row names, read now."""
+    from core.minor_communication import _RIDER_USER_FIELDS
+    from core.minor_safety import AGE_BASIS_FIELD, STUDENT_PROFILE_COLLECTION
+    if profile_ids is None:
+        profile_ids = await profile_ids_for_rider(db, rider)
+    accounts = [str(rider[f]) for f in _RIDER_USER_FIELDS if f != "id" and rider.get(f)]
+    out: List[tuple] = []
+    if profile_ids:
+        out += [("student_profile", r) for r in
+                await db[STUDENT_PROFILE_COLLECTION].find({"id": {"$in": profile_ids}}, {"_id": 0}).to_list(50)]
+    if accounts:
+        # The basis too (as guardian_managed_login does): an under-13 written from a date reads 13-17 once it says so.
+        out += [("account", r) for r in await db.users.find(
+            {"id": {"$in": accounts}}, {"_id": 0, "id": 1, "birthdate": 1, "minor_status": 1, AGE_BASIS_FIELD: 1}
+        ).to_list(50)]
+    return out
+
+
+async def a_guardian_stands_for(db, profile_ids: List[str]) -> bool:
+    """Whether any guardian's link stands for any of these profiles (checked in full, as minor routing does)."""
+    from core.care_item_instructions import guardian_stands_for_minor
+    from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION
+    for pid in profile_ids:
+        for link in await db[GUARDIAN_LINK_COLLECTION].find(
+                {"student_profile_id": pid, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 0, "guardian_user_id": 1}).to_list(50):
+            if link.get("guardian_user_id") and await guardian_stands_for_minor(
+                    db, str(link["guardian_user_id"]), {"student_profile_id": pid}):
+                return True
+    return False
 
 
 def _plus_years(day: date, years: int) -> date:
@@ -242,13 +283,18 @@ async def refuse_support_target(db, caller: Dict[str, Any], rider: Dict[str, Any
     if accounts and caller.get("platform_role") != "super_admin" and await db.users.find_one(
             {"id": {"$in": sorted(accounts)}, "platform_role": {"$nin": [None, ""]}}, {"_id": 1}):
         raise HTTPException(403, "Only a super admin corrects a record naming a platform account.")
+    from core import birthdate_corrections
+    await birthdate_corrections.refuse_linked_caller(db, caller, await profile_ids_for_rider(db, rider))
 
 
 def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reason: str,
-                 evidence_note: Optional[str], today: Optional[date] = None) -> Dict[str, Any]:
+                 evidence_note: Optional[str], profile: Optional[Dict[str, Any]] = None,
+                 today: Optional[date] = None) -> Dict[str, Any]:
     """What support's correction changes, or the refusal (422/409) in words that say what is missing. ``loosens`` is
     whether the barn would be refused this change (refuse_support_only, from the band the app reads now): such a change
-    needs the evidence note."""
+    needs the evidence note. The row's own student profile, when it holds an age, is corrected in the same change
+    (lead's review): otherwise it keeps the old age, the age readers keep the stricter, and support's account route
+    stays refused by it. The band before is then the stricter of the row's and that profile's."""
     import re
     raw = str(birthdate or "").strip()
     status = minor_status_from_birthdate(raw, as_of=today) if re.match(r"^\d{4}-\d{2}-\d{2}$", raw) \
@@ -258,8 +304,19 @@ def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reaso
     cleaned = _clean(reason)[:MAX_TEXT]
     if len(cleaned) < MIN_REASON:
         raise HTTPException(422, "Say why the date is being corrected.")
-    if str(rider.get("birthdate") or "").strip()[:10] == raw:
+    from core.minor_communication import _holds_age
+    from core.minor_safety import AGE_BASIS_BIRTHDATE, AGE_BASIS_FIELD
+    from core.birthdate_corrections import SUPPORT_SET_FIELD
+    with_profile = bool(profile) and _holds_age(profile)
+    if str(rider.get("birthdate") or "").strip()[:10] == raw and \
+            (not with_profile or str(profile.get("birthdate") or "").strip()[:10] == raw):
         raise HTTPException(409, "That is already the date on record.")
+    if with_profile:
+        p_band = record_band(profile, today=today)
+        if p_band in _RANK and (before.band not in _RANK or _RANK[p_band] < _RANK[before.band]):
+            p_date = profile.get("birthdate") if _readable(profile.get("birthdate")) and \
+                minor_status_from_birthdate(profile.get("birthdate"), as_of=today) == p_band else None
+            before = Before(p_band, p_date, before.first_recording)
     try:
         refuse_support_only(before, new_status=status, new_age=None, new_birthdate=raw, today=today)
         loosens = False
@@ -268,27 +325,77 @@ def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reaso
     evidence = _clean(evidence_note)[:MAX_TEXT]
     if loosens and len(evidence) < MIN_EVIDENCE:
         raise HTTPException(422, EVIDENCE_MISSING)
-    update: Dict[str, Any] = {"birthdate": raw, "age": None, "minor_status": status}
+    update: Dict[str, Any] = {"birthdate": raw, "age": None, "minor_status": status, SUPPORT_SET_FIELD: raw}
     if status != MINOR_STATUS_ADULT and rider.get("account_user_id"):
         update["account_user_id"] = None   # a minor is reached through a verified guardian, as the barn's route does
+    profile_change = None
+    if with_profile:
+        p_set: Dict[str, Any] = {"birthdate": raw, "minor_status": status, SUPPORT_SET_FIELD: raw,
+                                 "updated_at": datetime.now(timezone.utc).isoformat()}
+        p_unset: Dict[str, Any] = {}
+        if status == MINOR_STATUS_UNDER_13:
+            p_set[AGE_BASIS_FIELD] = AGE_BASIS_BIRTHDATE   # as support's account route writes an under-13 date
+        else:
+            p_unset[AGE_BASIS_FIELD] = ""
+        guard = {"id": profile["id"], **{key: profile[key] if key in profile else {"$exists": False}
+                                         for key in ("birthdate", "minor_status", AGE_BASIS_FIELD, SUPPORT_SET_FIELD)}}
+        profile_change = {"id": profile["id"], "guard": guard, "ops": {"$set": p_set, **({"$unset": p_unset} if p_unset else {})},
+                          "old_birthdate": profile.get("birthdate"), "old_minor_status": record_band(profile, today=today)}
     return {"update": update, "minor_status": status, "reason": cleaned, "evidence_note": evidence or None,
-            "loosens": loosens}
+            "loosens": loosens, "old_band": before.band, "profile": profile_change}
+
+
+class _Changed(Exception):
+    """A guarded write matched nothing: the record changed after it was read."""
 
 
 async def apply_support(db, rider: Dict[str, Any], change: Dict[str, Any]) -> bool:
-    """Write only if the row still holds every guarded field as read (no lost update)."""
-    result = await db.riders.update_one(write_guard(rider, {"id": rider["id"]}), {"$set": change["update"]})
-    return result.matched_count == 1
+    """The rider row, and its profile when the change corrects it, in one transaction, each guarded on what was read:
+    either both change or neither (False: one of them changed meanwhile)."""
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    from core.minor_safety import STUDENT_PROFILE_COLLECTION
+
+    async def execute(session):
+        row = await db.riders.update_one(write_guard(rider, {"id": rider["id"]}), {"$set": change["update"]},
+                                         session=session)
+        if row.matched_count != 1:
+            raise _Changed()
+        if change.get("profile"):
+            prof = await db[STUDENT_PROFILE_COLLECTION].update_one(change["profile"]["guard"], change["profile"]["ops"],
+                                                                   session=session)
+            if prof.matched_count != 1:
+                raise _Changed()
+
+    try:
+        async with await db.client.start_session() as session:
+            await session.with_transaction(execute, read_concern=ReadConcern("snapshot"),
+                                           write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+    except _Changed:
+        return False
+    return True
+
+
+async def records_that_disagree(db, rider_after: Dict[str, Any], new_status: str) -> List[Dict[str, Any]]:
+    """The linked records (profiles and accounts) that, read now, hold a band other than the new one: the age readers
+    keep the stricter, so guardian access follows them, not this correction. Kinds and ids only."""
+    out: List[Dict[str, Any]] = []
+    for kind, record in await linked_records(db, rider_after):
+        band = record_band(record)
+        if band in _RANK and band != normalize_minor_status(new_status):
+            out.append({"kind": kind, "id": record.get("id"), "minor_status": band})
+    return out
 
 
 async def tell_after_support(db, rider: Dict[str, Any], change: Dict[str, Any], *, before: Before,
-                             guardians_before: List[str], corrected_by: Dict[str, Any]) -> Dict[str, Any]:
+                             guardians_before: List[str], corrected_by: Dict[str, Any],
+                             disagree: bool = False) -> Dict[str, Any]:
     """When the rider is a minor before or after: every guardian who may be told, before or after the change, gets one
     notice (no link, the new band, never the old date). A counts-only audit row records it; a failed guardian read is
     recorded as failed. Awaited, as support's account route does."""
     from core import audit
     after_row = {**rider, **change["update"]}
-    if not (is_minor(before.band) or is_minor(change["minor_status"])):
+    if not (is_minor(before.band) or is_minor(change.get("old_band")) or is_minor(change["minor_status"])):
         return {"guardians": 0, "told": 0}
     told, failed, after = 0, False, []
     try:
@@ -299,7 +406,7 @@ async def tell_after_support(db, rider: Dict[str, Any], change: Dict[str, Any], 
     guardians = list(dict.fromkeys([*guardians_before, *after]))
     try:
         told = await tell_guardians(db, after_row, guardians, new_status=change["minor_status"],
-                                    corrected_by=corrected_by, by_support=True)
+                                    corrected_by=corrected_by, by_support=True, disagree=disagree)
     except Exception:
         failed = True
         logger.exception("support's rider age correction: guardians of %s not told", rider.get("id"))
@@ -339,21 +446,13 @@ async def guardians_for_rider(db, rider: Dict[str, Any]) -> List[str]:
     """The guardians who may be told about this rider: those standing for the rider's student profile and for the
     profiles linked to the accounts it names, checked as support's corrections check them."""
     from core import birthdate_corrections
-    from core.minor_communication import _RIDER_USER_FIELDS
-    profile_ids: List[str] = []
-    if rider.get("student_profile_id"):
-        profile_ids.append(str(rider["student_profile_id"]))
-    for field in _RIDER_USER_FIELDS:
-        if field != "id" and rider.get(field):
-            for pid in await birthdate_corrections.linked_profile_ids(db, {"id": str(rider[field])}):
-                if pid not in profile_ids:
-                    profile_ids.append(pid)
+    profile_ids = await profile_ids_for_rider(db, rider)
     # A guardian withheld for ANY of these profiles is told through none of them (guardians_for_profile_ids).
     return await birthdate_corrections.guardians_for_profile_ids(db, profile_ids)
 
 
 async def tell_guardians(db, rider: Dict[str, Any], guardian_ids: List[str], *, new_status: str,
-                         corrected_by: Dict[str, Any], by_support: bool = False) -> int:
+                         corrected_by: Dict[str, Any], by_support: bool = False, disagree: bool = False) -> int:
     """One in-app notice per guardian (an adult told about their ward), with no link, naming the barn and the new band.
     Best effort: a failed write is logged, never raised (the correction already stands)."""
     from core import in_app_notices
@@ -368,9 +467,13 @@ async def tell_guardians(db, rider: Dict[str, Any], guardian_ids: List[str], *, 
     else:
         who = barn_name if (corrected_by.get("role") or "") != "trainer" else f"Their trainer at {barn_name}"
     summary = f"{who} corrected the age on {name}'s rider record" + (f" at {barn_name}." if by_support else ".")
-    if band:
+    if by_support and disagree:
+        # Lead's review: true when another record the age readers consult still holds a different age.
+        summary = (f"EquineSync support corrected the date of birth on {name}'s rider record at {barn_name}. Another "
+                   f"record still holds a different date, so guardian access hasn't changed yet.")
+    elif band:
         summary += f" {name} is now recorded as {band}."
-    if by_support:
+    if by_support and not disagree:
         summary += f" If this is wrong, contact {SUPPORT}."
     told = 0
     action = SUPPORT_AUDIT_ACTION if by_support else AUDIT_ACTION

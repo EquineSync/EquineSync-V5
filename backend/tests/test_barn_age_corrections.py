@@ -414,6 +414,19 @@ def test_a_stored_minor_band_with_an_unreadable_date_still_counts(client, isolat
     assert (r.status_code, r.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
 
 
+def test_an_unknown_age_with_a_standing_guardian_is_a_minor_for_the_barn_too(client, isolated_app_database):
+    """Lead's review of #1512 (4): no age on the row or its profile, but a guardian's link stands for the profile, so
+    recording the rider as adult is support's (refuse_support_only is shared), while a true minor age is the barn's."""
+    db = isolated_app_database
+    _world(db, client)
+    db.student_profiles.update_one({"id": "stu_minor"}, {"$unset": {"birthdate": "", "minor_status": ""}})
+    db.riders.insert_one({"id": "rider-new", "barn_id": BARN, "full_name": "New", "student_profile_id": "stu_minor",
+                          "created_at": "2026-09-01T00:00:00+00:00"})
+    r = _put(client, "rider-new", headers=_as("trainer_b"), age=30)
+    assert (r.status_code, r.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
+    assert _put(client, "rider-new", headers=_as("trainer_b"), age=15).status_code == 200
+
+
 def test_a_stale_minor_band_on_a_rider_now_adult_by_date_is_corrected_as_the_adult_they_are(client, isolated_app_database):
     """The old band comes from the date as of today: a row stored "13-17" whose date says 20 is an adult; correcting its
     year is not refused as a crossing, and the audit records the band it really had."""
