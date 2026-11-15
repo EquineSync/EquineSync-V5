@@ -1046,17 +1046,19 @@ async def _meet_the_dose_hold(db, user: Dict[str, Any], barn_id: str, module_key
     changing a record that was not, meets the urgent-instruction hold exactly as marking its task done would (409
     ``instruction_review_required``). The horse is found by ``health_module_fence.horses_named_by``, before and after
     the change, so renaming the record never releases one. A dose not given (missed, held), a plan, and an edit of a
-    dose already given are not held. The administered time is typed, not a device's report, so it excuses nothing."""
+    dose already given are not held, unless the edit points it at another horse, which is held on that horse. The administered time is typed, not a device's report, so it excuses nothing."""
     if module_key != MEDICATION_LOG_MODULE:
         return
     from core import care_instruction_reviews as cir
     status = lambda row: str(((row or {}).get("data") or {}).get("status") or "").strip().lower()
-    if not cir.enabled() or status({"data": data}) != "administered" or status(existing) == "administered":
+    if not cir.enabled() or status({"data": data}) != "administered":
         return
     top = {k: (existing or {}).get(k) for k in ("horse_id", "horse_ids")}
     ids = await health_fence.horses_named_by(db, barn_id, {**top, "data": data})
-    if existing:
-        ids |= await health_fence.horses_named_by(db, barn_id, existing)
+    before = await health_fence.horses_named_by(db, barn_id, existing) if existing else set()
+    # A dose already given is held only on a horse the edit points it at (the independent review, 15 Nov 2026): it is
+    # then a dose given on that horse. Otherwise the horses before and after the change both count.
+    ids = ids - before if status(existing) == "administered" else ids | before
     if ids:
         await cir.require_reviewed(db, user, barn_id, sorted(ids), "done")
 

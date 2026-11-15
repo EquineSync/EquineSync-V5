@@ -114,7 +114,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core import care_instruction_reviews as cir
         inc = conflict.get("incoming") or {}
         worker = conflict.get("queued_by_user_id")
-        if (inc.get("status") or "given") not in ("given", "completed") or not isinstance(worker, str) or not worker:
+        status = str(inc.get("status") or "given").strip().lower()   # stored as queued, so as untidy as it came
+        if status not in ("given", "completed") or not isinstance(worker, str) or not worker:
             return
         med = await db.medications.find_one({"id": inc.get("medication_id"), "barn_id": conflict["barn_id"]},
                                             {"_id": 0, "horse_id": 1})
