@@ -667,11 +667,11 @@ async def _ledgered_email(db, event: dict, delivery: dict, mailer, evidence: Opt
     if getattr(taken, "matched_count", 0) == 0 and getattr(taken, "upserted_id", None) is None:
         return EMAIL_UNKNOWN
     try:
-        token = _EMAIL_SCOPE.set(delivery.get("scope_user_ids"))
+        scope_token = _EMAIL_SCOPE.set(delivery.get("scope_user_ids"))   # not ``token``: that is the attempt's
         try:
             outcome = await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
         finally:
-            _EMAIL_SCOPE.reset(token)
+            _EMAIL_SCOPE.reset(scope_token)
     except Exception:
         # _deliver_email catches the mailer's own errors, so whatever escapes
         # came before anything was handed over: record a failure, which the
@@ -973,11 +973,11 @@ async def _dispatch_event(db, event: dict, mailer):
                 return
         else:
             for delivery in _scoped_deliveries(resolution):
-                token = _EMAIL_SCOPE.set(delivery["scope_user_ids"])
+                scope_token = _EMAIL_SCOPE.set(delivery["scope_user_ids"])
                 try:
                     await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
                 finally:
-                    _EMAIL_SCOPE.reset(token)
+                    _EMAIL_SCOPE.reset(scope_token)
                 channels_used.append("email")
         delivery_policy = resolution["policy"]
     if per_recipient_quiet:
