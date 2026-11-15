@@ -1,0 +1,234 @@
+"""FF-37-R003: barn and pasture capacity, per place kind, now.
+
+Usable capacity is the capacity of live, active places, given only when every one of them has a capacity; a place
+with no capacity is counted, never read as zero, and the rate (occupied plus held over usable capacity) is shown
+only when the capacity is whole. Restricted and quarantined places are kept apart; unavailable and retired places
+are not capacity. Occupancy follows the stall map's own rules (core/facility_locations.py): live until ended,
+occupied or hold, on a place by id or by name, one horse by id else by name. Turnout is never read.
+
+Real Mongo, behind COMMS_FEATURES=report_metrics and FACILITY_FEATURES=locations.
+"""
+import asyncio
+import uuid
+
+import pytest
+
+from core import facility_locations as fl
+from core import metric_contracts as mc
+from core.mongo import mongo_client_kwargs
+
+EMPTY = {"value": None, "missing": "no_telemetry"}
+METRIC = "facility.capacity_snapshot"
+BARN = "barn_cap"
+SERIES = ("usable_capacity", "places_without_capacity", "occupied", "held", "occupancy_rate",
+          "restricted_capacity", "in_restricted_places")
+
+
+def rec(value):
+    return {"value": value, "fact_kind": "recorded"}
+
+
+def place(name, kind="stall", capacity=1, status="active", live=True, barn=BARN):
+    return {"id": "loc_" + uuid.uuid4().hex[:12], "barn_id": barn, "name": name, "name_key": fl.name_key(name),
+            "kind": kind, "capacity": capacity, "status": status, "live": live}
+
+
+def stay(stall, horse=None, status="occupied", horse_id=None, location_id=None, ended=False, barn=BARN):
+    data = {"stall_id": stall, "status": status}
+    if horse:
+        data["horse_name"] = horse
+    if horse_id:
+        data["horse_id"] = horse_id
+    if location_id:
+        data["location_id"] = location_id
+    row = {"id": "sa_" + uuid.uuid4().hex[:12], "barn_id": barn, "data": data, "created_at": "2026-11-01T00:00:00+00:00"}
+    if ended:
+        row.update(archived_at="2026-11-10T00:00:00+00:00", ended_reason="Moved")
+    return row
+
+
+@pytest.fixture
+def on_mongo(mongo_url, _require_mongo):
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    def run(places, stays, check):
+        async def go():
+            client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
+            db = client["es_capacity_metric_test_" + uuid.uuid4().hex]
+            try:
+                if places:
+                    await db.facility_locations.insert_many(places)
+                if stays:
+                    await db.stall_assignments.insert_many(stays)
+                result = mc.conform(mc.CAPACITY_SNAPSHOT, await mc.capacity_snapshot(db, BARN))
+                await check(db, result)
+            finally:
+                await client.drop_database(db.name)
+                client.close()
+        asyncio.run(go())
+    return run
+
+
+def test_no_places_reads_no_telemetry_never_zero(on_mongo):
+    async def check(db, r):
+        assert all(r[name] == EMPTY for name in SERIES)
+        # A stall map used before any place is set up: its stays are said, not dropped.
+        assert r["unplaced_assignments"] == 1 and r["complete"] is False and r["unavailable_places"] == 0
+    on_mongo([], [stay("A1", "Comet")], check)
+
+
+def test_usable_occupied_held_and_restricted_are_kept_apart(on_mongo):
+    s1, s2, s3 = place("S1"), place("S2"), place("S3")
+    p1 = place("North Pasture", kind="pasture", capacity=4)
+    q1 = place("Q1", capacity=2, status="quarantined")
+    u1 = place("U1", status="unavailable")
+    stays = [stay("S1", "Comet"), stay("S2", "Dash", status="hold"),
+             stay("S3", "Gone", ended=True),                       # ended: history, not occupancy
+             stay("north pasture", "Fern"), stay("North Pasture", "Gale"),   # matched by name, as the stall map does
+             stay("Q1", "Echo"), stay("U1", "Ivy"), stay("S3", "Joy", status="vacant")]
+
+    async def check(db, r):
+        assert r["usable_capacity"] == {"pasture": rec(4), "stall": rec(3)}
+        assert r["occupied"] == {"pasture": rec(2), "stall": rec(1)}
+        assert r["held"] == {"pasture": rec(0), "stall": rec(1)}
+        assert r["occupancy_rate"] == {"pasture": rec(0.5), "stall": rec(0.6667)}   # hold takes a place, as the full check counts it
+        assert r["restricted_capacity"] == {"pasture": rec(0), "stall": rec(2)}
+        assert r["in_restricted_places"] == {"pasture": rec(0), "stall": rec(1)}
+        assert r["places_without_capacity"] == {"pasture": rec(0), "stall": rec(0)}
+        assert r["unavailable_places"] == 1 and r["assignments_on_unavailable_places"] == 1
+        assert r["complete"] is True
+    on_mongo([s1, s2, s3, p1, q1, u1], stays, check)
+
+
+def test_one_place_without_a_capacity_makes_the_total_and_rate_unknown(on_mongo):
+    places = [place("P1", kind="pasture", capacity=4), place("P2", kind="pasture", capacity=None), place("A1")]
+    stays = [stay("P1", "Comet"), stay("P2", "Dash"), stay("A1", "Fern")]
+
+    async def check(db, r):
+        assert r["usable_capacity"]["pasture"] == EMPTY and r["occupancy_rate"]["pasture"] == EMPTY
+        assert r["places_without_capacity"]["pasture"] == rec(1)
+        assert r["occupied"]["pasture"] == rec(2)                    # the horses are still counted
+        assert r["usable_capacity"]["stall"] == rec(1) and r["occupancy_rate"]["stall"] == rec(1.0)
+    on_mongo(places, stays, check)
+
+
+def test_a_restricted_place_without_a_capacity_is_unknown_not_zero(on_mongo):
+    places = [place("R1", status="restricted", capacity=None), place("R2", status="restricted", capacity=3)]
+
+    async def check(db, r):
+        assert r["restricted_capacity"]["stall"] == EMPTY
+        assert r["usable_capacity"]["stall"] == EMPTY and r["occupancy_rate"]["stall"] == EMPTY   # no active place
+    on_mongo(places, [], check)
+
+
+def test_rows_the_dictionary_cannot_place_or_name_mark_it_incomplete(on_mongo):
+    stays = [stay("Nowhere", "Comet"), stay("A1"), stay("A1", "Dash")]
+
+    async def check(db, r):
+        assert r["unplaced_assignments"] == 1 and r["unidentified_assignments"] == 1 and r["complete"] is False
+        assert r["occupied"]["stall"] == rec(1)
+    on_mongo([place("A1", capacity=2)], stays, check)
+
+
+def test_one_horse_is_counted_once_by_id_then_by_name(on_mongo):
+    a1 = place("A1", capacity=2)
+    stays = [stay("A1", "Comet", horse_id="h1"), stay("A1", "Comet II", horse_id="h1"),   # same id, renamed: one horse
+             stay("A1", "Dash"), stay("a1", "DASH")]                                    # no id: same name is one horse
+
+    async def check(db, r):
+        assert r["occupied"]["stall"] == rec(2)
+    on_mongo([a1], stays, check)
+
+
+def test_a_stay_linked_by_location_id_counts_on_that_place(on_mongo):
+    a1 = place("A1", capacity=1)
+
+    async def check(db, r):
+        assert r["occupied"]["stall"] == rec(1) and r["unplaced_assignments"] == 0
+    on_mongo([a1], [stay("Old name", "Comet", location_id=a1["id"])], check)
+
+
+def test_other_barns_retired_places_and_turnout_are_never_read(on_mongo):
+    places = [place("A1", capacity=1), place("A1", capacity=9, barn="barn_other"),
+              place("Old", capacity=5, status="retired", live=False)]
+    stays = [stay("A1", "Comet"), stay("A1", "Dash", barn="barn_other")]
+
+    async def check(db, r):
+        await db.pasture_schedules.insert_one({"id": "pb", "barn_id": BARN, "horse_ids": ["h9"], "data": {"status": "active"}})
+        again = mc.conform(mc.CAPACITY_SNAPSHOT, await mc.capacity_snapshot(db, BARN))
+        for result in (r, again):
+            assert result["usable_capacity"] == {"stall": rec(1)} and result["occupied"] == {"stall": rec(1)}
+            assert result["unavailable_places"] == 0
+    on_mongo(places, stays, check)
+
+
+def test_the_metric_needs_both_switches(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", "report_metrics")
+    monkeypatch.delenv("FACILITY_FEATURES", raising=False)
+    assert not mc.available(METRIC) and METRIC not in [c.id for c in mc.listed()]
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    assert not mc.available(METRIC)
+    monkeypatch.setenv("FACILITY_FEATURES", "locations")
+    assert mc.available(METRIC)
+    monkeypatch.delenv("COMMS_FEATURES")
+    assert not mc.available(METRIC)
+    assert asyncio.run(mc.serve(METRIC, None, {"barn_id": BARN})) is None
+
+
+def test_the_contract_names_its_denominator_and_answers_now_only():
+    c = mc.CAPACITY_SNAPSHOT
+    assert c.aggregation == "ratio" and "every one of them has a capacity" in c.denominator
+    assert "past date is not answered" in c.date_basis
+    assert {s.collection for s in c.sources} == {"facility_locations", "stall_assignments"}   # never pasture_schedules
+    assert all(kind == "recorded" for _, kind in c.series)
+
+
+# End to end: places and stays written by their own routes, read through the analytics route.
+
+
+def _h(uid, role):
+    from core.auth import create_token
+    return {"Authorization": f"Bearer {create_token(uid, role, BARN)}", "Content-Type": "application/json"}
+
+
+@pytest.fixture
+def app_db(isolated_app_database, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", "report_metrics")
+    monkeypatch.setenv("FACILITY_FEATURES", "locations")
+    db = isolated_app_database
+    db.barns.insert_one({"id": BARN, "name": "Capacity Barn", "status": "active", "timezone": "America/Chicago"})
+    for uid, role in (("mgr_cap", "barn_manager"), ("own_cap", "horse_owner")):
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                             "email_verified": True, "account_status": "active", "role_status": "active"})
+    return db
+
+
+def test_places_and_stays_made_through_the_app_are_read_as_capacity(client, app_db):
+    mgr = _h("mgr_cap", "barn_manager")
+    for name, kind, cap in (("A1", "stall", 1), ("A2", "stall", 1), ("Back Paddock", "paddock", None)):
+        made = client.post("/api/facility-locations", headers=mgr, json={"request_id": "req-" + name, "name": name, "kind": kind,
+                                                                         "parent_id": None, "capacity": cap})
+        assert made.status_code == 200, made.text
+    stalls = "/api/feature-modules/stall-map"
+    first = client.post(f"{stalls}/records", headers=mgr, json={"data": {"stall_id": "A1", "horse_name": "Comet", "status": "occupied"}})
+    assert first.status_code == 200, first.text
+    assert client.post(f"{stalls}/records", headers=mgr,
+                       json={"data": {"stall_id": "Back Paddock", "horse_name": "Dash", "status": "occupied"}}).status_code == 200
+    moving = client.post(f"{stalls}/records", headers=mgr, json={"data": {"stall_id": "A2", "horse_name": "Fern", "status": "occupied"}})
+    record = moving.json()
+    record = record.get("record", record)
+    version = next(r for r in client.get(stalls, headers=mgr).json()["records"] if r["id"] == record["id"])["record_version"]
+    ended = client.delete(f"{stalls}/records/{record['id']}?reason=Moved%20to%20pasture", headers={**mgr, "If-Match": version})
+    assert ended.status_code == 200, ended.text
+
+    listed = client.get("/api/analytics/metrics", headers=mgr).json()["metrics"]
+    assert METRIC in [m["id"] for m in listed]
+    r = client.get(f"/api/analytics/metrics/{METRIC}", headers=mgr)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["usable_capacity"] == {"paddock": EMPTY, "stall": rec(2)}
+    assert body["occupied"] == {"paddock": rec(1), "stall": rec(1)}     # Fern's ended stay is history
+    assert body["occupancy_rate"] == {"paddock": EMPTY, "stall": rec(0.5)}
+    assert body["places_without_capacity"]["paddock"] == rec(1)
+    assert body["time_zone"] == "America/Chicago" and body["complete"] is True
+    assert client.get(f"/api/analytics/metrics/{METRIC}", headers=_h("own_cap", "horse_owner")).status_code == 403

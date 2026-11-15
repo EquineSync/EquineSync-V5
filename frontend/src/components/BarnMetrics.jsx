@@ -131,9 +131,50 @@ function Setup({ result }) {
   );
 }
 
+// FF-37-R003. Kinds as core/facility_locations.KINDS names them.
+const KIND_LABELS = { barn: "Barns", wing: "Wings", stall: "Stalls", paddock: "Paddocks", pasture: "Pastures", arena: "Arenas",
+  wash_rack: "Wash racks", area: "Other areas" };
+const percent = value => `${Math.round(value * 100)}%`;
+
+function Capacity({ result }) {
+  const ids = keyed(result.usable_capacity) ? Object.keys(result.usable_capacity) : [];
+  const label = id => KIND_LABELS[id] || id;
+  ids.sort((a, b) => label(a).localeCompare(label(b)));
+  const missing = id => result.places_without_capacity?.[id]?.value || 0;
+  // A total or rate left out says why: some places have no capacity set, or none of this kind is in use.
+  const usable = id => (result.usable_capacity?.[id]?.value !== null && result.usable_capacity?.[id]?.value !== undefined
+    ? plain(result.usable_capacity[id].value)
+    : missing(id) ? `Unknown: ${count(missing(id), "place has", "places have")} no capacity set` : "No places in use");
+  const rate = id => (result.occupancy_rate?.[id]?.value !== null && result.occupancy_rate?.[id]?.value !== undefined
+    ? percent(result.occupancy_rate[id].value) : "Not shown: capacity unknown");
+  return (
+    <>
+      <p className="text-sm mt-1">
+        Now{result.as_of ? `, as of ${fmtDate(result.as_of)}` : ""}{result.time_zone ? ` (${result.time_zone})` : ""}. Where horses live, not turnout. A held place counts as taken, as the stall map counts it.
+      </p>
+      {!ids.length && <p className="mt-3">No places are set up yet. Add them on Stalls &amp; Locations.</p>}
+      {ids.length > 0 && <Rows testId="metric-capacity" ids={ids} label={label} result={result} columns={[
+        ["usable_capacity", "Usable places", plain, usable],
+        ["occupancy_rate", "Taken", plain, rate],
+        ["occupied", "Horses in", plain],
+        ["held", "Held", plain],
+        ["restricted_capacity", "Restricted or quarantined places", plain],
+        ["in_restricted_places", "Horses in restricted places", plain],
+      ]} />}
+      <Notes notes={[
+        result.unplaced_assignments > 0 && `${count(result.unplaced_assignments, "stay names", "stays name")} a place that isn't set up and ${result.unplaced_assignments === 1 ? "is" : "are"} not counted.`,
+        result.unidentified_assignments > 0 && `${count(result.unidentified_assignments, "stay names", "stays name")} no horse and ${result.unidentified_assignments === 1 ? "is" : "are"} not counted.`,
+        result.assignments_on_unavailable_places > 0 && `${count(result.assignments_on_unavailable_places, "stay is", "stays are")} on a place marked unavailable and ${result.assignments_on_unavailable_places === 1 ? "is" : "are"} not counted.`,
+        result.unavailable_places > 0 && `${count(result.unavailable_places, "place is", "places are")} unavailable and not counted as capacity.`,
+      ]} />
+    </>
+  );
+}
+
 const VIEWS = {
   "trainer.coaching_time": { title: "Trainer coaching time", Body: Coaching },
   "facility.turnout_intervals": { title: "Turnout", Body: Turnout },
+  "facility.capacity_snapshot": { title: "Capacity", Body: Capacity },
   "adoption.barn_setup_progress": { title: "Barn setup progress", Body: Setup },
 };
 

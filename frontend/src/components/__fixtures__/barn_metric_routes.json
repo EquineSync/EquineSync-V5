@@ -1,6 +1,128 @@
 {
+ "capacity": {
+  "as_of": "2026-11-15T23:50:26.969833+00:00",
+  "assignments_on_unavailable_places": 0,
+  "barn_id": "barn-m",
+  "complete": true,
+  "held": {
+   "paddock": {
+    "fact_kind": "recorded",
+    "value": 0
+   },
+   "stall": {
+    "fact_kind": "recorded",
+    "value": 1
+   }
+  },
+  "in_restricted_places": {
+   "paddock": {
+    "fact_kind": "recorded",
+    "value": 0
+   },
+   "stall": {
+    "fact_kind": "recorded",
+    "value": 0
+   }
+  },
+  "metric": "facility.capacity_snapshot",
+  "occupancy_rate": {
+   "paddock": {
+    "missing": "no_telemetry",
+    "value": null
+   },
+   "stall": {
+    "fact_kind": "recorded",
+    "value": 1.0
+   }
+  },
+  "occupied": {
+   "paddock": {
+    "fact_kind": "recorded",
+    "value": 0
+   },
+   "stall": {
+    "fact_kind": "recorded",
+    "value": 1
+   }
+  },
+  "places_without_capacity": {
+   "paddock": {
+    "fact_kind": "recorded",
+    "value": 1
+   },
+   "stall": {
+    "fact_kind": "recorded",
+    "value": 0
+   }
+  },
+  "restricted_capacity": {
+   "paddock": {
+    "fact_kind": "recorded",
+    "value": 0
+   },
+   "stall": {
+    "fact_kind": "recorded",
+    "value": 0
+   }
+  },
+  "time_zone": "America/Chicago",
+  "unavailable_places": 0,
+  "unidentified_assignments": 0,
+  "unplaced_assignments": 0,
+  "usable_capacity": {
+   "paddock": {
+    "missing": "no_telemetry",
+    "value": null
+   },
+   "stall": {
+    "fact_kind": "recorded",
+    "value": 2
+   }
+  },
+  "version": 1
+ },
+ "capacity_empty": {
+  "as_of": "2026-11-15T23:50:27.223784+00:00",
+  "assignments_on_unavailable_places": 0,
+  "barn_id": "barn-m",
+  "complete": true,
+  "held": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "in_restricted_places": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "metric": "facility.capacity_snapshot",
+  "occupancy_rate": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "occupied": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "places_without_capacity": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "restricted_capacity": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "time_zone": "America/New_York",
+  "unavailable_places": 0,
+  "unidentified_assignments": 0,
+  "unplaced_assignments": 0,
+  "usable_capacity": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "version": 1
+ },
  "coaching": {
-  "as_of": "2026-11-04T10:26:02.814087+00:00",
+  "as_of": "2026-11-15T23:50:26.953141+00:00",
   "barn_id": "barn-m",
   "booked_lesson_minutes": {
    "gone-1": {
@@ -38,14 +160,14 @@
     "value": 2
    }
   },
-  "since": "2026-10-05T10:26:02.814087+00:00",
+  "since": "2026-10-16T23:50:26.953141+00:00",
   "skipped_records": 0,
   "timezone": "America/Chicago",
   "unattributed_sessions": 0,
   "version": 1
  },
  "coaching_empty": {
-  "as_of": "2026-11-04T10:26:04.016786+00:00",
+  "as_of": "2026-11-15T23:50:27.212208+00:00",
   "barn_id": "barn-m",
   "booked_lesson_minutes": {
    "missing": "no_telemetry",
@@ -63,7 +185,7 @@
    "missing": "no_telemetry",
    "value": null
   },
-  "since": "2026-10-05T10:26:04.016786+00:00",
+  "since": "2026-10-16T23:50:27.212208+00:00",
   "skipped_records": 0,
   "timezone": "America/New_York",
   "unattributed_sessions": 0,
@@ -269,12 +391,82 @@
     "title": "Turnout intervals: actual, ongoing, conflicting and unknown kept apart",
     "unit": "minutes (turnout) and intervals (ongoing, conflicting, unknown)",
     "version": 1
+   },
+   {
+    "aggregation": "ratio",
+    "cohort": "setup roles (barn management), own active barn only",
+    "comparison_key": [],
+    "contains_personal_data": false,
+    "date_basis": "live records at the request time; a past date is not answered (hold and occupied are edited in place)",
+    "dedupe_key": [
+     "horse_id",
+     "horse name key when there is no id"
+    ],
+    "denominator": "summed capacity of the kind's active places, only when every one of them has a capacity",
+    "domain": "facility",
+    "grain": "barn x place kind, at the request time",
+    "id": "facility.capacity_snapshot",
+    "missingness": "no_telemetry_is_null",
+    "numerator": "distinct horses in live occupied or hold assignments on active places of the kind",
+    "observational_only": false,
+    "owner_group": "Communications",
+    "release_evidence": [],
+    "retention": "derived on request from live records; nothing is stored",
+    "series": [
+     {
+      "fact_kind": "recorded",
+      "name": "usable_capacity"
+     },
+     {
+      "fact_kind": "recorded",
+      "name": "places_without_capacity"
+     },
+     {
+      "fact_kind": "recorded",
+      "name": "occupied"
+     },
+     {
+      "fact_kind": "recorded",
+      "name": "held"
+     },
+     {
+      "fact_kind": "recorded",
+      "name": "occupancy_rate"
+     },
+     {
+      "fact_kind": "recorded",
+      "name": "restricted_capacity"
+     },
+     {
+      "fact_kind": "recorded",
+      "name": "in_restricted_places"
+     }
+    ],
+    "sources": [
+     {
+      "collection": "facility_locations",
+      "fact_kind": "recorded",
+      "field": "kind, capacity, status, live, name_key",
+      "producer": "core/facility_locations.py",
+      "version": "location-dictionary-v1"
+     },
+     {
+      "collection": "stall_assignments",
+      "fact_kind": "recorded",
+      "field": "data.status, data.location_id, data.stall_id, data.horse_id, data.horse_name, horse_id, archived_at",
+      "producer": "routes/backlog.py",
+      "version": "stall-assignment-occupancy-v1"
+     }
+    ],
+    "title": "Barn and pasture capacity: usable places, occupied and held, restricted kept apart",
+    "unit": "places (capacity), horses (occupied, held) and a fraction (rate)",
+    "version": 1
    }
   ]
  },
  "setup": {
   "accounts_with_progress": 1,
-  "as_of": "2026-11-04T10:26:02.833803+00:00",
+  "as_of": "2026-11-15T23:50:26.963655+00:00",
   "barn_id": "barn-m",
   "confirmed_completion": {
    "fact_kind": "confirmed",
@@ -425,7 +617,7 @@
  },
  "setup_empty": {
   "accounts_with_progress": 0,
-  "as_of": "2026-11-04T10:26:04.033969+00:00",
+  "as_of": "2026-11-15T23:50:27.219238+00:00",
   "barn_id": "barn-m",
   "confirmed_completion": {
    "missing": "no_telemetry",
@@ -497,7 +689,7 @@
   "without_progress_record": 0
  },
  "turnout": {
-  "as_of": "2026-11-04T10:26:02.827538+00:00",
+  "as_of": "2026-11-15T23:50:26.959572+00:00",
   "barn_id": "barn-m",
   "capped": false,
   "complete": true,
@@ -526,7 +718,7 @@
     "value": 1
    }
   },
-  "since": "2026-10-05T10:26:02.827538+00:00",
+  "since": "2026-10-16T23:50:26.959572+00:00",
   "turnout_minutes": {
    "h1": {
     "fact_kind": "recorded",
@@ -553,7 +745,7 @@
   "version": 1
  },
  "turnout_empty": {
-  "as_of": "2026-11-04T10:26:04.026715+00:00",
+  "as_of": "2026-11-15T23:50:27.216523+00:00",
   "barn_id": "barn-m",
   "capped": false,
   "complete": true,
@@ -567,7 +759,7 @@
    "missing": "no_telemetry",
    "value": null
   },
-  "since": "2026-10-05T10:26:04.026715+00:00",
+  "since": "2026-10-16T23:50:27.216523+00:00",
   "turnout_minutes": {
    "missing": "no_telemetry",
    "value": null

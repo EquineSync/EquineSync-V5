@@ -8,10 +8,11 @@ import BarnMetrics from "./BarnMetrics";
 import routes from "./__fixtures__/barn_metric_routes.json";
 
 const COACHING = "trainer.coaching_time", TURNOUT = "facility.turnout_intervals", SETUP = "adoption.barn_setup_progress";
+const CAPACITY = "facility.capacity_snapshot";
 const clone = value => JSON.parse(JSON.stringify(value));
 const refused = status => ({ response: { status } });
 function wire(answers = {}) {
-  const table = { "/analytics/metrics": routes.listed, [`/analytics/metrics/${COACHING}`]: routes.coaching, [`/analytics/metrics/${TURNOUT}`]: routes.turnout, [`/analytics/metrics/${SETUP}`]: routes.setup, ...answers };
+  const table = { "/analytics/metrics": routes.listed, [`/analytics/metrics/${COACHING}`]: routes.coaching, [`/analytics/metrics/${TURNOUT}`]: routes.turnout, [`/analytics/metrics/${SETUP}`]: routes.setup, [`/analytics/metrics/${CAPACITY}`]: routes.capacity, ...answers };
   api.get.mockImplementation(url => {
     const answer = typeof table[url] === "function" ? table[url]() : table[url];
     return answer === undefined || answer.response ? Promise.reject(answer || refused(404)) : Promise.resolve({ data: clone(answer) });
@@ -216,4 +217,51 @@ test("nothing listed shows nothing, and a failed list says so", async () => {
   wire({ "/analytics/metrics": refused(500) });
   await show();
   expect(screen.getByRole("alert")).toHaveTextContent("Barn measures could not be loaded.");
+});
+
+// FF-37-R003 capacity, from what the real route returned (backend/tests/test_barn_metrics_screen_contract.py).
+test("capacity shows each kind of place, and a total it can't make says why instead of a number", async () => {
+  wire();
+  await show();
+  const box = screen.getByTestId("metric-capacity");
+  const stalls = row(box, "Stalls"), paddocks = row(box, "Paddocks");
+  expect(cell(stalls, "Usable places")).toBe("2");
+  expect(cell(stalls, "Taken")).toBe("100%");
+  expect(cell(stalls, "Horses in")).toBe("1");
+  expect(cell(stalls, "Held")).toBe("1");
+  expect(cell(paddocks, "Usable places")).toBe("Unknown: 1 place has no capacity set");
+  expect(cell(paddocks, "Taken")).toBe("Not shown: capacity unknown");
+  expect(cell(paddocks, "Horses in")).toBe("0");
+  expect(screen.getByTestId(`metric-${CAPACITY}`)).toHaveTextContent("Where horses live, not turnout.");
+  expect(screen.getByTestId(`metric-${CAPACITY}`)).toHaveTextContent("(America/Chicago)");
+  expect(within(screen.getByTestId(`metric-${CAPACITY}`)).queryByTestId("metric-notes")).toBeNull();
+});
+
+test("capacity with no places set up says where to add them, and never shows a zero total", async () => {
+  wire({ [`/analytics/metrics/${CAPACITY}`]: routes.capacity_empty });
+  await show();
+  const card = screen.getByTestId(`metric-${CAPACITY}`);
+  expect(card).toHaveTextContent("No places are set up yet. Add them on Stalls & Locations.");
+  expect(within(card).queryByTestId("metric-capacity")).toBeNull();
+});
+
+test("capacity says which stays it could not count, and which places are out of use", async () => {
+  const partial = clone(routes.capacity);
+  Object.assign(partial, { complete: false, unplaced_assignments: 2, unidentified_assignments: 1,
+    assignments_on_unavailable_places: 1, unavailable_places: 3 });
+  wire({ [`/analytics/metrics/${CAPACITY}`]: partial });
+  await show();
+  const notes = within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes");
+  expect(notes).toHaveTextContent("2 stays name a place that isn't set up and are not counted.");
+  expect(notes).toHaveTextContent("1 stay names no horse and is not counted.");
+  expect(notes).toHaveTextContent("1 stay is on a place marked unavailable and is not counted.");
+  expect(notes).toHaveTextContent("3 places are unavailable and not counted as capacity.");
+});
+
+test("a kind with no place in use says so, not unknown", async () => {
+  const none = clone(routes.capacity);
+  none.places_without_capacity.paddock.value = 0;
+  wire({ [`/analytics/metrics/${CAPACITY}`]: none });
+  await show();
+  expect(cell(row(screen.getByTestId("metric-capacity"), "Paddocks"), "Usable places")).toBe("No places in use");
 });
