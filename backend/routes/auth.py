@@ -317,7 +317,8 @@ async def user_safe_with_context(db, user: dict) -> dict:
     if trial:
         safe["limited_trial"] = trial
     # Founder, 10 Nov 2026: payment info before access (core/paywall_gate.py). The app sends a self-serve horse owner
-    # whose workspace has no paid plan in force to billing; the product API refuses them 402 either way. A failure here
+    # (and a barn owner or trainer while PAYWALL_GATE_ROLES names the role) whose workspace has no paid plan in force
+    # to billing; the product API refuses them 402 either way. A failure here
     # must not stop a sign-in, and the server gate still refuses.
     from core import paywall_gate
     try:

@@ -1085,7 +1085,7 @@ export default function Signup() {
                 a provider who joined through an invite upgrades without one. Cancel from your account anytime — invited
                 owner portal access stays free.
               </p>
-              {paymentRequired && !nativeShell && (
+              {paymentRequired && !nativeShell && !selectedPlanForTier?.contact_sales && (
                 <p className="text-white/80 text-[14px] -mt-5 mb-8" data-testid="signup-card-before-access">
                   You will be asked for a card at checkout before you can use EquineSync. It is not charged until the
                   14-day trial ends.

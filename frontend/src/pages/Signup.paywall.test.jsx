@@ -142,3 +142,18 @@ test("inside the native app, where the store sells the plan, nothing is said abo
   expect(shownTiers()).toEqual(["trainer_no_lesson", "trainer_lesson_15"]);
   expect(screen.queryByTestId("signup-card-before-access")).toBeNull();
 });
+
+test("a horse owner who must pay first is told the same about the card", async () => {
+  await toPlanStepAs("horse_owner", { horse_name: "Hay", horse_relationship: "owner" }, { paymentRequired: true });
+  expect(screen.getByTestId("signup-card-before-access")).toBeInTheDocument();
+  expect(screen.queryByTestId("signup-tier-free")).toBeNull();
+});
+
+test("a custom contract is arranged by contact, so nothing is said about a card or a trial for it", async () => {
+  await toPlanStepAs("barn_owner", BARN_FIELDS, { paymentRequired: true });
+  expect(screen.getByTestId("signup-card-before-access")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("signup-tier-enterprise"));
+  expect(screen.queryByTestId("signup-card-before-access")).toBeNull();
+  fireEvent.click(screen.getByTestId("signup-tier-elite_barn"));
+  expect(screen.getByTestId("signup-card-before-access")).toBeInTheDocument();
+});

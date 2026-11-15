@@ -25,8 +25,8 @@ rules in core.tenancy, where a horse owner keeps their data, since the carve-out
 behind. A trial that ended without a charge (cancelled in the trial, or the card failed at its end) is refused again.
 
 Never gated: platform roles (with or without a privileged session), barn staff, invited owners, an owner whose barn
-is no longer their own workspace, parents and guardians, limited trials, riders, providers, trainers and facility
-owners, and legacy accounts with no sign-up source.
+is no longer their own workspace, parents and guardians, limited trials, riders, providers, and legacy accounts with
+no sign-up source. Trainers and facility owners are not gated either, unless ``PAYWALL_GATE_ROLES`` names them (below).
 
 Barn owners and trainers (founder's 21m: "21m start at 78", 15 Nov 2026). Promotion 78 ends the sign-up review for
 barns and trainers, so a public sign-up in those roles would reach the product with no card. ``PAYWALL_GATE_ROLES``
@@ -34,9 +34,17 @@ barns and trainers, so a public sign-up in those roles would reach the product w
 the plans of its own family (``ROLE_PLANS``): the sign-up records one of them, never a free one, and the account
 reaches the product once a paid plan is in force on its own workspace. A barn owner buys the barn plan there before
 the barn exists (core/barn_plan.py moves it to the barn they then create); once they are in a barn this gate no
-longer reads them and the barn's own rules apply, which is why an unpaid one may not create it. Empty, the setting
-changes nothing: those roles are in the never-gated list below, and accounts made before it was set keep the plan
-they were recorded on. A name with no plans here (a typing mistake, a role not built yet) covers nobody.
+longer reads them and the barn's own rules apply (a barn whose plan then ends unpaid is that barn's matter, as for
+any barn), so an unpaid one may not create it. While the gate covers an account, checkout sells it only a plan of
+its own family: a barn owner holds the barn's management permission, which would otherwise let them start a cheaper
+plan of another family and count as paid (independent review, 15 Nov 2026).
+
+Empty, the setting changes nothing. Set, it covers every account that fits, old or new: a public sign-up from before
+the setting that was recorded on a plan of its family and has never paid is asked to pay at its next request; one
+recorded on "free" is not covered. The setting is read as a person would type it (commas, semicolons, spaces or new
+lines between names; quotes and a hyphen for the underscore forgiven). A name with no plans here (a typing mistake,
+a role not built yet) covers nobody, so what the gate covers is reported, with any name it did not recognise, on
+the keyless readiness probe (``snapshot``; GET /api/health/ready, ``payment_before_access``).
 
 Emergency off switch: ``PAYWALL_GATE_DISABLED=1`` stops every refusal this gate makes (no 402, /auth/me reports
 ``payment_required: false``, a "free" sign-up and checkout are allowed again), so a wrong refusal never needs a code
@@ -46,7 +54,8 @@ never updated after checkout, so the redirect sent paying owners to billing at e
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, FrozenSet, Mapping, Optional
+import re
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional
 
 from core.billing_provisioning import PLAN_CATALOG
 from core.billing_workspace import personal_workspace_id
@@ -104,6 +113,9 @@ _SIGNUP_DETAILS = {
     "barn_owner": {"code": "plan_required", "message": "Choose a barn plan to create your account."},
     "trainer": {"code": "plan_required", "message": "Choose a trainer plan to create your account."},
 }
+# Checkout's refusal of a plan outside the account's family, while the gate covers the account. The account exists
+# by then, so these words do not say "to create your account".
+_PLAN_KINDS = {OWNER_ROLE: "an owner plan", "barn_owner": "a barn plan", "trainer": "a trainer plan"}
 # Stripe keeps a subscription past_due for weeks after a failed charge, the trial's first charge included, so past_due
 # counts as paid only for a workspace that was once charged.
 
@@ -117,11 +129,25 @@ def _role(role: Optional[str]) -> str:
     return (role or "").strip().lower()
 
 
+def _named(env: Optional[Mapping[str, str]] = None) -> List[str]:
+    """The names in PAYWALL_GATE_ROLES, read as a person would type them: commas, semicolons, spaces or new lines
+    between them, quotes dropped, a hyphen taken for the underscore."""
+    raw = (env if env is not None else os.environ).get(ROLES_ENV) or ""
+    return [name for name in (_role(part).replace("-", "_") for part in re.split(r"[,;\s\"']+", raw)) if name]
+
+
 def switched_roles(env: Optional[Mapping[str, str]] = None) -> FrozenSet[str]:
     """The roles PAYWALL_GATE_ROLES puts under the gate beside horse owners. Only a role with plans here counts."""
-    raw = (env if env is not None else os.environ).get(ROLES_ENV) or ""
-    return frozenset(name for name in (_role(part) for part in raw.split(","))
-                     if name in ROLE_PLANS and name != OWNER_ROLE)
+    return frozenset(name for name in _named(env) if name in ROLE_PLANS and name != OWNER_ROLE)
+
+
+def snapshot(env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+    """What the gate covers now, for the keyless readiness probe; no secret. A mistyped role name covers nobody and
+    nothing else says so: ``unrecognised`` lists every name in the setting that has no plans here, so whoever set
+    it can read back from the running service that it took."""
+    off = disabled(env)
+    return {"off": off, "roles": [] if off else sorted({OWNER_ROLE} | switched_roles(env)),
+            "unrecognised": sorted({name for name in _named(env) if name not in ROLE_PLANS})}
 
 
 def gated_plans_for(role: Optional[str]) -> FrozenSet[str]:
@@ -135,6 +161,19 @@ def gated_plans_for(role: Optional[str]) -> FrozenSet[str]:
 def signup_detail(role: Optional[str]) -> Dict[str, str]:
     """The plan_required refusal in the words for this role's plans."""
     return dict(_SIGNUP_DETAILS.get(_role(role), SIGNUP_DETAIL))
+
+
+def checkout_detail(role: Optional[str]) -> Dict[str, str]:
+    """Checkout's refusal of a plan outside the family of an account the gate covers."""
+    return {"code": "plan_required",
+            "message": f"Choose {_PLAN_KINDS.get(_role(role), 'a plan of your own')} to start using EquineSync."}
+
+
+def checkout_refuses_tier(user: Optional[Dict[str, Any]], tier: Optional[str]) -> bool:
+    """An account the gate covers asking Checkout for a paid plan outside its own family. Such a plan would count as
+    paid (``workspace_has_paid`` asks only for a paid plan in force), and the role table lets a barn owner start any
+    of them. Pure, like ``applies_to``."""
+    return applies_to(user) and (tier or "").strip().lower() not in gated_plans_for((user or {}).get("role"))
 
 
 def applies_to(user: Optional[Dict[str, Any]]) -> bool:

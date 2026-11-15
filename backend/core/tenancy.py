@@ -423,7 +423,8 @@ def make_require_paid_owner_optional_auth(db, security):
     lead, 12 Nov 2026). Founder, 10 Nov 2026: "we need to collect payment info before access is granted".
 
     It changes no one but the accounts core.paywall_gate.applies_to covers (a self-serve horse owner on a paid owner
-    plan in their own workspace) whose workspace has no paid plan in force and was never paid for: those get 402
+    plan in their own workspace; a self-serve barn owner or trainer likewise while PAYWALL_GATE_ROLES names the
+    role) whose workspace has no paid plan in force and was never paid for: those get 402
     ``payment_required``, and the app sends them to billing. A paid-once owner in dunning still reads (has_paid's
     carve-out), and PAYWALL_GATE_DISABLED=1 opens everything. Optional auth, like the facility variant above: no token,
     or one that does not decode, passes through so the route's own get_current_user answers, and anonymous routes (a

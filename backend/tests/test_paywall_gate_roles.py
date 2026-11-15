@@ -54,6 +54,18 @@ _WHO = [
     # Read as a person would type it.
     ("typed_loosely_trainer", " Trainer , BARN_OWNER ", _trainer(), True),
     ("typed_loosely_barn_owner", " Trainer , BARN_OWNER ", _barn_owner(), True),
+    # Other separators, quotes and a hyphen are forgiven: a setting that plainly names a role covers it.
+    ("semicolon", "barn_owner;trainer", _trainer(), True),
+    ("space", "barn_owner trainer", _barn_owner(), True),
+    ("new_line", "barn_owner\ntrainer", _trainer(), True),
+    ("quoted", '"barn_owner,trainer"', _barn_owner(), True),
+    ("single_quoted", "'trainer'", _trainer(), True),
+    ("hyphen", "barn-owner", _barn_owner(), True),
+    # What names no role covers nobody (and is reported: see the readiness probe's test).
+    ("everything", "all", _barn_owner(), False),
+    ("star", "*", _trainer(), False),
+    ("plural", "barn_owner,trainers", _trainer(), False),
+    ("plural_keeps_the_other", "barn_owner,trainers", _barn_owner(), True),
     # A name the gate has no plans for covers nobody, and does not stop the names beside it.
     ("unknown_name_provider", "service_provider,trainer",
      _owner(role="service_provider", subscription_plan_code="service_provider_premium"), False),
@@ -230,11 +242,64 @@ def test_checkout_never_finalizes_free_for_a_covered_role(client, isolated_app_d
     user, headers = _signup(client, role=role, tier=tier)
     body = {"billing_cycle": "monthly", "origin_url": "http://localhost:3000"}
     paid = client.post("/api/subscriptions/checkout", headers=headers, json={**body, "plan_tier_code": tier})
-    assert paid.status_code != 402, paid.text   # Stripe is not configured here; the gate never answers
+    assert paid.status_code not in (402, 403, 422), paid.text   # no Stripe here; paying for their plan is not refused
     free = client.post("/api/subscriptions/checkout", headers=headers, json={**body, "plan_tier_code": "free"})
     assert free.status_code == 422 and free.json()["detail"] == gate.signup_detail(role), free.text
     assert isolated_app_database.subscriptions.count_documents({"barn_id": personal_workspace_id(user)}) == 0
     assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is True
+
+
+@pytest.mark.parametrize("tier", ["individual_owner", "private_owner_plus", "trainer_no_lesson", "trainer_lesson_50",
+                                  "service_provider_premium"])
+def test_checkout_sells_a_covered_barn_owner_no_plan_of_another_family(client, isolated_app_database, monkeypatch, tier):
+    """A barn owner holds the barn's management permission, which lets them start any paid plan; any paid plan in
+    force counts as paid. The $14.99 owner plan would have opened the product and barn creation (independent review,
+    15 Nov 2026)."""
+    _switch(monkeypatch)
+    user, headers = _signup(client, role="barn_owner", tier="starter_barn")
+    body = {"billing_cycle": "monthly", "origin_url": "http://localhost:3000", "plan_tier_code": tier}
+    refused = client.post("/api/subscriptions/checkout", headers=headers, json=body)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == {"code": "plan_required",
+                                        "message": "Choose a barn plan to start using EquineSync."}
+    assert isolated_app_database.subscriptions.count_documents({"barn_id": personal_workspace_id(user)}) == 0
+    # The same press is not refused this way while the setting does not name the role.
+    _switch(monkeypatch, None)
+    assert client.post("/api/subscriptions/checkout", headers=headers, json=body).status_code != 422
+
+
+def test_which_plans_checkout_refuses_an_account_the_gate_covers(monkeypatch):
+    _switch(monkeypatch)
+    for user, family in ((_barn_owner(), BARN_PLANS), (_trainer(), TRAINER_PLANS),
+                         (_owner(), ("individual_owner", "private_owner_plus"))):
+        for tier in (*BARN_PLANS, *TRAINER_PLANS, "individual_owner", "private_owner_plus", "service_provider_premium"):
+            assert gate.checkout_refuses_tier(user, tier) is (tier not in family), (user["role"], tier)
+        assert gate.checkout_refuses_tier(user, f" {family[0].upper()} ") is False
+    # An account the gate does not cover is refused nothing here: in a barn, invited, or with the setting unset.
+    assert gate.checkout_refuses_tier(_barn_owner(barn_id="barn-they-created"), "individual_owner") is False
+    assert gate.checkout_refuses_tier(_trainer(signup_source="invite"), "starter_barn") is False
+    assert gate.checkout_refuses_tier(None, "starter_barn") is False
+    _switch(monkeypatch, None)
+    assert gate.checkout_refuses_tier(_barn_owner(), "individual_owner") is False
+    assert gate.checkout_detail("trainer")["message"] == "Choose a trainer plan to start using EquineSync."
+    assert gate.checkout_detail("horse_owner")["message"] == "Choose an owner plan to start using EquineSync."
+
+
+def test_what_the_gate_covers_is_read_back_with_any_name_it_did_not_recognise(client, monkeypatch):
+    """A mistyped role name covers nobody and nothing else says so. The keyless readiness probe reports the roles
+    covered and every name in the setting that has no plans, so the setting can be read back after a build."""
+    _switch(monkeypatch, "barn_owner, trainers; Service-Provider horse_owner")
+    told = {"off": False, "roles": ["barn_owner", "horse_owner"], "unrecognised": ["service_provider", "trainers"]}
+    assert gate.snapshot() == told
+    assert client.get("/api/health/ready").json()["payment_before_access"] == told
+    assert "payment_before_access" not in client.get("/api/health").json()
+    _switch(monkeypatch, BOTH)
+    assert gate.snapshot() == {"off": False, "roles": ["barn_owner", "horse_owner", "trainer"], "unrecognised": []}
+    _switch(monkeypatch, None)
+    assert gate.snapshot() == {"off": False, "roles": ["horse_owner"], "unrecognised": []}
+    monkeypatch.setenv(gate.ROLES_ENV, "trainer,nobody")
+    monkeypatch.setenv(gate.DISABLE_ENV, "1")
+    assert gate.snapshot() == {"off": True, "roles": [], "unrecognised": ["nobody"]}
 
 
 def test_checkout_still_finalizes_free_for_a_role_the_setting_does_not_name(client, isolated_app_database, monkeypatch):
