@@ -521,3 +521,18 @@ def test_if_the_withholding_cannot_be_read_again_no_guardian_is_told(monkeypatch
         counts = next(meta for action, meta in audit_rows if action == rider_ages.SUPPORT_AUDIT_ACTION + ".notice")
         assert counts == {"guardians": 0, "told": 0, "failed": True}
     run_db(check)
+
+
+def test_a_rider_row_recorded_adult_whose_profile_is_a_minor_needs_the_evidence_note(audit_rows):
+    """The row's own date says 30 (an older barn edit), but its profile says 15: the profile is corrected in the same
+    change, so the band before is the stricter of the two, and moving them to adult is a change the barn may not make."""
+    async def check(db):
+        await _seed(db)
+        await db.riders.update_one({"id": "rider-1"}, {"$set": {"birthdate": _born(30), "minor_status": "adult"}})
+        r = await _call(db, PA, "rider-1", {"birthdate": _born(31), "reason": REASON})
+        assert (r.status_code, r.json()["detail"]) == (422, rider_ages.EVIDENCE_MISSING)
+        ok = await _call(db, PA, "rider-1", {"birthdate": _born(31), "reason": REASON, "evidence_note": NOTE})
+        assert ok.status_code == 200, ok.text
+        intent = _intent(audit_rows)
+        assert (intent["old_minor_status"], intent["loosens"]) == ("minor_13_to_17", True)
+    run_db(check)
