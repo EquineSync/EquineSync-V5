@@ -548,6 +548,20 @@ def test_support_is_shown_each_plan_a_move_left_behind_and_why(client, isolated_
                                                             "at": "2026-11-14T00:00:00+00:00"}, **odd})
     assert sorted(a["facility_id"] for a in listed()) == ["barn_left_2", "barn_left_3"]
     assert not any(barn_plan.left_now(row) for row in ({}, {barn_plan.LEFT_FIELD: "x"}, {barn_plan.LEFT_FIELD: {"reason": ""}}))
+    # The same for a mark whose own fields are of another type (fourth independent review, 15 Nov 2026). A reason
+    # that is a list matches the query (MongoDB looks inside arrays) and would be used as a key: not listed. A barn
+    # that is not text is listed without one, so the alert is still shown.
+    reason = sorted(barn_plan.LEFT_ALERT_KEYS)[0]
+    db.subscriptions.insert_one({"id": "sub_odd_reason", "stripe_subscription_id": "sub_odd_reason", "barn_id": "acct_odd_r",
+                                 "status": "active", "plan_tier_code": "starter_barn",
+                                 barn_plan.LEFT_FIELD: {"reason": [reason], "barn_id": "barn_odd_r", "at": "2026-11-14T00:00:00+00:00"}})
+    db.subscriptions.insert_one({"id": "sub_odd_barn", "stripe_subscription_id": "sub_odd_barn", "barn_id": "acct_odd_b",
+                                 "status": "active", "plan_tier_code": "starter_barn",
+                                 barn_plan.LEFT_FIELD: {"reason": reason, "barn_id": {"not": "text"}, "at": "2026-11-14T00:00:00+00:00"}})
+    shown = listed()
+    assert sorted(str(a["facility_id"]) for a in shown) == ["None", "barn_left_2", "barn_left_3"]
+    assert [a["key"] for a in shown if a["facility_id"] is None] == [barn_plan.LEFT_ALERT_KEYS[reason]]
+    db.subscriptions.delete_many({"id": {"$in": ["sub_odd_reason", "sub_odd_barn"]}})
     # An end the query does not know by its spelling is still an end: the row is read as the move reads it.
     db.subscriptions.update_one({"id": "sub_left_2"}, {"$set": {"status": " Canceled "}})
     assert sorted(a["facility_id"] for a in listed()) == ["barn_left_3"]

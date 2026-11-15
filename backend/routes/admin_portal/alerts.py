@@ -274,8 +274,8 @@ def register(router, ctx) -> None:
         left_kinds = {reason: key for reason, key in _LEFT_KEYS.items() if (not scoped) or key in _BILLING_ADMIN_ALERT_KEYS}
         if left_kinds:
             rows = await db.subscriptions.find(
-                # Ended rows are left out here, so that marks nothing came to clear cannot fill the 500 and hide a
-                # live one; ``_left_now`` then judges each row that is left.
+                # Rows ended in the usual spellings are left out here, so the commonest stale marks do not count
+                # toward the 500; ``_left_now`` then judges each row that is left.
                 {f"{_LEFT}.reason": {"$in": sorted(left_kinds)}, "status": {"$nin": list(_LEFT_ENDED)}},
                 {"_id": 1, _LEFT: 1, "status": 1, "plan_tier_code": 1},
             ).sort(f"{_LEFT}.at", 1).to_list(length=500)
@@ -289,8 +289,10 @@ def register(router, ctx) -> None:
                     "alert_ref": _alert_ref(left_kinds[left["reason"]], [str(r["_id"])]),
                     "key": left_kinds[left["reason"]],
                     "severity": "warning",
-                    # The barn the plan was not moved to: where support looks first.
-                    "facility_id": left.get("barn_id"), "facility_name": None,
+                    # The barn the plan was not moved to: where support looks first. Text or nothing: it is used
+                    # as a key when the barns are named, and one odd mark must not take every alert away.
+                    "facility_id": left.get("barn_id") if isinstance(left.get("barn_id"), str) else None,
+                    "facility_name": None,
                     "count": 1,
                     "oldest_at": left.get("at"), "newest_at": left.get("at"),
                     "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},

@@ -72,8 +72,9 @@ _PLAN_FIELDS = ("subscription_id", "subscription_entitlements", "subscription_ti
 # alert also judges the row as it is NOW (still a barn tier, in a status that can be in force) and never lists a
 # stale mark (independent review, 15 Nov 2026). Each reason is its own kind of alert.
 LEFT_FIELD = "plan_move_left"          # a stored field's name: renaming it would orphan the marks already written
-# Stored statuses that are plainly an end. The alert's query leaves these rows out, so that marks nothing came to
-# clear cannot fill its page and hide a live one; ``left_now`` then judges every row that is left.
+# Stored statuses that are plainly an end, as they are usually spelt. The alert's query leaves these rows out, so
+# the commonest stale marks do not count toward its page; ``left_now`` then judges every row that is left. Another
+# spelling of an end, or a row no longer a barn tier, still counts toward the page before ``left_now`` drops it.
 LEFT_NEVER_LISTED = ("canceled", "cancelled", "incomplete_expired")
 LEFT_ALERT_KEYS = {
     "barn_already_has_a_plan": "barn_plan_left_barn_has_plan",
@@ -271,7 +272,8 @@ def left_now(sub: Dict[str, Any]) -> bool:
     Never raises: the alerts route reads every marked row through this, and one odd row (a field of another type,
     from an import or a hand edit) must not take every alert away from support (independent reviews, 15 Nov 2026)."""
     left, tier, status = sub.get(LEFT_FIELD), sub.get("plan_tier_code"), sub.get("status")
-    if not (isinstance(left, dict) and left.get("reason")):
+    # The reason is one of the known ones, as text: the alert uses it as a key (a list there would raise).
+    if not (isinstance(left, dict) and isinstance(left.get("reason"), str) and left["reason"] in LEFT_ALERT_KEYS):
         return False
     if not isinstance(tier, str) or not (status is None or isinstance(status, str)):
         return False
