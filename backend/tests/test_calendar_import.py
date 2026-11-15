@@ -298,12 +298,15 @@ def test_a_weekly_rule_for_only_some_months_or_weeks_is_held(client, db, rule):
     assert row["status"] == "held" and "only in some months" in row["reasons"][0]
 
 
-@pytest.mark.parametrize("extra", ["DTSTART;TZID=America:20990105T160000", "DTSTART:00010101T010000Z",
-                                   "RRULE:FREQ=WEEKLY;COUNT=99999999"])
-def test_hostile_values_hold_their_event_never_the_preview(client, db, extra):
+@pytest.mark.parametrize("extra,reason", [
+    ("DTSTART;TZID=America:20990105T160000", "Its time zone isn't one this import knows."),   # a tzdata folder
+    ("DTSTART:00010101T010000Z", "Part of this event can't be read."),                         # the calendar's edge
+    ("RRULE:FREQ=WEEKLY;COUNT=99999999", "Its number of lessons can't be read."),
+])
+def test_hostile_values_hold_their_event_never_the_preview(client, db, extra, reason):
     lines = [extra] if extra.startswith("DTSTART") else ["DTSTART;TZID=America/Chicago:20990105T160000", extra]
     row = one(client, cal(ev("u1", "Lesson Bea Smith", "x", *lines)))
-    assert row["status"] == "held"
+    assert (row["status"], row["reasons"]) == ("held", [reason])
 
 
 def test_a_flood_of_folded_lines_is_read_quickly_and_held(client, db):
