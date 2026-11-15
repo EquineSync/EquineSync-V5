@@ -243,6 +243,86 @@ python scripts/brand_logo_contrast.py file --manifest docs/brand/kit/contrast.js
 | `social/x-header-1500x500.svg` | `#232734`, its gradient tile `#272C3E`–`#2A3046` under the ink | #F7F8FA (12.61), #B8AECF (6.38), #BCC9D6 (7.74) | **6.38:1** |
 | `social/facebook-cover-1640x624.svg` | `#232734`, its gradient tile `#262B3D`–`#292F43` under the ink | #F7F8FA (12.81), #B8AECF (6.48), #BCC9D6 (7.87) | **6.48:1** |
 | `email/signature-lockup.svg` | `#FFFFFF` | #2A2A32 (14.23), #6E5A99 (5.85), #232734 (14.88) | **5.85:1** |
+| `logo-variations/ice-on-dark/mark.svg` | `#2E3550` | #F7F8FA (11.34), #DCE9F4@65% (5.13) | **5.13:1** |
+| `logo-variations/ice-on-dark/mark.svg` | `#232734` | #F7F8FA (14.00), #DCE9F4@65% (5.95) | **5.95:1** |
+| `logo-variations/ice-on-dark/mark.svg` | `#233C4D` | #F7F8FA (10.82), #DCE9F4@65% (4.97) | **4.97:1** |
+| `logo-variations/ice-on-dark/lockup-horizontal.svg` | `#2E3550` | #F7F8FA (11.34), #DCEAF4 (9.83), #DCE9F4@65% (5.13) | **5.13:1** |
+| `logo-variations/ice-on-dark/lockup-horizontal.svg` | `#232734` | #F7F8FA (14.00), #DCEAF4 (12.13), #DCE9F4@65% (5.95) | **5.95:1** |
+| `logo-variations/ice-on-dark/lockup-horizontal.svg` | `#233C4D` | #F7F8FA (10.82), #DCEAF4 (9.38), #DCE9F4@65% (4.97) | **4.97:1** |
+| `logo-variations/ice-on-dark/lockup-stacked.svg` | `#2E3550` | #F7F8FA (11.34), #DCE9F4@65% (5.13), #DCEAF4 (9.83) | **5.13:1** |
+| `logo-variations/ice-on-dark/lockup-stacked.svg` | `#232734` | #F7F8FA (14.00), #DCE9F4@65% (5.95), #DCEAF4 (12.13) | **5.95:1** |
+| `logo-variations/ice-on-dark/lockup-stacked.svg` | `#233C4D` | #F7F8FA (10.82), #DCE9F4@65% (4.97), #DCEAF4 (9.38) | **4.97:1** |
+| `logo-variations/ice-on-dark/wordmark.svg` | `#2E3550` | #F7F8FA (11.34), #DCEAF4 (9.83) | **9.83:1** |
+| `logo-variations/ice-on-dark/wordmark.svg` | `#232734` | #F7F8FA (14.00), #DCEAF4 (12.13) | **12.13:1** |
+| `logo-variations/ice-on-dark/wordmark.svg` | `#233C4D` | #F7F8FA (10.82), #DCEAF4 (9.38) | **9.38:1** |
+| `logo-variations/ice-lilac-on-dark/mark.svg` | `#233C4D` | #F7F8FA (10.82), #DCE9F4@65% (4.97) | **4.97:1** |
+| `logo-variations/ice-lilac-on-dark/mark.svg` | `#2E3550` | #F7F8FA (11.34), #DCE9F4@65% (5.13) | **5.13:1** |
+| `logo-variations/ice-lilac-on-dark/mark.svg` | `#232734` | #F7F8FA (14.00), #DCE9F4@65% (5.95) | **5.95:1** |
+| `logo-variations/ice-lilac-on-dark/lockup-horizontal.svg` | `#233C4D` | #F7F8FA (10.82), #B8AECF (5.47), #DCE9F4@65% (4.97) | **4.97:1** |
+| `logo-variations/ice-lilac-on-dark/lockup-horizontal.svg` | `#2E3550` | #F7F8FA (11.34), #B8AECF (5.73), #DCE9F4@65% (5.13) | **5.13:1** |
+| `logo-variations/ice-lilac-on-dark/lockup-horizontal.svg` | `#232734` | #F7F8FA (14.00), #B8AECF (7.08), #DCE9F4@65% (5.95) | **5.95:1** |
+| `logo-variations/ice-lilac-on-dark/lockup-stacked.svg` | `#233C4D` | #F7F8FA (10.82), #DCE9F4@65% (4.97), #B8AECF (5.47), #BCC9D6 (6.82) | **4.97:1** |
+| `logo-variations/ice-lilac-on-dark/lockup-stacked.svg` | `#2E3550` | #F7F8FA (11.34), #DCE9F4@65% (5.13), #B8AECF (5.73), #BCC9D6 (7.15) | **5.13:1** |
+| `logo-variations/ice-lilac-on-dark/lockup-stacked.svg` | `#232734` | #F7F8FA (14.00), #DCE9F4@65% (5.95), #B8AECF (7.08), #BCC9D6 (8.83) | **5.95:1** |
+| `logo-variations/ice-lilac-on-dark/wordmark.svg` | `#233C4D` | #F7F8FA (10.82), #B8AECF (5.47) | **5.47:1** |
+| `logo-variations/ice-lilac-on-dark/wordmark.svg` | `#2E3550` | #F7F8FA (11.34), #B8AECF (5.73) | **5.73:1** |
+| `logo-variations/ice-lilac-on-dark/wordmark.svg` | `#232734` | #F7F8FA (14.00), #B8AECF (7.08) | **7.08:1** |
+| `logo-variations/lagoon-on-dark/mark.svg` | `#232734` | #F7F8FA (14.00), #73B2B4 (6.20) | **6.20:1** |
+| `logo-variations/lagoon-on-dark/mark.svg` | `#2E3550` | #F7F8FA (11.34), #73B2B4 (5.02) | **5.02:1** |
+| `logo-variations/lagoon-on-dark/mark.svg` | `#233C4D` | #F7F8FA (10.82), #73B2B4 (4.79) | **4.79:1** |
+| `logo-variations/lagoon-on-dark/lockup-horizontal.svg` | `#232734` | #F7F8FA (14.00), #73B2B4 (6.20) | **6.20:1** |
+| `logo-variations/lagoon-on-dark/lockup-horizontal.svg` | `#2E3550` | #F7F8FA (11.34), #73B2B4 (5.02) | **5.02:1** |
+| `logo-variations/lagoon-on-dark/lockup-horizontal.svg` | `#233C4D` | #F7F8FA (10.82), #73B2B4 (4.79) | **4.79:1** |
+| `logo-variations/lagoon-on-dark/lockup-stacked.svg` | `#232734` | #F7F8FA (14.00), #73B2B4 (6.20), #BCC9D6 (8.83) | **6.20:1** |
+| `logo-variations/lagoon-on-dark/lockup-stacked.svg` | `#2E3550` | #F7F8FA (11.34), #73B2B4 (5.02), #BCC9D6 (7.15) | **5.02:1** |
+| `logo-variations/lagoon-on-dark/lockup-stacked.svg` | `#233C4D` | #F7F8FA (10.82), #73B2B4 (4.79), #BCC9D6 (6.82) | **4.79:1** |
+| `logo-variations/lagoon-on-dark/wordmark.svg` | `#232734` | #F7F8FA (14.00), #73B2B4 (6.20) | **6.20:1** |
+| `logo-variations/lagoon-on-dark/wordmark.svg` | `#2E3550` | #F7F8FA (11.34), #73B2B4 (5.02) | **5.02:1** |
+| `logo-variations/lagoon-on-dark/wordmark.svg` | `#233C4D` | #F7F8FA (10.82), #73B2B4 (4.79) | **4.79:1** |
+| `logo-variations/lagoon-mist-on-deep-lagoon/mark.svg` | `#3A6B6C` | #F6F3F1 (5.43), #E9F6F7 (5.42) | **5.42:1** |
+| `logo-variations/lagoon-mist-on-deep-lagoon/lockup-horizontal.svg` | `#3A6B6C` | #F6F3F1 (5.43), #E9F6F7 (5.42) | **5.42:1** |
+| `logo-variations/lagoon-mist-on-deep-lagoon/lockup-stacked.svg` | `#3A6B6C` | #F6F3F1 (5.43), #E9F6F7 (5.42) | **5.42:1** |
+| `logo-variations/lagoon-mist-on-deep-lagoon/wordmark.svg` | `#3A6B6C` | #F6F3F1 (5.43), #E9F6F7 (5.42) | **5.42:1** |
+| `logo-variations/eucalyptus-mist-on-deep-eucalyptus/mark.svg` | `#446B59` | #F6F3F1 (5.44), #EAF5F0 (5.38) | **5.38:1** |
+| `logo-variations/eucalyptus-mist-on-deep-eucalyptus/lockup-horizontal.svg` | `#446B59` | #F6F3F1 (5.44), #EAF5F0 (5.38) | **5.38:1** |
+| `logo-variations/eucalyptus-mist-on-deep-eucalyptus/lockup-stacked.svg` | `#446B59` | #F6F3F1 (5.44), #EAF5F0 (5.38) | **5.38:1** |
+| `logo-variations/eucalyptus-mist-on-deep-eucalyptus/wordmark.svg` | `#446B59` | #F6F3F1 (5.44), #EAF5F0 (5.38) | **5.38:1** |
+| `logo-variations/deep-ice/mark.svg` | `#FFFFFF` | #232734 (14.88), #3A6788 (6.04) | **6.04:1** |
+| `logo-variations/deep-ice/mark.svg` | `#EEF4F9` | #232734 (13.42), #3A6788 (5.45) | **5.45:1** |
+| `logo-variations/deep-ice/mark.svg` | `#F6F3F1` | #232734 (13.46), #3A6788 (5.46) | **5.46:1** |
+| `logo-variations/deep-ice/lockup-horizontal.svg` | `#FFFFFF` | #2A2A32 (14.23), #3A6788 (6.04), #232734 (14.88) | **6.04:1** |
+| `logo-variations/deep-ice/lockup-horizontal.svg` | `#EEF4F9` | #2A2A32 (12.83), #3A6788 (5.45), #232734 (13.42) | **5.45:1** |
+| `logo-variations/deep-ice/lockup-horizontal.svg` | `#F6F3F1` | #2A2A32 (12.88), #3A6788 (5.46), #232734 (13.46) | **5.46:1** |
+| `logo-variations/deep-ice/lockup-stacked.svg` | `#FFFFFF` | #232734 (14.88), #3A6788 (6.04), #2A2A32 (14.23), #667085 (4.97) | **4.97:1** |
+| `logo-variations/deep-ice/lockup-stacked.svg` | `#EEF4F9` | #232734 (13.42), #3A6788 (5.45), #2A2A32 (12.83), #667085 (4.48) | **4.48:1** |
+| `logo-variations/deep-ice/lockup-stacked.svg` | `#F6F3F1` | #232734 (13.46), #3A6788 (5.46), #2A2A32 (12.88), #667085 (4.50) | **4.50:1** |
+| `logo-variations/deep-ice/wordmark.svg` | `#FFFFFF` | #2A2A32 (14.23), #3A6788 (6.04) | **6.04:1** |
+| `logo-variations/deep-ice/wordmark.svg` | `#EEF4F9` | #2A2A32 (12.83), #3A6788 (5.45) | **5.45:1** |
+| `logo-variations/deep-ice/wordmark.svg` | `#F6F3F1` | #2A2A32 (12.88), #3A6788 (5.46) | **5.46:1** |
+| `logo-variations/deep-lagoon/mark.svg` | `#FFFFFF` | #232734 (14.88), #3A6B6C (6.00) | **6.00:1** |
+| `logo-variations/deep-lagoon/mark.svg` | `#E9F6F7` | #232734 (13.45), #3A6B6C (5.42) | **5.42:1** |
+| `logo-variations/deep-lagoon/mark.svg` | `#F6F3F1` | #232734 (13.46), #3A6B6C (5.43) | **5.43:1** |
+| `logo-variations/deep-lagoon/lockup-horizontal.svg` | `#FFFFFF` | #2A2A32 (14.23), #3A6B6C (6.00), #232734 (14.88) | **6.00:1** |
+| `logo-variations/deep-lagoon/lockup-horizontal.svg` | `#E9F6F7` | #2A2A32 (12.86), #3A6B6C (5.42), #232734 (13.45) | **5.42:1** |
+| `logo-variations/deep-lagoon/lockup-horizontal.svg` | `#F6F3F1` | #2A2A32 (12.88), #3A6B6C (5.43), #232734 (13.46) | **5.43:1** |
+| `logo-variations/deep-lagoon/lockup-stacked.svg` | `#FFFFFF` | #232734 (14.88), #3A6B6C (6.00), #2A2A32 (14.23), #667085 (4.97) | **4.97:1** |
+| `logo-variations/deep-lagoon/lockup-stacked.svg` | `#E9F6F7` | #232734 (13.45), #3A6B6C (5.42), #2A2A32 (12.86), #667085 (4.49) | **4.49:1** |
+| `logo-variations/deep-lagoon/lockup-stacked.svg` | `#F6F3F1` | #232734 (13.46), #3A6B6C (5.43), #2A2A32 (12.88), #667085 (4.50) | **4.50:1** |
+| `logo-variations/deep-lagoon/wordmark.svg` | `#FFFFFF` | #2A2A32 (14.23), #3A6B6C (6.00) | **6.00:1** |
+| `logo-variations/deep-lagoon/wordmark.svg` | `#E9F6F7` | #2A2A32 (12.86), #3A6B6C (5.42) | **5.42:1** |
+| `logo-variations/deep-lagoon/wordmark.svg` | `#F6F3F1` | #2A2A32 (12.88), #3A6B6C (5.43) | **5.43:1** |
+| `logo-variations/deep-eucalyptus/mark.svg` | `#FFFFFF` | #232734 (14.88), #446B59 (6.01) | **6.01:1** |
+| `logo-variations/deep-eucalyptus/mark.svg` | `#EAF5F0` | #232734 (13.33), #446B59 (5.38) | **5.38:1** |
+| `logo-variations/deep-eucalyptus/mark.svg` | `#F6F3F1` | #232734 (13.46), #446B59 (5.44) | **5.44:1** |
+| `logo-variations/deep-eucalyptus/lockup-horizontal.svg` | `#FFFFFF` | #2A2A32 (14.23), #446B59 (6.01), #232734 (14.88) | **6.01:1** |
+| `logo-variations/deep-eucalyptus/lockup-horizontal.svg` | `#EAF5F0` | #2A2A32 (12.75), #446B59 (5.38), #232734 (13.33) | **5.38:1** |
+| `logo-variations/deep-eucalyptus/lockup-horizontal.svg` | `#F6F3F1` | #2A2A32 (12.88), #446B59 (5.44), #232734 (13.46) | **5.44:1** |
+| `logo-variations/deep-eucalyptus/lockup-stacked.svg` | `#FFFFFF` | #232734 (14.88), #446B59 (6.01), #2A2A32 (14.23), #667085 (4.97) | **4.97:1** |
+| `logo-variations/deep-eucalyptus/lockup-stacked.svg` | `#EAF5F0` | #232734 (13.33), #446B59 (5.38), #2A2A32 (12.75), #667085 (4.45) | **4.45:1** |
+| `logo-variations/deep-eucalyptus/lockup-stacked.svg` | `#F6F3F1` | #232734 (13.46), #446B59 (5.44), #2A2A32 (12.88), #667085 (4.50) | **4.50:1** |
+| `logo-variations/deep-eucalyptus/wordmark.svg` | `#FFFFFF` | #2A2A32 (14.23), #446B59 (6.01) | **6.01:1** |
+| `logo-variations/deep-eucalyptus/wordmark.svg` | `#EAF5F0` | #2A2A32 (12.75), #446B59 (5.38) | **5.38:1** |
+| `logo-variations/deep-eucalyptus/wordmark.svg` | `#F6F3F1` | #2A2A32 (12.88), #446B59 (5.44) | **5.44:1** |
 
 The banners carry a gradient tile, so their inks are judged against the gradient pixels
 beneath them (the range under the ink is in the Background column). The medallion picture's
@@ -352,18 +432,22 @@ any of its backgrounds fails the build.
 | `mark-on-light.svg` | `#F7F8FA` | #232734 (14.00), #6E5A99 (5.51) | **5.51:1** |
 | `mark-on-light.svg` | `#F7F5FA` | #232734 (13.74), #6E5A99 (5.40) | **5.40:1** |
 | `mark-on-light.svg` | `#ECEFF4` | #232734 (12.91), #6E5A99 (5.08) | **5.08:1** |
+| `mark-on-light.svg` | `#F6F3F1` | #232734 (13.46), #6E5A99 (5.30) | **5.30:1** |
 | `lockup-horizontal-on-light.svg` | `#FFFFFF` | #2A2A32 (14.23), #6E5A99 (5.85), #232734 (14.88) | **5.85:1** |
 | `lockup-horizontal-on-light.svg` | `#F7F8FA` | #2A2A32 (13.39), #6E5A99 (5.51), #232734 (14.00) | **5.51:1** |
 | `lockup-horizontal-on-light.svg` | `#F7F5FA` | #2A2A32 (13.14), #6E5A99 (5.40), #232734 (13.74) | **5.40:1** |
 | `lockup-horizontal-on-light.svg` | `#ECEFF4` | #2A2A32 (12.34), #6E5A99 (5.08), #232734 (12.91) | **5.08:1** |
+| `lockup-horizontal-on-light.svg` | `#F6F3F1` | #2A2A32 (12.88), #6E5A99 (5.30), #232734 (13.46) | **5.30:1** |
 | `lockup-stacked-on-light.svg` | `#FFFFFF` | #232734 (14.88), #6E5A99 (5.85), #2A2A32 (14.23), #667085 (4.97) | **4.97:1** |
 | `lockup-stacked-on-light.svg` | `#F7F8FA` | #232734 (14.00), #6E5A99 (5.51), #2A2A32 (13.39), #667085 (4.68) | **4.68:1** |
 | `lockup-stacked-on-light.svg` | `#F7F5FA` | #232734 (13.74), #6E5A99 (5.40), #2A2A32 (13.14), #667085 (4.59) | **4.59:1** |
 | `lockup-stacked-on-light.svg` | `#ECEFF4` | #232734 (12.91), #6E5A99 (5.08), #2A2A32 (12.34), #667085 (4.31) | **4.31:1** |
+| `lockup-stacked-on-light.svg` | `#F6F3F1` | #232734 (13.46), #6E5A99 (5.30), #2A2A32 (12.88), #667085 (4.50) | **4.50:1** |
 | `wordmark-on-light.svg` | `#FFFFFF` | #2A2A32 (14.23), #6E5A99 (5.85) | **5.85:1** |
 | `wordmark-on-light.svg` | `#F7F8FA` | #2A2A32 (13.39), #6E5A99 (5.51) | **5.51:1** |
 | `wordmark-on-light.svg` | `#F7F5FA` | #2A2A32 (13.14), #6E5A99 (5.40) | **5.40:1** |
 | `wordmark-on-light.svg` | `#ECEFF4` | #2A2A32 (12.34), #6E5A99 (5.08) | **5.08:1** |
+| `wordmark-on-light.svg` | `#F6F3F1` | #2A2A32 (12.88), #6E5A99 (5.30) | **5.30:1** |
 | `mark-on-dark.svg` | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88) | **3.88:1** |
 | `mark-on-dark.svg` | `#2E3550` | #F7F8FA (11.34), #B8AECF@65% (3.37) | **3.37:1** |
 | `mark-on-dark.svg` | `#2E3448` | #F7F8FA (11.61), #B8AECF@65% (3.41) | **3.41:1** |
@@ -379,21 +463,25 @@ any of its backgrounds fails the build.
 | `mark-mono-dark.svg` | `#FFFFFF` | #232734 (14.88) | **14.88:1** |
 | `mark-mono-dark.svg` | `#F7F8FA` | #232734 (14.00) | **14.00:1** |
 | `mark-mono-dark.svg` | `#ECEFF4` | #232734 (12.91) | **12.91:1** |
+| `mark-mono-dark.svg` | `#F6F3F1` | #232734 (13.46) | **13.46:1** |
 | `mark-mono-dark.svg` | `#D8D2E3` | #232734 (10.09) | **10.09:1** |
 | `mark-mono-dark.svg` | `#E8E3EF` | #232734 (11.80) | **11.80:1** |
 | `lockup-horizontal-mono-dark.svg` | `#FFFFFF` | #232734 (14.88) | **14.88:1** |
 | `lockup-horizontal-mono-dark.svg` | `#F7F8FA` | #232734 (14.00) | **14.00:1** |
 | `lockup-horizontal-mono-dark.svg` | `#ECEFF4` | #232734 (12.91) | **12.91:1** |
+| `lockup-horizontal-mono-dark.svg` | `#F6F3F1` | #232734 (13.46) | **13.46:1** |
 | `lockup-horizontal-mono-dark.svg` | `#D8D2E3` | #232734 (10.09) | **10.09:1** |
 | `lockup-horizontal-mono-dark.svg` | `#E8E3EF` | #232734 (11.80) | **11.80:1** |
 | `lockup-stacked-mono-dark.svg` | `#FFFFFF` | #232734 (14.88) | **14.88:1** |
 | `lockup-stacked-mono-dark.svg` | `#F7F8FA` | #232734 (14.00) | **14.00:1** |
 | `lockup-stacked-mono-dark.svg` | `#ECEFF4` | #232734 (12.91) | **12.91:1** |
+| `lockup-stacked-mono-dark.svg` | `#F6F3F1` | #232734 (13.46) | **13.46:1** |
 | `lockup-stacked-mono-dark.svg` | `#D8D2E3` | #232734 (10.09) | **10.09:1** |
 | `lockup-stacked-mono-dark.svg` | `#E8E3EF` | #232734 (11.80) | **11.80:1** |
 | `wordmark-mono-dark.svg` | `#FFFFFF` | #232734 (14.88) | **14.88:1** |
 | `wordmark-mono-dark.svg` | `#F7F8FA` | #232734 (14.00) | **14.00:1** |
 | `wordmark-mono-dark.svg` | `#ECEFF4` | #232734 (12.91) | **12.91:1** |
+| `wordmark-mono-dark.svg` | `#F6F3F1` | #232734 (13.46) | **13.46:1** |
 | `wordmark-mono-dark.svg` | `#D8D2E3` | #232734 (10.09) | **10.09:1** |
 | `wordmark-mono-dark.svg` | `#E8E3EF` | #232734 (11.80) | **11.80:1** |
 | `mark-mono-white.svg` | `#232734` | #FFFFFF (14.88) | **14.88:1** |
