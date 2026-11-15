@@ -483,15 +483,27 @@ def test_the_intent_keeps_the_old_age_and_whether_the_payer_was_unlinked(audit_r
 
 def test_a_guardian_withheld_or_whose_link_lapsed_during_the_correction_is_not_told(monkeypatch):
     """CodeRabbit and the lead's review of #1512: the guardians are read just after the write, then checked again for
-    withholding. A report opened meanwhile about par-1 withholds them; par-2's link lapsed meanwhile: neither is told."""
-    real = rider_ages.apply_support
+    withholding before the notice. par-2's link lapses during the write, so the read leaves them out; a report about
+    par-1 opens after that read, so only the re-check leaves them out. Neither is told."""
+    real_apply, real_read = rider_ages.apply_support, rider_ages.guardians_for_rider
 
-    async def meanwhile(db_, rider, change):
+    async def lapses_meanwhile(db_, rider, change):
+        await db_.guardian_links.update_one({"id": "gl-2"}, {"$set": {"status": "revoked"}})
+        return await real_apply(db_, rider, change)
+
+    reads = []
+
+    async def report_after_the_read(db_, after_row):   # the route's read just after the write (the notice reads again)
+        read = await real_read(db_, after_row)
+        reads.append(read)
+        if len(reads) > 1:
+            return read
+        assert "par-1" in read   # par-1 was still told-able when read
         await db_.safeguarding_reports.insert_one({"id": "rep-1", "student_profile_id": "stu-1", "about_user_id": "par-1",
                                                    "guardian_notice_exception": True, "status": "open"})
-        await db_.guardian_links.update_one({"id": "gl-2"}, {"$set": {"status": "revoked"}})
-        return await real(db_, rider, change)
-    monkeypatch.setattr(rider_ages, "apply_support", meanwhile)
+        return read
+    monkeypatch.setattr(rider_ages, "apply_support", lapses_meanwhile)
+    monkeypatch.setattr(rider_ages, "guardians_for_rider", report_after_the_read)
 
     async def check(db):
         await _seed(db)
@@ -500,6 +512,7 @@ def test_a_guardian_withheld_or_whose_link_lapsed_during_the_correction_is_not_t
         await db.guardian_links.insert_one(_link("gl-2", "par-2"))
         assert (await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})).status_code == 200
         assert await db.notifications.count_documents({}) == 0
+        assert len(reads) == 2 and reads[1] == []   # the notice's own read ran, and left par-1 out
     run_db(check)
 
 
@@ -575,6 +588,7 @@ def test_a_stricter_linked_record_keeps_the_guardian_links_and_the_coming_of_age
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
         prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
         assert prof.get("minor_status_source") != "birthdate_correction"
+        assert prof.get("minor_status") is None   # its stored band waits for the step too (none was stored before)
         outcome = [meta for action, meta in audit_rows
                    if action == rider_ages.SUPPORT_AUDIT_ACTION and meta.get("phase") == "outcome"]
         assert [w["id"] for w in outcome[0]["adulthood_waits_for"]] == ["kid-1"]
