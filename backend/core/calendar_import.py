@@ -59,13 +59,19 @@ def enabled() -> bool:
 # ---------------------------------------------------------------- reading the calendar text
 
 def _unfold(text: str) -> List[str]:
-    lines: List[str] = []
+    """Joins folded lines. Each line is built from its parts and joined once (appending to a string is quadratic on
+    a file of folds), and stops growing past MAX_LINE: such a line is cut short, and read as unreadable below."""
+    lines: List[List[str]] = []
+    sizes: List[int] = []
     for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         if raw[:1] in (" ", "\t") and lines:
-            lines[-1] += raw[1:]
+            if sizes[-1] <= MAX_LINE:
+                lines[-1].append(raw[1:])
+                sizes[-1] += len(raw) - 1
         else:
-            lines.append(raw)
-    return lines
+            lines.append([raw])
+            sizes.append(len(raw))
+    return ["".join(parts) for parts in lines]
 
 
 def _split(line: str) -> Optional[Tuple[str, Dict[str, str], str]]:
@@ -167,7 +173,7 @@ def _zone(name: Optional[str]) -> Optional[ZoneInfo]:
     for candidate in (cleaned, "/".join(cleaned.strip("/").split("/")[-2:])):
         try:
             return ZoneInfo(candidate)
-        except (ZoneInfoNotFoundError, ValueError, TypeError):
+        except (ZoneInfoNotFoundError, ValueError, TypeError, OSError):   # OSError: "America" is a folder in tzdata
             continue
     mapped = WINDOWS_ZONES.get(cleaned.lower())
     return ZoneInfo(mapped) if mapped else None
@@ -215,16 +221,27 @@ def _duration_min(props: Dict[str, Any], start: datetime, floating: ZoneInfo) ->
     return None
 
 
-def _weekly(rule: str, start: datetime, floating: ZoneInfo) -> Tuple[Optional[List[int]], Optional[date], Optional[str]]:
-    """A weekly repeat: (weekdays 0-6, last date or None for open-ended, problem). A rule a standing weekly lesson
-    can't hold (daily, monthly, every other week) is a problem."""
+MAX_COUNT = 1000
+RULE_PARTS = {"FREQ", "INTERVAL", "BYDAY", "UNTIL", "COUNT", "WKST"}   # what a weekly hold can honour
+
+
+def _weekly(rule: str, start: datetime, local: datetime,
+            floating: ZoneInfo) -> Tuple[Optional[List[int]], Optional[date], Optional[str]]:
+    """A weekly repeat: (the barn's weekdays 0-6, the barn's last date or None for open-ended, problem). ``start`` is
+    the event's start in its own zone, which is where its BYDAY days are named; ``local`` is the same moment at the
+    barn. A rule a standing weekly lesson can't hold (not once a week, or only some months or weeks) is a problem."""
     parts = dict(p.split("=", 1) for p in rule.upper().split(";") if "=" in p)
-    if parts.get("FREQ") != "WEEKLY" or parts.get("INTERVAL", "1") != "1" or "BYSETPOS" in parts:
+    if parts.get("FREQ") != "WEEKLY" or parts.get("INTERVAL", "1") != "1":
         return None, None, "It repeats in a way a standing weekly lesson can't hold (not once a week)."
+    if set(parts) - RULE_PARTS:
+        return None, None, ("It repeats only in some months, weeks or days of the month: a standing weekly lesson "
+                            "holds every week.")
     days = [d.strip() for d in parts.get("BYDAY", "").split(",") if d.strip()]
     if any(d not in WEEKDAYS for d in days):
         return None, None, "It repeats on days this import can't read."
-    weekdays = sorted({WEEKDAYS.index(d) for d in days} or {start.weekday()})
+    own = sorted({WEEKDAYS.index(d) for d in days} or {start.weekday()})
+    shift = (local.date() - start.date()).days   # an evening exported in UTC is the day before at the barn
+    weekdays = sorted({(d + shift) % 7 for d in own})
     until = None
     if parts.get("UNTIL"):
         value, _ = _when(({}, parts["UNTIL"]), floating)
@@ -235,11 +252,17 @@ def _weekly(rule: str, start: datetime, floating: ZoneInfo) -> Tuple[Optional[Li
         try:
             count = int(parts["COUNT"])
         except ValueError:
-            return None, None, "Its number of weeks can't be read."
-        if count < 1:
-            return None, None, "Its number of weeks can't be read."
-        weeks = -(-count // len(weekdays))   # the weeks the occurrences fill; the last one ends that week
-        until = start.date() + timedelta(weeks=weeks - 1, days=6)
+            count = 0
+        if not 1 <= count <= MAX_COUNT:
+            return None, None, "Its number of lessons can't be read."
+        day, seen = start.date(), 0
+        while True:   # the date of the last occurrence, counted day by day in the event's own zone
+            if day.weekday() in own:
+                seen += 1
+                if seen == count:
+                    break
+            day += timedelta(days=1)
+        until = day + timedelta(days=shift)
     return weekdays, until, None
 
 
@@ -249,25 +272,18 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", text or "").strip().lower()
 
 
-def _names_in(text: str, people: List[Dict[str, Any]], key: str) -> List[Dict[str, Any]]:
-    """The people whose whole name appears in the text as whole words."""
-    hay = f" {_norm(re.sub(r'[^0-9A-Za-z]+', ' ', text))} "
-    out = []
-    for person in people:
-        name = _norm(re.sub(r"[^0-9A-Za-z]+", " ", person.get(key) or ""))
-        if name and f" {name} " in hay:
-            out.append(person)
-    return out
+def _words(text: str) -> str:
+    """Letters and digits only, lower case, single-spaced and padded, so " name " finds whole words."""
+    return f" {_norm(re.sub(r'[^0-9A-Za-z]+', ' ', text or ''))} "
 
 
-def _first_names_in(text: str, riders: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    hay = f" {_norm(re.sub(r'[^0-9A-Za-z]+', ' ', text))} "
-    by_first: Dict[str, List[Dict[str, Any]]] = {}
-    for rider in riders:
-        first = _norm((rider.get("full_name") or "").split(" ")[0])
-        if first:
-            by_first.setdefault(first, []).append(rider)
-    return [r for first, group in by_first.items() if f" {first} " in hay for r in group]
+def _names_in(hay: str, people: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The people whose whole name (normalised once, in _context) appears in the text as whole words."""
+    return [p for p in people if p["match"] and p["match"] in hay]
+
+
+def _first_names_in(hay: str, riders: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [r for r in riders if r["first"] and r["first"] in hay]
 
 
 def _guess(summary: str, riders: List[Dict[str, Any]], horses: List[Dict[str, Any]]) -> str:
@@ -295,10 +311,18 @@ async def _context(db, barn_id: str) -> Dict[str, Any]:
     from core import training_programs as tp
     riders = await db.riders.find({"barn_id": barn_id, "deleted": {"$ne": True}},
                                   {"_id": 0, "id": 1, "full_name": 1}).to_list(None)
-    horses = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "id": 1, "name": 1}).to_list(None)
+    # Horses still in work here: not archived, deleted, inactive or merged into another profile (as care_views reads).
+    horses = await db.horses.find({"barn_id": barn_id, "archived_at": {"$exists": False}, "deleted_at": {"$in": [None, ""]},
+                                   "status": {"$nin": ["deleted", "inactive", "archived"]},
+                                   "lifecycle_state": {"$ne": "merged"}}, {"_id": 0, "id": 1, "name": 1}).to_list(None)
     barn = await tp._barn_doc(db, barn_id) or {}
-    return {"riders": [r for r in riders if r.get("id") and r.get("full_name")],
-            "horses": [h for h in horses if h.get("id") and h.get("name")], "barn": barn}
+    riders = [{**r, "match": _words(r["full_name"]).strip() and _words(r["full_name"]),
+               "first": _words((r["full_name"] or "").split(" ")[0])} for r in riders if r.get("id") and r.get("full_name")]
+    horses = [{**h, "match": _words(h["name"]).strip() and _words(h["name"])} for h in horses if h.get("id") and h.get("name")]
+    for person in riders:
+        if not person["first"].strip():
+            person["first"] = ""
+    return {"riders": riders, "horses": horses, "barn": barn}
 
 
 async def _importer(db, user: Dict[str, Any], trainer_user_id: Any) -> Tuple[str, str]:
@@ -323,8 +347,10 @@ async def _importer(db, user: Dict[str, Any], trainer_user_id: Any) -> Tuple[str
     return barn_id, trainer_user_id
 
 
-async def _existing(db, barn_id: str, trainer_id: str, lo: datetime, hi: datetime) -> Dict[str, Any]:
-    """What's already here for this trainer: lessons (rider, start), training (horse, day), imported calendar IDs."""
+async def _existing(db, barn_id: str, trainer_id: str, lo: datetime, hi: datetime, zone: ZoneInfo,
+                    today: date) -> Dict[str, Any]:
+    """What's already here for this trainer: lessons (rider, start), training (horse, day), standing holds and
+    imported calendar IDs. A lesson stored without an offset is the barn's wall-clock time (core/lesson_leases)."""
     lessons = await db.lessons.find({"barn_id": barn_id, "trainer_id": trainer_id}, {
         "_id": 0, "rider_id": 1, "start_time": 1, "cancelled": 1, "status": 1, "calendar_event_key": 1}).to_list(None)
     starts = set()
@@ -339,11 +365,12 @@ async def _existing(db, barn_id: str, trainer_id: str, lo: datetime, hi: datetim
         except ValueError:
             continue
         if when.tzinfo is None:
-            when = when.replace(tzinfo=timezone.utc)
+            when = when.replace(tzinfo=zone)
         if lo <= when <= hi:
             starts.add((row.get("rider_id"), when.astimezone(timezone.utc)))
     trained = set()
-    for row in await db.training.find({"barn_id": barn_id, "$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}]},
+    for row in await db.training.find({"barn_id": barn_id, "date": {"$gte": lo.astimezone(zone).date().isoformat()},
+                                       "$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}]},
                                       {"_id": 0, "horse_id": 1, "date": 1, "cancelled": 1, "status": 1,
                                        "calendar_event_key": 1}).to_list(None):
         if row.get("calendar_event_key"):
@@ -351,15 +378,18 @@ async def _existing(db, barn_id: str, trainer_id: str, lo: datetime, hi: datetim
         if not (row.get("cancelled") or row.get("status") == "cancelled"):
             trained.add((row.get("horse_id"), str(row.get("date") or "")[:10]))
     # Standing weekly lessons this trainer already holds: (rider, weekday, HH:MM) of each active commitment.
-    from core import lesson_openings as lo
-    openings = {o["id"]: o for o in await db[lo.OPENINGS].find(
+    from core import lesson_openings
+    openings = {o["id"]: o for o in await db[lesson_openings.OPENINGS].find(
         {"barn_id": barn_id, "trainer_user_id": trainer_id, "status": "active"},
         {"_id": 0, "id": 1, "weekday": 1, "start": 1}).to_list(None)}
     held = set()
-    for row in await db[lo.COMMITMENTS].find({"barn_id": barn_id, "status": "active", "opening_id": {"$in": sorted(openings)}},
-                                             {"_id": 0, "opening_id": 1, "rider_id": 1, "calendar_event_key": 1}).to_list(None):
+    for row in await db[lesson_openings.COMMITMENTS].find(
+            {"barn_id": barn_id, "status": "active", "opening_id": {"$in": sorted(openings)}},
+            {"_id": 0, "opening_id": 1, "rider_id": 1, "ends_on": 1, "calendar_event_key": 1}).to_list(None):
         if row.get("calendar_event_key"):
             keys.add(row["calendar_event_key"])
+        if row.get("ends_on") and str(row["ends_on"]) < today.isoformat():   # a hold that has run out holds nothing
+            continue
         opening = openings.get(row.get("opening_id")) or {}
         held.add((row.get("rider_id"), opening.get("weekday"), opening.get("start")))
     return {"starts": starts, "trained": trained, "keys": keys, "held": held}
@@ -380,10 +410,14 @@ async def preview(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any =
     now = now or datetime.now(timezone.utc)
     today = now.astimezone(zone).date()
     existing = await _existing(db, barn_id, trainer_id, now - timedelta(days=PAST_DAYS + 1),
-                               now + timedelta(days=FUTURE_DAYS + 1))
+                               now + timedelta(days=FUTURE_DAYS + 1), zone, today)
     rows: List[Dict[str, Any]] = []
     for event in read["events"]:
-        rows.extend(_rows_for(event, ctx, existing, zone, now, today))
+        try:
+            rows.extend(_rows_for(event, ctx, existing, zone, now, today))
+        except Exception:  # noqa: BLE001 - untrusted text (a date at the calendar's edge, say) holds its event only
+            uid = str((event["props"].get("UID") or ({}, ""))[1]).strip()[:500] or "unreadable"
+            rows.append(_row(_key(uid, None), uid, SKIPPED, HELD, ["Part of this event can't be read."]))
     for row in rows:
         row["connection_id"] = connection_id
     counts: Dict[str, int] = {}
@@ -414,10 +448,10 @@ def _rows_for(event: Dict[str, Any], ctx: Dict[str, Any], existing: Dict[str, An
         return [_row(_key(uid, recurrence), uid, SKIPPED, SKIPPED, ["An all-day event, with no time to book."], **shown)]
     local = start.astimezone(zone)
     duration = _duration_min(props, start, zone) or 60
-    whole = f"{summary}\n{description}"
-    riders = _names_in(whole, ctx["riders"], "full_name")
-    horses = _names_in(whole, ctx["horses"], "name")
-    first_only = [] if riders else _first_names_in(whole, ctx["riders"])
+    hay = _words(f"{summary}\n{description}")
+    riders = _names_in(hay, ctx["riders"])
+    horses = _names_in(hay, ctx["horses"])
+    first_only = [] if riders else _first_names_in(hay, ctx["riders"])
     kind_guess = _guess(summary, riders or first_only, horses)
     when = {"start": local.isoformat(), "duration_min": min(duration, 480), **shown,
             "riders": _pick(riders or first_only, "full_name"), "horses": _pick(horses, "name")}
@@ -433,7 +467,7 @@ def _rows_for(event: Dict[str, Any], ctx: Dict[str, Any], existing: Dict[str, An
         if kind_guess != "lesson":
             return [_row(_key(uid, None), uid, SKIPPED, HELD,
                          ["Repeating training can't be imported: training is logged or planned day by day."], **when)]
-        weekdays, until, problem = _weekly(rule, local, zone)
+        weekdays, until, problem = _weekly(rule, start, local, zone)
         if problem:
             return [_row(_key(uid, None), uid, STANDING, HELD, [problem], **when)]
         if until is not None and until < today:
@@ -477,6 +511,9 @@ def _standing_row(uid, weekday, local, until, today, riders, first_only, existin
         first = local.date() + timedelta(days=(weekday - local.date().weekday()) % 7)
     weekly = {"weekday": weekday, "start_time": local.strftime("%H:%M"), "starts_on": first.isoformat(),
               "ends_on": until.isoformat() if until else None}
+    if until is not None and first > until:   # the series ends before this weekday comes round again
+        return _row(key, uid, STANDING, SKIPPED, ["No weeks of this repeating lesson are left on this day."],
+                    weekly=weekly, **when)
     if key in existing["keys"]:
         return _row(key, uid, STANDING, ALREADY, ["Already imported from this calendar."], weekly=weekly, **when)
     rider_id, reasons, status = _rider_state(riders, first_only)

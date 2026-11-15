@@ -127,9 +127,9 @@ def test_a_weekly_lesson_is_a_standing_weekly_lesson_per_day(client, db):
     assert got[0]["key"] != got[1]["key"]
 
 
-def test_a_series_counted_in_weeks_ends_after_its_last_week(client, db):
+def test_a_weekly_series_counted_in_lessons_ends_on_its_third_monday(client, db):
     row = one(client, cal(ev("u1", "Bea Smith lesson", "20990105T170000", "RRULE:FREQ=WEEKLY;COUNT=3")))
-    assert row["weekly"]["ends_on"] == "2099-01-25"   # the week of the third Monday (19 Jan), to its Sunday
+    assert row["weekly"]["ends_on"] == "2099-01-19"   # 5, 12 and 19 Jan
 
 
 @pytest.mark.parametrize("rule", ["FREQ=DAILY", "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO", "FREQ=MONTHLY;BYDAY=1MO"])
@@ -269,3 +269,68 @@ def test_the_event_cap_reports_what_wasnt_read(client, db, monkeypatch):
     monkeypatch.setattr(ci, "MAX_EVENTS", 2)
     got = preview(client, cal(*(ev(f"u{i}", "Lesson Ada Lovelace", "20990105T160000") for i in range(4)))).json()
     assert len(got["rows"]) == 2 and got["problems"] == ["2 more events weren't read: import at most 2 events at a time."]
+
+
+# ---------------------------------------------------------------- review of C1 (each case below failed before its fix)
+
+def test_a_lesson_stored_without_an_offset_is_the_barns_time(client, db):
+    db.lessons.insert_one({"id": "l1", "barn_id": BARN, "rider_id": "r_ada", "trainer_id": "trainer_cal",
+                           "start_time": "2099-01-05T16:00:00"})   # wall clock, read at the barn (Chicago)
+    assert one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000")))["status"] == "already_here"
+    assert one(client, cal(ev("u2", "Lesson Ada Lovelace", "20990105T100000")))["status"] == "ready"
+
+
+def test_a_series_counted_in_lessons_ends_on_its_last_lesson(client, db):
+    # Wed 7 Jan 2099, Mondays and Wednesdays, three lessons: 7, 12 and 14 Jan.
+    got = rows(client, cal(ev("u1", "Bea Smith lesson", "20990107T170000", "RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=3")))
+    assert {r["weekly"]["ends_on"] for r in got} == {"2099-01-14"}
+
+
+def test_a_weekly_lesson_exported_in_utc_keeps_the_barns_weekday(client, db):
+    # 01:00 UTC on Tuesday 6 Jan is 19:00 on Monday 5 Jan in Chicago.
+    row = one(client, cal(ev("u1", "Bea Smith lesson", "20990106T010000Z", "RRULE:FREQ=WEEKLY;BYDAY=TU")))
+    assert (row["weekly"]["weekday"], row["weekly"]["start_time"]) == (0, "19:00")
+
+
+@pytest.mark.parametrize("rule", ["FREQ=WEEKLY;BYMONTH=6,7,8", "FREQ=WEEKLY;BYWEEKNO=1", "FREQ=WEEKLY;BYMONTHDAY=1"])
+def test_a_weekly_rule_for_only_some_months_or_weeks_is_held(client, db, rule):
+    row = one(client, cal(ev("u1", "Lesson Bea Smith", "20990105T170000", f"RRULE:{rule}")))
+    assert row["status"] == "held" and "only in some months" in row["reasons"][0]
+
+
+@pytest.mark.parametrize("extra", ["DTSTART;TZID=America:20990105T160000", "DTSTART:00010101T010000Z",
+                                   "RRULE:FREQ=WEEKLY;COUNT=99999999"])
+def test_hostile_values_hold_their_event_never_the_preview(client, db, extra):
+    lines = [extra] if extra.startswith("DTSTART") else ["DTSTART;TZID=America/Chicago:20990105T160000", extra]
+    row = one(client, cal(ev("u1", "Lesson Bea Smith", "x", *lines)))
+    assert row["status"] == "held"
+
+
+def test_a_flood_of_folded_lines_is_read_quickly_and_held(client, db):
+    import time
+    folded = "SUMMARY:Lesson" + "\r\n a" * 200_000
+    text = cal("BEGIN:VEVENT\r\nUID:u1\r\n" + folded + "\r\nDTSTART:20990105T160000Z\r\nEND:VEVENT\r\n")
+    started = time.monotonic()
+    row = one(client, text)
+    assert row["status"] == "held" and time.monotonic() - started < 10
+
+
+def test_archived_or_merged_horses_never_match(client, db):
+    db.horses.insert_many([{"id": "h_old", "barn_id": BARN, "name": "Clover", "archived_at": "2026-01-01"},
+                           {"id": "h_dup", "barn_id": BARN, "name": "Apple", "lifecycle_state": "merged"}])
+    assert one(client, cal(ev("p1", "Schooling Clover", past_stamp(3))))["horse_id"] is None
+    assert one(client, cal(ev("p2", "Schooling Apple", past_stamp(3))))["horse_id"] == "h_apple"   # not "pick the horse"
+
+
+def test_management_cant_name_another_barns_trainer(client, db):
+    db.users.insert_one({"id": "trainer_far", "email": "far@example.test", "full_name": "Far", "role": "trainer",
+                         "barn_id": "barn_far", "email_verified": True, "account_status": "active", "role_status": "active"})
+    assert preview(client, cal(), user="manager_cal", trainer_user_id="trainer_far").status_code == 422
+
+
+def test_a_hold_that_has_ended_isnt_already_here(client, db):
+    db.lesson_openings.insert_one({"id": "lop1", "barn_id": BARN, "trainer_user_id": "trainer_cal", "status": "active",
+                                   "weekday": 0, "start": "17:00"})
+    db.lesson_standing_commitments.insert_one({"id": "lsc1", "barn_id": BARN, "opening_id": "lop1", "rider_id": "r_bea",
+                                               "status": "active", "ends_on": "2020-01-06"})
+    assert one(client, cal(ev("u1", "Bea Smith lesson", "20990105T170000", "RRULE:FREQ=WEEKLY")))["status"] == "ready"
