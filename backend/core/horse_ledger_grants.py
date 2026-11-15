@@ -53,7 +53,7 @@ import hashlib
 import json
 import uuid
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from core import audit
 from core import leasee_grants as fd08
@@ -1230,6 +1230,58 @@ def removal_view(row: Dict[str, Any]) -> Dict[str, Any]:
     view["account_standing"] = _standing_view(view.get("account_standing"))
     view["history"] = _history_view(view.get("history"))
     return view
+
+
+# --- rows another barn wrote (the lead, 15 Nov 2026: the move gap) ----------------------------------------------
+# A facility move or a sale leaves the horse's grants and removals on it, each with the barn it was written in. A reader
+# who does not act as the owner reads such a row as a stub: who reads the horse now and until when (so the new barn can
+# end it), and of anything else only what it was and when. Owners keep the rows whole. No stored row is rewritten.
+LIVE_STUB_KEYS = ("id", "status", "category", "category_label", "redactions", "redacted_fields", "starts_at", "ends_at",
+                  "in_effect")
+ENDED_STUB_DATES = ("created_at", "starts_at", "ends_at", "revoked_at")
+REMOVAL_STUB_DATES = ("created_at", "approved_at", "effective_at", "cancelled_at", "undone_at")
+FENCE_DATED = (REMOVAL_APPROVED, REMOVAL_APPROVING, REMOVAL_UNDONE)
+
+
+def written_elsewhere(row: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """Whether a grant or removal row was written while the horse was in another barn. Fails closed: a row with no barn
+    on it, or a horse with none, counts as another barn's."""
+    barn = horse.get("barn_id")
+    return not barn or row.get("barn_id") != barn
+
+
+def grant_stub(item: Dict[str, Any], grantee_name: Optional[str] = None) -> Dict[str, Any]:
+    """A grant another barn wrote, from its view (``view`` plus the listing's in_effect). Still in effect (active or
+    pending): what the new barn needs to see and end it, the grantee by name alone. Otherwise its kind, status and
+    dates only."""
+    if item.get("status") in (STATUS_ACTIVE, STATUS_PENDING):
+        return {**{k: item.get(k) for k in LIVE_STUB_KEYS},
+                "grantee": {"full_name": grantee_name} if grantee_name else None, "written_elsewhere": True}
+    return {"kind": "ledger_grant", "status": item.get("status"), **{k: item.get(k) for k in ENDED_STUB_DATES},
+            "written_elsewhere": True}
+
+
+def removal_stub(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A custodian removal another barn wrote: its kind, status and dates only."""
+    return {"kind": "custodian_removal", "status": row.get("status"), **{k: row.get(k) for k in REMOVAL_STUB_DATES},
+            "written_elsewhere": True}
+
+
+def fence_as_read(horse: Dict[str, Any], removals: List[Dict[str, Any]]) -> Tuple[List[str], Dict[str, Any]]:
+    """The removed-custodian fence for a reader who does not act as the owner: the people a removal written here
+    fenced, and of the rest only how many and when (the date of the latest removal that fenced each, where there is
+    one). Someone on the fence with no removal written here counts as removed elsewhere."""
+    here, dates, elsewhere = [], [], 0
+    for uid in horse.get(REMOVED_FIELD) or []:
+        rows = [r for r in removals if r.get("target_user_id") == uid and r.get("status") in FENCE_DATED]
+        if any(not written_elsewhere(r, horse) for r in rows):
+            here.append(uid)
+            continue
+        elsewhere += 1
+        when = max((r.get("effective_at") or r.get("approved_at") or "" for r in rows), default="")
+        if when:
+            dates.append(when)
+    return here, {"count": elsewhere, "dates": sorted(dates)}
 
 
 async def request_removal(db, *, horse: Dict[str, Any], initiator: Dict[str, Any], initiator_role: str,
