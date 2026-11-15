@@ -139,7 +139,14 @@ async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> boo
     comp row, point the barn at it only if its pointer is still the one read
     (compare and set), then sync the account projection. The row comes first so a
     barn never points at a missing row. False when the pointer moved meanwhile (a
-    checkout landed): the comp row is put back as it was and the caller answers 409."""
+    checkout landed): the comp row is put back as it was and the caller answers 409.
+
+    Putting it back touches only the record this call wrote, where it wrote it. An earlier row is restored only
+    while it is still that row on that account (``_id``, ``id`` and ``barn_id``): a comped barn plan can move to the
+    barn its holder creates in the same instant (core/barn_plan.py), and restoring by ``_id`` alone pulled it back
+    off the barn, which then pointed at a record that no longer existed. A new row is removed only if this call
+    inserted it, by its own ``_id``: removing by ``id`` also took a row another grant made in that instant (the
+    lead's review of #1466, 15 Nov 2026)."""
     from core.subscription_records import sync_account_subscription_records
     if target["barn"] is None:
         from routes.subscriptions import _resolve_or_create_barn
@@ -147,7 +154,7 @@ async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> boo
     barn = target["barn"]
     created_at = row["comped_at"]
     prior = await db.subscriptions.find_one({"id": row["id"]})
-    await db.subscriptions.update_one(
+    written = await db.subscriptions.update_one(
         {"id": row["id"]},
         {"$set": {k: v for k, v in row.items() if k != "id"},
          "$setOnInsert": {"created_at": created_at},
@@ -161,9 +168,10 @@ async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> boo
     )
     if not pointed.matched_count:
         if prior:
-            await db.subscriptions.replace_one({"_id": prior["_id"]}, prior)
-        else:
-            await db.subscriptions.delete_one({"id": row["id"], "billing_provider": PROVIDER})
+            await db.subscriptions.replace_one(
+                {"_id": prior["_id"], "id": prior["id"], "barn_id": prior.get("barn_id")}, prior)
+        elif written.upserted_id is not None:
+            await db.subscriptions.delete_one({"_id": written.upserted_id, "id": row["id"], "barn_id": row["barn_id"]})
         return False
     await sync_account_subscription_records(db, row)
     return True

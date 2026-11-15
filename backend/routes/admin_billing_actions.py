@@ -2090,7 +2090,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, {
                 "code": "comp_record_on_another_account",
                 "message": "The comp record under this workspace's id is filed on another account, so a comp "
-                           "cannot be granted here without taking that account's plan. Nothing was changed.",
+                           "cannot be granted here without taking that account's plan. Nothing was changed. "
+                           "The record has to be repaired before a comp can be granted here: report this to "
+                           "engineering with the workspace's id.",
             })
         if (current and current.get("status") == "active" and current.get("plan_tier_code") == tier
                 and (target["barn"] or {}).get("subscription_id") == current["id"]):

@@ -94,6 +94,8 @@ def test_a_comp_is_refused_when_the_record_under_this_workspaces_id_is_filed_on_
         await db.subscriptions.insert_one(dict(moved))
         r = await grant(api, plan_tier_code="individual_owner", user_id=OWNER["id"])
         assert r.status_code == 409 and r.json()["detail"]["code"] == "comp_record_on_another_account", r.text
+        # It says what happens next: nobody can put this right from a screen.
+        assert "Nothing was changed." in r.json()["detail"]["message"] and "repaired" in r.json()["detail"]["message"]
         assert await db.subscriptions.find_one({"id": moved["id"]}, {"_id": 0}) == moved      # untouched
         assert await db.subscriptions.count_documents({}) == 1
         assert not ((await db.barns.find_one({"id": workspace})) or {}).get("subscription_id")
@@ -266,6 +268,83 @@ def test_a_lost_pointer_puts_an_ended_comp_back_exactly_as_it_was(on_mongo):
                           reason=WHY, now="2026-10-28T01:00:00+00:00")
         assert await cp.apply_grant(db, target=target, row=row) is False
         assert await db.subscriptions.find_one({"id": "comp_facility"}) == before
+    on_mongo(scenario)
+
+
+class _WhileTheGrantRuns:
+    """The database a grant writes through, with one thing happening just before its next write to a collection:
+    ``_WhileTheGrantRuns(db, barns=hook)`` runs ``hook()`` between the grant's write of the comp row and its
+    compare-and-set on the account's pointer (the window in which a barn plan moves to the barn its holder creates,
+    core/barn_plan.py); ``subscriptions=hook`` runs it between the grant's read of the earlier row and its write."""
+
+    def __init__(self, db, **before):
+        self._db, self._before = db, before
+
+    def __getitem__(self, name):
+        return self._db[name]
+
+    def __getattr__(self, name):
+        collection = getattr(self._db, name)
+        if name not in self._before:
+            return collection
+        before = self._before
+
+        class _Collection:
+            def __getattr__(self, attribute):
+                return getattr(collection, attribute)
+
+            async def update_one(self, *args, **kwargs):
+                hook = before.pop(name, None)          # once
+                if hook:
+                    await hook()
+                return await collection.update_one(*args, **kwargs)
+        return _Collection()
+
+
+def _moved_to(db, barn_id):
+    """What the move does to a comped barn plan: the row takes the id made from the barn and is filed on it, the barn
+    points at it, and the account it left points at nothing."""
+    async def move():
+        await db.barns.insert_one({"id": barn_id, "name": "Created Barn", "subscription_id": cp.comp_id(barn_id)})
+        await db.subscriptions.update_one({"id": "comp_facility"}, {"$set": {"id": cp.comp_id(barn_id), "barn_id": barn_id}})
+        await db.barns.update_one({"id": "facility"}, {"$set": {"subscription_id": None}})
+    return move
+
+
+def test_a_grant_that_loses_the_pointer_does_not_take_back_a_comp_that_moved_meanwhile(on_mongo):
+    """The lead's review of #1466, 15 Nov 2026. A grant that loses the pointer put the earlier comp row back by its
+    ``_id`` alone. If that row had moved to a barn in the same instant, the row was pulled back off the barn, with
+    its old id, and the barn was left pointing at a record that no longer existed."""
+    async def scenario(db, api):
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        target = await cp.workspace_for(db, tier="elite_barn", user_id=None, barn_id="facility")
+        row = cp.comp_row(barn_id="facility", owner_user_id=None, tier="elite_barn", snapshot={}, admin=SUPER,
+                          reason=WHY, now="2026-10-28T01:00:00+00:00")
+        assert await cp.apply_grant(_WhileTheGrantRuns(db, barns=_moved_to(db, "barn_created")), target=target, row=row) is False
+        moved = await db.subscriptions.find_one({"id": cp.comp_id("barn_created")})
+        assert moved and moved["barn_id"] == "barn_created"              # the barn still has the record it points at
+        assert await db.subscriptions.count_documents({"id": "comp_facility"}) == 0
+        assert await db.subscriptions.count_documents({}) == 1
+    on_mongo(scenario)
+
+
+def test_a_grant_that_loses_the_pointer_removes_only_a_row_it_made(on_mongo):
+    """With no earlier comp, the row the grant made is removed again when it loses the pointer. It was removed by
+    its ``id``, which also matched a row ANOTHER grant made in the same instant: the account then pointed at a
+    record that had been deleted. Only a row this grant inserted is removed, by its own ``_id``."""
+    async def scenario(db, api):
+        target = await cp.workspace_for(db, tier="starter_barn", user_id=None, barn_id="facility")
+        row = cp.comp_row(barn_id="facility", owner_user_id=None, tier="starter_barn", snapshot={}, admin=SUPER,
+                          reason=WHY, now="2026-10-28T00:00:00+00:00")
+
+        async def another_grant_lands():
+            other = cp.comp_row(barn_id="facility", owner_user_id=None, tier="elite_barn", snapshot={}, admin=SUPER,
+                                reason=WHY, now="2026-10-28T00:00:00+00:00")
+            await db.subscriptions.insert_one({**other, "created_at": other["comped_at"]})
+            await db.barns.update_one({"id": "facility"}, {"$set": {"subscription_id": other["id"]}})
+        assert await cp.apply_grant(_WhileTheGrantRuns(db, subscriptions=another_grant_lands), target=target, row=row) is False
+        assert (await db.barns.find_one({"id": "facility"}))["subscription_id"] == "comp_facility"
+        assert await db.subscriptions.count_documents({"id": "comp_facility"}) == 1    # what the account points at is there
     on_mongo(scenario)
 
 
