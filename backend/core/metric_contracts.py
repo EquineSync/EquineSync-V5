@@ -829,8 +829,9 @@ async def capacity_snapshot(db, barn_id: str, *, as_of: Optional[datetime] = Non
             continue
         horse = fl._horse_key(fl._compared(row))
         if horse is None:
+            # The full-place check counts this stay, so it takes a place here too: one each, as it can't be matched.
             unidentified += 1
-            continue
+            horse = "row:" + str(row.get("id"))
         kind, status = str(place.get("kind") or "area"), place.get("status")
         if status == "active":
             hold = str(data.get("status") or "occupied").lower() == "hold"

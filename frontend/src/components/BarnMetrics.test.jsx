@@ -253,15 +253,23 @@ test("capacity says which stays it could not count, and which places are out of 
   await show();
   const notes = within(screen.getByTestId(`metric-${CAPACITY}`)).getByTestId("metric-notes");
   expect(notes).toHaveTextContent("2 stays name a place that isn't set up and are not counted.");
-  expect(notes).toHaveTextContent("1 stay names no horse and is not counted.");
+  expect(notes).toHaveTextContent("1 stay names no horse, so it is counted as one horse.");
   expect(notes).toHaveTextContent("1 stay is on a place marked unavailable and is not counted.");
   expect(notes).toHaveTextContent("3 places are unavailable and not counted as capacity.");
 });
 
-test("a kind with no place in use says so, not unknown", async () => {
+test("a kind with no usable place says so, not unknown", async () => {
   const none = clone(routes.capacity);
   none.places_without_capacity.paddock.value = 0;
   wire({ [`/analytics/metrics/${CAPACITY}`]: none });
   await show();
-  expect(cell(row(screen.getByTestId("metric-capacity"), "Paddocks"), "Usable places")).toBe("No places in use");
+  expect(cell(row(screen.getByTestId("metric-capacity"), "Paddocks"), "Usable places")).toBe("No usable places");
+});
+
+test("a nearly full kind never reads as 100%", async () => {
+  const nearly = clone(routes.capacity);
+  nearly.occupancy_rate.stall.value = 0.9975;
+  wire({ [`/analytics/metrics/${CAPACITY}`]: nearly });
+  await show();
+  expect(cell(row(screen.getByTestId("metric-capacity"), "Stalls"), "Taken")).toBe("99%");
 });

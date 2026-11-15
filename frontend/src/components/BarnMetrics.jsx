@@ -134,7 +134,8 @@ function Setup({ result }) {
 // FF-37-R003. Kinds as core/facility_locations.KINDS names them.
 const KIND_LABELS = { barn: "Barns", wing: "Wings", stall: "Stalls", paddock: "Paddocks", pasture: "Pastures", arena: "Arenas",
   wash_rack: "Wash racks", area: "Other areas" };
-const percent = value => `${Math.round(value * 100)}%`;
+// Rounded down, so a place still free never reads as 100%.
+const percent = value => `${Math.floor(value * 100 + 1e-9)}%`;
 
 function Capacity({ result }) {
   const ids = keyed(result.usable_capacity) ? Object.keys(result.usable_capacity) : [];
@@ -144,13 +145,13 @@ function Capacity({ result }) {
   // A total or rate left out says why: some places have no capacity set, or none of this kind is in use.
   const usable = id => (result.usable_capacity?.[id]?.value !== null && result.usable_capacity?.[id]?.value !== undefined
     ? plain(result.usable_capacity[id].value)
-    : missing(id) ? `Unknown: ${count(missing(id), "place has", "places have")} no capacity set` : "No places in use");
+    : missing(id) ? `Unknown: ${count(missing(id), "place has", "places have")} no capacity set` : "No usable places");
   const rate = id => (result.occupancy_rate?.[id]?.value !== null && result.occupancy_rate?.[id]?.value !== undefined
     ? percent(result.occupancy_rate[id].value) : "Not shown: capacity unknown");
   return (
     <>
       <p className="text-sm mt-1">
-        Now{result.as_of ? `, as of ${fmtDate(result.as_of)}` : ""}{result.time_zone ? ` (${result.time_zone})` : ""}. Where horses live, not turnout. A held place counts as taken, as the stall map counts it.
+        Now{result.as_of ? `, as of ${fmtDate(result.as_of)}` : ""}{result.time_zone ? ` (${result.time_zone})` : ""}. Where horses live, not turnout. A place held for a horse counts as taken, as the stall map counts it.
       </p>
       {!ids.length && <p className="mt-3">No places are set up yet. Add them on Stalls &amp; Locations.</p>}
       {ids.length > 0 && <Rows testId="metric-capacity" ids={ids} label={label} result={result} columns={[
@@ -163,7 +164,7 @@ function Capacity({ result }) {
       ]} />}
       <Notes notes={[
         result.unplaced_assignments > 0 && `${count(result.unplaced_assignments, "stay names", "stays name")} a place that isn't set up and ${result.unplaced_assignments === 1 ? "is" : "are"} not counted.`,
-        result.unidentified_assignments > 0 && `${count(result.unidentified_assignments, "stay names", "stays name")} no horse and ${result.unidentified_assignments === 1 ? "is" : "are"} not counted.`,
+        result.unidentified_assignments > 0 && `${count(result.unidentified_assignments, "stay names", "stays name")} no horse, so ${result.unidentified_assignments === 1 ? "it is" : "each is"} counted as one horse.`,
         result.assignments_on_unavailable_places > 0 && `${count(result.assignments_on_unavailable_places, "stay is", "stays are")} on a place marked unavailable and ${result.assignments_on_unavailable_places === 1 ? "is" : "are"} not counted.`,
         result.unavailable_places > 0 && `${count(result.unavailable_places, "place is", "places are")} unavailable and not counted as capacity.`,
       ]} />

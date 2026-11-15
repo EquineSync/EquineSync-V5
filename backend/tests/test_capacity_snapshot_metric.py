@@ -126,8 +126,24 @@ def test_rows_the_dictionary_cannot_place_or_name_mark_it_incomplete(on_mongo):
 
     async def check(db, r):
         assert r["unplaced_assignments"] == 1 and r["unidentified_assignments"] == 1 and r["complete"] is False
-        assert r["occupied"]["stall"] == rec(1)
+        # The stay with no horse still takes a place, as the stall map's full check counts it.
+        assert r["occupied"]["stall"] == rec(2) and r["occupancy_rate"]["stall"] == rec(1.0)
     on_mongo([place("A1", capacity=2)], stays, check)
+
+
+def test_two_stays_with_no_horse_take_two_places(on_mongo):
+    async def check(db, r):
+        assert r["occupied"]["stall"] == rec(2) and r["unidentified_assignments"] == 2
+    on_mongo([place("A1", capacity=2)], [stay("A1"), stay("A1")], check)
+
+
+def test_a_stay_with_no_status_occupies_and_hold_is_read_in_any_case(on_mongo):
+    no_status = stay("A1", "Comet")
+    del no_status["data"]["status"]
+
+    async def check(db, r):
+        assert r["occupied"]["stall"] == rec(1) and r["held"]["stall"] == rec(1)
+    on_mongo([place("A1", capacity=2)], [no_status, stay("A1", "Dash", status="Hold")], check)
 
 
 def test_one_horse_is_counted_once_by_id_then_by_name(on_mongo):
