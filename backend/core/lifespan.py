@@ -1317,5 +1317,10 @@ def register_lifecycle(app, *, send_nudges):
             await asyncio.wait_for(client_requests.drain_deliveries(), timeout=10)
         except Exception as exc:   # a slow or failed delivery never blocks shutdown
             logger.warning("shutdown: client-request deliveries not drained", extra={"error_class": type(exc).__name__})
+        try:   # C47 silent hold: invitation sends started after their answers (core/invite_holds), the same bound
+            from core import invite_holds
+            await asyncio.wait_for(invite_holds.drain(), timeout=10)
+        except Exception as exc:
+            logger.warning("shutdown: invitation sends not drained", extra={"error_class": type(exc).__name__})
         logger.info("shutting down: closing database client")
         client.close()
