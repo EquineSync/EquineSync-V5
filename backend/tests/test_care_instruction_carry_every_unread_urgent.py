@@ -96,6 +96,24 @@ def need(db, uid, version):
     return db[cir.REVIEWS].find_one({"horse_id": "h_k", "worker_id": uid, "version": version}, {"_id": 0})
 
 
+def _items(db, uid):
+    status, body = as_(db, uid, "get", "/api/care/instruction-reviews/mine")
+    assert status == 200, body
+    return {i["horse_id"]: i for i in body["items"]}
+
+
+def _listed(db, uid, horse_id):
+    items = _items(db, uid)
+    assert horse_id in items, items
+    return items[horse_id]
+
+
+def _review_from(db, uid, item):
+    """Review as the screen does: from the list's item, its horse and version."""
+    return as_(db, uid, "post", f"/api/care/instruction-reviews/horses/{item['horse_id']}/review",
+               json={"version": item["version"]})
+
+
 def test_off_the_work_for_a_whole_routine_version_still_carries_the_unread_urgent_change(client, on, db):
     task(db, "t_k", "groom_k")
     assert change(client, "none", urgent=True) == 1                 # urgent: the groom must review it
@@ -208,9 +226,13 @@ def test_completing_early_beyond_the_window_is_held_until_the_urgent_change_is_r
     assert held.status_code == 409 and held.json()["detail"]["code"] == "instruction_review_required", held.text
     assert held.json()["detail"]["versions"] == {"h_k": 1}
     assert need(db, "groom_k", 1)["status"] == "unassigned"
-    status, body = as_(db, "groom_k", "post", "/api/care/instruction-reviews/horses/h_k/review", json={"version": 1})
+    item = _listed(db, "groom_k", "h_k")                                    # the screen's list shows what holds them
+    assert (item["version"], item["urgent"], [c["version"] for c in item["changes"]]) == (1, True, [1])
+    status, body = _review_from(db, "groom_k", item)
     assert status == 200 and body["review"]["status"] == "reviewed", body
+    assert body["review"]["reviewed_versions"] == [1]
     assert complete(client, "groom_k", "t_k", "carry-done-0202").status_code == 200
+    assert "h_k" not in _items(db, "groom_k")                               # cleared, so no longer listed
 
 
 def test_after_a_routine_change_with_no_open_need_the_worker_is_held_and_may_review(client, on, db):
@@ -222,10 +244,14 @@ def test_after_a_routine_change_with_no_open_need_the_worker_is_held_and_may_rev
     assert need(db, "groom_k", 2) is None
     held = complete(client, "groom_k", "t_k", "carry-done-0203")
     assert held.status_code == 409 and held.json()["detail"]["versions"] == {"h_k": 2}, held.text
-    status, body = as_(db, "groom_k", "post", "/api/care/instruction-reviews/horses/h_k/review", json={"version": 2})
+    item = _listed(db, "groom_k", "h_k")
+    assert (item["version"], item["urgent"]) == (2, True) and {1, 2} <= {c["version"] for c in item["changes"]}
+    status, body = _review_from(db, "groom_k", item)
     assert status == 200 and body["review"]["status"] == "reviewed", body
     assert 1 in body["review"]["reviewed_versions"]                       # v1 was shown and is in the digest
+    assert body["review"]["reviewed_versions"] == [c["version"] for c in item["changes"]]   # what was shown is what was kept
     assert complete(client, "groom_k", "t_k", "carry-done-0204").status_code == 200
+    assert "h_k" not in _items(db, "groom_k")
 
 
 def test_a_review_without_an_open_need_is_refused_to_someone_owed_nothing(client, on, db):

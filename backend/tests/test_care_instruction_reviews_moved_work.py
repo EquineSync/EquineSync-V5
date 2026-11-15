@@ -634,6 +634,12 @@ def test_a_need_moved_to_the_kept_horse_never_stands_in_for_the_old_profiles_own
     assert held_on(complete(client, "groom_a", "t_far")) == (["h_dup", "h_kept"] if first_urgent else ["h_dup"])
     assert need(db, "h_dup", "groom_a")["status"] == "open"
     assert need(db, "h_kept", "groom_a")["status"] == "unassigned"      # not K's worker: t_far is beyond K's window
+    if first_urgent:   # the screen can clear K's hold: K is listed with the urgent change, and reviewing it clears it
+        item = mine(db, "groom_a")["h_kept"]
+        assert item["urgent"] is True and 1 in [c["version"] for c in item["changes"]]
+        status, body = review(db, "groom_a", "h_kept", item["version"])
+        assert status == 200 and body["review"]["status"] == "reviewed", body
+        assert held_on(complete(client, "groom_a", "t_far")) == ["h_dup"]   # S's own still holds
 
 
 def test_the_in_flight_change_tells_its_worker_and_management_even_when_its_version_number_was_used_before(client, on, moves, db):
