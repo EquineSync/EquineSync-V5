@@ -1,8 +1,9 @@
 import useCareEditor from "../hooks/useCareEditor";
 import useCareRead from "../hooks/useCareRead";
 import CareEditorStatus from "./CareEditorStatus";
-// FD-2026-10-02-44: people who signed up on their own and asked to join this
-// barn. Management approves or declines; approval moves the account in.
+// FD-2026-10-02-44: requests to join this barn made before 21n (founder, 15 Nov
+// 2026: nobody asks any more; a barn's invitation brings people in). Management
+// may decline one; none can be approved (approvable is false).
 import React, { useCallback, useEffect, useState } from "react";
 import { UserPlus } from "lucide-react";
 import { toast } from "sonner";
@@ -23,7 +24,7 @@ export default function BarnJoinRequestsCard({ className = "" }) {
     <Card className={className} data-testid="barn-join-requests-card">
       <div className="label-eyebrow">Membership</div>
       <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2"><UserPlus className="w-5 h-5 text-equine-lilac" /> Requests to join</h3>
-      <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">People who signed up on their own and asked to join this barn. They see nothing of the barn until you approve. Staff still join by invitation.</p>
+      <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">Requests people made before barns moved to invitation only. They can no longer be approved: decline them, or invite the person by email.</p>
       {data.pending.length === 0 && <div className="text-[12.5px] text-equine-inkMuted mt-3" data-testid="barn-join-requests-empty">No requests waiting.</div>}
       {data.pending.map((r) => <JoinDecision key={r.id} req={r} onSaved={load} />)}
       {data.answered.length > 0 && (

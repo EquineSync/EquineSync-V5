@@ -428,22 +428,19 @@ def test_the_editor_barn_create_is_refused_and_leaves_no_pending_receipt(client,
     assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is True
 
 
-def test_an_approved_join_request_takes_the_owner_out_of_the_gate(client, isolated_app_database, monkeypatch):
-    """Asking to join a barn stays open to an unpaid owner; once the barn approves, they are that barn's owner and
-    the barn's own billing applies, not this gate."""
+def test_an_unpaid_owner_asking_to_join_is_told_about_invitations_not_the_paywall(client, isolated_app_database,
+                                                                                    monkeypatch):
+    """Founder 15 Nov 2026 (21n): nobody asks to join a barn; a barn's invitation brings people in. The join route stays
+    outside the gate, so an unpaid owner who asks reads the invitation words, not a payment refusal."""
+    from core import barn_joining
     monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
     db = isolated_app_database
-    barn_id, manager = _barn_manager(db)
+    barn_id, _manager = _barn_manager(db)
     user, headers = _signup(client)
     asked = client.post("/api/barn-access/requests", json={"barn_id": barn_id}, headers=headers)
-    assert asked.status_code == 201, asked.text
-    assert client.get(PRODUCT, headers=headers).status_code == 402      # still gated while the request waits
-    approved = client.post(f"/api/barn-join-requests/{asked.json()['id']}/approve", headers=manager)
-    assert approved.status_code == 200 and approved.json()["status"] == "approved", approved.text
-    row = db.users.find_one({"id": user["id"]})
-    assert row["barn_id"] == barn_id and row["workspace"] == "barn"
-    assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is False
-    assert client.get(PRODUCT, headers=headers).status_code == 200
+    assert (asked.status_code, asked.json()["detail"]) == (403, barn_joining.JOIN_BY_INVITATION), asked.text
+    assert db.barn_join_requests.count_documents({}) == 0
+    assert client.get(PRODUCT, headers=headers).status_code == 402      # still gated: nothing changed
 
 
 def test_the_gate_refuses_rather_than_admits_when_the_paid_read_fails(client, isolated_app_database, monkeypatch):

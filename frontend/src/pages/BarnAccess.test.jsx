@@ -109,13 +109,13 @@ test("an old barn search cannot replace a newer query result",async()=>{
  expect(screen.getByTestId("barn-access-result-new")).toBeInTheDocument();expect(screen.queryByTestId("barn-access-result-old")).not.toBeInTheDocument();
 });
 
-test("21n: a trainer is told a barn adds trainers by invitation, and an old request says why and can be withdrawn", async () => {
+test("21n: a trainer reads the invitation words, and an old request says why and can be withdrawn", async () => {
   api.get.mockResolvedValue({ data: access({ can_request_to_join: false, joins_by_invitation: true,
-    join_by_invitation_note: "Barns add trainers by invitation. Ask the barn to invite you by email.",
+    join_by_invitation_note: "This account joins a barn by the barn's own invitation. Ask the barn to invite you by email.",
     requests: [{ id: "r2", barn_name: "Willow Creek", status: "pending", role: "trainer", approvable: false,
                  not_approvable_note: "This barn can no longer approve a trainer's request. Ask them to invite you by email." }] }) });
   render(<MemoryRouter><BarnAccess /></MemoryRouter>);
-  expect(await screen.findByTestId("barn-access-join-by-invitation")).toHaveTextContent("Barns add trainers by invitation. Ask the barn to invite you by email.");
+  expect(await screen.findByTestId("barn-access-invite-only")).toHaveTextContent("This account joins a barn by the barn's own invitation. Ask the barn to invite you by email.");
   expect(screen.queryByTestId("barn-access-join")).not.toBeInTheDocument();
   expect(screen.getByTestId("barn-access-request-note-r2")).toHaveTextContent("This barn can no longer approve a trainer's request. Ask them to invite you by email.");
   // The withdraw goes through the barn_join editor, which the screen must enable for a pending request even though
@@ -137,11 +137,13 @@ test("21n: the barn sees no Approve on a trainer's old request, only why, and ca
   await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("decline", { reason: null, confirmed: true }));
 });
 
-test("21n: a new barn owner, who never could ask, is not told that barns add trainers by invitation", async () => {
-  api.get.mockResolvedValue({ data: access({ can_request_to_join: false, joins_by_invitation: true, join_by_invitation_note: null }) });
+test("21n: every account on its own, a new barn owner too, reads the same invitation words and can still create", async () => {
+  api.get.mockResolvedValue({ data: access({ can_request_to_join: false, joins_by_invitation: true,
+    join_by_invitation_note: "This account joins a barn by the barn's own invitation. Ask the barn to invite you by email." }) });
   render(<MemoryRouter><BarnAccess /></MemoryRouter>);
   expect(await screen.findByTestId("barn-access-name")).toBeInTheDocument();
-  expect(screen.queryByTestId("barn-access-join-by-invitation")).not.toBeInTheDocument();
+  expect(screen.getByTestId("barn-access-invite-only")).toHaveTextContent("This account joins a barn by the barn's own invitation. Ask the barn to invite you by email.");
+  expect(screen.queryByTestId("barn-access-join")).not.toBeInTheDocument();
 });
 
 // 21m (lead, 15 Nov 2026): while payment before access covers barn owners a horse owner cannot create a barn. The

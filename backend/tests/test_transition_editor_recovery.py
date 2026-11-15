@@ -53,7 +53,6 @@ def test_barn_creation_receipt_survives_intentional_facility_change(_require_mon
 
 @pytest.mark.requires_mongo
 @pytest.mark.parametrize('name,action,subject,uid,data',[
- ('barn_join','request','actor','actor',{'barn_id':'source','message':'Synthetic raw request'}),
  ('horse_move','facility','source','owner',{'horse_id':'horse','destination_barn_id':'destination','note':'Synthetic note'}),
  ('horse_move','trainer','source','owner',{'horse_id':'horse','new_trainer_user_id':'trainer','note':'Synthetic note'}),
 ])
@@ -130,11 +129,8 @@ def test_receiving_facility_acceptance_and_membership_review_use_current_decisio
         assert response.status_code==200,response.text
         assert (await db.horses.find_one({'id':'horse'}))['barn_id']=='destination'
         assert (await db.users.find_one({'id':'owner'}))['barn_id']=='destination'
-    actor=await db.users.find_one({'id':'actor'});join=await bj.request_to_join(db,actor,barn_id='source',message=None)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app(db,'manager')),base_url='http://test') as client:
-        response,_=await command(client,'barn_join_review','approve',join['id'],{'confirmed':True})
-        assert response.status_code==200,response.text
-        assert (await db.users.find_one({'id':'actor'}))['barn_id']=='source'
+    # Founder 15 Nov 2026 (21n): nobody asks to join a barn any more, so no join request reaches an approval here
+    # (tests/test_trainers_join_by_invitation.py and test_barn_joining_fd44.py cover the refusals).
  run_db(check)
 
 @pytest.mark.requires_mongo
@@ -204,7 +200,7 @@ def test_retained_deletion_does_not_remove_a_record_with_a_new_concurrent_field(
  run_db(check)
 
 @pytest.mark.requires_mongo
-@pytest.mark.parametrize('kind',['create','join','move_start','move_approve','join_approve'])
+@pytest.mark.parametrize('kind',['create','move_start','move_approve'])   # join and join_approve: refused since 21n
 def test_final_domain_marker_survives_separate_proof_write_failure(_require_mongo,kind):
  async def check(db):
     await seed(db)
@@ -215,14 +211,10 @@ def test_final_domain_marker_survives_separate_proof_write_failure(_require_mong
         def __getitem__(self,key):return BrokenProof() if key=='transition_effect_proofs' else db[key]
         def __getattr__(self,key):return self[key]
     uid='actor';name='barn_create';action='create';subject='actor';data={'name':'Synthetic Facility'}
-    if kind=='join':name='barn_join';action='request';data={'barn_id':'source'}
     if kind=='move_start':uid='owner';name='horse_move';action='trainer';subject='source';data={'horse_id':'horse','new_trainer_user_id':'trainer'}
     if kind=='move_approve':
         row=await hm.start_trainer_move(db,await db.users.find_one({'id':'owner'}),horse_id='horse',new_trainer_user_id='trainer',note=None)
         uid='trainer';name='horse_move_action';action='approve';subject=row['id'];data={'confirmed':True}
-    if kind=='join_approve':
-        row=await bj.request_to_join(db,await db.users.find_one({'id':'actor'}),barn_id='source',message=None)
-        uid='manager';name='barn_join_review';action='approve';subject=row['id'];data={'confirmed':True}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app(ProofDB(),uid),raise_app_exceptions=False),base_url='http://test') as client:
         response,body=await command(client,name,action,subject,data)
         assert response.status_code==500,response.text

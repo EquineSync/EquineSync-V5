@@ -143,68 +143,60 @@ def test_the_barn_search_shows_names_only_and_only_real_open_barns():
     assert c.get("/api/barn-access/barns?q=.*").json() == []  # the text is matched literally
 
 
-def test_a_request_to_join_changes_nothing_until_the_barns_management_approves():
+def _old_request(db, rid, uid, role, barn_id="barn-est"):
+    """A request made before 21n (founder, 15 Nov 2026): rows written then stay as they were."""
+    db.barn_join_requests.rows.append({"id": rid, "barn_id": barn_id, "barn_name": "Willow Creek Stables", "user_id": uid,
+                                       "requester_name": uid.title(), "role": role, "status": "pending",
+                                       "created_at": "2026-11-10T00:00:00+00:00"})
+    return rid
+
+
+def test_nobody_may_ask_to_join_and_an_old_request_is_seen_only_by_that_barns_management():
+    """Founder 15 Nov 2026 (21n, 11:20Z): "No profile type may ask to join a barn. Invites work one way and that is the
+    originate from the barn". Asking is refused with the same words for every role, and nothing is written. A request
+    made before that is seen and answered only by that barn's management, and can no longer be approved."""
     owner = _signup("u-o", "horse_owner")
     db = _db(owner)
     c = _client(db, owner)
     r = c.post("/api/barn-access/requests", json={"barn_id": "barn-est", "message": "I board Bella with you"})
-    assert r.status_code == 201 and r.json()["status"] == "pending" and "requester_email" not in r.json()
-    rid = r.json()["id"]
-    assert _user(db, "u-o")["barn_id"] == owner["barn_id"]
-    assert c.post("/api/barn-access/requests", json={"barn_id": "barn-est"}).status_code == 409
-    for missing in ("barn-off", "acct_owner_abc", "no-such-barn"):
-        assert c.post("/api/barn-access/requests", json={"barn_id": missing}).status_code == 404
-
-    # only that barn's management sees or answers it
+    assert (r.status_code, r.json()["detail"]) == (403, bj.JOIN_BY_INVITATION)
+    assert db.barn_join_requests.rows == [] and _user(db, "u-o")["barn_id"] == owner["barn_id"]
+    rid = _old_request(db, "bjr_old_owner", "u-o", "horse_owner")
     assert _client(db, GROOM).get("/api/barn-join-requests").status_code == 403
     assert _client(db, owner).get("/api/barn-join-requests").status_code == 403
     assert _client(db, OTHER_MANAGER).get("/api/barn-join-requests").json()["pending"] == []
     assert _client(db, OTHER_MANAGER).post(f"/api/barn-join-requests/{rid}/approve").status_code == 404
     assert _client(db, GROOM).post(f"/api/barn-join-requests/{rid}/approve").status_code == 403
     mgr = _client(db, MANAGER)
-    pending = mgr.get("/api/barn-join-requests").json()["pending"]
-    assert [(p["id"], p["role"], p["requester_name"]) for p in pending] == [(rid, "horse_owner", "U-O")]
-
-    assert mgr.post(f"/api/barn-join-requests/{rid}/approve").json()["status"] == "approved"
-    moved = _user(db, "u-o")
-    assert (moved["barn_id"], moved["role"], moved["workspace"]) == ("barn-est", "horse_owner", "barn")
-    assert moved["previous_workspace_id"] == owner["barn_id"]
-    assert [(m["id"], m["barn_id"]) for m in MIRRORED] == [("u-o", "barn-est")]  # the membership mirror follows
-    assert mgr.post(f"/api/barn-join-requests/{rid}/approve").status_code == 409
-    assert c.get("/api/barn-access").json()["barn"] == {"id": "barn-est", "name": "Willow Creek Stables", "facility_type": "boarding"}
+    [listed] = mgr.get("/api/barn-join-requests").json()["pending"]
+    assert (listed["id"], listed["approvable"], listed["not_approvable_note"]) == (rid, False, bj.APPROVE_REFUSED_OTHER)
+    refused = mgr.post(f"/api/barn-join-requests/{rid}/approve")
+    assert (refused.status_code, refused.json()["detail"]) == (409, bj.APPROVE_REFUSED_OTHER)
+    assert _user(db, "u-o")["workspace"] == "private"
 
 
-def test_decline_and_withdraw_leave_the_account_where_it_is():
+def test_decline_and_withdraw_of_an_old_request_leave_the_account_where_it_is():
     rider = _signup("u-r", "rider")
     db = _db(rider)
     c, mgr = _client(db, rider), _client(db, MANAGER)
-    rid = c.post("/api/barn-access/requests", json={"barn_id": "barn-est"}).json()["id"]
+    rid = _old_request(db, "bjr_old_1", "u-r", "rider")
     declined = mgr.post(f"/api/barn-join-requests/{rid}/decline", json={"reason": "No lesson places"}).json()
     assert declined["status"] == "declined" and declined["decline_reason"] == "No lesson places"
     assert _user(db, "u-r")["workspace"] == "private"
-    rid2 = c.post("/api/barn-access/requests", json={"barn_id": "barn-est"}).json()["id"]
+    rid2 = _old_request(db, "bjr_old_2", "u-r", "rider")
     assert c.post(f"/api/barn-access/requests/{rid2}/withdraw").json()["status"] == "withdrawn"
     assert mgr.post(f"/api/barn-join-requests/{rid2}/approve").status_code == 409
     assert c.post(f"/api/barn-access/requests/{rid2}/withdraw").status_code == 409
-    assert [r["status"] for r in c.get("/api/barn-access").json()["requests"]] == ["withdrawn", "declined"]
+    assert sorted(r["status"] for r in c.get("/api/barn-access").json()["requests"]) == ["declined", "withdrawn"]
 
 
-def test_staff_roles_and_trainers_join_by_invitation_and_an_approval_closes_other_open_requests():
-    """Staff and providers join a barn by its invitation; since the founder's 21n (15 Nov 2026) so does a trainer. An
-    approval still closes the person's other open requests (shown here with a rider, who may still ask)."""
-    for uid, role in (("u-sp", "service_provider"), ("u-t", "trainer")):
+def test_every_role_joins_by_invitation():
+    """21n, 11:20Z: every profile type, the ones that could ask before (owners, riders, parents) included."""
+    for uid, role in (("u-o", "horse_owner"), ("u-r", "rider"), ("u-p", "parent"), ("u-t", "trainer"),
+                      ("u-sp", "service_provider"), ("u-bo", "barn_owner")):
         person = _signup(uid, role, role_status="approved")
         refused = _client(_db(person), person).post("/api/barn-access/requests", json={"barn_id": "barn-est"})
-        assert (refused.status_code, refused.json()["detail"]) == (403, "This kind of account joins a barn by the barn's own invitation")
-    rider = _signup("u-r", "rider")
-    db = _db(rider)
-    c = _client(db, rider)
-    first = c.post("/api/barn-access/requests", json={"barn_id": "barn-est"}).json()["id"]
-    second = c.post("/api/barn-access/requests", json={"barn_id": "barn-other"}).json()["id"]
-    assert _client(db, MANAGER).post(f"/api/barn-join-requests/{first}/approve").status_code == 200
-    assert next(r for r in db.barn_join_requests.rows if r["id"] == second)["status"] == "withdrawn"
-    assert _client(db, OTHER_MANAGER).post(f"/api/barn-join-requests/{second}/approve").status_code == 409
-    assert _user(db, "u-r")["barn_id"] == "barn-est" and _user(db, "u-r")["role"] == "rider"
+        assert (refused.status_code, refused.json()["detail"]) == (403, bj.JOIN_BY_INVITATION), role
 
 
 def test_a_trainers_request_made_before_21n_cannot_be_approved_but_can_be_withdrawn():
@@ -292,12 +284,14 @@ def test_nobody_moves_while_the_shared_barn_holds_working_records():
 
 
 
-def test_only_a_trainer_is_told_barns_add_trainers_by_invitation_never_a_new_barn_owner():
-    """Review of #1479: a barn owner never could ask (20b-1 is unanswered), so their screen is unchanged."""
-    for uid, role, note in (("u-bo", "barn_owner", None), ("u-t", "trainer", bj.JOIN_BY_INVITATION)):
+def test_every_account_on_its_own_reads_the_same_invitation_words():
+    """21n, 11:20Z: the same words for every role, a new barn owner and a trainer alike (lead, 15 Nov 2026)."""
+    for uid, role in (("u-bo", "barn_owner"), ("u-t", "trainer"), ("u-o", "horse_owner"), ("u-r", "rider")):
         person = _signup(uid, role, role_status="approved")
         seen = _client(_db(person), person).get("/api/barn-access").json()
-        assert (seen["joins_by_invitation"], seen["join_by_invitation_note"]) == (True, note), role
+        assert (seen["can_request_to_join"], seen["joins_by_invitation"], seen["join_by_invitation_note"]) == (
+            False, True, bj.JOIN_BY_INVITATION), role
+    assert bj.JOIN_BY_INVITATION == "This account joins a barn by the barn's own invitation. Ask the barn to invite you by email."
 
 
 def test_a_request_made_as_a_rider_cannot_be_approved_once_the_person_is_a_trainer():
