@@ -350,8 +350,9 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
         # Only while care-instruction reviews are on, and only if the plan holds anything someone carries out.
         "staff_asked_to_review": plan["record"] and care_instruction_reviews.enabled()
         and bool(await _instructions_in(db, care_instruction_reviews, source_id)),
-        # The other plan stays and Care still holds someone there for an urgent change (urgent_change_held: current,
-        # carried, or the fallback): the merge waits for the tick (urgent_change_read).
+        # The other plan stays and an urgent change is still in play there (urgent_change_held: the current change is
+        # urgent, or someone is held for an earlier one, carried, or with none found, the fallback): the merge waits
+        # for the tick (urgent_change_read).
         "other_urgent_change": await other_urgent_change(db, plan["dup_plan"] and plan["kept_plan"], source),
     }
     stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}

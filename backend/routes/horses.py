@@ -184,10 +184,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         return current
 
     def _refuse_an_unread_urgent_change(agreed: Optional[Dict[str, Any]], body: HorseMergeIn) -> Optional[Dict[str, Any]]:
-        """The other profile's plan stays and Care still holds someone there for an urgent change: its current change is
-        urgent, or an urgent one a later change followed is still unread, or (Care's fallback) a worker is held with no
-        urgent change found, when the current change is shown (Care's urgent_change_held). The
-        merge waits for the tick (the lead, 13 Nov 2026). Returns the change read, to record on the merge."""
+        """The other profile's plan stays and an urgent change is still in play there (Care's urgent_change_held): its
+        current change is urgent, whoever has read it, or someone is still held for an earlier urgent one (carried), or
+        held with none found (Care's fallback, when the current change is shown). The merge waits for the tick (the
+        lead, 13 Nov 2026). Returns the change read, to record on the merge."""
         urgent = (agreed or {}).get("other_urgent_change")
         if urgent and body.urgent_change_read is not True:
             raise HTTPException(409, {"code": "urgent_change_unread",

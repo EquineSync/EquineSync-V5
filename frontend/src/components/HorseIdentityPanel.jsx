@@ -268,7 +268,8 @@ export function urgentChangeSentence(change) {
   // urgent false is Care's fallback: someone there is held for an urgent change, none is found, and the change shown is
   // the current routine one. Never call that one urgent. A missing field (an older server) keeps the urgent wording.
   if (change.urgent === false) {
-    return `Staff on the other profile still have an urgent care change to read. Its latest change is from ${date}: ${change.what}${why}. The plan stays on the old profile, so people working on this horse's own tasks will not be asked about it. Read the other profile's plan and make sure this horse's plan covers it before you merge.`;
+    const latest = y && m && d ? `The other profile's latest change, from ${date}, is ${change.what}${why}.` : `The other profile's latest change is ${change.what}${why}.`;
+    return `Staff on the other profile still have an urgent care change to read. ${latest} The plan stays on the old profile, so people working on this horse's own tasks will not be asked about it. Read the other profile's plan and make sure this horse's plan covers it before you merge.`;
   }
   const later = change.followed_by_later_change === true ? " A later change followed it, but staff there haven't all read the urgent one yet." : "";
   return `The other profile has an urgent care change from ${date}: ${change.what}${why}.${later} It stays on the old profile with its plan, so people working on this horse's own tasks will not be asked about it. Make sure this horse's plan covers it before you merge.`;

@@ -25,6 +25,9 @@ const humanize = (v) => FIELD_NAMES[v] || String(v || "").replace(/_/g, " ");
 const show = (v) => (v == null || v === "" ? "—" : Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v));
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13.5px]";
 
+// Visits already landed on #care-plan-changes, kept outside the component so a remount remembers (one entry per link).
+const LANDED_VISITS = new Set();
+
 export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerView = false, className = "" }) {
   const [history, setHistory] = useState(null);
   const historyRequest = useRef(0);
@@ -73,12 +76,14 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
   }, [load]);
   // The merge form links here as ?tab=care#care-plan-changes, where the other profile's urgent change is listed
   // (CareLedgerTab's #care-plan is the tab's top). The changes load after the ledger, so land on the card once they have,
-  // and only once: a reload after a save must not jump the page.
-  const landed = useRef(false);
+  // and once per visit: CareLedgerTab's own reloads (a save, a synced daily check) mount this panel again, and must not
+  // jump the page. A visit is the history entry (React Router keys each one); following the link again is a new one.
   const ready = history?.phase === "ready";
   useEffect(() => {
-    if (!ready || landed.current || window.location.hash !== "#care-plan-changes") return;
-    landed.current = true;
+    if (!ready || window.location.hash !== "#care-plan-changes") return;
+    const visit = window.history.state?.key ?? window.location.href;
+    if (LANDED_VISITS.has(visit)) return;
+    LANDED_VISITS.add(visit);
     document.getElementById("care-plan-changes")?.scrollIntoView?.({ block: "start" });
   }, [ready]);
   const fields = FIELDS[section] || [];
