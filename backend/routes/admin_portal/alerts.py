@@ -314,12 +314,15 @@ def register(router, ctx) -> None:
         # the app shows one. Two Checkout sessions of one account paid within seconds still store two plans (the
         # lead's money review of #1514, 15 Nov 2026). Read from the rows as they are, so it also lists two plans
         # stored in the same instant and plans stored before this alert existed, and it ends by itself when one plan
-        # ends. Nothing is cancelled automatically: support decides with the customer (founder's 21g).
+        # ends. Nothing is cancelled automatically: support decides with the customer (founder's 21g). The read is
+        # of the Stripe plans in force only, through an index (TWO_PLANS_QUERY). The drill-in opens the newest plan.
         if (not scoped) or "two_paid_plans_in_force" in _BILLING_ADMIN_ALERT_KEYS:
             from routes.subscriptions import accounts_with_two_plans_in_force
             for found in await accounts_with_two_plans_in_force(db):
                 alerts.append({
-                    "alert_ref": _alert_ref("two_paid_plans_in_force", [found["account_id"]]),
+                    # The plans it covers, as the other alerts name their rows: a third plan, or another pair
+                    # later, is a new alert.
+                    "alert_ref": _alert_ref("two_paid_plans_in_force", [str(row_id) for row_id in found["row_ids"]]),
                     "key": "two_paid_plans_in_force",
                     "severity": "critical",
                     "facility_id": found["account_id"], "facility_name": None,

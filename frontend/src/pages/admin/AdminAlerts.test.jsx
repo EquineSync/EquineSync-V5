@@ -36,7 +36,7 @@ test("a group of one severity shows no per-row badge", async () => {
 // The four kinds the server sends for a barn plan a move left behind (backend/core/barn_plan.py, LEFT_ALERT_KEYS).
 // Each has words of its own: an alert shown as its raw key tells support nothing.
 test.each([
-  ["barn_plan_left_barn_has_plan", /that barn had another plan when the move ran\. The buyer may be paying for both/],
+  ["barn_plan_left_barn_has_plan", /that barn had another plan when the move ran\. If this plan is billed, the buyer may be paying for both/],
   ["barn_plan_left_account_holds_another", /did not hold this plan as its current one when the move ran/],
   ["barn_plan_left_barn_has_store_plan", /that barn had a store plan of its own when the move ran/],
   ["barn_plan_left_barn_has_comp", /that barn had a comp record of its own when the move ran/],
@@ -53,6 +53,7 @@ test("a barn plan left behind is never said to be what the barn has now", async 
   api.get.mockResolvedValue({ data: { items: [{ ...row("left", "warning"), key: "barn_plan_left_barn_has_plan" }] } });
   render(<AdminAlerts />);
   const group = await screen.findByTestId("admin-alerts-group-barn_plan_left_barn_has_plan");
+  expect(within(group).getByText(/had another plan when the move ran/)).toBeInTheDocument();
   expect(within(group).queryByText(/already has another plan/)).not.toBeInTheDocument();
 });
 
@@ -62,7 +63,7 @@ test("two paid plans in force for one account are shown in words", async () => {
   render(<AdminAlerts />);
   const group = await screen.findByTestId("admin-alerts-group-two_paid_plans_in_force");
   expect(within(group).getByText(
-    "Two paid plans are in force for one account, and both may be billing. Neither is cancelled automatically: decide with the customer which to keep",
+    "Two or more paid plans are in force for one account and may all be billing. None is cancelled automatically: decide with the customer which to keep",
   )).toBeInTheDocument();
   expect(within(group).queryByText("two_paid_plans_in_force")).not.toBeInTheDocument();
 });

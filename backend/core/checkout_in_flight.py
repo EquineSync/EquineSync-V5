@@ -331,8 +331,12 @@ async def expire_others(db, get_client, *, account_ids, keep: Optional[str],
         # Every one: a session left unread here stays payable (CodeRabbit, 15 Nov 2026).
         docs = await db[COLLECTION].find({"account_id": {"$in": wanted}}).to_list(length=None)
         if isinstance(creator_account, str) and creator_account and creator_account not in wanted and tiers:
-            docs += await db[COLLECTION].find(
-                {"account_id": creator_account, "plan_tier_code": {"$in": tiers}}).to_list(length=None)
+            try:
+                docs += await db[COLLECTION].find(
+                    {"account_id": creator_account, "plan_tier_code": {"$in": tiers}}).to_list(length=None)
+            except Exception as error:
+                # This read only adds to the barn's own sessions, read above: they are still expired.
+                logger.warning("checkout: the sessions of the barn's creator could not be read (%s)", type(error).__name__)
     except Exception:
         logger.exception("checkout: the sessions remembered for %s could not be read; none was expired", wanted)
         return expired

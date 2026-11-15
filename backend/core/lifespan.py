@@ -372,6 +372,10 @@ def register_lifecycle(app, *, send_nudges):
             # explicit null, so two manual/free rows (which have no Stripe
             # subscription) collided on it. Only real Stripe ids are unique.
             await _ensure_partial_unique_stripe_subscription_index(db)
+            # The admin alert for two paid plans on one account reads the Stripe plans in force on every load
+            # (routes/subscriptions.py, TWO_PLANS_QUERY). With this it reads those rows and no others.
+            await _ensure_index_on_keys(
+                db.subscriptions, [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)])
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt

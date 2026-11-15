@@ -27,7 +27,7 @@ import httpx
 import motor.motor_asyncio
 from fastapi import FastAPI
 
-from core import barn_plan, billing_workspace, checkout_in_flight
+from core import barn_plan, billing_workspace, checkout_in_flight, lifespan
 from routes import barn_joining as B
 from routes import subscriptions as S
 from routes import subscriptions_webhook_handlers as H
@@ -63,6 +63,52 @@ def test_two_sessions_of_one_account_both_paid_store_two_plans_and_support_is_to
         found = await S.accounts_with_two_plans_in_force(w.db)
         assert _two(found) == [(FACILITY, 2)]
         assert found[0]["since"] == max(row["created_at"] for row in rows) == found[0]["latest"]
+    _scenario(check, monkeypatch)
+
+
+def test_the_read_is_of_the_stripe_plans_in_force_through_its_index(monkeypatch):
+    """Lead and independent review, 15 Nov 2026: an indexed read, not a walk of every subscription on each load of
+    the alerts. Startup makes the index the query is written for, and MongoDB answers the query through it."""
+    import inspect
+    assert S.TWO_PLANS_INDEX == [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)]
+    assert ('db.subscriptions, [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)])'
+            in inspect.getsource(lifespan))
+
+    async def check(w):
+        await lifespan._ensure_index_on_keys(w.db.subscriptions, S.TWO_PLANS_INDEX)
+        await lifespan._ensure_index_on_keys(w.db.subscriptions, S.TWO_PLANS_INDEX)      # a second start: a no-op
+        names = [name for name, info in (await w.db.subscriptions.index_information()).items()
+                 if [tuple(key) for key in info["key"]] == S.TWO_PLANS_INDEX]
+        assert len(names) == 1
+        await w.db.subscriptions.insert_many(
+            [{"id": f"free_{n}", "barn_id": f"acct_{n}", "status": "active", "plan_tier_code": "free"} for n in range(40)]
+            + [{"id": f"ended_{n}", "barn_id": f"acct_{n}", "status": "canceled", "plan_tier_code": "starter_barn",
+                "stripe_subscription_id": f"sub_ended_{n}"} for n in range(40)]
+            + [{"id": "sub_live", "barn_id": "acct_live", "status": "trialing", "plan_tier_code": "starter_barn",
+                "stripe_subscription_id": "sub_live"}])
+        plan = await w.db.subscriptions.find(S.TWO_PLANS_QUERY).explain()
+        assert "IXSCAN" in str(plan["queryPlanner"]["winningPlan"]) and "COLLSCAN" not in str(plan["queryPlanner"]["winningPlan"])
+        stats = (await w.db.command("explain", {"find": "subscriptions", "filter": S.TWO_PLANS_QUERY},
+                                    verbosity="executionStats"))["executionStats"]
+        assert (stats["nReturned"], stats["totalDocsExamined"]) == (1, 1)      # the free and the ended rows are not read
+        assert await S.accounts_with_two_plans_in_force(w.db) == []
+    _scenario(check, monkeypatch)
+
+
+def test_a_failed_creator_lookup_never_costs_the_barns_own_sessions_their_expiry(monkeypatch):
+    """Independent review, 15 Nov 2026: the lookup of the barn's creator was read inside the call that expires the
+    barn's other sessions, so its failure left them payable."""
+    async def broken(db, barn_id):
+        raise ConnectionError("barns unreadable")
+    monkeypatch.setattr(H, "_creators_own_account", broken)
+
+    async def check(w):
+        other = (await w.press(MANAGER_B, "starter_barn")).json()["session_id"]
+        assert (await _half_remembered(w, other)).deleted_count == 1
+        mine = (await w.press(MANAGER_A, "starter_barn")).json()["session_id"]
+        w.stripe.pay(mine)
+        await w.webhook(mine)
+        assert w.stripe.sessions[other]["status"] == "expired" and w.stripe.open_ones() == []
     _scenario(check, monkeypatch)
 
 
@@ -122,6 +168,7 @@ def test_support_is_shown_an_account_with_two_paid_plans_in_force(client, isolat
     assert (alert["oldest_at"], alert["newest_at"]) == ("2026-11-15T03:00:00+00:00",) * 2    # since the second
     assert alert["drill_in"]["kind"] == "subscription"
     assert "sub_two_" not in str(alert) and "cus_" not in str(alert)
+    first_ref = alert["alert_ref"]
     # What is not a second paid Stripe plan in force, each beside one that is: nothing more is listed.
     plan("sub_free", "barn_alone", 4, plan_tier_code="free")
     plan("sub_comped", "barn_alone", 5, billing_provider="comped")              # comped, though it carries a Stripe id
@@ -139,6 +186,12 @@ def test_support_is_shown_an_account_with_two_paid_plans_in_force(client, isolat
     alert = listed()[0]
     assert (alert["count"], alert["oldest_at"], alert["newest_at"]) == (
         3, "2026-11-15T03:00:00+00:00", "2026-11-15T10:00:00+00:00")
+    assert alert["alert_ref"] != first_ref                  # other plans: another alert, as its reference says
+    # A plan stored with no status is in force, as checkout reads it.
+    plan("sub_two_d", "barn_two", 11)
+    db.subscriptions.update_one({"id": "sub_two_d"}, {"$unset": {"status": ""}})
+    assert listed()[0]["count"] == 4
+    db.subscriptions.delete_one({"id": "sub_two_d"})
     # It ends by itself: down to one plan in force, nothing is listed.
     db.subscriptions.update_many({"id": {"$in": ["sub_two_a", "sub_two_c"]}}, {"$set": {"status": "canceled"}})
     assert listed() == []

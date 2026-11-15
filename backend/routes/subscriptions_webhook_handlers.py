@@ -627,10 +627,15 @@ async def process_event(db, event: dict) -> tuple[int, dict]:
                     # Also the session the barn's creator opened on their own workspace for a barn plan, before the
                     # barn existed: it is remembered there, not for the barn (the lead's money review, 15 Nov 2026).
                     from core import barn_plan
+                    try:
+                        creator_account = await _creators_own_account(db, landed.get("barn_id"))
+                    except Exception:
+                        # A failed lookup must not cost the barn's own sessions their expiry (independent review).
+                        logger.exception("billing_events: the creator of the account of event %s could not be read", event_id)
+                        creator_account = None
                     await checkout_in_flight.expire_others(
                         db, stripe_client, account_ids=[landed.get("barn_id")], keep=completed.get("id"),
-                        creator_account=await _creators_own_account(db, landed.get("barn_id")),
-                        creator_tiers=barn_plan.BARN_TIERS)
+                        creator_account=creator_account, creator_tiers=barn_plan.BARN_TIERS)
             except Exception:
                 logger.exception("billing_events: other checkouts of the account of event %s could not be expired", event_id)
     await _finalize(db, event_id, STATUS_OK, summary=_summary(event_type, *summary_parts), barn_id=barn_id)

@@ -269,10 +269,12 @@ def _same_store_plan(sub: Dict[str, Any], target: Dict[str, Any], workspace: str
 
 
 def left_now(sub: Dict[str, Any]) -> bool:
-    """Whether a row's mark is still worth showing: it carries one, it is still a barn's plan, and it can still be
-    in force. The tier and the status are read with the normalizers the move itself uses (a row with no status reads
-    as active there; a tier is compared lowercased), so a row the move would mark is a row the alert lists. Whether
-    the reason still holds (the barn still has its other plan, say) is the move's to judge, when it next runs.
+    """Whether a row's mark is still worth showing: it carries one, it is still a barn's plan, and it is in force
+    (``LEFT_LISTED``). The tier and the status are read with the normalizers the move itself uses (a row with no
+    status reads as active there; a tier is compared lowercased). The move marks more than this lists: a plan still
+    incomplete, unpaid or paused keeps its mark and is listed once it comes into force. Whether the reason still
+    holds (the barn still has its other plan, say) is the move's to judge, when it next runs. The row's provider is
+    not read: a comped plan left behind is listed too, which is why the words say "if this plan is billed".
 
     Never raises: the alerts route reads every marked row through this, and one odd row (a field of another type,
     from an import or a hand edit) must not take every alert away from support (independent reviews, 15 Nov 2026)."""
