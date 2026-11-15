@@ -35,6 +35,10 @@ WITH_REASON = frozenset({"partial", "skipped", "refused", "issue"})
 CLOCK_SKEW = timedelta(minutes=5)
 NOTICE_EVENT = "care.dose_error"
 NOTICE_CATEGORY = "medication"
+# Set on every notice whose title names only its reader's own horses (#1508). A notice written before that named every
+# horse on the task, so the bell's list shows it with the generic title instead (notifications.list_notifications).
+TITLE_SCOPED = "title_scoped"
+GENERIC_TITLE = "Medication error recorded"
 
 AMOUNT_REQUIRED = "Record the amount actually given, as a number with a unit (for example 2 g or 10 ml)."
 AMOUNT_NOT_EXPECTED = "A dose that was not given or was refused has no amount."
@@ -204,7 +208,7 @@ async def _notify(db, uid: str, *, event_id: str, barn_id: str, title: str, summ
     from core import in_app_notices  # C47: the one in-app notice writer (call time)
     await in_app_notices.update_one(db, {"_id": nid}, {"$setOnInsert": {
         "id": nid, "user_id": uid, "event_id": event_id, "event_type": NOTICE_EVENT, "category": NOTICE_CATEGORY,
-        "barn_id": barn_id, "title": title[:200], "summary": summary[:200], "link": link, "link_label": "See it",
+        "barn_id": barn_id, "title": title[:200], TITLE_SCOPED: True, "summary": summary[:200], "link": link, "link_label": "See it",
         "task_id": task_id, "subject_horse_ids": horse_ids, "occurred_at": stamp, "read_at": None,
         "created_at": stamp}}, upsert=True)
 
@@ -237,7 +241,8 @@ async def _tell(db, task: Mapping[str, Any], completion: Mapping[str, Any], user
     horses = await db.horses.find({"id": {"$in": horse_ids}, "barn_id": barn_id}, {"_id": 0}).to_list(20)
     removed = await _removed(db, horses)
     payload = task.get("payload") or {}
-    medicine = str(payload.get("med_name") or task.get("title") or "a medication")[:80]
+    # Never the task's own title: it is free text and can name horses a recipient is not told about (#1508 review).
+    medicine = str(payload.get("med_name") or "a medication")[:80]
     recorder = str(user.get("full_name") or "Barn staff")
     stamp = completion.get("server_received_at") or datetime.now(timezone.utc).isoformat()
     told: Dict[str, Optional[str]] = {}
