@@ -25,6 +25,7 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger(__name__)
 
 FIELD = "provider_brought_in"
+RECORDS = "provider_brought_in_records"   # one row per (provider, grant): "once" never depends on the capped list
 HISTORY_LIMIT = 20
 VIA_LEDGER_SHARE = "ledger_share"
 VIA_SUCCESSION = "succession"
@@ -60,10 +61,17 @@ async def record(db, *, provider_user_id: Optional[str], by_user_id: Optional[st
         if not provider:
             return False
         entry = {"via": via, "grant_id": grant_id, "by_user_id": by_user_id, "at": at}
-        # Once per grant: a replayed approval or activation records nothing twice.
-        result = await db.users.update_one({"id": provider["id"], f"{FIELD}.grant_id": {"$ne": grant_id}},
-                                           {"$push": {FIELD: {"$each": [entry], "$slice": -HISTORY_LIMIT}}})
-        return bool(getattr(result, "modified_count", 0))
+        # Once per grant, however long ago: a durable marker decides, so a replay after the account's list has
+        # dropped an old entry records nothing and pushes out nothing newer.
+        from pymongo.errors import DuplicateKeyError
+        try:
+            await db[RECORDS].insert_one({"_id": f"{provider['id']}:{grant_id}", **entry,
+                                          "provider_user_id": provider["id"]})
+        except DuplicateKeyError:
+            return False
+        await db.users.update_one({"id": provider["id"]},
+                                  {"$push": {FIELD: {"$each": [entry], "$slice": -HISTORY_LIMIT}}})
+        return True
     except Exception:  # noqa: BLE001 - best effort: the share is saved
         logger.exception("Provider brought-in record failed for %s", provider_user_id)
         return False

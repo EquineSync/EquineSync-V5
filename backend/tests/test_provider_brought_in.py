@@ -241,3 +241,19 @@ def test_the_new_fields_stay_server_side():
     shown = _user_safe({"id": VET, pbi.FIELD: [{"via": "ledger_share"}], "invited_via_grant_id": "g",
                         "invited_by_id": OWNER})
     assert pbi.FIELD not in shown and "invited_via_grant_id" not in shown
+
+
+def test_a_replay_after_the_list_drops_an_old_grant_records_nothing(isolated_app_database):
+    """The account keeps the last 20 entries; a grant that fell out of them is still recorded only once, so replaying it
+    never pushes out a newer entry (CodeRabbit on #1525)."""
+    db = isolated_app_database
+    _seed(db)
+    _provider(db, T0 - timedelta(days=5))
+    for n in range(1, pbi.HISTORY_LIMIT + 2):            # g1 .. g21: g1 falls out of the list
+        assert _run(lambda m, n=n: pbi.record(m, provider_user_id=VET, by_user_id=OWNER, via="ledger_share",
+                                              grant_id=f"g{n}", at=T0.isoformat())) is True
+    before = [e["grant_id"] for e in db.users.find_one({"id": VET})[pbi.FIELD]]
+    assert "g1" not in before and before[0] == "g2"
+    assert _run(lambda m: pbi.record(m, provider_user_id=VET, by_user_id=OWNER, via="ledger_share",
+                                     grant_id="g1", at=T0.isoformat())) is False
+    assert [e["grant_id"] for e in db.users.find_one({"id": VET})[pbi.FIELD]] == before
