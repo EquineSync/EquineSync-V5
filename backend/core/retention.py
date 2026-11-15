@@ -575,6 +575,80 @@ async def _purge_deleted_accounts(
     return stats
 
 
+# FF-48-R005, founder answer 18 (15 Nov 2026): two small per-person rider-health records outlive the account's
+# deletion, because core/rider_health.purge_for_account records its revokes through them: which readings are switched
+# on (the consent state) and the person's event counter. They go 90 days after deletion with the other per-person
+# records, the state before the counter. The consent ledger stays (LEGAL_RECORD_COLLECTIONS, seven years). Collection
+# -> the field naming the person. Every person with a state row has a counter (a state is written only after the
+# counter is taken), so the counter's ids are the candidates.
+RIDER_HEALTH_PERSON_COLLECTIONS: Dict[str, str] = {
+    "rider_health_consent_state": "subject_user_id",
+    "rider_health_consent_seq": "_id",
+}
+_RIDER_HEALTH_COUNTER = "rider_health_consent_seq"
+_RIDER_HEALTH_READINGS = ("rider_health_sessions", "rider_health_samples")
+_LOOKUP_CHUNK = 500
+
+
+async def _purge_rider_health_person_records(
+    db, *, cutoff: str, holds: List[Dict[str, Any]], apply: bool, limit: int,
+    run_id: str, actor: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Remove a deleted person's rider-health consent state and counter once the 90 days have passed.
+
+    Not while the rider-health removal is unfinished (the step still marked on the account, the account given up for
+    support, or readings still stored): core/account_lifecycle.retry_rider_health_purges then writes ledger events
+    again, and a counter started over would put them out of order. Those accounts are counted and retried on a later
+    run. Held accounts stay, as in _purge_deleted_accounts.
+    """
+    stats: Dict[str, Any] = {
+        "candidates": 0, "held": 0, "unfinished": 0, "purged": 0,
+        "rows_removed": {name: 0 for name in RIDER_HEALTH_PERSON_COLLECTIONS},
+    }
+    ids = sorted(row["_id"] for row in await db[_RIDER_HEALTH_COUNTER].find({}, {"_id": 1}).to_list(None))
+    for start in range(0, len(ids), _LOOKUP_CHUNK):
+        if stats["candidates"] >= limit:
+            break
+        users = await db.users.find(
+            {"id": {"$in": ids[start:start + _LOOKUP_CHUNK]}, "account_status": "deleted",
+             "deleted_at": {"$lte": cutoff}},
+            {"_id": 0, "id": 1, "barn_id": 1, "deleted_at": 1, "deletion_cleanup_incomplete": 1,
+             "rider_health_purge_failed_at": 1},
+        ).to_list(None)
+        for user in sorted(users, key=lambda u: u["id"]):
+            if stats["candidates"] >= limit:
+                break
+            stats["candidates"] += 1
+            uid = user["id"]
+            if hold_for(user, "users", holds):
+                stats["held"] += 1
+                continue
+            if ("rider_health" in (user.get("deletion_cleanup_incomplete") or [])
+                    or user.get("rider_health_purge_failed_at")
+                    or any([await db[name].find_one({"user_id": uid}, {"_id": 1}) for name in _RIDER_HEALTH_READINGS])):
+                stats["unfinished"] += 1
+                continue
+            removed: Dict[str, int] = {}
+            for name, field in RIDER_HEALTH_PERSON_COLLECTIONS.items():
+                if apply:
+                    res = await db[name].delete_many({field: uid})
+                    removed[name] = int(getattr(res, "deleted_count", 0) or 0)
+                else:
+                    removed[name] = await db[name].count_documents({field: uid})
+                stats["rows_removed"][name] += removed[name]
+            stats["purged"] += 1
+            if not apply:
+                continue
+            await audit.record(
+                action="retention.rider_health_person_records_purged", user=actor,
+                actor_role=None if actor else "system", barn_id=user.get("barn_id"),
+                resource_type="user", resource_id=uid,
+                metadata={"run_id": run_id, "policy_version": RETENTION_POLICY_VERSION,
+                          "deleted_at": user.get("deleted_at"), "rows_removed": removed},
+            )
+    return stats
+
+
 # FF-31-R011: an upload intent that was never confirmed leaves a row and maybe an object nobody can see. After a week
 # (the intent's link lives 15 minutes) the row and its object go. Only rows whose bytes went to the object store:
 # a protected (private recovery) row has no object here, and AI draft sources have their own workflow cleanup.
@@ -696,6 +770,10 @@ async def run_retention_job(
         db, cutoff=account_cutoff, holds=holds, apply=apply,
         limit=per_collection, run_id=run_id, actor=actor,
     )
+    rider_health_records = await _purge_rider_health_person_records(
+        db, cutoff=account_cutoff, holds=holds, apply=apply,
+        limit=per_collection, run_id=run_id, actor=actor,
+    )
 
     legal: Dict[str, Any] = {"cutoff": legal_cutoff, "collections": {}}
     for name, field in LEGAL_RECORD_COLLECTIONS.items():
@@ -734,7 +812,7 @@ async def run_retention_job(
             for key in totals:
                 totals[key] += stats.get(key, 0)
     for key in ("candidates", "held", "purged"):
-        totals[key] += accounts[key]
+        totals[key] += accounts[key] + rider_health_records[key]
 
     finished = now_utc()
     run = {
@@ -749,6 +827,7 @@ async def run_retention_job(
         "phases": {
             "soft_delete_recovery_expired": soft,
             "deleted_accounts": accounts,
+            "rider_health_person_records": rider_health_records,
             "legal_records_expired": legal,
             "clinical_records_expired": clinical,
             "abandoned_uploads": uploads,

@@ -169,3 +169,152 @@ def test_a_revoked_grant_is_kept_while_the_readings_it_authorized_are_stored():
             client.close()
             rh._indexed = False
     asyncio.run(go())
+
+
+# ---------------------------------------------------------------------------
+# Founder answer 18 (15 Nov 2026): the consent state and the counter go 90 days after the account's deletion.
+# ---------------------------------------------------------------------------
+
+def _person_db(*users):
+    """Each deleted or active person with a state row per data type and a counter; synthetic ids only."""
+    db = _DB()
+    db.seed("users", list(users))
+    for user in users:
+        db.seed(rh.CONSENT_STATE, [{"subject_user_id": user["id"], "data_type": t, "purpose": rh.PURPOSE,
+                                    "action": "revoke", "seq": 3} for t in rh.DATA_TYPES])
+        db.seed(rh.CONSENT_SEQ, [{"_id": user["id"], "seq": 3}])
+    db.seed(rh.CONSENT_EVENTS, [_event("revoke-" + u["id"], u["id"], "revoke", 100, 100) for u in users])
+    return db
+
+
+def _deleted(uid, days, **extra):
+    return {"id": uid, "account_status": "deleted", "deleted_at": _ago(days), "barn_id": "barn-1", **extra}
+
+
+def _left(db, uid):
+    return (sum(1 for r in db[rh.CONSENT_STATE].rows if r["subject_user_id"] == uid),
+            sum(1 for r in db[rh.CONSENT_SEQ].rows if r["_id"] == uid))
+
+
+def test_the_two_person_records_are_named_by_the_field_that_holds_the_person():
+    assert retention.RIDER_HEALTH_PERSON_COLLECTIONS == {rh.CONSENT_STATE: "subject_user_id", rh.CONSENT_SEQ: "_id"}
+    assert list(retention.RIDER_HEALTH_PERSON_COLLECTIONS)[-1] == rh.CONSENT_SEQ, "the counter goes last"
+    assert retention._RIDER_HEALTH_READINGS == (rh.SESSIONS, rh.SAMPLES)
+    assert rh.CONSENT_EVENTS not in retention.RIDER_HEALTH_PERSON_COLLECTIONS, "the ledger is a legal record"
+
+
+def test_the_state_and_counter_go_ninety_days_after_deletion_and_the_ledger_stays(monkeypatch, storage):
+    db = _person_db(_deleted("rider-old", 91), _deleted("rider-recent", 89),
+                    {"id": "rider-active", "account_status": "active"})
+    audit = _capture_audit(monkeypatch)
+
+    dry = asyncio.run(retention.run_retention_job(db, now=NOW, apply=False, actor=SUPER))
+    phase = dry["phases"]["rider_health_person_records"]
+    assert (phase["candidates"], phase["purged"], phase["held"], phase["unfinished"]) == (1, 1, 0, 0)
+    assert phase["rows_removed"] == {rh.CONSENT_STATE: 3, rh.CONSENT_SEQ: 1}
+    assert _left(db, "rider-old") == (3, 1), "a dry run removes nothing"
+
+    run = asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    assert run["phases"]["rider_health_person_records"]["purged"] == 1
+    assert _left(db, "rider-old") == (0, 0)
+    assert _left(db, "rider-recent") == (3, 1), "within the 90 days"
+    assert _left(db, "rider-active") == (3, 1), "an account that is not deleted"
+    assert len(db[rh.CONSENT_EVENTS].rows) == 3, "the consent ledger is kept"
+    [entry] = [a for a in audit if a["action"] == "retention.rider_health_person_records_purged"]
+    assert (entry["resource_id"], entry["metadata"]["rows_removed"]) == \
+        ("rider-old", {rh.CONSENT_STATE: 3, rh.CONSENT_SEQ: 1})
+
+    again = asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    assert again["phases"]["rider_health_person_records"]["candidates"] == 0, "nothing left to select"
+
+
+@pytest.mark.parametrize("unfinished", ["step_marked", "given_up", "readings_stored"])
+def test_they_wait_while_the_rider_health_removal_is_unfinished(monkeypatch, storage, unfinished):
+    extra = {"step_marked": {"deletion_cleanup_incomplete": ["rider_health"]},
+             "given_up": {"rider_health_purge_failed_at": _ago(95)},
+             "readings_stored": {}}[unfinished]
+    db = _person_db(_deleted("rider-open", 120, **extra))
+    if unfinished == "readings_stored":
+        db.seed(rh.SAMPLES, [{"id": "rhx_left", "user_id": "rider-open", "data_type": "heart_rate"}])
+    _capture_audit(monkeypatch)
+
+    run = asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    phase = run["phases"]["rider_health_person_records"]
+    assert (phase["unfinished"], phase["purged"]) == (1, 0)
+    assert _left(db, "rider-open") == (3, 1), "the retry still needs the counter to keep the ledger in order"
+
+    # Once the retry has finished, a later run removes them.
+    db["users"].rows[0].pop("deletion_cleanup_incomplete", None)
+    db["users"].rows[0].pop("rider_health_purge_failed_at", None)
+    db[rh.SAMPLES].rows.clear()
+    asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    assert _left(db, "rider-open") == (0, 0)
+
+
+def test_a_hold_on_the_person_keeps_them(monkeypatch, storage):
+    db = _person_db(_deleted("rider-held", 120), _deleted("rider-free", 120))
+    _capture_audit(monkeypatch)
+    asyncio.run(retention.place_legal_hold(db, reference="Notice 2026-41", reason="Regulator request about one rider",
+                                           scope={"user_id": "rider-held"}, placed_by=SUPPORT))
+    run = asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    phase = run["phases"]["rider_health_person_records"]
+    assert (phase["held"], phase["purged"]) == (1, 1)
+    assert _left(db, "rider-held") == (3, 1) and _left(db, "rider-free") == (0, 0)
+
+
+def test_with_no_rider_health_records_nothing_is_selected_or_written(monkeypatch, storage):
+    db = _DB()
+    db.seed("users", [_deleted("rider-never", 200)])
+    _capture_audit(monkeypatch)
+    run = asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    assert run["phases"]["rider_health_person_records"] == {
+        "candidates": 0, "held": 0, "unfinished": 0, "purged": 0,
+        "rows_removed": {rh.CONSENT_STATE: 0, rh.CONSENT_SEQ: 0}}
+    assert not db.written & {rh.CONSENT_STATE, rh.CONSENT_SEQ}
+
+
+def test_a_run_removes_at_most_its_limit(monkeypatch, storage):
+    db = _person_db(*[_deleted(f"rider-{i}", 100) for i in range(3)])
+    _capture_audit(monkeypatch)
+    first = asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER, limit=2))
+    assert first["phases"]["rider_health_person_records"]["purged"] == 2
+    second = asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER, limit=2))
+    assert second["phases"]["rider_health_person_records"]["purged"] == 1
+    assert all(_left(db, f"rider-{i}") == (0, 0) for i in range(3))
+
+
+@needs_mongo
+def test_after_a_real_account_purge_the_ninety_day_run_leaves_only_the_ledger():
+    from motor.motor_asyncio import AsyncIOMotorClient
+    adult = {"id": "rider-gone", "role": "rider", "minor_status": "adult", "birthdate": "1990-04-02"}
+
+    async def go():
+        client = AsyncIOMotorClient(os.environ["INPUT_RECOVERY_TEST_MONGO_URL"], serverSelectionTimeoutMS=3000)
+        db = client["es_rh_person_records_" + uuid.uuid4().hex]
+        rh._indexed = False
+        try:
+            with patch.dict("os.environ", {"AI_FEATURES": "rider_health"}):
+                await rh.record_consent(db, adult, request_id="g-" + uuid.uuid4().hex, data_type="heart_rate",
+                                        action="grant", consent_text_version=rh.CURRENT_TEXT_VERSION)
+                deleted_at = NOW - timedelta(days=91)
+                await rh.purge_for_account(db, adult["id"], at=deleted_at.isoformat())
+                await db.users.insert_one({"id": adult["id"], "account_status": "deleted",
+                                           "deleted_at": deleted_at.isoformat()})
+                events = await db[rh.CONSENT_EVENTS].count_documents({"subject_user_id": adult["id"]})
+                assert await db[rh.CONSENT_STATE].count_documents({"subject_user_id": adult["id"]}) == 3
+                assert await db[rh.CONSENT_SEQ].count_documents({"_id": adult["id"]}) == 1
+                with patch("core.audit.record", new=_noop_audit):
+                    run = await retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER)
+                assert run["phases"]["rider_health_person_records"]["purged"] == 1
+                assert await db[rh.CONSENT_STATE].count_documents({"subject_user_id": adult["id"]}) == 0
+                assert await db[rh.CONSENT_SEQ].count_documents({"_id": adult["id"]}) == 0
+                assert await db[rh.CONSENT_EVENTS].count_documents({"subject_user_id": adult["id"]}) == events
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+            rh._indexed = False
+    asyncio.run(go())
+
+
+async def _noop_audit(**_kwargs):
+    return None
