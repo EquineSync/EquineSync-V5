@@ -214,8 +214,10 @@ async def join_barn(db, *, user: Dict[str, Any], record: Dict[str, Any], invitat
     """The lead's ruling (9 Nov 2026, 21:31Z): accepting makes the owner a member of the record's barn, exactly as a
     barn's owner invitation does (routes/invites.py), so the person named can open the horse and decide. Only the
     owner role a barn's owner invitation grants, never staff or management. An account already a member of that barn
-    keeps its role and nothing changes. One still in its private workspace moves into the barn (FD-2026-10-05-47); one
-    in another barn keeps it and gains this barn as an added membership. Undoing the link leaves the membership: that
+    keeps its role and nothing changes. One still in its private workspace moves into the barn (FD-2026-10-05-47) only if
+    it is already a horse owner or has no role yet; one with any other role, or in another barn, keeps its role and
+    workspace and gains this barn as an added membership (the lead, 15 Nov 2026: an owner invitation never overwrites
+    an account's role). Undoing the link leaves the membership: that
     is the barn's to end through its member removal."""
     from core import barn_joining
     from core.account_memberships import MEMBERSHIP_COLLECTION, upsert_invite_membership
@@ -230,6 +232,10 @@ async def join_barn(db, *, user: Dict[str, Any], record: Dict[str, Any], invitat
         return {"attached": False, "barn_id": barn_id, "role": existing.get("role"), "membership_id": existing.get("id"),
                 "home_barn": False}
     grant = {"id": invitation["id"], "role": OWNER_ROLE, "invited_by_id": invitation.get("sent_by_user_id")}
+    # Moving in rewrites the account's role to the grant's (barn_joining.attach_fields_for_invite), so only an account
+    # that is already a horse owner, or has none yet, moves; a trainer, rider or provider stays as they are.
+    if private and (user.get("role") or "").strip().lower() not in ("", OWNER_ROLE):
+        private = False
     if private:
         before = {k: user.get(k) for k in ("barn_id", "role", "workspace")}
         attach = barn_joining.attach_fields_for_invite(user, grant, barn_id, now)
