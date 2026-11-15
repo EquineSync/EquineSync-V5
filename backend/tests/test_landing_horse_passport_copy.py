@@ -4,9 +4,9 @@ Rewritten 11 Nov 2026 with the page itself. The founder's direction that day:
 the landing page leads with the product and its features, states what the
 company stands for (the horse first, owners and barns reading the same record,
 the horse's story kept intact, built for real barn life), shows the product
-working, and tells the founder's story on its own page. Marketing copy is
-written against the build plan, on the assumption that everything in it is
-available.
+working, and tells the founder's story on its own page (held since 14 Nov; see
+below). Marketing copy is written against the build plan, on the assumption
+that everything in it is available.
 
 The founder's story is held (founder, 14 Nov 2026: "place founder story on hold
 until I can fully draft"). The page ships without it, and a test below keeps
@@ -96,8 +96,12 @@ def test_founder_story_is_held_until_the_founder_has_written_it():
     assert "/our-story" not in APP.read_text(encoding="utf-8")
     assert not (SRC / "pages" / "OurStory.jsx").exists()
     public = _public_copy()
-    for held in ["/our-story", "Our story", "FOUNDER_STORY", "FOUNDER_TEASER", "sight unseen", "Coggins"]:
+    for held in ["Our story", "FOUNDER_STORY", "FOUNDER_TEASER", "sight unseen", "Coggins"]:
         assert held not in public
+    # A link's target sits inside its tag, which _rendered strips, so the path
+    # is looked for in the source as written.
+    for path in (LANDING, SECTIONS, CONTENT):
+        assert "our-story" not in path.read_text(encoding="utf-8"), path.name
 
 
 def test_landing_keeps_the_signup_boundary():

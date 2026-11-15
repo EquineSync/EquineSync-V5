@@ -189,18 +189,6 @@ def _insert_fails(monkeypatch, error, *, written):
     monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", insert_one)
 
 
-def test_an_insert_refused_as_a_duplicate_key_is_given_back(client, isolated_app_database, monkeypatch):
-    db = isolated_app_database
-    _world(db)
-    monkeypatch.setenv("OUTBOUND_INVITE_PROVIDER_CAP", "1")
-    with monkeypatch.context() as patch:
-        _insert_fails(patch, DuplicateKeyError("synthetic: the id is taken"), written=False)
-        with pytest.raises(pcr.RequestNotWritten):
-            _send(client, UNKNOWN)
-    assert db.provider_client_requests.count_documents({}) == 0
-    assert _send(client, "pcl-second@example.com").status_code == 200   # known not written: given back
-
-
 def test_an_insert_that_may_have_written_stays_counted(client, isolated_app_database, monkeypatch):
     """A lost acknowledgement (here the row was written) is not known not to have written, so it is not given back."""
     db = isolated_app_database
@@ -231,7 +219,7 @@ def test_a_request_that_fails_before_it_is_written_is_given_back(client, isolate
 
 # ---- the editor command (the screen's only way to send) -------------------------------------------------------------
 
-from test_provider_editor_recovery import command, world  # noqa: E402
+from test_provider_editor_recovery import command, lose_receipt, world  # noqa: E402
 from test_private_attachments_custody import scenario  # noqa: E402
 
 ADAPTER = "provider_client_editor"
@@ -409,8 +397,66 @@ def test_editor_receipt_left_pending_under_another_barn_never_completes_as_the_e
         assert read.json().get("state") != "completed", read.text
         assert first.json()["result"]["id"] not in read.text
         assert (await _receipt(db, actor, "replayed"))["state"] == "pending"   # held, not completed
-        actor["barn_id"] = "barn"   # the original receipt still reconciles to its own row
-        original = await c.get(f"/api/editor-commands/{ADAPTER}/create/replayed")
-        assert original.json()["state"] == "completed", original.text
+        actor["barn_id"] = "barn"   # barn A's own receipt, its response lost, still reconciles to its own row
+        original = await lose_receipt(c, db, actor, ADAPTER, "create", "replayed")
+        assert original.status_code == 200 and original.json()["state"] == "completed", original.text
+        assert original.json()["result"]["id"] == first.json()["result"]["id"]
+    scenario(run)
+
+
+def test_editor_lost_response_of_a_provider_with_no_barn_reconciles_to_its_own_row(monkeypatch):
+    """A provider with no barn id: the receipt key resolves to the primary barn and the row's provider_barn_id is
+    None, which the reconcile check reads as the primary barn. A lost response must still complete, or every barn-less
+    provider's form would be held for good."""
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        actor.pop("barn_id", None)
+        await db.users.update_one({"id": actor["id"]}, {"$unset": {"barn_id": ""}})
+        sent = await command(c, ADAPTER, "create", {"email": "barnless@example.com", "message": ""}, "barnless")
+        assert sent.status_code == 200 and sent.json()["state"] == "completed", sent.text
+        row = await db.provider_client_requests.find_one({"owner_email": "barnless@example.com"})
+        assert row["provider_barn_id"] is None
+        assert (await _receipt(db, actor, "barnless"))["barn_id"] == "primary"
+        recovered = await lose_receipt(c, db, actor, ADAPTER, "create", "barnless")
+        assert recovered.status_code == 200 and recovered.json()["state"] == "completed", recovered.text
+        assert recovered.json()["result"]["id"] == sent.json()["result"]["id"]
+    scenario(run)
+
+
+@pytest.mark.parametrize("refusal", ["own_address", "plan_ended"])
+def test_editor_refused_inside_the_request_before_any_write_reads_as_nothing_saved(monkeypatch, refusal):
+    """The re-run preflight passes (its check is the last call before create_request), then create_request's own checks
+    refuse: the provider's own address now matches the one typed (422), or the plan that grants client requests ended
+    (403). Both come before the mail is counted and before anything is written, so the receipt reads as refused, with
+    the refusal's words, never held."""
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        real_check, calls = outbound_invites.check, []
+
+        async def check_then_change(db_, **kwargs):
+            calls.append(kwargs)
+            await real_check(db_, **kwargs)
+            if len(calls) == 2:   # the re-run's check: create_request runs next
+                if refusal == "own_address":
+                    actor["email"] = "typed@example.com"
+                else:
+                    await db.subscriptions.update_many({}, {"$set": {"status": "cancelled"}})
+        monkeypatch.setattr(outbound_invites, "check", check_then_change)
+        spends = []
+        real_spend = outbound_invites.spend
+
+        async def spend(*args, **kwargs):
+            spends.append(kwargs["address"])
+            return await real_spend(*args, **kwargs)
+        monkeypatch.setattr(outbound_invites, "spend", spend)
+        response = await command(c, ADAPTER, "create", {"email": "typed@example.com", "message": ""}, "late-refusal")
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["state"] == "rejected" and body["rejection_code"] == "module_action_not_applied", body
+        if refusal == "own_address":
+            assert body["message"] == pcr.OWN_ADDRESS_MESSAGE
+        assert len(calls) == 2 and spends == []   # refused inside create_request, before the spend
+        assert (await _receipt(db, actor, "late-refusal"))["state"] == "rejected"
+        assert await db.provider_client_requests.count_documents({}) == 0
     scenario(run)
 

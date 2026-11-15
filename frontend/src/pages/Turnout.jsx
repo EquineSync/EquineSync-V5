@@ -10,7 +10,7 @@ import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
 import { Link, useLocation } from "react-router-dom";
 import OwnerReadsHint from "../components/OwnerReadsHint";
 import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
-import { urgentHeldHorses } from "../lib/instructionReviews";
+import { HOLD_SENTENCE, urgentHeldHorses } from "../lib/instructionReviews";
 
 // Turnout records actual work against the existing task. These controls never
 // edit the standing group, destination, housing plan or optional-help setting.
@@ -111,7 +111,7 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
     </>}
     {needsExplanation && <>{textField("Determination", determination, setDetermination)}{textField("Action taken", action, setAction)}{textField("Reason", reason, setReason)}</>}
     <div className="mt-3"><label className="block text-sm">Additional notes (optional)<textarea className="block w-full rounded-lg border p-2 mt-1" maxLength={1500} value={note} disabled={frozen} onChange={event => setNote(event.target.value)} /></label><OwnerReadsHint horseId={noteHorse} /></div>
-    <div className="flex flex-wrap gap-2 mt-3">{held && !isException && <p role="status" className="w-full text-sm text-equine-clay" data-testid={`turnout-held-${task.id}`}>This horse's care instructions changed urgently. Review the change before saving the move; an exception can still be saved.</p>}<button type="submit" className="btn-primary min-h-[44px]" disabled={!valid || frozen || !recovery.ready || (held && !isException)}>{busy ? "Saving on this device…" : isException ? "Save exception" : "Save completed move"}</button><button type="button" className="btn-secondary min-h-[44px]" disabled={busy || scope.locked} onClick={() => recovery.guardLocalLeave(onCancel)}>Close</button></div>
+    <div className="flex flex-wrap gap-2 mt-3">{held && !isException && <p role="status" className="w-full text-sm text-equine-clay" data-testid={`turnout-held-${task.id}`}>{HOLD_SENTENCE} An exception can still be saved.</p>}<button type="submit" className="btn-primary min-h-[44px]" disabled={!valid || frozen || !recovery.ready || (held && !isException)}>{busy ? "Saving on this device…" : isException ? "Save exception" : "Save completed move"}</button><button type="button" className="btn-secondary min-h-[44px]" disabled={busy || scope.locked} onClick={() => recovery.guardLocalLeave(onCancel)}>Close</button></div>
     {pending && <div className="mt-3"><p>The original action is preserved. Check its outcome before making another record.</p><button type="button" className="btn-secondary" disabled={busy || scope.locked} onClick={check}>Check saved action</button>{retryAllowed && <button type="button" className="btn-secondary ml-2" disabled={busy || scope.locked} onClick={async () => { if (gate.current) return; gate.current = true; setBusy(true); try { await enqueueOriginal(pending); } finally { gate.current = false; setBusy(false); } }}>Retry same saved record</button>}</div>}
     {error && <p role="alert" className="mt-2">{error}</p>}
     <RecoveryStatus recovery={recovery} />

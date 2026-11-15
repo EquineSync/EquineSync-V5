@@ -67,6 +67,6 @@ Where each part stands, by the lead's ruling of 12 November:
 - The admin portal offers "Reject" only for an account under review, so an active account can be suspended from the screen but not rejected.
 - The two approval paths write different values: the review queue writes `approved`, the admin portal writes `active`, and several membership checks accept only `active`. This predates the decision.
 - Admin dashboards that count accounts under review will count only accounts held before the decision.
-- `frontend/src/pages/Landing.jsx` still says "reviewed trainer intake". The landing page is being replaced in PR #1392 and was left alone here.
+- Closed on 15 November: `frontend/src/pages/Landing.jsx` said "reviewed trainer intake" and "reviewed profile". PR #1392 merged at 00:11Z (`5f906577`) with the rebuilt landing page, which says neither.
 - Historical readiness documents (`docs/GATE_2_TRAINER_PROVIDER_PROMISE_PLAN.md`, `docs/G1_COMPLETION_PLAN.md` and the RF9 and RF10 modules) describe the review posture as it was when they were written. They were not rewritten. The RF5 module and `docs/RF5_WEB_ENROLLMENT_ACCOUNT_HEALTH.md` were brought up to date, because the readiness rubric cites them as evidence for this rule.
 - The refusal shown to a rejected account says it is "awaiting review". It said so before this decision.

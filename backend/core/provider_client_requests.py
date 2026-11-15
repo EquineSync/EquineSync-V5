@@ -131,6 +131,13 @@ NOT_WRITTEN_MESSAGE = "This request was not saved. Send it again."
 OWN_ADDRESS_MESSAGE = "That is your own address."
 
 
+class RefusedBeforeWrite(HTTPException):
+    """A refusal from create_request's own checks (the provider's plan, their own address, a pending duplicate), raised
+    before the mail is counted and before anything is written. The same status, words and headers as the refusal it
+    wraps, so the plain route answers as before; the editor reads it as nothing saved
+    (core/provider_editor_commands.register_create)."""
+
+
 class RequestNotWritten(Exception):
     """The request's insert met a duplicate key: its id was taken by an earlier row, so this request wrote nothing
     (routes/provider_client_requests.create_request has already given its mail count back). The editor reads it as

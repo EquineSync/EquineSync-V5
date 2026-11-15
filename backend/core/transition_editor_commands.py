@@ -92,6 +92,12 @@ def register_barn(router,db,get_current_user,namespace):
                 except Exception as exc:raise HTTPException(422,'Review the required transition fields.') from exc
             if action=='withdraw' and not await db.barn_join_requests.find_one({'id':body.get('request_id'),'user_id':actual['id'],'status':'pending'}):raise HTTPException(404,'Pending request unavailable.')
             if name=='barn_join_review' and body.get('confirmed') is not True:raise HTTPException(422,'Confirm this current decision.')
+            # 21n (lead, 15 Nov 2026): refused here, before the receipt is claimed, never inside the handler after it.
+            if name=='barn_join' and action=='request' and barn_scope_role(actual) not in bj.JOINABLE_ROLES:raise HTTPException(403,"This kind of account joins a barn by the barn's own invitation")
+            if name=='barn_join_review' and action=='approve':
+                pending=await db.barn_join_requests.find_one({'id':context.get('subject_id'),'barn_id':user.get('barn_id'),'status':'pending'},{'_id':0,'role':1,'user_id':1})
+                asker=await db.users.find_one({'id':(pending or {}).get('user_id')},{'_id':0,'id':1,'role':1,'workspace':1}) if pending else None
+                if pending and not bj._may_approve(pending,asker):raise HTTPException(409,bj.approve_refusal(pending,asker))
         async def execute(body,request,user,context,base,request_id,callback=callback,model=model,name=name,action=action):
             actual=await db.users.find_one({'id':user['id']},{'_id':0}) or user
             token=CURRENT.set(request_id)
