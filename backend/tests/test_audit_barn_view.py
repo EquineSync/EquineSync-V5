@@ -289,6 +289,86 @@ def test_a_reason_row_is_served_to_a_barn_reader_only_when_its_grant_is_in_their
     assert "ledger_grant.revoked" in served(PLATFORM_READERS[0])
 
 
+# ---- follow-ups to #1486 (the lead, 15 Nov 2026) -----------------------------------------------------------------------
+
+def _served_in(client, uid, role, barn):
+    headers = {"Authorization": "Bearer " + create_token(uid, role, barn), "X-Active-Barn": barn}
+    got = client.get("/api/audit-logs", headers=headers, params={"limit": 200})
+    assert got.status_code == 200, (uid, barn, got.text)
+    return {r["action"]: r for r in got.json()["items"] if r["action"] != "audit_logs.view"}
+
+
+def test_a_manager_of_two_barns_reads_the_reason_only_in_the_barn_its_grant_is_in(client, isolated_app_database,
+                                                                                 enabled):
+    """A person who manages two barns reads each barn's log in that barn: the guardian's reason in the horse's barn,
+    and nothing of it from the other barn, whose grants hold no such revoke."""
+    db = isolated_app_database
+    dorm.seed(db)
+    dorm.guardianship(db)
+    other = "au-other-barn"
+    db.barns.insert_one({"id": other, "name": "Other", "status": "active"})
+    db.users.insert_one({"id": "au-two", "barn_id": other, "role": "barn_manager", "full_name": "Two Barns",
+                         "email": "au-two@example.invalid", "email_verified": True, "account_status": "active",
+                         "role_status": "active"})
+    for barn in (other, dorm.BARN):
+        db.account_memberships.insert_one({"id": f"m-au-two-{barn}", "user_id": "au-two", "account_id": barn,
+                                           "barn_id": barn, "account_type": "facility", "role": "barn_manager",
+                                           "role_status": "active", "membership_status": "active"})
+    assert dorm.run(client)["owners_told"] >= 1
+    assert client.post(f"{dorm.MINE}/{dorm.VET}/revoke", headers=dorm.h(dorm.GUARD)).status_code == 200
+    here = _served_in(client, "au-two", "barn_manager", dorm.BARN)
+    assert here["ledger_grant.revoked"]["metadata"]["reason"] == GUARDIAN_REVOKE_REASON
+    assert "on_behalf_of" not in here["provider_dormancy.owner_revoked"]["metadata"]
+    elsewhere = _served_in(client, "au-two", "barn_manager", other)
+    assert "ledger_grant.revoked" not in elsewhere and "provider_dormancy.owner_revoked" not in elsewhere
+
+
+def test_a_grant_with_no_barn_at_revoke_time_files_by_the_fallback_and_no_barn_reader_is_served_it(
+        client, isolated_app_database, enabled):
+    """The real fallback: the minor's grant has no barn when the guardian ends the dormant vet, so core/audit.record
+    files the row under the guardian's own barn. No barn reader of that barn is served it; a platform reader is."""
+    db = isolated_app_database
+    dorm.seed(db)
+    dorm.guardianship(db)
+    _readers(db, dorm.BARN)
+    assert dorm.run(client)["owners_told"] >= 1
+    db.horse_access_grants.update_many({"horse_id": "do-h3"}, {"$unset": {"barn_id": ""}})   # before the revoke
+    assert client.post(f"{dorm.MINE}/{dorm.VET}/revoke", headers=dorm.h(dorm.GUARD)).status_code == 200
+    row = db.audit_log.find_one({"action": "ledger_grant.revoked"})
+    guardian = db.users.find_one({"id": dorm.GUARD})
+    assert row["metadata"]["reason"] == GUARDIAN_REVOKE_REASON
+    assert db.horse_access_grants.find_one({"id": row["resource_id"]}).get("barn_id") is None
+    assert row["barn_id"] == guardian["barn_id"]   # filed by the fallback, not by the grant
+    for uid in BARN_READERS:
+        assert "ledger_grant.revoked" not in _served(client, uid, guardian["barn_id"]), uid
+    for uid in PLATFORM_READERS:
+        assert _served(client, uid, guardian["barn_id"])["ledger_grant.revoked"]["metadata"]["reason"] == \
+            GUARDIAN_REVOKE_REASON, uid
+
+
+def test_the_clause_names_the_action_the_reasons_and_the_placed_grants_exactly():
+    """Dropping ``action`` or ``metadata.reason`` from the clause would leave out rows it must not touch (every
+    ledger_grant.revoked row, or any action carrying these codes): pinned exactly."""
+    import asyncio
+    from core.provider_dormancy import DORMANCY_REASONS
+
+    class Grants:
+        async def distinct(self, key, query):
+            assert key == "id" and query == {"barn_id": "barn-x", "revoke_reason": {"$in": list(DORMANCY_REASONS)}}
+            return ["g-1"]
+
+    class Db(dict):
+        def __getitem__(self, name):
+            return Grants()
+
+    clause = asyncio.run(view.reason_rows_outside_barn_clause(Db(), {"id": "m", "role": "barn_manager",
+                                                                      "barn_id": "barn-x"}))
+    assert clause == [{"action": "ledger_grant.revoked", "metadata.reason": {"$in": list(DORMANCY_REASONS)},
+                       "resource_id": {"$nin": ["g-1"]}}]
+    assert asyncio.run(view.reason_rows_outside_barn_clause(Db(), {"id": "p", "role": "admin",
+                                                                    "platform_role": "platform_admin"})) == []
+
+
 # P2 (lead, 12 Nov 2026): client-request rows written before P2 in a provider's workspace.
 
 def test_older_client_request_rows_tell_a_barn_reader_nothing_about_the_address(client, isolated_app_database):
