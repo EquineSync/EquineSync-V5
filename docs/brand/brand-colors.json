@@ -23,6 +23,20 @@
   "warning": {"name": "Warning", "hex": "#D7B67A", "use": "Attention-needed states only, named status-warning in code. Never text. Status labels use statusLabels"},
   "critical": {"name": "Critical", "hex": "#B46A6A", "use": "Serious states and health warnings. Status labels use statusLabels"}
  },
+ "extended": {
+  "about": "Approved by the founder on 15 Nov 2026: four families (Ice, Lagoon, Eucalyptus, Pearl) beside the core palette.",
+  "iceMist": {"name": "Ice Mist", "family": "Ice", "hex": "#EEF4F9", "use": "Cool light surface for cards, panels and hero areas; Deep Ice text on it in brand material (app text keeps the app text colours)"},
+  "iceSteel": {"name": "Ice Steel", "family": "Ice", "hex": "#8EADC2", "use": "Mid-tone for charts, borders and lines on dark surfaces. Not for text on light (2.35:1 on white)"},
+  "deepIce": {"name": "Deep Ice", "family": "Ice", "hex": "#3A6788", "use": "Lines and text on light in brand and marketing material: logo circuit lines, \"Sync\", headings (6.04:1 on white). App text keeps the app text colours"},
+  "midnightIce": {"name": "Midnight Ice", "family": "Ice", "hex": "#233C4D", "use": "Blue-leaning dark surface for hero sections, banners and dark logo backgrounds"},
+  "lagoonMist": {"name": "Lagoon Mist", "family": "Lagoon", "hex": "#E9F6F7", "use": "Light teal surface; Deep Lagoon text on it in brand material (app text keeps the app text colours)"},
+  "lagoon": {"name": "Lagoon", "family": "Lagoon", "hex": "#73B2B4", "use": "Teal mid-tone for charts and lines on Graphite or Navy. Not for text on light (2.39:1 on white)"},
+  "deepLagoon": {"name": "Deep Lagoon", "family": "Lagoon", "hex": "#3A6B6C", "use": "Teal for lines and text on light in brand and marketing material (6.00:1 on white), and a dark teal background for pale logos. App text keeps the app text colours"},
+  "eucalyptusMist": {"name": "Eucalyptus Mist", "family": "Eucalyptus", "hex": "#EAF5F0", "use": "Light green surface; Deep Eucalyptus text on it in brand material (app text keeps the app text colours). Marketing and illustration: in the app, green means done"},
+  "deepEucalyptus": {"name": "Deep Eucalyptus", "family": "Eucalyptus", "hex": "#446B59", "use": "Green for lines and text on light in brand and marketing material (6.01:1 on white), and a dark green background for pale logos. Not for app status or app text"},
+  "pearl": {"name": "Pearl", "family": "Pearl", "hex": "#F6F3F1", "use": "Warm light surface, a softer alternative to Frost White"},
+  "stone": {"name": "Stone", "family": "Pearl", "hex": "#AEA6A0", "use": "Warm mid-tone for dividers and borders. Not for text (2.39:1 on white)"}
+ },
  "statusLabels": {
   "urgent": {"fill": "#9E2B3A", "text": "#FFFFFF", "marker": "Warning triangle"},
   "warning": {"fill": "#F1ECF8", "edge": "#6B4FA0", "text": "#4A2C82", "marker": "Dot"},
@@ -37,7 +51,9 @@
   "about": "Colours from the guide. The guide gives no direction; angle 180 (first colour at the top) is the direction the brand kit draws them in.",
   "sidebar": {"name": "Sidebar", "from": "#232734", "to": "#2E3550", "angle": 180, "use": "Sidebar background, hero panels, premium cards, banners, launch screen"},
   "frost": {"name": "Frost", "from": "#F7F8FA", "to": "#ECEFF4", "angle": 180, "use": "Dashboard surfaces, cards, modals"},
-  "lilacAtmosphere": {"name": "Lilac Atmosphere", "from": "#D8D2E3", "to": "#E8E3EF", "angle": 180, "use": "Premium highlights, onboarding, empty states"}
+  "lilacAtmosphere": {"name": "Lilac Atmosphere", "from": "#D8D2E3", "to": "#E8E3EF", "angle": 180, "use": "Premium highlights, onboarding, empty states"},
+  "iceAtmosphere": {"name": "Ice Atmosphere", "from": "#DCEAF4", "to": "#EEF4F9", "angle": 180, "use": "Light hero areas, onboarding, cool empty states"},
+  "midnightIce": {"name": "Midnight Ice", "from": "#232734", "to": "#233C4D", "angle": 180, "use": "A cooler alternative to Sidebar for heroes and banners"}
  },
  "logo": {
   "deepLilac": {"hex": "#6E5A99", "use": "Circuit lines and \"Sync\" on light backgrounds (founder, 11 Nov 2026: \"Darken yes\")"},

@@ -624,6 +624,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return {"access": "provider", "can_pay": False}
         return await ppd.provider_invoice_access(db, user, invoice)
 
+    async def _unpaid_owner_pays_only(user, access: Dict[str, Any]) -> None:
+        """Founder 21h (lead, 15 Nov 2026): an owner who has not paid EquineSync reaches a provider bill only to pay it,
+        so the owner's read-only view of a bill someone else pays answers as the payment gate does."""
+        if access.get("can_pay"):
+            return
+        from core import paywall_gate
+        if await paywall_gate.payment_required(db, user):
+            raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
+
     # ---------------- recurring invoices (FD-2026-09-28-38 item 5) ----------------
 
     async def _recurring_gate(user, request: Request, resource_id: Optional[str] = None):
@@ -914,8 +923,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         scope = barn_filter(user, {"id": invoice_id})
         if ppd.enabled():
             invoice = await db.provider_invoices.find_one(scope, {"_id": 0})
-            if not await _invoice_access(user, invoice):
+            access = await _invoice_access(user, invoice)
+            if not access:
                 raise HTTPException(404, "Invoice not found")
+            await _unpaid_owner_pays_only(user, access)
         else:
             invoice = await db.provider_invoices.find_one(scope, {"_id": 0, "owner_id": 1, "provider_user_id": 1, "provider_name": 1, "branding": 1})
             if not invoice or user.get("id") not in (invoice.get("owner_id"), invoice.get("provider_user_id")):
@@ -955,8 +966,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         scope = barn_filter(user, {"id": invoice_id})
         invoice = await db.provider_invoices.find_one(scope, {"_id": 0})
         if ppd.enabled():
-            if not await _invoice_access(user, invoice):
+            access = await _invoice_access(user, invoice)
+            if not access:
                 raise HTTPException(404, "Invoice not found")
+            await _unpaid_owner_pays_only(user, access)
         elif not invoice or user.get("id") not in (invoice.get("owner_id"), invoice.get("provider_user_id")):
             raise HTTPException(404, "Invoice not found")
         from core.billing_projection import project_provider_invoice
