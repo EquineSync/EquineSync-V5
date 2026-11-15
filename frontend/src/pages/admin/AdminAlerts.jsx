@@ -18,6 +18,7 @@ const ALERT_LABEL = {
   denied_admin_access_pattern: "Denied admin access spike",
   rider_health_purge_failed: "Rider health purge failed (deleted account)",
   deleted_owner_payment: "A deleted account's plan needs support",
+  gmail_held_revoke_failed: "Gmail access not ended (deleted account under a legal hold)",
 };
 
 const formatTs = (iso) => {

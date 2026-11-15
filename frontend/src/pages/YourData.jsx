@@ -84,6 +84,9 @@ function DeleteCard() {
   const [acknowledged, setAcknowledged] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState(null);
+  // 21f: what the server said about a refusal that already changed something (a plan cancelled before a hold was
+  // found), kept above the page's blocked message after the check is read again.
+  const [notice, setNotice] = useState(null);
   const busy = useRef(false);
 
   const load = useCallback(async () => {
@@ -114,8 +117,17 @@ function DeleteCard() {
     try {
       await api.post("/account/delete", { confirm: true, acknowledge_store_subscription: stores.length > 0 && acknowledged });
     } catch (err) {
-      setError({ code: detailOf(err)?.code, message: messageOf(err, "Your account could not be deleted. Please try again or contact support.") });
       busy.current = false; setDeleting(false);
+      if (detailOf(err)?.code === "account_deletion_unavailable") {
+        // 21f: read the check again, so the page shows why in place of the form and a retry sends nothing more. When
+        // a plan was already cancelled, the server's own words (no refund) stay on the page (review of #1492).
+        setError(null); setTyped("");
+        const next = detailOf(err)?.plans_cancelled ? messageOf(err, null) : null;
+        setNotice((kept) => next ?? kept);   // the no-refund words stay once shown (review of #1492)
+        load();
+        return;
+      }
+      setError({ code: detailOf(err)?.code, message: messageOf(err, "Your account could not be deleted. Please try again or contact support.") });
       return;
     }
     // The account is gone and its sessions are revoked: sign out on this device, and clear it here even if the
@@ -189,6 +201,7 @@ function DeleteCard() {
   return (
     <Card className="mt-6 !border-equine-clay/30" data-testid="your-data-delete-card">
       <h2 className="font-display text-2xl">Delete account</h2>
+      {notice && <p role="alert" className="mt-2 text-sm text-equine-clay" data-testid="your-data-delete-notice">{notice}</p>}
       {body}
     </Card>
   );

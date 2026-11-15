@@ -73,6 +73,9 @@ class _Cursor:
         self.rows = rows
         self.projection = projection
 
+    def sort(self, *args, **kwargs):
+        return self
+
     async def to_list(self, limit):
         return [_project(row, self.projection) for row in self.rows[:limit]]
 
@@ -144,6 +147,7 @@ class _FakeDB:
         self.recurring_orders = _Collection([])
         self.report_settings = _Collection([])   # FF-37-R002: exported and deleted with the account
         self.safeguarding_reports = _Collection([])   # C48: the export hides a case's rows from its parties
+        self.legal_holds = _Collection([])   # 21f: every deletion reads the active holds first
 
     def __getitem__(self, name):
         return getattr(self, name)
