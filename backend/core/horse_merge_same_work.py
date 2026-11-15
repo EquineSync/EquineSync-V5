@@ -1,0 +1,205 @@
+"""core/horse_merge_same_work.py — 21k: after a merge the work stays live and nothing is doubled.
+
+The founder (15 Nov 2026): "21k move, no doubles". The lead's rulings the same day, behind
+``HLC_FEATURES=merge_moves_records``:
+
+- **What a pair is.** Recurring work (task templates) and one-off open tasks, each against the kept horse's own.
+  Feed ignores the title, which names the horse (core/feed_schedule.task_template_doc): a pair is the same meal.
+  Other work is the same category and the same title after trimming and case-folding. A task made by a template
+  follows its template, so only tasks with no template are paired, on the same slot.
+- **When a pair is the same.** Everything else equal too: for a template the recurrence, the time on the barn's clock
+  (task_engine._expand_rrule reads ``dtstart`` that way), the window, the assignee, the description and the payload
+  (the ration, for feed, with supplements compared as a set); for a task the slot, window, assignee, note and payload.
+- **What ends.** A same pair whose rows are each on their own horse only, both in the kept horse's barn, both still
+  open (a template active, a task scheduled, not started) and neither care-bound. The merged profile's copy ends where
+  it is; the kept horse's stays live. Anything else moves as today and is listed for a person ("check").
+- **How it ends.** As a template's delete does (task_engine.delete_template): a task is cancelled, a template paused
+  and its open future instances cancelled, each with ``cancel_reason`` "merged_duplicate" and ``duplicate_of``.
+- **Reads.** Only the fields matching needs (``READS``). The journal holds ids and changed fields, never text, and
+  nothing here logs a row. A title reaches the preview only where the merging person reads both rows (barn staff, no
+  horse on either row fenced from them, core/horse_scope.fenced_horse_ids); otherwise the preview says only its time.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+REASON = "merged_duplicate"
+CARE_MARKER = "care_instruction_binding_id"   # core/care_instruction_versions.MARKER: a care-bound template or task
+OPEN_TASK = ("scheduled", "in_progress")
+INSTANCES_MAX = 2000   # a template's open future instances ended with it in one transaction; more is left for a person
+_COMMON = ("_id", "id", "barn_id", "category", "title", "linked_horse_ids", CARE_MARKER)
+READS: Dict[str, Tuple[str, ...]] = {
+    "task_templates": (*_COMMON, "feed_horse_id", "active", "rrule", "dtstart", "window_minutes_before",
+                       "window_minutes_after", "default_assignee_user_id", "default_assignee_role", "description",
+                       "payload_defaults"),
+    "tasks": (*_COMMON, "template_id", "status", "scheduled_at", "window_start", "window_end", "assignee_user_id",
+              "assignee_role", "notes", "payload"),
+}
+
+
+def projection(collection: str) -> Dict[str, int]:
+    return {field: 1 for field in READS[collection]}
+
+
+def _fold(value: Any) -> str:
+    return str(value or "").strip().casefold()
+
+
+def _supplements(value: Any) -> List[str]:
+    parts = value if isinstance(value, list) else str(value or "").split(",")
+    return sorted({_fold(part) for part in parts} - {""})
+
+
+def _payload(row: Dict[str, Any], field: str) -> Dict[str, Any]:
+    payload = row.get(field)
+    payload = dict(payload) if isinstance(payload, dict) else {}
+    if "supplements" in payload:
+        payload["supplements"] = _supplements(payload["supplements"])
+    return payload
+
+
+def _is_feed(row: Dict[str, Any], field: str) -> bool:
+    payload = row.get(field)
+    return row.get("category") == "feed" and isinstance(payload, dict) and bool(payload.get("meal"))
+
+
+def _parse(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def clock_time(row: Dict[str, Any], zone: Any) -> Optional[str]:
+    """A template's time on the barn's clock ("HH:MM"), as materialising reads its dtstart; None if unreadable."""
+    start = _parse(row.get("dtstart"))
+    if start is None or zone is None:
+        return None
+    return start.astimezone(zone).strftime("%H:%M")
+
+
+def _pair_key(collection: str, row: Dict[str, Any]) -> Optional[Tuple[Any, ...]]:
+    field = "payload_defaults" if collection == "task_templates" else "payload"
+    head = ("feed", _fold(row[field]["meal"])) if _is_feed(row, field) else (row.get("category"), _fold(row.get("title")))
+    if collection == "tasks":
+        slot = _parse(row.get("scheduled_at"))
+        return (*head, slot) if slot is not None else None
+    return head
+
+
+def _same_key(collection: str, row: Dict[str, Any], zone: Any) -> Tuple[Any, ...]:
+    if collection == "task_templates":
+        return (row.get("rrule"), clock_time(row, zone), row.get("window_minutes_before"), row.get("window_minutes_after"),
+                row.get("default_assignee_user_id"), row.get("default_assignee_role"), row.get("description"),
+                _payload(row, "payload_defaults"))
+    return (_parse(row.get("window_start")), _parse(row.get("window_end")), row.get("assignee_user_id"),
+            row.get("assignee_role"), row.get("notes"), _payload(row, "payload"))
+
+
+def classify(collection: str, dup: Dict[str, Any], kept: Dict[str, Any], *, zone: Any, barn_id: str, source: str,
+             target: str) -> Optional[str]:
+    """None when the two rows are not a pair at all; "same" when the merged profile's copy ends; otherwise why the
+    pair is only listed: "care_bound", "shared", "other_barn", "started", "differs" (first that applies)."""
+    if collection == "tasks" and (dup.get("template_id") or kept.get("template_id")):
+        return None   # a template's task follows its template
+    key = _pair_key(collection, dup)
+    if key is None or key != _pair_key(collection, kept):
+        return None
+    if CARE_MARKER in dup or CARE_MARKER in kept:
+        return "care_bound"
+    if dup.get("linked_horse_ids") != [source] or kept.get("linked_horse_ids") != [target]:
+        return "shared"
+    if dup.get("barn_id") != barn_id or kept.get("barn_id") != barn_id:
+        return "other_barn"
+    if collection == "tasks" and (dup.get("status"), kept.get("status")) != ("scheduled", "scheduled"):
+        return "started"
+    if collection == "task_templates" and clock_time(dup, zone) is None:
+        return "differs"   # its time can't be read, so it can't be shown to be the same
+    if _same_key(collection, dup, zone) != _same_key(collection, kept, zone):
+        return "differs"
+    return "same"
+
+
+def open_query(collection: str, horse_id: str) -> Dict[str, Any]:
+    """The live work a horse has, in any barn: an active template, an open task with no template."""
+    if collection == "task_templates":
+        return {"linked_horse_ids": horse_id, "active": {"$ne": False}}
+    return {"linked_horse_ids": horse_id, "status": {"$in": list(OPEN_TASK)}, "template_id": {"$in": [None]}}
+
+
+def best(collection: str, dup: Dict[str, Any], candidates: List[Dict[str, Any]], **context) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+    """The verdict on this row against the kept horse's work: "same" with the row it doubles, else the first reason it
+    is listed, else (None, None). Candidates are taken in id order, so the answer doesn't depend on read order."""
+    listed: Tuple[Optional[str], Optional[Dict[str, Any]]] = (None, None)
+    for kept in sorted(candidates, key=lambda row: str(row.get("id"))):
+        verdict = classify(collection, dup, kept, **context)
+        if verdict == "same":
+            return verdict, kept
+        if verdict and listed[0] is None:
+            listed = (verdict, kept)
+    return listed
+
+
+async def kept_work(db, collection: str, target: str, session=None, not_ids: Optional[List[Any]] = None) -> List[Dict[str, Any]]:
+    query = open_query(collection, target)
+    if not_ids:
+        query["_id"] = {"$nin": not_ids}
+    return await db[collection].find(query, projection(collection), session=session).to_list(5000)
+
+
+async def future_instances(db, template: Dict[str, Any], now: datetime, session=None) -> List[Dict[str, Any]]:
+    """A template's open future instances: scheduled, after now. Never a started, finished or skipped one."""
+    rows = await db.tasks.find({"barn_id": template.get("barn_id"), "template_id": template.get("id"), "status": "scheduled"},
+                               {"_id": 1, "id": 1, "status": 1, "scheduled_at": 1}, session=session).to_list(INSTANCES_MAX + 1)
+    return [row for row in rows if (_parse(row.get("scheduled_at")) or now) > now]
+
+
+def ending_changes(collection: str, row: Dict[str, Any], kept_id: Any) -> List[Dict[str, Any]]:
+    if collection == "task_templates":
+        return [{"path": "active", "before": row.get("active", True), "after": False},
+                {"path": "duplicate_of", "before": None, "after": kept_id}]
+    return [{"path": "status", "before": row.get("status"), "after": "cancelled"},
+            {"path": "cancel_reason", "before": None, "after": REASON},
+            {"path": "duplicate_of", "before": None, "after": kept_id}]
+
+
+def _visible(user: Optional[Dict[str, Any]], fenced: set, *rows: Dict[str, Any]) -> bool:
+    from core import barn_scope
+    if not user or not barn_scope.is_barn_staff(user):
+        return False
+    return not any(set(row.get("linked_horse_ids") or []) & fenced for row in rows)
+
+
+async def preview(db, *, barn_id: str, source: str, target: str, user: Optional[Dict[str, Any]], zone: Any) -> Dict[str, Any]:
+    """The preview's ``same_work``: what will end as an exact double, the pairs to check, and the older feed tasks that
+    move as they are (counted, never matched). Inside the preview's version, so a double that appears or goes since
+    makes the merge ask again."""
+    from core.horse_scope import fenced_horse_ids
+    fenced = set(await fenced_horse_ids(db, user)) if user else set()
+    will_end: List[Dict[str, Any]] = []
+    check: List[Dict[str, Any]] = []
+    context = {"zone": zone, "barn_id": barn_id, "source": source, "target": target}
+    for collection in ("task_templates", "tasks"):
+        candidates = await kept_work(db, collection, target)
+        mine = {**open_query(collection, source), "barn_id": barn_id}
+        for dup in await db[collection].find(mine, projection(collection)).to_list(5000):
+            verdict, kept = best(collection, dup, candidates, **context)
+            if verdict is None:
+                continue
+            item: Dict[str, Any] = {"kind": "recurring" if collection == "task_templates" else "task",
+                                    "title": dup.get("title") if _visible(user, fenced, dup, kept) else None}
+            if collection == "task_templates":
+                item.update({"time": clock_time(dup, zone), "rrule": dup.get("rrule")})
+            else:
+                item["at"] = dup.get("scheduled_at")
+            if verdict == "same":   # no count of its instances: the version must not change as time passes
+                will_end.append(item)
+            else:
+                check.append({**item, "why": verdict})
+    order = lambda item: (item["kind"], str(item.get("time") or item.get("at") or ""), str(item.get("title") or ""))  # noqa: E731
+    older = await db.feed_tasks.count_documents({"barn_id": barn_id, "horse_id": source, "completed": {"$ne": True}})
+    return {"will_end": sorted(will_end, key=order), "check": sorted(check, key=order), "older_feed_tasks": older}

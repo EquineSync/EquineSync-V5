@@ -312,7 +312,7 @@ def unit_query(collection: str, barn_id: str, horse_id: str, not_ids: Optional[L
     return query
 
 
-async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, Any]:
+async def build(db, *, target: Dict[str, Any], source: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     from core.horse_owner_needed import owners_to_copy
     barn_id, source_id, target_id = target.get("barn_id"), source["id"], target["id"]
     moves: Dict[str, int] = {}
@@ -357,7 +357,11 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
                                           {"_id": 0, "horse_id": 1, "name": 1}).to_list(200)
     named = {h: {str(m.get("name") or "").strip().lower() for m in medicines if m.get("horse_id") == h} for h in (source_id, target_id)}
     flagged = sorted((named[source_id] & named[target_id]) - {""})
-    picture = {"moves": moves, "refused": refused, "kept_as_they_are": kept_as_they_are,
+    # 21k: exact doubles end on this side, near ones are listed (horse_merge_same_work); titles only where the person reads both.
+    from core import horse_merge_same_work as same_work
+    same = await same_work.preview(db, barn_id=barn_id, source=source_id, target=target_id, user=user,
+                                   zone=await barn_zone_or_none(db, barn_id))
+    picture = {"moves": moves, "refused": refused, "kept_as_they_are": kept_as_they_are, "same_work": same,
                **care_plan, "stays": stays, "running_money": running,
                "differences": differences, "same_medications": flagged, "owner_comes_across": bool(owners_to_copy(target, source))}
     return {**picture, "name_only_note": "Older records that hold only a typed name stay as they are.",

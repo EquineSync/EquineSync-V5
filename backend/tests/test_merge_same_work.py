@@ -306,14 +306,12 @@ def test_titles_are_shown_only_where_the_merging_person_reads_both_rows(client, 
     db.task_templates.insert_many([_tpl("kept", "h_main", linked_horse_ids=["h_main"]),
                                    _tpl("dup", "h_dup", linked_horse_ids=["h_dup"])])
     assert _preview(client)["same_work"]["will_end"][0]["title"] == "Turn out to the big field"
-    db.task_templates.update_one({"id": "dup"}, {"$set": {"category": "feed", "feed_horse_id": "h_dup",
-                                                          "payload_defaults": {"meal": "pm"}}})
-    db.task_templates.update_one({"id": "kept"}, {"$set": {"category": "feed", "feed_horse_id": "h_main",
-                                                           "payload_defaults": {"meal": "pm"}}})
-    db.horses.update_one({"id": "h_main"}, {"$set": {"removed_custodian_user_ids": ["k21_admin"]}})
-    shown = _preview(client)["same_work"]["will_end"]
+    # Shared with a horse whose owner removed the merging person (FD-27): listed, and its title is not theirs to read.
+    db.task_templates.update_one({"id": "dup"}, {"$set": {"linked_horse_ids": ["h_dup", "h_other"]}})
+    db.horses.update_one({"id": "h_other"}, {"$set": {"removed_custodian_user_ids": ["k21_admin"]}})
+    shown = _preview(client)["same_work"]["check"]
     assert shown and shown[0]["title"] is None   # "a recurring task you can't see", with its time
-    assert shown[0]["time"] == "08:00"
+    assert (shown[0]["time"], shown[0]["why"]) == ("08:00", "shared")
 
 
 def test_a_double_appearing_after_the_preview_makes_it_stale(client, isolated_app_database):
@@ -341,7 +339,7 @@ def test_restoring_what_a_merge_ended_reopens_it_and_a_second_restore_does_nothi
     _finish(client, merge_id)
     assert db.tasks.find_one({"id": "one_dup"})["status"] == "cancelled"
     first = _restore(db, merge_id)
-    assert first == {"restored": 2, "skipped": 0}
+    assert first == {"restored": 3, "skipped": 0}   # the template, its instance and the one-off task
     dup = db.task_templates.find_one({"id": "dup"})
     assert dup["active"] is True and "duplicate_of" not in dup
     for tid in ("i_future", "one_dup"):

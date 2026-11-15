@@ -8,9 +8,13 @@ writes a run, and this job moves the records afterwards:
   expired, so it finishes with nobody watching.
 - **Recorded.** Each moved row writes a journal row in its own small transaction: the exact place changed, down to the list
   position, and the id it replaced. That is what undo replays. Only the horse reference changes.
-- **Reference fields only.** Outside lessons and training sessions (whose times and horse the checks read), a move reads
+- **Reference fields only.** Outside lessons and training sessions (whose times and horse the checks read), and tasks
+  and task templates (which 21k matches against the kept horse's own work, horse_merge_same_work.READS), a move reads
   nothing but the fields the registry names, so the text of a record (a staff note, a roster entry's need) is never
-  read, journalled or shown.
+  read, journalled or shown. What 21k reads it only compares: the journal holds ids and changed fields, never text.
+- **An exact double ends, never moves** (21k, horse_merge_same_work): the merged profile's copy is cancelled or paused
+  where it is, with ``duplicate_of``, journalled "ended" with the instances it cancelled, so ``restore_ended`` can
+  reopen them. Anything short of exact moves as today, for the preview to list.
 - **A lesson is a booking on the kept horse.** It bumps that horse's fence like any other booking, so one made at the same
   moment conflicts and retries instead of landing beside it unseen.
 - **Generators first.** Templates and schedules move before anything else, so no new rows land on the duplicate.
@@ -37,6 +41,7 @@ from pymongo.write_concern import WriteConcern
 
 from core import horse_merge_preview as preview
 from core import horse_merge_registry as registry
+from core import horse_merge_same_work as same_work
 
 logger = logging.getLogger("equinesync.horse_merge_run")
 COLLECTION, ITEMS = "horse_merge_runs", "horse_merge_move_items"
@@ -69,7 +74,7 @@ def new_run(*, merge: Dict[str, Any], user: Dict[str, Any], target: Dict[str, An
 def public(run: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not run:
         return None
-    return {k: run.get(k) for k in ("id", "state", "moved", "left", "target_horse_id", "source_horse_id", "created_at", "finished_at")}
+    return {k: run.get(k) for k in ("id", "state", "moved", "left", "ended", "target_horse_id", "source_horse_id", "created_at", "finished_at")}
 
 
 class _Stays(Exception):
@@ -220,9 +225,14 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
     source, target = run["source_horse_id"], run["target_horse_id"]
     entry = {"merge_id": run["merge_id"], "barn_id": run["barn_id"], "collection": collection, "row_id": row_id}
     moved, closed = [False], [None]
-    reads = None if collection in ("lessons", "training") else {field.replace("[]", ""): 1 for field in fields}   # the checks read the whole booking
-    ahead = registry.MOVE_SCOPES.get(collection, {}).get("ahead")
     zone = None
+    reads = None if collection in ("lessons", "training") else {field.replace("[]", ""): 1 for field in fields}   # the checks read the whole booking
+    matching = collection in same_work.READS   # 21k: tasks and templates are compared with the kept horse's work
+    if matching:
+        reads = {**reads, **same_work.projection(collection)}
+        zone = await preview.barn_zone_or_none(db, run["barn_id"])
+        taken = await _moved_ids(db, run, collection)   # rows this merge brought across are not the kept horse's own
+    ahead = registry.MOVE_SCOPES.get(collection, {}).get("ahead")
     if ahead:
         zone = await preview.barn_zone_or_none(db, run["barn_id"])
     keyed = registry.KEYED_BY_HORSE.get(collection)
@@ -244,6 +254,9 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
                 raise _Stays("its date couldn't be read")
             if start <= _now():
                 return
+        if matching and await _end_if_doubled(db, run, collection, row, zone, taken, entry, session):
+            moved[0] = True   # progress for the pass; the journal counts it as ended, not moved
+            return
         changes = rewrite_row(row, fields, source, target)
         if not changes:
             raise _Stays("its reference to the horse couldn't be read")
@@ -294,6 +307,81 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
     except DuplicateKeyError:
         pass   # another worker recorded it first
     return False
+
+
+async def _end_if_doubled(db, run: Dict[str, Any], collection: str, row: Dict[str, Any], zone: Any, taken: List[Any],
+                          entry: Dict[str, Any], session) -> bool:
+    """21k: end this row where it is when the kept horse already has the same work (horse_merge_same_work.classify),
+    in the move's own transaction, journalled "ended". False: it isn't an exact double, so it moves as today."""
+    if collection == "task_templates" and row.get("active") is False:
+        return False   # a paused template does no work, so there is nothing to double
+    candidates = await same_work.kept_work(db, collection, run["target_horse_id"], session=session, not_ids=taken)
+    verdict, kept = same_work.best(collection, row, candidates, zone=zone, barn_id=run["barn_id"],
+                                   source=run["source_horse_id"], target=run["target_horse_id"])
+    if verdict != "same":
+        return False
+    now = _now()
+    changes = same_work.ending_changes(collection, row, kept.get("id"))
+    stamp = {"updated_at": now.isoformat()}
+    if collection == "task_templates":
+        written = await db.task_templates.update_one({"_id": row["_id"], "active": {"$ne": False}},
+                                                     {"$set": {"active": False, "duplicate_of": kept.get("id"), **stamp}}, session=session)
+        instances = await same_work.future_instances(db, row, now, session=session)
+        if len(instances) > same_work.INSTANCES_MAX:
+            raise _Stays("it has too many open tasks to end in one step; a person ends it")
+        if instances:
+            ended = await db.tasks.update_many(
+                {"_id": {"$in": [i["_id"] for i in instances]}, "status": "scheduled"},
+                {"$set": {"status": "cancelled", "cancel_reason": same_work.REASON, "duplicate_of": kept.get("id"), **stamp}},
+                session=session)
+            if ended.matched_count != len(instances):
+                raise _Stays("its open tasks changed while it was ending")
+        cancelled = [{"id": i.get("id"), "before": i.get("status")} for i in instances]
+    else:
+        written = await db.tasks.update_one(
+            {"_id": row["_id"], "status": "scheduled"},
+            {"$set": {"status": "cancelled", "cancel_reason": same_work.REASON, "duplicate_of": kept.get("id"), **stamp}},
+            session=session)
+        cancelled = []
+    if written.matched_count != 1:
+        raise _Stays("it changed while it was ending")
+    await db[ITEMS].insert_one({**entry, "id": uuid.uuid4().hex, "state": "ended", "at": now.isoformat(),
+                                "changes": changes, "cancelled": cancelled}, session=session)
+    return True
+
+
+async def restore_ended(db, merge_id: str) -> Dict[str, int]:
+    """Reopen what this merge ended as doubles (21k), from its journal: a template active again, with its instances
+    still in the future and still ended by this merge; a task likewise. A row changed since (another cancel, a time
+    passed) is skipped, never overwritten. Each journal entry is restored once: a second call does nothing."""
+    restored = skipped = 0
+    now = _now()
+    for entry in await db[ITEMS].find({"merge_id": merge_id, "state": "ended", "restored_at": None}, {"_id": 0}).to_list(None):
+        claimed = await db[ITEMS].update_one({"id": entry["id"], "restored_at": None}, {"$set": {"restored_at": now.isoformat()}})
+        if claimed.modified_count != 1:
+            continue   # another call restored it
+        kept_id = next((c["after"] for c in entry["changes"] if c["path"] == "duplicate_of"), None)
+        ours = {"duplicate_of": kept_id}
+        if entry["collection"] == "task_templates":
+            back = await db.task_templates.update_one({"_id": entry["row_id"], "active": False, **ours},
+                                                      {"$set": {"active": True, "updated_at": now.isoformat()}, "$unset": {"duplicate_of": ""}})
+            restored, skipped = restored + back.modified_count, skipped + (1 - back.modified_count)
+            tasks = [(i["id"], i["before"]) for i in entry.get("cancelled") or []]
+        else:
+            row = await db.tasks.find_one({"_id": entry["row_id"]}, {"_id": 0, "id": 1})
+            before = next((c["before"] for c in entry["changes"] if c["path"] == "status"), "scheduled")
+            tasks = [((row or {}).get("id"), before)]
+        for task_id, before in tasks:
+            row = await db.tasks.find_one({"id": task_id, "status": "cancelled", "cancel_reason": same_work.REASON, **ours},
+                                          {"_id": 1, "scheduled_at": 1}) if task_id else None
+            if not row or (same_work._parse(row.get("scheduled_at")) or now) <= now:
+                skipped += 1
+                continue
+            back = await db.tasks.update_one({"_id": row["_id"], "status": "cancelled", "cancel_reason": same_work.REASON},
+                                             {"$set": {"status": before, "updated_at": now.isoformat()},
+                                              "$unset": {"cancel_reason": "", "duplicate_of": ""}})
+            restored, skipped = restored + back.modified_count, skipped + (1 - back.modified_count)
+    return {"restored": restored, "skipped": skipped}
 
 
 async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[int, int]:
@@ -475,6 +563,11 @@ async def _left_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
     return [row["row_id"] for row in rows]
 
 
+async def _ended_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
+    rows = await db[ITEMS].find({"merge_id": run["merge_id"], "collection": collection, "state": "ended"}, {"_id": 0, "row_id": 1}).to_list(None)
+    return [row["row_id"] for row in rows]
+
+
 async def _moved_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
     rows = await db[ITEMS].find({"merge_id": run["merge_id"], "collection": collection, "state": "moved"},
                                 {"_id": 0, "row_id": 1}).to_list(None)
@@ -597,7 +690,7 @@ async def _one_pass(db, run: Dict[str, Any], user: Dict[str, Any], budget: int, 
         query: Dict[str, Any] = {**preview.names_the_horse(fields, source), **scope.get("only", {})}
         if not scope.get("no_barn"):
             query["barn_id"] = barn_id
-        skip = await _left_ids(db, run, collection)
+        skip = [*await _left_ids(db, run, collection), *await _ended_ids(db, run, collection)]   # an ended row stays put
         if skip:
             query["_id"] = {"$nin": skip}
         if scope.get("ahead"):   # only sessions still to come, and any whose time can't be read (left for a person)
@@ -689,7 +782,7 @@ async def advance(db, run_id: str) -> Optional[Dict[str, Any]]:
 
 async def _settle(db, run: Dict[str, Any], token: str) -> Dict[str, Any]:
     """The journal is the count, so a pass that died part-way loses neither a moved row nor one left for a person."""
-    counts = {state: await db[ITEMS].count_documents({"merge_id": run["merge_id"], "state": state}) for state in ("moved", "left")}
+    counts = {state: await db[ITEMS].count_documents({"merge_id": run["merge_id"], "state": state}) for state in ("moved", "left", "ended")}
     return await db[COLLECTION].find_one_and_update({"id": run["id"], "claim_token": token}, {"$set": {**counts, "claim_until": None}},
                                                     return_document=ReturnDocument.AFTER, projection={"_id": 0}) or run
 
