@@ -25,8 +25,9 @@ jest.mock("../components/QuickAddSheet", () => {
     if (!props.open) return null;
     return (
       <div data-testid="sheet">
-        <button type="button" data-testid="sheet-next-day" onClick={() => setForm((f) => ({ ...f, date: "2026-11-16" }))}>next day</button>
+        <button type="button" data-testid="sheet-next-day" onClick={() => setForm((f) => ({ ...f, date: "2099-01-02" }))}>next day</button>
         <button type="button" data-testid="sheet-pick-h1" onClick={() => setForm((f) => ({ ...f, horse_id: "h1" }))}>pick h1</button>
+        <button type="button" data-testid="sheet-restore" onClick={() => setForm({ date: "2099-01-02", horse_id: "h2" })}>restore</button>
         <output data-testid="sheet-horse">{form.horse_id}</output>
         {props.renderTop(form, { fill: (values) => setForm((f) => ({ ...f, ...values })) })}
       </div>
@@ -72,12 +73,12 @@ test("a restricted trainer sees only the horses they may log that day, and why",
 });
 
 test("the list follows the form's date", async () => {
-  mockLoads((date) => ({ restricted: true, date, horse_ids: date === "2026-11-16" ? ["h2"] : ["h1"] }));
+  mockLoads((date) => ({ restricted: true, date, horse_ids: date === "2099-01-02" ? ["h2"] : ["h1"] }));
   await openSheet();
   await waitFor(() => expect(horseOptions()).toEqual([{ v: "h1", l: "Valencia" }]));
   await userEvent.click(screen.getByTestId("sheet-next-day"));
   await waitFor(() => expect(horseOptions()).toEqual([{ v: "h2", l: "Berry" }]));
-  expect(screen.getByTestId("training-add-loggable-note")).toHaveTextContent("[2026-11-16]");
+  expect(screen.getByTestId("training-add-loggable-note")).toHaveTextContent("[2099-01-02]");
 });
 
 test("a day with no horse the trainer may log offers nothing to choose, and says so", async () => {
@@ -89,7 +90,7 @@ test("a day with no horse the trainer may log offers nothing to choose, and says
 });
 
 test("a horse chosen for a day it isn't loggable on any more is cleared", async () => {
-  mockLoads((date) => ({ restricted: true, date, horse_ids: date === "2026-11-16" ? ["h2"] : ["h1"] }));
+  mockLoads((date) => ({ restricted: true, date, horse_ids: date === "2099-01-02" ? ["h2"] : ["h1"] }));
   await openSheet();
   await waitFor(() => expect(horseOptions()).toEqual([{ v: "h1", l: "Valencia" }]));
   await userEvent.click(screen.getByTestId("sheet-pick-h1"));
@@ -97,6 +98,29 @@ test("a horse chosen for a day it isn't loggable on any more is cleared", async 
   await userEvent.click(screen.getByTestId("sheet-next-day"));
   await waitFor(() => expect(horseOptions()).toEqual([{ v: "h2", l: "Berry" }]));
   await waitFor(() => expect(screen.getByTestId("sheet-horse")).toBeEmptyDOMElement());
+});
+
+test("a restored draft for another day keeps its horse while that day's list loads", async () => {
+  // The draft's day (16th) allows h2; today's list (h1 only) is already in hand when the draft comes back.
+  let release;
+  const later = new Promise((resolve) => { release = resolve; });
+  api.get.mockImplementation((url, config) => {
+    if (url === "/horses") return Promise.resolve({ data: HORSES });
+    if (url === "/training/loggable-horses") {
+      const date = config?.params?.date;
+      return date === "2099-01-02" ? later.then(() => ({ data: { restricted: true, date, horse_ids: ["h2"] } }))
+        : Promise.resolve({ data: { restricted: true, date, horse_ids: ["h1"] } });
+    }
+    return Promise.resolve({ data: [] });
+  });
+  await openSheet();
+  await waitFor(() => expect(horseOptions()).toEqual([{ v: "h1", l: "Valencia" }]));
+  await userEvent.click(screen.getByTestId("sheet-restore"));
+  await act(async () => {});
+  expect(screen.getByTestId("sheet-horse")).toHaveTextContent("h2");   // not cleared on today's list
+  await act(async () => { release(); });
+  await waitFor(() => expect(horseOptions()).toEqual([{ v: "h2", l: "Berry" }]));
+  expect(screen.getByTestId("sheet-horse")).toHaveTextContent("h2");
 });
 
 test("unrestricted (switch off, or management): every horse, no note", async () => {

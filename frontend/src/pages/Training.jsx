@@ -222,7 +222,8 @@ function TrainingWorkspace() {
         renderWarnings={renderWarnings}
         renderTop={(form, { fill }) => (
           <>
-            <LoggableHorses date={form.date} horseId={form.horse_id} ids={loggable ? loggable.ids : null} fill={fill}
+            <LoggableHorses date={form.date} horseId={form.horse_id} fill={fill}
+              ids={loggable && loggable.date === form.date ? loggable.ids : null /* only that day's list clears a horse */}
               requestConfig={requestConfig} onLoad={setLoggable} />
             {loggable && (
               <p className="text-[13px] text-equine-inkMuted mb-3" data-testid="training-add-loggable-note">
