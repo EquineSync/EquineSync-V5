@@ -629,7 +629,9 @@ def test_a_need_moved_to_the_kept_horse_never_stands_in_for_the_old_profiles_own
     assert need(db, "h_kept", "groom_a")["status"] == "unassigned"
     assert need(db, "h_dup", "groom_a")["status"] == "unassigned"
     db.tasks.update_one({"id": "t_far"}, {"$set": {"assignee_user_id": "groom_a"}})   # (4) back on one, no list read
-    assert held_on(complete(client, "groom_a", "t_far")) == ["h_dup"]    # (5)-(6): held on S
+    # (5)-(6): held on S. With S's first change urgent, that change moved to K with its need, which the groom never
+    # read: an urgent change follows the worker for the whole stay (the lead, 15 Nov 2026), so K holds them too.
+    assert held_on(complete(client, "groom_a", "t_far")) == (["h_dup", "h_kept"] if first_urgent else ["h_dup"])
     assert need(db, "h_dup", "groom_a")["status"] == "open"
     assert need(db, "h_kept", "groom_a")["status"] == "unassigned"      # not K's worker: t_far is beyond K's window
 
