@@ -513,6 +513,7 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
 
 
 async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason: str, request=None,
+                 audit_barn_id: Optional[str] = None,
                  now: Optional[datetime] = None, final: bool = True) -> Dict[str, Any]:
     """Non-retroactive: forward access ends; nothing the grantee authored or
     is owed is touched (``retained_after_revocation`` says so on the row).
@@ -530,11 +531,16 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
         final_result={"id":grant_row["id"],"status":STATUS_REVOKED} if final and not grant_row.get("grantee_user_id") else None,
     )
     await _remove_viewer(db, grant_row["horse_id"], grant_row.get("grantee_user_id"))
+    # The lead, 15 Nov 2026: filed under the barn where it was ended (the horse's now, from the route and the removal
+    # approval), so the barn the horse left never reads who ended it there or why. Filed away from the grant's own
+    # barn, it carries no grantee account id: that barn's readers see another barn's grantee by name alone.
+    filed = audit_barn_id or grant_row.get("barn_id")
+    elsewhere = bool(audit_barn_id) and audit_barn_id != grant_row.get("barn_id")
     await audit.record(
-        action="ledger_grant.revoked", user=actor, request=request, barn_id=grant_row.get("barn_id"),
+        action="ledger_grant.revoked", user=actor, request=request, barn_id=filed,
         resource_type="horse_access_grant", resource_id=grant_row["id"],
         metadata={"horse_id": grant_row.get("horse_id"), "category": grant_row.get("category"),
-                  "grantee_user_id": grant_row.get("grantee_user_id"), "reason": reason,
+                  **({} if elsewhere else {"grantee_user_id": grant_row.get("grantee_user_id")}), "reason": reason,
                   "previous_status": grant_row.get("status"), "retroactive": False},
     )
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
@@ -1443,7 +1449,7 @@ async def removal_impact(db, *, row: Dict[str, Any], horse: Dict[str, Any]) -> D
          "status": {"$in": [STATUS_ACTIVE, STATUS_PENDING]}}, {"_id": 0}).to_list(200)
     grants = [{"id": g.get("id"), "grant_type": g.get("grant_type"), "category": g.get("category"),
                "status": effective_status(g), "grantee_user_id": g.get("grantee_user_id"),
-               "grantee_email": g.get("grantee_email"), "ends_at": g.get("ends_at")}
+               "grantee_email": g.get("grantee_email"), "ends_at": g.get("ends_at"), "barn_id": g.get("barn_id")}
               for g in issued if effective_status(g) in (STATUS_ACTIVE, STATUS_PENDING)]
     tasks = await db.tasks.find(
         {"linked_horse_ids": horse.get("id"), "assignee_user_id": row.get("target_user_id"),
@@ -1565,9 +1571,12 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
             horse_set["trainer_id"] = successor.get("id")
     await access_update(db, "horses", {"id": horse["id"]}, {"$set": horse_set})
     for g in ending:
-        end = revoke if g.get("grant_type") == GRANT_TYPE else fd08.revoke
-        await end(db, grant_row=g, actor=owner, reason=REMOVAL_GRANT_END_REASON, request=request, now=current,
-                  final=False)
+        if g.get("grant_type") == GRANT_TYPE:   # filed where the approval is made: the horse's barn (#1500 review)
+            await revoke(db, grant_row=g, actor=owner, reason=REMOVAL_GRANT_END_REASON, request=request, now=current,
+                         final=False, audit_barn_id=horse.get("barn_id"))
+        else:
+            await fd08.revoke(db, grant_row=g, actor=owner, reason=REMOVAL_GRANT_END_REASON, request=request,
+                              now=current, final=False)
     history = list(row.get("history") or []) + [_history("approved", owner.get("id"), current,
                                                           successor_user_id=successor.get("id"),
                                                           ended_grant_ids=end_ids, resumed=resuming)]
@@ -1676,7 +1685,7 @@ async def cancel_removal(db, *, row: Dict[str, Any], actor: Dict[str, Any], reas
     await _claim_removal(db, row, {"status": REMOVAL_CANCELLED, "cancelled_at": iso(current), "history": history,
                                    "updated_at": iso(current)}, final_result=final)
     await audit.record(
-        action="custodian_removal.cancelled", user=actor, request=request, barn_id=row.get("barn_id"),
+        action="custodian_removal.cancelled", user=actor, request=request, barn_id=horse.get("barn_id") or row.get("barn_id"),
         resource_type="custodian_removal_request", resource_id=row["id"],
         metadata={"horse_id": row.get("horse_id"), "reason": reason},
     )
