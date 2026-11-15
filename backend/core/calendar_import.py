@@ -489,7 +489,7 @@ async def _plan(db, user: Dict[str, Any], text: Any, trainer_user_id: Any, conne
     shared = {key for key, n in Counter(row["key"] for row in rows).items() if n > 1}
     for row in rows:
         row["connection_id"] = connection_id
-        if row["key"] in shared and row["status"] != SKIPPED:
+        if row["key"] in shared:   # every copy, so the commit (which keeps one row per key) answers as the preview
             row["status"], row["reasons"] = HELD, [SAME_ID]
     return {"barn_id": barn_id, "trainer_id": trainer_id, "ctx": ctx, "existing": existing, "zone": zone, "now": now,
             "today": today, "rows": rows, "problems": read["problems"]}
@@ -515,10 +515,19 @@ DUPLICATE_LESSON = ("Another event in this file is the same lesson (same rider, 
                     "left out.")
 DUPLICATE_TRAINING = ("Another event in this file is this horse's training with this trainer that day, so this copy is "
                       "left out.")
-SAME_ID = ("Another event in this calendar file has the same event ID, so neither can be told apart; fix it in the "
-           "calendar, or add it by hand.")
-LATER = ("Standing weekly lessons and planned training are imported in a later step; this one imports lessons still to "
-         "come and past training.")
+SAME_ID = ("Another event in this calendar file has the same event ID (or, with no ID, the same title and start), so "
+           "neither can be told apart; fix it in the calendar, or add it by hand.")
+LATER = "Standing weekly lessons and planned training aren't imported yet; only one-off lessons and past training are."
+REQUEST_TAIL = " Choose another time or decline."   # the lesson-request wording _book_lesson's clash refusal ends with
+
+
+def refusal_for_import(detail: Any) -> Any:
+    """A row's refusal in an importer's words: the lesson path's clash refusal is worded for a lesson request ("Choose
+    another time or decline."), which an importer can do neither of."""
+    message = detail.get("message") if isinstance(detail, dict) else None
+    if isinstance(message, str) and message.endswith(REQUEST_TAIL):
+        return {**detail, "message": message[: -len(REQUEST_TAIL)] + " It wasn't imported."}
+    return detail
 
 
 def _result(key: str, status: str, reasons: List[str], **fields: Any) -> Dict[str, Any]:
@@ -578,7 +587,9 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
             if slot in queued_starts:
                 results.append(_result(key, DUPLICATE, [DUPLICATE_LESSON], kind=LESSON))
                 continue
-            horse_id = picked_horse or (row["horses"][0]["id"] if len(row.get("horses") or []) == 1 else None)
+            # A horse picked; none, when the importer clears the match ("horse_id": null); else the one horse matched.
+            matched = row["horses"][0]["id"] if len(row.get("horses") or []) == 1 else None
+            horse_id = picked_horse or (None if "horse_id" in choice else matched)
             queued_starts.add(slot)
             actions.append({"key": key, "kind": LESSON, "stamp": stamp, "fields": {
                 "rider_id": rider_id, "horse_id": horse_id, "trainer_id": trainer_id, "start_time": row["start"],

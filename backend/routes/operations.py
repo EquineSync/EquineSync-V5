@@ -1771,7 +1771,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     doc = await _write_training(session_in, request, user, extra=stamp)
                     results.append({"key": key, "status": "created", "kind": kind, "id": doc["id"], "reasons": []})
             except HTTPException as error:   # this row's own check refused it; the others go on
-                results.append({"key": key, "status": "refused", "kind": kind, "detail": error.detail, "reasons": []})
+                results.append({"key": key, "status": "refused", "kind": kind,
+                                "detail": calendar_import.refusal_for_import(error.detail), "reasons": []})
 
     @router.get("/training/loggable-horses", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def loggable_training_horses(date: Optional[str] = None, user=Depends(get_current_user)):

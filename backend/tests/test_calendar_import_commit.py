@@ -132,14 +132,33 @@ def test_skipped_held_and_unknown_rows_write_nothing(client, db):
 
 
 def test_a_rows_own_check_refuses_it_and_the_others_still_go_in(client, db):
-    # Ada already has a lesson with another trainer at that time: the lesson path refuses the clash, as POST /lessons does.
+    # Ada already has a lesson with another trainer at that time. An import books as an approved lesson request does
+    # (_book_lesson), which refuses a clash; POST /lessons only warns of one.
     db.lessons.insert_one({"id": "l_busy", "barn_id": BARN, "rider_id": "r_ada", "trainer_id": "trainer_two",
                            "start_time": "2099-01-05T22:00:00+00:00", "duration_min": 60})
     text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA), ev("u2", "Lesson Bea Smith", LESSON_ADA))
     got = {r["uid"]: r["key"] for r in rows(client, text)}
     results = ok_commit(client, text, [{"key": got["u1"]}, {"key": got["u2"]}])
     assert results[got["u1"]]["status"] == "refused" and results[got["u2"]]["status"] == "created"
+    message = results[got["u1"]]["detail"]["message"]   # in an importer's words, not a lesson request's
+    assert message.endswith(" It wasn't imported.") and "decline" not in message
     assert db.lessons.count_documents({"rider_id": "r_ada"}) == 1   # only the one already there
+
+
+def test_the_importer_can_clear_a_matched_horse(client, db):
+    text = cal(ev("u1", "Lesson Ada Lovelace on Apple", LESSON_ADA))
+    key = key_of(client, text)
+    result = ok_commit(client, text, [{"key": key, "horse_id": None}])[key]
+    assert result["status"] == "created" and db.lessons.find_one({"id": result["id"]})["horse_id"] is None
+
+
+def test_a_horse_from_another_barn_cant_be_picked(client, db):
+    db.horses.insert_one({"id": "h_far", "barn_id": "barn_far", "name": "Far Horse"})
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA), ev("p1", "Schooling", past_stamp(3)))
+    got = {r["uid"]: r["key"] for r in rows(client, text)}
+    results = ok_commit(client, text, [{"key": k, "horse_id": "h_far"} for k in got.values()])
+    assert {r["status"] for r in results.values()} == {"needs_choice"}
+    assert db.lessons.count_documents({}) == 0 and db.training.count_documents({}) == 0
 
 
 def test_session_logging_rules_apply_to_imported_training(client, db, monkeypatch):
