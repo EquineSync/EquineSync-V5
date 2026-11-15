@@ -1,0 +1,509 @@
+"""Calendar import, step C1: read a calendar (.ics) and preview what each event would become. Writes nothing.
+
+Founder, 15 Nov 2026 12:51Z: "calendar sync needs to be built before launch. firstly to import current lesson and
+training schedules". Answers 13:40-13:42Z (relayed by the lead): "file or link"; "standing weekly lesson"; "past logged,
+future planned"; "skip them" (other events); "same rider, trainer and start" (already here); "trainers and
+management"; "offer to create" (minors never in bulk); "keep it sealed" (the link, Reliability's side). Design note:
+shared notes calendar-import-design-2026-11-15.md. Behind ``TRAINING_FEATURES=calendar_import`` (off).
+
+The calendar text is untrusted: a broken or unreadable event becomes a held or skipped row with words, never an
+error, and the reader stops at fixed size and event caps. Reliability's link side hands its fetched text to the same
+``preview``; the commit (later steps) re-reads everything and runs the normal lesson and training checks.
+
+What an event becomes (the importer can change the kind and the match before the commit):
+* a lesson: a future, one-off event that reads as a lesson, or names one of the barn's riders;
+* a standing weekly lesson: a lesson that repeats every week (one row per weekday it names);
+* past training: a past event that reads as training or names one of the barn's horses (a training-log entry);
+* future training: a future such event (planned work on the horse's training program, so it needs one);
+* skipped: anything else, all-day events, cancelled events, and events outside the import window.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from fastapi import HTTPException
+
+MAX_TEXT = 5_000_000          # characters of calendar text read
+MAX_EVENTS = 2000             # events read; the rest are reported, not read
+MAX_LINE = 20_000             # an unfolded line longer than this is unreadable
+PAST_DAYS = 365               # past training older than this is skipped
+FUTURE_DAYS = 365             # one-off events further ahead are skipped
+TEXT_CAP = {"summary": 300, "description": 2000, "location": 300}
+LESSON, STANDING, PAST_TRAINING, FUTURE_TRAINING, SKIPPED = (
+    "lesson", "standing_lesson", "past_training", "future_training", "skipped")
+READY, CHOOSE, HELD, ALREADY = "ready", "needs_choice", "held", "already_here"
+WEEKDAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
+
+# Calendar programs that name zones their own way (Outlook's Windows names). Unknown names hold the event.
+WINDOWS_ZONES = {
+    "eastern standard time": "America/New_York", "central standard time": "America/Chicago",
+    "mountain standard time": "America/Denver", "us mountain standard time": "America/Phoenix",
+    "pacific standard time": "America/Los_Angeles", "alaskan standard time": "America/Anchorage",
+    "hawaiian standard time": "Pacific/Honolulu", "atlantic standard time": "America/Halifax",
+    "gmt standard time": "Europe/London", "utc": "UTC", "coordinated universal time": "UTC",
+}
+LESSON_WORDS = re.compile(r"\b(lessons?|private|semi-private|clinic)\b", re.I)
+TRAINING_WORDS = re.compile(r"\b(training|train|schooling|school|ride|hack|lunge|longe|flatwork|flat work|jump(?:ing)?)\b",
+                            re.I)
+
+
+def enabled() -> bool:
+    from core import training_features as tf
+    return tf.enabled(tf.CALENDAR_IMPORT)
+
+
+# ---------------------------------------------------------------- reading the calendar text
+
+def _unfold(text: str) -> List[str]:
+    lines: List[str] = []
+    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if raw[:1] in (" ", "\t") and lines:
+            lines[-1] += raw[1:]
+        else:
+            lines.append(raw)
+    return lines
+
+
+def _split(line: str) -> Optional[Tuple[str, Dict[str, str], str]]:
+    """NAME;PARAM=value;PARAM="quoted":VALUE -> (NAME, {PARAM: value}, VALUE); None when unreadable."""
+    in_quotes, colon = False, -1
+    for i, ch in enumerate(line):
+        if ch == '"':
+            in_quotes = not in_quotes
+        elif ch == ":" and not in_quotes:
+            colon = i
+            break
+    if colon <= 0:
+        return None
+    head, value = line[:colon], line[colon + 1:]
+    parts = head.split(";")
+    params: Dict[str, str] = {}
+    for part in parts[1:]:
+        if "=" in part:
+            key, val = part.split("=", 1)
+            params[key.strip().upper()] = val.strip().strip('"')
+    return parts[0].strip().upper(), params, value
+
+
+def _unescape(value: str) -> str:
+    out, i = [], 0
+    while i < len(value):
+        ch = value[i]
+        if ch == "\\" and i + 1 < len(value):
+            nxt = value[i + 1]
+            out.append("\n" if nxt in "nN" else nxt)
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def read_events(text: Any) -> Dict[str, Any]:
+    """{"events": [raw event dicts], "unread": n, "problems": [...]}. Never raises on the text itself."""
+    if not isinstance(text, str) or "BEGIN:VCALENDAR" not in text.upper():
+        raise HTTPException(422, {"code": "not_a_calendar",
+                                  "message": "That isn't a calendar file. Choose an .ics file from your calendar."})
+    truncated = len(text) > MAX_TEXT
+    events: List[Dict[str, Any]] = []
+    unread, problems = 0, []
+    current: Optional[Dict[str, Any]] = None
+    nested = 0   # inside a component of the event (an alarm), whose lines aren't the event's
+    for line in _unfold(text[:MAX_TEXT]):
+        if not line.strip():
+            continue
+        upper = line.upper()
+        if upper.startswith("BEGIN:VEVENT"):
+            if len(events) >= MAX_EVENTS:
+                unread += 1
+                current = None
+                continue
+            current, nested = {"props": {}, "broken": False}, 0
+            continue
+        if current is None:
+            continue
+        if upper.startswith("END:VEVENT"):
+            events.append(current)
+            current = None
+            continue
+        if upper.startswith("BEGIN:"):
+            nested += 1
+            continue
+        if upper.startswith("END:"):
+            nested = max(0, nested - 1)
+            continue
+        if nested:
+            continue
+        if len(line) > MAX_LINE:
+            current["broken"] = True
+            continue
+        split = _split(line)
+        if split is None:
+            current["broken"] = True
+            continue
+        name, params, value = split
+        if name == "EXDATE":
+            current["props"].setdefault("EXDATE", []).append((params, value))
+        elif name not in current["props"]:
+            current["props"][name] = (params, value)
+    if truncated:
+        problems.append("The calendar is larger than this import reads; only its start was read.")
+    if unread:
+        problems.append(f"{unread} more events weren't read: import at most {MAX_EVENTS} events at a time.")
+    return {"events": events, "unread": unread, "problems": problems}
+
+
+# ---------------------------------------------------------------- times
+
+def _zone(name: Optional[str]) -> Optional[ZoneInfo]:
+    if not name:
+        return None
+    cleaned = name.strip().strip('"')
+    # An IANA name, or one behind a vendor prefix ("/mozilla.org/20070129_1/America/New_York").
+    for candidate in (cleaned, "/".join(cleaned.strip("/").split("/")[-2:])):
+        try:
+            return ZoneInfo(candidate)
+        except (ZoneInfoNotFoundError, ValueError, TypeError):
+            continue
+    mapped = WINDOWS_ZONES.get(cleaned.lower())
+    return ZoneInfo(mapped) if mapped else None
+
+
+def _when(prop: Optional[Tuple[Dict[str, str], str]], floating: ZoneInfo) -> Tuple[Any, Optional[str]]:
+    """(an aware datetime, a date for an all-day value, or None; a problem or None)."""
+    if not prop:
+        return None, None
+    params, value = prop
+    value = value.strip()
+    if params.get("VALUE", "").upper() == "DATE" or re.fullmatch(r"\d{8}", value):
+        try:
+            return datetime.strptime(value[:8], "%Y%m%d").date(), None
+        except ValueError:
+            return None, "Its date can't be read."
+    match = re.fullmatch(r"(\d{8}T\d{6})(Z?)", value)
+    if not match:
+        return None, "Its time can't be read."
+    try:
+        naive = datetime.strptime(match.group(1), "%Y%m%dT%H%M%S")
+    except ValueError:
+        return None, "Its time can't be read."
+    if match.group(2):
+        return naive.replace(tzinfo=timezone.utc), None
+    if params.get("TZID"):
+        zone = _zone(params["TZID"])
+        if zone is None:
+            return None, "Its time zone isn't one this import knows."
+        return naive.replace(tzinfo=zone), None
+    return naive.replace(tzinfo=floating), None
+
+
+def _duration_min(props: Dict[str, Any], start: datetime, floating: ZoneInfo) -> Optional[int]:
+    end, _ = _when(props.get("DTEND"), floating)
+    if isinstance(end, datetime):
+        minutes = int((end - start).total_seconds() // 60)
+        return minutes if minutes > 0 else None
+    raw = (props.get("DURATION") or ({}, ""))[1].strip().upper()
+    match = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?", raw)
+    if raw and match:
+        days, hours, mins = (int(g or 0) for g in match.groups())
+        total = days * 1440 + hours * 60 + mins
+        return total or None
+    return None
+
+
+def _weekly(rule: str, start: datetime, floating: ZoneInfo) -> Tuple[Optional[List[int]], Optional[date], Optional[str]]:
+    """A weekly repeat: (weekdays 0-6, last date or None for open-ended, problem). A rule a standing weekly lesson
+    can't hold (daily, monthly, every other week) is a problem."""
+    parts = dict(p.split("=", 1) for p in rule.upper().split(";") if "=" in p)
+    if parts.get("FREQ") != "WEEKLY" or parts.get("INTERVAL", "1") != "1" or "BYSETPOS" in parts:
+        return None, None, "It repeats in a way a standing weekly lesson can't hold (not once a week)."
+    days = [d.strip() for d in parts.get("BYDAY", "").split(",") if d.strip()]
+    if any(d not in WEEKDAYS for d in days):
+        return None, None, "It repeats on days this import can't read."
+    weekdays = sorted({WEEKDAYS.index(d) for d in days} or {start.weekday()})
+    until = None
+    if parts.get("UNTIL"):
+        value, _ = _when(({}, parts["UNTIL"]), floating)
+        until = value.astimezone(floating).date() if isinstance(value, datetime) else value   # the barn's own day
+        if until is None:
+            return None, None, "Its last date can't be read."
+    elif parts.get("COUNT"):
+        try:
+            count = int(parts["COUNT"])
+        except ValueError:
+            return None, None, "Its number of weeks can't be read."
+        if count < 1:
+            return None, None, "Its number of weeks can't be read."
+        weeks = -(-count // len(weekdays))   # the weeks the occurrences fill; the last one ends that week
+        until = start.date() + timedelta(weeks=weeks - 1, days=6)
+    return weekdays, until, None
+
+
+# ---------------------------------------------------------------- what each event becomes
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip().lower()
+
+
+def _names_in(text: str, people: List[Dict[str, Any]], key: str) -> List[Dict[str, Any]]:
+    """The people whose whole name appears in the text as whole words."""
+    hay = f" {_norm(re.sub(r'[^0-9A-Za-z]+', ' ', text))} "
+    out = []
+    for person in people:
+        name = _norm(re.sub(r"[^0-9A-Za-z]+", " ", person.get(key) or ""))
+        if name and f" {name} " in hay:
+            out.append(person)
+    return out
+
+
+def _first_names_in(text: str, riders: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    hay = f" {_norm(re.sub(r'[^0-9A-Za-z]+', ' ', text))} "
+    by_first: Dict[str, List[Dict[str, Any]]] = {}
+    for rider in riders:
+        first = _norm((rider.get("full_name") or "").split(" ")[0])
+        if first:
+            by_first.setdefault(first, []).append(rider)
+    return [r for first, group in by_first.items() if f" {first} " in hay for r in group]
+
+
+def _guess(summary: str, riders: List[Dict[str, Any]], horses: List[Dict[str, Any]]) -> str:
+    if LESSON_WORDS.search(summary):
+        return "lesson"
+    if TRAINING_WORDS.search(summary):
+        return "training"
+    if riders:
+        return "lesson"
+    if horses:
+        return "training"
+    return "other"
+
+
+def _key(uid: str, recurrence: Optional[str], weekday: Optional[int] = None) -> str:
+    raw = f"{uid}|{recurrence or ''}|{'' if weekday is None else weekday}"
+    return "cal_" + hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()[:24]
+
+
+def _pick(people: List[Dict[str, Any]], key: str) -> List[Dict[str, Any]]:
+    return [{"id": p["id"], "name": p.get(key)} for p in people]
+
+
+async def _context(db, barn_id: str) -> Dict[str, Any]:
+    from core import training_programs as tp
+    riders = await db.riders.find({"barn_id": barn_id, "deleted": {"$ne": True}},
+                                  {"_id": 0, "id": 1, "full_name": 1}).to_list(None)
+    horses = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "id": 1, "name": 1}).to_list(None)
+    barn = await tp._barn_doc(db, barn_id) or {}
+    return {"riders": [r for r in riders if r.get("id") and r.get("full_name")],
+            "horses": [h for h in horses if h.get("id") and h.get("name")], "barn": barn}
+
+
+async def _importer(db, user: Dict[str, Any], trainer_user_id: Any) -> Tuple[str, str]:
+    """(barn id, the trainer whose calendar this is). A trainer imports their own; barn management names a current
+    trainer here (founder: "trainers and management")."""
+    from core import barn_scope
+    from core import training_programs as tp
+    from core.barn_members import members  # call time: harnesses stub core modules
+    from core.tenancy import resolve_barn_id
+    barn_id = resolve_barn_id(user)
+    role = barn_scope.role_of(user)
+    if role == "trainer":
+        if trainer_user_id not in (None, "", user.get("id")):
+            raise HTTPException(403, "A trainer imports only their own calendar.")
+        return barn_id, user["id"]
+    if not barn_scope.is_barn_management(user):
+        raise HTTPException(403, "Only trainers and barn management can import a calendar.")
+    if not isinstance(trainer_user_id, str) or not trainer_user_id:
+        raise HTTPException(422, "Choose whose calendar this is: a trainer at this barn.")
+    if trainer_user_id not in await members(db, barn_id, tp.TRAINER_ROLES, only=[trainer_user_id]):
+        raise HTTPException(422, "Choose a current trainer at this barn.")
+    return barn_id, trainer_user_id
+
+
+async def _existing(db, barn_id: str, trainer_id: str, lo: datetime, hi: datetime) -> Dict[str, Any]:
+    """What's already here for this trainer: lessons (rider, start), training (horse, day), imported calendar IDs."""
+    lessons = await db.lessons.find({"barn_id": barn_id, "trainer_id": trainer_id}, {
+        "_id": 0, "rider_id": 1, "start_time": 1, "cancelled": 1, "status": 1, "calendar_event_key": 1}).to_list(None)
+    starts = set()
+    keys = set()
+    for row in lessons:
+        if row.get("calendar_event_key"):
+            keys.add(row["calendar_event_key"])
+        if row.get("cancelled") or row.get("status") == "cancelled":
+            continue
+        try:
+            when = datetime.fromisoformat(str(row.get("start_time")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        if lo <= when <= hi:
+            starts.add((row.get("rider_id"), when.astimezone(timezone.utc)))
+    trained = set()
+    for row in await db.training.find({"barn_id": barn_id, "$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}]},
+                                      {"_id": 0, "horse_id": 1, "date": 1, "cancelled": 1, "status": 1,
+                                       "calendar_event_key": 1}).to_list(None):
+        if row.get("calendar_event_key"):
+            keys.add(row["calendar_event_key"])
+        if not (row.get("cancelled") or row.get("status") == "cancelled"):
+            trained.add((row.get("horse_id"), str(row.get("date") or "")[:10]))
+    # Standing weekly lessons this trainer already holds: (rider, weekday, HH:MM) of each active commitment.
+    from core import lesson_openings as lo
+    openings = {o["id"]: o for o in await db[lo.OPENINGS].find(
+        {"barn_id": barn_id, "trainer_user_id": trainer_id, "status": "active"},
+        {"_id": 0, "id": 1, "weekday": 1, "start": 1}).to_list(None)}
+    held = set()
+    for row in await db[lo.COMMITMENTS].find({"barn_id": barn_id, "status": "active", "opening_id": {"$in": sorted(openings)}},
+                                             {"_id": 0, "opening_id": 1, "rider_id": 1, "calendar_event_key": 1}).to_list(None):
+        if row.get("calendar_event_key"):
+            keys.add(row["calendar_event_key"])
+        opening = openings.get(row.get("opening_id")) or {}
+        held.add((row.get("rider_id"), opening.get("weekday"), opening.get("start")))
+    return {"starts": starts, "trained": trained, "keys": keys, "held": held}
+
+
+def _row(key: str, uid: str, kind: str, status: str, reasons: List[str], **fields: Any) -> Dict[str, Any]:
+    return {"key": key, "uid": uid, "kind": kind, "status": status, "reasons": reasons, **fields}
+
+
+async def preview(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any = None,
+                  connection_id: Optional[str] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Every event in the calendar as a row: what it would become, who it matches, and whether it's ready."""
+    from core import barn_clock
+    barn_id, trainer_id = await _importer(db, user, trainer_user_id)
+    read = read_events(text)
+    ctx = await _context(db, barn_id)
+    zone = barn_clock.zone_for(ctx["barn"].get("timezone"))
+    now = now or datetime.now(timezone.utc)
+    today = now.astimezone(zone).date()
+    existing = await _existing(db, barn_id, trainer_id, now - timedelta(days=PAST_DAYS + 1),
+                               now + timedelta(days=FUTURE_DAYS + 1))
+    rows: List[Dict[str, Any]] = []
+    for event in read["events"]:
+        rows.extend(_rows_for(event, ctx, existing, zone, now, today))
+    for row in rows:
+        row["connection_id"] = connection_id
+    counts: Dict[str, int] = {}
+    for row in rows:
+        counts[row["status"]] = counts.get(row["status"], 0) + 1
+    return {"trainer_user_id": trainer_id, "barn_timezone": str(zone.key), "today": today.isoformat(),
+            "rows": rows, "counts": counts, "problems": read["problems"]}
+
+
+def _rows_for(event: Dict[str, Any], ctx: Dict[str, Any], existing: Dict[str, Any], zone: ZoneInfo,
+              now: datetime, today: date) -> List[Dict[str, Any]]:
+    props = event["props"]
+    text = lambda name: _unescape((props.get(name) or ({}, ""))[1])[: TEXT_CAP.get(name.lower(), 300)]  # noqa: E731
+    summary, description = text("SUMMARY"), text("DESCRIPTION")
+    uid = (props.get("UID") or ({}, ""))[1].strip()[:500]
+    recurrence = (props.get("RECURRENCE-ID") or ({}, ""))[1].strip() or None
+    if not uid:
+        uid = "nouid-" + hashlib.sha256(f"{summary}|{(props.get('DTSTART') or ({}, ''))[1]}".encode()).hexdigest()[:16]
+    shown = {"title": summary, "description": description}
+    if event["broken"]:
+        return [_row(_key(uid, recurrence), uid, SKIPPED, HELD, ["Part of this event can't be read."], **shown)]
+    if (props.get("STATUS") or ({}, ""))[1].strip().upper() == "CANCELLED":
+        return [_row(_key(uid, recurrence), uid, SKIPPED, SKIPPED, ["Cancelled in the calendar."], **shown)]
+    start, problem = _when(props.get("DTSTART"), zone)
+    if problem or start is None:
+        return [_row(_key(uid, recurrence), uid, SKIPPED, HELD, [problem or "It has no start time."], **shown)]
+    if not isinstance(start, datetime):
+        return [_row(_key(uid, recurrence), uid, SKIPPED, SKIPPED, ["An all-day event, with no time to book."], **shown)]
+    local = start.astimezone(zone)
+    duration = _duration_min(props, start, zone) or 60
+    whole = f"{summary}\n{description}"
+    riders = _names_in(whole, ctx["riders"], "full_name")
+    horses = _names_in(whole, ctx["horses"], "name")
+    first_only = [] if riders else _first_names_in(whole, ctx["riders"])
+    kind_guess = _guess(summary, riders or first_only, horses)
+    when = {"start": local.isoformat(), "duration_min": min(duration, 480), **shown,
+            "riders": _pick(riders or first_only, "full_name"), "horses": _pick(horses, "name")}
+    if kind_guess == "other":
+        return [_row(_key(uid, recurrence), uid, SKIPPED, SKIPPED,
+                     ["Not a lesson or training: it names no rider or horse here and doesn't read as either."], **when)]
+    rule = (props.get("RRULE") or ({}, ""))[1].strip()
+    if recurrence:
+        return [_row(_key(uid, recurrence), uid, SKIPPED, SKIPPED,
+                     ["A change to one week of a repeating event: a standing weekly lesson follows the whole series."],
+                     **when)]
+    if rule:
+        if kind_guess != "lesson":
+            return [_row(_key(uid, None), uid, SKIPPED, HELD,
+                         ["Repeating training can't be imported: training is logged or planned day by day."], **when)]
+        weekdays, until, problem = _weekly(rule, local, zone)
+        if problem:
+            return [_row(_key(uid, None), uid, STANDING, HELD, [problem], **when)]
+        if until is not None and until < today:
+            return [_row(_key(uid, None), uid, STANDING, SKIPPED, ["This repeating lesson has already ended."], **when)]
+        return [_standing_row(uid, day, local, until, today, riders, first_only, existing, when) for day in weekdays]
+    if kind_guess == "lesson":
+        return [_lesson_row(uid, start, local, now, riders, first_only, existing, when)]
+    return [_training_row(uid, start, local, now, today, horses, existing, when)]
+
+
+def _rider_state(riders: List[Dict[str, Any]], first_only: List[Dict[str, Any]]) -> Tuple[Optional[str], List[str], str]:
+    if len(riders) == 1:
+        return riders[0]["id"], [], READY
+    if len(riders) > 1:
+        return None, ["It names more than one rider here: pick the rider."], CHOOSE
+    if first_only:
+        return None, ["Only a first name matches: confirm the rider."], CHOOSE
+    return None, ["No rider here matches this event: pick one, or add them."], CHOOSE
+
+
+def _lesson_row(uid, start, local, now, riders, first_only, existing, when) -> Dict[str, Any]:
+    key = _key(uid, None)
+    if start <= now:
+        return _row(key, uid, SKIPPED, SKIPPED, ["A past lesson: only lessons still to come are imported."], **when)
+    if start > now + timedelta(days=FUTURE_DAYS):
+        return _row(key, uid, SKIPPED, SKIPPED, ["More than a year ahead."], **when)
+    if key in existing["keys"]:
+        return _row(key, uid, LESSON, ALREADY, ["Already imported from this calendar."], **when)
+    rider_id, reasons, status = _rider_state(riders, first_only)
+    if rider_id and (rider_id, start.astimezone(timezone.utc)) in existing["starts"]:
+        return _row(key, uid, LESSON, ALREADY, ["This rider already has a lesson with this trainer at this time."],
+                    rider_id=rider_id, **when)
+    return _row(key, uid, LESSON, status, reasons, rider_id=rider_id, **when)
+
+
+def _standing_row(uid, weekday, local, until, today, riders, first_only, existing, when) -> Dict[str, Any]:
+    key = _key(uid, None, weekday)
+    days_ahead = (weekday - today.weekday()) % 7
+    first = today + timedelta(days=days_ahead)
+    if local.date() > first:   # a series that starts later starts on its own first week
+        first = local.date() + timedelta(days=(weekday - local.date().weekday()) % 7)
+    weekly = {"weekday": weekday, "start_time": local.strftime("%H:%M"), "starts_on": first.isoformat(),
+              "ends_on": until.isoformat() if until else None}
+    if key in existing["keys"]:
+        return _row(key, uid, STANDING, ALREADY, ["Already imported from this calendar."], weekly=weekly, **when)
+    rider_id, reasons, status = _rider_state(riders, first_only)
+    if rider_id and (rider_id, weekday, weekly["start_time"]) in existing["held"]:
+        return _row(key, uid, STANDING, ALREADY, ["This rider already holds this weekly time with this trainer."],
+                    rider_id=rider_id, weekly=weekly, **when)
+    return _row(key, uid, STANDING, status, reasons, rider_id=rider_id, weekly=weekly, **when)
+
+
+def _training_row(uid, start, local, now, today, horses, existing, when) -> Dict[str, Any]:
+    key = _key(uid, None)
+    day = local.date()
+    past = start <= now
+    kind = PAST_TRAINING if past else FUTURE_TRAINING
+    if past and day < today - timedelta(days=PAST_DAYS):
+        return _row(key, uid, SKIPPED, SKIPPED, ["Training more than a year ago."], **when)
+    if not past and day > today + timedelta(days=FUTURE_DAYS):
+        return _row(key, uid, SKIPPED, SKIPPED, ["More than a year ahead."], **when)
+    if key in existing["keys"]:
+        return _row(key, uid, kind, ALREADY, ["Already imported from this calendar."], **when)
+    if len(horses) != 1:
+        reason = "It names more than one horse here: pick the horse." if horses else \
+            "No horse here matches this event: pick one, or add it."
+        return _row(key, uid, kind, CHOOSE, [reason], horse_id=None, **when)
+    horse_id = horses[0]["id"]
+    if (horse_id, day.isoformat()) in existing["trained"]:
+        return _row(key, uid, kind, ALREADY, ["This horse already has training logged with this trainer that day."],
+                    horse_id=horse_id, **when)
+    reasons = [] if past else ["Planned on the horse's training program when imported; held if no program covers the day."]
+    return _row(key, uid, kind, READY, reasons, horse_id=horse_id, **when)

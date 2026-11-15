@@ -1,0 +1,271 @@
+"""Calendar import, step C1 (founder, 15 Nov 2026): a calendar file previewed as rows; nothing is written.
+
+Real app and MongoDB. The barn keeps Chicago time. Future events are in 2099; past ones are read relative to the
+clock inside each test, so nothing here depends on the day it runs.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from core import calendar_import as ci
+from core.auth import create_token
+
+BARN = "barn_cal"
+ROLES = {"trainer_cal": "trainer", "trainer_two": "trainer", "manager_cal": "barn_manager", "groom_cal": "groom"}
+
+
+def h(user="trainer_cal"):
+    return {"Authorization": f"Bearer {create_token(user, ROLES[user], BARN)}", "Content-Type": "application/json"}
+
+
+@pytest.fixture
+def db(isolated_app_database, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs,calendar_import")
+    monkeypatch.setattr(ci, "FUTURE_DAYS", 365 * 100)   # 2099 events stay inside the window; the cap has its own test
+    d = isolated_app_database
+    d.barns.insert_one({"id": BARN, "name": "Cal Barn", "status": "active", "timezone": "America/Chicago"})
+    for uid, role in ROLES.items():
+        d.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                            "email_verified": True, "account_status": "active", "role_status": "active",
+                            "minor_status": "adult"})
+    d.riders.insert_many([{"id": "r_ada", "barn_id": BARN, "full_name": "Ada Lovelace", "minor_status": "adult"},
+                          {"id": "r_bea", "barn_id": BARN, "full_name": "Bea Smith", "minor_status": "adult"},
+                          {"id": "r_ada2", "barn_id": BARN, "full_name": "Ada King", "minor_status": "adult"},
+                          {"id": "r_gone", "barn_id": BARN, "full_name": "Old Rider", "deleted": True}])
+    d.horses.insert_many([{"id": "h_apple", "barn_id": BARN, "name": "Apple"},
+                          {"id": "h_berry", "barn_id": BARN, "name": "Berry"}])
+    return d
+
+
+def cal(*events: str) -> str:
+    return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\n" + "".join(events) + "END:VCALENDAR\r\n"
+
+
+def ev(uid: str, summary: str, start: str, *extra: str, end: str = None) -> str:
+    """An event; its start in Chicago time unless it ends in Z, or unless ``extra`` gives its own DTSTART line."""
+    lines = [f"UID:{uid}", f"SUMMARY:{summary}"]
+    if not any(x.startswith("DTSTART") for x in extra):
+        lines.append(f"DTSTART:{start}" if start.endswith("Z") else f"DTSTART;TZID=America/Chicago:{start}")
+    if end:
+        lines.append(f"DTEND;TZID=America/Chicago:{end}")
+    return "BEGIN:VEVENT\r\n" + "\r\n".join(lines + list(extra)) + "\r\nEND:VEVENT\r\n"
+
+
+def preview(client, text, user="trainer_cal", **body):
+    return client.post("/api/calendar-import/preview", headers=h(user), json={"ics": text, **body})
+
+
+def rows(client, text, **kw):
+    response = preview(client, text, **kw)
+    assert response.status_code == 200, response.text
+    return response.json()["rows"]
+
+
+def one(client, text, **kw):
+    got = rows(client, text, **kw)
+    assert len(got) == 1, got
+    return got[0]
+
+
+def past_stamp(days: int) -> str:
+    when = datetime.now(timezone.utc) - timedelta(days=days)
+    return when.strftime("%Y%m%dT150000Z")
+
+
+# ---------------------------------------------------------------- the switch and who may import
+
+def test_switch_off_hides_the_preview(client, db, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs")
+    assert preview(client, cal()).status_code == 404
+
+
+def test_a_trainer_previews_their_own_calendar_only(client, db):
+    assert preview(client, cal(), trainer_user_id="trainer_two").status_code == 403
+    assert preview(client, cal()).json()["trainer_user_id"] == "trainer_cal"
+
+
+def test_management_names_a_current_trainer(client, db):
+    assert preview(client, cal(), user="manager_cal").status_code == 422
+    assert preview(client, cal(), user="manager_cal", trainer_user_id="groom_cal").status_code == 422
+    assert preview(client, cal(), user="manager_cal", trainer_user_id="trainer_two").json()["trainer_user_id"] == "trainer_two"
+
+
+def test_other_roles_cannot_import(client, db):
+    assert preview(client, cal(), user="groom_cal").status_code == 403
+
+
+def test_text_that_isnt_a_calendar_is_refused_in_words(client, db):
+    response = preview(client, "name,date\nApple,2099-01-01\n")
+    assert response.status_code == 422 and response.json()["detail"]["code"] == "not_a_calendar"
+
+
+def test_nothing_is_written(client, db):
+    before = {c: db[c].count_documents({}) for c in ("lessons", "training", "lesson_openings", "lesson_standing_commitments")}
+    rows(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000"),
+                     ev("u2", "Lesson Bea Smith", "20990105T160000", "RRULE:FREQ=WEEKLY;BYDAY=MO")))
+    assert before == {c: db[c].count_documents({}) for c in before}
+
+
+# ---------------------------------------------------------------- what each event becomes
+
+def test_a_future_lesson_naming_a_rider(client, db):
+    row = one(client, cal(ev("u1", "Lesson - Ada Lovelace on Apple", "20990105T160000", end="20990105T164500")))
+    assert (row["kind"], row["status"], row["rider_id"]) == ("lesson", "ready", "r_ada")
+    assert row["start"] == "2099-01-05T16:00:00-06:00" and row["duration_min"] == 45
+    assert row["horses"] == [{"id": "h_apple", "name": "Apple"}]
+
+
+def test_a_weekly_lesson_is_a_standing_weekly_lesson_per_day(client, db):
+    got = rows(client, cal(ev("u1", "Bea Smith lesson", "20990105T170000",
+                              "RRULE:FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=20990301T000000Z")))
+    assert [(r["kind"], r["status"], r["rider_id"], r["weekly"]["weekday"], r["weekly"]["start_time"], r["weekly"]["ends_on"])
+            for r in got] == [("standing_lesson", "ready", "r_bea", 0, "17:00", "2099-02-28"),
+                              ("standing_lesson", "ready", "r_bea", 2, "17:00", "2099-02-28")]
+    assert got[0]["weekly"]["starts_on"] == "2099-01-05" and got[1]["weekly"]["starts_on"] == "2099-01-07"
+    assert got[0]["key"] != got[1]["key"]
+
+
+def test_a_series_counted_in_weeks_ends_after_its_last_week(client, db):
+    row = one(client, cal(ev("u1", "Bea Smith lesson", "20990105T170000", "RRULE:FREQ=WEEKLY;COUNT=3")))
+    assert row["weekly"]["ends_on"] == "2099-01-25"   # the week of the third Monday (19 Jan), to its Sunday
+
+
+@pytest.mark.parametrize("rule", ["FREQ=DAILY", "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO", "FREQ=MONTHLY;BYDAY=1MO"])
+def test_a_repeat_a_weekly_hold_cant_hold_is_held(client, db, rule):
+    row = one(client, cal(ev("u1", "Lesson Bea Smith", "20990105T170000", f"RRULE:{rule}")))
+    assert row["status"] == "held" and "not once a week" in row["reasons"][0]
+
+
+def test_past_training_is_a_log_and_future_training_is_planned(client, db):
+    got = rows(client, cal(ev("p1", "Schooling Apple", past_stamp(3)), ev("f1", "Schooling Berry", "20990105T090000")))
+    assert [(r["kind"], r["status"], r["horse_id"]) for r in got] == [
+        ("past_training", "ready", "h_apple"), ("future_training", "ready", "h_berry")]
+    assert got[1]["reasons"] == ["Planned on the horse's training program when imported; held if no program covers the day."]
+
+
+@pytest.mark.parametrize("summary,expected", [
+    ("Dentist", "Not a lesson or training"),
+    ("Old Rider lesson", None),   # a removed rider never matches
+])
+def test_other_events_are_skipped(client, db, summary, expected):
+    row = one(client, cal(ev("u1", summary, "20990105T090000")))
+    if expected:
+        assert (row["kind"], row["status"]) == ("skipped", "skipped") and row["reasons"][0].startswith(expected)
+    else:
+        assert row["rider_id"] is None and row["status"] == "needs_choice"
+
+
+def test_all_day_cancelled_past_lesson_and_far_events_are_skipped(client, db):
+    got = rows(client, cal(ev("a", "Lesson Ada Lovelace", "20990105", "DTSTART;VALUE=DATE:20990105"),
+                           ev("c", "Lesson Ada Lovelace", "20990105T090000", "STATUS:CANCELLED"),
+                           ev("p", "Lesson Ada Lovelace", past_stamp(2)),
+                           ev("t", "Schooling Apple", past_stamp(500))))
+    assert [r["status"] for r in got] == ["skipped"] * 4
+    assert [r["reasons"][0][:20] for r in got] == ["An all-day event, wi", "Cancelled in the cal", "A past lesson: only ",
+                                                   "Training more than a"]
+
+
+def test_one_off_events_more_than_a_year_ahead_are_skipped(client, db, monkeypatch):
+    monkeypatch.setattr(ci, "FUTURE_DAYS", 365)
+    got = rows(client, cal(ev("l", "Lesson Ada Lovelace", "20990105T160000"), ev("t", "Schooling Apple", "20990105T090000"),
+                           ev("s", "Lesson Bea Smith", "20990105T170000", "RRULE:FREQ=WEEKLY")))
+    assert [(r["kind"], r["status"]) for r in got] == [("skipped", "skipped"), ("skipped", "skipped"),
+                                                      ("standing_lesson", "ready")]   # a series has no far end
+    assert got[0]["reasons"] == got[1]["reasons"] == ["More than a year ahead."]
+
+
+def test_a_change_to_one_week_of_a_series_is_skipped(client, db):
+    row = one(client, cal(ev("u1", "Lesson Bea Smith", "20990112T180000", "RECURRENCE-ID;TZID=America/Chicago:20990112T170000")))
+    assert row["status"] == "skipped" and "one week of a repeating event" in row["reasons"][0]
+
+
+def test_repeating_training_is_held(client, db):
+    row = one(client, cal(ev("u1", "Schooling Apple", "20990105T090000", "RRULE:FREQ=WEEKLY")))
+    assert row["status"] == "held"
+
+
+# ---------------------------------------------------------------- matching riders and horses
+
+def test_two_riders_or_a_first_name_only_need_a_choice(client, db):
+    two = one(client, cal(ev("u1", "Lesson Ada Lovelace and Bea Smith", "20990105T090000")))
+    assert two["status"] == "needs_choice" and two["rider_id"] is None and len(two["riders"]) == 2
+    first = one(client, cal(ev("u2", "Lesson with Ada", "20990105T090000")))
+    assert first["status"] == "needs_choice" and {r["id"] for r in first["riders"]} == {"r_ada", "r_ada2"}
+
+
+def test_no_rider_needs_a_choice(client, db):
+    row = one(client, cal(ev("u1", "Private lesson", "20990105T090000")))
+    assert (row["kind"], row["status"], row["rider_id"]) == ("lesson", "needs_choice", None)
+
+
+# ---------------------------------------------------------------- already here (founder: "same rider, trainer and start")
+
+def test_a_lesson_already_here_is_not_offered_again(client, db):
+    db.lessons.insert_one({"id": "l1", "barn_id": BARN, "rider_id": "r_ada", "trainer_id": "trainer_cal",
+                           "start_time": "2099-01-05T22:00:00+00:00"})
+    row = one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000")))
+    assert row["status"] == "already_here"
+    other_trainer = one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000")),
+                        user="manager_cal", trainer_user_id="trainer_two")
+    assert other_trainer["status"] == "ready"
+
+
+def test_training_already_logged_that_day_is_not_offered_again(client, db):
+    day = (datetime.now(timezone.utc) - timedelta(days=3)).date().isoformat()
+    db.training.insert_one({"id": "t1", "barn_id": BARN, "horse_id": "h_apple", "trainer_id": "trainer_cal", "date": day})
+    row = one(client, cal(ev("p1", "Schooling Apple", past_stamp(3))))
+    assert row["status"] == "already_here"
+
+
+def test_a_standing_hold_already_here_is_not_offered_again(client, db):
+    db.lesson_openings.insert_one({"id": "lop1", "barn_id": BARN, "trainer_user_id": "trainer_cal", "status": "active",
+                                   "weekday": 0, "start": "17:00"})
+    db.lesson_standing_commitments.insert_one({"id": "lsc1", "barn_id": BARN, "opening_id": "lop1", "rider_id": "r_bea",
+                                               "status": "active"})
+    row = one(client, cal(ev("u1", "Bea Smith lesson", "20990105T170000", "RRULE:FREQ=WEEKLY")))
+    assert row["status"] == "already_here"
+
+
+# ---------------------------------------------------------------- reading untrusted text
+
+def test_folded_lines_and_escapes_are_read(client, db):
+    text = cal("BEGIN:VEVENT\r\nUID:u1\r\nSUMMARY:Lesson\\, Ada \r\n Lovelace\\; arena 2\r\n"
+               "DTSTART;TZID=America/Chicago:20990105T160000\r\nEND:VEVENT\r\n")
+    row = one(client, text)
+    assert row["title"] == "Lesson, Ada Lovelace; arena 2" and row["rider_id"] == "r_ada"
+
+
+@pytest.mark.parametrize("tzid,start", [("Central Standard Time", "2099-01-05T16:00:00-06:00"),
+                                        ("/mozilla.org/20070129_1/America/Chicago", "2099-01-05T16:00:00-06:00"),
+                                        ("America/New_York", "2099-01-05T15:00:00-06:00")])
+def test_time_zones_are_read_and_shown_in_the_barns_time(client, db, tzid, start):
+    row = one(client, cal(ev("u1", "Lesson Ada Lovelace", "x", f'DTSTART;TZID="{tzid}":20990105T160000')))
+    assert row["start"] == start
+
+
+def test_utc_and_floating_times(client, db):
+    utc = one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T220000Z")))
+    floating = one(client, cal(ev("u2", "Lesson Ada Lovelace", "x", "DTSTART:20990105T160000")))
+    assert utc["start"] == floating["start"] == "2099-01-05T16:00:00-06:00"   # floating: the barn's own time
+
+
+def test_an_unknown_zone_or_broken_event_is_held_not_an_error(client, db):
+    got = rows(client, cal(ev("u1", "Lesson Ada Lovelace", "x", "DTSTART;TZID=Mars/Base:20990105T160000"),
+                           ev("u2", "Lesson Ada Lovelace", "x", "DTSTART:not-a-time"),
+                           "BEGIN:VEVENT\r\nUID:u3\r\nthis line has no colon\r\nEND:VEVENT\r\n"))
+    assert [r["status"] for r in got] == ["held", "held", "held"]
+    assert got[0]["reasons"] == ["Its time zone isn't one this import knows."]
+
+
+def test_an_alarm_inside_an_event_isnt_read_as_the_event(client, db):
+    row = one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000",
+                             "BEGIN:VALARM", "SUMMARY:Reminder", "TRIGGER:-PT15M", "END:VALARM")))
+    assert row["title"] == "Lesson Ada Lovelace"
+
+
+def test_the_event_cap_reports_what_wasnt_read(client, db, monkeypatch):
+    monkeypatch.setattr(ci, "MAX_EVENTS", 2)
+    got = preview(client, cal(*(ev(f"u{i}", "Lesson Ada Lovelace", "20990105T160000") for i in range(4)))).json()
+    assert len(got["rows"]) == 2 and got["problems"] == ["2 more events weren't read: import at most 2 events at a time."]
