@@ -22,12 +22,16 @@ and display ads. Nothing here is laid out yet; the builder reads this file once 
   at www.equine-sync.com/#pricing instead.
 - **No founder's-story content**, and no line about who built EquineSync.
 - **Placeholders, never invented values:**
-  - `[Name]`, `[Title]`, `[Phone]`, `[Email]`;
+  - `[Name]`, `[Title]`, `[Phone]`, `[Email]`, `[Mailing address]`;
+  - `[Barn or client name]`, `[Prepared by]`, `[Presentation title]`, `[Date]`;
   - `[QR code: address to come]`;
   - `[Customer quote]` and `[Customer name, role]`, used only for a real, approved quote;
   - `[Number]` and `[What it counts]`, used only for a real figure.
 - **Sample screens** in app-store frames come from the staging sample barn. The people and
-  horses in them are not real, and the frames say so where a caption has room.
+  horses in them are not real, and the frames say so. App stores also require a screenshot to
+  show the app as it is: a caption is used only with a real sample-barn screen of that
+  feature behind it, and dropped otherwise.
+- **Character limits** are counted, and the tagline counts too.
 
 Web address on every piece: **www.equine-sync.com**. Tagline: **Every Horse. Every Task. In Sync.**
 
@@ -49,8 +53,8 @@ the example fills appear only on the overview sheet.
 - Fixed label: **Inside EquineSync**
 - Slots: `[Feature name]`, `[What it does, one sentence]`, up to three `[Point]` lines
 - Example fill: **Works with no signal.** Record work in a barn aisle with no signal. It
-  waits on your phone, marked pending, then syncs once you are back in range.
-  - Nothing entered twice
+  waits on your phone, marked pending, then syncs once when you are back in range.
+  - Nothing recorded twice
   - Nothing lost if you are pulled away
   - iPhone, Android and the web, one account
 
@@ -105,7 +109,7 @@ the example fills appear only on the overview sheet.
 - **For owners:**
   - A horse ledger and horse passport that stay current
   - Updates from your barn, drawn from the same entry the barn recorded
-  - Requests that follow through review to a decision
+  - Requests you can follow through review to a decision
   - Your horse's history goes with it when it moves barns or changes hands
 - **For trainers:**
   - Training programmes and a daily work queue
@@ -115,16 +119,16 @@ the example fills appear only on the overview sheet.
 - **Footer:** EquineSync · Every Horse. Every Task. In Sync. · `[QR code: address to come]`
 
 ### 2c. For vets, farriers and other service providers
-- **Headline:** The horses you care for, ready before you arrive.
+- **Headline:** Every visit prepared before you arrive.
 - **Subhead:** Barns and owners share the horses you treat. You see those horses, and only
   those.
 - **What you get:**
   - Visits prepared in advance, results recorded per horse
-  - Your orders stay in your words: the barn carries them out and cannot quietly rewrite them
+  - A vet's or farrier's orders stay in their words: the barn carries them out and cannot quietly rewrite them
   - Messages that keep their context
   - Visit invoices paid through EquineSync
   - A public profile that clients can find and book
-- **Access ends when the work does:** a barn or owner can end your access to a horse when
+- **Access lasts as long as the work:** a barn or owner can end your access to a horse when
   the work is done.
 - **Call to action:** See plans and pricing at www.equine-sync.com/#pricing
 - **Footer:** EquineSync · Every Horse. Every Task. In Sync. · `[QR code: address to come]`
@@ -140,7 +144,7 @@ the example fills appear only on the overview sheet.
 - **Feature slide:** `[Feature name]`, `[One sentence]`, `[Screenshot from the sample barn]`
 - **Pricing slide:** **Plans and pricing.** Current plans and prices are at
   www.equine-sync.com/#pricing.
-  - No figures are typed into the deck, so it can't go out of date.
+  - Builder note, not on the slide: no figures are typed into the deck.
 - **Closing slide:** **Every Horse. Every Task. In Sync.** · www.equine-sync.com ·
   `[Name]` · `[Email]`
 
@@ -150,12 +154,12 @@ the example fills appear only on the overview sheet.
 
 - **Letterhead:** horizontal lockup top left; footer line: www.equine-sync.com ·
   `[Phone]` · `[Email]` · `[Mailing address]`
-- **Proposal or quote template:**
+- **Proposal template:**
   - **Title:** Proposal for `[Barn or client name]`
   - **Fields:** `[Date]` · `[Prepared by]`
   - **Sections:** What you asked for · What we propose · Plan and price · Next steps
-  - **Plan and price:** `[Plan name and price, copied from www.equine-sync.com/#pricing on
-    the date above]`
+  - **Plan and price:** `[Plan name, price and billing cycle (monthly or annual), copied from
+    www.equine-sync.com/#pricing on the date above]`. List prices only.
   - **Closing line:** Questions? `[Name]` · `[Email]` · `[Phone]`
 
 ---
@@ -177,12 +181,12 @@ the example fills appear only on the overview sheet.
 Up to 6 frames, one caption each (up to 30 characters for the headline, 60 for the line
 under it):
 
-1. **The whole barn, one record** — Owners, barns, trainers, vets and farriers.
-2. **Written once in the barn** — Owners read the same entry the barn recorded.
+1. **One record for the whole barn** — Owners, barns, trainers, vets and farriers.
+2. **Written once in the barn** — Owners see updates drawn from the barn's own entry.
 3. **Works with no signal** — Record in the aisle. It syncs when you are back.
 4. **The horse's story stays whole** — Ledger and passport go with the horse.
 5. **Lessons, shows and training** — Booking, packages, entries and ride times.
-6. **AI that proposes, never decides** — You review it before anything is saved.
+6. **AI proposes. You decide.** — You review it before anything is saved.
 
 Small print on every frame: Sample barn. The people and horses are not real.
 
@@ -197,14 +201,15 @@ Two lines each: a headline of up to 30 characters and a call to action.
 
 | Size | Headline | Call to action |
 |---|---|---|
-| 300×250 | Your whole barn, one record. | See how it works |
-| 728×90 | Everyone who cares for your horse, on the same page. | Learn more |
-| 160×600 | Every Horse. Every Task. In Sync. | Learn more |
-| 320×50 | One record for the whole barn. | Learn more |
-| Meta 1080×1080 | Written once in the barn. Read by everyone who should know. | Learn more |
-| Meta 1080×1920 | Works in the barn aisle, even with no signal. | Learn more |
+| 300×250 | One record for the whole barn. | See it work |
+| 728×90 | Every horse, on the same page. | Learn more |
+| 160×600 | Written once in the barn. | Learn more |
+| 320×50 | Works with no signal. | Learn more |
+| Meta 1080×1080 | One record for the whole barn. | See it work |
+| Meta 1080×1920 | Written once in the barn. | See it work |
 
-Every ad links to www.equine-sync.com. `[Landing address for each campaign, to come]`
+Every ad shows the logo with the tagline beneath it. Each ad links to
+www.equine-sync.com, or to `[Campaign address]` where a campaign gives one.
 
 ---
 
