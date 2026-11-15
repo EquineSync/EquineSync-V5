@@ -528,13 +528,16 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
         final_result={"id":grant_row["id"],"status":STATUS_REVOKED} if final and not grant_row.get("grantee_user_id") else None,
     )
     await _remove_viewer(db, grant_row["horse_id"], grant_row.get("grantee_user_id"))
+    # The lead, 15 Nov 2026: filed under the barn where it was ended (the horse's now, from the route and the removal
+    # approval), so the barn the horse left never reads who ended it there or why. Filed away from the grant's own
+    # barn, it carries no grantee account id: that barn's readers see another barn's grantee by name alone.
+    filed = audit_barn_id or grant_row.get("barn_id")
+    elsewhere = bool(audit_barn_id) and audit_barn_id != grant_row.get("barn_id")
     await audit.record(
-        # The lead, 15 Nov 2026: filed under the barn where it was ended (the horse's now, from the route), so the
-        # barn the horse left never reads who ended it there or why.
-        action="ledger_grant.revoked", user=actor, request=request, barn_id=audit_barn_id or grant_row.get("barn_id"),
+        action="ledger_grant.revoked", user=actor, request=request, barn_id=filed,
         resource_type="horse_access_grant", resource_id=grant_row["id"],
         metadata={"horse_id": grant_row.get("horse_id"), "category": grant_row.get("category"),
-                  "grantee_user_id": grant_row.get("grantee_user_id"), "reason": reason,
+                  **({} if elsewhere else {"grantee_user_id": grant_row.get("grantee_user_id")}), "reason": reason,
                   "previous_status": grant_row.get("status"), "retroactive": False},
     )
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
@@ -1501,9 +1504,12 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
             horse_set["trainer_id"] = successor.get("id")
     await access_update(db, "horses", {"id": horse["id"]}, {"$set": horse_set})
     for g in ending:
-        end = revoke if g.get("grant_type") == GRANT_TYPE else fd08.revoke
-        await end(db, grant_row=g, actor=owner, reason=REMOVAL_GRANT_END_REASON, request=request, now=current,
-                  final=False)
+        if g.get("grant_type") == GRANT_TYPE:   # filed where the approval is made: the horse's barn (#1500 review)
+            await revoke(db, grant_row=g, actor=owner, reason=REMOVAL_GRANT_END_REASON, request=request, now=current,
+                         final=False, audit_barn_id=horse.get("barn_id"))
+        else:
+            await fd08.revoke(db, grant_row=g, actor=owner, reason=REMOVAL_GRANT_END_REASON, request=request,
+                              now=current, final=False)
     history = list(row.get("history") or []) + [_history("approved", owner.get("id"), current,
                                                           successor_user_id=successor.get("id"),
                                                           ended_grant_ids=end_ids, resumed=resuming)]
