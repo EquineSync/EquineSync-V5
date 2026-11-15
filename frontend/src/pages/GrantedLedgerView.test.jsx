@@ -51,8 +51,60 @@ test("a preview says it's what the recipient sees", async () => {
   expect(screen.getByTestId("ledger-view-notice")).toHaveTextContent("Nothing is hidden in this share.");
 });
 
+test("a preview without the provider notes says the recipient also sees them", async () => {
+  api.get.mockResolvedValue({ data: { ...VIEW, preview: true, preview_notes_withheld: true, redactions_applied: [],
+    sections: { ...VIEW.sections, provider_visit_notes: { shown: 0, truncated: false, cap: 100, owner_only: true } } } });
+  mount();
+  expect(await screen.findByTestId("ledger-view-preview")).toHaveTextContent(
+    "This is what the person you shared it with sees. This share also includes the provider visit notes, which only the horse's owner (or a minor owner's guardian who can share for them) can preview.");
+  // The share includes the notes, so the notice still says nothing is hidden, and the section says why it's empty here.
+  expect(screen.getByTestId("ledger-view-notice")).toHaveTextContent("Nothing is hidden in this share.");
+});
+
+test("a share that isn't the owner's says its provider notes aren't included, not that none are recorded", async () => {
+  api.get.mockResolvedValue({ data: { ...VIEW, redactions_applied: [], provider_visit_notes: [],
+    sections: { ...VIEW.sections, provider_visit_notes: { shown: 0, truncated: false, cap: 100, owner_only: true } } } });
+  mount();
+  expect(await screen.findByTestId("ledger-view-provider-visit-notes-owner-only")).toHaveTextContent(
+    "Not included: only a share from the horse's owner (or a minor owner's guardian who can share for them) includes provider visit notes.");
+  expect(screen.getByTestId("ledger-view-provider-visit-notes")).not.toHaveTextContent("None recorded.");
+  expect(screen.getByTestId("ledger-view-notice")).toHaveTextContent("Nothing else is hidden in this share.");
+});
+
+test.each([
+  ["revoked", "It also showed the provider visit notes", "The person this share is with saw this section."],
+  ["expired", "It also showed the provider visit notes", "The person this share is with saw this section."],
+  ["pending", "It is set to include the provider visit notes", "The person this share is with is set to see this section."],
+  ["not_listed", "It is set to include the provider visit notes", "The person this share is with is set to see this section."],
+  // held after a transfer of ownership until the new owner reviews it: nobody sees it now
+  ["held_for_new_owner_review", "In effect, it would also include the provider visit notes",
+    "The person this share is with would see this section if this share were in effect."],
+])("a preview that withholds the notes speaks in the share's tense (%s)", async (state, banner, section) => {
+  api.get.mockResolvedValue({ data: { ...VIEW, preview: true, preview_notes_withheld: true, share_state: state,
+    provider_visit_notes: [],
+    sections: { ...VIEW.sections, provider_visit_notes: { shown: 0, truncated: false, cap: 100, owner_only: true } } } });
+  mount();
+  expect(await screen.findByTestId("ledger-view-preview")).toHaveTextContent(banner);
+  expect(screen.getByTestId("ledger-view-preview")).not.toHaveTextContent("This share also includes");
+  expect(screen.getByTestId("ledger-view-provider-visit-notes-owner-only")).toHaveTextContent(section);
+});
+
+test("a preview that withholds the notes says so in the section", async () => {
+  api.get.mockResolvedValue({ data: { ...VIEW, preview: true, preview_notes_withheld: true, provider_visit_notes: [],
+    sections: { ...VIEW.sections, provider_visit_notes: { shown: 0, truncated: false, cap: 100, owner_only: true } } } });
+  mount();
+  expect(await screen.findByTestId("ledger-view-provider-visit-notes-owner-only")).toHaveTextContent(
+    "Not shown in your preview. The person this share is with sees this section.");
+});
+
+test("a preview with nothing withheld makes no claim about notes", async () => {
+  api.get.mockResolvedValue({ data: { ...VIEW, preview: true } });
+  mount();
+  expect(await screen.findByTestId("ledger-view-preview")).not.toHaveTextContent("provider visit notes");
+});
+
 test.each([["revoked", "This share has ended"], ["expired", "This share has expired"], ["pending", "hasn't started yet"],
-  ["not_listed", "paused until it is"]])("a preview says why the recipient doesn't see it now (%s)", async (state, words) => {
+  ["not_listed", "paused until it is"], ["held_for_new_owner_review", "nobody sees it meanwhile"]])("a preview says why the recipient doesn't see it now (%s)", async (state, words) => {
   api.get.mockResolvedValue({ data: { ...VIEW, preview: true, share_state: state } });
   mount();
   expect(await screen.findByTestId("ledger-view-preview")).toHaveTextContent(words);

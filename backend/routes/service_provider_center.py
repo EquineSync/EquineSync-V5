@@ -132,7 +132,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                   await db.horses.find({**grant_horse_filter(grants), **NOT_MERGED}, {"_id": 0}).sort("name", 1).to_list(500)]
         vet_records = await db.vet_records.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
         farrier = await db.farrier_history.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
-        notes = await db.provider_visit_notes.find(await grant_note_filter(db, grants), {"_id": 0}).sort("created_at", -1).to_list(50)
+        # Another provider's note (its title, category and dates are typed words too) shows only on a horse this
+        # provider holds through a share the owner side issued (the founder, 31 Oct: "only shared at owner's
+        # approval"; the lead, 15 Nov 2026). This provider's own notes show on every granted horse.
+        from core import horse_ledger_grants as hlg
+        mine = {"provider_user_id": user.get("id")}
+        owner_shared = await hlg.owner_shared_provider_grants(db, grants)
+        others = {"$or": [mine, await grant_note_filter(db, owner_shared)]} if owner_shared else mine
+        note_query = {"$and": [await grant_note_filter(db, grants), others]} if grants else await grant_note_filter(db, grants)
+        notes = await db.provider_visit_notes.find(note_query, {"_id": 0}).sort("created_at", -1).to_list(50)
         # Plan and per-capability state for the UI gate (core/provider_entitlements.py).
         # Never widens access: grants above still decide what is visible.
         entitlements = await resolve_provider_entitlements(db, user)

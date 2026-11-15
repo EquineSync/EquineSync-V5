@@ -58,8 +58,10 @@ def _layout(db, *, barn: str, kept: str, provider: str, prefix: str):
 
 
 def _far_note(db, kept):
-    db.provider_visit_notes.insert_one({"id": "n-kept-far", "horse_id": kept, "barn_id": FAR, "title": "x",
-                                        "created_at": "2026-10-01T00:00:00+00:00"})   # the horse's own, read as before
+    # The horse's own, read as before; the vet's own note, since another provider's shows only under an owner-issued
+    # share (the lead, 15 Nov 2026) and this test is about the barn a grant names.
+    db.provider_visit_notes.insert_one({"id": "n-kept-far", "provider_user_id": pvs.VET, "horse_id": kept, "barn_id": FAR,
+                                        "title": "x", "created_at": "2026-10-01T00:00:00+00:00"})
 
 
 def test_the_share_reads_notes_left_on_a_merged_profile_where_they_moved(isolated_app_database):

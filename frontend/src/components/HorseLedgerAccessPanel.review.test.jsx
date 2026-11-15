@@ -80,3 +80,13 @@ test("a purpose is asked for before anything is reviewed", async () => {
   expect(api.post).not.toHaveBeenCalled();
   expect(toast.error).toHaveBeenCalledWith("Say what this access is for.");
 });
+
+test("a review by someone other than the owner says the provider notes aren't included", async () => {
+  api.post.mockReset().mockResolvedValue({ data: { ...REVIEW, projection: { sections: {
+    medications: { shown: 2, truncated: false, cap: 200 },
+    provider_visit_notes: { shown: 0, truncated: false, cap: 100, owner_only: true } } } } });
+  await fillAndReview();
+  expect(screen.getByTestId("ledger-share-review-sections")).toHaveTextContent(
+    "not included (only a share from the horse's owner, or a minor owner's guardian who can share for them, includes them)");
+  expect(screen.getByTestId("ledger-share-review-hidden")).toHaveTextContent("Nothing else hidden.");
+});

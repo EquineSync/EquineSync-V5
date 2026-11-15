@@ -60,6 +60,9 @@ test("barn management sees held ledger access and why it waits", async () => {
     redactions: [] } });
   render(<MemoryRouter><HorseLedgerAccessPanel horseId="h1" /></MemoryRouter>);
   expect(await screen.findByTestId("held-grant-g1")).toHaveTextContent("waiting for the new owner to join");
+  // Keeping one leaves its issuer as it was, so the notes follow that person's standing (#1505).
+  expect(screen.getByTestId("held-grants-notes-rule")).toHaveTextContent(
+    "Keeping one of these leaves who gave it unchanged, so it carries the horse's provider visit notes only if that person still decides as the horse's owner.");
 });
 
 test("the owner portal's lease card shows a held lease as on hold, not as current access", async () => {
