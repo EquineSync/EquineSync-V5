@@ -83,6 +83,15 @@ def test_a_share_the_owner_side_did_not_issue_carries_no_provider_notes(isolated
     assert view["sections"]["provider_visit_notes"] == EMPTY   # reads exactly as nothing recorded
 
 
+@pytest.mark.parametrize("issuer", [dorm.KID, dorm.PAYER])
+def test_someone_who_reads_as_the_owner_side_but_does_not_act_carries_none(isolated_app_database, issuer):
+    """A known minor owner who issued the share themselves (do-g3 in the seed), and an adult with only a paying-account
+    link: both read the horse's access as the owner side, and neither acts as its owner (owner_standing)."""
+    db = isolated_app_database
+    _world(db)
+    assert _notes(_view(db, "do-h3", issuer)) == []
+
+
 def test_a_guardian_without_the_grant_authority_scope_does_not_carry_them(isolated_app_database):
     db = isolated_app_database
     _world(db)
