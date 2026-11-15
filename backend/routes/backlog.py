@@ -1015,6 +1015,14 @@ MEDICATION_LOG_OUTCOMES = frozenset({"administered", "missed", "held"})
 MEDICATION_LOG_STATUSES = frozenset({"scheduled"}) | MEDICATION_LOG_OUTCOMES
 
 
+def _check_medication_log_horse_name(module_key: str, sent: Dict[str, Any]) -> None:
+    """A Health Care Logs record names its horse in text. A list or an object would match no horse by name, so the
+    urgent hold and the fence could not read it (the lead, 15 Nov 2026): refused."""
+    name = sent.get("horse_name") if isinstance(sent, dict) else None
+    if module_key == MEDICATION_LOG_MODULE and name is not None and not isinstance(name, str):
+        raise HTTPException(422, "The horse's name must be text")
+
+
 def _check_medication_log_status(module_key: str, sent: Dict[str, Any]) -> None:
     """A status a request sends must be one of the four, exactly: another word would never count as a dose record."""
     status = sent.get("status") if isinstance(sent, dict) else None
@@ -1055,12 +1063,21 @@ async def _meet_the_dose_hold(db, user: Dict[str, Any], barn_id: str, module_key
         return
     top = {k: (existing or {}).get(k) for k in ("horse_id", "horse_ids")}
     ids = await health_fence.horses_named_by(db, barn_id, {**top, "data": data})
+    if not ids:   # a name that matches no horse fails closed: every horse here that could hold this worker
+        ids = set(await cir.urgent_horses_of(db, barn_id, user.get("id")))
     before = await health_fence.horses_named_by(db, barn_id, existing) if existing else set()
     # A dose already given is held only on a horse the edit points it at (the independent review, 15 Nov 2026): it is
     # then a dose given on that horse. Otherwise the horses before and after the change both count.
     ids = ids - before if status(existing) == "administered" else ids | before
-    if ids:
+    if not ids:
+        return
+    try:
         await cir.require_reviewed(db, user, barn_id, sorted(ids), "done")
+    except HTTPException as refusal:   # a dose, not a task: the same hold in words true of a dose
+        detail = refusal.detail if isinstance(refusal.detail, dict) else {}
+        if refusal.status_code == 409 and detail.get("code") == "instruction_review_required":
+            raise HTTPException(409, {**detail, "message": cir.DOSE_HOLD_MESSAGE}) from None
+        raise
 
 
 def _changed_keys(previous: Dict[str, Any], data: Dict[str, Any]) -> List[str]:
@@ -2162,6 +2179,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         _validate_record(mod, data)
         async with refusal_writes_nothing():  # a pure check, so a Quick Add claim isn't left held
             _check_medication_log_status(module_key, body.data)
+            _check_medication_log_horse_name(module_key, body.data)
             _require_finite_numbers(mod, data)
             await health_fence.check_new(db, user, mod["collection"], barn_id, data)
             await _meet_the_dose_hold(db, user, barn_id, module_key, data)   # writes no record when it refuses
@@ -2244,6 +2262,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                                                previous=_normalize_handoff_report_data(existing.get("data") or {}))
         _validate_record(mod, data)
         _check_medication_log_status(module_key, body.data)
+        _check_medication_log_horse_name(module_key, body.data)
         _require_finite_numbers(mod, body.data)
         if fence:
             fence.check_change(existing.get("data") or {}, data)

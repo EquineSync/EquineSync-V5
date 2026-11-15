@@ -29,7 +29,12 @@ ID_FIELDS: Tuple[str, ...] = ("horse_id", "horse_ids", "data.horse_id", "data.ho
 
 
 def _normal(name: Any) -> str:
-    return " ".join(str(name or "").split()).lower()
+    """A name as people read it: Unicode compatibility forms folded (NFKC: fullwidth letters, ligatures), invisible
+    format characters dropped (Cf: zero-width spaces and joiners, direction marks), spacing collapsed, case ignored.
+    So a look-alike name is the same name, for the fence and for the urgent hold on a dose (the lead, 15 Nov 2026)."""
+    import unicodedata
+    text = unicodedata.normalize("NFKC", str(name or ""))
+    return " ".join("".join(ch for ch in text if unicodedata.category(ch) != "Cf").split()).lower()
 
 
 def _ids(value: Any) -> Set[str]:

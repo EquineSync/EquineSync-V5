@@ -243,8 +243,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core import care_instruction_reviews
         from core.quick_add_commands import refusal_writes_nothing
         async with refusal_writes_nothing():   # a refusal here writes no log
-            await care_instruction_reviews.require_reviewed(
-                db, user, barn_id, ids, "done", queued_at, {"scheduled_at": scheduled_time} if queued_at else None)
+            try:
+                await care_instruction_reviews.require_reviewed(
+                    db, user, barn_id, ids, "done", queued_at, {"scheduled_at": scheduled_time} if queued_at else None)
+            except HTTPException as refusal:   # a dose, not a task: the same hold in words true of a dose
+                detail = refusal.detail if isinstance(refusal.detail, dict) else {}
+                if refusal.status_code == 409 and detail.get("code") == "instruction_review_required":
+                    raise HTTPException(409, {**detail, "message": care_instruction_reviews.DOSE_HOLD_MESSAGE}) from None
+                raise
 
     def _require_med_log_amender(user, existing_log: Dict) -> None:
         """C59: the person who logged the dose, within 24 hours of logging it, or barn management at any time."""

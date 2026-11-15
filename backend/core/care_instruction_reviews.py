@@ -86,6 +86,9 @@ COMPLETING_OUTCOMES = frozenset({"done", "partial"})
 # HOLD_SENTENCE, pinned to this one by a test). Today and the engine task pages say "Care instructions for {horse}
 # changed urgently...", which names the horse whose instructions did change and is true too.
 HOLD_MESSAGE = "An urgent care change you have not reviewed yet covers this task. Review it before you mark the task done."
+# The same hold met by recording a dose given (Health Care Logs, the legacy medication-log routes): true whichever horse
+# held it, including a name that matched no horse (the lead, 15 Nov 2026).
+DOSE_HOLD_MESSAGE = "You have an urgent care change you haven't reviewed yet. Review it before you record a dose as given."
 SOURCES = ("care_plan_change", "care_profile_edit", "stall_rest_started", "stall_rest_ended", "turnout_request",
            "stall_rest_restrictions",   # FF-10-R007: a revised stall-rest restriction
            "merge_care_plan")           # a merge brought a care plan across without a history current here (core/horse_merge_run)
@@ -435,6 +438,18 @@ def _needs_this_stay(horse: Mapping[str, Any]) -> Dict[str, Any]:
     an earlier stay would otherwise still match)."""
     arrived = horse.get("moved_at")
     return {**_scope(horse), **({"opened_at": {"$gte": arrived}} if isinstance(arrived, str) and arrived else {})}
+
+
+async def urgent_horses_of(db, barn_id: str, worker_id: str) -> List[str]:
+    """The horses in this barn where this worker has an urgent need of any status that could still hold them (open,
+    superseded or unassigned), for a caller that can't tell which horse a record is about and must fail closed (a
+    dose whose horse name matches no horse: the lead, 15 Nov 2026). ``require_reviewed`` then decides which of them
+    hold the worker now. Which horses, never the rows, so it is bounded by the barn's horses. Reads only."""
+    if not isinstance(worker_id, str) or not worker_id:
+        return []
+    ids = await db[REVIEWS].distinct("horse_id", {"worker_id": worker_id, "barn_id": barn_id, "urgent": True,
+                                                  "status": {"$in": [OPEN, SUPERSEDED, UNASSIGNED]}})
+    return sorted(h for h in ids if isinstance(h, str) and h)
 
 
 async def _unread_urgent_workers(db, horse: Mapping[str, Any], version: int, session=None) -> List[str]:
