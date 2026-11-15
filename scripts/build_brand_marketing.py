@@ -82,10 +82,10 @@ COLOURWAYS = {
 # 200px wide cropped tight, where its tagline reaches 14px. The horizontal lockup's on-dark and
 # on-light floors (323 and 226px) are where its horse reaches its floor, which `put` checks
 # already; the extended variations' horse floors (24-36px) give about 194px or wider. Its mono floor
-# (180px) is where the wordmark reaches 24px: one-colour lockups are placed only by banners(),
-# which checks that width (MONO_LOCKUP_FLOOR).
+# (180px) is where the wordmark reaches 24px: put() and banners() both check that width for a
+# one-colour lockup (MONO_LOCKUP_FLOOR).
 LOCKUP_WIDTH_FLOORS = {"lockup-stacked": 200}
-MONO_LOCKUP_FLOOR = 180
+MONO_LOCKUP_FLOOR, MONO_VERSIONS = 180, ("mono-dark", "mono-white", "email")
 POST_SIZES = ((1080, 1350), (1080, 1080))
 STORY = (1080, 1920)
 STORY_SAFE = (250, 340)  # kept clear of the app's bars at the top and bottom
@@ -136,6 +136,7 @@ CARD_DESIGNS = {
     "midnight-ice": dict(front=("midnightIce", "ice-on-dark"), back=("iceAtmosphere", APP["ink"], logo.DEEP_ICE)),
 }
 CARD_LINES = ("[Name]", "[Title]", "[Phone]", "[Email]", URL)
+CARD_HORSE = 0.36 * DPI  # the front lockup's horse, 0.36 in: its lockup stays inside the safe line
 CMYK_PROFILE = Path("/System/Library/ColorSync/Profiles/Generic CMYK Profile.icc")
 
 
@@ -176,6 +177,9 @@ class Marketing:
         w, h = (box[2] - box[0]) * k, (box[3] - box[1]) * k
         if w * shown < LOCKUP_WIDTH_FLOORS.get(kind, 0) - 1e-6:
             raise ValueError(f"{kind} {vname}: {w * shown:.0f}px wide as shown, under its {LOCKUP_WIDTH_FLOORS[kind]}px floor")
+        if kind == "lockup-horizontal" and vname in MONO_VERSIONS and w * shown < MONO_LOCKUP_FLOOR - 1e-6:
+            raise ValueError(f"{kind} {vname}: {w * shown:.0f}px wide as shown, under the one-colour lockup's "
+                             f"{MONO_LOCKUP_FLOOR}px")
         dx, dy = x - ax * w - k * box[0], y - ay * h - k * box[1]
         return self.k.group(paths, k, dx, dy), (x - ax * w, y - ay * h, x - ax * w + w, y - ay * h + h)
 
@@ -215,7 +219,7 @@ class Marketing:
         path = OUT / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(svg)
-        self.written.append(str(path.relative_to(ROOT)))
+        self.written.append(str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path))
         for colour in gate_on:
             self.manifest.append({"file": rel, "background": colour})
         if self.png_dir:
@@ -477,8 +481,8 @@ class Marketing:
         for design, spec in CARD_DESIGNS.items():
             bg, vname = spec["front"]
             fill, defs, gate_colours = fill_of(bg)
-            # Front: the horizontal lockup centred, its horse 0.36 in tall (108 px at 300 dpi), inside the safe line.
-            body, box = self.put("lockup-horizontal", vname, 0.36 * DPI, w / 2, h / 2, 0.5, 0.5, shown=1)
+            # Front: the horizontal lockup centred (CARD_HORSE), refused if it crosses the safe line.
+            body, box = self.put("lockup-horizontal", vname, CARD_HORSE, w / 2, h / 2, 0.5, 0.5, shown=1)
             if box[0] < SAFE or box[1] < SAFE or box[2] > w - SAFE or box[3] > h - SAFE:
                 raise ValueError(f"business card {design}: the logo crosses the safe line")
             front = self.doc(w, h, fill, defs, body)

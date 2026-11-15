@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -137,17 +139,29 @@ class MarketingTests(unittest.TestCase):
         m = mk.Marketing(None)
         floor = m.min_horse("lockup-stacked", "on-dark", mk.POST_SHOWN)
         m.put("lockup-stacked", "on-dark", floor, 540, 900, 0.5, 1)  # at its floor: placed
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "wide as shown, under its 200px floor"):
             m.put("lockup-stacked", "on-dark", floor - 5, 540, 900, 0.5, 1)
 
     @unittest.skipUnless(HAS_FONTS, "needs uharfbuzz and fonttools, as the builder does")
     def test_a_card_logo_past_the_safe_line_is_refused(self):
+        # 0.42 in is the size the first review found crossing the safe line.
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(mk, "OUT", Path(tmp)), mock.patch.object(mk, "CARD_HORSE", 0.42 * mk.DPI):
+            with self.assertRaisesRegex(ValueError, "crosses the safe line"):
+                mk.Marketing(None).cards()
+
+    @unittest.skipUnless(HAS_FONTS, "needs uharfbuzz and fonttools, as the builder does")
+    def test_a_one_colour_lockup_under_its_width_floor_is_refused(self):
+        # The narrowest banner lockup is about 228px as shown; a floor just above it must refuse.
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(mk, "OUT", Path(tmp)), mock.patch.object(mk, "MONO_LOCKUP_FLOOR", 229):
+            m = mk.Marketing(None)
+            m.sheets["social"] = []
+            with self.assertRaisesRegex(ValueError, "under the one-colour lockup's 229px"):
+                m.banners()
         m = mk.Marketing(None)
-        _, box = m.put("lockup-horizontal", "on-dark", 0.36 * mk.DPI, mk.CARD[0] / 2, mk.CARD[1] / 2, 0.5, 0.5, shown=1)
-        self.assertGreaterEqual(box[0], mk.SAFE)
-        self.assertLessEqual(box[2], mk.CARD[0] - mk.SAFE)
-        _, box = m.put("lockup-horizontal", "on-dark", 0.42 * mk.DPI, mk.CARD[0] / 2, mk.CARD[1] / 2, 0.5, 0.5, shown=1)
-        self.assertLess(box[0], mk.SAFE)  # the size the first review caught crosses it
+        with self.assertRaisesRegex(ValueError, "under the one-colour lockup's 180px"):
+            m.put("lockup-horizontal", "mono-dark", 170 / 8.07 / mk.POST_SHOWN, 540, 900, 0.5, 1)
 
     def test_png_folder_must_be_outside_the_repository(self):
         with self.assertRaises(SystemExit):
