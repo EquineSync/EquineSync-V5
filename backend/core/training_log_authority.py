@@ -453,13 +453,17 @@ async def set_log_trainers(db, user: Dict[str, Any], horse_id: Any, body: Any) -
                        "updated_by_user_id": user.get("id")}}
     replaced = await db[LOG_TRAINERS].find_one_and_update(differs, update, projection={"_id": 0},
                                                           return_document=ReturnDocument.BEFORE)
-    if replaced is None and ids and not await db[LOG_TRAINERS].find_one(key, {"_id": 1}):
-        try:   # the horse's first list
-            await db[LOG_TRAINERS].insert_one({"id": f"tlt_{uuid.uuid4().hex}", **key, **update["$set"]})
-            replaced = {"trainer_user_ids": []}
-        except DuplicateKeyError:   # another manager's first list landed meanwhile: this one replaces it
+    if replaced is None and ids:
+        if not await db[LOG_TRAINERS].find_one(key, {"_id": 1}):
+            try:   # the horse's first list
+                await db[LOG_TRAINERS].insert_one({"id": f"tlt_{uuid.uuid4().hex}", **key, **update["$set"]})
+                replaced = {"trainer_user_ids": []}
+            except DuplicateKeyError:
+                pass
+        if replaced is None:   # a row stands, perhaps another manager's first list just now: replace it unless equal
             replaced = await db[LOG_TRAINERS].find_one_and_update(differs, update, projection={"_id": 0},
                                                                   return_document=ReturnDocument.BEFORE)
-    row = await db[LOG_TRAINERS].find_one(key, {"_id": 0})
+    # The view (and so the audit) is this write's own list, never one another manager wrote after it.
+    row = update["$set"] if replaced is not None else await db[LOG_TRAINERS].find_one(key, {"_id": 0})
     before = None if replaced is None else sorted(replaced.get("trainer_user_ids") or [])
     return await _view(db, horse, row, True), before
