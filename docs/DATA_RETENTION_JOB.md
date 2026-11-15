@@ -33,7 +33,7 @@ Every run, either mode, writes a `retention_runs` record with per-collection cou
 
 ## 3. Legal holds
 
-A legal hold suspends every pass for the records it names. It is placed on written notice and recorded with the notice reference, and the register says it is lifted only by the founder, so lifting is the `super_admin` platform role alone.
+A legal hold suspends every pass for the records it names. Since 21f (founder, 15 Nov 2026) it also stops an account being deleted when the deletion would change a row it covers (`core.account_lifecycle.deletion_holds`: always for a hold naming the person or their home barn), and the hourly retries that finish a deleted account's removals skip an account a hold covers; the refusal never mentions the hold, and support reads the platform-filed `account.delete_blocked` audit row. It is placed on written notice and recorded with the notice reference, and the register says it is lifted only by the founder, so lifting is the `super_admin` platform role alone.
 
 | Route | Who |
 | --- | --- |

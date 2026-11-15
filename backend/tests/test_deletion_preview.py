@@ -287,12 +287,14 @@ def test_the_sweep_also_finishes_a_gmail_revoke(monkeypatch):
     assert seen == [False, True]
 
 
-def test_a_legal_hold_stops_the_later_clean_up_not_the_deletion(monkeypatch):
-    """"A legal hold stops the later clean-up of the records it covers until it is lifted. It does not stop what is
-    removed when you delete.\""""
+def test_a_legal_hold_stops_the_deletion_and_the_later_clean_up(monkeypatch):
+    """"A legal hold, which EquineSync places when records must be kept for a legal reason, stops an account being
+    deleted until it is lifted: you are asked to contact support instead. It also stops the later clean-up of the
+    records it covers." (21f, founder 15 Nov 2026; tests/test_legal_hold_blocks_deletion.py has the routes.)"""
     assert _section("held")["items"] == [
-        "A legal hold stops the later clean-up of the records it covers until it is lifted. It does not stop what is "
-        "removed when you delete."]
+        "A legal hold, which EquineSync places when records must be kept for a legal reason, stops an account being "
+        "deleted until it is lifted: you are asked to contact support instead. It also stops the later clean-up of "
+        "the records it covers."]
 
     async def quiet(**kwargs):
         return None
@@ -302,21 +304,26 @@ def test_a_legal_hold_stops_the_later_clean_up_not_the_deletion(monkeypatch):
         return {}
     monkeypatch.setattr("core.rider_health.purge_for_account", no_purge)
     old = (datetime.now(timezone.utc) - timedelta(days=retention.LEGAL_RECORD_RETENTION_DAYS + 30)).isoformat()
+    support = {"id": "support-1", "role": "super_admin", "full_name": "Support"}
 
     async def check(db):
         user = await _deleted_person(db, "dp-held")
-        await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic hold",
-                                         scope={"user_id": "dp-held"},
-                                         placed_by={"id": "support-1", "role": "super_admin", "full_name": "Support"})
+        hold = await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic hold",
+                                                scope={"user_id": "dp-held"}, placed_by=support)
         await db.audit_log.insert_many([{"id": "a-held", "actor_user_id": "dp-held", "action": "x", "ts": old},
                                         {"id": "a-free", "actor_user_id": "someone-else", "action": "x", "ts": old}])
-        await al.anonymize_and_deactivate_user(db, user, performed_by=user)
-        # Deletion does not read the hold: the tack list and recurring orders are removed at once.
-        assert await db.owner_tack_items.count_documents({"owner_user_id": "dp-held"}) == 0
-        assert await db.recurring_orders.count_documents({"owner_user_id": "dp-held"}) == 0
-        # The later clean-up does: past seven years the unheld audit row goes and the held one stays.
-        await retention.run_retention_job(db, apply=True, trigger="admin",
-                                          actor={"id": "support-1", "role": "super_admin"})
+        # The deletion reads the hold: nothing is written.
+        with pytest.raises(al.AccountDeletionHeld):
+            await al.anonymize_and_deactivate_user(db, user, performed_by=user)
+        assert (await db.users.find_one({"id": "dp-held"}))["account_status"] == "active"
+        assert await db.owner_tack_items.count_documents({"owner_user_id": "dp-held"}) == 1
+        assert await db.recurring_orders.count_documents({"owner_user_id": "dp-held"}) == 1
+        # The later clean-up does too: past seven years the unheld audit row goes and the held one stays.
+        await retention.run_retention_job(db, apply=True, trigger="admin", actor=support)
         assert await db.audit_log.find_one({"id": "a-held"}) is not None
         assert await db.audit_log.find_one({"id": "a-free"}) is None
+        # Lifted, the deletion goes through.
+        await retention.lift_legal_hold(db, hold["id"], lifted_by=support)
+        await al.anonymize_and_deactivate_user(db, user, performed_by=user)
+        assert await db.owner_tack_items.count_documents({"owner_user_id": "dp-held"}) == 0
     run_db(check)
