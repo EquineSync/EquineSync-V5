@@ -400,14 +400,14 @@ def test_a_resend_with_a_different_confidence_is_a_conflict_not_a_duplicate():
 
 
 def _interleave(monkeypatch, action):
-    """Run ``action`` right after confirm_ride's first consent read, before its write: the window the lead's review
-    found (15 Nov 2026)."""
-    original, done = rh.consent_states, []
+    """Run ``action`` right after confirm_ride's own consent read (the second call: ride_draft's readings read is the
+    first) and before its write: the window the lead's review found (15 Nov 2026)."""
+    original, calls = rh.consent_states, []
 
     async def wrapped(db, user_id):
         result = await original(db, user_id)
-        if not done:
-            done.append(True)
+        calls.append(True)
+        if len(calls) == 2:
             await action()
         return result
     monkeypatch.setattr(rh, "consent_states", wrapped)
