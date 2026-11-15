@@ -319,3 +319,57 @@ def test_a_settle_closing_the_need_mid_review_still_records_the_review_of_an_owe
     status, body = as_(db, "groom_k", "post", "/api/care/instruction-reviews/horses/h_k/review", json={"version": 1})
     assert raced and status == 200 and body["review"]["status"] == "reviewed", body
     assert need(db, "groom_k", 1)["status"] == "reviewed"
+
+
+# ---------------- the lead's follow-up to #1478 (15 Nov 2026) ----------------
+
+def test_a_worker_with_more_than_a_hundred_open_needs_still_sees_the_urgent_one(client, on, db):
+    """Unreviewed routine changes pile up as open needs, and the barn has more horses than one read keeps. The list
+    reads which horses the open needs name, never a capped page of them, and lists every open need, so the urgent one
+    is never left out while the hold refuses on it. 220 needs, past the 200 rows the list used to stop at (CodeRabbit
+    on #1535)."""
+    others = [f"h_many_{i:03d}" for i in range(220)]   # past both caps removed: the 100-row page and the 200-row list
+    db.horses.insert_many([{"id": hid, "barn_id": BARN, "name": f"Horse {i}", "status": "active"}
+                           for i, hid in enumerate(others)])
+    due = at(days=1)
+    db.tasks.insert_many([{"id": f"t_many_{i:03d}", "tenant_id": "default", "barn_id": BARN, "category": "custom",
+                           "title": f"Task {i}", "linked_horse_ids": [hid], "assignee_user_id": "groom_k",
+                           "assignee_role": None, "scheduled_at": due, "window_start": due, "window_end": due,
+                           "status": "scheduled", "priority": "standard", "created_at": at(), "updated_at": at()}
+                          for i, hid in enumerate(others)])
+    db[cir.REVIEWS].insert_many([{
+        "id": f"cir_many_{i:03d}", "horse_id": hid, "barn_id": BARN, "worker_id": "groom_k", "version": 1,
+        "change_id": f"cic_many_{i:03d}", "status": "open", "urgent": False, "urgent_since": None,
+        "opened_at": at(days=-5), "closed_at": None, "reviewed_at": None, "review_digest": None,
+        "superseded_by_version": None} for i, hid in enumerate(others)])
+    task(db, "t_k", "groom_k")                                                  # the urgent horse's work comes last
+    change(client, "none", urgent=True)
+    held = complete(client, "groom_k", "t_k", "carry-done-0401")
+    assert held.status_code == 409, held.text
+    items = _items(db, "groom_k")
+    assert (items["h_k"]["version"], items["h_k"]["urgent"]) == (1, True)
+    assert set(others) <= set(items)              # every open need is listed, routine ones too: no page of rows
+
+
+def test_a_review_raced_by_a_new_version_is_told_to_review_the_current_one(client, on, db, monkeypatch):
+    """A settle closes the need as unassigned while the review reads it, and a newer version lands too. The one-step
+    retry must not record the old version as read: the worker is told to review the current one."""
+    task(db, "t_k", "groom_k")
+    change(client, "none", urgent=True)
+    real = cir._shown_changes
+    raced = []
+
+    async def a_settle_and_a_new_version(mdb, horse, worker_id, version):
+        if not raced:
+            raced.append(True)
+            await mdb[cir.REVIEWS].update_one({"worker_id": worker_id, "horse_id": horse["id"], "status": "open"},
+                                              {"$set": {"status": "unassigned", "closed_at": at()}})
+            first = await mdb[cir.CHANGES].find_one({"horse_id": horse["id"], "version": 1}, {"_id": 0})
+            await mdb[cir.CHANGES].insert_one({**first, "id": "cic_raced_v2", "version": 2, "urgent": False,
+                                               "created_at": at()})
+        return await real(mdb, horse, worker_id, version)
+    monkeypatch.setattr(cir, "_shown_changes", a_settle_and_a_new_version)
+    status, body = as_(db, "groom_k", "post", "/api/care/instruction-reviews/horses/h_k/review", json={"version": 1})
+    assert raced and status == 409, body
+    assert body["detail"]["code"] == "instruction_version_superseded" and body["detail"]["current_version"] == 2, body
+    assert need(db, "groom_k", 1)["status"] == "unassigned"                    # never recorded as read

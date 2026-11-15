@@ -87,6 +87,8 @@ def path_overrides() -> dict[str, int]:
     return {
         "/api/onboarding/csv-preview": limit,
         "/api/onboarding/csv-commit": limit,
+        # A calendar (.ics) file sent whole as a JSON string; core/calendar_import reads at most 5 MB of it.
+        "/api/calendar-import/preview": limit,
     }
 
 

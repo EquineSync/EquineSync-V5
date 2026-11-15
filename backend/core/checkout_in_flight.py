@@ -302,24 +302,41 @@ async def take_back(db, client, session_id: str) -> None:
     await forget(db, session_id)
 
 
-async def expire_others(db, get_client, *, account_ids, keep: Optional[str]) -> List[str]:
+async def expire_others(db, get_client, *, account_ids, keep: Optional[str],
+                        creator_account: Optional[str] = None, creator_tiers=()) -> List[str]:
     """A plan has just been stored for an account: every OTHER session still remembered for it is expired and
     forgotten, so it cannot be paid into a second plan beside the one now in force. The checkout route refuses a new
     session there, but a session opened earlier stays payable at Stripe until it expires by itself: another
     manager's whose account half was lost, or one opened on a barn that a plan bought before the barn existed then
     moved to (the lead's review of #1477, 15 Nov 2026).
 
+    ``creator_account``: the own workspace of the person who created the barn the plan landed on. A session they
+    opened there for a BARN plan (``creator_tiers``) before the barn existed is remembered for that workspace, not
+    for the barn: paid later, it bills their own workspace for a plan the barn already has. It is expired too. A
+    session there for a plan of their own (a trainer's, an owner's) is not a second barn plan and is left alone.
+
     Best effort, for the webhook that stored the plan: it never raises. A session that cannot be expired keeps its
-    memory, so it is still accounted for; if it was paid in that instant, the route's next read finds it complete and
-    the admin alert lists it. ``get_client`` makes the Stripe client, and is called only when there is a session to
-    expire: an ordinary event reads one collection and nothing else. Returns the sessions expired."""
+    memory, so it is still accounted for. If it was paid in that instant, then until its plan is stored the route's
+    next read finds it complete and the admin alert for a completed Checkout with no plan lists it; once its plan
+    IS stored, the account has two plans in force, which the two-plans alert lists
+    (``routes.subscriptions.accounts_with_two_plans_in_force``). Neither plan is cancelled automatically.
+    ``get_client`` makes the Stripe client, and is called only when there is a session to expire: an ordinary event
+    reads one collection and nothing else. Returns the sessions expired."""
     wanted = sorted({account_id for account_id in account_ids if isinstance(account_id, str) and account_id})
     if not wanted:
         return []
+    tiers = sorted({tier for tier in creator_tiers if isinstance(tier, str) and tier})
     expired: List[str] = []
     try:
         # Every one: a session left unread here stays payable (CodeRabbit, 15 Nov 2026).
         docs = await db[COLLECTION].find({"account_id": {"$in": wanted}}).to_list(length=None)
+        if isinstance(creator_account, str) and creator_account and creator_account not in wanted and tiers:
+            try:
+                docs += await db[COLLECTION].find(
+                    {"account_id": creator_account, "plan_tier_code": {"$in": tiers}}).to_list(length=None)
+            except Exception as error:
+                # This read only adds to the barn's own sessions, read above: they are still expired.
+                logger.warning("checkout: the sessions of the barn's creator could not be read (%s)", type(error).__name__)
     except Exception:
         logger.exception("checkout: the sessions remembered for %s could not be read; none was expired", wanted)
         return expired

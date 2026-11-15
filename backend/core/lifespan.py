@@ -372,6 +372,14 @@ def register_lifecycle(app, *, send_nudges):
             # explicit null, so two manual/free rows (which have no Stripe
             # subscription) collided on it. Only real Stripe ids are unique.
             await _ensure_partial_unique_stripe_subscription_index(db)
+            # The admin alert for two paid plans on one account reads the Stripe plans in force on every load
+            # (routes/subscriptions.py, TWO_PLANS_QUERY). With this it reads those rows and no others. Its own step:
+            # a failure costs only speed, so it is logged by name and never stops a start or the indexes after it.
+            try:
+                await _ensure_index_on_keys(
+                    db.subscriptions, [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)])
+            except Exception:
+                logger.exception("two-plans alert index creation failed; the alert stays correct, only slower")
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt
@@ -1309,5 +1317,10 @@ def register_lifecycle(app, *, send_nudges):
             await asyncio.wait_for(client_requests.drain_deliveries(), timeout=10)
         except Exception as exc:   # a slow or failed delivery never blocks shutdown
             logger.warning("shutdown: client-request deliveries not drained", extra={"error_class": type(exc).__name__})
+        try:   # C47 silent hold: invitation sends started after their answers (core/invite_holds), the same bound
+            from core import invite_holds
+            await asyncio.wait_for(invite_holds.drain(), timeout=10)
+        except Exception as exc:
+            logger.warning("shutdown: invitation sends not drained", extra={"error_class": type(exc).__name__})
         logger.info("shutting down: closing database client")
         client.close()
