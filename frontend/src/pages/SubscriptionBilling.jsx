@@ -761,7 +761,8 @@ function SubscriptionBillingWorkspace() {
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5" data-testid="subscription-store-plan-grid">
               {plans
-                .filter((p) => SUBSCRIBABLE_TIERS.has(p.tier_code) && !refusedTiers.has(p.tier_code))
+                .filter((p) => SUBSCRIBABLE_TIERS.has(p.tier_code))
+                .filter((p) => !refusedTiers.has(p.tier_code))
                 .map((plan) => (
                   <PlanPickerCard
                     key={plan.tier_code}
