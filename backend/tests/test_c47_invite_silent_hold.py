@@ -400,3 +400,33 @@ def test_the_app_holds_invitation_sends_until_its_responses_are_sent():
     from core.client_ip import ClientIpMiddleware
     classes = [m.cls for m in server.app.user_middleware]
     assert classes[0] is ClientIpMiddleware and classes[1] is invite_holds.SendsAfterResponse
+
+
+def test_a_request_that_ends_without_any_response_still_starts_its_send():
+    """Behind the production stack an unhandled error leaves this middleware with no body sent (the 500 is written
+    outside it, by Starlette's ServerErrorMiddleware), so its finally is what starts the queued send."""
+    import asyncio
+
+    async def go():
+        events = []
+
+        async def the_send():
+            events.append("send started")
+
+        async def raw_app(scope, receive, send):
+            invite_holds.after_response(the_send())
+            raise RuntimeError("no response at all")
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(_message):
+            events.append("a message was sent")
+        try:
+            await invite_holds.SendsAfterResponse(raw_app)({"type": "http", "method": "POST", "path": "/x", "headers": []},
+                                                           receive, send)
+        except RuntimeError:
+            pass
+        await invite_holds.drain()
+        assert events == ["send started"]
+    asyncio.run(go())
