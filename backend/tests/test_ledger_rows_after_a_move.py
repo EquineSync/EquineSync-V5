@@ -197,3 +197,12 @@ def test_the_access_editor_review_shows_the_new_barn_the_same_stubs():
     assert any(r.get("reason") == "Missed three shoeing visits" for r in snapshot["_access_rows"]["custodian_removal_requests"])
     owner_snapshot, owner_review = _review(db, OWNER)
     assert "_review_stubs" not in owner_snapshot and "Missed three shoeing visits" in _strings(owner_review)
+
+
+def test_the_assigned_trainer_reads_as_trainer_never_by_their_home_role():
+    db, _live, _ended, _removal_row = _seeded()
+    _horse(db)["trainer_id"] = "mgr-1"               # assigned as trainer; a manager of the barn the horse left
+    items = _client(db, NEW_MANAGER).get("/api/horses/h-bella/relationships").json()["items"]
+    trainer = next(i for i in items if i["source_record"].endswith(":trainer"))
+    assert trainer["person"] == {"id": None, "name": "Mo", "role": "trainer"}
+    assert "barn_manager" not in _strings(items)
