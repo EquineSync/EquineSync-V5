@@ -33,6 +33,10 @@ FAILED = frozenset({"error", "failed"})
 # Only outside production (no mail key, or a sandbox domain): today's words stay, for whoever is testing.
 NOT_SENT_OUTSIDE_PRODUCTION = frozenset({"dev_logged", "sandbox"})
 
+# What a sender reads of each send. A real send also records the provider's message id, which a held one has none of,
+# so anything beyond these would tell the two apart (review of this change, 15 Nov 2026).
+PUBLIC_SEND_FIELDS = ("at", "status", "resend")
+
 _PENDING: Set["asyncio.Task[Any]"] = set()
 
 
@@ -75,13 +79,15 @@ def public_invite(row: Optional[Dict[str, Any]], *, answered_now: bool = False) 
     ``answered_now``: the create or resend response, whose own send runs after it, reads as saved."""
     if row is None:
         return row
-    if not in_effect() and not row.get(HELD):
+    ever_held = row.get(HELD) or any(isinstance(s, dict) and s.get("status") == HELD for s in row.get("sends") or [])
+    if not in_effect() and not ever_held:
         return row   # the policy off and nothing ever held: today's row, unchanged
     out = {k: v for k, v in row.items() if k != HELD}
-    sends = [{**s, "status": public_status(s.get("status"))} for s in (row.get("sends") or []) if isinstance(s, dict)]
+    sends = [{k: (public_status(v) if k == "status" else v) for k, v in s.items() if k in PUBLIC_SEND_FIELDS}
+             for s in (row.get("sends") or []) if isinstance(s, dict)]
     if answered_now:
         sends.append({"at": datetime.now(timezone.utc).isoformat(), "status": SAVED})
-    out["sends"] = [{k: v for k, v in s.items() if k != HELD} for s in sends]
+    out["sends"] = sends
     return out
 
 
