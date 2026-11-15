@@ -1,8 +1,9 @@
 // Shown to platform admins on the admin portal's Features page (QualityGatePanel).
-// The claim-boundary line and the release-blockers line used to end with
-// multi-facility. Switching between barns went live in promotion 64 on
-// 6 Oct 2026 (docs/V5_PRODUCTION_CUTOVER_PLAN.md), so it was taken out of both
-// on 15 Nov 2026. The other items in those two lines were not re-checked then.
+// The claim-boundary line and the release-blockers line each listed
+// multi-facility as their last item. Switching between barns went live in
+// promotion 64 on 6 Oct 2026 (docs/V5_PRODUCTION_CUTOVER_PLAN.md), so it was
+// taken out of both on 15 Nov 2026. The other items in those two lines were
+// not re-checked then.
 export const TW10_QA_CHECKS = [
   {
     id: "visual_system",

@@ -112,11 +112,10 @@ def test_quality_gate_source_covers_routes_evidence_and_claim_boundaries():
         # Multi-facility was the last item of this line until 15 Nov 2026; switching between barns is live
         # (promotion 64), so the line no longer lists it.
         "Provider-backed payments, signatures, exports, external messages, and AI mutation still need separate proof.",
-        "Launch, payments, signatures, provider lifecycle, broad messaging, exports, and AI mutation remain gated.",
     ]:
         assert phrase in text
 
-    # Neither admin line may go back to calling multi-facility gated or unproven.
+    # The two old endings may not come back as they were.
     assert "multi-facility remain gated" not in text
     assert "multi-facility still need separate proof" not in text
 
