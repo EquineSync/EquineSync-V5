@@ -603,11 +603,31 @@ async def process_event(db, event: dict) -> tuple[int, dict]:
         # That Checkout is no longer in flight (core.checkout_in_flight): its memory is cleared where it was written,
         # the account the session named and the person who opened it. Never a reason to fail the event: the checkout
         # route clears it too, when it finds the session complete with its subscription stored.
+        completed = (event.get("data") or {}).get("object") or {}
         try:
             from core import checkout_in_flight
-            await checkout_in_flight.forget(db, ((event.get("data") or {}).get("object") or {}).get("id"))
+            await checkout_in_flight.forget(db, completed.get("id"))
         except Exception:
             logger.exception("billing_events: the checkout memory of event %s could not be cleared", event_id)
+        # A plan now stands on the account: any other session still remembered for it must not be paid into a second
+        # one. The account is the one the plan is STORED on now (after a barn plan's move), and only while a paid
+        # Stripe plan is in force there, by the question checkout itself asks (``_stripe_plan_in_force``): a session
+        # whose plan was cancelled at once (its owner's account was deleted) leaves nothing standing, and beside an
+        # active row that is comped yet carries a Stripe id checkout is allowed, so a session open there must stay
+        # (independent review and CodeRabbit, 15 Nov 2026). Only for a session that sold a plan, and only when the
+        # event names its session: that is what tells the others from it. Best effort, as above.
+        if completed.get("mode") == "subscription" and completed.get("id"):
+            try:
+                from core import checkout_in_flight
+                plan_id = _ref_id(completed.get("subscription"))
+                landed = await db.subscriptions.find_one(
+                    {"stripe_subscription_id": plan_id}, {"_id": 0, "barn_id": 1}) if plan_id else None
+                from routes.subscriptions import _stripe_plan_in_force
+                if landed and await _stripe_plan_in_force(db, landed.get("barn_id")):
+                    await checkout_in_flight.expire_others(
+                        db, stripe_client, account_ids=[landed.get("barn_id")], keep=completed.get("id"))
+            except Exception:
+                logger.exception("billing_events: other checkouts of the account of event %s could not be expired", event_id)
     await _finalize(db, event_id, STATUS_OK, summary=_summary(event_type, *summary_parts), barn_id=barn_id)
     return 200, {"received": True, "handled": True, "type": event_type, "idempotent": False}
 
@@ -1286,6 +1306,7 @@ async def _h_subscription_deleted(db, event):
     if not local:
         raise _MetadataMissing(retryable=False, reason="no local subscription to cancel")
     barn_id = local.get("barn_id")
+    from core.barn_plan import LEFT_FIELD
     await db.subscriptions.update_one(
         {"stripe_subscription_id": stripe_subscription_id},
         {"$set": {
@@ -1293,8 +1314,17 @@ async def _h_subscription_deleted(db, event):
             "canceled_at": _now_iso(),
             "updated_at": _now_iso(),
             "last_event_at": _now_iso(),
-        }},
+         },
+         # An ended plan is no longer one a barn-plan move left behind.
+         "$unset": {LEFT_FIELD: ""}},
     )
+    # The account is the one the row is filed on NOW, read after the write. A barn plan moves to the barn its buyer
+    # creates (core.barn_plan), and that can commit between this handler's first read and its write: the row is then
+    # cancelled on the barn while the plan is "let go" on the person's own account, which no longer holds it, and
+    # the barn keeps its pointer and paid limits for a plan that has ended. No later event comes to put that right
+    # (the lead's review of #1466, 15 Nov 2026).
+    stored = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0, "barn_id": 1})
+    barn_id = (stored or {}).get("barn_id") or barn_id
     if barn_id:
         await _mirror_inactive_subscription_to_barn(
             db,
@@ -1478,9 +1508,17 @@ async def _h_invoice_payment_failed(db, event):
                 "id": iid,
                 "created_at": _now_iso(),
             },
-            "$inc": {"payment_failure_count": 1},
         },
         upsert=True,
+    )
+    # A failed attempt is counted once, by its event. This handler runs again when Stripe redelivers an event whose
+    # handling failed AFTER it (the re-file that follows a barn plan's move answers 502): counted on every run, one
+    # failed attempt read as two (CodeRabbit on #1466, 14 Nov 2026). The next failed attempt is another event.
+    event_id = event.get("id")
+    await db.subscription_invoices.update_one(
+        {"stripe_invoice_id": iid, **({"payment_failure_event_ids": {"$ne": event_id}} if event_id else {})},
+        {"$inc": {"payment_failure_count": 1},
+         **({"$addToSet": {"payment_failure_event_ids": event_id}} if event_id else {})},
     )
     await db.barns.update_one(
         {"id": barn_id},
