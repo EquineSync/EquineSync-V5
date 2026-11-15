@@ -465,7 +465,7 @@ def test_a_feed_double_whose_horses_have_different_names_still_ends(client, isol
     _seed(db)
     db.task_templates.insert_many([_feed("kept", "h_main", "Comet"), _feed("dup", "h_dup", "Comet (old profile)")])
     _merged(client)
-    assert db.task_templates.find_one({"id": "dup"})["duplicate_of"] == "kept"
+    assert db.task_templates.find_one({"id": "dup"}).get("duplicate_of") == "kept"
 
 
 def test_tasks_of_two_near_double_templates_on_one_slot_follow_their_templates(client, isolated_app_database):
@@ -476,6 +476,20 @@ def test_tasks_of_two_near_double_templates_on_one_slot_follow_their_templates(c
     db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup", rrule="FREQ=WEEKLY")])
     at = _soon(2)
     db.tasks.insert_many([_task("k_i", "h_main", at, template_id="kept"), _task("d_i", "h_dup", at, template_id="dup")])
+    assert [p["why"] for p in _preview(client)["same_work"]["check"]] == ["differs"]   # the templates: both stay
+    _merged(client)
+    moved = db.tasks.find_one({"id": "d_i"})
+    assert (moved["status"], moved["linked_horse_ids"]) == ("scheduled", ["h_main"]) and "duplicate_of" not in moved
+
+
+def test_a_templates_task_is_never_cancelled_against_a_one_off_task_on_the_kept_horse(client, isolated_app_database):
+    """The run's own side of the rule (review, 15 Nov 2026): the merged profile's task comes from the move's pass, not
+    open_query, so only classify keeps a template's task from pairing with a one-off on the kept horse."""
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_one(_tpl("dup", "h_dup", rrule="FREQ=WEEKLY"))
+    at = _soon(2)
+    db.tasks.insert_many([_task("k_1", "h_main", at), _task("d_i", "h_dup", at, template_id="dup")])
     _merged(client)
     moved = db.tasks.find_one({"id": "d_i"})
     assert (moved["status"], moved["linked_horse_ids"]) == ("scheduled", ["h_main"]) and "duplicate_of" not in moved
