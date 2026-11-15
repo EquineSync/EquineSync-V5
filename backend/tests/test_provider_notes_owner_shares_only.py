@@ -1,0 +1,120 @@
+"""Provider visit notes reach a share's recipient only when the owner side issued the share (the lead, 15 Nov 2026).
+
+The founder, 31 Oct 2026: provider notes "should stay guarded and only be shared at owner's approval". A share (the
+FD-27 granted view, core/horse_ledger_grants.compose_granted_view) is issued by the owner side, the assigned trainer or
+the barn's admin or manager; only the owner side's is the owner's approval. So the view carries the horse's provider
+visit notes only when the share's issuer acts as the owner now (leasee_grants.owner_standing: an owner or co-owner, a
+person on an owner record, or a known minor owner's guardian through a link with GUARDIAN_GRANT_AUTHORITY_SCOPE).
+Decided at read time, failing closed. A withheld section reads exactly as one with nothing recorded. EquineSync
+support's every-barn view, the provider's own reads and a successor provider's are unchanged.
+
+Real Mongo through the app's test database; the dormancy suite's barn, people and minor owner."""
+from __future__ import annotations
+
+import asyncio
+import os
+
+import pytest
+from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorCollection
+
+import test_provider_dormancy as dorm
+from core import horse_ledger_grants as hlg
+
+TRAINER, CO_OWNER, RECORD_PERSON = "nf-trainer", "nf-co-owner", "nf-record-person"
+EMPTY = {"shown": 0, "truncated": False, "cap": 100}
+
+
+def _world(db):
+    dorm.seed(db)
+    dorm.guardianship(db)   # the kid's guardian, through a link with RELATIONSHIP_ADMINISTRATION
+    for uid, role in ((TRAINER, "trainer"), (CO_OWNER, "horse_owner"), (RECORD_PERSON, "horse_owner")):
+        db.users.insert_one({"id": uid, "barn_id": dorm.BARN, "role": role, "full_name": uid.title(),
+                             "email": f"{uid}@example.invalid", "email_verified": True, "account_status": "active",
+                             "role_status": "active"})
+    db.horses.update_one({"id": "do-h1"}, {"$set": {"trainer_id": TRAINER, "secondary_owner_ids": [CO_OWNER]}})
+    db.owners.insert_one({"id": "nf-record", "barn_id": dorm.BARN, "name": "Record owner", "user_id": RECORD_PERSON})
+    db.horses.insert_one({"id": "nf-h-rec", "barn_id": dorm.BARN, "name": "Recorded", "owner_id": "nf-record"})
+    for horse in ("do-h1", "do-h3", "nf-h-rec"):
+        db.provider_visit_notes.insert_one({"id": f"note-{horse}", "provider_user_id": dorm.VET, "provider_name": "Vet",
+                                            "horse_id": horse, "barn_id": dorm.BARN, "category": "exam",
+                                            "title": "Hoof check", "notes": "Typed words", "visit_date": "2026-11-01",
+                                            "created_at": "2026-11-01T00:00:00+00:00"})
+
+
+def _view(db, horse_id, issuer, **kw):
+    horse = db.horses.find_one({"id": horse_id}, {"_id": 0})
+    grant = {"id": f"g-{horse_id}-{issuer}", "horse_id": horse_id, "category": "buyer", "redactions": [],
+             **({"granted_by_user_id": issuer} if issuer else {})}
+
+    async def compose():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await hlg.compose_granted_view(motor[os.environ["DB_NAME"]], horse, grant, **kw)
+        finally:
+            motor.close()
+    return asyncio.run(compose())
+
+
+def _notes(view):
+    return [n["id"] for n in view["provider_visit_notes"]]
+
+
+@pytest.mark.parametrize("horse_id, issuer", [
+    ("do-h1", dorm.OWNER),          # the owner
+    ("do-h1", CO_OWNER),            # a co-owner
+    ("nf-h-rec", RECORD_PERSON),    # a person on the owner record the horse names
+    ("do-h3", dorm.GUARD),          # a minor owner's guardian, through a link with the grant-authority scope
+])
+def test_a_share_the_owner_side_issued_carries_the_provider_notes(isolated_app_database, horse_id, issuer):
+    db = isolated_app_database
+    _world(db)
+    view = _view(db, horse_id, issuer)
+    assert _notes(view) == [f"note-{horse_id}"]
+    assert view["sections"]["provider_visit_notes"] == {"shown": 1, "truncated": False, "cap": 100}
+
+
+@pytest.mark.parametrize("issuer", [TRAINER, "do-staff", dorm.STRANGER, None, "nf-no-such-user"])
+def test_a_share_the_owner_side_did_not_issue_carries_no_provider_notes(isolated_app_database, issuer):
+    """The assigned trainer, the barn's admin, someone with no standing, no issuer, an issuer whose account is gone."""
+    db = isolated_app_database
+    _world(db)
+    view = _view(db, "do-h1", issuer)
+    assert _notes(view) == []
+    assert view["sections"]["provider_visit_notes"] == EMPTY   # reads exactly as nothing recorded
+
+
+def test_a_guardian_without_the_grant_authority_scope_does_not_carry_them(isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    db.guardian_links.update_one({"id": "gl_do"}, {"$set": {"authority_scopes": []}})
+    assert _notes(_view(db, "do-h3", dorm.GUARD)) == []
+
+
+def test_an_issuer_who_has_since_lost_owner_standing_stops_carrying_them(isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    assert _notes(_view(db, "do-h1", dorm.OWNER)) == ["note-do-h1"]
+    db.horses.update_one({"id": "do-h1"}, {"$set": {"owner_id": dorm.STRANGER}})   # the horse changed hands
+    assert _notes(_view(db, "do-h1", dorm.OWNER)) == []
+
+
+def test_an_issuer_who_cannot_be_read_carries_none(isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _world(db)
+    real = AsyncIOMotorCollection.find_one
+
+    def find_one(self, filter=None, *args, **kwargs):
+        if self.name == "users" and isinstance(filter, dict) and filter.get("id") == dorm.OWNER:
+            async def boom():
+                raise RuntimeError("synthetic: the users collection is unreachable")
+            return boom()
+        return real(self, filter, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+    view = _view(db, "do-h1", dorm.OWNER)
+    assert _notes(view) == [] and view["sections"]["provider_visit_notes"] == EMPTY
+
+
+def test_support_reads_the_notes_whoever_issued_the_share(isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    assert _notes(_view(db, "do-h1", "do-staff", every_barn=True)) == ["note-do-h1"]
