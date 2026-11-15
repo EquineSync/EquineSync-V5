@@ -53,6 +53,10 @@ def test_tw4_tw5_gate_doc_declares_scope_and_boundaries():
         "No SMS, push, email, or broad external messaging delivery expansion",
         "No AI live mutation",
         "No multi-facility switching",
+        # Switching between barns went live on 6 Oct 2026 (promotion 64). The gate document keeps its approved
+        # line and records the change beside it.
+        'Superseded on 2026-10-05 by the founder (FD-2026-10-05-50: "Build for sign across multiple barns approved"',
+        "One sign-in across several barns went live in promotion 64 on 2026-10-06",
     ]:
         assert phrase in text
 
