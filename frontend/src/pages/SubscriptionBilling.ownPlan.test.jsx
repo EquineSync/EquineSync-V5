@@ -34,7 +34,7 @@ const stripePlan = (tier, extra = {}) => ({ plan_tier_code: tier, status: "activ
 const OWN = { scope: "own", in_barn: false, plan_awaiting_payment: null };
 // What the server says of an account with a paid Stripe plan in force when every tier this person can press bills
 // that account (anyone but a manager): the account is in force, and every tier is refused.
-const IN_FORCE = { ...IN_FORCE, plan_in_force_tiers: PLANS.map((plan) => plan.tier_code) };
+const IN_FORCE = { stripe_plan_in_force: true, plan_in_force_tiers: PLANS.map((plan) => plan.tier_code) };
 
 // What the server answers: `mine` for the caller's default account, `own` for ?scope=own (a manager's own account).
 // billingReads "refused": /billing/usage and /billing/plans answer 403, as they do for an account held for review.
