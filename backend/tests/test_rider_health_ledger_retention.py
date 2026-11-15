@@ -283,6 +283,19 @@ def test_a_run_removes_at_most_its_limit(monkeypatch, storage):
     assert all(_left(db, f"rider-{i}") == (0, 0) for i in range(3))
 
 
+def test_held_and_unfinished_accounts_first_in_order_do_not_use_up_the_limit(monkeypatch, storage):
+    db = _person_db(_deleted("rider-a-held", 100),
+                    _deleted("rider-b-open", 100, deletion_cleanup_incomplete=["rider_health"]),
+                    _deleted("rider-c-free", 100))
+    _capture_audit(monkeypatch)
+    asyncio.run(retention.place_legal_hold(db, reference="Notice 2026-42", reason="Regulator request about one rider",
+                                           scope={"user_id": "rider-a-held"}, placed_by=SUPPORT))
+    run = asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER, limit=1))
+    phase = run["phases"]["rider_health_person_records"]
+    assert (phase["held"], phase["unfinished"], phase["purged"]) == (1, 1, 1)
+    assert _left(db, "rider-c-free") == (0, 0)
+
+
 @needs_mongo
 def test_after_a_real_account_purge_the_ninety_day_run_leaves_only_the_ledger():
     from motor.motor_asyncio import AsyncIOMotorClient

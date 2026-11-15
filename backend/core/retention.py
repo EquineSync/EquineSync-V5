@@ -599,7 +599,8 @@ async def _purge_rider_health_person_records(
     Not while the rider-health removal is unfinished (the step still marked on the account, the account given up for
     support, or readings still stored): core/account_lifecycle.retry_rider_health_purges then writes ledger events
     again, and a counter started over would put them out of order. Those accounts are counted and retried on a later
-    run. Held accounts stay, as in _purge_deleted_accounts.
+    run. Held accounts stay, as in _purge_deleted_accounts. ``limit`` caps removals, not accounts looked at, so held
+    or unfinished accounts early in the order never keep a later eligible one waiting.
     """
     stats: Dict[str, Any] = {
         "candidates": 0, "held": 0, "unfinished": 0, "purged": 0,
@@ -607,7 +608,7 @@ async def _purge_rider_health_person_records(
     }
     ids = sorted(row["_id"] for row in await db[_RIDER_HEALTH_COUNTER].find({}, {"_id": 1}).to_list(None))
     for start in range(0, len(ids), _LOOKUP_CHUNK):
-        if stats["candidates"] >= limit:
+        if stats["purged"] >= limit:
             break
         users = await db.users.find(
             {"id": {"$in": ids[start:start + _LOOKUP_CHUNK]}, "account_status": "deleted",
@@ -616,7 +617,7 @@ async def _purge_rider_health_person_records(
              "rider_health_purge_failed_at": 1},
         ).to_list(None)
         for user in sorted(users, key=lambda u: u["id"]):
-            if stats["candidates"] >= limit:
+            if stats["purged"] >= limit:
                 break
             stats["candidates"] += 1
             uid = user["id"]
