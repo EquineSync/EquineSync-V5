@@ -81,16 +81,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await db.horse_daily_check_logs.insert_one(doc)
         return check_id
 
-    async def _write_held_medication_log(conflict: Dict[str, Any], user) -> str:
-        inc = dict(conflict.get("incoming") or {})
-        log_id = f"ml_{uuid.uuid4().hex[:24]}"
-        # The medication, not the held row: a merge since the write was held moves the medication to the kept horse.
+    async def _medication_horse(conflict: Dict[str, Any]) -> Optional[str]:
+        """The held dose's horse: the medication's, not the held row's, since a merge since the write was held moves
+        the medication to the kept horse. Read once per resolve, so the hold checks the horse the dose is written on
+        (CodeRabbit on #1509)."""
+        inc = conflict.get("incoming") or {}
         med = await db.medications.find_one({"id": inc.get("medication_id"), "barn_id": conflict["barn_id"]},
                                             {"_id": 0, "horse_id": 1})
+        return (med or {}).get("horse_id") or None
+
+    async def _write_held_medication_log(conflict: Dict[str, Any], user, med_horse: Optional[str]) -> str:
+        inc = dict(conflict.get("incoming") or {})
+        log_id = f"ml_{uuid.uuid4().hex[:24]}"
         doc = {
             "id": log_id,
             "barn_id": conflict["barn_id"],
-            "horse_id": (med or {}).get("horse_id") or conflict.get("horse_id"),
+            "horse_id": med_horse or conflict.get("horse_id"),
             "medication_id": inc.get("medication_id"),
             "scheduled_time": inc.get("scheduled_time"),
             "status": inc.get("status") or "given",
@@ -106,7 +112,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await db.medication_logs.insert_one(doc)
         return log_id
 
-    async def _meet_the_queued_workers_hold(conflict: Dict[str, Any]) -> None:
+    async def _meet_the_queued_workers_hold(conflict: Dict[str, Any], med_horse: Optional[str]) -> None:
         """C65 (the lead, 15 Nov 2026): a held queued dose written as given is the queued worker's record, so it meets
         their urgent-instruction hold, not the manager's. The queue time is the device time: a dose queued before the
         urgent change is the truth about then, judged against the dose's scheduled time as a task's window is
@@ -117,9 +123,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         status = str(inc.get("status") or "given").strip().lower()   # stored as queued, so as untidy as it came
         if status not in ("given", "completed") or not isinstance(worker, str) or not worker:
             return
-        med = await db.medications.find_one({"id": inc.get("medication_id"), "barn_id": conflict["barn_id"]},
-                                            {"_id": 0, "horse_id": 1})
-        horses = [h for h in dict.fromkeys([(med or {}).get("horse_id"), conflict.get("horse_id")]) if isinstance(h, str) and h]
+        horses = [h for h in dict.fromkeys([med_horse, conflict.get("horse_id")]) if isinstance(h, str) and h]
         try:
             await cir.require_reviewed(db, {"id": worker}, conflict["barn_id"], horses, "done", conflict.get("queued_at"),
                                        {"scheduled_at": inc.get("scheduled_time")})
@@ -148,8 +152,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if conflict["kind"] == "daily_check":
                 written_id = await _write_held_daily_check(conflict, user)
             elif conflict["kind"] == "medication_log":
-                await _meet_the_queued_workers_hold(conflict)   # before anything is written
-                written_id = await _write_held_medication_log(conflict, user)
+                med_horse = await _medication_horse(conflict)   # read once: the horse checked is the horse written
+                await _meet_the_queued_workers_hold(conflict, med_horse)   # before anything is written
+                written_id = await _write_held_medication_log(conflict, user, med_horse)
         update = {
             "status": "resolved", "decision": body.decision, "resolved_at": now_iso(),
             "resolved_by_user_id": user.get("id"), "resolution_note_present": bool(body.note),

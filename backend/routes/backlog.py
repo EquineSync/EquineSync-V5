@@ -1072,6 +1072,11 @@ async def _meet_the_dose_hold(db, user: Dict[str, Any], barn_id: str, module_key
         ids = set(await cir.urgent_horses_of(db, barn_id, user.get("id")))
     ids |= health_fence.client_horse_ids(data)
     before = await health_fence.horses_named_by(db, barn_id, existing) if existing else set()
+    if existing and not given_before and not before:
+        # The stored name matched no horse either, so it could be any horse that holds this worker: becoming a dose
+        # given meets them all, whatever the new name says (CodeRabbit on #1509). A dose already given is left out:
+        # taking an uncertain set away below could release a horse that holds them.
+        before = set(await cir.urgent_horses_of(db, barn_id, user.get("id")))
     # A dose already given is held only on a horse the edit points it at (the independent review, 15 Nov 2026): it is
     # then a dose given on that horse. Otherwise the horses before and after the change both count.
     ids = ids - before if given_before else ids | before
