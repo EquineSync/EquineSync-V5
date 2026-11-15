@@ -280,7 +280,7 @@ SHARING_ROUTES = frozenset({
 })
 # Founder 21h, 14 Nov 2026 ("let them pay"; scope, lead 15 Nov 2026): an owner who has not paid EquineSync can still
 # pay a bill already issued to them, a barn's, a provider's or a trainer's, because that money is owed to someone else.
-# These are the calls My bills makes to list, show, accept and pay such a bill (pages/MyBills, components/
+# These are the calls My bills makes to list, show and pay such a bill (pages/MyBills, components/
 # OwnerBillingCard, OwnerProviderInvoicesCard, TrainerPayerInvoices, BillingAgeConfirmation, HistoricalInvoices, and the
 # provider bill's own page). Each route still checks the person may see or pay that bill. Buying anything new (a
 # trainer's package), disputes and every product read stay refused. Matched on method and route template, never the
@@ -292,7 +292,6 @@ BILL_PAYMENT_ROUTES = frozenset({
     ("POST", "/api/billing/age-confirmation"),
     ("GET", "/api/billing/age-confirmation/receipts/{request_id}"),
     ("GET", "/api/billing/my-responsibilities"),
-    ("POST", "/api/billing/responsibilities/{assignment_id}/accept"),
     ("GET", "/api/billing/my-history"),
     ("GET", "/api/billing/my-package-purchases"),   # past purchases only; buying one stays refused
     # a barn's bill

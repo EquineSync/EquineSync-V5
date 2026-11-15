@@ -52,7 +52,6 @@ BILL_PAYMENT = [
     ("post", "/api/billing/age-confirmation", {}, 422),
     ("get", "/api/billing/age-confirmation/receipts/req_probe", None, 404),
     ("get", "/api/billing/my-responsibilities", None, 409),
-    ("post", "/api/billing/responsibilities/pa_probe/accept", {}, 422),
     ("get", "/api/billing/my-history", None, 403),
     ("get", "/api/billing/my-package-purchases", None, 200),
     ("get", "/api/billing/my-invoices", None, 200),
@@ -75,6 +74,7 @@ STILL_GATED = [
     ("post", "/api/trainer-packages/tp_probe/purchase", {}),
     ("post", "/api/billing/trainer-invoices", {}),
     ("post", "/api/billing/responsibilities/pa_probe/revoke", {}),
+    ("post", "/api/billing/responsibilities/pa_probe/accept", {}),   # takes on future bills; pays none (lead, 15 Nov)
     ("get", "/api/billing/my-invoices/inv_probe/disputes", None),
     ("get", "/api/provider-invoices", None),
     ("get", "/api/horses", None),
@@ -345,6 +345,93 @@ def test_an_unpaid_owner_can_confirm_their_billing_age(client, isolated_app_data
                                                   "adapter": "billing_age_confirmation"})
     assert client.get(f"/api/recovery-drafts/{someone_elses}", headers=headers).status_code == 402
     assert client.get("/api/horses", headers=headers).status_code == 402
+
+
+class _StripeSessions:
+    def __init__(self, calls):
+        self.calls = calls
+
+    def create(self, params, options=None):
+        self.calls.append(params)
+        return {"id": "cs_test_rg_1", "url": "https://checkout.stripe.com/c/test_rg"}
+
+
+class _Stripe:
+    def __init__(self, calls):
+        self.v1 = self
+        self.checkout = type("Checkout", (), {"sessions": _StripeSessions(calls)})()
+
+
+def test_an_unpaid_owner_pays_a_vet_bill_through_stripe(client, isolated_app_database, gate_on, monkeypatch):
+    """The founder's case: a vet's open bill, issued to an owner who has not paid EquineSync. Pricing shows it and
+    checkout opens a Stripe session for it (Stripe stubbed), while the owner's product reads stay refused."""
+    db = isolated_app_database
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_read_gate")
+    calls = []
+    monkeypatch.setattr("routes.service_provider_payments.stripe_client", lambda api_key=None: _Stripe(calls))
+    user, headers = _signup(client)
+    vet = f"vet_{uuid.uuid4().hex[:8]}"
+    db.users.insert_one({"id": vet, "email": f"{vet}@example.com", "full_name": "Dr. Synthetic", "role": "veterinarian",
+                         "barn_id": personal_workspace_id(user), "stripe_connect_account_id": "acct_rg_1",
+                         "stripe_connect_status": "active"})
+    invoice_id = f"pinv_{uuid.uuid4().hex[:8]}"
+    db.provider_invoices.insert_one({"id": invoice_id, "barn_id": personal_workspace_id(user), "owner_id": user["id"],
+                                     "provider_user_id": vet, "provider_name": "Dr. Synthetic", "horse_name": "Bella",
+                                     "total": 100.0, "status": "open", "created_at": "2026-11-15T00:00:00+00:00"})
+    assert client.get("/api/horses", headers=headers).status_code == 402
+    listed = client.get("/api/billing/my-provider-invoices", headers=headers)
+    assert listed.status_code == 200 and [r["id"] for r in listed.json()] == [invoice_id], listed.text
+    assert client.get(f"/api/provider-invoices/{invoice_id}/pricing", headers=headers).status_code == 200
+    paid = client.post(f"/api/provider-invoices/{invoice_id}/checkout", headers=headers, json={"payment_rail": "card"})
+    assert paid.status_code == 200, paid.text
+    assert paid.json()["url"] == "https://checkout.stripe.com/c/test_rg"
+    assert calls and calls[0]["line_items"][0]["price_data"]["unit_amount"] == 10600   # $100 plus the 6% fee
+    assert calls[0]["payment_intent_data"]["transfer_data"]["destination"] == "acct_rg_1"
+
+
+def test_an_unpaid_owner_sees_only_the_provider_bills_they_pay(client, isolated_app_database, gate_on, monkeypatch):
+    """With payer designation on, an owner can also see, read-only, a bill someone else pays. An owner who has not
+    paid EquineSync is let in only to pay, so those owner's-view bills are left out of their list, and their pricing
+    and branding answer as the payment gate does. A paying owner still sees both."""
+    from core import provider_payer_designation as ppd
+    db = isolated_app_database
+    monkeypatch.setenv("PROVIDER_FEATURES", ppd.FEATURE)
+    unpaid_user, unpaid = _signup(client)
+    paid_user, paid = _signup(client)
+    _pay(db, paid_user, "active")
+    rows = {}
+    for who in (unpaid_user, paid_user):
+        for kind in ("payer", "owner_view"):
+            rid = f"pinv_{kind}_{uuid.uuid4().hex[:6]}"
+            rows[(who["id"], kind)] = rid
+            db.provider_invoices.insert_one({"id": rid, "barn_id": personal_workspace_id(who), "owner_id": who["id"],
+                                             "provider_user_id": "vet_x", "provider_name": "Dr. X", "total": 50.0,
+                                             "status": "open", "created_at": "2026-11-15T00:00:00+00:00"})
+
+    def access_for(row):
+        return {"access": "payer", "can_pay": True} if "_payer_" in row["id"] else {"access": "owner_view", "can_pay": False}
+
+    async def visible(db_, user, extra_query=None):
+        found = await db_.provider_invoices.find({"owner_id": user["id"]}, {"_id": 0}).to_list(length=None)
+        return [{**r, "payer_access": access_for(r)} for r in found]
+
+    async def access(db_, user, invoice, **_):
+        return access_for(invoice) if invoice and invoice.get("owner_id") == user.get("id") else None
+
+    monkeypatch.setattr(ppd, "visible_provider_invoices", visible)
+    monkeypatch.setattr(ppd, "provider_invoice_access", access)
+    mine = client.get("/api/billing/my-provider-invoices", headers=unpaid)
+    assert mine.status_code == 200 and [r["id"] for r in mine.json()] == [rows[(unpaid_user["id"], "payer")]], mine.text
+    for path in ("pricing", "branding"):
+        r = client.get(f"/api/provider-invoices/{rows[(unpaid_user['id'], 'owner_view')]}/{path}", headers=unpaid)
+        assert (r.status_code, r.json()["detail"]) == PAYMENT, (path, r.text)
+        assert client.get(f"/api/provider-invoices/{rows[(unpaid_user['id'], 'payer')]}/{path}",
+                          headers=unpaid).status_code == 200, path
+    theirs = client.get("/api/billing/my-provider-invoices", headers=paid)
+    assert sorted(r["id"] for r in theirs.json()) == sorted([rows[(paid_user["id"], "payer")], rows[(paid_user["id"], "owner_view")]])
+    for path in ("pricing", "branding"):
+        assert client.get(f"/api/provider-invoices/{rows[(paid_user['id'], 'owner_view')]}/{path}",
+                          headers=paid).status_code == 200, path
 
 
 def test_the_exempt_list_is_exactly_the_bill_calls():
