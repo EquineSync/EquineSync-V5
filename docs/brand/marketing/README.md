@@ -74,7 +74,8 @@ the builder.
 - **Banners** for LinkedIn, X and Facebook, in Midnight Ice, Ice Mist and Pearl,
   laid out as the kit's banners are. Banners are shown at 40–50% of their width,
   so the horse is one colour: Frost White (the email version) on Midnight Ice,
-  and Midnight Graphite (mono dark) on the light two. Both have a 20px floor.
+  and Midnight Graphite (mono dark) on the light two. Both have a 20px floor. The tagline is
+  enlarged until it is at least 14px as shown (the guide's tagline floor), as on the kit's banners.
 
 ## Business cards (`print/`)
 
