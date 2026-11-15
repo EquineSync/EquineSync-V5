@@ -477,7 +477,9 @@ class Marketing:
             back = self.doc(w, h, fill, defs, body)
             rel = f"print/business-card-{design}-back.svg"
             self.save(rel, back, size=(w, h))
-            self.record_text(rel, back, (SAFE, SAFE, w - SAFE, h - SAFE), (main, secondary), "placeholders only")
+            # Measured on the background alone, where the text sits.
+            self.record_text(rel, self.doc(w, h, fill, defs, ""), (SAFE, SAFE, w - SAFE, h - SAFE), (main, secondary),
+                             "placeholders only")
             rows.append((design, "back", back, None, ()))
         self.sheets["business-cards"] = rows
 
@@ -546,7 +548,9 @@ class Marketing:
                 image = image.resize((round(image.width * scale), round(image.height * scale)), Image.LANCZOS)
                 thumbs.append((f"{label} · {kind}", image))
             cols = 4 if name.startswith("carousel") or name == "business-cards" else 6
-            cell_w = max(t[1].width for t in thumbs) + 24
+            probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+            cell_w = max(max(t[1].width for t in thumbs), max(probe.textlength(t[0], font=small) for t in thumbs)) + 24
+            cell_w = round(cell_w)
             cell_h = max(t[1].height for t in thumbs) + 44
             n_rows = -(-len(thumbs) // cols)
             sheet = Image.new("RGB", (cols * cell_w + 40, n_rows * cell_h + 80), "#F7F8FA")
