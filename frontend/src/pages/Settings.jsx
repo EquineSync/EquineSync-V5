@@ -158,7 +158,7 @@ export default function Settings() {
         <Card className="mt-6" data-testid="barn-access-link-card">
           <div className="label-eyebrow">Your barn</div>
           <h3 className="font-display text-2xl text-equine-ivory mt-1">Create a barn or join one</h3>
-          <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">Your account is on its own until you create a barn or a barn accepts your request to join.</p>
+          <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">Your account is on its own until you create a barn or join one.</p>
           <button type="button" onClick={() => navigate("/barn-access")} className="btn-primary mt-3" data-testid="barn-access-link">Open</button>
         </Card>
       )}
