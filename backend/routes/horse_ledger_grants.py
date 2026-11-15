@@ -135,12 +135,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         under Providers 4b: a decider never reads a provider's account id). A lease grant is left as it is."""
         return strip_account_ids(view) if view.get("grant_type") == hlg.GRANT_TYPE else view
 
-    async def _named(user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    async def _named(user_id: Optional[str], role: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """A person's name, with the role the row itself records for them here, or none. Never their home role or
+        home barn, which would tell this barn where an outside trainer, or a manager here by membership, belongs and
+        as what (the lead, 15 Nov 2026; custodian_candidates' entry leaves both out the same way)."""
         if not user_id:
             return None
-        who = await db.users.find_one({"id": user_id}, {"_id": 0, "full_name": 1, "role": 1, "barn_id": 1})
-        return {"full_name": (who or {}).get("full_name"), "role": (who or {}).get("role"),
-                "barn_id": (who or {}).get("barn_id")} if who else None
+        who = await db.users.find_one({"id": user_id}, {"_id": 0, "full_name": 1})
+        if not who:
+            return None
+        return {"full_name": who.get("full_name"), **({"role": role} if role else {})}
 
     # ---- read for grantors -------------------------------------------------------------------
 
@@ -191,10 +195,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         for row in await _removals_for_horse(horse_id):
             item = hlg.removal_view(row)
             if full:
-                item["target"] = await _named(row.get("target_user_id"))
-                item["successor"] = await _named(row.get("successor_user_id"))
-                if item["successor"] and row.get("successor_role"):   # as they were named: the role held at this barn
-                    item["successor"]["role"] = row["successor_role"]
+                # Each with the role the request records for them at this barn, or none.
+                item["target"] = await _named(row.get("target_user_id"), row.get("target_role"))
+                item["successor"] = await _named(row.get("successor_user_id"), row.get("successor_role"))
             else:
                 item = {k: item.get(k) for k in LIMITED_REMOVAL_KEYS}
             removals.append(item)

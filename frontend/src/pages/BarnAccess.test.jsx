@@ -1,7 +1,9 @@
 // FD-2026-10-02-44: a public signup creates its own barn or asks to join one.
 
 const mockTransitionExecute=jest.fn();
-jest.mock("../hooks/useCareEditor",()=>({__esModule:true,default:options=>{const [busy,setBusy]=require("react").useState(false);return {busy,read:require("../lib/api").api.get,disabled:false,locked:false,pending:false,recovery:{status:"inactive"},guardLeave:fn=>fn(),execute:async(action,data)=>{setBusy(true);try{const result=await mockTransitionExecute(action,data);if(result)await options.onSuccess?.(result.data,action);return result;}finally{setBusy(false);}}};}}));
+// The options each editor was last given, by name, so a test can read whether the screen enabled it.
+const mockEditorOptions={};
+jest.mock("../hooks/useCareEditor",()=>({__esModule:true,default:options=>{mockEditorOptions[options.name]=options;const [busy,setBusy]=require("react").useState(false);return {busy,read:require("../lib/api").api.get,disabled:false,locked:false,pending:false,recovery:{status:"inactive"},guardLeave:fn=>fn(),execute:async(action,data)=>{setBusy(true);try{const result=await mockTransitionExecute(action,data);if(result)await options.onSuccess?.(result.data,action);return result;}finally{setBusy(false);}}};}}));
 jest.mock("../hooks/useCareRead",()=>({__esModule:true,default:()=>require("../lib/api").api.get}));
 beforeEach(()=>{mockTransitionExecute.mockReset();mockTransitionExecute.mockResolvedValue({data:{ok:true}});});
 import React from "react";
@@ -105,4 +107,39 @@ test("an old barn search cannot replace a newer query result",async()=>{
  await act(async()=>answers.new({data:[{id:"new",name:"New result"}]}));
  await act(async()=>answers.old({data:[{id:"old",name:"Old result"}]}));
  expect(screen.getByTestId("barn-access-result-new")).toBeInTheDocument();expect(screen.queryByTestId("barn-access-result-old")).not.toBeInTheDocument();
+});
+
+test("21n: a trainer is told a barn adds trainers by invitation, and an old request says why and can be withdrawn", async () => {
+  api.get.mockResolvedValue({ data: access({ can_request_to_join: false, joins_by_invitation: true,
+    join_by_invitation_note: "Barns add trainers by invitation. Ask the barn to invite you by email.",
+    requests: [{ id: "r2", barn_name: "Willow Creek", status: "pending", role: "trainer", approvable: false,
+                 not_approvable_note: "This barn can no longer approve a trainer's request. Ask them to invite you by email." }] }) });
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  expect(await screen.findByTestId("barn-access-join-by-invitation")).toHaveTextContent("Barns add trainers by invitation. Ask the barn to invite you by email.");
+  expect(screen.queryByTestId("barn-access-join")).not.toBeInTheDocument();
+  expect(screen.getByTestId("barn-access-request-note-r2")).toHaveTextContent("This barn can no longer approve a trainer's request. Ask them to invite you by email.");
+  // The withdraw goes through the barn_join editor, which the screen must enable for a pending request even though
+  // a trainer can no longer ask (BarnAccess.jsx's enabled rule).
+  expect(mockEditorOptions.barn_join.enabled).toBe(true);
+  await userEvent.click(screen.getByTestId("barn-access-withdraw-r2"));
+  await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("withdraw", {request_id:"r2"}));
+});
+
+test("21n: the barn sees no Approve on a trainer's old request, only why, and can still decline", async () => {
+  api.get.mockResolvedValue({ data: { pending: [{ id: "r3", requester_name: "Tess", requester_email: "t@x.test", role: "trainer",
+    created_at: "2026-11-10T10:00:00Z", approvable: false,
+    not_approvable_note: "Barns add trainers by invitation. Invite this trainer by email instead." }], answered: [] } });
+  render(<MemoryRouter><BarnJoinRequestsCard /></MemoryRouter>);
+  expect(await screen.findByTestId("barn-join-not-approvable-r3")).toHaveTextContent("Barns add trainers by invitation. Invite this trainer by email instead.");
+  expect(screen.queryByTestId("barn-join-approve-r3")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByTestId("barn-join-decline-r3"));
+  await userEvent.click(screen.getByRole("button", { name: "Confirm decline" }));
+  await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("decline", { reason: null, confirmed: true }));
+});
+
+test("21n: a new barn owner, who never could ask, is not told that barns add trainers by invitation", async () => {
+  api.get.mockResolvedValue({ data: access({ can_request_to_join: false, joins_by_invitation: true, join_by_invitation_note: null }) });
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  expect(await screen.findByTestId("barn-access-name")).toBeInTheDocument();
+  expect(screen.queryByTestId("barn-access-join-by-invitation")).not.toBeInTheDocument();
 });

@@ -54,6 +54,11 @@ def test_tw9_gate_doc_declares_scope_and_boundaries():
         # The founder made the account-data download and account deletion live on 12 Nov 2026; the gate
         # document keeps its approved line and records the change beside it.
         'Superseded on 2026-11-12 by the founder: "Yes, downloads and account cancelation should be functional"',
+        # On 15 Nov 2026 the founder confirmed (answer 21e) that public marketing copy is written against the
+        # build plan. The gate document keeps its approved lines and records the change, and its limits, beside them.
+        'Superseded for public marketing copy on 2026-11-15 by the founder (answer 21e: "21e yes")',
+        "Wording inside the signed-in product stays true of what is switched on today.",
+        '"certified" remains forbidden',
         "No document signature activation",
         "No provider lifecycle activation",
         "No external SMS, push, email, or broad messaging delivery",
@@ -164,7 +169,12 @@ def test_landing_capability_matrix_keeps_horse_passport_and_gated_claims_visible
         "horse ledger and horse passport",
         "Horse Ledger & Passport",
         "Getting started",
-        "Nothing here is a promise about later.",
+        # The table is written against the build plan (founder, 11 Nov 2026),
+        # so the section no longer says that nothing in it is a promise about
+        # later: that would only be true if every row were true in production
+        # on the day the page went live. The sentence that remains carries the
+        # point of the section.
+        "Some of it simply needs your horses, your people or your payment provider before it can do its job.",
         # The matrix must keep naming a precondition the reader has to meet
         # before a capability works, which is now the whole point of it;
         # "Needs setup" is the customer-facing wording, provider_required

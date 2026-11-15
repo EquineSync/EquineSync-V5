@@ -411,7 +411,7 @@ export const HorsesStep = ({ onAnyChange }) => {
   </div>}
   <RecordsWithCsvStep
     kind="horses" endpoint="/horses" displayKey="name" onAnyChange={onAnyChange}
-    intro="Each horse needs a profile and an owner. Add manually for elite-care detail, or upload a CSV for fast bulk import."
+    intro="Each horse needs a profile and an owner. Add manually for full detail, or upload a CSV for fast bulk import."
     fields={newHorseFields([
       { key: "name", label: "Show name", required: true, placeholder: "Horse name" },
       ...(user?.role !== "horse_owner" || ownerOptions.length ? [{ key: "owner_id", label: "Owner", kind: "select", required: true, opts: ownerOptions.map((o) => ({ v: o.id, l: o.label })) }] : []),

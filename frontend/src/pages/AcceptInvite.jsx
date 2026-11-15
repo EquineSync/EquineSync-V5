@@ -7,6 +7,7 @@ import { useAuth } from "../context/AuthContext";
 import { SETUP_ROUTE } from "../lib/roleLanding";
 import { toast } from "sonner";
 import { ShieldCheck, AlertTriangle } from "lucide-react";
+import { BRAND_FOOTLINE } from "../lib/landingContent";
 
 export default function AcceptInvite() {
   const [params] = useSearchParams();
@@ -76,7 +77,7 @@ export default function AcceptInvite() {
               Set your password to join the team. A short guided setup follows so you can get started.
             </p>
           </div>
-          <div className="text-[11px] tracking-[0.22em] uppercase text-equine-lavender">© <span className="normal-case">EquineSync</span> · Crafted for elite equestrian operations</div>
+          <div className="text-[11px] tracking-[0.22em] uppercase text-equine-lavender">© <span className="normal-case">EquineSync</span> · {BRAND_FOOTLINE}</div>
         </div>
       </div>
 

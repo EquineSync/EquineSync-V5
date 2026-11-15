@@ -252,8 +252,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                               **({"held_waiting": item["held_waiting"]} if "held_waiting" in item else {})})
                 continue
             if row.get("grantee_user_id"):
-                who = await db.users.find_one({"id": row["grantee_user_id"]}, {"_id": 0, "full_name": 1, "role": 1})
-                item["grantee"] = {"full_name": (who or {}).get("full_name"), "role": (who or {}).get("role")}
+                # The name only: a lease row records no role for its lessee, and the role their account holds (or its
+                # barn) is never this barn's to read (the lead, 15 Nov 2026, as horse_ledger_grants' _named).
+                who = await db.users.find_one({"id": row["grantee_user_id"]}, {"_id": 0, "full_name": 1})
+                item["grantee"] = {"full_name": (who or {}).get("full_name")}
             items.append(item)
         return {"horse_id": horse_id, "items": items, "count": len(items),
                 # FF-07-R004: the lease decides, so a lapsed lessee is not shown as current.
