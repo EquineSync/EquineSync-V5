@@ -301,3 +301,41 @@ def test_an_empty_waiting_since_falls_back_to_created_at_in_the_database_order(c
                                          for n in range(500)])
     items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
     assert len(items) == 500 and items[0]["id"] == target
+
+
+
+@pytest.mark.parametrize("unreadable", ["!", "not a time", 12345])
+def test_unreadable_waiting_times_never_push_a_readable_wait_out_of_the_500(client, isolated_app_database,
+                                                                            monkeypatch, step_ups, unreadable):
+    """500 claims sent a month ago whose waiting time can't be read, and one that has waited a week: the week-old wait
+    is first and in the 500. In the database's own order "!" sorts before every ISO string, and a number before every
+    string; pc.waiting_instant reads all three as unreadable and puts them last (CodeRabbit on #1530)."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    now = datetime.now(timezone.utc)
+    target = tpc.claim(client).json()["id"]
+    base = db.provider_credentials.find_one({"id": target}, {"_id": 0})
+    db.provider_credentials.update_one({"id": target}, {"$set": {"created_at": (now - timedelta(days=7)).isoformat()}})
+    db.provider_credentials.insert_many([{**base, "id": f"odd-{n}", "license_key": f"odd{n}",
+                                          "created_at": (now - timedelta(days=30)).isoformat(),
+                                          "waiting_since": unreadable} for n in range(500)])
+    got = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H())
+    assert got.status_code == 200, got.text
+    items = got.json()["items"]
+    assert len(items) == 500 and items[0]["id"] == target
+
+
+def test_a_stored_date_sorts_by_its_time_not_after_every_string(client, isolated_app_database, monkeypatch, step_ups):
+    """A claim whose waiting_since is a stored date a week ago, and 500 that went back to waiting an hour ago: the
+    week-old wait is first and in the 500, though the database sorts a date after every string."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    now = datetime.now(timezone.utc)
+    target = tpc.claim(client).json()["id"]
+    base = db.provider_credentials.find_one({"id": target}, {"_id": 0})
+    db.provider_credentials.update_one({"id": target}, {"$set": {"waiting_since": now - timedelta(days=7)}})
+    db.provider_credentials.insert_many([{**base, "id": f"recent-{n}", "license_key": f"recent{n}",
+                                          "created_at": (now - timedelta(days=30)).isoformat(),
+                                          "waiting_since": (now - timedelta(hours=1)).isoformat()} for n in range(500)])
+    items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
+    assert len(items) == 500 and items[0]["id"] == target and items[0]["working_days_waiting"] >= 4

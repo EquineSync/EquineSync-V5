@@ -174,13 +174,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # parsed instant, where an unreadable time sorts last (after any future one) and never breaks the queue.
             rows = await db[pc.COLLECTION].aggregate([
                 {"$match": {"status": status}},
-                # waiting_since when it holds a value, else created_at: the fallback pc.waiting_instant makes (a
-                # missing, null or empty waiting_since all fall back).
-                {"$addFields": {"_waiting_from": {"$cond": [{"$gt": ["$waiting_since", ""]}, "$waiting_since",
-                                                            "$created_at"]}}},
-                {"$sort": {"_waiting_from": 1, "created_at": 1}},
+                # waiting_since when it holds a value, else created_at: the fallback pc.waiting_instant makes with
+                # Python's ``or`` (a missing, null, empty, zero or false waiting_since falls back; any other value,
+                # readable or not, is used).
+                {"$addFields": {"_waiting_from": {"$cond": [
+                    {"$in": [{"$ifNull": ["$waiting_since", None]}, [None, "", 0, False]]},
+                    "$created_at", "$waiting_since"]}}},
+                # The sort key: an ISO-shaped string as it is, a stored date as its UTC ISO string, and anything else
+                # "~" (after every digit), so an unreadable time sorts last here too and never takes the place of a
+                # readable one in the 500 (CodeRabbit on #1530).
+                {"$addFields": {"_waiting_key": {"$switch": {"branches": [
+                    {"case": {"$eq": [{"$type": "$_waiting_from"}, "date"]},
+                     "then": {"$dateToString": {"date": "$_waiting_from", "format": "%Y-%m-%dT%H:%M:%S.%L+00:00"}}},
+                    {"case": {"$eq": [{"$type": "$_waiting_from"}, "string"]},
+                     "then": {"$cond": [{"$regexMatch": {"input": "$_waiting_from",
+                                                         "regex": "^[0-9]{4}-[0-9]{2}-[0-9]{2}"}},
+                                        "$_waiting_from", "~"]}},
+                ], "default": "~"}}}},
+                {"$sort": {"_waiting_key": 1, "created_at": 1}},
                 {"$limit": 500},
-                {"$project": {"_id": 0, "_waiting_from": 0}},
+                {"$project": {"_id": 0, "_waiting_from": 0, "_waiting_key": 0}},
             ]).to_list(500)
             far = pc.now_utc()
             rows = sorted(rows, key=lambda r: (lambda at: (at is None, at or far))(pc.waiting_instant(r)))
