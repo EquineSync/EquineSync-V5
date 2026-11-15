@@ -82,7 +82,8 @@ def test_provider_access_registry_matches_shared_source():
 
     for row in rows:
         assert row["label"]
-        assert row["status"] in {"gated", "planned", "review_needed", "provider_required"}
+        # "available" (lead, 15 Nov 2026): a card may say what a provider can do today.
+        assert row["status"] in {"available", "gated", "planned", "review_needed", "provider_required"}
         assert row["meaning"]
         assert row["surface"] == "frontend/src/features/dashboards/ServiceProviderDashboard.jsx"
         assert row["next_gate"] == "TW-8"
@@ -93,22 +94,21 @@ def test_provider_access_registry_matches_shared_source():
 def test_provider_access_source_names_required_visit_and_access_boundaries():
     text = _read(PROVIDER_LIB)
 
-    # The TW-8 boundaries are unchanged; they are stated to the vet or
-    # farrier reading them rather than to the team that built them.
+    # Every line is true of the product today, whichever provider switches are on or off (lead, 15 Nov 2026): access
+    # comes from the owner, the assigned trainer or the barn (FD-2026-09-09-27), with an optional end date; visit
+    # notes are read by those with access to the horse's records; documents, messages and invoices are available on
+    # the plans that include them; there is no urgent access and no signing for providers.
     for phrase in [
-        "a named horse, a type of service and a set period",
-        "any care cautions, and documents the barn has shared with you",
-        "A barn or owner will be able to end your access at any time",
-        "go to the barn for review before owners or staff see them more widely",
-        "Messages will stay inside EquineSync, where the barn can see them.",
-        "Taking payment is not part of this.",
-        "Urgent access will be narrow, will need a reason, will run out on its own, and will be recorded.",
+        "A horse's owner, its assigned trainer, or its barn's admin or manager can give you access to that horse's records, with a purpose and, if they choose, an end date.",
+        "If an end date was set, access also stops on that date.",
+        "Visit notes you save on a horse can be read by the people who have access to that horse's records.",
+        "reaches the wider care record only if they choose to share it.",
+        "Signing documents through EquineSync is not available to providers.",
+        "Messages stay in EquineSync, where the barn's admin and managers can read them. Nothing is sent by email or text.",
+        "You can send invoices through EquineSync for your work on a horse you have access to.",
+        "There is no urgent or emergency access for providers.",
         "It is not a barn, trainer, owner or admin account.",
-        # The whole stop rule, not a fragment: "are not switched on yet"
-        # also appears in several nextStep strings, so pinning only that
-        # would still pass if the rule were deleted. Multi-facility is
-        # named here because the pre-rewrite rule named it.
-        "Invitations, ending access, urgent access, document upload, signing, payments, messages sent outside EquineSync, and working across more than one barn are not switched on yet.",
+        "Urgent access, signing documents, and messages sent by email or text are not available to providers.",
     ]:
         assert phrase in text
 
