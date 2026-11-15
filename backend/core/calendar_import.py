@@ -456,9 +456,9 @@ def _row(key: str, uid: str, kind: str, status: str, reasons: List[str], **field
     return {"key": key, "uid": uid, "kind": kind, "status": status, "reasons": reasons, **fields}
 
 
-async def preview(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any = None,
-                  connection_id: Optional[str] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Every event in the calendar as a row: what it would become, who it matches, and whether it's ready."""
+async def _plan(db, user: Dict[str, Any], text: Any, trainer_user_id: Any, connection_id: Optional[str],
+                now: Optional[datetime]) -> Dict[str, Any]:
+    """The preview's working: who imports, the barn's riders and horses, what's already here, and every row."""
     from core import barn_clock
     barn_id, trainer_id = await _importer(db, user, trainer_user_id)
     read = read_events(text)
@@ -477,11 +477,100 @@ async def preview(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any =
             rows.append(_row(_key(uid, None), uid, SKIPPED, HELD, ["Part of this event can't be read."]))
     for row in rows:
         row["connection_id"] = connection_id
+    return {"barn_id": barn_id, "trainer_id": trainer_id, "ctx": ctx, "existing": existing, "zone": zone, "now": now,
+            "today": today, "rows": rows, "problems": read["problems"]}
+
+
+async def preview(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any = None,
+                  connection_id: Optional[str] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Every event in the calendar as a row: what it would become, who it matches, and whether it's ready."""
+    plan = await _plan(db, user, text, trainer_user_id, connection_id, now)
     counts: Dict[str, int] = {}
-    for row in rows:
+    for row in plan["rows"]:
         counts[row["status"]] = counts.get(row["status"], 0) + 1
-    return {"trainer_user_id": trainer_id, "barn_timezone": str(zone.key), "today": today.isoformat(),
-            "rows": rows, "counts": counts, "problems": read["problems"]}
+    return {"trainer_user_id": plan["trainer_id"], "barn_timezone": str(plan["zone"].key),
+            "today": plan["today"].isoformat(), "rows": plan["rows"], "counts": counts, "problems": plan["problems"]}
+
+
+# ---------------------------------------------------------------- step C2: what a commit creates
+
+MAX_COMMIT = 300   # rows confirmed in one commit; each is its own checked write
+LATER = ("Standing weekly lessons and planned training are imported in a later step; this one imports lessons still to "
+         "come and past training.")
+
+
+def _result(key: str, status: str, reasons: List[str], **fields: Any) -> Dict[str, Any]:
+    return {"key": key, "status": status, "reasons": reasons, **fields}
+
+
+async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any = None, choices: Any = None,
+                      connection_id: Optional[str] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """The writes a commit makes, re-read from the calendar text and today's records (a preview is never trusted):
+    {"trainer_id", "actions": [{key, kind, fields, stamp}], "results": [rows not written, with words]}.
+
+    ``choices``: the rows the importer confirms, [{"key", "rider_id"?, "horse_id"?}]; a rider or horse they pick must
+    be one the preview could match (this barn's, never a removed or merged horse). Each action then goes through the
+    normal lesson or training path, with all of its checks, one at a time."""
+    if not isinstance(choices, list) or not choices or len(choices) > MAX_COMMIT:
+        raise HTTPException(422, f"Choose between 1 and {MAX_COMMIT} rows to import.")
+    plan = await _plan(db, user, text, trainer_user_id, connection_id, now)
+    rows = {row["key"]: row for row in plan["rows"]}
+    riders = {r["id"] for r in plan["ctx"]["riders"]}
+    horses = {h["id"] for h in plan["ctx"]["horses"]}
+    existing, trainer_id, stamped_at = plan["existing"], plan["trainer_id"], plan["now"].isoformat()
+    actions: List[Dict[str, Any]] = []
+    results: List[Dict[str, Any]] = []
+    seen = set()
+    for choice in choices:
+        key = choice.get("key") if isinstance(choice, dict) else None
+        if not isinstance(key, str) or key in seen:
+            continue
+        seen.add(key)
+        row = rows.get(key)
+        if row is None:
+            results.append(_result(key, "not_found", ["This event isn't in the calendar file any more."]))
+            continue
+        if row["kind"] in (STANDING, FUTURE_TRAINING):
+            results.append(_result(key, "later", [LATER], kind=row["kind"]))
+            continue
+        if row["status"] in (SKIPPED, HELD, ALREADY):
+            results.append(_result(key, row["status"], row["reasons"], kind=row["kind"]))
+            continue
+        stamp = {"calendar_event_key": key, "calendar_uid": row["uid"], "calendar_connection_id": connection_id,
+                 "imported_from": "calendar", "imported_by_user_id": user.get("id"), "imported_at": stamped_at}
+        picked_horse = choice.get("horse_id")
+        if picked_horse is not None and picked_horse not in horses:
+            results.append(_result(key, "needs_choice", ["Pick a horse at this barn."], kind=row["kind"]))
+            continue
+        if row["kind"] == LESSON:
+            rider_id = choice.get("rider_id") or row.get("rider_id")
+            if rider_id not in riders:
+                results.append(_result(key, "needs_choice", ["Pick the rider: one at this barn."], kind=LESSON))
+                continue
+            start = datetime.fromisoformat(row["start"])
+            if (rider_id, start.astimezone(timezone.utc)) in existing["starts"]:
+                results.append(_result(key, ALREADY, ["This rider already has a lesson with this trainer at this time."],
+                                       kind=LESSON))
+                continue
+            horse_id = picked_horse or (row["horses"][0]["id"] if len(row.get("horses") or []) == 1 else None)
+            actions.append({"key": key, "kind": LESSON, "stamp": stamp, "fields": {
+                "rider_id": rider_id, "horse_id": horse_id, "trainer_id": trainer_id, "start_time": row["start"],
+                "duration_min": row["duration_min"], "focus": (row.get("title") or None),
+                "notes": "Imported from the trainer's calendar."}})
+        else:   # past training: a training-log entry for that day
+            horse_id = picked_horse or row.get("horse_id")
+            if horse_id not in horses:
+                results.append(_result(key, "needs_choice", ["Pick the horse: one at this barn."], kind=PAST_TRAINING))
+                continue
+            day = row["start"][:10]
+            if (horse_id, day) in existing["trained"]:
+                results.append(_result(key, ALREADY, ["This horse already has training logged with this trainer that day."],
+                                       kind=PAST_TRAINING))
+                continue
+            actions.append({"key": key, "kind": PAST_TRAINING, "stamp": stamp, "fields": {
+                "horse_id": horse_id, "date": day, "trainer_id": trainer_id,
+                "notes": row.get("title") or "Imported from the trainer's calendar."}})
+    return {"trainer_id": trainer_id, "actions": actions, "results": results}
 
 
 def _rows_for(event: Dict[str, Any], ctx: Dict[str, Any], existing: Dict[str, Any], zone: ZoneInfo,

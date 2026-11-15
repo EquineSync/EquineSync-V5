@@ -1716,6 +1716,45 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(422, "Send the calendar file's text as ics.")
         return await calendar_import.preview(db, user, body.get("ics"), trainer_user_id=body.get("trainer_user_id"))
 
+    # Calendar import, step C2: create the rows the importer confirms, each through the normal path and all of its
+    # checks (a lesson by _book_lesson, as an approved lesson request books; past training by _write_training), one at
+    # a time, so a refusal stops that row only. Each record keeps the calendar event's key, so a re-import skips it.
+    @router.post("/calendar-import/commit", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def calendar_import_commit(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        from pydantic import ValidationError
+        from core import calendar_import, refusal_detail
+        if not calendar_import.enabled():
+            raise HTTPException(404, "Not found")
+        if not isinstance(body, dict):
+            raise HTTPException(422, "Send the calendar file's text as ics, and the rows to import.")
+        plan = await calendar_import.commit_plan(db, user, body.get("ics"), trainer_user_id=body.get("trainer_user_id"),
+                                                 choices=body.get("rows"))
+        results = list(plan["results"])
+        for action in plan["actions"]:
+            key, kind, stamp = action["key"], action["kind"], action["stamp"]
+            try:
+                if kind == calendar_import.LESSON:
+                    async def also(session, doc, stamp=stamp):   # in the lesson's own transaction
+                        await db.lessons.update_one({"id": doc["id"]}, {"$set": stamp}, session=session)
+                    lesson, _ = await _book_lesson(action["fields"], request, user, also)
+                    results.append({"key": key, "status": "created", "kind": kind, "id": lesson["id"], "reasons": []})
+                else:
+                    try:
+                        session_in = TrainingSessionIn(**action["fields"])
+                    except ValidationError as error:
+                        raise HTTPException(422, refusal_detail.detail(error.errors())) from None
+                    doc = await _write_training(session_in, request, user, extra=stamp)
+                    results.append({"key": key, "status": "created", "kind": kind, "id": doc["id"], "reasons": []})
+            except HTTPException as error:   # this row's own check refused it; the others go on
+                results.append({"key": key, "status": "refused", "kind": kind, "detail": error.detail, "reasons": []})
+        counts: Dict[str, int] = {}
+        for row in results:
+            counts[row["status"]] = counts.get(row["status"], 0) + 1
+        await audit.record(action="calendar_import.committed", user=user, request=request, resource_type="calendar_import",
+                           resource_id=plan["trainer_id"], outcome="success", status_code=200,
+                           metadata={"trainer_user_id": plan["trainer_id"], "counts": counts})
+        return {"trainer_user_id": plan["trainer_id"], "results": results, "counts": counts}
+
     @router.get("/training/loggable-horses", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def loggable_training_horses(date: Optional[str] = None, user=Depends(get_current_user)):
         """Founder 19d: the horses the caller may log a session on for ``date`` (the barn's today when not given).
@@ -1789,8 +1828,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             )
         return clean(doc)
 
-    async def _write_training(body: TrainingSessionIn, request: Request, user) -> Dict[str, Any]:
-        """create_training's checks and fenced insert; returns the session."""
+    async def _write_training(body: TrainingSessionIn, request: Request, user,
+                              extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """create_training's checks and fenced insert; returns the session. ``extra``: fields stored with it in the
+        same insert (a calendar import's event key), never ones the checks read."""
         doc = body.model_dump()
         horse = await db.horses.find_one(horse_read_filter(user, {"id": body.horse_id}), {"_id": 0})
         if not horse:
@@ -1848,6 +1889,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await training_secondary_grants.mark_session(db, doc, secondary_grant, session)
             if needs_grant and not doc.get("secondary_grant_id"):   # 19d: only that grant let them, and it's used up
                 raise HTTPException(403, training_log_authority.GRANT_FULL)
+            if extra:   # set after the checks, so nothing they read comes from here
+                doc.update({k: v for k, v in extra.items() if k not in doc})
             await db.training.insert_one(doc, session=session)
 
         await _lesson_transaction(user, subjects, apply,

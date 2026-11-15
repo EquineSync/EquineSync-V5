@@ -1,0 +1,136 @@
+"""Calendar import, step C2 (founder, 15 Nov 2026): the rows an importer confirms become lessons and past training,
+each through the normal lesson or training path and its checks. Standing weekly lessons and planned training wait for
+step C3. Real app and MongoDB; the barn keeps Chicago time.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+
+from tests.test_calendar_import import BARN, cal, db, ev, h, past_stamp, rows  # noqa: F401
+
+LESSON_ADA = "20990105T160000"
+
+
+def commit(client, text, picks, user="trainer_cal", **body):
+    return client.post("/api/calendar-import/commit", headers=h(user), json={"ics": text, "rows": picks, **body})
+
+
+def ok_commit(client, text, picks, **kw):
+    response = commit(client, text, picks, **kw)
+    assert response.status_code == 200, response.text
+    return {r["key"]: r for r in response.json()["results"]}
+
+
+def key_of(client, text, **kw):
+    got = rows(client, text, **kw)
+    assert len(got) == 1, got
+    return got[0]["key"]
+
+
+def test_a_confirmed_lesson_is_booked_with_its_calendar_key(client, db):
+    text = cal(ev("u1", "Lesson Ada Lovelace on Apple", LESSON_ADA, end="20990105T164500"))
+    key = key_of(client, text)
+    result = ok_commit(client, text, [{"key": key}])[key]
+    assert result["status"] == "created"
+    lesson = db.lessons.find_one({"id": result["id"]}, {"_id": 0})
+    assert (lesson["rider_id"], lesson["trainer_id"], lesson["horse_id"], lesson["duration_min"]) == (
+        "r_ada", "trainer_cal", "h_apple", 45)
+    assert (lesson["calendar_event_key"], lesson["imported_from"], lesson["imported_by_user_id"]) == (
+        key, "calendar", "trainer_cal")
+    # Imported once: the next preview and commit say so, and write nothing more.
+    assert rows(client, text)[0]["status"] == "already_here"
+    assert ok_commit(client, text, [{"key": key}])[key]["status"] == "already_here"
+    assert db.lessons.count_documents({"calendar_event_key": key}) == 1
+
+
+def test_past_training_is_logged_with_its_calendar_key(client, db):
+    stamp = past_stamp(3)   # 15:00 UTC, the same day in Chicago (09:00 or 10:00)
+    text = cal(ev("p1", "Schooling Apple", stamp))
+    key = key_of(client, text)
+    result = ok_commit(client, text, [{"key": key}])[key]
+    assert result["status"] == "created"
+    row = db.training.find_one({"id": result["id"]}, {"_id": 0})
+    assert row["horse_id"] == "h_apple" and row["trainer_id"] == "trainer_cal" and row["calendar_event_key"] == key
+    assert row["date"] == datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").date().isoformat()
+    assert row["notes"] == "Schooling Apple" and row["visibility"] == "internal"
+
+
+def test_management_imports_for_the_trainer_whose_calendar_it_is(client, db):
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA))
+    key = key_of(client, text, user="manager_cal", trainer_user_id="trainer_two")
+    result = ok_commit(client, text, [{"key": key}], user="manager_cal", trainer_user_id="trainer_two")[key]
+    assert db.lessons.find_one({"id": result["id"]})["trainer_id"] == "trainer_two"
+
+
+def test_the_importer_picks_a_rider_or_horse_the_preview_couldnt(client, db):
+    text = cal(ev("u1", "Private lesson", LESSON_ADA), ev("p1", "Schooling", past_stamp(3)))
+    got = {r["uid"]: r["key"] for r in rows(client, text)}
+    results = ok_commit(client, text, [{"key": got["u1"], "rider_id": "r_bea"}, {"key": got["p1"], "horse_id": "h_berry"}])
+    lesson = db.lessons.find_one({"id": results[got["u1"]]["id"]})
+    training = db.training.find_one({"id": results[got["p1"]]["id"]})
+    assert (lesson["rider_id"], training["horse_id"]) == ("r_bea", "h_berry")
+
+
+def test_a_pick_from_outside_the_barn_or_none_at_all_is_refused(client, db):
+    db.riders.insert_one({"id": "r_far", "barn_id": "barn_far", "full_name": "Far Rider", "minor_status": "adult"})
+    text = cal(ev("u1", "Private lesson", LESSON_ADA))
+    key = key_of(client, text)
+    assert ok_commit(client, text, [{"key": key, "rider_id": "r_far"}])[key]["status"] == "needs_choice"
+    assert ok_commit(client, text, [{"key": key}])[key]["status"] == "needs_choice"
+    assert db.lessons.count_documents({}) == 0
+
+
+def test_standing_lessons_and_planned_training_wait_for_the_next_step(client, db):
+    text = cal(ev("s1", "Bea Smith lesson", "20990105T170000", "RRULE:FREQ=WEEKLY"),
+               ev("f1", "Schooling Berry", "20990105T090000"))
+    keys = [r["key"] for r in rows(client, text)]
+    results = ok_commit(client, text, [{"key": k} for k in keys])
+    assert {r["status"] for r in results.values()} == {"later"}
+    assert db.lessons.count_documents({}) == 0 and db.lesson_standing_commitments.count_documents({}) == 0
+
+
+def test_skipped_held_and_unknown_rows_write_nothing(client, db):
+    text = cal(ev("x1", "Dentist", LESSON_ADA), ev("x2", "Lesson Ada Lovelace", "x", "DTSTART;TZID=Mars/Base:20990105T160000"))
+    keys = [r["key"] for r in rows(client, text)]
+    results = ok_commit(client, text, [{"key": k} for k in keys] + [{"key": "cal_not_in_the_file"}])
+    assert [results[k]["status"] for k in keys] == ["skipped", "held"]
+    assert results["cal_not_in_the_file"]["status"] == "not_found"
+    assert db.lessons.count_documents({}) == 0 and db.training.count_documents({}) == 0
+
+
+def test_a_rows_own_check_refuses_it_and_the_others_still_go_in(client, db):
+    # Ada already has a lesson with another trainer at that time: the lesson path refuses the clash, as POST /lessons does.
+    db.lessons.insert_one({"id": "l_busy", "barn_id": BARN, "rider_id": "r_ada", "trainer_id": "trainer_two",
+                           "start_time": "2099-01-05T22:00:00+00:00", "duration_min": 60})
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA), ev("u2", "Lesson Bea Smith", LESSON_ADA))
+    got = {r["uid"]: r["key"] for r in rows(client, text)}
+    results = ok_commit(client, text, [{"key": got["u1"]}, {"key": got["u2"]}])
+    assert results[got["u1"]]["status"] == "refused" and results[got["u2"]]["status"] == "created"
+    assert db.lessons.count_documents({"rider_id": "r_ada"}) == 1   # only the one already there
+
+
+def test_session_logging_rules_apply_to_imported_training(client, db, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs,calendar_import,session_logging_restricted")
+    text = cal(ev("p1", "Schooling Apple", past_stamp(3)))
+    key = key_of(client, text)
+    result = ok_commit(client, text, [{"key": key}])[key]
+    assert result["status"] == "refused" and result["detail"].startswith("You can log sessions only for horses you train here.")
+    db.horses.update_one({"id": "h_apple"}, {"$set": {"trainer_id": "trainer_cal"}})
+    assert ok_commit(client, text, [{"key": key}])[key]["status"] == "created"
+
+
+def test_who_may_commit(client, db, monkeypatch):
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA))
+    assert commit(client, text, [{"key": "x"}], user="groom_cal").status_code == 403
+    assert commit(client, text, [], user="trainer_cal").status_code == 422
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs")
+    assert commit(client, text, [{"key": "x"}]).status_code == 404
+
+
+def test_a_commit_is_audited_by_counts_never_titles(client, db):
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA), ev("x1", "Dentist", LESSON_ADA))
+    keys = [r["key"] for r in rows(client, text)]
+    ok_commit(client, text, [{"key": k} for k in keys])
+    row = db.audit_log.find_one({"action": "calendar_import.committed"}, {"_id": 0})
+    assert row["metadata"] == {"trainer_user_id": "trainer_cal", "counts": {"skipped": 1, "created": 1}}
+    assert "Dentist" not in str(row) and "Lovelace" not in str(row)
