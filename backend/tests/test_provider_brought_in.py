@@ -171,3 +171,17 @@ def test_a_handover_to_an_existing_provider_is_recorded_as_succession(client, is
     row = db.users.find_one({"id": su.NEXT})
     assert "invited_by_id" not in row                                # an existing account: recorded only
     assert [e["via"] for e in row.get(pbi.FIELD, [])] == ["succession"]
+
+
+def test_a_provider_the_owner_names_is_recorded_as_succession(client, isolated_app_database, monkeypatch):
+    """The naming path (an owner names the next provider, behind succession_naming) issues its own grant."""
+    import test_provider_succession as su
+    monkeypatch.setenv("PROVIDER_FEATURES", "succession,succession_naming")
+    db = su.seed(isolated_app_database)
+    assert su.unnamed(client).status_code == 201
+    rid = su.requests_for(client, su.OWNER)[0]["id"]
+    named = su.name_one(client, su.OWNER, rid)
+    assert named.status_code == 200, named.text
+    row = db.users.find_one({"id": su.NEXT})
+    assert "invited_by_id" not in row
+    assert [e["via"] for e in row.get(pbi.FIELD, [])] == ["succession"]
