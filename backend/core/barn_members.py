@@ -47,14 +47,17 @@ def placed_at(barn_id: Any) -> dict:
     return {"$or": [{"barn_id": barn_id}, {"barn_id": {"$in": [None, ""]}, "account_id": barn_id}]}
 
 
-async def first_rows(db, barn_id: Any, user_ids: Optional[Iterable[str]] = None) -> Dict[str, Dict[str, Any]]:
+async def first_rows(db, barn_id: Any, user_ids: Optional[Iterable[str]] = None, *,
+                     session=None) -> Dict[str, Dict[str, Any]]:
     """{user id: {"role": ...}} from each person's first membership row at ``barn_id`` by the read path's rule: the
-    row that decides for them there, oldest first, whatever its role. The row carries no role key if it has none."""
+    row that decides for them there, oldest first, whatever its role. The row carries no role key if it has none.
+    ``session``: read inside the caller's transaction (who is staff, read at a horse merge's own snapshot)."""
     query = {"membership_status": MEMBERSHIP_STATUS_ACTIVE, "account_type": "facility", "source": {"$ne": SOURCE_USERS_MIRROR},
              **placed_at(barn_id)}
     if user_ids is not None:
         query["user_id"] = {"$in": sorted(user_ids)}
-    rows = await db[MEMBERSHIPS].find(query, {"_id": 0, "user_id": 1, "role": 1, "role_status": 1}).sort("_id", 1).to_list(None)
+    rows = await db[MEMBERSHIPS].find(query, {"_id": 0, "user_id": 1, "role": 1, "role_status": 1},
+                                      **({"session": session} if session is not None else {})).sort("_id", 1).to_list(None)
     first: Dict[str, Dict[str, Any]] = {}
     for m in rows:  # one row per person, whatever its role: the read path uses the first
         if isinstance(m.get("user_id"), str) and str(m.get("role_status") or "active").strip().lower() == "active":
