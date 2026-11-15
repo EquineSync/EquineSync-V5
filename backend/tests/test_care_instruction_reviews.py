@@ -374,13 +374,23 @@ def test_lead_rule_a_superseded_unread_urgent_change_stays_urgent_and_a_reviewer
     assert complete(client, "groom_a", "t_a2", "cir-c65-0203").status_code == 200
 
 
-def test_closing_as_unassigned_lifts_the_hold(client, on, db):
+def test_closing_as_unassigned_keeps_the_hold_until_they_review(client, on, db):
+    """The lead, 15 Nov 2026 (reversing the old rule): an urgent change follows the worker for the whole stay. A need
+    closed as unassigned no longer lifts the hold; reviewing it, with no open need, does."""
     task(db, "t_a", user="groom_a")
     urgent(client)
     db.tasks.update_one({"id": "t_a"}, {"$set": {"assignee_user_id": "groom_b"}})   # moved off before reviewing
     task(db, "t_far", user="groom_a", due=at(days=12))   # their only Comet task is beyond the 7 days
-    assert complete(client, "groom_a", "t_far", "cir-c65-0211").status_code == 200
+    held = complete(client, "groom_a", "t_far", "cir-c65-0211")
+    assert held.status_code == 409 and held.json()["detail"]["code"] == "instruction_review_required", held.text
     assert needs(db)[("groom_a", 1)] == "unassigned"
+
+    async def steps(as_, mdb):
+        return (await as_("groom_a", "post", "/api/care/instruction-reviews/horses/h_comet/review",
+                          json={"version": 1})).status_code
+    assert run(db, steps) == 200
+    assert needs(db)[("groom_a", 1)] == "reviewed"
+    assert complete(client, "groom_a", "t_far", "cir-c65-0212").status_code == 200
 
 
 def test_an_author_with_an_unread_urgent_change_stays_held_after_their_own_change(client, on, db):

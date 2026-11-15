@@ -193,3 +193,61 @@ def test_a_worker_who_left_the_barn_and_rejoined_still_has_the_unread_urgent_cha
     db.tasks.update_one({"id": "t_k"}, {"$set": {"status": "scheduled"}})
     change(client, "1.5 qt", urgent=False)
     assert need(db, "groom_k", 3)["urgent"] is True
+
+
+
+# ---------------- the hold reads the whole-stay rule itself (the lead's ruling (b), 15 Nov 2026) ----------------
+
+def test_completing_early_beyond_the_window_is_held_until_the_urgent_change_is_read(client, on, db):
+    """The groom's only task on the horse is now due beyond the seven days, and they complete it early. The hold's own
+    settle closes their need as unassigned; the hold still refuses, and their review (with no open need) clears it."""
+    task(db, "t_k", "groom_k")
+    change(client, "none", urgent=True)
+    db.tasks.update_one({"id": "t_k"}, {"$set": {"scheduled_at": at(days=10), "window_start": at(days=10)}})
+    held = complete(client, "groom_k", "t_k", "carry-done-0201")
+    assert held.status_code == 409 and held.json()["detail"]["code"] == "instruction_review_required", held.text
+    assert held.json()["detail"]["versions"] == {"h_k": 1}
+    assert need(db, "groom_k", 1)["status"] == "unassigned"
+    status, body = as_(db, "groom_k", "post", "/api/care/instruction-reviews/horses/h_k/review", json={"version": 1})
+    assert status == 200 and body["review"]["status"] == "reviewed", body
+    assert complete(client, "groom_k", "t_k", "carry-done-0202").status_code == 200
+
+
+def test_after_a_routine_change_with_no_open_need_the_worker_is_held_and_may_review(client, on, db):
+    """The same, after routine v2 lands while the task is beyond the window: no need for v2 at all."""
+    task(db, "t_k", "groom_k")
+    change(client, "none", urgent=True)
+    db.tasks.update_one({"id": "t_k"}, {"$set": {"scheduled_at": at(days=10), "window_start": at(days=10)}})
+    change(client, "1 qt", urgent=False)
+    assert need(db, "groom_k", 2) is None
+    held = complete(client, "groom_k", "t_k", "carry-done-0203")
+    assert held.status_code == 409 and held.json()["detail"]["versions"] == {"h_k": 2}, held.text
+    status, body = as_(db, "groom_k", "post", "/api/care/instruction-reviews/horses/h_k/review", json={"version": 2})
+    assert status == 200 and body["review"]["status"] == "reviewed", body
+    assert 1 in body["review"]["reviewed_versions"]                       # v1 was shown and is in the digest
+    assert complete(client, "groom_k", "t_k", "carry-done-0204").status_code == 200
+
+
+def test_a_review_without_an_open_need_is_refused_to_someone_owed_nothing(client, on, db):
+    task(db, "t_k", "groom_k")
+    change(client, "none", urgent=False)                                    # routine only
+    status, body = as_(db, "groom_l", "post", "/api/care/instruction-reviews/horses/h_k/review", json={"version": 1})
+    assert status == 404 and body["detail"]["code"] == "instruction_review_not_needed", body
+
+
+def test_an_unread_urgent_change_more_than_twenty_versions_back_is_always_shown(client, on, db):
+    """Reviewing the current version clears every lower urgent need, so the review shows each urgent change the worker
+    is owed, however far back, beside the newest twenty."""
+    task(db, "t_k", "groom_k")
+    change(client, "none", urgent=True)
+    db.tasks.update_one({"id": "t_k"}, {"$set": {"status": "cancelled"}})   # off the work
+    for i in range(21):
+        change(client, f"{i + 1} qt", urgent=False)                         # v2 .. v22
+    db.tasks.update_one({"id": "t_k"}, {"$set": {"status": "scheduled"}})  # back
+    status, body = as_(db, "groom_k", "get", "/api/care/instruction-reviews/mine")
+    assert status == 200, body
+    item = next(i for i in body["items"] if i["horse_id"] == "h_k")
+    shown = [c["version"] for c in item["changes"]]
+    assert item["version"] == 22 and 1 in shown and len(shown) == 21, shown
+    status, body = as_(db, "groom_k", "post", "/api/care/instruction-reviews/horses/h_k/review", json={"version": 22})
+    assert status == 200 and 1 in body["review"]["reviewed_versions"], body
