@@ -4,10 +4,22 @@ import { activeBarn, api } from "../lib/api";
 import { ADMIN_ROLES } from "../lib/permissions";
 import { isMinorAccount } from "../lib/billingAccess";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
-import { FamilySettings, PreviewResult, SavedSettings, choiceFromDefinition, emptyChoice, settingsBody } from "./ReportFamilySettings";
+import { FamilySettings, PreviewResult, SavedSettings, applicableHere, choiceFromDefinition, emptyChoice, incompleteReason,
+  settingsBody } from "./ReportFamilySettings";
 
 const FAMILIES = new Set(["finance", "provider", "horse", "task", "inventory", "compliance"]);
 const FORMATS = [["xlsx", "Excel"], ["pdf", "PDF"], ["manifest", "Manifest"]];
+
+// Blob.text() where the browser has it, else FileReader (older engines and the test DOM).
+function blobText(blob) {
+  if (typeof blob.text === "function") return blob.text();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+}
 
 export default function ReportFamilyDownloads() {
   const { user } = useAuth();
@@ -47,8 +59,10 @@ function DownloadWorkspace() {
       setSettings(meta);
       if (meta) {
         api.get("/reports/settings", requestConfig).then(({ data: list }) => {
-          if (current()) setSaved(Array.isArray(list?.items) ? list.items : []);
-        }).catch(() => { if (current()) setSaved([]); });
+          if (!current()) return;
+          if (!Array.isArray(list?.items)) throw new Error("Invalid settings list");
+          setSaved(list.items);
+        }).catch(() => { if (current()) { setSaved(null); setError("Saved report settings could not be loaded. Refresh report downloads."); } });
       }
     }).catch(() => { if (current()) setError("Report downloads could not be loaded. Try again."); });
     return () => { mounted = false; };
@@ -61,22 +75,32 @@ function DownloadWorkspace() {
   };
   const choiceFor = (family) => choices[family.key] || emptyChoice();
   const extraFor = (family) => (settings ? settingsBody(choiceFor(family), family) : {});
-  // Server words where it gives them (a refused choice says why); otherwise a plain sentence. A 404 means the
-  // settings were switched off since the page loaded.
-  const refusal = (err, fallback) => {
-    if (err?.response?.status === 404) return "Report settings are not available right now. Refresh report downloads.";
-    const detail = err?.response?.data?.detail;
+  // Server words where it gives them (a refused choice says why); otherwise a plain sentence. On these routes a
+  // bare 404 means the settings were switched off since the page loaded. A file download's refusal arrives as a
+  // Blob, so its JSON is read first.
+  const refusal = async (err, fallback, { offOn404 = true } = {}) => {
+    let detail = err?.response?.data?.detail;
+    const data = err?.response?.data;
+    if (detail === undefined && typeof Blob !== "undefined" && data instanceof Blob) {
+      try { detail = JSON.parse(await blobText(data))?.detail; } catch { detail = undefined; }
+    }
+    if (err?.response?.status === 404 && offOn404 && (detail === undefined || detail === "Not found")) {
+      return "Report settings are not available right now. Refresh report downloads.";
+    }
     return typeof detail === "string" && detail.length <= 200 ? detail : fallback;
   };
-  const run = async (key, work, fallback) => {
+  const run = async (key, work, fallback, options) => {
     if (gate.current || locked) return;
     const current = capture();
     if (!current()) return;
     gate.current = true; setBusy(key); setError(""); setMessage("");
     try { await work(current); } catch (err) {
-      if (current()) setError(refusal(err, fallback));
+      const text = await refusal(err, fallback, options);
+      if (current()) setError(text);
     } finally { if (current()) { gate.current = false; setBusy(null); } }
   };
+  // A preview describes one selection: any change to the shared filters makes every preview stale.
+  const clearPreviews = () => setPreviews({});
   const preview = (family) => run(`${family.key}:preview`, async (current) => {
     const { data } = await api.post(`/reports/families/${family.key}/preview`, { format: "xlsx", ...filterBody(), ...extraFor(family) }, requestConfig);
     if (current()) setPreviews((all) => ({ ...all, [family.key]: data }));
@@ -89,21 +113,31 @@ function DownloadWorkspace() {
   }, "The setting could not be saved. Try again.");
   const applySetting = (item) => {
     const definition = item?.definition || {};
-    if (!FAMILIES.has(definition.family)) return;
+    if (!FAMILIES.has(definition.family) || !applicableHere(definition)) return;
     setChoices((all) => ({ ...all, [definition.family]: choiceFromDefinition(definition) }));
     const filters = definition.filters || {};
     setStatus(typeof filters.status === "string" ? filters.status : ""); setCategory(typeof filters.category === "string" ? filters.category : "");
-    setPreviews((all) => ({ ...all, [definition.family]: undefined }));
+    clearPreviews();
     setMessage(`Using "${item.name}". Preview or download to run it with your access now.`); setError("");
   };
   const deleteSetting = (item) => run(`delete:${item.id}`, async (current) => {
-    await api.delete(`/reports/settings/${encodeURIComponent(item.id)}`, requestConfig);
+    try {
+      await api.delete(`/reports/settings/${encodeURIComponent(item.id)}`, requestConfig);
+    } catch (err) {
+      // Already gone (another tab deleted it): the list catches up and says so.
+      if (err?.response?.status === 404 && err?.response?.data?.detail === "Report setting not found.") {
+        if (current()) { setSaved((items) => (items || []).filter((entry) => entry.id !== item.id)); setMessage(`"${item.name}" was already deleted.`); }
+        return;
+      }
+      throw err;
+    }
     if (!current()) return;
     setSaved((items) => (items || []).filter((entry) => entry.id !== item.id));
     setMessage(`Deleted "${item.name}".`);
   }, "The setting could not be deleted. Try again.");
   const download = async (family, format) => {
     if (gate.current || locked || !canDownload(family) || !FAMILIES.has(family.key)) return;
+    if (settings && incompleteReason(choiceFor(family), family)) return;
     const current = capture();
     if (!current()) return;
     gate.current = true; setBusy(`${family.key}:${format}`); setError(""); setMessage("");
@@ -123,8 +157,9 @@ function DownloadWorkspace() {
       const coverage = format === "manifest" ? response.data?.context?.coverage_state : response.headers?.["x-equinesync-coverage"];
       setMessage(`${family.label} download prepared.${coverage === "partial_due_to_source_cap" ? " This is a partial report, limited to 2,000 matching records per source. Use filters for a more specific selection." : " Review the file context for selection and coverage."}${skipped?.length ? " Sources you cannot access were omitted." : ""}`);
     } catch (err) {
-      if (current()) setError(settings ? refusal(err, "The report could not be downloaded. Check your current access and try again.")
-        : "The report could not be downloaded. Check your current access and try again.");
+      const fallback = "The report could not be downloaded. Check your current access and try again.";
+      const text = settings ? await refusal(err, fallback) : fallback;
+      if (current()) setError(text);
     } finally {
       if (current()) { gate.current = false; setBusy(null); }
     }
@@ -136,9 +171,9 @@ function DownloadWorkspace() {
     {locked ? <p role="status" className="mt-3">Report downloads are locked. Reopen after signing in.</p>
       : <>
         <p>Use a status or category to narrow the records in your file.</p>
-        <label>Status <input value={status} maxLength={120} disabled={Boolean(busy)} onChange={(event) => setStatus(event.target.value)} /></label>
-        <label>Category <input value={category} maxLength={120} disabled={Boolean(busy)} onChange={(event) => setCategory(event.target.value)} /></label>
-        <button type="button" disabled={Boolean(busy)} onClick={() => { setStatus(""); setCategory(""); }}>Clear report filters</button>
+        <label>Status <input value={status} maxLength={120} disabled={Boolean(busy)} onChange={(event) => { setStatus(event.target.value); clearPreviews(); }} /></label>
+        <label>Category <input value={category} maxLength={120} disabled={Boolean(busy)} onChange={(event) => { setCategory(event.target.value); clearPreviews(); }} /></label>
+        <button type="button" disabled={Boolean(busy)} onClick={() => { setStatus(""); setCategory(""); clearPreviews(); }}>Clear report filters</button>
         <button type="button" className="btn-secondary mt-3" disabled={Boolean(busy)} onClick={() => setReload((value) => value + 1)}>Refresh report downloads</button>
         {error && <p role="alert" className="mt-3">{error}</p>}
         {message && <p role="status" className="mt-3">{message}</p>}
@@ -150,7 +185,8 @@ function DownloadWorkspace() {
             {!canDownload(family) && <p className="mt-1 text-sm">No sources available to this account.</p>}
             <div className="mt-3 flex flex-wrap gap-2">
               {FORMATS.map(([format, label]) => <button key={format} type="button" className="btn-secondary text-sm"
-                disabled={Boolean(busy) || !canDownload(family)} onClick={() => download(family, format)}
+                disabled={Boolean(busy) || !canDownload(family) || Boolean(settings && incompleteReason(choiceFor(family), family))}
+                onClick={() => download(family, format)}
                 aria-label={`Download ${family.label} ${label}`}>
                 {busy === `${family.key}:${format}` ? "Preparing…" : label}
               </button>)}

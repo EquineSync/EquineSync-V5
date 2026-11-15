@@ -39,6 +39,22 @@ export function settingsBody(choice, family) {
   return body;
 }
 
+// A choice the server would refuse before anything is read: a custom period without both dates, or a source with
+// every column unticked. Downloads, preview and save wait until it is whole.
+export function incompleteReason(choice, family) {
+  if (choice.period === "custom" && (!choice.start || !choice.end)) return "Choose both dates for a custom period.";
+  const empty = (family.sources || []).find((source) => Array.isArray(choice.columns[source.key]) && choice.columns[source.key].length === 0);
+  return empty ? `Keep at least one ${empty.label} column.` : "";
+}
+
+// The screen has a field for one status and one category. A saved setting holding anything else (a type, or more
+// than one value) is not applied here: dropping a filter would run it wider than it was saved.
+export const SCREEN_FILTERS = ["status", "category"];
+export function applicableHere(definition) {
+  const filters = definition?.filters || {};
+  return Object.entries(filters).every(([key, value]) => SCREEN_FILTERS.includes(key) && typeof value === "string");
+}
+
 export const groupableColumns = (family) => [...new Set((family.sources || [])
   .filter((source) => source.readable).flatMap((source) => source.permitted_columns || []))];
 
@@ -46,7 +62,8 @@ export function FamilySettings({ family, choice, onChange, disabled, onPreview, 
   const [name, setName] = React.useState("");
   const set = (patch) => onChange({ ...choice, ...patch });
   const id = (part) => `report-${family.key}-${part}`;
-  const customIncomplete = choice.period === "custom" && (!choice.start || !choice.end);
+  const incomplete = incompleteReason(choice, family);
+  const groupable = groupableColumns(family);
   const readable = (family.sources || []).filter((source) => source.readable);
   const toggleColumn = (source, column) => {
     const current = choice.columns[source.key] || source.permitted_columns || [];
@@ -66,7 +83,8 @@ export function FamilySettings({ family, choice, onChange, disabled, onPreview, 
     {choice.view === "summary" && <label className="mt-2 block text-sm">Group by{" "}
       <select value={choice.groupBy} disabled={disabled} onChange={(event) => set({ groupBy: event.target.value })}>
         <option value="">{defaultGroupBy ? `Default (${defaultGroupBy})` : "Default"}</option>
-        {groupableColumns(family).map((column) => <option key={column} value={column}>{column}</option>)}
+        {groupable.map((column) => <option key={column} value={column}>{column}</option>)}
+        {choice.groupBy && !groupable.includes(choice.groupBy) && <option value={choice.groupBy}>{choice.groupBy} (saved)</option>}
       </select>
     </label>}
     <label className="mt-2 block text-sm">Period{" "}
@@ -80,7 +98,8 @@ export function FamilySettings({ family, choice, onChange, disabled, onPreview, 
       <label>To <input type="date" value={choice.end} disabled={disabled}
         onChange={(event) => set({ end: event.target.value })} /></label>
     </div>}
-    <p className="mt-1 text-xs text-equine-inkMuted">Dates are read in this facility's time zone. The preview shows which.</p>
+    <p className="mt-1 text-xs text-equine-inkMuted">Dates are read in this facility's time zone. The preview shows which.
+      {undatedNote(family)}</p>
     {readable.map((source) => (source.permitted_columns || []).length > 0 && <fieldset key={source.key} className="mt-2" disabled={disabled}>
       <legend className="text-sm text-equine-ink">{source.label} columns</legend>
       <div className="flex flex-wrap gap-x-4">
@@ -91,24 +110,30 @@ export function FamilySettings({ family, choice, onChange, disabled, onPreview, 
       </div>
     </fieldset>)}
     <div className="mt-3 flex flex-wrap items-end gap-2">
-      <button type="button" className="btn-secondary text-sm" disabled={disabled || customIncomplete}
+      <button type="button" className="btn-secondary text-sm" disabled={disabled || Boolean(incomplete)}
         onClick={onPreview} aria-label={`Preview ${family.label} report`}>Preview</button>
       <label className="text-sm">Setting name{" "}
         <input value={name} maxLength={80} disabled={disabled} onChange={(event) => setName(event.target.value)} />
       </label>
-      <button type="button" className="btn-secondary text-sm" disabled={disabled || customIncomplete || !name.trim()}
+      <button type="button" className="btn-secondary text-sm" disabled={disabled || Boolean(incomplete) || !name.trim()}
         onClick={() => onSave(name.trim(), () => setName(""))} aria-label={`Save ${family.label} report setting`}>
         Save setting</button>
     </div>
-    {customIncomplete && <p className="mt-1 text-xs">Choose both dates for a custom period.</p>}
+    {incomplete && <p className="mt-1 text-xs" role="status">{incomplete}</p>}
   </details>;
+}
+
+function undatedNote(family) {
+  const undated = (family.sources || []).filter((source) => source.readable && !(source.date_fields || []).length);
+  return undated.length ? ` A period does not narrow ${undated.map((source) => source.label).join(", ")}: they have no event date.` : "";
 }
 
 export function PreviewResult({ preview }) {
   const period = preview?.context?.period;
   const view = preview?.context?.view;
-  return <div className="mt-3 rounded-lg border border-equine-hairline p-3 text-sm" aria-label="Report preview">
-    <p className="font-semibold text-equine-ink">Preview: {preview.row_count} records</p>
+  const summary = view?.view === "summary";
+  return <section className="mt-3 rounded-lg border border-equine-hairline p-3 text-sm" aria-label="Report preview" aria-live="polite">
+    <p className="font-semibold text-equine-ink">Preview: {preview.row_count} {summary ? "summary rows" : "rows"}</p>
     {period && <p>Period: {period.label}{period.start_local ? ` (${period.start_local} to ${period.end_local})` : ""}; time zone {period.timezone}</p>}
     {preview?.context?.as_of && <p>As of {preview.context.as_of}</p>}
     {view && <p>View: {view.view === "summary" ? "Summary" : "Detail"}{view.group_by ? `, grouped by ${view.group_by}` : ""}</p>}
@@ -121,7 +146,7 @@ export function PreviewResult({ preview }) {
         <tbody>{section.rows.map((row, index) => <tr key={index}>{section.columns.map((column) => <td key={column} className="pr-3">{formatCell(row[column])}</td>)}</tr>)}</tbody>
       </table>}
     </div>)}
-  </div>;
+  </section>;
 }
 
 function formatCell(value) {
@@ -133,7 +158,7 @@ function formatCell(value) {
 export function SavedSettings({ items, families, disabled, onUse, onDelete }) {
   const [confirming, setConfirming] = React.useState(null);
   const label = (key) => families.find((family) => family.key === key)?.label || key;
-  return <div className="mt-4 rounded-xl border border-equine-hairline p-4" aria-labelledby="saved-report-settings-title">
+  return <section className="mt-4 rounded-xl border border-equine-hairline p-4" aria-labelledby="saved-report-settings-title">
     <h3 id="saved-report-settings-title" className="font-semibold text-equine-ink">Saved report settings</h3>
     <p className="mt-1 text-xs text-equine-inkMuted">A saved setting keeps your choices, never the records. Each run uses your access at that time. Only you can see your saved settings for this facility.</p>
     {items.length === 0 ? <p className="mt-2 text-sm">No saved settings yet.</p>
@@ -141,13 +166,18 @@ export function SavedSettings({ items, families, disabled, onUse, onDelete }) {
         <span className="text-equine-ink">{item.name}</span>
         <span className="text-equine-inkMuted">{label(item.definition?.family)}</span>
         {!item.readable && <span className="text-equine-inkMuted">(no sources you can read now)</span>}
-        <button type="button" className="btn-secondary text-xs" disabled={disabled || !item.readable}
+        {item.readable && !applicableHere(item.definition) && <span className="text-equine-inkMuted">(has filters this page cannot apply)</span>}
+        <button type="button" className="btn-secondary text-xs" disabled={disabled || !item.readable || !applicableHere(item.definition)}
           onClick={() => onUse(item)} aria-label={`Use report setting ${item.name}`}>Use</button>
         {confirming === item.id
-          ? <button type="button" className="btn-secondary text-xs" disabled={disabled}
-            onClick={() => { setConfirming(null); onDelete(item); }} aria-label={`Confirm delete ${item.name}`}>Confirm delete</button>
+          ? <>
+            <button type="button" className="btn-secondary text-xs" disabled={disabled}
+              onClick={() => { setConfirming(null); onDelete(item); }} aria-label={`Confirm delete ${item.name}`}>Confirm delete</button>
+            <button type="button" className="btn-secondary text-xs" onClick={() => setConfirming(null)}
+              aria-label={`Keep report setting ${item.name}`}>Keep</button>
+          </>
           : <button type="button" className="btn-secondary text-xs" disabled={disabled}
             onClick={() => setConfirming(item.id)} aria-label={`Delete report setting ${item.name}`}>Delete</button>}
       </li>)}</ul>}
-  </div>;
+  </section>;
 }

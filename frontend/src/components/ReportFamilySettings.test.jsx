@@ -96,6 +96,7 @@ test("the preview shows the period, time zone, as-of and the first rows, as the 
   expect(within(preview).getByText("Period: This month (2026-11-01 to 2026-11-30); time zone America/Denver")).toBeInTheDocument();
   expect(within(preview).getByText("As of 2026-11-15T12:00:00+00:00")).toBeInTheDocument();
   expect(within(preview).getByText("View: Summary, grouped by status")).toBeInTheDocument();
+  expect(within(preview).getByText("Preview: 3 summary rows")).toBeInTheDocument(); // rows, never "records"
   expect(within(preview).getByText("Invoices: 3 rows, first 2 shown")).toBeInTheDocument();
   expect(within(preview).getByRole("cell", { name: "paid" })).toBeInTheDocument();
   expect(click).not.toHaveBeenCalled(); // a preview downloads nothing
@@ -166,4 +167,74 @@ test("a family this account cannot read has no settings controls", async () => {
   render(<ReportFamilyDownloads />);
   expect(await screen.findByText("No sources available to this account.")).toBeInTheDocument();
   expect(screen.queryByText("Report settings")).toBeNull();
+});
+
+test("an incomplete choice holds every download, not only preview and save", async () => {
+  render(<ReportFamilyDownloads />);
+  await openSettings();
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: /Period/ }), "custom");
+  await userEvent.type(screen.getByLabelText("From"), "2026-10-01");
+  expect(screen.getByRole("button", { name: "Download Finance PDF" })).toBeDisabled();
+  await userEvent.type(screen.getByLabelText("To"), "2026-10-31");
+  expect(screen.getByRole("button", { name: "Download Finance PDF" })).toBeEnabled();
+  const payments = within(screen.getByRole("group", { name: "Payments columns" }));
+  await userEvent.click(payments.getByRole("checkbox", { name: "id" }));
+  await userEvent.click(payments.getByRole("checkbox", { name: "amount" }));
+  expect(screen.getByText("Keep at least one Payments column.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Download Finance Excel" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Preview Finance report" })).toBeDisabled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("a refused file download shows the server's reason from inside the Blob", async () => {
+  api.post.mockRejectedValue({ response: { status: 422, data: new Blob([JSON.stringify({ detail: "Choose a view: detail or summary." })]) } });
+  render(<ReportFamilyDownloads />);
+  await openSettings();
+  await userEvent.click(screen.getByRole("radio", { name: "Summary" }));
+  await userEvent.click(screen.getByRole("button", { name: "Download Finance PDF" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Choose a view: detail or summary.");
+  expect(click).not.toHaveBeenCalled();
+});
+
+test("changing the filters clears a preview that no longer describes the download", async () => {
+  api.post.mockResolvedValue({ data: { row_count: 1, sections: [], context: { as_of: "2026-11-15T12:00:00+00:00" } } });
+  render(<ReportFamilyDownloads />);
+  await openSettings();
+  await userEvent.click(screen.getByRole("button", { name: "Preview Finance report" }));
+  expect(await screen.findByLabelText("Report preview")).toBeInTheDocument();
+  await userEvent.type(screen.getByLabelText("Status"), "p");
+  expect(screen.queryByLabelText("Report preview")).toBeNull();
+});
+
+test("a saved setting this page cannot apply in full is never run wider", async () => {
+  mockGets({ saved: { items: [{ id: "rset_2", name: "Typed", readable: true, definition: { family: "finance",
+    view: "detail", period: { kind: "all" }, columns: {}, group_by: null, filters: { type: "hay" } } },
+  { id: "rset_3", name: "Two statuses", readable: true, definition: { family: "finance", view: "detail",
+    period: { kind: "all" }, columns: {}, group_by: null, filters: { status: ["paid", "open"] } } }] } });
+  render(<ReportFamilyDownloads />);
+  expect(await screen.findByRole("button", { name: "Use report setting Typed" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Use report setting Two statuses" })).toBeDisabled();
+  expect(screen.getAllByText("(has filters this page cannot apply)")).toHaveLength(2);
+});
+
+test("a failed settings list says so and never claims there are none", async () => {
+  api.get.mockImplementation((url) => (url === "/reports/families" ? Promise.resolve({ data: catalogue() })
+    : Promise.reject(new Error("offline"))));
+  render(<ReportFamilyDownloads />);
+  expect(await screen.findByText("Saved report settings could not be loaded. Refresh report downloads.")).toBeInTheDocument();
+  expect(screen.queryByText("No saved settings yet.")).toBeNull();
+});
+
+test("deleting a setting already deleted elsewhere says so; Keep cancels a delete", async () => {
+  mockGets({ saved: SAVED });
+  api.delete.mockRejectedValue({ response: { status: 404, data: { detail: "Report setting not found." } } });
+  render(<ReportFamilyDownloads />);
+  await userEvent.click(await screen.findByRole("button", { name: "Delete report setting Paid this month" }));
+  await userEvent.click(screen.getByRole("button", { name: "Keep report setting Paid this month" }));
+  expect(api.delete).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Delete report setting Paid this month" }));
+  await userEvent.click(screen.getByRole("button", { name: "Confirm delete Paid this month" }));
+  expect(await screen.findByText('"Paid this month" was already deleted.')).toBeInTheDocument();
+  expect(screen.queryByText("Report settings are not available right now. Refresh report downloads.")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Use report setting Paid this month" })).toBeNull();
 });
