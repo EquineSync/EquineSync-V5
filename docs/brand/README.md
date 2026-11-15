@@ -147,10 +147,10 @@ separate step.
 
 | Piece | Smallest | Below that |
 |---|---|---|
-| Mark, on-dark | The horse **42 device pixels tall** (an image 63px tall, clear space included) | Use a mono version |
+| Mark, on-dark | The horse **40 device pixels tall** (an image 60px tall, clear space included) | Use a mono version |
 | Mark, on-light | The horse **28 device pixels tall** (an image 42px tall) | Use a mono version |
 | Mark, mono, and the one-colour email horse | The horse 20 device pixels tall; 8mm in print | Use the favicon files |
-| Horizontal lockup | Artwork cropped tight (the SVGs): on-dark 339px wide, on-light 226px (the horse is 0.124 of the width), mono 180px (where the wordmark reaches 24px). With clear space (the `png/*-1200w.png` files): 360, 240 and 191px | Use the mark alone |
+| Horizontal lockup | Artwork cropped tight (the SVGs): on-dark 323px wide, on-light 226px (the horse is 0.124 of the width), mono 180px (where the wordmark reaches 24px). With clear space (the `png/*-1200w.png` files): 343, 240 and 191px | Use the mark alone |
 | Stacked lockup | 200px wide cropped tight, 254px with clear space: where the tagline reaches 14px | Use the horizontal lockup |
 | Wordmark | 24px type size (the brand guide's compact wordmark) | Use the mark alone |
 
@@ -159,13 +159,12 @@ background each is for:
 
 | Variation | The horse at least | Notes |
 |---|---|---|
-| `ice-on-dark`, `ice-lilac-on-dark` | 25 device pixels | Ice Blue at 65% reads stronger than lilac at 65% |
-| `lagoon-on-dark` | 28 device pixels | |
-| `lagoon-mist-on-deep-lagoon` | 25 device pixels | |
+| `ice-on-dark`, `ice-lilac-on-dark` | 26 device pixels | Ice Blue at 65% reads stronger than lilac at 65% |
+| `lagoon-on-dark` | 26 device pixels | |
+| `lagoon-mist-on-deep-lagoon` | 27 device pixels | |
 | `eucalyptus-mist-on-deep-eucalyptus` | 24 device pixels | `check-sizes` sweeps it as one colour, once all Pearl and once all Eucalyptus Mist (both 24): its two inks differ by 15 levels, which the PNG estimate merges (see below) |
-| `deep-ice` | 28 device pixels | The same as the approved light logo |
-| `deep-lagoon` | 33 device pixels | It holds from 28 except at 32px (2.70:1) |
-| `deep-eucalyptus` | 36 device pixels | Conservative: below that the limiting pixels are `#416354`, 0.6% of the image, where the green lines blend into the graphite outline. That blend is within the estimate's 16 levels of Deep Eucalyptus, so it counts as the green ink. Its blue sibling holds from 28 |
+| `deep-ice`, `deep-lagoon` | 28 device pixels | The same as the approved light logo |
+| `deep-eucalyptus` | 36 device pixels | Conservative: below that the limiting pixels are `#416354`, 0.7% of the image, where the green lines blend into the graphite outline. That blend is within the estimate's 16 levels of Deep Eucalyptus, so it counts as the green ink. Its blue sibling holds from 28 |
 
 The horse floors are measured by `python scripts/build_brand_logo_set.py check-sizes`; the
 type floors (24px wordmark, 14px tagline) are the brand guide's minimums, not measured here.
@@ -173,7 +172,7 @@ type floors (24px wordmark, 14px tagline) are the brand guide's minimums, not me
   to 64px, each at 64 sub-pixel offsets (an 8 × 8 grid), and measures it with the PNG
   estimate described under "Contrast". A logo placed by CSS or inside an SVG can land
   anywhere on the pixel grid, so the offsets matter. Each floor is the smallest height from
-  which every ink holds 3:1 at every offset (on-dark dips to 2.95:1 at 41px).
+  which every ink holds 3:1 at every offset (on-dark dips to 2.94:1 at 39px).
 - **What "holds" means at the floor:** a smoothed line has no single opacity, so the
   estimate judges it at its strongest tenth (the 90th-percentile opacity). At the on-dark
   floor the circuit lines' core reaches 3:1 while their smoothed edges fall below it; the
@@ -216,8 +215,8 @@ URL. `scripts/build_brand_kit.py` draws them all from the same master, fonts and
 |---|---|---|
 | Colour tokens | `docs/brand/brand-colors.json` | Every approved colour and gradient: the guide's palette, gradients and status labels, the logo colours, and the app's text colours (inkMuted on light, lavender on navy, clay for warnings). `scripts/tests/test_brand_colors.py` checks it against the guide, the logo build and `frontend/tailwind.config.js` |
 | Gradient backgrounds | `backgrounds/sidebar-gradient.svg`, `frost-gradient.svg`, `lilac-atmosphere-gradient.svg`, each also as PNG at 1920×1080, 1080×1080 and 1080×1920 | The guide's colours, first colour at the top (the guide gives no direction; the tokens record it as `angle` 180). Which logo goes on each: under "Colour versions" above (Sidebar: on dark or mono white; Frost: on light or mono dark; Lilac Atmosphere: mono dark only). In code, use CSS gradients from the tokens rather than these images |
-| Profile pictures | `social/avatar-medallion.svg` and `-1080.png`, `-400.png`; `social/avatar-lilac.svg` and `-1080.png`, `-400.png` | Square, for LinkedIn, Instagram, Facebook and X. Both stay whole inside a circular crop: the medallion's ring reaches 42% of the side from the centre, and the corners of the lilac picture's horse reach 38%. The medallion's horse is 0.41 of the side, so shown smaller than about 100px (19.8px at 48px) its two-colour horse is under its 42px minimum, as with the app icon; the lilac picture's horse is one colour |
-| Cover banners | `social/linkedin-cover-1584x396`, `social/linkedin-company-cover-1128x191`, `social/x-header-1500x500`, `social/facebook-cover-1640x624`, each `.svg` and `.png` | The horizontal lockup and the tagline on the Sidebar gradient, with clear space, inside the part of the banner each platform leaves uncovered. The horse is one colour, Frost White, as in the email header: the platforms show a banner at about 40–50% of the file's width, where the two-colour horse would be under its 42px minimum, and the one-colour horse holds 3:1 from 20px. The build refuses a banner whose horse, at the width the platform shows it, is under 20px. The covered parts (the profile picture over the lower left; sides or top and bottom cropped on phones) and the shown widths are approximate, as the platforms showed them in November 2026: check before uploading |
+| Profile pictures | `social/avatar-medallion.svg` and `-1080.png`, `-400.png`; `social/avatar-lilac.svg` and `-1080.png`, `-400.png` | Square, for LinkedIn, Instagram, Facebook and X. Both stay whole inside a circular crop: the medallion's ring reaches 42% of the side from the centre, and the corners of the lilac picture's horse reach 38%. The medallion's horse is 0.41 of the side, so shown smaller than about 100px (19.8px at 48px) its two-colour horse is under its 40px minimum, as with the app icon; the lilac picture's horse is one colour |
+| Cover banners | `social/linkedin-cover-1584x396`, `social/linkedin-company-cover-1128x191`, `social/x-header-1500x500`, `social/facebook-cover-1640x624`, each `.svg` and `.png` | The horizontal lockup and the tagline on the Sidebar gradient, with clear space, inside the part of the banner each platform leaves uncovered. The horse is one colour, Frost White, as in the email header: the platforms show a banner at about 40–50% of the file's width, where the two-colour horse would be under its 40px minimum, and the one-colour horse holds 3:1 from 20px. The build refuses a banner whose horse, at the width the platform shows it, is under 20px. The covered parts (the profile picture over the lower left; sides or top and bottom cropped on phones) and the shown widths are approximate, as the platforms showed them in November 2026: check before uploading |
 | Email signature | `email/signature.html`; its logo `frontend/public/brand/email/signature-lockup-512.png` (2× of 256px wide), source `email/signature-lockup.svg` | Copy the table in the HTML into a mail app's signature settings and replace the bracketed text. The logo is the on-light lockup on a white tile with a quarter-height margin, so it stays readable when a mail app paints the message dark; with images off, its alt text "EquineSync" shows. It loads from `https://www.equine-sync.com/brand/email/…`, so it works once a production deploy includes this file. The horse is 29.87px tall at 256px wide, above the on-light minimum of 28px. The table carries its own white background, so the text stays readable too; the link is inkMuted, underlined |
 | Colour cards | `brand-colour-card.svg` and `brand-colour-card-extended.svg` (vector), each also `.png` (300 dpi) and `.pdf` | One US Letter page each, landscape. The first has every core colour, gradient, status label and app text colour; the second has the extended palette (Ice, Lagoon, Eucalyptus, Pearl) and its two gradients. Both are drawn from `docs/brand/brand-colors.json` with each colour's contrast on white and on Graphite. Status labels show their token names (navy category, lilac category), not the guide's older Brass and Saddle. Every word on them is checked at 4.5:1 by the build |
 | Logo variations | `logo-variations/<name>/` and `logo-variations/overview.png` | The extended-palette logo variations, described under "Variations with the extended palette" |
@@ -346,13 +345,15 @@ down.
   end so it meets its neighbours without a kink. Every stretch that bends tightly (more than
   30° within 3px either side: the ground line's square ends, where the legs meet the ground,
   the knee and fetlocks, the muzzle, the ear and tail tips, the ends of the circuit dashes)
-  keeps its traced shape, so those match the plain trace. Each line is then refitted as one
-  continuous cubic curve. Small closed rings (a connector's hole) are smoothed whole.
-- **It still matches that PNG** when drawn at 1×: the outline at IoU 0.980 with an ink ratio
-  of 1.003, so the stroke weight is unchanged (a plain trace scored 0.994; the difference is
+  keeps its traced shape, so those match the plain trace. Each line is then one continuous
+  curve, rendered at 8× and traced once more, so the master's curves are compact (smaller than
+  a plain trace) and meet without kinks. Small closed rings (a connector's hole) are smoothed
+  whole.
+- **It still matches that PNG** when drawn at 1×: the outline at IoU 0.979 with an ink ratio
+  of 1.002, so the stroke weight is unchanged (a plain trace scored 0.994; the difference is
   mostly the PNG's steps, which are no longer copied, and partly the gentle curves'
-  slight shift as they are smoothed). The circuit lines match at IoU 0.974, ink
-  ratio 0.994, measured away from the outline.
+  slight shift as they are smoothed). The circuit lines match at IoU 0.972, ink
+  ratio 0.993, measured away from the outline.
 - **One thing is left out on purpose:** the PNG has a faint 1px Smoky Lilac rim along every
   edge of the outline. The master leaves it out, so the outline sits cleanly on dark
   backgrounds.
