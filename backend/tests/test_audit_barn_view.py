@@ -219,7 +219,7 @@ def test_showing_the_reason_widens_no_reader_beyond_the_barns_admins_and_manager
     admins and managers only and cannot be delegated; a provider, a delegate's capabilities, or the guardian
     themselves get a 403 on the barn's log."""
     from core.delegation import DELEGABLE_CAPABILITIES
-    from core.permissions import CAPABILITIES, has_capability
+    from core.permissions import _DENY_MESSAGES, CAPABILITIES, has_capability
     assert CAPABILITIES["audit:read"] == {"admin", "barn_manager"}
     assert "audit:read" not in DELEGABLE_CAPABILITIES
     for role in ("veterinarian", "farrier", "service_provider", "trainer", "parent", "horse_owner", "rider"):
@@ -234,7 +234,9 @@ def test_showing_the_reason_widens_no_reader_beyond_the_barns_admins_and_manager
     for uid in (dorm.VET, dorm.GUARD):
         role = db.users.find_one({"id": uid})["role"]
         headers = {"Authorization": "Bearer " + create_token(uid, role, dorm.BARN), "X-Active-Barn": dorm.BARN}
-        assert client.get("/api/audit-logs", headers=headers).status_code == 403, uid
+        refused = client.get("/api/audit-logs", headers=headers)
+        assert refused.status_code == 403, uid
+        assert refused.json()["detail"] == _DENY_MESSAGES["audit:read"], (uid, refused.text)   # refused for audit:read
 
 
 # P2 (lead, 12 Nov 2026): client-request rows written before P2 in a provider's workspace.
