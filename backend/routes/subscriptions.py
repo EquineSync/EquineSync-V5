@@ -216,6 +216,71 @@ TWO_PLANS_QUERY = {"status": {"$in": ["active", "trialing", "past_due", None, ""
 TWO_PLANS_INDEX = [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)]
 
 
+async def plan_buyer_is_deleted(db, row: Optional[dict]) -> bool:
+    """Whether a Stripe-billed paid plan in force names, as its buyer, an account that has been deleted."""
+    owner = (row or {}).get("owner_user_id")
+    if not isinstance(owner, str) or not owner or not stripe_plan_row_in_force(row):
+        return False
+    return bool(await db.users.find_one({"id": owner, "account_status": "deleted"}, {"_id": 1}))
+
+
+async def barn_plans_whose_buyer_is_deleted(db, *, limit: int = 500) -> list:
+    """Barns whose Stripe-billed paid plan in force names, as its buyer, an account that has been deleted. The plan
+    stays with the barn (founder, 14 Nov 2026: "21g Keep Barn Plan") and keeps billing the card that person entered;
+    nothing is cancelled automatically (founder's "21g Alert only"), so support is told.
+
+    Read from the rows as they are (lead's ruling, 15 Nov 2026), not from a mark an event wrote: it covers a plan
+    the webhook kept, a buyer deleted by any route afterwards, and a replayed event (one entry by construction),
+    and it ends by itself when the buyer on the row is a living account or the plan ends. A person's own plan is
+    not listed (the plan's account is the buyer's own workspace, or a person's own account row): the deletion ends
+    those. ``has_manager`` says whether the barn has a current management account left: with none, nobody there
+    can open the barn's billing. Oldest deletion first; ``limit`` barns at most. A row of another shape is passed
+    over, never raised on: the admin alerts read every row through this.
+
+    The read is ``TWO_PLANS_QUERY`` over its index, as the two-plans alert's is, then one read of the buyers."""
+    from core.barn_members import member_ids
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
+    rows, read = [], 0
+    cursor = db.subscriptions.find(
+        TWO_PLANS_QUERY,
+        {"_id": 1, "barn_id": 1, "owner_user_id": 1, "status": 1, "plan_tier_code": 1, "billing_provider": 1,
+         "stripe_subscription_id": 1, "store": 1, "created_at": 1},
+    ).sort("created_at", -1)
+    async for row in cursor:
+        read += 1
+        if read > 100_000:     # a bound on the walk itself, as in the two-plans read
+            break
+        try:
+            counts = (isinstance(row.get("barn_id"), str) and bool(row["barn_id"])
+                      and isinstance(row.get("owner_user_id"), str) and bool(row["owner_user_id"])
+                      and stripe_plan_row_in_force(row)
+                      and row["barn_id"] != billing_workspace.personal_workspace_id({"id": row["owner_user_id"]}))
+        except Exception:
+            counts = False
+        if counts:
+            rows.append(row)
+    buyers = sorted({row["owner_user_id"] for row in rows})
+    deleted: dict = {}
+    for start in range(0, len(buyers), 500):
+        async for person in db.users.find({"id": {"$in": buyers[start:start + 500]}, "account_status": "deleted"},
+                                          {"_id": 0, "id": 1, "deleted_at": 1}):
+            deleted[person["id"]] = person.get("deleted_at")
+    found = []
+    for row in rows:
+        if row["owner_user_id"] not in deleted:
+            continue
+        barn = await db.barns.find_one({"id": row["barn_id"]},
+                                       {"_id": 0, "id": 1, "name": 1, "billing_scope": 1, "account_type": 1})
+        if not barn or billing_workspace.is_personal_row(barn):
+            continue
+        since = deleted[row["owner_user_id"]]
+        found.append({"row_id": row["_id"], "account_id": row["barn_id"], "barn_name": barn.get("name"),
+                      "since": since if isinstance(since, str) and since else _stored_when(row),
+                      "has_manager": bool(await member_ids(db, row["barn_id"], BARN_MANAGEMENT_ROLES))})
+    found.sort(key=lambda entry: entry["since"])
+    return found[:limit]
+
+
 async def accounts_with_two_plans_in_force(db, *, limit: int = 500) -> list:
     """Accounts with two or more Stripe-billed paid plans in force at once: both bill, and the app shows one (the
     account points at whichever was stored last). Checkout refuses a second plan and a plan that lands expires the
@@ -1181,6 +1246,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # period, trial info, and entitlements snapshot.
         barn, sub, own = await _billing_account(db, user, scope)
         account = await _own_account_view(db, user, barn, sub) if own else {"scope": "barn"}
+        # 21g-a: the barn's plan was set up by someone whose account has since been deleted. Said to the barn's
+        # management only (``own`` is False only for management reading the barn they manage), with no name.
+        if not own and await plan_buyer_is_deleted(db, sub):
+            account["plan_buyer_gone"] = True
         # What checkout would refuse, by the functions checkout itself asks: the page offers no Checkout button from
         # these answers, and keeps no rule of its own (independent review, 15 Nov 2026: judged from the pointed row's
         # status, the page offered buttons the server refused every time). ``stripe_plan_in_force`` is about the

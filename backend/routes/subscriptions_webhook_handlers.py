@@ -814,6 +814,28 @@ async def _deleted_owner(db, owner_id: Optional[str]) -> Optional[dict]:
     return owner if owner and (owner.get("account_status") or "").strip().lower() == "deleted" else None
 
 
+async def _keeps_barn_plan(db, owner: dict, barn_id: Optional[str]) -> bool:
+    """Founder, 14 Nov 2026: "21g Keep Barn Plan" (lead's ruling, 15 Nov 2026). A plan whose buyer's account is
+    deleted stays with the BARN it was bought for: it is not cancelled, the barn is pointed at it as for a living
+    buyer, and it keeps billing the card that buyer entered until a manager replaces it or support acts (the
+    founder's "21g Alert only": nothing is stopped automatically). Support is told from the rows themselves, not
+    from this event (routes/subscriptions.barn_plans_whose_buyer_is_deleted; the admin alert
+    ``barn_plan_buyer_deleted``).
+
+    "The barn's" is judged by the rule every handler files a plan by (``billing_workspace.billing_barn_for``), so
+    the two cannot disagree: the plan's account is not the buyer's own workspace, the buyer could bill it, and that
+    barn's record exists and is not a person's own account row. Deletion leaves the role and barn on the person's
+    row and ``may_bill_barn`` judges placement, not account status, so a deleted manager still reads as the barn's
+    buyer. Anything else is ended as before: a personal plan, a barn-tier plan bought before any barn existed (it is
+    filed on the buyer's own workspace), and a plan for a barn the buyer could not bill."""
+    if not barn_id or barn_id == billing_workspace.personal_workspace_id(owner):
+        return False
+    if await billing_workspace.billing_barn_for(db, barn_id, owner.get("id")) != barn_id:
+        return False
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "billing_scope": 1, "account_type": 1})
+    return bool(barn) and not billing_workspace.is_personal_row(barn)
+
+
 def _began_after_deletion(owner: dict, ts: Optional[int]) -> bool:
     """True when a plan that began charging at ``ts`` (epoch seconds) began after the owner's account was deleted."""
     deleted_at = _iso_to_dt(owner.get("deleted_at"))
@@ -951,9 +973,10 @@ async def _h_checkout_session_completed(db, event):
 
     # Lead, 12 Nov 2026: a Checkout session opened before the account was deleted and paid after it must never start a
     # plan that bills a deleted owner. Cancel it at once, record why, and leave the payment for support (whether it is
-    # refunded is the founder's call).
+    # refunded is the founder's call). A real barn's plan is kept instead (21g-a, _keeps_barn_plan) and takes the
+    # ordinary path below.
     owner = await _deleted_owner(db, metadata.get("owner_user_id"))
-    if owner:
+    if owner and not await _keeps_barn_plan(db, owner, barn_id):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=barn_id, stripe_subscription_id=stripe_subscription_id,
             plan_tier_code=plan_tier_code, customer=_ref_id(session.get("customer")),
@@ -1076,12 +1099,14 @@ async def _h_subscription_created(db, event):
     # review, 12 Nov 2026: another person never changes someone's billing).
     # Or a barn's plan this handler has never recorded (its checkout webhook was delayed past the buyer's deletion,
     # which therefore never saw it): ended and alerted like a late checkout (lead, 12 Nov 2026). A barn plan already
-    # recorded here is an older plan and keeps main's path.
+    # recorded here is an older plan and keeps main's path. Since 21g-a a REAL barn's plan is never ended here
+    # (_keeps_barn_plan): what is still ended is a plan for a barn with no record, or one the buyer could not bill.
     session_barn = (existing or {}).get("barn_id") or metadata.get("barn_id")
     unseen_barn_plan = owner and not existing and session_barn and \
         session_barn != billing_workspace.personal_workspace_id(owner)
     if owner and (obj.get("status") or "").strip().lower() in _DELETED_OWNER_CHARGING and \
-            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan):
+            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan) and \
+            not await _keeps_barn_plan(db, owner, session_barn if unseen_barn_plan else barn_id):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=session_barn if unseen_barn_plan else barn_id,
             stripe_subscription_id=stripe_subscription_id,
@@ -1176,12 +1201,14 @@ async def _h_subscription_updated(db, event):
     # review, 12 Nov 2026: another person never changes someone's billing).
     # Or a barn's plan this handler has never recorded (its checkout webhook was delayed past the buyer's deletion,
     # which therefore never saw it): ended and alerted like a late checkout (lead, 12 Nov 2026). A barn plan already
-    # recorded here is an older plan and keeps main's path.
+    # recorded here is an older plan and keeps main's path. Since 21g-a a REAL barn's plan is never ended here
+    # (_keeps_barn_plan): what is still ended is a plan for a barn with no record, or one the buyer could not bill.
     session_barn = (local or {}).get("barn_id") or metadata.get("barn_id")
     unseen_barn_plan = owner and not local and session_barn and \
         session_barn != billing_workspace.personal_workspace_id(owner)
     if owner and (obj.get("status") or "").strip().lower() in _DELETED_OWNER_CHARGING and \
-            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan):
+            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan) and \
+            not await _keeps_barn_plan(db, owner, session_barn if unseen_barn_plan else barn_id):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=session_barn if unseen_barn_plan else barn_id,
             stripe_subscription_id=stripe_subscription_id,
