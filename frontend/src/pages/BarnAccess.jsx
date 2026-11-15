@@ -110,8 +110,8 @@ export default function BarnAccess() {
         </Card>
       )}
 
-      {access.joins_by_invitation && access.can_create_barn && (
-        <Card className="mt-6" data-testid="barn-access-join-by-invitation"><p className="text-equine-inkMuted text-[14px]">Barns add trainers by invitation. Ask the barn to invite you by email.</p></Card>
+      {access.join_by_invitation_note && access.can_create_barn && (
+        <Card className="mt-6" data-testid="barn-access-join-by-invitation"><p className="text-equine-inkMuted text-[14px]">{access.join_by_invitation_note}</p></Card>
       )}
 
       {!access.barn && !access.can_create_barn && !access.can_request_to_join && (

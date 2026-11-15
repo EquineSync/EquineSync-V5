@@ -289,3 +289,26 @@ def test_nobody_moves_while_the_shared_barn_holds_working_records():
     assert report["blocked_by_barn_records"] == {"horses": 1} and report["moved"] == []
     assert _user(db, "u-owner")["barn_id"] == "primary" and db.audit_log.rows == []
 
+
+
+def test_only_a_trainer_is_told_barns_add_trainers_by_invitation_never_a_new_barn_owner():
+    """Review of #1479: a barn owner never could ask (20b-1 is unanswered), so their screen is unchanged."""
+    for uid, role, note in (("u-bo", "barn_owner", None), ("u-t", "trainer", bj.JOIN_BY_INVITATION)):
+        person = _signup(uid, role, role_status="approved")
+        seen = _client(_db(person), person).get("/api/barn-access").json()
+        assert (seen["joins_by_invitation"], seen["join_by_invitation_note"]) == (True, note), role
+
+
+def test_a_request_made_as_a_rider_cannot_be_approved_once_the_person_is_a_trainer():
+    """Review of #1479: approval moves the person under the role they hold now. A rider who asked and has since become
+    a trainer (another barn's invitation, then that barn ended their staff place) joins by invitation too."""
+    now_trainer = _signup("u-was-rider", "trainer", role_status="approved")
+    db = _db(now_trainer)
+    db.barn_join_requests.rows.append({"id": "bjr_as_rider", "barn_id": "barn-est", "barn_name": "Established",
+                                       "user_id": "u-was-rider", "requester_name": "Was Rider", "role": "rider",
+                                       "status": "pending", "created_at": "2026-11-10T00:00:00+00:00"})
+    listed = _client(db, MANAGER).get("/api/barn-join-requests").json()["pending"]
+    assert [(r["id"], r["approvable"]) for r in listed] == [("bjr_as_rider", False)]
+    refused = _client(db, MANAGER).post("/api/barn-join-requests/bjr_as_rider/approve")
+    assert (refused.status_code, refused.json()["detail"]) == (409, bj.APPROVE_REFUSED)
+    assert _user(db, "u-was-rider")["barn_id"] != "barn-est"

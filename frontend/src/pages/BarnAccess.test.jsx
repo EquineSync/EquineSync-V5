@@ -109,6 +109,7 @@ test("an old barn search cannot replace a newer query result",async()=>{
 
 test("21n: a trainer is told a barn adds trainers by invitation, and an old request says why and can be withdrawn", async () => {
   api.get.mockResolvedValue({ data: access({ can_request_to_join: false, joins_by_invitation: true,
+    join_by_invitation_note: "Barns add trainers by invitation. Ask the barn to invite you by email.",
     requests: [{ id: "r2", barn_name: "Willow Creek", status: "pending", role: "trainer", approvable: false,
                  not_approvable_note: "This barn can no longer approve a trainer's request. Ask them to invite you by email." }] }) });
   render(<MemoryRouter><BarnAccess /></MemoryRouter>);
@@ -126,4 +127,11 @@ test("21n: the barn sees no Approve on a trainer's old request, only why, and ca
   render(<MemoryRouter><BarnJoinRequestsCard /></MemoryRouter>);
   expect(await screen.findByTestId("barn-join-not-approvable-r3")).toHaveTextContent("Barns add trainers by invitation. Invite this trainer by email instead.");
   expect(screen.queryByTestId("barn-join-approve-r3")).not.toBeInTheDocument();
+});
+
+test("21n: a new barn owner, who never could ask, is not told that barns add trainers by invitation", async () => {
+  api.get.mockResolvedValue({ data: access({ can_request_to_join: false, joins_by_invitation: true, join_by_invitation_note: null }) });
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  expect(await screen.findByTestId("barn-access-name")).toBeInTheDocument();
+  expect(screen.queryByTestId("barn-access-join-by-invitation")).not.toBeInTheDocument();
 });

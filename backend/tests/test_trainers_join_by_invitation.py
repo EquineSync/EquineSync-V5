@@ -34,7 +34,7 @@ def test_a_trainers_request_through_the_screen_is_refused_before_any_receipt(_re
             assert (response.status_code, response.json()["detail"]) == (403, {
                 "code": "editor_command_rejected", "message": "This kind of account joins a barn by the barn's own invitation"})
             status, body = await _receipt(c, "barn_join", "request")
-            assert status == 404 or (body or {}).get("state") != "pending", (status, body)
+            assert status == 404, (status, body)                     # no receipt at all: refused before the claim
         assert await db.barn_join_requests.count_documents({}) == 0
     run_db(check)
 
@@ -50,7 +50,7 @@ def test_approving_an_old_trainer_request_through_the_screen_is_refused_before_a
             assert (response.status_code, response.json()["detail"]) == (409, {
                 "code": "editor_command_rejected", "message": bj.APPROVE_REFUSED})
             status, body = await _receipt(c, "barn_join_review", "approve")
-            assert status == 404 or (body or {}).get("state") != "pending", (status, body)
+            assert status == 404, (status, body)                     # no receipt at all: refused before the claim
             declined, _ = await command(c, "barn_join_review", "decline", "bjr_old", {"confirmed": True}, key="decline-request")
             assert declined.status_code == 200, declined.text
         assert (await db.barn_join_requests.find_one({"id": "bjr_old"}))["status"] == "declined"
