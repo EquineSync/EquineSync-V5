@@ -37,9 +37,10 @@ export const BUSINESS_PROOF_SIGNALS = [
     // The first line used to promise a mark on each part of the platform
     // showing whether you can use it yet. This panel carries no such list, so
     // the line says only what is true today: some parts are off (for one,
-    // pages/OwnerUpdates.jsx tells an owner photos and video aren't switched on
-    // yet). Change it when that stops being true. The status moved with it,
-    // from "Visible now" to "Needs setup", which is what the second line says.
+    // pages/OwnerDocuments.jsx, routed in App.js, says sending a document for
+    // signature isn't available there yet). Change it when that stops being
+    // true. The status moved with it, from "Visible now" to "Needs setup",
+    // which is what the second line says.
     proof: "Some parts of EquineSync are not switched on yet.",
     nextStep: "Some parts need setting up before you can use them.",
   },
@@ -59,7 +60,7 @@ export const BUSINESS_PROOF_SIGNALS = [
     // platform actually does. Public marketing copy is now written against the
     // full build plan (the note under Public Capability Contract in
     // docs/trust_workflow/TW9_BUSINESS_MARKETING_PORTABILITY_GATE.md), so that
-    // sentence stopped being true in here. It avoids the word "plan", which on
+    // sentence is not true in here. It avoids the word "plan", which on
     // this page means a subscription, and like the "What's available" card it
     // names no website and no barn.
     id: "public_proof",
