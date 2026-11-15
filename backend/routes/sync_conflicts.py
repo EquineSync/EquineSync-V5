@@ -106,6 +106,30 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await db.medication_logs.insert_one(doc)
         return log_id
 
+    async def _meet_the_queued_workers_hold(conflict: Dict[str, Any]) -> None:
+        """C65 (the lead, 15 Nov 2026): a held queued dose written as given is the queued worker's record, so it meets
+        their urgent-instruction hold, not the manager's. The queue time is the device time: a dose queued before the
+        urgent change is the truth about then, judged against the dose's scheduled time as a task's window is
+        (care_instruction_reviews.require_reviewed). The refusal says whose review it waits for."""
+        from core import care_instruction_reviews as cir
+        inc = conflict.get("incoming") or {}
+        worker = conflict.get("queued_by_user_id")
+        if (inc.get("status") or "given") not in ("given", "completed") or not isinstance(worker, str) or not worker:
+            return
+        med = await db.medications.find_one({"id": inc.get("medication_id"), "barn_id": conflict["barn_id"]},
+                                            {"_id": 0, "horse_id": 1})
+        horses = [h for h in dict.fromkeys([(med or {}).get("horse_id"), conflict.get("horse_id")]) if isinstance(h, str) and h]
+        try:
+            await cir.require_reviewed(db, {"id": worker}, conflict["barn_id"], horses, "done", conflict.get("queued_at"),
+                                       {"scheduled_at": inc.get("scheduled_time")})
+        except HTTPException as refusal:
+            detail = refusal.detail if isinstance(refusal.detail, dict) else {}
+            if refusal.status_code == 409 and detail.get("code") == "instruction_review_required":
+                raise HTTPException(409, {**detail, "message": (
+                    "The person who recorded this dose has an urgent care change for this horse they have not "
+                    "reviewed yet. Once they review it, resolve this again.")}) from None
+            raise
+
     @router.post("/sync-conflicts/{conflict_id}/resolve")
     async def resolve_conflict(conflict_id: str, body: ResolveIn, request: Request, user=Depends(get_current_user)):
         from core import barn_scope  # barn management resolves: admin, barn owner or manager (lead, 31 Oct)
@@ -123,6 +147,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if conflict["kind"] == "daily_check":
                 written_id = await _write_held_daily_check(conflict, user)
             elif conflict["kind"] == "medication_log":
+                await _meet_the_queued_workers_hold(conflict)   # before anything is written
                 written_id = await _write_held_medication_log(conflict, user)
         update = {
             "status": "resolved", "decision": body.decision, "resolved_at": now_iso(),

@@ -1040,6 +1040,27 @@ def _was_dose_record(module_key: str, existing: Dict[str, Any]) -> bool:
         or any(existing.get(key) for key in ("recorded_by", "recorded_at", "corrections")))
 
 
+async def _meet_the_dose_hold(db, user: Dict[str, Any], barn_id: str, module_key: str, data: Dict[str, Any],
+                              existing: Optional[Dict[str, Any]] = None) -> None:
+    """C65 (the lead, 15 Nov 2026): recording a Health Care Logs dose as administered, by creating it that way or by
+    changing a record that was not, meets the urgent-instruction hold exactly as marking its task done would (409
+    ``instruction_review_required``). The horse is found by ``health_module_fence.horses_named_by``, before and after
+    the change, so renaming the record never releases one. A dose not given (missed, held), a plan, and an edit of a
+    dose already given are not held. The administered time is typed, not a device's report, so it excuses nothing."""
+    if module_key != MEDICATION_LOG_MODULE:
+        return
+    from core import care_instruction_reviews as cir
+    status = lambda row: str(((row or {}).get("data") or {}).get("status") or "").strip().lower()
+    if not cir.enabled() or status({"data": data}) != "administered" or status(existing) == "administered":
+        return
+    top = {k: (existing or {}).get(k) for k in ("horse_id", "horse_ids")}
+    ids = await health_fence.horses_named_by(db, barn_id, {**top, "data": data})
+    if existing:
+        ids |= await health_fence.horses_named_by(db, barn_id, existing)
+    if ids:
+        await cir.require_reviewed(db, user, barn_id, sorted(ids), "done")
+
+
 def _changed_keys(previous: Dict[str, Any], data: Dict[str, Any]) -> List[str]:
     """Keys whose value or presence differs: a key added as null is a change."""
     return sorted(key for key in set(previous) | set(data)
@@ -2141,6 +2162,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             _check_medication_log_status(module_key, body.data)
             _require_finite_numbers(mod, data)
             await health_fence.check_new(db, user, mod["collection"], barn_id, data)
+            await _meet_the_dose_hold(db, user, barn_id, module_key, data)   # writes no record when it refuses
         # FF-18-R004 (turnout_plans): deciding turnout and living locations needs plan authority.
         await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, data)
         conflict = None
@@ -2228,6 +2250,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         dose_fields = _dose_correction(module_key, existing, data, user, body.reason, now=now)
         if module_key == MEDICATION_LOG_MODULE and not _changed_keys(existing.get("data") or {}, data):
             return existing  # nothing changed: nothing written, nothing to explain
+        await _meet_the_dose_hold(db, user, existing["barn_id"], module_key, data, existing)   # before any write
         expense_fields = None
         from core import expense_corrections
         if module_key == "expenses" and (_expense_corrections_on() or expense_corrections.carries_state(existing)):

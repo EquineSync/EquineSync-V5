@@ -44,6 +44,9 @@ def at(**kw):
     return (datetime.now(timezone.utc) + timedelta(**kw)).isoformat()
 
 
+_DB: dict = {}
+
+
 @pytest.fixture
 def on(monkeypatch):
     monkeypatch.setenv(cir.ENV, "1")
@@ -53,6 +56,7 @@ def on(monkeypatch):
 @pytest.fixture
 def db(isolated_app_database):
     db = isolated_app_database
+    _DB["name"] = db.name
     db.barns.insert_one({"id": BARN, "name": "Medication Hold Barn", "status": "active", "timezone": "America/Denver"})
     db.users.insert_many([{"id": uid, "email": f"{uid}@example.test", "full_name": uid.title(), "role": role,
                            "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
@@ -84,8 +88,25 @@ def change(client, horse, *, urgent=True):
 
 
 def review(client, horse, version=1, user="groom_m"):
-    r = client.post(f"/api/care/instruction-reviews/horses/{horse}/review", headers=h(user), json={"version": version})
-    assert r.status_code == 200, r.text
+    """Through the review route, mounted over the same database as the server mounts it (only with the switch on at
+    start, so here on its own app, as test_care_correction_meets_the_hold does)."""
+    import httpx
+    from fastapi import FastAPI
+    from routes.care_instruction_reviews import build_router
+
+    async def go(name):
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        actor = {"id": user, "role": USERS[user], "barn_id": BARN, "full_name": user.title()}
+        app = FastAPI()
+        app.include_router(build_router(db=mongo[name], get_current_user=lambda: dict(actor)), prefix="/api")
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+                r = await c.post(f"/api/care/instruction-reviews/horses/{horse}/review", json={"version": version})
+                return r.status_code, r.json()
+        finally:
+            mongo.close()
+    status, body = asyncio.run(go(_DB["name"]))
+    assert status == 200, body
 
 
 def planned(db, name="Comet", **top):
@@ -232,7 +253,7 @@ def _held_dose(db, *, queued_at, scheduled_time, status="given"):
 def test_writing_a_held_given_dose_meets_the_queued_workers_hold(client, on, db, decision):
     task(db, "h_comet")
     change(client, "h_comet")
-    conflict = _held_dose(db, queued_at=at(minutes=-1), scheduled_time=at(minutes=-30))   # queued after the change
+    conflict = _held_dose(db, queued_at=at(), scheduled_time=at(minutes=-30))   # queued after the change
     r = client.post(f"/api/sync-conflicts/{conflict['id']}/resolve", headers=h("mgr_m"), json={"decision": decision})
     assert r.status_code == 409, r.text
     detail = r.json()["detail"]
