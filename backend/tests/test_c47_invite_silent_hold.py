@@ -439,7 +439,10 @@ class _Recorder:
         self.app, self.events = app, events
 
     async def __call__(self, scope, receive, send):
+        import asyncio
+
         async def noting(message):
+            await asyncio.sleep(0.01)   # a real server's write yields: a send started too early would run here
             await send(message)
             if message.get("type") == "http.response.body" and not message.get("more_body", False):
                 self.events.append(f"response {self.status} sent")
@@ -566,6 +569,7 @@ def test_with_both_holders_an_unhandled_errors_500_goes_out_before_the_send_star
             return {"type": "http.request", "body": b"", "more_body": False}
 
         async def send(message):
+            await asyncio.sleep(0.01)   # a real server's write yields: a send started too early would run here
             if message["type"] == "http.response.body" and not message.get("more_body", False):
                 events.append("500 out")
         app = invite_holds.SendsAfterResponse(ServerErrorMiddleware(invite_holds.SendsAfterResponse(raw_app)))
