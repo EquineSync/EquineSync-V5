@@ -116,6 +116,10 @@ def test_a_support_admin_reads_the_directory_queue_and_reviews_but_makes_no_list
     for decision in ("publish", "reject"):
         assert tpd.decide(client, vid, decision).status_code == 403, decision
     assert db.provider_listing_versions.find_one({"id": vid})["status"] == "submitted"
+    _as(db, tpd.ADMIN, "platform_admin")   # a decider can reject what the support admin couldn't
+    assert tpd.decide(client, vid, "reject", "Needs a service area").status_code == 200
+    vid = tpd.draft(client).json()["id"]
+    assert tpd.submit(client).status_code == 200
 
     _as(db, tpd.ADMIN, "platform_admin")
     assert tpd.decide(client, vid).status_code == 200
@@ -137,6 +141,19 @@ def test_a_support_admin_reads_the_directory_queue_and_reviews_but_makes_no_list
     _as(db, tpd.ADMIN, "support_admin")
     assert client.post(f"/api/admin/provider-directory/listings/{lid}/lift", headers=tpd.h(tpd.ADMIN),
                        json={"reason": "Resolved"}).status_code == 403
+    assert not tpd.search(client).json()["items"], "a refused lift leaves the listing restricted"
     _as(db, tpd.ADMIN, "platform_admin")
     assert client.post(f"/api/admin/provider-directory/listings/{lid}/lift", headers=tpd.h(tpd.ADMIN),
                        json={"reason": "Resolved"}).status_code == 200
+
+
+def test_a_decider_is_not_offered_their_own_credential(client, isolated_app_database, monkeypatch, step_ups):
+    """A platform admin who is also a provider reads their own claim in the queue, but the detail says they don't
+    decide it, as the decision route refuses them (never your own)."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    _as(db, tpc.VET, "platform_admin")
+    cid = tpc.claim(client).json()["id"]
+    mine = client.get(f"/api/admin/provider-credentials/{cid}", headers=tpc.VET_H())
+    assert mine.status_code == 200 and mine.json()["can_decide"] is False
+    assert client.get(f"/api/admin/provider-credentials/{cid}", headers=tpc.ADMIN_H()).json()["can_decide"] is True

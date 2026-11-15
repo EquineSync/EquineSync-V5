@@ -62,13 +62,13 @@ test("a support admin reads the credential but is offered no decision (Q24-1)", 
   await open();
   for (const action of ["verify", "reject"]) expect(screen.queryByTestId(`admin-credential-action-${action}`)).toBeNull();
   expect(screen.getByTestId("admin-credential-read-only")).toHaveTextContent(
-    "You can read this credential. Only a platform admin or a super admin decides it.");
+    "You can read this credential. Only a platform admin or a super admin decides it, and never their own.");
   expect(screen.getByTestId("admin-credential-review-cred-1")).toHaveTextContent("F-100");   // the detail still reads
   expect(screen.queryByText("No further decisions can be made on this credential.")).toBeNull();
 });
 
-test("a credential with no decisions left says so, to a decider and a support admin alike", async () => {
-  serve(claim({ status: "revoked", effective_status: "revoked", can_decide: false }));
+test.each([true, false])("a credential with no decisions left says so, whoever reads it (can_decide %s)", async (canDecide) => {
+  serve(claim({ status: "revoked", effective_status: "revoked", can_decide: canDecide }));
   render(<AdminCredentials />);
   await open();
   expect(screen.getByText("No further decisions can be made on this credential.")).toBeInTheDocument();

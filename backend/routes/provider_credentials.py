@@ -185,9 +185,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"provider_user_id": row.get("provider_user_id"), "jurisdiction": row.get("jurisdiction"),
              "license_key": row.get("license_key"), "id": {"$ne": credential_id}}, {"_id": 0}).to_list(None)
         now = pc.now_utc()
-        # Q24-1: the screen offers decisions only to whoever the decision route will accept.
+        # Q24-1: the screen offers decisions only to whoever the decision route will accept: a decider, and never
+        # on their own credential.
         return {**pc.reviewer_view(row, now), "related": [pc.reviewer_view(r, now) for r in related],
-                "can_decide": has_platform_role(user, *pc.DECIDER_ROLES)}
+                "can_decide": has_platform_role(user, *pc.DECIDER_ROLES)
+                and row.get("provider_user_id") != user.get("id")}
 
     @router.post("/admin/provider-credentials/{credential_id}/decision")
     async def decide(credential_id: str, body: DecisionIn, request: Request, user=Depends(get_current_user)):

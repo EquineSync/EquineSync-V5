@@ -163,7 +163,7 @@ function Review({ id, onChanged }) {
       </div>
       {(row.renewal_of || []).length > 0 && (
         <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-renewal">
-          This renews an expired credential.{(row.prior_restrictions || []).length > 0 && ` Its restrictions (${row.prior_restrictions.join(", ")}) carry forward unless you change them.`}
+          This renews an expired credential.{(row.prior_restrictions || []).length > 0 && ` Its restrictions (${row.prior_restrictions.join(", ")}) carry forward unless the decision changes them.`}
         </p>
       )}
       {(row.related || []).length > 0 && (
@@ -174,7 +174,7 @@ function Review({ id, onChanged }) {
       {decidable.length === 0 && <p className="text-[12.5px] text-equinesync-graphite/60">No further decisions can be made on this credential.</p>}
       {decidable.length > 0 && !row.can_decide && (
         <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-read-only">
-          You can read this credential. Only a platform admin or a super admin decides it.
+          You can read this credential. Only a platform admin or a super admin decides it, and never their own.
         </p>
       )}
       {actions.length > 0 && (
@@ -265,7 +265,7 @@ export default function AdminCredentials() {
       <div className="mb-5">
         <h1 className="font-display text-2xl text-equinesync-graphite">Credentials</h1>
         <p className="text-[13px] text-equinesync-graphite/65 mt-1 max-w-2xl">
-          Check each provider credential by hand with the licensing authority and record what you saw. A provider's own claim never counts as verified.
+          Each provider credential is checked by hand with the licensing authority, and what was seen is recorded. A provider's own claim never counts as verified.
         </p>
       </div>
       {off && (
