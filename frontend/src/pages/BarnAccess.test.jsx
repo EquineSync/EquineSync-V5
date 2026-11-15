@@ -143,3 +143,21 @@ test("21n: a new barn owner, who never could ask, is not told that barns add tra
   expect(await screen.findByTestId("barn-access-name")).toBeInTheDocument();
   expect(screen.queryByTestId("barn-access-join-by-invitation")).not.toBeInTheDocument();
 });
+
+// 21m (lead, 15 Nov 2026): while payment before access covers barn owners a horse owner cannot create a barn. The
+// server says so (can_create_barn false, and why); the screen offers no create card and shows the server's words.
+test("21m: a horse owner who cannot create a barn is offered no create card and is told why", async () => {
+  const note = "A horse owner account can't create a barn. To run a barn too, contact support@equine-sync.com.";
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access" ? access({ can_create_barn: false, cannot_create_barn_note: note }) : [] }));
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  expect(await screen.findByTestId("barn-access-cannot-create")).toHaveTextContent(note);
+  expect(screen.queryByTestId("barn-access-create")).toBeNull();
+  expect(screen.getByTestId("barn-access-query")).toBeInTheDocument();      // asking to join a barn stays
+});
+
+test("21m: an account that may create a barn is shown the card and no such note", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access" ? access() : [] }));
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  expect(await screen.findByTestId("barn-access-create")).toBeInTheDocument();
+  expect(screen.queryByTestId("barn-access-cannot-create")).toBeNull();
+});

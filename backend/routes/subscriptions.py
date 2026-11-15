@@ -882,13 +882,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # Paid tiers: self-service roles for owner/trainer/barn plans; fail
         # closed to barn:manage for future tiers.
         _require_checkout_permission(user, tier)
+        if tier not in SUBSCRIBABLE_TIERS:
+            raise HTTPException(400, f"Tier '{tier}' is not subscribable. Choose one of {sorted(SUBSCRIBABLE_TIERS)}.")
         # While the paywall gate covers the account it buys a plan of its own family: any other paid plan would
         # count as paid, and a barn owner's management permission lets them start one (core/paywall_gate.py).
         from core import paywall_gate
         if paywall_gate.checkout_refuses_tier(user, tier):
             raise HTTPException(422, paywall_gate.checkout_detail(user.get("role")))
-        if tier not in SUBSCRIBABLE_TIERS:
-            raise HTTPException(400, f"Tier '{tier}' is not subscribable. Choose one of {sorted(SUBSCRIBABLE_TIERS)}.")
         if cycle not in BILLING_CYCLES:
             raise HTTPException(400, f"billing_cycle must be one of {', '.join(BILLING_CYCLES)}.")
         # FD-2026-09-11-03: one active subscription per account from one source.

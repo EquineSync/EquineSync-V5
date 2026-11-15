@@ -110,6 +110,10 @@ export default function BarnAccess() {
         </Card>
       )}
 
+      {access.cannot_create_barn_note && (
+        <Card className="mt-6" data-testid="barn-access-cannot-create"><p className="text-equine-inkMuted text-[14px]">{access.cannot_create_barn_note}</p></Card>
+      )}
+
       {access.join_by_invitation_note && access.can_create_barn && (
         <Card className="mt-6" data-testid="barn-access-join-by-invitation"><p className="text-equine-inkMuted text-[14px]">{access.join_by_invitation_note}</p></Card>
       )}

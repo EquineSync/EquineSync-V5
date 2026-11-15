@@ -38,21 +38,32 @@ the gate covers an account, checkout sells it only a plan of its own family: a b
 permission, which would otherwise let them start a cheaper plan of another family and count as paid (independent
 review, 15 Nov 2026).
 
-The barn's creator, after the barn exists (lead's ruling, 15 Nov 2026: "payment before access" cannot end in free use
+A barn made by sign-up, once it exists (lead's rulings, 15 Nov 2026: "payment before access" cannot end in free use
 for good). A barn with no plan in force is restricted by nothing else: the facility gate (core.tenancy) stops only a
 disabled barn and one in dunning, which is a plan past due, and plan limits only warn. So a barn owner could start
-the trial, create the barn and cancel before the first charge. While ``PAYWALL_GATE_ROLES`` names ``barn_owner``, the
-person who created a barn by sign-up as a barn owner, standing in that barn as its management, is refused the same
-402 while the barn has no paid plan in force and nothing was ever collected or comped for it (``workspace_has_paid``
-for the barn). A barn that once paid falls through to the dunning rules, as an owner's workspace does. A barn plan
-still in force on the creator's own account also counts: one the move to the barn left behind (core/barn_plan.py
-says why, and support is told) is being paid for, and its buyer is never refused over where it is filed. The barn's
-staff and members are not read here: whether they are refused too is the founder's to decide. A barn a trainer
-created is not covered (the trainer-fee questions are open).
+the trial, create the barn and cancel before the first charge. One rule, read from the BARN, while
+``PAYWALL_GATE_ROLES`` names ``barn_owner``: a barn its creator made by self-serve sign-up as a barn owner needs a
+barn plan in force, or one that was once paid for, or a comp (``workspace_has_paid`` for the barn). While it has
+none, the account that created it (whatever its role there now) and anyone with a management role in it get the
+same 402: handing the barn to a second manager, or being demoted, opens nothing. A barn that once paid falls
+through to the dunning rules, as an owner's workspace does. A barn plan still in force on the creator's own account
+also counts: one the move to the barn left behind (core/barn_plan.py says why, and support is told) is being paid
+for, and nobody is refused over where it is filed. The barn's staff and members are not read: whether they are
+refused too is the founder's to decide. A barn a trainer created is not covered (the trainer-fee questions are open).
+
+A horse owner and a barn (lead's ruling, 15 Nov 2026). A horse owner may create a barn too (core.barn_joining
+CREATOR_ROLES), on the owner plan, which is not a barn's and never moves to it: a barn for the price of an owner
+plan, or for nothing once its trial is cancelled. And creating a barn moves a person's home to it for good: nothing
+returns them to their own workspace, where the owner plan they pay for is. So, while the setting names
+``barn_owner``, a horse owner cannot create a barn (``barn_creation_refusal``: the route and the editor command
+answer 403, and the screen does not offer it). A barn a horse owner made BEFORE that is not read by the barn rule
+yet: ``BARN_CREATOR_ROLES`` is one word from covering it, and that waits for the founder, with the production count
+in hand.
 
 Empty, the setting changes nothing. Set, it covers every account that fits, old or new: a public sign-up from before
 the setting that was recorded on a plan of its family and has never paid is asked to pay at its next request; one
-recorded on "free" is not covered. The setting is read as a person would type it (commas, semicolons, spaces or new
+recorded on "free" is not covered. The barn rule has no plan to read: it covers every barn made by self-serve sign-up
+as a barn owner that has never paid and has no comp, whenever the barn was made. The setting is read as a person would type it (commas, semicolons, spaces or new
 lines between names; quotes and a hyphen for the underscore forgiven). A name with no plans here (a typing mistake,
 a role not built yet) covers nobody, so what the gate covers is reported, with any name it did not recognise, on
 the keyless readiness probe (``snapshot``; GET /api/health/ready, ``payment_before_access``).
@@ -118,8 +129,18 @@ DISPUTE_NOT_KEPT = frozenset({"lost", "needs_response", "under_review", "warning
 _SCAN = 500   # payments or ledger facts read per workspace; a self-serve owner has a few dozen at most
 COMP_PROVIDER = "comped"   # core.comped_plans.PROVIDER (not imported: that module reaches core.tenancy)
 BARN_SOURCE = "self_serve_signup"   # core.barn_plan.BARN_SOURCE: a barn its creator made by sign-up
-# The role a person created their barn as (users.created_barn_as_role) for the creator rule to read them.
-CREATOR_ROLE = "barn_owner"
+# The barn rule is on while the setting names this role, and it asks for a plan of this role's family.
+BARN_RULE_ROLE = "barn_owner"
+# The roles a person may have created their barn as (users.created_barn_as_role) for the barn rule to cover the barn.
+# core.barn_joining.CREATOR_ROLES also has trainer (excepted until the founder answers the trainer-fee questions)
+# and horse_owner (barns they already made wait for the founder's ruling on the production count).
+BARN_CREATOR_ROLES = frozenset({"barn_owner"})
+# While the gate covers barn owners a horse owner cannot create a barn. One code for the app; the words are the
+# lead's. Not "sign up as a barn owner": one address is one account, so that would send them nowhere.
+HORSE_OWNER_BARN_DETAIL = {
+    "code": "horse_owner_cannot_create_barn",
+    "message": "A horse owner account can't create a barn. To run a barn too, contact support@equine-sync.com.",
+}
 _BARN_MANAGEMENT = frozenset({"admin", "barn_manager", "barn_owner"})   # core.barn_scope.BARN_MANAGEMENT_ROLES
 SIGNUP_DETAIL = {"code": "plan_required",
                  "message": "Choose an owner plan to create your account. The free plan is for owners a barn invites."}
@@ -206,8 +227,13 @@ def applies_to(user: Optional[Dict[str, Any]]) -> bool:
     plan = (user.get("subscription_plan_code") or user.get("membership_tier") or "").strip().lower()
     if plan not in plans or is_limited_trial_account(user):
         return False
-    # Platform staff are never gated, with or without a privileged session: without one, the route's own refusal
-    # (no_session, step_up_required) must reach the app, not a 402 that sends an operator to billing.
+    return _not_platform_staff(user)
+
+
+def _not_platform_staff(user: Dict[str, Any]) -> bool:
+    """The one exemption both rules share. Platform staff are never gated, with or without a privileged session:
+    without one, the route's own refusal (no_session, step_up_required) must reach the app, not a 402 that sends an
+    operator to billing."""
     return platform_role(user) not in PLATFORM_ROLES
 
 
@@ -297,42 +323,77 @@ async def has_paid(db, user: Dict[str, Any]) -> bool:
     return await workspace_has_paid(db, personal_workspace_id(user))
 
 
-def creator_applies_to(user: Optional[Dict[str, Any]]) -> bool:
-    """Whether this account is a public sign-up who created a barn as a barn owner and stands in a barn as its
-    management, while the gate covers barn owners. Pure: whether that barn is the one they created, and whether it
-    has paid, are read by ``creator_payment_required``."""
-    if not user or not gated_plans_for(CREATOR_ROLE):
-        return False
-    if user.get("signup_source") != "marketplace" or user.get("workspace") != "barn":
-        return False
-    if _role(user.get("created_barn_as_role")) != CREATOR_ROLE or _role(user.get("role")) not in _BARN_MANAGEMENT:
-        return False
-    if not user.get("id") or not user.get("barn_id") or user.get("barn_id") == personal_workspace_id(user):
-        return False
-    return platform_role(user) not in PLATFORM_ROLES
+def barn_creation_refusal(user: Optional[Dict[str, Any]]) -> Optional[Dict[str, str]]:
+    """The refusal for a horse owner who asks to create a barn while the gate covers barn owners, else None. Pure.
+    Asked before anything is written, by the route, by the editor command (so no receipt is left pending) and by
+    ``core.barn_joining.create_own_barn`` itself."""
+    if not user or not gated_plans_for(BARN_RULE_ROLE) or _role(user.get("role")) != OWNER_ROLE:
+        return None
+    return dict(HORSE_OWNER_BARN_DETAIL)
 
 
-async def creator_payment_required(db, user: Optional[Dict[str, Any]]) -> bool:
-    """The creator rule: the barn this person stands in is the one they created by sign-up, and it has no paid plan
-    in force and never paid. One read of the barn for an account the pure half fits; nothing for anyone else."""
-    if not creator_applies_to(user):
+def barn_rule_may_apply(user: Optional[Dict[str, Any]]) -> bool:
+    """The pure half of the barn rule: an account it could refuse, before anything is read. Someone standing in a
+    barn that is not their own account, as its management or as a person who once created a barn, while the gate
+    covers barn owners. Whether THIS barn was made by sign-up, by whom, and whether it has paid, are read by
+    ``barn_payment_required``."""
+    if not user or not gated_plans_for(BARN_RULE_ROLE):
         return False
-    barn = await db.barns.find_one({"id": user["barn_id"], "created_by": user["id"], "source": BARN_SOURCE},
-                                   {"_id": 0, "id": 1})
-    if not barn or await workspace_has_paid(db, user["barn_id"]):
+    if user.get("workspace") != "barn" or not user.get("id") or not user.get("barn_id"):
         return False
-    # A barn plan they bought that is still in force on their own account (the move left it there): paid for.
-    return not await _barn_plan_in_force_on(db, personal_workspace_id(user))
+    if user.get("barn_id") == personal_workspace_id(user):
+        return False
+    if _role(user.get("role")) not in _BARN_MANAGEMENT and not user.get("created_barn_as_role"):
+        return False
+    return _not_platform_staff(user)
+
+
+async def barn_payment_required(db, user: Optional[Dict[str, Any]]) -> bool:
+    """The barn rule: the barn this person stands in was made by self-serve sign-up, as a barn owner
+    (``BARN_CREATOR_ROLES``); this person created it or holds a management role in it; and it has no paid plan in
+    force and never paid.
+
+    Nothing is read for an account the pure half does not fit. For one it fits, on every request while the setting
+    names barn owners: the barn (a barn not made by sign-up stops there); its creator's row, for a manager who is
+    not the creator; then what ``workspace_has_paid`` reads for the barn (two reads when a plan is in force; the
+    payments, ledger and comp reads as well when none is); then the creator's own account when the barn has not
+    paid."""
+    if not barn_rule_may_apply(user):
+        return False
+    barn = await db.barns.find_one({"id": user["barn_id"], "source": BARN_SOURCE}, {"_id": 0, "id": 1, "created_by": 1})
+    creator_id = (barn or {}).get("created_by")
+    if not isinstance(creator_id, str) or not creator_id:
+        return False
+    if creator_id == user["id"]:
+        creator = user                       # whatever their role there now
+    elif _role(user.get("role")) in _BARN_MANAGEMENT:
+        creator = await db.users.find_one(
+            {"id": creator_id}, {"_id": 0, "id": 1, "role": 1, "signup_source": 1, "created_barn_as_role": 1})
+    else:
+        return False                         # staff or a member here, who once created some other barn: not read
+    if (not creator or creator.get("signup_source") != "marketplace"
+            or _role(creator.get("created_barn_as_role")) not in BARN_CREATOR_ROLES):
+        return False
+    if await workspace_has_paid(db, user["barn_id"]):
+        return False
+    # A barn plan the creator bought that is still in force on their own account (the move left it there): paid for.
+    return not await _barn_plan_in_force_on(db, personal_workspace_id(creator))
 
 
 async def _barn_plan_in_force_on(db, account_id: str) -> bool:
-    """A paid plan of the barn family in force (active or trialing; past due is not, as for ``workspace_has_paid``)
-    among the rows filed under this account."""
+    """A paid plan of the barn family in force among the rows filed under this account, judged as
+    ``workspace_has_paid`` judges one: active or trialing counts; past due counts only when money was once collected
+    and kept for this account. Stripe keeps a plan past due for weeks after a failed charge, the trial's first one
+    included, so a plan never charged does not count; one charged for months and then failing a renewal is left to
+    the dunning rules, not refused here (independent review, 15 Nov 2026)."""
     rows = await db.subscriptions.find(
-        {"barn_id": account_id, "plan_tier_code": {"$in": sorted(ROLE_PLANS[CREATOR_ROLE])}},
+        {"barn_id": account_id, "plan_tier_code": {"$in": sorted(ROLE_PLANS[BARN_RULE_ROLE])}},
         {"_id": 0, "status": 1, "plan_tier_code": 1}).to_list(length=_SCAN)
-    return any(is_active(row) and normalize_subscription_status(row.get("status")) != "past_due" for row in rows)
+    in_force = {normalize_subscription_status(row.get("status")) for row in rows if is_active(row)}
+    if in_force - {"past_due"}:
+        return True
+    return "past_due" in in_force and await _ever_paid(db, account_id)
 
 
 async def payment_required(db, user: Optional[Dict[str, Any]]) -> bool:
-    return (applies_to(user) and not await has_paid(db, user)) or await creator_payment_required(db, user)
+    return (applies_to(user) and not await has_paid(db, user)) or await barn_payment_required(db, user)

@@ -39,6 +39,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/barn-access/create", status_code=201)
     async def create_barn(body: CreateBarnIn, request: Request, user=Depends(get_current_user)):
+        # Lead, 15 Nov 2026: while the gate covers barn owners a horse owner cannot create a barn (core/paywall_gate).
+        # First, so a horse owner is told this, which paying would not change, and not to add a payment method.
+        refusal = paywall_gate.barn_creation_refusal(user)
+        if refusal:
+            raise HTTPException(status_code=403, detail=refusal)
         # Founder, 10 Nov 2026: an owner with no paid plan in force cannot leave the gate by creating a barn.
         if await paywall_gate.payment_required(db, user):
             raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)

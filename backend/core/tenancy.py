@@ -125,14 +125,16 @@ def make_require_active_facility(db, get_current_user):
         # Founder, 10 Nov 2026 ("we need to collect payment info before access is granted"): a self-serve horse owner
         # whose own workspace has no paid plan in force is refused here, before the ghost-barn and dunning paths below
         # (their workspace often has no barns row yet, and the horse-owner dunning carve-out is for paying customers).
-        # Pure check first, so only that account pays the reads. PAYWALL_GATE_DISABLED=1 turns it off (core/paywall_gate).
+        # Pure checks first, so only an account the gate could cover pays the reads: that owner, and, while
+        # PAYWALL_GATE_ROLES names the role, a self-serve barn owner or trainer, and (the barn rule) a barn's
+        # creator and its management. PAYWALL_GATE_DISABLED=1 turns it off (core/paywall_gate).
         # The sharing editor's own private-draft calls are let past it (_sharing_draft_call), so an owner can always
         # revoke access they gave, and so are the calls that pay a bill already issued to them (BILL_PAYMENT_ROUTES)
         # and the billing age confirmation's draft, which paying one can need.
         from core import paywall_gate
-        # The same refusal for a barn's creator whose barn has no paid plan (core.paywall_gate, the creator rule).
+        # The same refusal in a barn made by sign-up that has never paid (core.paywall_gate, the barn rule).
         if (((paywall_gate.applies_to(user) and not await paywall_gate.has_paid(db, user))
-             or await paywall_gate.creator_payment_required(db, user))
+             or await paywall_gate.barn_payment_required(db, user))
                 and not (request is not None and _route_key(request) in BILL_PAYMENT_ROUTES)
                 and not await _sharing_draft_call(db, user, request)):
             raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
@@ -444,7 +446,8 @@ def make_require_paid_owner_optional_auth(db, security):
 
     Cost: every request on these routers whose bearer token decodes, other than the sharing and bill-payment routes, pays one users read
     here (plus a membership check when ``X-Active-Barn`` names another barn), on top of the route's own
-    get_current_user. applies_to is pure, so only an account it covers goes on to has_paid's reads.
+    get_current_user. applies_to and barn_rule_may_apply are pure, so only an account one of them fits goes on to
+    the reads (has_paid's; for the barn rule, the barn and, for a barn made by sign-up, what follows).
     """
     from fastapi import Depends, HTTPException
     import jwt as _jwt
@@ -479,7 +482,7 @@ def make_require_paid_owner_optional_auth(db, security):
             except HTTPException:
                 return None   # not a member there: the route's own get_current_user refuses it
         if ((paywall_gate.applies_to(user) and not await paywall_gate.has_paid(db, user))
-                or await paywall_gate.creator_payment_required(db, user)):
+                or await paywall_gate.barn_payment_required(db, user)):
             raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
         return None
 
