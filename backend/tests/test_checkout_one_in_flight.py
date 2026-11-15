@@ -800,6 +800,20 @@ def test_a_completed_event_that_names_no_session_expires_nothing(monkeypatch):
     _scenario(check, monkeypatch)
 
 
+def test_expiring_the_others_never_touches_the_session_that_completed(monkeypatch):
+    """The webhook forgets the completed session before it expires the others. If that forget was lost, its memory
+    is still there: it is the one named to keep, and is neither expired nor forgotten here."""
+    async def check(w):
+        other = (await w.press(MANAGER_B, "starter_barn")).json()["session_id"]
+        assert (await _half_remembered(w, other)).deleted_count == 1
+        mine = (await w.press(MANAGER_A, "starter_barn")).json()["session_id"]
+        expired = await checkout_in_flight.expire_others(w.db, lambda: w.stripe, account_ids=[FACILITY, None], keep=mine)
+        assert expired == [other] and w.stripe.open_ones() == [mine]
+        assert (await w.memory("account", FACILITY))["session_id"] == mine
+        assert await checkout_in_flight.expire_others(w.db, lambda: w.stripe, account_ids=[None, ""], keep=None) == []
+    _scenario(check, monkeypatch)
+
+
 def test_a_session_that_cannot_be_expired_when_a_plan_lands_never_fails_the_event(monkeypatch):
     """Best effort: Stripe unreachable for the expire leaves the event handled and the other session's memory in
     place, so it is still accounted for (the next press about it reads it from Stripe)."""

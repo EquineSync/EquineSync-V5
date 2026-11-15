@@ -47,3 +47,12 @@ test.each([
   expect(within(group).getByText(words)).toBeInTheDocument();
   expect(within(group).queryByText(key)).not.toBeInTheDocument();
 });
+
+// A Checkout that starts a trial charges nothing, so the alert never says the person "has paid" (#1477's review).
+test("a checkout with no plan confirmed is said to be completed, not paid", async () => {
+  api.get.mockResolvedValue({ data: { items: [{ ...row("stuck", "critical"), key: "paid_checkout_not_confirmed" }] } });
+  render(<AdminAlerts />);
+  const group = await screen.findByTestId("admin-alerts-group-paid_checkout_not_confirmed");
+  expect(within(group).getByText(/A person completed checkout and their plan is not confirmed/)).toBeInTheDocument();
+  expect(within(group).queryByText(/has paid/)).not.toBeInTheDocument();
+});
