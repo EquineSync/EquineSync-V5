@@ -41,14 +41,14 @@ export const PROVIDER_ACCESS_SIGNALS = [
     id: "communication_boundary",
     label: "Messages",
     status: "available",
-    proof: "On a plan that includes messaging, you can write about a horse you have access to, to its owner, its assigned trainer, or its barn's admin and managers.",
+    proof: "On a plan that includes messaging, you can write about a horse you have access to, to the people responsible for it that you can see: its owner (or a minor owner's guardian), its assigned trainer, or its barn's admin and managers.",
     nextStep: "Messages stay in EquineSync, where the barn's admin and managers can read them. Nothing is sent by email or text.",
   },
   {
     id: "billing_handoff",
     label: "Billing",
     status: "provider_required",
-    proof: "You can send invoices through EquineSync for your work on a horse you have access to.",
+    proof: "You can send invoices through EquineSync for your work on a horse you have access to, when its owner is shown to you.",
     nextStep: "Owners can pay online only once your payout account is set up and online payment is available to you.",
   },
   {

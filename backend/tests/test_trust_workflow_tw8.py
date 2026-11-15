@@ -115,7 +115,7 @@ def test_provider_access_source_names_required_visit_and_access_boundaries():
         "reaches the wider care record only if the owner side shares it.",
         "Providers cannot send documents for signature through EquineSync.",
         "Messages stay in EquineSync, where the barn's admin and managers can read them. Nothing is sent by email or text.",
-        "You can send invoices through EquineSync for your work on a horse you have access to.",
+        "You can send invoices through EquineSync for your work on a horse you have access to, when its owner is shown to you.",
         "There is no urgent or emergency access for providers.",
         "It is not a barn, trainer, owner or admin account.",
         "Urgent access, sending documents for signature, and messages sent by email or text are not available to providers.",
@@ -201,6 +201,7 @@ def test_the_provider_screens_never_say_the_lines_that_were_untrue():
         "a barn inviting you",
         "You only see the horses a barn has shared with you",
         "Facility-approved horse access",
+        "Your access covers your own visits",
     ]:
         assert phrase not in screens, phrase
 
