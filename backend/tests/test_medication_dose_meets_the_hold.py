@@ -296,3 +296,89 @@ def test_keeping_the_existing_dose_or_a_held_dose_not_given_is_never_held(client
     missed = _held_dose(db, queued_at=at(minutes=-1), scheduled_time=at(minutes=-30), status="missed")
     r = client.post(f"/api/sync-conflicts/{missed['id']}/resolve", headers=h("mgr_m"), json={"decision": "write_incoming"})
     assert r.status_code == 200, r.text
+
+
+# ---------------- the legacy medication log routes (held now; retired later, the lead 15 Nov 2026) ----------------
+# Their logs carry the medication's horse, stamped by the server (test_medication_log_horse_id), so the hold is exact.
+
+def _med(db):
+    db.medications.insert_one({"id": "med_l", "barn_id": BARN, "horse_id": "h_comet", "name": "Bute", "dosage": "1g",
+                               "frequency": "daily", "status": "active", "created_at": at(days=-2)})
+
+
+def _log_body(**fields):
+    return {"medication_id": "med_l", "scheduled_time": at(minutes=-30), "status": "given", **fields}
+
+
+def post_log(client, user="groom_m", **fields):
+    return client.post("/api/medication-logs", headers=h(user), json=_log_body(**fields))
+
+
+@pytest.mark.parametrize("status", ["given", "completed"])
+def test_recording_a_dose_given_on_the_legacy_route_meets_the_hold(client, on, db, status):
+    task(db, "h_comet")
+    _med(db)
+    change(client, "h_comet")
+    held(post_log(client, status=status), ["h_comet"])
+    assert db.medication_logs.count_documents({}) == 0
+    review(client, "h_comet")
+    assert post_log(client, status=status).status_code == 200
+
+
+@pytest.mark.parametrize("status", ["scheduled", "missed", "skipped"])
+def test_a_dose_not_given_on_the_legacy_route_is_never_held(client, on, db, status):
+    task(db, "h_comet")
+    _med(db)
+    change(client, "h_comet")
+    r = post_log(client, status=status)
+    assert r.status_code == 200, r.text
+
+
+def test_the_legacy_hold_is_the_recorders_own(client, on, db):
+    task(db, "h_comet")
+    _med(db)
+    change(client, "h_comet")
+    assert post_log(client, user="mgr_m").status_code == 200                 # the manager is owed nothing here
+
+
+def test_a_dose_queued_on_a_device_before_the_change_is_not_held(client, on, db):
+    task(db, "h_comet")
+    _med(db)
+    queued = at(minutes=-20)
+    change(client, "h_comet")
+    r = post_log(client, client_write_id="cw-before-change-01", queued_at=queued)
+    assert r.status_code == 200, r.text
+    held(post_log(client, client_write_id="cw-after-change-002", queued_at=at(), scheduled_time=at(minutes=-29)),
+         ["h_comet"])                                                         # queued after it: held
+
+
+def test_a_replay_of_a_dose_stored_before_the_change_is_replayed_not_held(client, on, db):
+    task(db, "h_comet")
+    _med(db)
+    first = post_log(client, client_log_id="client-log-replay-1")
+    assert first.status_code == 200, first.text
+    change(client, "h_comet")
+    again = post_log(client, client_log_id="client-log-replay-1")
+    assert again.status_code == 200 and again.json()["id"] == first.json()["id"], again.text
+
+
+def test_marking_a_scheduled_legacy_log_given_is_held_but_editing_a_given_log_is_not(client, on, db):
+    """A legacy log changes status only from scheduled (a terminal one goes nowhere but voided, which is never held),
+    so the one way a PATCH records a dose given is scheduled to given or completed."""
+    task(db, "h_comet")
+    _med(db)
+    planned_log = post_log(client, status="scheduled")
+    given = post_log(client, scheduled_time=at(minutes=-90))
+    assert planned_log.status_code == 200 and given.status_code == 200, (planned_log.text, given.text)
+    change(client, "h_comet")
+    r = client.patch(f"/api/medication-logs/{planned_log.json()['id']}", headers=h("groom_m"),
+                     json={"status": "given", "reason": "Given at the scheduled time"})
+    held(r, ["h_comet"])
+    assert db.medication_logs.find_one({"id": planned_log.json()["id"]})["status"] == "scheduled"
+    noted = client.patch(f"/api/medication-logs/{given.json()['id']}", headers=h("groom_m"),
+                         json={"notes": "With feed", "reason": "Add a note"})
+    assert noted.status_code == 200, noted.text
+    review(client, "h_comet")
+    r = client.patch(f"/api/medication-logs/{planned_log.json()['id']}", headers=h("groom_m"),
+                     json={"status": "given", "reason": "Given at the scheduled time"})
+    assert r.status_code == 200, r.text
