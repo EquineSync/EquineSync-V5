@@ -346,7 +346,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not owner and hlg.written_elsewhere(row, horse):
                 return {"ok": True, "noop": True, "grant": hlg.grant_stub(hlg.view(shown))}
             return {"ok": True, "noop": True, "grant": _shown(hlg.view(shown))}
-        updated = await hlg.revoke(db, grant_row=row, actor=user, reason=body.reason, request=request)
+        updated = await hlg.revoke(db, grant_row=row, actor=user, reason=body.reason, request=request,
+                                   audit_barn_id=horse.get("barn_id"))
         if row.get("grantee_user_id"):
             await hlc_notices.notify_grant(
                 db, horse=horse, collection=hlg.COLLECTION, user_ids=[row["grantee_user_id"]], result=updated, event_type="ledger_grant.revoked", category="ledger_access",
@@ -676,9 +677,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not (owner or initiator):
             raise HTTPException(403, "Only the horse's owner or the person who opened this request may see its impact.")
         impact = await hlg.removal_impact(db, row=row, horse=horse)
+        shown = []
         for g in impact["issued_grants"]:
             # Named, and never by account id (the lead, 11 Nov 2026): ending one keys on the grant id.
             g["grantee"] = await _named(g.pop("grantee_user_id", None))
+            elsewhere = hlg.written_elsewhere(g, horse)
+            g.pop("barn_id", None)
+            if not owner:
+                # The lead, 15 Nov 2026 (the #1483 follow-up): no invitee address for anyone but the owner, and a
+                # grant another barn gave, by name alone, as the listing's stub.
+                g.pop("grantee_email", None)
+                if elsewhere:
+                    g = {"id": g.get("id"), "grant_type": g.get("grant_type"), "category": g.get("category"),
+                         "status": g.get("status"), "ends_at": g.get("ends_at"),
+                         "grantee": {"full_name": (g.get("grantee") or {}).get("full_name")}
+                         if (g.get("grantee") or {}).get("full_name") else None, "written_elsewhere": True}
+            shown.append(g)
+        impact["issued_grants"] = shown
         return impact
 
     @router.post("/horses/{horse_id}/custodian-removals/{removal_id}/cancel")
@@ -709,6 +724,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 summary=f"{user.get('full_name') or 'Someone'} cancelled the request. Nothing changes.",
                 resource_id=removal_id, now=_now(),
             )
+        if not owner and hlg.written_elsewhere(updated, horse):   # the move gap: as the revoke answers do
+            return {"ok": True, "removal": hlg.removal_stub(updated)}
         return {"ok": True, "removal": hlg.removal_view(updated)}
 
     @router.post("/horses/{horse_id}/custodian-removals/{removal_id}/undo")
