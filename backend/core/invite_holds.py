@@ -146,8 +146,12 @@ def after_response(coro: Any) -> None:
 
 
 def _start(coro: Any) -> None:
-    """The task is kept until it ends, a failure is logged, and shutdown drains it (core/lifespan)."""
-    task = asyncio.get_running_loop().create_task(coro)
+    """The task is kept until it ends, a failure is logged, and shutdown drains it (core/lifespan). It runs with no
+    request's list in its context: anything it asks to send starts when asked, never into a list already released
+    (review of #1537)."""
+    context = contextvars.copy_context()
+    context.run(_HELD_FOR_RESPONSE.set, None)
+    task = asyncio.get_running_loop().create_task(coro, context=context)
     _PENDING.add(task)
 
     def _done(t: "asyncio.Task[Any]") -> None:

@@ -580,3 +580,35 @@ def test_with_both_holders_an_unhandled_errors_500_goes_out_before_the_send_star
         await invite_holds.drain()
         assert events == ["500 out", "send started"]
     asyncio.run(go())
+
+
+def test_a_send_that_asks_for_another_send_starts_it():
+    """A started send runs outside its request's held list, so a send it asks for is never put in a list already
+    released (review of #1537)."""
+    import asyncio
+
+    async def go():
+        events = []
+
+        async def second():
+            events.append("second started")
+
+        async def first():
+            events.append("first started")
+            invite_holds.after_response(second())
+
+        async def raw_app(scope, receive, send):
+            invite_holds.after_response(first())
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"{}", "more_body": False})
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(_message):
+            await asyncio.sleep(0)
+        await invite_holds.SendsAfterResponse(raw_app)({"type": "http", "method": "POST", "path": "/x", "headers": []},
+                                                       receive, send)
+        await invite_holds.drain()
+        assert events == ["first started", "second started"]
+    asyncio.run(go())
