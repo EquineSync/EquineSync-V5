@@ -357,6 +357,12 @@ def test_every_rfc_length_is_read(client, db, length, minutes):
     assert (row["status"], row["duration_min"]) == ("ready", minutes)
 
 
+@pytest.mark.parametrize("length", ["P", "-P", "PT", "P1DT", "PT1X"])
+def test_a_length_naming_nothing_is_held(client, db, length):
+    row = one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000", f"DURATION:{length}")))
+    assert (row["status"], row["reasons"]) == ("held", ["Its length can't be read."])
+
+
 def test_an_event_that_isnt_ours_is_skipped_whatever_its_length(client, db):
     row = one(client, cal(ev("u1", "Dentist", "20990105T160000", "DURATION:nonsense")))
     assert (row["kind"], row["status"]) == ("skipped", "skipped")

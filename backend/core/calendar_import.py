@@ -227,7 +227,7 @@ def _duration_min(props: Dict[str, Any], start: datetime, floating: ZoneInfo) ->
         return None, None
     # RFC 5545 durations: [+|-]P then weeks, or days and a time of hours, minutes and seconds.
     match = re.fullmatch(r"([+-]?)P(?:(\d+)W|(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)", raw)
-    if not match or raw.rstrip("+-P").endswith("T"):
+    if not match or raw.endswith("T") or not any(match.groups()[1:]):   # "P" or "PT" alone names no length
         return None, "Its length can't be read."
     sign, weeks, days, hours, mins, secs = match.groups()
     total = (int(weeks or 0) * 7 + int(days or 0)) * 1440 + int(hours or 0) * 60 + int(mins or 0) + int(secs or 0) // 60
