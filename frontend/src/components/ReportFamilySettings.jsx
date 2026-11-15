@@ -32,7 +32,10 @@ export function settingsBody(choice, family) {
   for (const source of family.sources || []) {
     const chosen = choice.columns[source.key];
     const permitted = source.permitted_columns || [];
-    if (Array.isArray(chosen) && chosen.length !== permitted.length) columns[source.key] = chosen;
+    // Omitted only when it is exactly the permitted set, member for member; anything else is sent for the server
+    // to check (a catalogue that changed since the choice was made is refused there, not quietly widened here).
+    const same = Array.isArray(chosen) && chosen.length === permitted.length && permitted.every((c) => chosen.includes(c));
+    if (Array.isArray(chosen) && !same) columns[source.key] = chosen;
   }
   if (Object.keys(columns).length) body.columns = columns;
   if (choice.view === "summary" && choice.groupBy) body.group_by = choice.groupBy;
@@ -58,7 +61,7 @@ export function applicableHere(definition) {
 export const groupableColumns = (family) => [...new Set((family.sources || [])
   .filter((source) => source.readable).flatMap((source) => source.permitted_columns || []))];
 
-export function FamilySettings({ family, choice, onChange, disabled, onPreview, onSave, defaultGroupBy }) {
+export function FamilySettings({ family, choice, onChange, disabled, onPreview, onSave, defaultGroupBy, saveBlocked = false }) {
   const [name, setName] = React.useState("");
   const set = (patch) => onChange({ ...choice, ...patch });
   const id = (part) => `report-${family.key}-${part}`;
@@ -115,7 +118,7 @@ export function FamilySettings({ family, choice, onChange, disabled, onPreview, 
       <label className="text-sm">Setting name{" "}
         <input value={name} maxLength={80} disabled={disabled} onChange={(event) => setName(event.target.value)} />
       </label>
-      <button type="button" className="btn-secondary text-sm" disabled={disabled || Boolean(incomplete) || !name.trim()}
+      <button type="button" className="btn-secondary text-sm" disabled={disabled || saveBlocked || Boolean(incomplete) || !name.trim()}
         onClick={() => onSave(name.trim(), () => setName(""))} aria-label={`Save ${family.label} report setting`}>
         Save setting</button>
     </div>

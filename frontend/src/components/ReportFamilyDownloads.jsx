@@ -41,15 +41,18 @@ function DownloadWorkspace() {
   const [choices, setChoices] = useState({});
   const [previews, setPreviews] = useState({});
   const [saved, setSaved] = useState(null);
+  // Save, use and delete wait for the saved-settings list, so a late list can never replace a newer change.
+  const [listSettled, setListSettled] = useState(false);
   const gate = useRef(false);
   const { user, capture, requestConfig, locked } = useOperationalContext(() => {
     setFamilies(null); setMessage(""); setError(""); setSettings(null); setChoices({}); setPreviews({}); setSaved(null);
+    setListSettled(false);
   });
   useEffect(() => {
     let mounted = true;
     const context = capture();
     const current = () => mounted && context();
-    setFamilies(null); setError(""); setMessage(""); setSettings(null); setPreviews({}); setSaved(null);
+    setFamilies(null); setError(""); setMessage(""); setSettings(null); setPreviews({}); setSaved(null); setListSettled(false);
     if (locked || !current()) return undefined;
     api.get("/reports/families", requestConfig).then(({ data }) => {
       if (!current()) return;
@@ -61,8 +64,8 @@ function DownloadWorkspace() {
         api.get("/reports/settings", requestConfig).then(({ data: list }) => {
           if (!current()) return;
           if (!Array.isArray(list?.items)) throw new Error("Invalid settings list");
-          setSaved(list.items);
-        }).catch(() => { if (current()) { setSaved(null); setError("Saved report settings could not be loaded. Refresh report downloads."); } });
+          setSaved(list.items); setListSettled(true);
+        }).catch(() => { if (current()) { setSaved(null); setListSettled(true); setError("Saved report settings could not be loaded. Refresh report downloads."); } });
       }
     }).catch(() => { if (current()) setError("Report downloads could not be loaded. Try again."); });
     return () => { mounted = false; };
@@ -105,7 +108,7 @@ function DownloadWorkspace() {
     const { data } = await api.post(`/reports/families/${family.key}/preview`, { format: "xlsx", ...filterBody(), ...extraFor(family) }, requestConfig);
     if (current()) setPreviews((all) => ({ ...all, [family.key]: data }));
   }, "The preview could not be prepared. Check your current access and try again.");
-  const saveSetting = (family, name, done) => run(`${family.key}:save`, async (current) => {
+  const saveSetting = (family, name, done) => listSettled && run(`${family.key}:save`, async (current) => {
     const { data } = await api.post("/reports/settings", { name, family: family.key, ...filterBody(), ...extraFor(family) }, requestConfig);
     if (!current()) return;
     setSaved((items) => [...(items || []).filter((item) => item.id !== data?.id), data].sort((a, b) => String(a.name).localeCompare(String(b.name))));
@@ -193,12 +196,12 @@ function DownloadWorkspace() {
             </div>
             {settings && canDownload(family) && <FamilySettings family={family} choice={choiceFor(family)}
               onChange={(choice) => { setChoices((all) => ({ ...all, [family.key]: choice })); setPreviews((all) => ({ ...all, [family.key]: undefined })); }}
-              disabled={Boolean(busy)} defaultGroupBy={settings.default_group_by}
+              disabled={Boolean(busy)} defaultGroupBy={settings.default_group_by} saveBlocked={!listSettled}
               onPreview={() => preview(family)} onSave={(name, done) => saveSetting(family, name, done)} />}
             {settings && previews[family.key] && <PreviewResult preview={previews[family.key]} />}
           </div>)}
         </div>
-        {settings && saved && families && <SavedSettings items={saved} families={families} disabled={Boolean(busy)}
+        {settings && saved && families && <SavedSettings items={saved} families={families} disabled={Boolean(busy) || !listSettled}
           onUse={applySetting} onDelete={deleteSetting} />}
       </>}
   </section>;

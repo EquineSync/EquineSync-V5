@@ -1,7 +1,8 @@
 import React from "react";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import ReportFamilyDownloads from "./ReportFamilyDownloads";
+import { emptyChoice, settingsBody } from "./ReportFamilySettings";
 import { api } from "../lib/api";
 
 // FF-37-R002 / R014: the report-settings controls, shown only when GET /reports/families carries `settings`
@@ -251,4 +252,27 @@ test("the period note names a source a period does not narrow, and a saved group
   expect(screen.getByText(/A period does not narrow Notes: it has no event date\./)).toBeInTheDocument();
   expect(screen.getByText(/A record with no date is left out when a period is chosen\./)).toBeInTheDocument();
   expect(screen.getByRole("combobox", { name: /Group by/ })).toHaveDisplayValue("retired_column (saved)");
+});
+
+test("save waits for the saved-settings list, so a late list cannot replace a new setting", async () => {
+  let release;
+  api.get.mockImplementation((url) => (url === "/reports/families" ? Promise.resolve({ data: catalogue() })
+    : new Promise((resolve) => { release = () => resolve({ data: { items: [] } }); })));
+  api.post.mockResolvedValue({ data: { id: "rset_new", name: "Fresh", readable: true,
+    definition: { family: "finance", view: "detail", period: { kind: "all" }, columns: {}, group_by: null, filters: {} } } });
+  render(<ReportFamilyDownloads />);
+  await openSettings();
+  await userEvent.type(screen.getByLabelText(/Setting name/), "Fresh");
+  expect(screen.getByRole("button", { name: "Save Finance report setting" })).toBeDisabled();
+  await act(async () => { release(); });
+  await userEvent.click(screen.getByRole("button", { name: "Save Finance report setting" }));
+  expect(await screen.findByText('Saved "Fresh" to your report settings.')).toBeInTheDocument();
+  expect(within(screen.getByLabelText("Saved report settings")).getByText("Fresh")).toBeInTheDocument();
+});
+
+test("a column selection is sent unless it is exactly the permitted set, member for member", () => {
+  const family = { sources: [{ key: "invoices", permitted_columns: ["id", "status"] }] };
+  const choice = { ...emptyChoice(), columns: { invoices: ["id", "total"] } }; // made before the catalogue changed
+  expect(settingsBody(choice, family)).toEqual({ columns: { invoices: ["id", "total"] } });
+  expect(settingsBody({ ...emptyChoice(), columns: { invoices: ["status", "id"] } }, family)).toEqual({});
 });
