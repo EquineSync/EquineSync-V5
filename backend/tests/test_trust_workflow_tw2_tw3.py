@@ -107,7 +107,7 @@ def test_role_north_star_registry_covers_primary_role_home_viewpoints():
         "Your visits",
         "safe",
         "proof",
-        "Your access covers your own visits. Barn management, billing and owner records stay with the barn.",
+        "The barn's own management and billing stay with the barn.",
         "Billing, provider access, staff admin and switching barns are not part of your view.",
     ]:
         assert phrase in lib
