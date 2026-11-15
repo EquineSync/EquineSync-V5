@@ -767,6 +767,29 @@ describe("a paid Stripe plan in force", () => {
     expect(screen.getAllByTestId("subscription-plan-in-force-note")).toHaveLength(1);
   });
 
+  // CodeRabbit, 15 Nov 2026. Inside the native app the plan section sells through the device's store. A Stripe plan in
+  // force is a web-bought plan even when the account has lost its pointer to it: no store purchase is offered beside it.
+  test("inside the native app a web plan in force the account no longer points at gets the app's note, not a store plan grid", async () => {
+    mockNative = true;
+    mockStoreBilling = true;
+    mockUser = person("horse_owner");
+    serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x", subscription: null, account: OWN } });
+    await show();
+    expect(screen.queryByTestId("subscription-store-plan-grid")).not.toBeInTheDocument();
+    expect(screen.getByTestId("subscription-native-plan-note")).toHaveTextContent("Managed outside the app");
+  });
+
+  test("inside the native app a manager whose own plan is in force is offered only the barn's plans from the store", async () => {
+    mockNative = true;
+    mockStoreBilling = true;
+    mockUser = person("barn_manager");
+    serve({ mine: { stripe_plan_in_force: false, plan_in_force_tiers: ["trainer_no_lesson", "service_provider_premium", "individual_owner"],
+      barn_id: "barn-a", subscription: null, account: { scope: "barn" } } });
+    await show();
+    expect(within(screen.getByTestId("subscription-store-plan-grid")).getByTestId("plan-card-starter_barn")).toBeInTheDocument();
+    expect(screen.queryByTestId("plan-card-trainer_no_lesson")).not.toBeInTheDocument();
+  });
+
   test("the support address in the note is a link", async () => {
     mockUser = person("horse_owner");
     serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });

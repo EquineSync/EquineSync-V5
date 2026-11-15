@@ -743,7 +743,9 @@ function SubscriptionBillingWorkspace() {
           note there, and a store-bought one shows the store note on the web.
           Left out when the plan list could not be read: there is nothing to choose from. */}
       {plansUnread ? null : nativeShell ? (
-        webSourcedInShell ? (
+        // A Stripe plan in force on the account shown is a web-bought plan even when the account has lost its pointer
+        // to it: the app's note, never a store purchase beside it (CodeRabbit, 15 Nov 2026).
+        webSourcedInShell || accountInForce ? (
           <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-native-plan-note">
             {NATIVE_BILLING_NOTE}
           </p>
@@ -759,7 +761,7 @@ function SubscriptionBillingWorkspace() {
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5" data-testid="subscription-store-plan-grid">
               {plans
-                .filter((p) => SUBSCRIBABLE_TIERS.has(p.tier_code))
+                .filter((p) => SUBSCRIBABLE_TIERS.has(p.tier_code) && !refusedTiers.has(p.tier_code))
                 .map((plan) => (
                   <PlanPickerCard
                     key={plan.tier_code}

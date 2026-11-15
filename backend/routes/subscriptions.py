@@ -187,7 +187,9 @@ async def _stripe_plan_in_force(db, account_id: Optional[str]) -> bool:
     if not account_id:
         return False
     from core import paywall_gate
-    rows = await db.subscriptions.find({"barn_id": account_id}, {"_id": 0}).to_list(50)
+    # Every row: an account with a long history of ended plans must not hide the one in force (CodeRabbit, 15 Nov
+    # 2026; the same fault #1466 fixed in the move).
+    rows = await db.subscriptions.find({"barn_id": account_id}, {"_id": 0}).to_list(length=None)
     return any(row.get("stripe_subscription_id") and subscription_provider(row) == "stripe" and is_active(row)
                and normalize_plan_code(row.get("plan_tier_code")) not in paywall_gate.FREE_PLANS for row in rows)
 

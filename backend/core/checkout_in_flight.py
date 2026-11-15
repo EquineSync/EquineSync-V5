@@ -264,7 +264,17 @@ async def in_flight(db, client, *, user: Dict[str, Any], account: Dict[str, Any]
         return None
     # A memory written for the person and lost before the account's (a failure between the two writes) is completed
     # here, so the next person to ask about this account sees it too.
-    await _write_where_empty(db, held["memory"])
+    landed = await _write_where_empty(db, held["memory"])
+    if not landed["account"]:
+        # The account already remembers a session. Usually this one. But if the account's half was the lost one,
+        # another manager may have recorded THEIR session there after this request read the empty slot: handing this
+        # one back then leaves two payable sessions for one account (CodeRabbit, 15 Nov 2026). This one goes; the
+        # account's stands, and this person is told as anyone else asking about it would be.
+        standing = _memory(await db[COLLECTION].find_one({"_id": _key("account", account["id"])}))
+        if standing and standing["session_id"] != held["id"]:
+            await _expire(client, held["id"])
+            await forget(db, held["id"])
+            raise HTTPException(409, dict(ANOTHER_OPEN) if standing.get("user_id") == user["id"] else others_open(standing))
     return {"url": held["url"], "id": held["id"]}
 
 

@@ -669,6 +669,47 @@ def test_a_memory_written_for_the_person_and_lost_for_the_account_is_completed_w
     _scenario(check, monkeypatch)
 
 
+def test_a_session_is_not_handed_back_beside_another_recorded_for_the_account_meanwhile(monkeypatch):
+    """CodeRabbit, 15 Nov 2026. The person remembers their open session and the account's half was lost. Before the
+    hand-back writes the missing half, another manager records THEIR session for the account. The write is refused
+    by MongoDB, and the first session was handed back all the same: two payable sessions for one account. Now the
+    account's stands, this one is expired and forgotten, and the person is told a checkout is open for the account."""
+    async def check(w):
+        first = await w.press(MANAGER_B, "starter_barn")
+        session_id = first.json()["session_id"]
+        await w.db[checkout_in_flight.COLLECTION].delete_one({"_id": f"account:{FACILITY}"})        # the lost write
+        real = checkout_in_flight._write_where_empty
+
+        async def another_manager_records_theirs_first(db, memory):
+            # After this request read the account's empty slot, and before it writes the missing half.
+            await db[checkout_in_flight.COLLECTION].insert_one(
+                {"_id": f"account:{FACILITY}", "holder": "account", **memory, "session_id": "cs_the_other_managers",
+                 "user_id": MANAGER_A["id"]})
+            return await real(db, memory)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(checkout_in_flight, "_write_where_empty", another_manager_records_theirs_first)
+            again = await w.press(MANAGER_B, "starter_barn")
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "checkout_already_open", again.text
+        assert w.stripe.open_ones() == [] and w.stripe.made == [session_id]       # theirs is expired; none was made
+        assert await w.memory("person", MANAGER_B["id"]) is None
+        assert (await w.memory("account", FACILITY))["session_id"] == "cs_the_other_managers"
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_in_force_is_found_behind_a_long_history_of_ended_plans(monkeypatch):
+    """CodeRabbit, 15 Nov 2026. The rule read the account's first fifty subscription rows. With sixty ended plans
+    before it, the plan in force was never read, and a second plan was sold."""
+    async def check(w):
+        ended = {**_ROW, "status": "canceled"}
+        await w.db.subscriptions.insert_many([{**ended, "id": f"sub_old_{n}", "stripe_subscription_id": f"sub_old_{n}"}
+                                              for n in range(60)])
+        await w.db.subscriptions.insert_one(dict(_ROW))
+        assert (await _me(w, TRAINER))["stripe_plan_in_force"] is True
+        pressed = await w.press(TRAINER, "trainer_lesson_15")
+        assert pressed.status_code == 409 and pressed.json()["detail"] == S.PLAN_IN_FORCE and w.stripe.made == []
+    _scenario(check, monkeypatch)
+
+
 def test_a_checkout_opened_from_another_origin_is_not_handed_back(monkeypatch):
     """A session returns the person to the origin it was opened from. Asked for from another allowed origin, it is
     replaced, or paying would land them where they may not be signed in."""
