@@ -325,9 +325,10 @@ def test_a_settle_closing_the_need_mid_review_still_records_the_review_of_an_owe
 
 def test_a_worker_with_more_than_a_hundred_open_needs_still_sees_the_urgent_one(client, on, db):
     """Unreviewed routine changes pile up as open needs, and the barn has more horses than one read keeps. The list
-    reads which horses the open needs name, never a capped page of them, so the urgent one is never left out while
-    the hold refuses on it."""
-    others = [f"h_many_{i:03d}" for i in range(120)]
+    reads which horses the open needs name, never a capped page of them, and lists every open need, so the urgent one
+    is never left out while the hold refuses on it. 220 needs, past the 200 rows the list used to stop at (CodeRabbit
+    on #1535)."""
+    others = [f"h_many_{i:03d}" for i in range(220)]   # past both caps removed: the 100-row page and the 200-row list
     db.horses.insert_many([{"id": hid, "barn_id": BARN, "name": f"Horse {i}", "status": "active"}
                            for i, hid in enumerate(others)])
     due = at(days=1)
