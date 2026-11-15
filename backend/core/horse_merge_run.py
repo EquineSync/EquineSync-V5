@@ -420,8 +420,9 @@ async def _settle_brought_across(db, run: Dict[str, Any]) -> None:
 async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
     """When this run brought the other profile's care plan across without its head, or with a head whose history is all
     from before the kept horse arrived in the barn (so not current there, preview.history_before_arrival), record that
-    once on the kept horse as a change for its staff to review (urgent if the other profile's current change was
-    urgent). Only while care-instruction reviews are on. Exactly once: a change with this merge as its source is looked for first, and the
+    once on the kept horse as a change for its staff to review. It is urgent, with a moved head, if the newest moved
+    change was urgent; otherwise if Care still holds someone on the other profile for an urgent change
+    (urgent_change_held, which also covers a carried change and its fallback). Only while care-instruction reviews are on. Exactly once: a change with this merge as its source is looked for first, and the
     database refuses a second (care_instruction_reviews' cic_merge_once index) if two workers get here together.
     Raising leaves the run running, so the next pass tries again."""
     from core import care_instruction_reviews as cir
