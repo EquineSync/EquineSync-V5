@@ -390,13 +390,17 @@ async def apply_support(db, rider: Dict[str, Any], change: Dict[str, Any]) -> bo
     return True
 
 
-async def records_that_disagree(db, rider_after: Dict[str, Any], new_status: str) -> List[Dict[str, Any]]:
+async def records_that_disagree(db, rider_after: Dict[str, Any], new_status: str, *,
+                                skip_profile_ids: tuple = ()) -> List[Dict[str, Any]]:
     """The linked records (profiles and accounts) that, read now, hold a STRICTER band than the new one: the age readers
     keep the stricter, so guardian access follows them, not this correction (a looser one changes nothing: the
-    correction's band applies). Kinds and ids only."""
+    correction's band applies). Kinds and ids only. skip_profile_ids: profiles this correction itself is moving (the
+    route asks before the coming-of-age step, while the corrected profile's band still waits for it)."""
     out: List[Dict[str, Any]] = []
     new = normalize_minor_status(new_status)
     for kind, record in await linked_records(db, rider_after):
+        if kind == "student_profile" and record.get("id") in skip_profile_ids:
+            continue
         band = record_band(record)
         if band in _RANK and new in _RANK and _RANK[band] < _RANK[new]:
             out.append({"kind": kind, "id": record.get("id"), "minor_status": band})

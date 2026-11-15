@@ -210,25 +210,31 @@ async def come_of_age(db, target: Dict[str, Any], *, today=None) -> List[Dict[st
     return [row for row in done if row]
 
 
-async def come_of_age_profiles(db, profile_ids: List[str], *, today=None) -> List[Dict[str, Any]]:
-    """come_of_age for these profiles (also support's rider-record route, for the profile it corrects)."""
+async def come_of_age_profiles(db, profile_ids: List[str], *, today=None,
+                               expect_birthdate: Optional[str] = None) -> List[Dict[str, Any]]:
+    """come_of_age for these profiles (also support's rider-record route, for the profile it corrects).
+    expect_birthdate: the date the caller's correction wrote. A profile whose date has changed since (a newer correction
+    landed between the write and this step) is left as that newer correction set it (CodeRabbit on #1512)."""
     from core import minor_safety
     today = today or minor_safety._today_utc()
     done: List[Dict[str, Any]] = []
     for profile_id in profile_ids:
         try:
-            done.append(await _come_of_age_one(db, profile_id, today=today))
+            done.append(await _come_of_age_one(db, profile_id, today=today, expect_birthdate=expect_birthdate))
         except Exception as exc:   # one profile never stops the others; the outcome names it (uncertain)
             logger.exception("adulthood for profile %s after a birthdate correction did not complete", profile_id)
             done.append({"student_profile_id": profile_id, "error": type(exc).__name__})
     return [row for row in done if row]
 
 
-async def _come_of_age_one(db, profile_id: str, *, today) -> Optional[Dict[str, Any]]:
+async def _come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Optional[str] = None) -> Optional[Dict[str, Any]]:
     from core import adulthood, minor_safety
     profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": profile_id}, {"_id": 0})
     if not profile:
         return None
+    changed = {"student_profile_id": profile_id, "skipped": "birthdate_changed_meanwhile"}
+    if expect_birthdate is not None and profile.get("birthdate") != expect_birthdate:
+        return changed
     if adulthood.enabled():
         case = await adulthood.case_for(db, profile_id)
         stamp = datetime.now(timezone.utc).isoformat()
@@ -251,9 +257,11 @@ async def _come_of_age_one(db, profile_id: str, *, today) -> Optional[Dict[str, 
         return {"student_profile_id": profile_id, "adulthood_case_id": (case or {}).get("id"),
                 "outcome": outcome if outcome is not None else "already_completing"}
     now = datetime.now(timezone.utc).isoformat()
-    await db[STUDENT_PROFILE_COLLECTION].update_one(
-        {"id": profile_id}, {"$set": {"minor_status": MINOR_STATUS_ADULT, "minor_status_source": "birthdate_correction",
-                                      "updated_at": now}})
+    moved = await db[STUDENT_PROFILE_COLLECTION].update_one(
+        {"id": profile_id, **({"birthdate": expect_birthdate} if expect_birthdate is not None else {})},
+        {"$set": {"minor_status": MINOR_STATUS_ADULT, "minor_status_source": "birthdate_correction", "updated_at": now}})
+    if expect_birthdate is not None and not moved.matched_count:
+        return changed   # a newer correction landed after the read: its band stands, and so do the guardian links
     revoked = await minor_safety.release_adult_guardian_links(db, {**profile, "minor_status": MINOR_STATUS_ADULT})
     return {"student_profile_id": profile_id, "guardian_links_ended": revoked}
 

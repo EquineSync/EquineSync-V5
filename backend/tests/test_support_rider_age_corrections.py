@@ -561,6 +561,77 @@ def test_a_correction_to_adult_does_what_an_18th_birthday_does_for_the_profile(a
     run_db(check)
 
 
+def test_a_stricter_linked_record_keeps_the_guardian_links_and_the_coming_of_age_step_waits(audit_rows):
+    """CodeRabbit on #1512: the rider's own account still says 15, so the age readers keep 13 to 17. Ending the
+    profile's guardian links now would contradict "guardian access hasn't changed yet", so the step waits: the links
+    stay active, nothing is noted as done, and the cautious words are used."""
+    async def check(db):
+        await _seed(db)
+        await db.users.insert_one({"id": "kid-1", "role": "rider", "barn_id": "barn-1", "full_name": "Sam Rider",
+                                   "birthdate": _born(15), "minor_status": "minor_13_to_17", "account_status": "active"})
+        await db.riders.update_one({"id": "rider-1"}, {"$set": {"user_id": "kid-1"}})
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+        prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
+        assert prof.get("minor_status_source") != "birthdate_correction"
+        outcome = [meta for action, meta in audit_rows
+                   if action == rider_ages.SUPPORT_AUDIT_ACTION and meta.get("phase") == "outcome"]
+        assert [w["id"] for w in outcome[0]["adulthood_waits_for"]] == ["kid-1"]
+        [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
+        assert "guardian access hasn't changed yet" in n["summary"] and "ends as it does at 18" not in n["summary"]
+    run_db(check)
+
+
+def test_an_unreadable_check_before_the_coming_of_age_step_waits_and_keeps_the_words_cautious(monkeypatch, audit_rows):
+    """CodeRabbit on #1512: when the stricter-record check before the step can't be read, the step waits (the links
+    stay), and although the read after the write finds nothing stricter, nobody is told their access ends."""
+    real = rider_ages.records_that_disagree
+
+    async def fails_before_the_step(db_, rider_after, new_status, **kw):
+        if kw.get("skip_profile_ids"):
+            raise RuntimeError("synthetic read failure before the step")
+        return await real(db_, rider_after, new_status, **kw)
+    monkeypatch.setattr(rider_ages, "records_that_disagree", fails_before_the_step)
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
+        assert resp.json()["linked_records_disagree"] == [], resp.text
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+        outcome = [meta for action, meta in audit_rows
+                   if action == rider_ages.SUPPORT_AUDIT_ACTION and meta.get("phase") == "outcome"]
+        assert outcome[0]["adulthood_waits_for"] == "unread"
+        [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
+        assert "guardian access hasn't changed yet" in n["summary"] and "ends as it does at 18" not in n["summary"]
+    run_db(check)
+
+
+def test_a_newer_correction_before_the_coming_of_age_step_stands(monkeypatch):
+    """CodeRabbit on #1512: correction A (to adult) writes; correction B (back to 15) lands before A's coming-of-age
+    step. The step is guarded on A's date, so B's band and the guardian links stand, and A's words stay cautious."""
+    real = rider_ages.guardians_for_rider
+
+    async def newer_correction_lands(db_, after_row):
+        await db_.student_profiles.update_one({"id": "stu-1"}, {"$set": {"birthdate": _born(15),
+                                                                          "minor_status": "minor_13_to_17"}})
+        return await real(db_, after_row)
+    monkeypatch.setattr(rider_ages, "guardians_for_rider", newer_correction_lands)
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["adulthood"] == [{"student_profile_id": "stu-1", "skipped": "birthdate_changed_meanwhile"}]
+        prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
+        assert (prof["birthdate"], prof["minor_status"]) == (_born(15), "minor_13_to_17")
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+        [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
+        assert "ends as it does at 18" not in n["summary"]
+    run_db(check)
+
+
 def test_a_looser_linked_record_is_no_disagreement(audit_rows):
     """The lead's review of #1512: adult to 15 while the rider's account still says adult. The stricter band (the
     correction's) applies, so the notice says it is now recorded, not that guardian access hasn't changed."""

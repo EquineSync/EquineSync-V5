@@ -132,8 +132,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 guardians_mid = None   # told nobody from this read; the counts row says failed
             came_of_age = []
             if change["to_adult"] and change["profile"]:
-                # What an 18th birthday does, for the profile this correction moved (the lead's review of #1512).
-                came_of_age = await corrections.come_of_age_profiles(db, [change["profile"]["id"]])
+                # What an 18th birthday does, for the profile this correction moved (the lead's review of #1512), but
+                # only when no other record the age readers consult stays stricter: they keep the stricter band, so
+                # ending the guardian links then would contradict "guardian access hasn't changed yet" (CodeRabbit).
+                # An unreadable check waits too. The step runs when the stricter record is corrected.
+                try:
+                    stricter = await rider_ages.records_that_disagree(db, after_row, change["minor_status"],
+                                                                      skip_profile_ids=(change["profile"]["id"],))
+                except Exception:
+                    stricter = None
+                if stricter is None or stricter:
+                    act.note(adulthood_waits_for=stricter if stricter is not None else "unread")
+                else:
+                    came_of_age = await corrections.come_of_age_profiles(
+                        db, [change["profile"]["id"]], expect_birthdate=change["update"]["birthdate"])
                 act.note(adulthood=[{k: v for k, v in row.items() if k != "outcome"} for row in came_of_age])
                 if any(row.get("error") for row in came_of_age):
                     act.outcome_override = "uncertain"   # the date is written; the adulthood step did not complete
@@ -145,10 +157,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 logging.getLogger(__name__).exception("linked records of rider %s not read after a correction", rider_id)
                 disagree = None
             act.note(linked_records_disagree=disagree)
+        # A move to adult whose coming-of-age step did not run in full (waited, skipped for a newer correction, or
+        # failed) has not ended anyone's access, so its words are the cautious ones too.
+        step_incomplete = bool(change["to_adult"] and change["profile"]) and (
+            not came_of_age or any(row.get("skipped") or row.get("error") for row in came_of_age))
         # Unread (None): the cautious words, never "now recorded as" (the lead's review of #1512).
         notice = await rider_ages.tell_after_support(db, rider, change, before=before,
                                                      guardians_before=guardians_mid, corrected_by=user,
-                                                     disagree=disagree is None or bool(disagree))
+                                                     disagree=disagree is None or bool(disagree) or step_incomplete)
         from core import hlc_notices
         from core.minor_communication import _RIDER_USER_FIELDS
         await hlc_notices.an_age_was_recorded(db, user_ids=[rider.get(field) for field in _RIDER_USER_FIELDS])
