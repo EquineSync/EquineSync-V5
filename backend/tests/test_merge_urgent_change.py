@@ -238,16 +238,19 @@ def test_a_worker_who_reviewed_a_later_version_is_owed_nothing(client, isolated_
     _asks_nothing(client)
 
 
-def test_a_need_closed_as_unassigned_before_the_routine_change_is_owed_nothing(client, isolated_app_database):
+def test_a_need_closed_as_unassigned_before_the_routine_change_is_still_owed(client, isolated_app_database):
+    """The lead, 15 Nov 2026 (reversing the earlier rule): an urgent change follows the worker for the whole stay, so a
+    need closed as unassigned while they were off the work still asks for the tick."""
     db = isolated_app_database
     _seed(db)
     _groom_on(db)
     _urgent(client, "h_dup")
+    urgent = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})
     _groom_off(db)
     _care(db, lambda mdb, horse: cir.settle(mdb, horse))           # a read closes the groom's need as unassigned
     assert db.care_instruction_reviews.find_one({"horse_id": "h_dup", "worker_id": "urg_groom"})["status"] == "unassigned"
     _routine(client, "h_dup", "3 qt")
-    _asks_nothing(client)
+    _asks_naming(client, urgent)
 
 
 def test_an_urgent_need_from_an_earlier_stay_is_owed_nothing(client, isolated_app_database):
@@ -660,5 +663,40 @@ def test_the_merge_reads_who_is_staff_at_its_own_transactions_snapshot(client, i
             db.users.update_one({"id": "urg_groom"}, {"$set": {"barn_id": "barn_elsewhere"}})
         return await real(*args, session=session, **kwargs)
     monkeypatch.setattr(horse_merge_preview, "own_plan_stays_now", leaves_meanwhile)
+    made = _merge(client, preview["version"], urgent_change_read=True)
+    assert made.status_code == 200, made.text
+
+
+def test_the_merge_reads_membership_staff_at_its_own_transactions_snapshot(client, isolated_app_database, monkeypatch):
+    """A groom who is staff here by a membership (their home barn is elsewhere) and owed the urgent change; their
+    membership ends after the merge's transaction took its snapshot and before it reads who is staff. Read with the
+    session, the membership read (barn_members.first_rows) sees the snapshot and the ticked merge goes through."""
+    from core import horse_merge_preview
+    db = isolated_app_database
+    _seed(db)
+    db.users.insert_one({"id": "urg_member", "email": "urg_member@example.test", "full_name": "urg_member", "role": "groom",
+                         "barn_id": "barn_home_elsewhere", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    db.account_memberships.insert_one({"id": "m_urg_member", "user_id": "urg_member", "barn_id": BARN, "account_id": BARN,
+                                       "account_type": "facility", "membership_status": "active", "role": "groom",
+                                       "role_status": "active", "source": "invite"})
+    due = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    db.tasks.insert_one({"id": "t_member", "tenant_id": "default", "barn_id": BARN, "category": "custom", "title": "Hay",
+                         "linked_horse_ids": ["h_dup"], "assignee_user_id": "urg_member", "scheduled_at": due,
+                         "window_start": due, "window_end": due, "status": "scheduled", "priority": "standard",
+                         "created_at": due, "updated_at": due})
+    _urgent(client, "h_dup")
+    assert db.care_instruction_reviews.find_one({"horse_id": "h_dup", "worker_id": "urg_member"})["urgent"] is True
+    db.tasks.update_one({"id": "t_member"}, {"$set": {"status": "cancelled"}})
+    _routine(client, "h_dup", "3 qt")
+    preview = _preview(client)
+    assert preview["other_urgent_change"] is not None
+    real = horse_merge_preview.own_plan_stays_now
+
+    async def membership_ends_meanwhile(*args, session=None, **kwargs):
+        if session is not None:
+            db.account_memberships.update_one({"id": "m_urg_member"}, {"$set": {"membership_status": "ended"}})
+        return await real(*args, session=session, **kwargs)
+    monkeypatch.setattr(horse_merge_preview, "own_plan_stays_now", membership_ends_meanwhile)
     made = _merge(client, preview["version"], urgent_change_read=True)
     assert made.status_code == 200, made.text

@@ -140,7 +140,9 @@ def test_a_later_review_ends_the_carry(client, on, db):
     assert need(db, "groom_k", 3)["urgent"] is False               # nothing unread is carried
 
 
-def test_a_need_closed_as_unassigned_never_carries(client, on, db):
+def test_an_urgent_need_closed_as_unassigned_still_carries(client, on, db):
+    """The lead, 15 Nov 2026: an urgent change follows the worker for the whole stay. Whether anyone read the horse
+    while the groom was off its work (closing their need as unassigned) changes nothing."""
     task(db, "t_k", "groom_k")
     change(client, "none", urgent=True)
     db.tasks.update_one({"id": "t_k"}, {"$set": {"status": "cancelled"}})
@@ -149,7 +151,26 @@ def test_a_need_closed_as_unassigned_never_carries(client, on, db):
     change(client, "1 qt", urgent=False)
     db.tasks.update_one({"id": "t_k"}, {"$set": {"status": "scheduled"}})
     change(client, "1.5 qt", urgent=False)
-    assert need(db, "groom_k", 3)["urgent"] is False
+    v3 = need(db, "groom_k", 3)
+    assert v3["urgent"] is True and v3["urgent_carried"] is True, v3
+
+
+def test_unassigned_while_v1_is_current_then_routine_v2_the_worker_back_is_held_until_v1_is_read(client, on, db):
+    """The lead's exact path: unassigned while urgent v1 is current, routine v2 lands, the groom comes back."""
+    task(db, "t_k", "groom_k")
+    change(client, "none", urgent=True)
+    db.tasks.update_one({"id": "t_k"}, {"$set": {"status": "cancelled"}})
+    as_(db, "groom_l", "get", "/api/care/instruction-reviews/mine")        # another worker's read: any settle will do
+    as_(db, "mgr_k", "get", "/api/care/instruction-reviews/horses/h_k")
+    assert need(db, "groom_k", 1)["status"] == "unassigned"
+    change(client, "1 qt", urgent=False)                                    # v2 skips the unassigned need
+    db.tasks.update_one({"id": "t_k"}, {"$set": {"status": "scheduled"}})  # back on the work
+    held = complete(client, "groom_k", "t_k", "carry-done-0101")
+    assert held.status_code == 409 and held.json()["detail"]["code"] == "instruction_review_required", held.text
+    assert need(db, "groom_k", 2)["urgent"] is True
+    status, body = as_(db, "groom_k", "post", "/api/care/instruction-reviews/horses/h_k/review", json={"version": 2})
+    assert status == 200, body                                              # reading v2 shows v1 too
+    assert complete(client, "groom_k", "t_k", "carry-done-0102").status_code == 200
 
 
 def test_an_earlier_stays_unread_urgent_need_never_carries_into_this_stay(client, on, db):
