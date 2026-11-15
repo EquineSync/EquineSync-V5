@@ -1,4 +1,6 @@
-# Tier 2 marketing copy (draft for the lead's read)
+# Tier 2 marketing copy
+
+Approved by the lead, 15 Nov 2026, with three edits (applied below).
 
 Every word that tier 2's templates will carry: the post templates, three sell sheets, the
 deck template, letterhead and proposal template, the flyer and poster, app-store captions
@@ -55,7 +57,7 @@ the example fills appear only on the overview sheet.
 - Example fill: **Works with no signal.** Record work in a barn aisle with no signal. It
   waits on your phone, marked pending, then syncs once when you are back in range.
   - Nothing recorded twice
-  - Nothing lost if you are pulled away
+  - Kept if you are pulled away
   - iPhone, Android and the web, one account
 
 ### 1c. Quote
@@ -120,14 +122,14 @@ the example fills appear only on the overview sheet.
 
 ### 2c. For vets, farriers and other service providers
 - **Headline:** Every visit prepared before you arrive.
-- **Subhead:** Barns and owners share the horses you treat. You see those horses, and only
-  those.
+- **Subhead:** Barns and owners share the horses you treat, and you see the horses shared
+  with you.
 - **What you get:**
   - Visits prepared in advance, results recorded per horse
   - A vet's or farrier's orders stay in their words: the barn carries them out and cannot quietly rewrite them
   - Messages that keep their context
   - Visit invoices paid through EquineSync
-  - A public profile that clients can find and book
+  - A public profile, once it's published, that clients can find and book
 - **Access lasts as long as the work:** a barn or owner can end your access to a horse when
   the work is done.
 - **Call to action:** See plans and pricing at www.equine-sync.com/#pricing
