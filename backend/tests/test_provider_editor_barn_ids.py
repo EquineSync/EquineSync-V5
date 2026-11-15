@@ -1,0 +1,185 @@
+"""C (lead, 15 Nov 2026, option a): the provider editors' effect ids carry the provider's resolved barn.
+
+Each provider editor (client requests, care reminders, messages, documents) names the row its command writes by an id
+made from the provider, the adapter and the request id. The receipt key also carries the provider's resolved barn
+(core/editor_commands.identity), so before this the same request id sent under a second resolved barn claimed a new
+receipt but reached the first command's row: a reminder or message receipt could complete as the earlier record, and a
+document upload ($setOnInsert on that id) answered "uploaded" at once with no upload. Now every id comes from
+core/provider_editor_commands.command_id, which includes the barn, as core/notification_editor_commands does.
+
+Per editor: a same-barn replay returns the stored receipt and writes once; a cross-barn replay writes its own row (or
+is refused by its own checks), never completing as another barn's record; a provider with no barn reconciles. Exact
+values throughout (ids are random hex, so never substrings of a response).
+
+The provider editor harness (tests/test_provider_editor_recovery.py): real Mongo, no external sends or storage calls.
+"""
+from __future__ import annotations
+
+from core.editor_commands import identity, version
+from core.provider_editor_commands import command_id
+from core.tenancy import resolve_barn_id
+from test_input_recovery import encrypted
+from test_private_attachments_custody import scenario, setup_file
+from test_provider_editor_recovery import command, lose_receipt, world
+
+SCHEDULE = {"horse_id": "horse", "kind": "farrier", "interval_days": 42, "last_service_date": "2026-10-14"}
+MESSAGE = {"horse_id": "horse", "to_user_id": "owner", "subject": "Trim", "body": "Completed today."}
+
+
+async def _twice(c, adapter, action, data, request):
+    """The same command sent twice, byte for byte (a client retrying): the second carries the first's base."""
+    base = (await c.get("/api/editor-sources/" + adapter, params={"subject_id": "provider-dashboard"})).json()["source_version"]
+    body = {"request_id": request, "base_version": base,
+            "context": {"subject_id": "provider-dashboard", "source_version": "everyday-editor:v1"}, "data": data}
+    first = await c.post(f"/api/editor-commands/{adapter}/{action}", json=body)
+    again = await c.post(f"/api/editor-commands/{adapter}/{action}", json=body)
+    return first, again
+
+
+async def _receipt(db, actor, adapter, action, request):
+    return await db.registered_editor_command_receipts.find_one(identity(actor, adapter, action, request))
+
+
+async def _document(c, db, actor, title, request):
+    opened, attachment, _, _, _ = await setup_file(c, "provider_document_editor", "provider-dashboard",
+                                                    source="everyday-editor:v1")
+    form = {"horse_id": "horse", "kind": "farrier_report", "title": title}
+    payload = {"form": form, "baseVersion": "new", "pendingCreate": None}
+    assert (await c.put("/api/recovery-drafts/" + opened["draft_id"], json=encrypted(opened, payload))).status_code == 200
+    return await command(c, "provider_document_editor", "attach",
+                         {**form, "private_draft_id": opened["draft_id"], "private_attachment_id": attachment}, request)
+
+
+def test_the_id_carries_the_resolved_barn_and_no_other_id_is_built_by_hand():
+    a = {"id": "p1", "barn_id": "barn-a"}
+    b = {"id": "p1", "barn_id": "barn-b"}
+    assert command_id(a, "provider_reminder_editor", "req-001") == version(["p1", "barn-a", "provider_reminder_editor", "req-001"])
+    assert command_id(a, "provider_reminder_editor", "req-001") != command_id(b, "provider_reminder_editor", "req-001")
+    assert command_id({"id": "p1"}, "provider_reminder_editor", "req-001") == command_id(
+        {"id": "p1", "barn_id": resolve_barn_id({"id": "p1"})}, "provider_reminder_editor", "req-001")   # no barn: primary
+    import inspect
+    from core import provider_editor_commands as module
+    source = inspect.getsource(module)
+    assert source.count("version([") == 1, "every provider editor id comes from command_id"
+
+
+# ---- care reminders ---------------------------------------------------------------------------------------------------
+
+def test_reminder_same_barn_replay_returns_the_stored_receipt_and_writes_once(monkeypatch):
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        first, again = await _twice(c, "provider_reminder_editor", "create", SCHEDULE, "rem-001")
+        assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+        assert again.status_code == 200 and again.json() == first.json(), again.text
+        rows = await db.provider_care_schedules.find({}, {"_id": 0, "id": 1}).to_list(10)
+        assert rows == [{"id": command_id(actor, "provider_reminder_editor", "rem-001")}]
+        assert first.json()["result"]["id"] == rows[0]["id"]
+    scenario(run)
+
+
+def test_reminder_cross_barn_replay_writes_its_own_row_and_never_completes_as_the_earlier_one(monkeypatch):
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        first = await command(c, "provider_reminder_editor", "create", SCHEDULE, "rem-001")
+        assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+        first_id = first.json()["result"]["id"]
+        actor["barn_id"] = "another-barn"
+        second = await command(c, "provider_reminder_editor", "create", {**SCHEDULE, "kind": "dental"}, "rem-001")
+        assert second.status_code == 200 and second.json()["state"] == "completed", second.text
+        second_id = second.json()["result"]["id"]
+        assert second_id == command_id(actor, "provider_reminder_editor", "rem-001") and second_id != first_id
+        kinds = {r["id"]: r["kind"] async for r in db.provider_care_schedules.find({}, {"_id": 0, "id": 1, "kind": 1})}
+        assert kinds == {first_id: "farrier", second_id: "dental"}
+        lost = await lose_receipt(c, db, actor, "provider_reminder_editor", "create", "rem-001")   # barn B's, lost
+        assert lost.status_code == 200 and lost.json()["state"] == "completed", lost.text
+        assert lost.json()["result"]["id"] == second_id                                     # its own row
+    scenario(run)
+
+
+def test_reminder_lost_response_of_a_provider_with_no_barn_reconciles_to_its_own_row(monkeypatch):
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        actor.pop("barn_id", None)
+        await db.users.update_one({"id": actor["id"]}, {"$unset": {"barn_id": ""}})
+        sent = await command(c, "provider_reminder_editor", "create", SCHEDULE, "rem-barnless")
+        assert sent.status_code == 200 and sent.json()["state"] == "completed", sent.text
+        lost = await lose_receipt(c, db, actor, "provider_reminder_editor", "create", "rem-barnless")
+        assert lost.status_code == 200 and lost.json()["state"] == "completed", lost.text
+        assert lost.json()["result"]["id"] == sent.json()["result"]["id"] == command_id(
+            actor, "provider_reminder_editor", "rem-barnless")
+    scenario(run)
+
+
+# ---- messages ---------------------------------------------------------------------------------------------------------
+
+def test_message_same_barn_replay_returns_the_stored_receipt_and_writes_once(monkeypatch):
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        first, again = await _twice(c, "provider_message_editor", "send", MESSAGE, "msg-001")
+        assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+        assert again.status_code == 200 and again.json() == first.json(), again.text
+        ids = [r["id"] async for r in db.messages.find({"provider_message": True}, {"_id": 0, "id": 1})]
+        assert ids == [command_id(actor, "provider_message_editor", "msg-001")] == [first.json()["result"]["id"]]
+    scenario(run)
+
+
+def test_message_cross_barn_replay_writes_its_own_message_and_never_completes_as_the_earlier_one(monkeypatch):
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        first = await command(c, "provider_message_editor", "send", MESSAGE, "msg-001")
+        assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+        first_id = first.json()["result"]["id"]
+        actor["barn_id"] = "another-barn"
+        second = await command(c, "provider_message_editor", "send", {**MESSAGE, "subject": "Shoes"}, "msg-001")
+        assert second.status_code == 200 and second.json()["state"] == "completed", second.text
+        second_id = second.json()["result"]["id"]
+        assert second_id == command_id(actor, "provider_message_editor", "msg-001") and second_id != first_id
+        subjects = {r["id"]: r["subject"] async for r in db.messages.find({"provider_message": True},
+                                                                          {"_id": 0, "id": 1, "subject": 1})}
+        assert subjects == {first_id: "Trim", second_id: "Shoes"}
+        lost = await lose_receipt(c, db, actor, "provider_message_editor", "send", "msg-001")
+        assert lost.status_code == 200 and lost.json()["state"] == "completed", lost.text
+        assert lost.json()["result"]["id"] == second_id
+    scenario(run)
+
+
+# ---- documents --------------------------------------------------------------------------------------------------------
+
+def test_document_same_barn_replay_returns_the_stored_receipt_and_writes_once(monkeypatch):
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        first = await _document(c, db, actor, "Trim notes", "doc-001")
+        assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+        receipt = await _receipt(db, actor, "provider_document_editor", "attach", "doc-001")
+        again = await c.get("/api/editor-commands/provider_document_editor/attach/doc-001")
+        assert again.status_code == 200 and again.json()["result"] == first.json()["result"], again.text
+        assert (await _receipt(db, actor, "provider_document_editor", "attach", "doc-001")) == receipt
+        ids = [r["id"] async for r in db.provider_documents.find({}, {"_id": 0, "id": 1})]
+        assert ids == [command_id(actor, "provider_document_editor", "doc-001")] == [first.json()["result"]["id"]]
+    scenario(run)
+
+
+def test_document_cross_barn_replay_uploads_its_own_file_and_never_answers_uploaded_for_another(monkeypatch):
+    """Before, the second attach's $setOnInsert matched the first document and answered "uploaded" at once: a file
+    the provider chose was never stored. Now it is its own document, with its own title and attachment."""
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        first = await _document(c, db, actor, "Trim notes", "doc-001")
+        assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+        first_id = first.json()["result"]["id"]
+        actor["barn_id"] = "another-barn"
+        second = await _document(c, db, actor, "Shoeing notes", "doc-001")
+        assert second.status_code == 200, second.text
+        body = second.json()
+        assert body["state"] == "completed", body
+        second_id = body["result"]["id"]
+        assert body["result"] == {"id": second_id, "status": "uploaded"}
+        assert second_id == command_id(actor, "provider_document_editor", "doc-001") and second_id != first_id
+        titles = {r["id"]: r["title"] async for r in db.provider_documents.find({}, {"_id": 0, "id": 1, "title": 1})}
+        assert titles == {first_id: "Trim notes", second_id: "Shoeing notes"}
+        stored = await db.provider_documents.find_one({"id": second_id})
+        assert stored["status"] == "uploaded" and stored["private_attachment_id"] != (
+            await db.provider_documents.find_one({"id": first_id}))["private_attachment_id"]
+        first_row = await db.provider_documents.find_one({"id": first_id})
+        assert first_row["title"] == "Trim notes"   # the earlier document is untouched
+    scenario(run)
