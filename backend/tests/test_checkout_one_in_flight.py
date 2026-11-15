@@ -781,6 +781,25 @@ def test_a_plan_landing_on_the_account_expires_any_other_checkout_remembered_for
     _scenario(check, monkeypatch)
 
 
+def test_a_completed_event_that_names_no_session_expires_nothing(monkeypatch):
+    """Which session completed is what tells the others from it. An event that does not say (none Stripe sends; a
+    hand-made one) expires nothing, rather than every session remembered for the account, the completed one
+    included."""
+    async def check(w):
+        other = (await w.press(MANAGER_B, "starter_barn")).json()["session_id"]
+        assert (await _half_remembered(w, other)).deleted_count == 1
+        mine = (await w.press(MANAGER_A, "starter_barn")).json()["session_id"]
+        w.stripe.pay(mine)
+        session = w.stripe.sessions[mine]
+        status, _ = await H.process_event(w.db, {
+            "id": "evt_names_no_session", "type": "checkout.session.completed",
+            "data": {"object": {"mode": "subscription", "subscription": session["subscription"],
+                                "customer": session["params"]["customer"], "metadata": session["params"]["metadata"]}}})
+        assert status == 200 and w.stripe.sessions[other]["status"] == "open"
+        assert (await w.memory("person", MANAGER_B["id"]))["session_id"] == other
+    _scenario(check, monkeypatch)
+
+
 def test_a_session_that_cannot_be_expired_when_a_plan_lands_never_fails_the_event(monkeypatch):
     """Best effort: Stripe unreachable for the expire leaves the event handled and the other session's memory in
     place, so it is still accounted for (the next press about it reads it from Stripe)."""

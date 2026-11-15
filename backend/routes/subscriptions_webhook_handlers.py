@@ -611,8 +611,9 @@ async def process_event(db, event: dict) -> tuple[int, dict]:
             logger.exception("billing_events: the checkout memory of event %s could not be cleared", event_id)
         # A plan now stands on the account: any other session still remembered for it must not be paid into a second
         # one. The account the plan landed on (after a barn plan's move) and the one the session named. Only for a
-        # session that sold a plan; best effort, as above.
-        if completed.get("mode") == "subscription":
+        # session that sold a plan, and only when the event names its session: that is what tells the others from
+        # it. Best effort, as above.
+        if completed.get("mode") == "subscription" and completed.get("id"):
             try:
                 from core import checkout_in_flight
                 await checkout_in_flight.expire_others(
@@ -1497,9 +1498,17 @@ async def _h_invoice_payment_failed(db, event):
                 "id": iid,
                 "created_at": _now_iso(),
             },
-            "$inc": {"payment_failure_count": 1},
         },
         upsert=True,
+    )
+    # A failed attempt is counted once, by its event. This handler runs again when Stripe redelivers an event whose
+    # handling failed AFTER it (the re-file that follows a barn plan's move answers 502): counted on every run, one
+    # failed attempt read as two (CodeRabbit on #1466, 14 Nov 2026). The next failed attempt is another event.
+    event_id = event.get("id")
+    await db.subscription_invoices.update_one(
+        {"stripe_invoice_id": iid, **({"payment_failure_event_ids": {"$ne": event_id}} if event_id else {})},
+        {"$inc": {"payment_failure_count": 1},
+         **({"$addToSet": {"payment_failure_event_ids": event_id}} if event_id else {})},
     )
     await db.barns.update_one(
         {"id": barn_id},

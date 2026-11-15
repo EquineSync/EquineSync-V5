@@ -714,6 +714,38 @@ def test_a_settle_that_fails_in_the_webhook_is_retried_by_stripes_replay(monkeyp
     _scenario(check, monkeypatch)
 
 
+def test_a_failed_payment_redelivered_after_its_re_file_failed_is_counted_once(monkeypatch):
+    """CodeRabbit on #1466, 14 Nov 2026. After a handler files what it read, the webhook puts it with the plan if the
+    plan has moved; a failure there answers 502 and Stripe sends the event again. The handler had already counted
+    the failed payment, and counted it again on the redelivery: one failed attempt read as two on the invoice
+    (admins read that count). An attempt is counted once, by its event; the next failed attempt is another event."""
+    async def check(w):
+        from fastapi import HTTPException
+        params, sub_id = await w.buy(status="active")
+        failed_payment = {"id": "in_failed", "subscription": sub_id, "customer": params["customer"], "amount_due": 6999,
+                          "currency": "usd", "status": "open"}
+        real, failed = barn_plan.settle_for_account, []
+
+        async def fails_once(db, account_id):
+            if not failed:
+                failed.append(True)
+                raise ConnectionError("the store did not answer")
+            return await real(db, account_id)
+
+        async def counted():
+            return (await w.db.subscription_invoices.find_one({"stripe_invoice_id": "in_failed"}))["payment_failure_count"]
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(barn_plan, "settle_for_account", fails_once)
+            with pytest.raises(HTTPException) as refused:
+                await w.event("invoice.payment_failed", failed_payment, event_id="evt_failed_1")
+            assert refused.value.status_code == 502 and await counted() == 1
+            code, _ = await w.event("invoice.payment_failed", failed_payment, event_id="evt_failed_1")
+        assert code == 200 and await counted() == 1
+        code, _ = await w.event("invoice.payment_failed", failed_payment, event_id="evt_failed_2")
+        assert code == 200 and await counted() == 2
+    _scenario(check, monkeypatch)
+
+
 def test_a_commit_mongodb_could_not_confirm_is_judged_by_where_the_person_is(monkeypatch):
     async def check(w):
         from pymongo.errors import PyMongoError
