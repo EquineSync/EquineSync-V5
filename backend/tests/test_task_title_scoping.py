@@ -144,8 +144,11 @@ def test_the_email_says_no_more_and_a_guardians_copy_reads_as_the_young_person()
         assert scoped == {"wren": ["wren"], "mum": ["wren"], "nobody": []}
         await db.users.insert_one({"id": "mum", "email": "mum@example.test", "full_name": "Mum", "role": "parent",
                                    "barn_id": "barn_far"})
-        await notifications._deliver_email(db, "mum", event, {"send": send}, to_email="mum@example.test",
-                                           scope_user_ids=scoped["mum"])
+        token = notifications._EMAIL_SCOPE.set(scoped["mum"])
+        try:
+            await notifications._deliver_email(db, "mum", event, {"send": send}, to_email="mum@example.test")
+        finally:
+            notifications._EMAIL_SCOPE.reset(token)
         assert sent[-1]["subject"] == "EquineSync · Medication task for Willow marked done"
     _world(check)
 

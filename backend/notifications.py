@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hmac
+import contextvars
 import hashlib
 import logging
 import inspect
@@ -561,8 +562,12 @@ def _summarize(event: dict, title: Optional[str] = None) -> str:
     return title
 
 
-async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_email: Optional[str] = None,
-                         scope_user_ids: Optional[List[str]] = None) -> str:
+# Whom an email's words are decided for (core/task_event_scope): set around each _deliver_email call, so that
+# function keeps the signature tests replace it with. Unset: the recipient themself.
+_EMAIL_SCOPE: "contextvars.ContextVar[Optional[List[str]]]" = contextvars.ContextVar("notification_email_scope", default=None)
+
+
+async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_email: Optional[str] = None) -> str:
     """Send an email digest entry (very lightweight in P1). ``to_email`` is
     the address the delivery-resolution chokepoint returned
     (FD-2026-09-20-03); the account address is used only when no chokepoint
@@ -579,7 +584,7 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
         from core import task_event_scope as scope   # call time: harnesses stub core modules
         if scope.applies(event.get("event_type")):
             # As in the bell: a guardian's copy reads as the young person it stands for (``scope_user_ids``).
-            words = await scope.words_for(db, event, scope_user_ids or [recipient_user_id])
+            words = await scope.words_for(db, event, _EMAIL_SCOPE.get() or [recipient_user_id])
             if not words["full"]:
                 summary = _summarize(event, title=words["title"])
         subject = f"EquineSync · {summary}"
@@ -662,8 +667,11 @@ async def _ledgered_email(db, event: dict, delivery: dict, mailer, evidence: Opt
     if getattr(taken, "matched_count", 0) == 0 and getattr(taken, "upserted_id", None) is None:
         return EMAIL_UNKNOWN
     try:
-        outcome = await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"],
-                                       scope_user_ids=delivery.get("scope_user_ids"))
+        token = _EMAIL_SCOPE.set(delivery.get("scope_user_ids"))
+        try:
+            outcome = await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+        finally:
+            _EMAIL_SCOPE.reset(token)
     except Exception:
         # _deliver_email catches the mailer's own errors, so whatever escapes
         # came before anything was handed over: record a failure, which the
@@ -965,8 +973,11 @@ async def _dispatch_event(db, event: dict, mailer):
                 return
         else:
             for delivery in _scoped_deliveries(resolution):
-                await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"],
-                                     scope_user_ids=delivery["scope_user_ids"])
+                token = _EMAIL_SCOPE.set(delivery["scope_user_ids"])
+                try:
+                    await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+                finally:
+                    _EMAIL_SCOPE.reset(token)
                 channels_used.append("email")
         delivery_policy = resolution["policy"]
     if per_recipient_quiet:
