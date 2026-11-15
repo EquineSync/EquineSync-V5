@@ -180,7 +180,7 @@ async def my_access(db, user: Dict[str, Any]) -> Dict[str, Any]:
     private = in_private_workspace(user)
     role = barn_scope.role_of(user)
     barn = None if private else await db.barns.find_one({"id": user.get("barn_id")}, {"_id": 0})
-    mine = [_with_approvable(r) for r in await db[COLLECTION].find({"user_id": user["id"]}, {"_id": 0, "requester_email": 0}).sort("created_at", -1).to_list(50)]
+    mine = [_with_approvable(r, OLD_REQUEST) for r in await db[COLLECTION].find({"user_id": user["id"]}, {"_id": 0, "requester_email": 0}).sort("created_at", -1).to_list(50)]
     return {
         "workspace": WORKSPACE_PRIVATE if private else WORKSPACE_BARN,
         "barn": _barn_card(barn) if barn else None,
@@ -193,16 +193,16 @@ async def my_access(db, user: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _with_approvable(row: Dict[str, Any]) -> Dict[str, Any]:
+def _with_approvable(row: Dict[str, Any], note: str) -> Dict[str, Any]:
     """A request as a screen shows it: whether the barn may still approve it (its role may still ask, JOINABLE_ROLES),
-    and, when not, the words for it. A request is never rewritten."""
+    and, when not, the words for whoever reads it. A request is never rewritten."""
     approvable = row.get("role") in JOINABLE_ROLES
-    return {**row, "approvable": approvable, **({} if approvable else {"not_approvable_note": OLD_REQUEST})}
+    return {**row, "approvable": approvable, **({} if approvable else {"not_approvable_note": note})}
 
 
 async def list_for_barn(db, user: Dict[str, Any]) -> Dict[str, Any]:
     barn_scope.require_barn_management(user)
-    rows = [_with_approvable(r) for r in await db[COLLECTION].find({"barn_id": user.get("barn_id")}, {"_id": 0}).sort("created_at", -1).to_list(200)]
+    rows = [_with_approvable(r, APPROVE_REFUSED) for r in await db[COLLECTION].find({"barn_id": user.get("barn_id")}, {"_id": 0}).sort("created_at", -1).to_list(200)]
     return {"pending": [r for r in rows if r.get("status") == "pending"],
             "answered": [r for r in rows if r.get("status") != "pending"][:50]}
 

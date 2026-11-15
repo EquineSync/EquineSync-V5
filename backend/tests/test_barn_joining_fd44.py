@@ -217,14 +217,14 @@ def test_a_trainers_request_made_before_21n_cannot_be_approved_but_can_be_declin
     db.barn_join_requests.rows.append(dict(old))
     listed = _client(db, MANAGER).get("/api/barn-join-requests").json()["pending"]
     assert [(r["id"], r["approvable"], r["not_approvable_note"]) for r in listed] == [
-        ("bjr_old_trainer", False, bj.OLD_REQUEST)]
+        ("bjr_old_trainer", False, bj.APPROVE_REFUSED)]
     refused = _client(db, MANAGER).post("/api/barn-join-requests/bjr_old_trainer/approve")
     assert (refused.status_code, refused.json()["detail"]) == (409, bj.APPROVE_REFUSED)
     assert _user(db, "u-t")["barn_id"] != "barn-est"
     assert next(r for r in db.barn_join_requests.rows if r["id"] == "bjr_old_trainer")["status"] == "pending"
     mine = _client(db, trainer).get("/api/barn-access").json()
     assert mine["joins_by_invitation"] is True and mine["can_request_to_join"] is False
-    assert mine["requests"][0]["approvable"] is False
+    assert (mine["requests"][0]["approvable"], mine["requests"][0]["not_approvable_note"]) == (False, bj.OLD_REQUEST)
     assert _client(db, trainer).post("/api/barn-access/requests/bjr_old_trainer/withdraw").status_code == 200
 
 
