@@ -26,6 +26,8 @@ def _world(db, client):
         {"id": "rider-adult", "barn_id": BARN, "full_name": "Adult Rider", "age": 40, "minor_status": "adult",
          "account_user_id": "adult", "created_at": "2026-09-01T00:00:00+00:00"},
         {"id": "rider-noage", "barn_id": BARN, "full_name": "No Age Rider", "created_at": "2026-09-01T00:00:00+00:00"},
+        {"id": "rider-child", "barn_id": BARN, "full_name": "Child Rider", "birthdate": "2018-05-01",
+         "minor_status": "under_13", "trainer_id": "trainer_a", "created_at": "2026-09-01T00:00:00+00:00"},
     ])
 
 
@@ -98,10 +100,9 @@ def test_a_trainer_corrects_only_riders_in_their_programs(client, isolated_app_d
     assert _put(client, "rider-adult", headers=_headers("trainer_b", "trainer"), age=42, reason=REASON).status_code == 403
 
 
-@pytest.mark.parametrize("new_birthdate, band", [("2012-05-01", "13 to 17"), ("2000-05-01", "18 or over")])
+@pytest.mark.parametrize("new_birthdate, band", [("2012-05-01", "13 to 17"), ("2016-05-01", "under 13")])
 def test_a_minors_guardian_is_told_with_no_link_and_never_the_old_date(client, isolated_app_database, new_birthdate, band):
-    """Crossing to 18 or over stays allowed for barn management with the reason, audit and notice until the founder
-    answers 23-1 (lead, 15 Nov 2026)."""
+    """Within the band, and toward more protection (13-17 to under 13): the barn corrects, the guardian is told."""
     db = isolated_app_database
     _world(db, client)
     done = _put(client, "rider-minor", birthdate=new_birthdate, reason=REASON)
@@ -142,3 +143,38 @@ def test_no_correction_is_made_when_its_audit_row_cannot_be_written(client, isol
     r = _put(client, "rider-adult", age=41, reason=REASON)
     assert r.status_code == 503, r.text
     assert db.riders.find_one({"id": "rider-adult"})["age"] == 40
+
+
+
+@pytest.mark.parametrize("who", ["manager", "trainer_a"])
+@pytest.mark.parametrize("rider_id, new_birthdate, words", [
+    ("rider-minor", "2000-05-01", corrections.TO_ADULT_REFUSED),        # 13-17 to 18 or over
+    ("rider-child", "2000-05-01", corrections.TO_ADULT_REFUSED),        # under 13 to 18 or over
+    ("rider-child", "2012-05-01", corrections.FROM_UNDER_13_REFUSED),   # under 13 to 13-17
+])
+def test_the_two_crossings_that_loosen_guardian_control_are_support_only(client, isolated_app_database, who, rider_id,
+                                                                        new_birthdate, words):
+    """Founder answer 23-1 (15 Nov 2026): "Support only". A barn role, management or the rider's own trainer, is refused
+    with words that send them to support; nothing changes, nothing is audited as a correction, no guardian is told."""
+    db = isolated_app_database
+    _world(db, client)
+    before = db.riders.find_one({"id": rider_id}, {"_id": 0})
+    r = _put(client, rider_id, headers=_headers(who, "barn_manager" if who == "manager" else "trainer"),
+             birthdate=new_birthdate, reason=REASON)
+    assert (r.status_code, r.json()["detail"]) == (403, words)
+    assert "support@equine-sync.com" in words
+    assert db.riders.find_one({"id": rider_id}, {"_id": 0}) == before
+    assert _audit(db, rider_id) == [] and _told(db, "guardian") == []
+
+
+@pytest.mark.parametrize("who", ["manager", "trainer_a"])
+def test_every_other_correction_stays_with_the_barn(client, isolated_app_database, who):
+    """Toward more protection is the barn's: 13-17 to under 13 (their own trainer included), and an adult to 13-17."""
+    db = isolated_app_database
+    _world(db, client)
+    headers = _headers(who, "barn_manager" if who == "manager" else "trainer")
+    assert _put(client, "rider-minor", headers=headers, birthdate="2016-05-01", reason=REASON).status_code == 200
+    assert db.riders.find_one({"id": "rider-minor"})["minor_status"] == "under_13"
+    if who == "manager":   # the adult rider is not trainer_a's
+        assert _put(client, "rider-adult", headers=headers, age=16, reason=REASON).status_code == 200
+        assert db.riders.find_one({"id": "rider-adult"})["minor_status"] == "minor_13_to_17"

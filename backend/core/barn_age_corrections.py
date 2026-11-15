@@ -15,8 +15,10 @@ rider in the barn. Unswitched (it closes a live gap):
 - when the rider is a minor before or after, every guardian who may be told about them gets an in-app notice, written
   after the response, with no link, naming the new band (never the old date).
 
-Crossing to 18 or over, or from under 13 to 13-17, stays allowed for these roles with the reason, audit and notice,
-until the founder answers 23-1 (lead, 15 Nov 2026): their words permit typo fixes, and a typo can cross a band.
+Two crossings are EquineSync support's only (founder answer 23-1, 15 Nov 2026: "Support only"): moving a rider from
+under 18 to 18 or over, and from under 13 to 13-17. Both end or loosen guardian control, so a barn role is refused with
+words that send them to support, which corrects with evidence. Every other correction (within a band, or toward more
+protection) stays with barn owners, managers, admins and program trainers.
 """
 from __future__ import annotations
 
@@ -37,6 +39,11 @@ MIN_REASON = 10
 MAX_TEXT = 500
 REASON_MISSING = "Say why the age is being corrected."
 TRAINER_REFUSED = "Trainers correct the ages of riders in their own programs only."
+SUPPORT = "support@equine-sync.com"
+TO_ADULT_REFUSED = ("Moving a rider from under 18 to 18 or over is done by EquineSync support. Email " + SUPPORT +
+                    " with the evidence of their age.")
+FROM_UNDER_13_REFUSED = ("Moving a rider from under 13 to 13 or over is done by EquineSync support. Email " + SUPPORT +
+                         " with the evidence of their age.")
 _BAND_WORDS = {MINOR_STATUS_UNDER_13: "under 13", "minor_13_to_17": "13 to 17", MINOR_STATUS_ADULT: "18 or over"}
 
 
@@ -58,6 +65,26 @@ def reason_for(rider: Dict[str, Any], reason: Optional[str]) -> Optional[str]:
     if len(cleaned) < MIN_REASON:
         raise HTTPException(422, REASON_MISSING)
     return cleaned
+
+
+def band_now(rider: Dict[str, Any]) -> str:
+    """The band the rider record holds now: its stored band, or the one its age or date gives."""
+    stored = normalize_minor_status(rider.get("minor_status"))
+    if stored != MINOR_STATUS_UNKNOWN:
+        return stored
+    from core.rider_access import minor_status_for_rider_fields
+    return normalize_minor_status(minor_status_for_rider_fields(rider.get("age"), rider.get("birthdate")))
+
+
+def refuse_support_only(rider: Dict[str, Any], new_status: str) -> None:
+    """Founder 23-1: the two crossings that end or loosen guardian control are support's (403, words to support)."""
+    if not holds_age(rider):
+        return
+    old, new = band_now(rider), normalize_minor_status(new_status)
+    if old in (MINOR_STATUS_UNDER_13, "minor_13_to_17") and new == MINOR_STATUS_ADULT:
+        raise HTTPException(403, TO_ADULT_REFUSED)
+    if old == MINOR_STATUS_UNDER_13 and new == "minor_13_to_17":
+        raise HTTPException(403, FROM_UNDER_13_REFUSED)
 
 
 async def trainer_may_correct(db, user: Dict[str, Any], rider: Dict[str, Any]) -> bool:

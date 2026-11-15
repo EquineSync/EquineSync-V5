@@ -443,6 +443,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(422, "Enter a valid age or date of birth")
         reason = corrections.reason_for(rider, body.reason)
         await corrections.refuse_if_not_theirs(db, user, rider)
+        corrections.refuse_support_only(rider, status)   # founder 23-1: "Support only"
         update = {"age": body.age, "birthdate": body.birthdate, "minor_status": status}
         if status != "adult" and rider.get("account_user_id"):
             update["account_user_id"] = None

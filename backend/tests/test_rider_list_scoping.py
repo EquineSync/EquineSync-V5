@@ -174,9 +174,11 @@ def test_older_records_without_an_age_are_flagged_and_staff_can_record_it(monkey
     assert minor.status_code == 200 and minor.json()["minor_status"] == "minor_13_to_17"
     # recorded as a minor: the paying-account link is removed
     assert next(r for r in db.riders.rows if r["id"] == "r-noage")["account_user_id"] is None
-    # Founder answer 23: changing an age already on record is a correction and needs a reason.
-    assert staff.put("/api/riders/r-noage/age", json={"age": 30}).status_code == 422
-    adult = staff.put("/api/riders/r-noage/age", json={"age": 30, "reason": "Typed 16 for 30 by mistake"})
-    assert adult.json()["minor_status"] == "adult" and adult.json()["needs_age"] is False
+    # Founder answer 23: changing an age already on record is a correction and needs a reason; moving a minor to
+    # adult is EquineSync support's (23-1, "Support only").
+    assert staff.put("/api/riders/r-noage/age", json={"age": 15}).status_code == 422
+    assert staff.put("/api/riders/r-noage/age", json={"age": 30, "reason": "Typed 16 for 30 by mistake"}).status_code == 403
+    fixed = staff.put("/api/riders/r-noage/age", json={"age": 15, "reason": "Typed 16 for 15 by mistake"})
+    assert fixed.json()["minor_status"] == "minor_13_to_17" and fixed.json()["needs_age"] is False
     assert any(r.get("action") == "rider.age_corrected.intent" for r in db.audit_log.rows)
 
