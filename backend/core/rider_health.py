@@ -301,7 +301,14 @@ def _project(session: Dict[str, Any], counts: Optional[Dict[str, int]] = None) -
         "segments": segments, "missing_segments": gaps, "sample_counts": counts or {},
         "corrections": list(session.get("corrections") or []), "effective": _effective_times(session),
         "source_permissions": _permissions(session), "confirmed_ride": session.get("confirmed_ride"),
+        "confirmed_ride_out_of_date": _confirmed_out_of_date(session),
         "basis": "observation", "proves_ride_occurred": False, "training_record_id": None}
+
+
+def _confirmed_out_of_date(session: Dict[str, Any]) -> bool:
+    """A correction made after the rider confirmed: the confirmed ride shows the times before it."""
+    confirmed = (session.get("confirmed_ride") or {}).get("confirmed_at")
+    return bool(confirmed) and any(c["created_at"] > confirmed for c in session.get("corrections") or [])
 
 
 def _gaps(segments: List[Dict[str, Any]]) -> List[Dict[str, str]]:
@@ -436,7 +443,8 @@ async def add_samples(db, person, session_id: str, *, segment_id: str, samples: 
             inserted.append(row["id"])
         except DuplicateKeyError:
             prior = await db[SAMPLES].find_one({"user_id": person["id"], "source_sample_id": s["source_sample_id"]}, {"_id": 0})
-            same = prior and all(prior.get(k) == row[k] for k in ("session_id", "data_type", "value", "start_at", "end_at"))
+            same = prior and all(prior.get(k) == row[k]
+                                 for k in ("session_id", "data_type", "value", "start_at", "end_at", "confidence"))
             if same:
                 duplicate += 1
             else:
@@ -491,7 +499,6 @@ async def correct_session(db, person, session_id: str, *, request_id: str, targe
     reason = (reason or "").strip()
     if not reason:
         fail("rider_health_correction_reason", "Say why the times are being corrected.", 422)
-    await require_consent(db, person["id"], ["workout"])
     session = await own_session(db, person, session_id)
     corrections = list(session.get("corrections") or [])
     prior = next((c for c in corrections if c["request_id"] == request_id), None)
@@ -499,8 +506,9 @@ async def correct_session(db, person, session_id: str, *, request_id: str, targe
              "reason": reason}
     if prior:
         if {k: prior.get(k) for k in asked} == asked:
-            return _project(session)  # exact replay
+            return _project(session)  # exact replay, as the other writes answer one
         fail("rider_health_request_conflict", "This request id was used for a different correction.")
+    await require_consent(db, person["id"], ["workout"])
     if session["state"] != "closed":
         fail("rider_health_session_open", "Close the session before correcting its times.")
     if len(corrections) >= MAX_CORRECTIONS:
@@ -511,8 +519,19 @@ async def correct_session(db, person, session_id: str, *, request_id: str, targe
         if not current:
             fail("rider_health_segment_unavailable", "Segment not found.", 404)
         before = {"started_at": current["started_at"], "ended_at": current.get("ended_at")}
+        others = [seg for seg in effective["segments"] if seg["id"] != segment_id]
+        inside = (effective["started_at"] <= started_at
+                  and (not effective["ended_at"] or ended_at <= effective["ended_at"]))
+        overlaps = any(started_at < (seg.get("ended_at") or seg["started_at"]) and seg["started_at"] < ended_at
+                       for seg in others)
+        if not inside or overlaps:
+            fail("rider_health_correction_out_of_bounds",
+                 "A segment stays inside the session and does not overlap another segment.", 422)
     else:
         before = {"started_at": effective["started_at"], "ended_at": effective["ended_at"]}
+        if any(seg["started_at"] < started_at or (seg.get("ended_at") or seg["started_at"]) > ended_at
+               for seg in effective["segments"]):
+            fail("rider_health_correction_out_of_bounds", "The session must still contain every segment.", 422)
     corrections.append({"id": "rhk_" + uuid.uuid4().hex, "request_id": request_id, **asked, "before": before,
                         "by_user_id": person["id"], "created_at": now()})
     result = await db[SESSIONS].update_one(
@@ -529,19 +548,22 @@ async def report_permissions(db, person, session_id: str, *, reported_at: str,
     session. Appended, never edited. Only the types EquineSync knows, with the three statuses iOS has."""
     if not statuses or set(statuses) - set(DATA_TYPES) or set(statuses.values()) - PERMISSION_STATUSES:
         fail("rider_health_bad_permission_report", "Report granted, denied or not_determined for known types.", 422)
-    await require_consent(db, person["id"], ["workout"])
     session = await own_session(db, person, session_id)
-    reports = list(session.get("source_permissions") or [])
     report = {"reported_at": reported_at, "statuses": dict(sorted(statuses.items()))}
-    if report in reports:
+    if report in (session.get("source_permissions") or []):
         return _project(session)  # exact replay
-    if len(reports) >= MAX_PERMISSION_REPORTS:
-        fail("rider_health_permission_limit", "This session has too many permission reports.", 422)
+    await require_consent(db, person["id"], ["workout"])
+    # One atomic append that leaves updated_at alone, so a report during a ride never makes a segment write or the
+    # close retry (it is not part of what a ride draft's version covers).
     result = await db[SESSIONS].update_one(
-        {"id": session_id, "user_id": person["id"], "updated_at": session["updated_at"]},
-        {"$set": {"source_permissions": reports + [report], "updated_at": now()}})
+        {"id": session_id, "user_id": person["id"], "source_permissions": {"$ne": report},
+         f"source_permissions.{MAX_PERMISSION_REPORTS - 1}": {"$exists": False}},
+        {"$push": {"source_permissions": report}})
     if result.matched_count != 1:
-        fail("rider_health_session_changed", "The session changed. Retry.")
+        fresh = await own_session(db, person, session_id)
+        if report in (fresh.get("source_permissions") or []):
+            return _project(fresh)
+        fail("rider_health_permission_limit", "This session has too many permission reports.", 422)
     return _project(await own_session(db, person, session_id))
 
 
@@ -609,7 +631,7 @@ async def read_readings(db, person, session_id: str) -> Dict[str, Any]:
     session = _project(await own_session(db, person, session_id))
     rows = await db[SAMPLES].find(
         {"user_id": person["id"], "session_id": session_id},
-        {"_id": 0, "segment_id": 1, "data_type": 1, "value": 1, "start_at": 1, "end_at": 1},
+        {"_id": 0, "segment_id": 1, "data_type": 1, "value": 1, "start_at": 1, "end_at": 1, "confidence": 1},
     ).sort([("start_at", 1), ("data_type", 1)]).limit(READINGS_LIMIT + 1).to_list(READINGS_LIMIT + 1)
     truncated = len(rows) > READINGS_LIMIT
     stored = await _stored_counts(db, person["id"], session_id)
@@ -617,7 +639,8 @@ async def read_readings(db, person, session_id: str) -> Dict[str, Any]:
     for row in rows[:READINGS_LIMIT]:
         if row.get("data_type") in SAMPLE_TYPES:
             by_segment.setdefault(row["segment_id"], {}).setdefault(row["data_type"], []).append(
-                {"at": row["start_at"], "end_at": row.get("end_at") or row["start_at"], "value": row["value"]})
+                {"at": row["start_at"], "end_at": row.get("end_at") or row["start_at"], "value": row["value"],
+                 "confidence": row.get("confidence")})
     every: Dict[str, List[Dict[str, Any]]] = {}
     segments = []
     for seg in session["segments"]:
@@ -708,8 +731,11 @@ async def confirm_ride(db, person, session_id: str, *, request_id: str, version:
     draft = await ride_draft(db, person, session_id)
     if draft["version"] != version:
         fail("rider_health_draft_changed", "The ride changed since you read it. Read the draft again.")
+    # A confirmed ride copies figures: only for types whose consent is in force now (a revoked type is left out).
+    in_force = {c["data_type"] for c in await consent_states(db, person["id"]) if c["effective"]}
+    values = {name: f["value"] for name, f in draft["fields"].items() if name not in SAMPLE_TYPES or name in in_force}
     confirmed = {"request_id": request_id, "status": "confirmed_by_rider", "draft_version": version,
-                 "values": {name: f["value"] for name, f in draft["fields"].items()},
+                 "values": values, "left_out": sorted(set(draft["fields"]) & SAMPLE_TYPES - in_force),
                  "corrections_applied": draft["corrections_applied"], "basis": "observation",
                  "proves_ride_occurred": False, "training_record_id": None,
                  "confirmed_by_user_id": person["id"], "confirmed_at": now()}
@@ -755,7 +781,11 @@ async def _delete(db, user_id: str, chosen: List[str]) -> Dict[str, int]:
     if "workout" in chosen:
         return {"samples": (await db[SAMPLES].delete_many({"user_id": user_id})).deleted_count,
                 "sessions": (await db[SESSIONS].delete_many({"user_id": user_id})).deleted_count}
-    return {"samples": (await db[SAMPLES].delete_many({"user_id": user_id, "data_type": {"$in": chosen}})).deleted_count}
+    samples = (await db[SAMPLES].delete_many({"user_id": user_id, "data_type": {"$in": chosen}})).deleted_count
+    # A confirmed ride holds figures summed from these readings: they go with them (FF-48-R005).
+    await db[SESSIONS].update_many({"user_id": user_id, "confirmed_ride": {"$exists": True}},
+                                   {"$unset": {f"confirmed_ride.values.{t}": "" for t in chosen}})
+    return {"samples": samples}
 
 
 async def _has_collections(db) -> bool:
@@ -796,6 +826,8 @@ async def export_for_account(db, user_id: str) -> Optional[Dict[str, Any]]:
     there are none (so exports without rider health are unchanged)."""
     if not await _has_collections(db):
         return None
+    # Rows go out whole ({"_id": 0}). If this ever selects fields or redacts, keep the session's corrections,
+    # source_permissions and confirmed_ride and the sample's confidence (Reliability, 15 Nov 2026).
     out, complete = {}, True
     for name, collection, field, limit in (("consent_events", CONSENT_EVENTS, "subject_user_id", 5000),
                                            ("sessions", SESSIONS, "user_id", 5000),

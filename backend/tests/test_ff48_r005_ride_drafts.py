@@ -28,7 +28,7 @@ async def _ride(h, *, close=True, client_id="client_session_1"):
 
 
 def _correct(h, sid, request_id="correction_0001", target="session", segment_id=None,
-             started_at="2026-10-26T14:02:00+00:00", ended_at="2026-10-26T14:58:00+00:00", reason="Started late"):
+             started_at="2026-10-26T13:59:00+00:00", ended_at="2026-10-26T14:58:00+00:00", reason="Started early"):
     return h.http.post(f"/api/rider-health/sessions/{sid}/corrections", json={
         "request_id": request_id, "target": target, "segment_id": segment_id, "started_at": started_at,
         "ended_at": ended_at, "reason": reason})
@@ -62,9 +62,9 @@ def test_a_correction_keeps_the_recorded_times_and_says_who_when_and_why():
                 session = done.json()["session"]
                 assert (session["started_at"], session["ended_at"]) == (START, END), "the recorded times stay"
                 assert (session["effective"]["started_at"], session["effective"]["ended_at"]) == (
-                    "2026-10-26T14:02:00+00:00", "2026-10-26T14:58:00+00:00")
+                    "2026-10-26T13:59:00+00:00", "2026-10-26T14:58:00+00:00")
                 [c] = session["corrections"]
-                assert c["before"] == {"started_at": START, "ended_at": END} and c["reason"] == "Started late"
+                assert c["before"] == {"started_at": START, "ended_at": END} and c["reason"] == "Started early"
                 assert c["by_user_id"] == ADULT["id"] and c["created_at"] and session["effective"]["corrected"]
                 replay = await _correct(h, sid)
                 assert len(replay.json()["session"]["corrections"]) == 1, "a replay adds nothing"
@@ -159,7 +159,7 @@ def test_the_ride_draft_is_built_from_the_corrected_times_and_names_its_sources(
                 assert got.status_code == 200, got.text
                 draft = got.json()["draft"]
                 f = draft["fields"]
-                assert f["duration_seconds"]["value"] == 56 * 60 and f["duration_seconds"]["provenance"]["corrected"]
+                assert f["duration_seconds"]["value"] == 59 * 60 and f["duration_seconds"]["provenance"]["corrected"]
                 assert f["moving_seconds"]["value"] == (20 + 25) * 60 and f["pauses"]["value"] == 1
                 assert f["heart_rate"]["value"] == {"unit": "count/min", "count": 2, "min": 110, "mean": 125.0,
                                                     "max": 140}
@@ -262,6 +262,135 @@ def test_only_the_rider_with_ride_consent_in_force_may_confirm():
                 revoked = await _confirm(h, sid, version)
                 assert revoked.status_code == 403
                 assert (await h.db[rh.SESSIONS].find_one({"id": sid}, {"_id": 0})).get("confirmed_ride") is None
+    run(go())
+
+
+def test_a_correction_stays_inside_the_session_and_off_the_other_segments():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                for request_id, target, seg, start, end in (
+                        ("bounds_0001", "session", None, "2026-10-26T14:05:00+00:00", END),  # cuts off segment 1
+                        ("bounds_0002", "segment", "segment_0001", START, "2026-10-26T14:35:00+00:00"),  # overlaps 2
+                        ("bounds_0003", "segment", "segment_0002", "2026-10-26T14:30:00+00:00",
+                         "2026-10-26T15:10:00+00:00")):  # past the session's end
+                    r = await _correct(h, sid, request_id, target, seg, start, end)
+                    assert r.status_code == 422, request_id
+                    assert r.json()["detail"]["code"] == "rider_health_correction_out_of_bounds"
+    run(go())
+
+
+def test_a_replay_after_a_revoke_answers_the_original_and_new_writes_are_refused():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                first = await _correct(h, sid)
+                url = f"/api/rider-health/sessions/{sid}/source-permissions"
+                report = {"reported_at": START, "statuses": {"heart_rate": "granted"}}
+                assert (await h.http.post(url, json=report)).status_code == 200
+                await h.grant("workout", action="revoke", version=None)
+                replayed = await _correct(h, sid)
+                assert replayed.status_code == 200
+                assert replayed.json()["session"]["corrections"] == first.json()["session"]["corrections"]
+                assert (await h.http.post(url, json=report)).status_code == 200, "a replay answers as before"
+                new = await h.http.post(url, json={"reported_at": END, "statuses": {"heart_rate": "denied"}})
+                assert new.status_code == 403 and new.json()["detail"]["code"] == "rider_health_consent_required"
+    run(go())
+
+
+def test_a_minor_or_an_inactive_account_cannot_make_the_new_writes():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                for change in ({"minor_status": "minor_13_to_17", "birthdate": "2012-01-01"},
+                               {"account_status": "suspended"}):
+                    await h.db.users.update_one({"id": ADULT["id"]}, {"$set": change})
+                    assert (await _correct(h, sid, "minor_0001")).status_code == 403
+                    perm = await h.http.post(f"/api/rider-health/sessions/{sid}/source-permissions",
+                                             json={"reported_at": END, "statuses": {"heart_rate": "granted"}})
+                    assert perm.status_code == 403
+                    assert (await _confirm(h, sid, version, "minor_conf_01")).status_code == 403
+                    await h.db.users.update_one({"id": ADULT["id"]}, {
+                        "$set": {"minor_status": "adult", "birthdate": ADULT["birthdate"]},
+                        "$unset": {"account_status": ""}})
+                stored = await h.db[rh.SESSIONS].find_one({"id": sid}, {"_id": 0})
+                assert not stored.get("corrections") and not stored.get("confirmed_ride")
+    run(go())
+
+
+def test_a_permission_report_during_a_ride_never_makes_a_segment_write_retry():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h, close=False)
+                before = (await h.db[rh.SESSIONS].find_one({"id": sid}))["updated_at"]
+                await h.http.post(f"/api/rider-health/sessions/{sid}/source-permissions",
+                                  json={"reported_at": START, "statuses": {"heart_rate": "granted"}})
+                assert (await h.db[rh.SESSIONS].find_one({"id": sid}))["updated_at"] == before
+                seg = await h.segment(sid, "segment_0003", "2026-10-26T14:56:00+00:00")
+                assert seg.status_code == 200
+    run(go())
+
+
+def test_deleting_one_reading_type_takes_it_out_of_a_confirmed_ride_too():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                await _confirm(h, sid, version)
+                r = await h.http.post("/api/rider-health/data/delete",
+                                      json={"request_id": "delete_hr_0001", "data_types": ["heart_rate"]})
+                assert r.status_code == 200, r.text
+                values = (await h.db[rh.SESSIONS].find_one({"id": sid}))["confirmed_ride"]["values"]
+                assert "heart_rate" not in values and "active_energy" in values
+                export = await rh.export_for_account(h.db, ADULT["id"])
+                assert "heart_rate" not in export["sessions"][0]["confirmed_ride"]["values"]
+    run(go())
+
+
+def test_a_confirmation_leaves_out_a_type_whose_consent_was_revoked():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                await h.grant("heart_rate", action="revoke", version=None)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                ride = (await _confirm(h, sid, version)).json()["confirmed_ride"]
+                assert "heart_rate" not in ride["values"] and ride["left_out"] == ["heart_rate"]
+                assert "active_energy" in ride["values"]
+    run(go())
+
+
+def test_a_correction_after_confirming_marks_the_confirmed_ride_out_of_date():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                await _confirm(h, sid, version)
+                got = (await h.http.get(f"/api/rider-health/sessions/{sid}")).json()["session"]
+                assert got["confirmed_ride_out_of_date"] is False
+                later = (await _correct(h, sid)).json()["session"]
+                assert later["confirmed_ride_out_of_date"] is True
+    run(go())
+
+
+def test_a_resend_with_a_different_confidence_is_a_conflict_not_a_duplicate():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                again = await h.samples(sid, "segment_0001", [
+                    {**hr("hk_en_0001", 50, "2026-10-26T14:06:00+00:00", "active_energy", "kcal"), "confidence": 0.3}])
+                assert again.json()["duplicates"] == 0 and again.json()["conflicts"] == ["hk_en_0001"]
+                readings = (await h.http.get(f"/api/rider-health/sessions/{sid}/readings")).json()
+                energy = readings["session"]["segments"][0]["readings"]["active_energy"]
+                assert energy[0]["confidence"] == 0.8, "shown with the reading, never overwritten"
     run(go())
 
 
