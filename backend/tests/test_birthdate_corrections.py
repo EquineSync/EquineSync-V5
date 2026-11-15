@@ -224,6 +224,23 @@ def test_a_guardian_who_may_not_be_told_is_not(on, case):
     run_db(check)
 
 
+def test_a_guardian_withheld_for_one_linked_profile_is_told_through_no_other(on):
+    """The account links two profiles the guardian stands for; a protected report withholds them on one. They are one
+    person's profiles, so the guardian is told through neither (guardians_for_profile_ids, CodeRabbit on #1504)."""
+    async def check(db):
+        await _seed(db)
+        await db.student_profiles.insert_one({"id": "stu-2", "barn_id": "barn-1", "linked_user_id": "kid-1",
+                                              "status": "lesson_ready", "display_name": "Sam Rider"})
+        await db.guardian_links.insert_one({**_link("gl-3", "par-1"), "student_profile_id": "stu-2"})
+        await db.safeguarding_reports.insert_one({"id": "rep-1", "student_profile_id": "stu-1", "about_user_id": "par-1",
+                                                  "guardian_notice_exception": True, "status": "open"})
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
+        assert resp.status_code == 200, resp.text
+        told = {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)}
+        assert told == {"kid-1"}
+    run_db(check)
+
+
 def test_with_the_minor_sender_policy_on_the_holders_notice_goes_through_its_routing(on, monkeypatch):
     from core import in_app_notices, minor_sender_policy
     monkeypatch.setattr(minor_sender_policy, "in_effect", lambda: True)

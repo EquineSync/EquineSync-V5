@@ -225,18 +225,22 @@ async def guardians_who_may_be_told(db, target: Dict[str, Any]) -> List[str]:
 
 async def guardians_for_profile_ids(db, profile_ids: List[str], *, exclude: str = "") -> List[str]:
     """The guardians who stand for these student profiles, each checked as guardians_who_may_be_told checks them (also
-    used by core/barn_age_corrections for a rider record)."""
+    used by core/barn_age_corrections for a rider record). The profiles are one person's, so a guardian withheld for ANY
+    of them (an open protected report, HLF-115) is told through none: checked per profile, a guardian withheld for one
+    could be told through another (CodeRabbit on #1504). A failed withholding read raises, so nobody is told."""
     from core.care_item_instructions import guardian_stands_for_minor
     from core.minor_communication import without_terminated_principals
     from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION
     from core.safeguarding import guardian_notice_exceptions
     uid = exclude
     out: List[str] = []
+    withheld: set = set()
+    for profile_id in profile_ids:
+        withheld |= set(await guardian_notice_exceptions(db, profile_id))
     for profile_id in profile_ids:
         links = await db[GUARDIAN_LINK_COLLECTION].find(
             {"student_profile_id": profile_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 0, "guardian_user_id": 1}).to_list(50)
         candidates = sorted({str(l["guardian_user_id"]) for l in links if l.get("guardian_user_id")} - {uid})
-        withheld = await guardian_notice_exceptions(db, profile_id)
         for guardian_id in await without_terminated_principals(db, candidates):
             if guardian_id in withheld or guardian_id in out:
                 continue

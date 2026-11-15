@@ -1,10 +1,15 @@
 """routes/birthdate_corrections.py — correcting a recorded date of birth (lead, 9 Nov 2026). See
 core/birthdate_corrections.py.
 
-404 unless IDENTITY_FEATURES names birthdate_required. EquineSync's platform admins (super_admin, platform_admin,
-support_admin), on a privileged session with a fresh step-up, which is checked before any read.
+EquineSync's platform admins (super_admin, platform_admin, support_admin), on a privileged session with a fresh
+step-up, which is checked before any read.
 
-  POST /admin/identity/birthdate-corrections/{user_id}   {birthdate (YYYY-MM-DD), reason, evidence_note?}
+  POST /admin/identity/birthdate-corrections/{user_id}            an account's own date; 404 unless IDENTITY_FEATURES
+                                                                  names birthdate_required
+  POST /admin/identity/birthdate-corrections/riders/{rider_id}    a barn's rider record (founder 23-1: the changes the
+                                                                  barn may not make are support's); unswitched, since
+                                                                  the barn's refusal sends them here today
+  Both take {birthdate (YYYY-MM-DD), reason, evidence_note?}.
 """
 from __future__ import annotations
 
@@ -40,7 +45,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         target = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
         corrections.refuse_target(user, target)
         if await corrections.barn_record_holds_age(db, target):
-            raise HTTPException(409, "A barn record holds this person's age. The barn corrects it from the rider's record.")
+            raise HTTPException(409, "A barn record holds this person's age. Correct it on the rider's record (the barn, "
+                                     "or support for a change the barn may not make).")
         change = corrections.plan(target, birthdate=body.birthdate, reason=body.reason, evidence_note=body.evidence_note)
         guardians_before = await corrections.guardians_who_may_be_told(db, target)
         # The intent row (old and new date, who, why, any evidence) is required before anything changes; the
@@ -67,5 +73,45 @@ def build_router(*, db, get_current_user) -> APIRouter:
         told = await corrections.tell(db, target, change, guardians_before=guardians_before)
         return {"ok": True, "user_id": user_id, "birthdate": change["birthdate"], "minor_status": change["minor_status"],
                 "notified": told, "adulthood": came_of_age}
+
+    @router.post(BASE + "/riders/{rider_id}")
+    async def correct_rider_birthdate(rider_id: str, body: CorrectionIn, request: Request,
+                                      user=Depends(get_current_user)):
+        """A barn's rider record (core/barn_age_corrections). The lead's rules for the account route: a reason; a
+        written evidence note for a change the barn may not make (a looser band, or the next birthday boundary brought
+        within a year, judged from the band the app reads now); a required audit row before the change; and every
+        guardian who may be told is told. The record's linked profile and account keep their own age: where they
+        differ, the age readers keep the stricter (support corrects an account on the route above)."""
+        require_platform_role(user, *corrections.CORRECTION_ROLES)
+        privileged_session.enforce_step_up(user)
+        from core import barn_age_corrections as rider_ages
+        rider = await db.riders.find_one({"id": rider_id}, {"_id": 0})
+        if not rider:
+            raise HTTPException(404, "Rider not found")
+        await rider_ages.refuse_support_target(db, user, rider)
+        before = await rider_ages.before_for(db, rider)
+        change = rider_ages.support_plan(rider, before, birthdate=body.birthdate, reason=body.reason,
+                                         evidence_note=body.evidence_note)
+        guardians_before = await rider_ages.guardians_for_rider(db, rider)
+        async with audit.required_action(
+                action=rider_ages.SUPPORT_AUDIT_ACTION, user=user, request=request, resource_type="rider",
+                resource_id=rider_id,
+                metadata={"barn_id": rider.get("barn_id"), "old_age": rider.get("age"),
+                          "old_birthdate": rider.get("birthdate"), "old_minor_status": before.band,
+                          "new_birthdate": change["update"]["birthdate"], "new_minor_status": change["minor_status"],
+                          "reason": change["reason"], "evidence_note": change["evidence_note"],
+                          "loosens": change["loosens"],
+                          "account_unlinked": "account_user_id" in change["update"]}) as act:
+            act.effect_started()   # R-420-02: the write can commit even if its acknowledgement is lost
+            if not await rider_ages.apply_support(db, rider, change):
+                act.external_started_at = None   # matched nothing, so nothing was written: a plain refusal
+                raise HTTPException(409, "This rider's record changed meanwhile. Read it again and retry.")
+        notice = await rider_ages.tell_after_support(db, rider, change, before=before,
+                                                     guardians_before=guardians_before, corrected_by=user)
+        from core import hlc_notices
+        from core.minor_communication import _RIDER_USER_FIELDS
+        await hlc_notices.an_age_was_recorded(db, user_ids=[rider.get(field) for field in _RIDER_USER_FIELDS])
+        return {"ok": True, "rider_id": rider_id, "birthdate": change["update"]["birthdate"],
+                "minor_status": change["minor_status"], "notified": notice["told"]}
 
     return router

@@ -207,6 +207,110 @@ async def refuse_if_not_theirs(db, user: Dict[str, Any], rider: Dict[str, Any]) 
         raise HTTPException(403, TRAINER_REFUSED)
 
 
+# The rider row's own fields the checks read; a write is guarded on them (CodeRabbit on #1504), by the barn's route
+# and by support's alike.
+def guarded_fields() -> tuple:
+    from core.minor_communication import _RIDER_USER_FIELDS
+    return ("age", "birthdate", "minor_status", "account_user_id", "trainer_id", "student_profile_id",
+            *(f for f in _RIDER_USER_FIELDS if f != "id"))
+
+
+def write_guard(rider: Dict[str, Any], scope: Dict[str, Any]) -> Dict[str, Any]:
+    """The update filter: ``scope`` (the row's id, and the barn filter for a barn role) plus every guarded field as read
+    (absent stays absent), so a change between the check and the write matches nothing."""
+    return {**scope, **{key: rider[key] if key in rider else {"$exists": False} for key in guarded_fields()}}
+
+
+# --- EquineSync support's correction of a rider record (founder 23-1: "Support only") --------------------------------
+# POST /admin/identity/birthdate-corrections/riders/{rider_id} (routes/birthdate_corrections.py). The barn's refusal
+# sends these to support; the lead's rules for support's own account route apply: platform support roles, a fresh
+# step-up, a reason, a written evidence note for a change the barn may not make, a required audit row before the
+# change, and every guardian who may be told is told.
+
+SUPPORT_AUDIT_ACTION = "rider.age_corrected_by_support"
+MIN_EVIDENCE = 10
+EVIDENCE_MISSING = "A change the barn may not make needs a written note of the evidence seen."
+
+
+async def refuse_support_target(db, caller: Dict[str, Any], rider: Dict[str, Any]) -> None:
+    """As support's account route refuses: a record naming your own account, or a platform account unless you are a
+    super_admin."""
+    from core.minor_communication import _RIDER_USER_FIELDS
+    accounts = {str(rider[f]) for f in (*_RIDER_USER_FIELDS, "account_user_id") if f != "id" and rider.get(f)}
+    if str(caller.get("id") or "") in accounts:
+        raise HTTPException(403, "Another member of EquineSync support corrects a record naming your own account.")
+    if accounts and caller.get("platform_role") != "super_admin" and await db.users.find_one(
+            {"id": {"$in": sorted(accounts)}, "platform_role": {"$nin": [None, ""]}}, {"_id": 1}):
+        raise HTTPException(403, "Only a super admin corrects a record naming a platform account.")
+
+
+def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reason: str,
+                 evidence_note: Optional[str], today: Optional[date] = None) -> Dict[str, Any]:
+    """What support's correction changes, or the refusal (422/409) in words that say what is missing. ``loosens`` is
+    whether the barn would be refused this change (refuse_support_only, from the band the app reads now): such a change
+    needs the evidence note."""
+    import re
+    raw = str(birthdate or "").strip()
+    status = minor_status_from_birthdate(raw, as_of=today) if re.match(r"^\d{4}-\d{2}-\d{2}$", raw) \
+        else MINOR_STATUS_UNKNOWN
+    if status == MINOR_STATUS_UNKNOWN:
+        raise HTTPException(422, "Enter a valid date of birth as YYYY-MM-DD.")
+    cleaned = _clean(reason)[:MAX_TEXT]
+    if len(cleaned) < MIN_REASON:
+        raise HTTPException(422, "Say why the date is being corrected.")
+    if str(rider.get("birthdate") or "").strip()[:10] == raw:
+        raise HTTPException(409, "That is already the date on record.")
+    try:
+        refuse_support_only(before, new_status=status, new_age=None, new_birthdate=raw, today=today)
+        loosens = False
+    except HTTPException:
+        loosens = True
+    evidence = _clean(evidence_note)[:MAX_TEXT]
+    if loosens and len(evidence) < MIN_EVIDENCE:
+        raise HTTPException(422, EVIDENCE_MISSING)
+    update: Dict[str, Any] = {"birthdate": raw, "age": None, "minor_status": status}
+    if status != MINOR_STATUS_ADULT and rider.get("account_user_id"):
+        update["account_user_id"] = None   # a minor is reached through a verified guardian, as the barn's route does
+    return {"update": update, "minor_status": status, "reason": cleaned, "evidence_note": evidence or None,
+            "loosens": loosens}
+
+
+async def apply_support(db, rider: Dict[str, Any], change: Dict[str, Any]) -> bool:
+    """Write only if the row still holds every guarded field as read (no lost update)."""
+    result = await db.riders.update_one(write_guard(rider, {"id": rider["id"]}), {"$set": change["update"]})
+    return result.matched_count == 1
+
+
+async def tell_after_support(db, rider: Dict[str, Any], change: Dict[str, Any], *, before: Before,
+                             guardians_before: List[str], corrected_by: Dict[str, Any]) -> Dict[str, Any]:
+    """When the rider is a minor before or after: every guardian who may be told, before or after the change, gets one
+    notice (no link, the new band, never the old date). A counts-only audit row records it; a failed guardian read is
+    recorded as failed. Awaited, as support's account route does."""
+    from core import audit
+    after_row = {**rider, **change["update"]}
+    if not (is_minor(before.band) or is_minor(change["minor_status"])):
+        return {"guardians": 0, "told": 0}
+    told, failed, after = 0, False, []
+    try:
+        after = await guardians_for_rider(db, after_row)
+    except Exception:   # the guardians read before the change are still told
+        failed = True
+        logger.exception("support's rider age correction: guardians of %s after the change not read", rider.get("id"))
+    guardians = list(dict.fromkeys([*guardians_before, *after]))
+    try:
+        told = await tell_guardians(db, after_row, guardians, new_status=change["minor_status"],
+                                    corrected_by=corrected_by, by_support=True)
+    except Exception:
+        failed = True
+        logger.exception("support's rider age correction: guardians of %s not told", rider.get("id"))
+    if not guardians and not failed:
+        logger.warning("support's rider age correction: rider %s has no guardian to tell", rider.get("id"))
+    counts = {"guardians": len(guardians), "told": told, **({"failed": True} if failed else {})}
+    await audit.record(action=SUPPORT_AUDIT_ACTION + ".notice", user=corrected_by, resource_type="rider",
+                       resource_id=str(rider.get("id")), metadata=counts)
+    return counts
+
+
 _tasks: set = set()
 
 
@@ -244,18 +348,12 @@ async def guardians_for_rider(db, rider: Dict[str, Any]) -> List[str]:
             for pid in await birthdate_corrections.linked_profile_ids(db, {"id": str(rider[field])}):
                 if pid not in profile_ids:
                     profile_ids.append(pid)
-    # A guardian withheld for ANY of these profiles (an open protected report, HLF-115) is told through none of them:
-    # checked per profile alone, a guardian withheld for the rider's own profile could be told through another linked
-    # one (CodeRabbit on #1504). A failed withholding read raises, so nobody is told (fail closed).
-    from core.safeguarding import guardian_notice_exceptions
-    withheld: set = set()
-    for profile_id in profile_ids:
-        withheld |= set(await guardian_notice_exceptions(db, profile_id))
-    return [g for g in await birthdate_corrections.guardians_for_profile_ids(db, profile_ids) if g not in withheld]
+    # A guardian withheld for ANY of these profiles is told through none of them (guardians_for_profile_ids).
+    return await birthdate_corrections.guardians_for_profile_ids(db, profile_ids)
 
 
 async def tell_guardians(db, rider: Dict[str, Any], guardian_ids: List[str], *, new_status: str,
-                         corrected_by: Dict[str, Any]) -> int:
+                         corrected_by: Dict[str, Any], by_support: bool = False) -> int:
     """One in-app notice per guardian (an adult told about their ward), with no link, naming the barn and the new band.
     Best effort: a failed write is logged, never raised (the correction already stands)."""
     from core import in_app_notices
@@ -265,14 +363,20 @@ async def tell_guardians(db, rider: Dict[str, Any], guardian_ids: List[str], *, 
     barn_id = rider.get("barn_id")
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "name": 1}) if barn_id else None
     barn_name = ((barn or {}).get("name") or "").strip() or "The barn"
-    who = barn_name if (corrected_by.get("role") or "") != "trainer" else f"Their trainer at {barn_name}"
-    summary = f"{who} corrected the age on {name}'s rider record."
+    if by_support:
+        who = "EquineSync support"
+    else:
+        who = barn_name if (corrected_by.get("role") or "") != "trainer" else f"Their trainer at {barn_name}"
+    summary = f"{who} corrected the age on {name}'s rider record" + (f" at {barn_name}." if by_support else ".")
     if band:
         summary += f" {name} is now recorded as {band}."
+    if by_support:
+        summary += f" If this is wrong, contact {SUPPORT}."
     told = 0
+    action = SUPPORT_AUDIT_ACTION if by_support else AUDIT_ACTION
     for guardian_id in dict.fromkeys(guardian_ids):
         doc = {"id": uuid.uuid4().hex, "user_id": guardian_id, "event_id": f"rider_age_corrected:{rider.get('id')}",
-               "event_type": AUDIT_ACTION, "category": "account", "title": f"{name}'s age was corrected",
+               "event_type": action, "category": "account", "title": f"{name}'s age was corrected",
                "summary": summary, "task_id": None, "subject_horse_ids": [], "occurred_at": now, "created_at": now,
                "read_at": None, "barn_id": barn_id, "barn_name": barn_name}
         try:
