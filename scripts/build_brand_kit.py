@@ -13,6 +13,9 @@ Writes, from the repository root:
                                The signature's logo, served so an email can link it.
   docs/brand/kit/logo-usage-sheet.{svg,png,pdf}
                                One US Letter page (landscape) summarising docs/brand/README.md.
+  docs/brand/kit/brand-colour-card.{svg,png,pdf}
+                               Every approved colour from docs/brand/brand-colors.json, with
+                               its contrast on white and on Graphite.
   docs/brand/kit/contrast.json Every kit SVG with a logo on it, on the background it carries;
                                scripts/brand_logo_contrast.py gates on it like the logo set.
 
@@ -31,6 +34,7 @@ import argparse
 import io
 import json
 import math
+import re
 import sys
 import time
 from pathlib import Path
@@ -131,7 +135,7 @@ class Kit:
             path.write_text(data)
         else:
             data.save(path, optimize=True)
-        self.written.append(str(path.relative_to(ROOT)))
+        self.written.append(str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path))
 
     def gate(self, rel: str, background: str):
         self.manifest.append({"file": rel, "background": background})
@@ -448,6 +452,125 @@ class Kit:
         self.written.append(str(pdf.relative_to(ROOT)))
 
 
+    # ------------------------------------------------------------------ colour card
+
+    def colour_card(self, title, subtitle, rows, stem, under=KIT,
+                    footer="Ratios are WCAG contrast, rounded down. Source: docs/brand/brand-colors.json."):
+        """One US Letter page (landscape) of colour swatches, written as SVG, 300 dpi PNG and PDF.
+
+        rows: [(heading, kind, items)]. kind "solid": items {name, hex, use}; "gradient":
+        {name, from, to}; "label": {name, fill, text, edge?}; "text": {name, hex, on}.
+        Every word is outlined and checked at 4.5:1 against what it sits on."""
+        from brand_logo_contrast import shown_ratio
+        W, H, M = 1056, 816, 40
+        t = self.tokens
+        ink, muted = t["appText"]["ink"]["hex"], t["appText"]["inkMuted"]["hex"]
+        frost, lavender, white = t["core"]["frost"]["hex"], t["appText"]["lavender"]["hex"], logo.WHITE
+        sidebar = t["gradients"]["sidebar"]
+        hairline = "#E0DCEC"
+        defs, parts, words = [gradient_def("band", sidebar)], [f'<rect width="{W}" height="{H}" fill="{white}"/>'], []
+
+        def write(face, text, size, x, baseline, colour, on, room=None, anchor="start"):
+            for bg in (on if isinstance(on, (list, tuple)) else [on]):
+                self.check_text(colour, bg, f"{stem}: {text[:32]}")
+            width = face.run(text)[1] * size / face.upem
+            if room is not None and width > room:
+                raise ValueError(f"{stem}: {text!r} is {width:.1f} wide, with room for {room:.1f}")
+            words.extend(self.text(face, text, size, x, baseline, colour, anchor)[0])
+
+        def ratio(fg, bg):
+            return shown_ratio(contrast.contrast_ratio(contrast.parse_hex(fg), contrast.parse_hex(bg)))
+
+        parts.append(f'<rect x="0" y="0" width="{W}" height="84" fill="url(#band)"/>')
+        art, _ = self.place("mark", "on-dark", (M, 20, M + 1.664 * 44, 64))
+        parts.append(art)
+        write(self.wordmark, title, 26, M + 92, 52, frost, [sidebar["from"], sidebar["to"]])
+        write(self.body, subtitle, 12, W - M, 52, lavender, [sidebar["from"], sidebar["to"]], anchor="end")
+
+        y = 118
+        for heading, kind, items in rows:
+            write(self.wordmark, heading, 15, M, y, ink, white)
+            y += 12
+            n = len(items)
+            gap = 12
+            if kind in ("solid", "gradient"):
+                sw = min(112 if kind == "solid" else 320, (W - 2 * M - gap * (n - 1)) / n)
+                bh = 52
+                for i, it in enumerate(items):
+                    x = M + i * (sw + gap)
+                    fill = it["hex"] if kind == "solid" else f"url(#g{len(defs)})"
+                    if kind == "gradient":
+                        defs.append(gradient_def(f"g{len(defs)}", {"from": it["from"], "to": it["to"], "angle": 180}))
+                    parts.append(f'<rect x="{x:.2f}" y="{y}" width="{sw:.2f}" height="{bh}" rx="6" fill="{fill}" '
+                                 f'stroke="{hairline}" stroke-width="1"/>')
+                    write(self.label, it["name"], 11, x, y + bh + 15, ink, white, room=sw + gap - 2)
+                    if kind == "solid":
+                        write(self.body, it["hex"], 10.5, x, y + bh + 29, muted, white, room=sw)
+                        write(self.body, f"white {ratio(it['hex'], white)} · graphite {ratio(it['hex'], logo.GRAPHITE)}",
+                              9.5, x, y + bh + 42, muted, white, room=sw + gap - 2)
+                    else:
+                        write(self.body, f"{it['from']} to {it['to']}", 10.5, x, y + bh + 29, muted, white, room=sw)
+                y += bh + 62
+            elif kind == "label":
+                sw = (W - 2 * M - gap * (n - 1)) / n
+                for i, it in enumerate(items):
+                    x = M + i * (sw + gap)
+                    edge = f' stroke="{it["edge"]}" stroke-width="1.5"' if it.get("edge") else ""
+                    parts.append(f'<rect x="{x:.2f}" y="{y}" width="{sw:.2f}" height="28" rx="14" fill="{it["fill"]}"{edge}/>')
+                    parts.append(f'<circle cx="{x + 14:.2f}" cy="{y + 14}" r="4" fill="{it["text"]}"/>')
+                    write(self.label, it["name"], 11.5, x + 24, y + 18.5, it["text"], it["fill"], room=sw - 30)
+                    write(self.body, f"{it['fill']} / {it['text']}", 9.5, x, y + 44, muted, white, room=sw + gap - 2)
+                y += 66
+            elif kind == "text":
+                sw = (W - 2 * M - gap * (n - 1)) / n
+                for i, it in enumerate(items):
+                    x = M + i * (sw + gap)
+                    parts.append(f'<rect x="{x:.2f}" y="{y}" width="{sw:.2f}" height="40" rx="6" fill="{it["on"]}" '
+                                 f'stroke="{hairline}" stroke-width="1"/>')
+                    write(self.label, it["name"], 13, x + 12, y + 25, it["hex"], it["on"], room=sw - 24)
+                    write(self.body, f"{it['hex']} on {it['on']}, {ratio(it['hex'], it['on'])}:1", 9.5, x, y + 56, muted,
+                          white, room=sw + gap - 2)
+                y += 78
+            y += 14
+        if y > H - 20:
+            raise ValueError(f"{stem}: the swatches run to {y:.0f}, past the page")
+        write(self.body, footer, 10, M, H - 18, muted, white)
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" '
+               f'aria-label="{title}"><title>{title}</title><defs>{"".join(defs)}</defs>'
+               + "".join(parts) + logo.path_markup(words) + "</svg>\n")
+        self.save(f"{stem}.svg", svg, under=under)
+        import resvg_py
+        from PIL import Image
+        scale = 300 / 96
+        big = svg.replace(f'width="{W}" height="{H}"', f'width="{round(W * scale)}" height="{round(H * scale)}"', 1)
+        image = Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=big)))).convert("RGB")
+        self.save(f"{stem}.png", image, under=under)
+        pdf = under / f"{stem}.pdf"
+        image.save(pdf, "PDF", resolution=300.0, title=title, creationDate=SHEET_DATE, modDate=SHEET_DATE)
+        self.written.append(str(pdf.relative_to(ROOT) if pdf.is_relative_to(ROOT) else pdf))
+
+    def approved_colours(self):
+        t = self.tokens
+
+        def solids(group):
+            return [{"name": v["name"], "hex": v["hex"]} for v in t[group].values()]
+        logo_colours = [{"name": "Deep lilac (logo)", "hex": t["logo"]["deepLilac"]["hex"]}]
+        app = t["appText"]
+        rows = [
+            ("Core and accent", "solid", solids("core") + solids("accent")),
+            ("Text and status", "solid", solids("text") + solids("semantic") + logo_colours),
+            ("Gradients", "gradient", [dict(v, name=v["name"]) for k, v in t["gradients"].items() if k != "about"]),
+            # Keys, not the guide's "Brass"/"Saddle": new naming must not evoke brass or saddle leather.
+            ("Status labels", "label", [{"name": re.sub(r"(?<!^)([A-Z])", r" \1", k).capitalize(), "fill": v["fill"],
+                                         "text": v["text"], "edge": v.get("edge")} for k, v in t["statusLabels"].items()]),
+            ("Text in the app", "text", [{"name": "ink", "hex": app["ink"]["hex"], "on": logo.WHITE},
+                                         {"name": "inkMuted", "hex": app["inkMuted"]["hex"], "on": logo.WHITE},
+                                         {"name": "clay (warnings)", "hex": app["clay"]["hex"], "on": logo.WHITE},
+                                         {"name": "lavender on navy", "hex": app["lavender"]["hex"], "on": t["core"]["navy"]["hex"]}]),
+        ]
+        self.colour_card("Brand colours", "Every approved colour, from the brand guide", rows, "brand-colour-card")
+
+
 def build(_args) -> int:
     kit = Kit()
     kit.backgrounds()
@@ -455,6 +578,7 @@ def build(_args) -> int:
     kit.banners()
     kit.signature()
     kit.usage_sheet()
+    kit.approved_colours()
     KIT_MANIFEST.write_text(json.dumps({"base": ".", "rows": kit.manifest}, indent=1) + "\n")
     print(f"wrote {len(kit.written)} files and {KIT_MANIFEST.relative_to(ROOT)}")
     lowest = min(kit.pairs, key=lambda p: p[3])
