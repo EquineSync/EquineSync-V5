@@ -476,6 +476,8 @@ def test_a_revoke_after_confirming_keeps_the_figures_until_the_rider_deletes_tha
                 await h.grant("heart_rate", action="revoke", version=None)
                 kept = (await h.db[rh.SESSIONS].find_one({"id": sid}))["confirmed_ride"]["values"]
                 assert "heart_rate" in kept
+                replay = (await _confirm(h, sid, version)).json()["confirmed_ride"]
+                assert "heart_rate" in replay["values"], "a replay of a checked confirmation keeps the figures"
                 export = await rh.export_for_account(h.db, ADULT["id"])
                 assert "heart_rate" in export["sessions"][0]["confirmed_ride"]["values"]
                 await h.http.post("/api/rider-health/data/delete",
@@ -506,15 +508,22 @@ def test_another_rider_cannot_correct_or_report_on_a_session_that_is_not_theirs(
 
 
 def _on_call(monkeypatch, actions):
-    """Wrap rh.consent_states: before returning call N, run actions[N] (an awaitable factory); a factory may raise."""
-    original, calls = rh.consent_states, []
+    """Wrap rh.consent_states: before returning call N, run actions[N] (an awaitable factory); a factory may raise.
+    Calls made by an action itself (a revoke answers with the consent states) are not counted."""
+    original, calls, busy = rh.consent_states, [], []
 
     async def wrapped(db, user_id):
         result = await original(db, user_id)
+        if busy:
+            return result
         calls.append(True)
         action = actions.get(len(calls))
         if action:
-            await action()
+            busy.append(True)
+            try:
+                await action()
+            finally:
+                busy.clear()
         return result
     monkeypatch.setattr(rh, "consent_states", wrapped)
     return lambda: monkeypatch.setattr(rh, "consent_states", original)
@@ -603,6 +612,51 @@ def test_a_type_revoked_before_the_confirmation_is_never_written_even_if_the_rec
                     await _confirm(h, sid, version)
                 stored = (await h.db[rh.SESSIONS].find_one({"id": sid}))["confirmed_ride"]
                 assert "heart_rate" not in stored["values"] and stored["left_out"] == ["heart_rate"]
+    run(go())
+
+
+def test_ride_consent_withdrawn_during_a_confirmation_keeps_nothing_of_it(monkeypatch):
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+
+                async def revoke_rides():
+                    await h.grant("workout", action="revoke", version=None)
+                _on_call(monkeypatch, {2: revoke_rides})
+                refused = await _confirm(h, sid, version)
+                assert refused.status_code == 403
+                assert refused.json()["detail"]["code"] == "rider_health_consent_required"
+                assert (await h.db[rh.SESSIONS].find_one({"id": sid})).get("confirmed_ride") is None
+    run(go())
+
+
+def test_a_replay_finishes_a_recheck_that_failed_after_a_revoke(monkeypatch):
+    # CodeRabbit, 15 Nov 2026: a type revoked just before the write, then the recheck's consent read fails. The
+    # confirmation stays unchecked, so its replay finishes the consent part too.
+    import pytest
+
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+
+                async def revoke_energy():
+                    await h.grant("active_energy", action="revoke", version=None)
+
+                async def crash():
+                    raise RuntimeError("synthetic failure at the recheck")
+                restore = _on_call(monkeypatch, {2: revoke_energy, 3: crash})
+                with pytest.raises(RuntimeError):
+                    await _confirm(h, sid, version)
+                stored = (await h.db[rh.SESSIONS].find_one({"id": sid}))["confirmed_ride"]
+                assert "active_energy" in stored["values"] and stored["consent_checked"] is False
+                restore()
+                ride = (await _confirm(h, sid, version)).json()["confirmed_ride"]
+                assert "active_energy" not in ride["values"] and "active_energy" in ride["left_out"]
+                assert ride["consent_checked"] is True and "heart_rate" in ride["values"]
     run(go())
 
 

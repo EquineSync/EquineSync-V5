@@ -737,10 +737,14 @@ async def confirm_ride(db, person, session_id: str, *, request_id: str, version:
         if prior.get("draft_version") != version:
             fail("rider_health_request_conflict", "This request id was used for a different confirmation.")
         # Exact replay. A failure between the earlier write and its recheck (a database error, a restart) may have
-        # left a deleted type's figures: take those back now. Readings only, not consent: a revoke after confirming
-        # keeps the figures (lead, 15 Nov 2026).
-        await _take_back(db, person, session_id, request_id, sorted(set(prior.get("values") or {}) & SAMPLE_TYPES),
-                         check_consent=False)
+        # left figures the recheck would have taken back. A confirmation whose recheck never finished finishes it
+        # now, consent included. A finished one takes back only deleted readings, never a later revoke: a revoke
+        # after confirming keeps the figures (lead, 15 Nov 2026).
+        copied = sorted(set(prior.get("values") or {}) & SAMPLE_TYPES)
+        if prior.get("consent_checked") is False:
+            await _finish_check(db, person, session_id, request_id, copied)
+        else:
+            await _take_back(db, person, session_id, request_id, copied, still=None)
         return await _stored_confirmation(db, person, session_id)
     await require_consent(db, person["id"], ["workout"])
     draft = await ride_draft(db, person, session_id)
@@ -753,27 +757,41 @@ async def confirm_ride(db, person, session_id: str, *, request_id: str, version:
                  "values": values, "left_out": sorted(set(draft["fields"]) & SAMPLE_TYPES - in_force),
                  "corrections_applied": draft["corrections_applied"], "basis": "observation",
                  "proves_ride_occurred": False, "training_record_id": None,
-                 "confirmed_by_user_id": person["id"], "confirmed_at": now()}
+                 "confirmed_by_user_id": person["id"], "confirmed_at": now(),
+                 "consent_checked": False}  # set once the recheck below has finished
     result = await db[SESSIONS].update_one(
         {"id": session_id, "user_id": person["id"], "updated_at": draft["session_updated_at"]},
         {"$set": {"confirmed_ride": confirmed, "updated_at": now()}})
     if result.matched_count != 1:
         fail("rider_health_draft_changed", "The ride changed since you read it. Read the draft again.")
-    # A deletion or a revoke that landed during the confirmation wins, as in add_samples: a deletion never changes
-    # updated_at, so the guard above cannot see it. Recheck each copied type now and take back any whose consent is
-    # no longer in force or whose readings in this session are gone.
-    await _take_back(db, person, session_id, request_id, sorted(set(values) & SAMPLE_TYPES), check_consent=True)
+    # A deletion or a revoke that landed during the confirmation wins, as in add_samples: neither changes updated_at,
+    # so the guard above cannot see it. Recheck now: ride consent, then each copied type.
+    await _finish_check(db, person, session_id, request_id, sorted(set(values) & SAMPLE_TYPES))
     return await _stored_confirmation(db, person, session_id)
 
 
-async def _take_back(db, person, session_id: str, request_id: str, types: List[str], *, check_consent: bool) -> None:
-    """Unset from this confirmation the copied types whose readings in this session are gone (and, with
-    ``check_consent``, whose consent is no longer in force), recording them in ``left_out``. Pinned to the request
-    id, so a newer confirmation is never touched."""
+async def _finish_check(db, person, session_id: str, request_id: str, copied: List[str]) -> None:
+    """The confirmation's recheck. Ride consent withdrawn since the check before the write: nothing of the
+    confirmation is kept (403). Otherwise each copied type whose consent is no longer in force or whose readings are
+    gone is taken back, and the confirmation is marked checked, so a replay after a failure here finishes the check
+    instead of skipping it."""
+    still = {c["data_type"] for c in await consent_states(db, person["id"]) if c["effective"]}
+    pinned = {"id": session_id, "user_id": person["id"], "confirmed_ride.request_id": request_id}
+    if "workout" not in still:
+        await db[SESSIONS].update_one(pinned, {"$unset": {"confirmed_ride": ""}})
+        fail("rider_health_consent_required", "Ride sharing was turned off while saving. Nothing was kept.", 403)
+    await _take_back(db, person, session_id, request_id, copied, still=still)
+    await db[SESSIONS].update_one(pinned, {"$set": {"confirmed_ride.consent_checked": True}})
+
+
+async def _take_back(db, person, session_id: str, request_id: str, types: List[str], *,
+                     still: Optional[set]) -> None:
+    """Unset from this confirmation the copied types whose readings in this session are gone (and, given ``still``,
+    the types whose consent is in force, any not in it), recording them in ``left_out``. Pinned to the request id, so
+    a newer confirmation is never touched."""
     if not types:
         return
-    still = ({c["data_type"] for c in await consent_states(db, person["id"]) if c["effective"]}
-             if check_consent else set(types))
+    still = set(types) if still is None else still
     gone = [t for t in types if t not in still
             or not await db[SAMPLES].find_one({"user_id": person["id"], "session_id": session_id, "data_type": t},
                                               {"_id": 1})]
