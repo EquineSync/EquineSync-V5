@@ -410,3 +410,17 @@ def test_a_held_queued_dose_with_an_untidy_status_is_still_a_dose_given(client, 
     r = client.post(f"/api/sync-conflicts/{conflict['id']}/resolve", headers=h("mgr_m"), json={"decision": "write_incoming"})
     assert r.status_code == 409, r.text
     assert db.medication_logs.count_documents({}) == 0
+
+
+def test_a_legacy_log_stored_with_an_untidy_given_status_is_already_given(client, on, db):
+    """CodeRabbit on #1509: a held queued dose written on review keeps its status as queued (" Given"). Sending "given"
+    again with a note is the same status, so it records no new dose and is not held."""
+    task(db, "h_comet")
+    _med(db)
+    db.medication_logs.insert_one({"id": "ml_untidy", "barn_id": BARN, "horse_id": "h_comet", "medication_id": "med_l",
+                                   "status": " Given", "scheduled_time": at(minutes=-30), "completed_by": "groom_m",
+                                   "completed_at": at(minutes=-20)})
+    change(client, "h_comet")
+    r = client.patch("/api/medication-logs/ml_untidy", headers=h("groom_m"),
+                     json={"status": "given", "notes": "With feed", "reason": "Add a note"})
+    assert r.status_code == 200, r.text
