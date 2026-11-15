@@ -107,6 +107,8 @@ def test_a_minors_guardian_is_told_with_no_link_and_never_the_old_date(client, i
     _world(db, client)
     done = _put(client, "rider-minor", birthdate=new_birthdate, reason=REASON)
     assert done.status_code == 200, done.text
+    intent = next(r for r in _audit(db, "rider-minor") if r["metadata"]["phase"] == "intent")["metadata"]
+    assert (intent["old_birthdate"], intent["new_birthdate"]) == ("2011-05-01", new_birthdate)   # both dates kept
     [notice] = _told(db, "guardian", expect=1)
     assert notice["title"] == "Minor Rider's age was corrected"
     assert notice["summary"] == f"The barn corrected the age on Minor Rider's rider record. Minor Rider is now recorded as {band}."
