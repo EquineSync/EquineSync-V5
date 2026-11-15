@@ -79,8 +79,11 @@ COLOURWAYS = {
                         text=(logo.PEARL, logo.LAGOON_MIST), wash=logo.MIDNIGHT_ICE),
 }
 # The lockups' own floors as shown (docs/brand/README.md, "Minimum sizes"): the stacked lockup
-# 200px wide cropped tight, where its tagline reaches 14px. The horizontal lockup's floors
-# (323, 226 and 180px) are where its horse reaches its floor, which `put` checks already.
+# 200px wide cropped tight, where its tagline reaches 14px. The horizontal lockup's on-dark and
+# on-light floors (323 and 226px) are where its horse reaches its floor, which `put` checks
+# already; its mono floor (180px) is where the wordmark reaches 24px, which `put` does not
+# check, so nothing here places a mono horizontal lockup through `put` (the banners check
+# their own size).
 LOCKUP_WIDTH_FLOORS = {"lockup-stacked": 200}
 POST_SIZES = ((1080, 1350), (1080, 1080))
 STORY = (1080, 1920)
