@@ -34,12 +34,15 @@ def _title(waiting: int) -> str:
 
 def _summary(waiting: int, overdue: int) -> str:
     if not overdue:
-        return "None is overdue yet. A check is overdue after 3 working days."
-    return (f"{overdue} of them {'is' if overdue == 1 else 'are'} overdue: waiting more than 3 working days.")
+        return ("It isn't overdue yet." if waiting == 1 else "None is overdue yet.") + \
+            " A check is overdue after 3 working days."
+    if waiting == 1:
+        return "It is overdue: waiting more than 3 working days."
+    return f"{overdue} of them {'is' if overdue == 1 else 'are'} overdue: waiting more than 3 working days."
 
 
 async def counts(db, now: datetime) -> Dict[str, int]:
-    rows = await db[pc.COLLECTION].find({"status": pc.PENDING_REVIEW}, {"_id": 0, "created_at": 1,
+    rows = await db[pc.COLLECTION].find({"status": pc.PENDING_REVIEW}, {"_id": 0, "status": 1, "created_at": 1,
                                                                        "waiting_since": 1}).to_list(5000)
     overdue = sum(1 for r in rows if pc.queue_age(r, now)["overdue"])
     return {"waiting": len(rows), "overdue": overdue}
@@ -55,7 +58,8 @@ async def run_tick(db, *, now: Optional[datetime] = None) -> Dict[str, Any]:
         return {"skipped": "empty", "sent": 0, **found}
     day = current.astimezone(ZoneInfo(DEFAULT_TIMEZONE)).date().isoformat()
     deciders = await db.users.find({"platform_role": {"$in": list(pc.DECIDER_ROLES)},
-                                    "account_status": {"$nin": ["disabled", "deleted", "suspended"]}},
+                                    "account_status": {"$nin": ["disabled", "deleted", "suspended", "closed", "inactive"]},
+                                    "disabled": {"$ne": True}},
                                    {"_id": 0, "id": 1}).to_list(500)
     from core import in_app_notices
     sent = 0

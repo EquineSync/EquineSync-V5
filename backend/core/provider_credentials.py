@@ -225,14 +225,26 @@ def new_credential(*, provider: Dict[str, Any], kind: str, credential_label: str
 OVERDUE_WORKING_DAYS = 3
 
 
+def waiting_instant(row: Dict[str, Any]) -> Optional[datetime]:
+    """When a claim went (back) to waiting, or None when the stored value can't be read: a bad value never breaks the
+    queue or the daily notice (as ``effective_status`` guards its own read)."""
+    value = row.get("waiting_since") or row.get("created_at")
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    try:
+        return parse_instant(value)
+    except (ValueError, TypeError):
+        return None
+
+
 def queue_age(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     """How long a pending claim has waited for review: since ``waiting_since`` (set when it goes back to waiting) or its
     ``created_at``, in working days. Nothing for a claim that isn't waiting."""
     from core import working_days
-    if row.get("status") not in (None, PENDING_REVIEW):
+    if row.get("status") != PENDING_REVIEW:
         return {"waiting_since": None, "working_days_waiting": None, "overdue": False}
     since = row.get("waiting_since") or row.get("created_at")
-    start, current = parse_instant(since), now or now_utc()
+    start, current = waiting_instant(row), now or now_utc()
     return {"waiting_since": since,
             "working_days_waiting": working_days.working_days_between(start, current) if start else None,
             "overdue": bool(start) and working_days.is_overdue(start, current, OVERDUE_WORKING_DAYS)}

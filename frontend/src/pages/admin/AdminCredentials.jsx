@@ -306,7 +306,8 @@ export default function AdminCredentials() {
                     {row.working_days_waiting != null && (
                       <span className="block text-[11.5px] text-equinesync-graphite/75" data-testid={`admin-credential-age-${row.id}`}>
                         {row.overdue && <span className="font-semibold text-equinesync-graphite">Overdue · </span>}
-                        Waiting {row.working_days_waiting} working day{row.working_days_waiting === 1 ? "" : "s"}
+                        {row.working_days_waiting === 0 ? "Waiting less than a working day"
+                          : `Waiting ${row.working_days_waiting} working day${row.working_days_waiting === 1 ? "" : "s"}`}
                       </span>
                     )}
                   </span>

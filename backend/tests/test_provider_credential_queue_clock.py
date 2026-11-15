@@ -47,8 +47,14 @@ def test_days_turn_at_midnight_in_new_york_not_utc():
 
 
 def test_a_clock_change_does_not_shorten_a_day():
-    # US clocks went back on Sunday 1 Nov 2026; Friday 30 Oct to Friday 6 Nov is five working days exactly.
-    assert wd.working_days_between(ny(2026, 10, 30, 9, 0), ny(2026, 11, 6, 9, 0)) == 5
+    """US clocks only change on a Sunday, which never counts, so the rule is shown in a zone whose clocks changed on a
+    weekday: Tehran went forward at midnight on Monday 22 Mar 2021 (a 23-hour day). Counted in wall-clock time, that
+    Monday is a full working day."""
+    tehran = ZoneInfo("Asia/Tehran")
+    start, end = datetime(2021, 3, 22, 0, 0, tzinfo=tehran), datetime(2021, 3, 23, 0, 0, tzinfo=tehran)
+    utc = timezone.utc
+    assert (end.astimezone(utc) - start.astimezone(utc)).total_seconds() == 23 * 60 * 60   # an hour short in real time
+    assert wd.working_seconds_between(start, end, tz="Asia/Tehran") == 24 * 60 * 60
 
 
 def test_a_naive_time_is_read_as_utc():
@@ -103,6 +109,23 @@ def test_the_queue_orders_by_when_each_claim_went_back_to_waiting(client, isolat
     items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
     assert [r["id"] for r in items] == [later, early]
     assert items[1]["working_days_waiting"] == 0 and items[1]["overdue"] is False
+
+
+def test_an_unreadable_waiting_time_never_breaks_the_queue_or_the_notice(client, isolated_app_database, monkeypatch,
+                                                                         step_ups):
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    good = tpc.claim(client).json()["id"]
+    bad = tpc.claim(client, body={**tpc.CLAIM, "license_number": "SYN-0002"}).json()["id"]
+    db.provider_credentials.update_one({"id": bad}, {"$set": {"waiting_since": "not a time"}})
+    got = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H())
+    assert got.status_code == 200, got.text
+    items = got.json()["items"]
+    assert [r["id"] for r in items] == [good, bad]                     # sorted last
+    assert items[1]["working_days_waiting"] is None and items[1]["overdue"] is False
+    db.provider_credentials.update_one({"id": bad}, {"$set": {"waiting_since": datetime(2026, 11, 2, 9, 0)}})
+    assert client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).status_code == 200   # a stored datetime
+    assert _tick(datetime.now(timezone.utc))["waiting"] == 2
 
 
 def test_a_decided_claim_has_no_age(client, isolated_app_database, monkeypatch, step_ups):
@@ -165,6 +188,20 @@ def test_each_decider_is_told_once_a_day_and_support_admins_are_not(isolated_app
     assert _tick(monday + timedelta(hours=5))["sent"] == 0              # later the same day: nothing new
     assert _tick(monday + timedelta(days=1))["sent"] == 2              # the next day: once more each
     assert len(_notices(db)) == 4
+
+
+def test_a_disabled_decider_is_not_told_and_one_claim_reads_in_the_singular(isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = isolated_app_database
+    _admins(db)
+    db.users.update_one({"id": "q-super"}, {"$set": {"disabled": True}})
+    db.provider_credentials.insert_one({"id": "q-c1", "status": "pending_review",
+                                        "created_at": ny(2026, 11, 9, 9, 0).isoformat()})
+    assert _tick(ny(2026, 11, 16, 9, 0))["sent"] == 1
+    assert _notices(db) == ["q-platform"]
+    note = db.notifications.find_one({"user_id": "q-platform", "event_type": qn.EVENT_TYPE})
+    assert note["title"] == "1 provider credential waiting for review"
+    assert note["summary"] == "It is overdue: waiting more than 3 working days."
 
 
 def test_a_failed_notice_frees_the_day_so_the_next_tick_tries_again(isolated_app_database, monkeypatch):
