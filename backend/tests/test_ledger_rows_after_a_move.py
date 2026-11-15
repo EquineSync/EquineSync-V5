@@ -23,7 +23,7 @@ ACCESS = "/api/horses/h-bella/ledger-access"
 # The horse's new barn and its manager; barn-1 is the barn it left.
 NEW_MANAGER = {"id": "mgr-5", "role": "barn_manager", "barn_id": "barn-5", "email": "m5@x.test", "full_name": "Nell"}
 LIVE_STUB = {"id", "status", "category", "category_label", "redactions", "redacted_fields", "starts_at", "ends_at",
-             "in_effect", "grantee", "written_elsewhere"}
+             "in_effect", "grantee", "granted_by_me", "written_elsewhere"}
 ENDED_STUB = {"kind", "status", "created_at", "starts_at", "ends_at", "revoked_at", "written_elsewhere"}
 REMOVAL_STUB = {"kind", "status", "created_at", "approved_at", "effective_at", "cancelled_at", "undone_at",
                 "written_elsewhere"}
@@ -72,6 +72,7 @@ def test_the_new_barn_reads_the_old_barns_rows_as_stubs():
     assert set(live) == LIVE_STUB
     assert live["grantee"] == {"full_name": "Vic"} and live["status"] == "active" and live["category"] == "provider"
     assert live["redactions"] == ["billing_identity"] and live["in_effect"] is True and live["written_elsewhere"] is True
+    assert live["granted_by_me"] is False
     (ended,) = [i for i in body["items"] if i.get("status") == "revoked"]
     assert set(ended) == ENDED_STUB and ended["kind"] == "ledger_grant" and ended["revoked_at"]
     (gone,) = body["custodian_removals"]
@@ -226,3 +227,34 @@ def test_a_grant_past_its_end_reads_as_ended_in_the_listing_and_the_editor_revie
     assert {"grant_type": "ledger_view", "status": "expired", "created_at": row["created_at"],
             "written_elsewhere": True} in grants
     assert live_id not in _strings(review)
+
+
+def test_a_trainer_who_moved_with_the_horse_can_still_end_a_grant_they_gave_at_the_old_barn():
+    """CodeRabbit on #1483: the live stub says whether this reader gave the grant (a boolean about the reader, naming
+    nobody), so the panel offers End to the trainer who gave it, as revoking allows."""
+    db = _db()
+    made = _grant(db, TRAINER, user_id="vet-1")
+    assert made.status_code == 200, made.text
+    gid = made.json()["grant"]["id"]
+    _horse(db)["barn_id"] = "barn-5"                                  # the horse moves, and its trainer with it
+    next(u for u in db.users.rows if u["id"] == "trainer-1")["barn_id"] = "barn-5"
+    moved = {**TRAINER, "barn_id": "barn-5"}
+    (item,) = _list(db, moved)["items"]
+    assert set(item) == LIVE_STUB and item["granted_by_me"] is True and item["written_elsewhere"] is True
+    assert _client(db, moved).post(f"{ACCESS}/{gid}/revoke", json={"reason": "Done"}).status_code == 200
+
+
+def test_another_barns_pending_invite_names_no_address_in_relationships():
+    """CodeRabbit on #1483: a pending grant to someone not yet signed up reads by name alone, as the listing does: no
+    masked address from another barn."""
+    db = _db()
+    db.users.rows.append(dict(NEW_MANAGER))
+    invited = _grant(db, MANAGER, email="newvet@private-practice.test")
+    assert invited.status_code == 200, invited.text
+    _horse(db)["barn_id"] = "barn-5"
+    items = _client(db, NEW_MANAGER).get("/api/horses/h-bella/relationships").json()["items"]
+    entry = next(i for i in items if i["source_record"] == f"grant:{invited.json()['grant']['id']}")
+    assert "invited_as" not in entry["person"] and entry["status"] == "pending"
+    assert not any("private-practice.test" in w for w in _strings(items))
+    owner_items = _client(db, OWNER).get("/api/horses/h-bella/relationships").json()["items"]
+    assert any(i["person"].get("invited_as") == "n…@private-practice.test" for i in owner_items)
