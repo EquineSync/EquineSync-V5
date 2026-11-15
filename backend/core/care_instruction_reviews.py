@@ -37,8 +37,9 @@ to review the new version, one need per worker per version (lead rulings of
   done until they review it (``require_reviewed``, 409
   ``instruction_review_required``); recording a task not done, refused or as
   an issue stays open to them. A routine need never blocks. The block lifts
-  when that worker reviews, or when their need closes as ``unassigned``;
-  nobody else's review lifts it. A routine change that supersedes an urgent
+  when that worker reviews; an urgent change follows them for the whole stay
+  (the lead, 15 Nov 2026), so their need closing as ``unassigned`` no longer
+  lifts it; nobody else's review lifts it. A routine change that supersedes an urgent
   one the worker had not reviewed keeps the worker's new need urgent
   (``urgent_carried``): the newest version still contains the urgent change
   they have not read.
@@ -440,42 +441,51 @@ def _needs_this_stay(horse: Mapping[str, Any]) -> Dict[str, Any]:
 
 async def _unread_urgent(db, horse: Mapping[str, Any], version: int, *, below: bool = False,
                          session=None) -> Dict[str, Optional[str]]:
-    """{worker: when the urgency began}: workers with an urgent need on this horse in its current stay, up to
+    """{worker: when the urgency began}, from ``_unread_urgent_needs``: the earliest urgency of each worker's unread
+    urgent needs. The one predicate for "this worker has an urgent change they have not read": the carry
+    (``_carriers``), the hold (``require_reviewed``), the review (``review``) and the merge's tick
+    (``urgent_change_held``) all read it."""
+    out: Dict[str, Optional[str]] = {}
+    for u in await _unread_urgent_needs(db, horse, version, below=below, session=session):
+        since, prior = u.get("urgent_since"), out.get(u["worker_id"])
+        out[u["worker_id"]] = min(x for x in (since, prior) if x) if (since or prior) else None
+    return out
+
+
+async def _unread_urgent_needs(db, horse: Mapping[str, Any], version: int, *, below: bool = False,
+                               worker_id: Optional[str] = None, session=None) -> List[Dict[str, Any]]:
+    """The urgent needs on this horse in its current stay, up to
     ``version`` (below it, with ``below``), that they have reviewed neither at its version nor at any later one: open
     (not yet superseded: record_change's supersede is not transactional, and after_write never raises), superseded, or
     closed as unassigned while they were off the work (the lead, 15 Nov 2026: an urgent change follows the worker for
     the whole stay, whether or not anyone read the horse meanwhile; _supersede_stale supersedes open needs only, so an
-    unassigned one is never superseded). Reads only. The one predicate for "this worker has an urgent change
-    they have not read": the carry (``_carriers``) and the merge's tick (``urgent_change_held``) both read it."""
+    unassigned one is never superseded), each row {worker_id, version, urgent_since}; one worker's with
+    ``worker_id``. Reads only."""
     stay = _needs_this_stay(horse)
     urgent = await db[REVIEWS].find(
         {**stay, "status": {"$in": [OPEN, SUPERSEDED, UNASSIGNED]}, "urgent": True,
-         "version": {"$lt" if below else "$lte": version}},
+         "version": {"$lt" if below else "$lte": version}, **({"worker_id": worker_id} if worker_id else {})},
         {"_id": 0, "worker_id": 1, "version": 1, "urgent_since": 1}, session=session).to_list(None)
     if not urgent:
-        return {}
+        return []
     reviewed: Dict[str, int] = {}
     for r in await db[REVIEWS].find(
             {**stay, "status": REVIEWED, "worker_id": {"$in": sorted({u["worker_id"] for u in urgent})}},
             {"_id": 0, "worker_id": 1, "version": 1}, session=session).to_list(None):
         reviewed[r["worker_id"]] = max(reviewed.get(r["worker_id"], 0), r["version"])
-    out: Dict[str, Optional[str]] = {}
-    for u in urgent:
-        if reviewed.get(u["worker_id"], 0) >= u["version"]:
-            continue
-        since, prior = u.get("urgent_since"), out.get(u["worker_id"])
-        out[u["worker_id"]] = min(x for x in (since, prior) if x) if (since or prior) else None
-    if not out:
-        return out
+    unread = [u for u in urgent if reviewed.get(u["worker_id"], 0) < u["version"]]
+    if not unread:
+        return []
     # Only while the worker is current staff of the horse's barn, by affected_workers' own rule (_current_people,
     # then never a custodian the owner removed): someone who left, was suspended or removed is never brought back to
     # be held, so they keep no merge asking (the lead, 15 Nov 2026). Someone merely off the horse's work still counts,
     # and someone who rejoins counts again: the rows stay, this only reads. Read at the caller's snapshot; a failed
     # read raises, and the hold stands.
     from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
-    staff = set(await _current_people(db, horse["barn_id"], sorted(out), STAFF_ASSIGNMENT_TARGET_ROLES, session=session))
+    staff = set(await _current_people(db, horse["barn_id"], sorted({u["worker_id"] for u in unread}),
+                                      STAFF_ASSIGNMENT_TARGET_ROLES, session=session))
     removed = _removed(horse)
-    return {uid: since for uid, since in out.items() if uid in staff and uid not in removed}
+    return [u for u in unread if u["worker_id"] in staff and u["worker_id"] not in removed]
 
 
 async def _unread_urgent_workers(db, horse: Mapping[str, Any], version: int, session=None) -> List[str]:
@@ -543,7 +553,7 @@ async def _supersede_stale(db, horse: Mapping[str, Any], version: int, at: str) 
 
 async def _carriers(db, horse: Mapping[str, Any], version: int) -> Dict[str, Optional[str]]:
     """Workers with an urgent change below ``version`` they have not read, with when that urgency began: every
-    superseded (or not yet superseded) urgent need of theirs in the stay that they reviewed neither at its version nor
+    open, superseded or unassigned urgent need of theirs in the stay that they reviewed neither at its version nor
     later, not only one superseded by ``version`` itself. So a worker off the horse's work for the whole of an
     intermediate version keeps the carry (the lead, 13 Nov 2026). The one predicate the merge's urgent_change_held
     reads too (``_unread_urgent``), so the two never drift."""
@@ -742,13 +752,22 @@ def _change_view(change: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]
 
 async def _shown_changes(db, horse: Mapping[str, Any], worker_id: str, version: int) -> List[Dict[str, Any]]:
     """What the worker reviews for ``version``: every change after the last version they reviewed on this horse
-    (or after the version before their first need here), up to ``version``, newest first, at most 20."""
+    (or after the version before their first need here), up to ``version``, newest first, at most 20; and always every
+    urgent change this worker is still owed (``_unread_urgent_needs``), however far back: reviewing ``version`` clears
+    them all, so they are always shown and always in the digest (the lead, 15 Nov 2026)."""
     mine_rows = await db[REVIEWS].find({**_scope(horse), "worker_id": worker_id},
                                        {"_id": 0, "version": 1, "status": 1}).to_list(None)
     reviewed = [r["version"] for r in mine_rows if r["status"] == REVIEWED and r["version"] < version]
     since = max(reviewed) if reviewed else min([r["version"] for r in mine_rows] + [version]) - 1
-    return await db[CHANGES].find({**_scope(horse), **_this_stay(horse), "version": {"$gt": since, "$lte": version}},
-                                  {"_id": 0}).sort("version", -1).to_list(20)
+    shown = await db[CHANGES].find({**_scope(horse), **_this_stay(horse), "version": {"$gt": since, "$lte": version}},
+                                   {"_id": 0}).sort("version", -1).to_list(20)
+    owed = {u["version"] for u in await _unread_urgent_needs(db, horse, version, worker_id=worker_id)}
+    missing = sorted(owed - {c["version"] for c in shown})
+    if missing:
+        shown += await db[CHANGES].find({**_scope(horse), **_this_stay(horse), "version": {"$in": missing}},
+                                        {"_id": 0}).to_list(None)
+        shown.sort(key=lambda c: c["version"], reverse=True)
+    return shown
 
 
 async def _my_horse_ids(db, user: Mapping[str, Any], barn_id: str, now: datetime) -> Tuple[List[str], Dict[str, List[str]]]:
@@ -831,7 +850,28 @@ async def review(db, user: Mapping[str, Any], barn_id: str, horse_id: str, versi
     need = {**_scope(horse), "worker_id": user.get("id"), "version": version}
     row = await db[REVIEWS].find_one(need, {"_id": 0})
     if row is None or row["status"] == UNASSIGNED:
-        raise await _nothing_to_review(db, user, horse)
+        # The whole-stay rule (the lead's ruling (b), 15 Nov 2026): a worker still owed an urgent change is held
+        # whatever their need's status, so they may review it here with no open need, or the hold could never clear.
+        uid = user.get("id")
+        owed = await _unread_urgent(db, horse, version)
+        if uid not in owed:
+            raise await _nothing_to_review(db, user, horse)
+        if row is None:
+            try:
+                await db[REVIEWS].insert_one({
+                    "id": _need_id(current["id"], uid), **_scope(horse), "worker_id": uid, "version": version,
+                    "change_id": current["id"], "status": OPEN, "urgent": True, "urgent_carried": True,
+                    "urgent_since": owed[uid], "opened_at": now.isoformat(), "closed_at": None, "reviewed_at": None,
+                    "review_digest": None, "superseded_by_version": None})
+            except DuplicateKeyError:
+                pass   # another request opened it
+        else:
+            await db[REVIEWS].update_one({**need, "id": row["id"], "status": UNASSIGNED},
+                                         {"$set": {"status": OPEN, "closed_at": None, "reopened_at": now.isoformat()},
+                                          "$unset": {"closed_reason": ""}})
+        row = await db[REVIEWS].find_one(need, {"_id": 0}) or {}
+        if row.get("status") == UNASSIGNED:   # closed again meanwhile: the hold stands, ask them to try again
+            raise await _nothing_to_review(db, user, horse)
     if row["status"] == REVIEWED:
         return {"replayed": True, "review": row}
     if row["status"] == SUPERSEDED:
@@ -885,11 +925,22 @@ async def require_reviewed(db, user: Mapping[str, Any], barn_id: str, horse_ids:
     await _ensure_indexes(db)
     horses = await db.horses.find({"id": {"$in": ids}, "barn_id": barn_id}, _HORSE_FIELDS).to_list(None)
     now = _now()
+    current: Dict[str, int] = {}
     for horse in horses:
-        await settle(db, horse, now)
+        change = await settle(db, horse, now)
+        if change:
+            current[horse["id"]] = change["version"]
     held = await db[REVIEWS].find({"worker_id": user["id"], "barn_id": barn_id, "horse_id": {"$in": ids},
                                    "status": OPEN, "urgent": True},
                                   {"_id": 0, "horse_id": 1, "version": 1, "urgent_since": 1}).to_list(None)
+    # The whole-stay rule (the lead's ruling (b), 15 Nov 2026): held whatever their need's status. A worker whose only
+    # task here is beyond the window, or who has no need for the current version, is still held while
+    # _unread_urgent names them; they review the current version to clear it.
+    for horse in horses:
+        if horse["id"] in current:
+            owed = await _unread_urgent(db, horse, current[horse["id"]])
+            if user["id"] in owed:
+                held.append({"horse_id": horse["id"], "version": current[horse["id"]], "urgent_since": owed[user["id"]]})
     # Work recorded on a device before the urgent change existed (a queued completion syncing late) is the truth
     # about what was done then; it is not held. The device's time counts only when it is plausible for the task:
     # not in the future, and no earlier than an hour before the task's window opened. Otherwise it is held.
@@ -900,7 +951,7 @@ async def require_reviewed(db, user: Mapping[str, Any], barn_id: str, horse_ids:
     held = [r for r in held if not (done_at and _instant(r.get("urgent_since")) and done_at < _instant(r["urgent_since"]))]
     if held:
         raise _refuse(409, "instruction_review_required", HOLD_MESSAGE, horse_ids=sorted({r["horse_id"] for r in held}),
-                      versions={r["horse_id"]: r["version"] for r in held})
+                      versions={r["horse_id"]: current.get(r["horse_id"], r["version"]) for r in held})
 
 
 # ---------------- management's view ----------------
