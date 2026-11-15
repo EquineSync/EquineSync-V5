@@ -610,21 +610,28 @@ async def process_event(db, event: dict) -> tuple[int, dict]:
         except Exception:
             logger.exception("billing_events: the checkout memory of event %s could not be cleared", event_id)
         # A plan now stands on the account: any other session still remembered for it must not be paid into a second
-        # one. The account the plan landed on (after a barn plan's move) and the one the session named. Only for a
+        # one. The account is the one the plan is STORED on now (after a barn plan's move), and only while the plan
+        # is in force there: a session whose plan was cancelled at once (its owner's account was deleted) or filed
+        # elsewhere leaves nothing standing on the account it named (independent review, 15 Nov 2026). Only for a
         # session that sold a plan, and only when the event names its session: that is what tells the others from
         # it. Best effort, as above.
         if completed.get("mode") == "subscription" and completed.get("id"):
             try:
                 from core import checkout_in_flight
-                await checkout_in_flight.expire_others(
-                    db, stripe_client, account_ids=[barn_id, (completed.get("metadata") or {}).get("barn_id")],
-                    keep=completed.get("id"))
+                plan_id = _ref_id(completed.get("subscription"))
+                landed = await db.subscriptions.find_one(
+                    {"stripe_subscription_id": plan_id}, {"_id": 0, "barn_id": 1, "status": 1}) if plan_id else None
+                if landed and str(landed.get("status") or "").strip().lower() in _PLAN_STANDS:
+                    await checkout_in_flight.expire_others(
+                        db, stripe_client, account_ids=[landed.get("barn_id")], keep=completed.get("id"))
             except Exception:
                 logger.exception("billing_events: other checkouts of the account of event %s could not be expired", event_id)
     await _finalize(db, event_id, STATUS_OK, summary=_summary(event_type, *summary_parts), barn_id=barn_id)
     return 200, {"received": True, "handled": True, "type": event_type, "idempotent": False}
 
 
+# The statuses in which a stored Stripe plan is in force (routes.subscriptions._stripe_plan_in_force reads the same).
+_PLAN_STANDS = frozenset({"active", "trialing", "past_due"})
 _SETTLES_BARN_PLAN = frozenset({"checkout.session.completed", "customer.subscription.created",
                                 "customer.subscription.updated"})
 
@@ -1306,7 +1313,9 @@ async def _h_subscription_deleted(db, event):
             "canceled_at": _now_iso(),
             "updated_at": _now_iso(),
             "last_event_at": _now_iso(),
-        }},
+         },
+         # An ended plan is no longer one a barn-plan move left behind (core.barn_plan.LEFT_FIELD).
+         "$unset": {"plan_move_left": ""}},
     )
     # The account is the one the row is filed on NOW, read after the write. A barn plan moves to the barn its buyer
     # creates (core.barn_plan), and that can commit between this handler's first read and its write: the row is then

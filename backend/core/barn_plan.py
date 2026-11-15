@@ -67,7 +67,10 @@ _PLAN_FIELDS = ("subscription_id", "subscription_entitlements", "subscription_ti
 # A plan that can still be in force and that the move left on its buyer's own account, with why and since when
 # (``{"reason", "barn_id", "at"}``). What the move left was returned to its caller and stored nowhere, so someone
 # paying for a barn plan their barn does not have reached no one; the admin alerts read this (the lead's review,
-# 15 Nov 2026). It goes when the plan moves or ends. Each reason is its own kind of alert.
+# 15 Nov 2026). It goes when the plan moves, ends or stops being a barn's plan. The move clears it when it runs, and
+# the end of a Stripe plan or a comp clears it too, but no move runs for an account nothing ever moved off: so the
+# alert also judges the row as it is NOW (still a barn tier, in a status that can be in force) and never lists a
+# stale mark (independent review, 15 Nov 2026). Each reason is its own kind of alert.
 LEFT_FIELD = "plan_move_left"
 LEFT_ALERT_KEYS = {
     "barn_already_has_a_plan": "barn_plan_left_barn_has_plan",
@@ -297,6 +300,7 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
                                        session=session).to_list(length=None)
     for sub in rows:
         if (sub.get("plan_tier_code") or "").strip().lower() not in BARN_TIERS:
+            await _unmark_left(db, sub, session)   # changed to a plan that is not a barn's: nothing is left to move
             continue
         ids = [value for value in (sub.get("id"), sub.get("stripe_subscription_id")) if value]
         name = sub.get("stripe_subscription_id") or sub.get("id")

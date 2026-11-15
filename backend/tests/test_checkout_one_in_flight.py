@@ -810,7 +810,29 @@ def test_expiring_the_others_never_touches_the_session_that_completed(monkeypatc
         expired = await checkout_in_flight.expire_others(w.db, lambda: w.stripe, account_ids=[FACILITY, None], keep=mine)
         assert expired == [other] and w.stripe.open_ones() == [mine]
         assert (await w.memory("account", FACILITY))["session_id"] == mine
-        assert await checkout_in_flight.expire_others(w.db, lambda: w.stripe, account_ids=[None, ""], keep=None) == []
+        # With nothing to expire no Stripe client is made: an ordinary event reads one collection and nothing else.
+        made = []
+        assert await checkout_in_flight.expire_others(w.db, lambda: made.append(1) or w.stripe, account_ids=[FACILITY], keep=mine) == []
+        assert await checkout_in_flight.expire_others(w.db, lambda: made.append(1) or w.stripe, account_ids=[None, ""], keep=None) == []
+        assert made == []
+    _scenario(check, monkeypatch)
+
+
+def test_a_checkout_whose_plan_is_not_in_force_where_it_was_stored_expires_nothing(monkeypatch):
+    """Independent review, 15 Nov 2026. The other sessions go because a plan now stands on their account. Where the
+    completed session's plan is not in force as stored (its owner's account was deleted and the plan cancelled at
+    once, say), nothing stands there, and the others stay."""
+    async def check(w):
+        other = (await w.press(MANAGER_B, "starter_barn")).json()["session_id"]
+        assert (await _half_remembered(w, other)).deleted_count == 1
+        mine = (await w.press(MANAGER_A, "starter_barn")).json()["session_id"]
+        plan_id = w.stripe.pay(mine)
+        real = H._retrieve_stripe_subscription
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(H, "_retrieve_stripe_subscription", lambda sid: {**real(sid), "status": "canceled"})
+            await w.webhook(mine)
+        assert (await w.db.subscriptions.find_one({"stripe_subscription_id": plan_id}))["status"] == "canceled"
+        assert w.stripe.sessions[other]["status"] == "open"
     _scenario(check, monkeypatch)
 
 

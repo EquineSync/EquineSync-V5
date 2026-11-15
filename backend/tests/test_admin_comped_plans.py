@@ -146,6 +146,19 @@ def test_ending_a_comp_drops_the_workspace_to_free_and_is_idempotent(on_mongo):
     on_mongo(scenario)
 
 
+def test_ending_a_comp_clears_the_mark_of_a_plan_a_move_left_behind(on_mongo):
+    """A comped barn plan that a barn-plan move left on its holder's account is marked for support
+    (core/barn_plan.py). Ended, it is nobody's concern any more, and no plan event will ever come to say so."""
+    async def scenario(db, api):
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        await db.subscriptions.update_one({"id": "comp_facility"}, {"$set": {
+            "plan_move_left": {"reason": "barn_has_its_own_comped_plan", "barn_id": "barn_created", "at": "2026-11-15T00:00:00+00:00"}}})
+        assert (await api.post("/api/admin/billing/comps/comp_facility/end", json={"reason": "Pilot finished"})).status_code == 200
+        ended = await db.subscriptions.find_one({"id": "comp_facility"})
+        assert ended["status"] == "canceled" and "plan_move_left" not in ended
+    on_mongo(scenario)
+
+
 def test_the_same_grant_twice_is_a_noop(on_mongo):
     async def scenario(db, api):
         assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
@@ -317,6 +330,7 @@ def test_a_grant_that_loses_the_pointer_does_not_take_back_a_comp_that_moved_mea
     its old id, and the barn was left pointing at a record that no longer existed."""
     async def scenario(db, api):
         assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        before = await db.subscriptions.find_one({"id": "comp_facility"})
         target = await cp.workspace_for(db, tier="elite_barn", user_id=None, barn_id="facility")
         row = cp.comp_row(barn_id="facility", owner_user_id=None, tier="elite_barn", snapshot={}, admin=SUPER,
                           reason=WHY, now="2026-10-28T01:00:00+00:00")
@@ -325,6 +339,27 @@ def test_a_grant_that_loses_the_pointer_does_not_take_back_a_comp_that_moved_mea
         assert moved and moved["barn_id"] == "barn_created"              # the barn still has the record it points at
         assert await db.subscriptions.count_documents({"id": "comp_facility"}) == 0
         assert await db.subscriptions.count_documents({}) == 1
+        # And it is the comp it was. The grant had already written its own plan over the row when the row moved:
+        # refused, it must not have changed what the barn holds (independent review, 15 Nov 2026).
+        assert (moved["plan_tier_code"], moved["comped_at"]) == ("starter_barn", before["comped_at"])
+        assert {k: moved.get(k) for k in before if k not in ("_id", "id", "barn_id")} == {k: before[k] for k in before if k not in ("_id", "id", "barn_id")}
+    on_mongo(scenario)
+
+
+def test_a_grant_whose_earlier_record_moved_before_it_wrote_leaves_no_record_of_its_own(on_mongo):
+    """Independent review, 15 Nov 2026. The earlier comp row was read, then moved to a barn before the grant wrote.
+    The grant's write found no row under that id and made a new one; losing the pointer, it put "the earlier row"
+    back (which matched nothing) and left the new one: an active comp on the account that nothing pointed at."""
+    async def scenario(db, api):
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        before = await db.subscriptions.find_one({"id": "comp_facility"})
+        target = await cp.workspace_for(db, tier="elite_barn", user_id=None, barn_id="facility")
+        row = cp.comp_row(barn_id="facility", owner_user_id=None, tier="elite_barn", snapshot={}, admin=SUPER,
+                          reason=WHY, now="2026-10-28T01:00:00+00:00")
+        assert await cp.apply_grant(_WhileTheGrantRuns(db, subscriptions=_moved_to(db, "barn_created")), target=target, row=row) is False
+        rows = await db.subscriptions.find({}).to_list(length=5)
+        assert [(r["id"], r["barn_id"], r["plan_tier_code"]) for r in rows] == [(cp.comp_id("barn_created"), "barn_created", "starter_barn")]
+        assert rows[0]["_id"] == before["_id"]
     on_mongo(scenario)
 
 

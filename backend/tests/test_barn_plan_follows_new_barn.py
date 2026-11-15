@@ -459,13 +459,39 @@ def test_a_plan_in_force_that_a_move_leaves_behind_is_marked_and_the_mark_goes_w
 
 
 def test_a_plan_left_behind_that_then_ends_is_no_longer_marked(monkeypatch):
-    """An ended plan stays on the account it ended on, and bills nobody: nothing for support to do."""
+    """An ended plan stays on the account it ended on, and bills nobody: nothing for support to do. The end arrives
+    as Stripe sends it, and that event runs no move for an account nothing ever moved off (independent review,
+    15 Nov 2026: the mark stayed, and the alert with it)."""
     async def check(w):
         sub_id, barn_id = await _left_behind(w)
-        await w.db.subscriptions.update_one({"stripe_subscription_id": sub_id}, {"$set": {"status": "canceled"}})
-        await barn_plan.settle(w.db, OWNER)
+        params = {"customer": (await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}))["stripe_customer_id"],
+                  "metadata": {"barn_id": w.workspace, "owner_user_id": OWNER, "plan_tier_code": "starter_barn"}}
+        await w.subscription_event("customer.subscription.deleted", params, sub_id, "canceled")
         row = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id})
-        assert row["barn_id"] == w.workspace and barn_plan.LEFT_FIELD not in row
+        assert (row["barn_id"], row["status"]) == (w.workspace, "canceled") and barn_plan.LEFT_FIELD not in row
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_left_behind_that_an_update_ends_is_no_longer_marked(monkeypatch):
+    """The other way a plan ends: an update that says so. That event does run the move, which finds the plan ended
+    and clears the mark as it leaves the plan where it ended."""
+    async def check(w):
+        sub_id, barn_id = await _left_behind(w)
+        params = {"customer": (await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}))["stripe_customer_id"],
+                  "metadata": {"barn_id": w.workspace, "owner_user_id": OWNER, "plan_tier_code": "starter_barn"}}
+        await w.subscription_event("customer.subscription.updated", params, sub_id, "incomplete_expired")
+        row = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id})
+        assert (row["barn_id"], row["status"]) == (w.workspace, "incomplete_expired") and barn_plan.LEFT_FIELD not in row
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_left_behind_that_is_changed_to_a_plan_of_the_persons_own_is_no_longer_marked(monkeypatch):
+    """A change of plan to one that is not a barn's leaves nothing to move. The next call says so."""
+    async def check(w):
+        sub_id, barn_id = await _left_behind(w)
+        await w.db.subscriptions.update_one({"stripe_subscription_id": sub_id}, {"$set": {"plan_tier_code": "individual_owner"}})
+        await barn_plan.settle(w.db, OWNER)
+        assert barn_plan.LEFT_FIELD not in await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id})
     _scenario(check, monkeypatch)
 
 
@@ -488,6 +514,9 @@ def test_support_is_shown_each_plan_a_move_left_behind_and_why(client, isolated_
         return sorted((a for a in items if a["key"] in barn_plan.LEFT_ALERT_KEYS.values()), key=lambda a: a["key"])
 
     assert listed() == []
+    # The webhook's end of a plan and the end of a comp clear the mark by this name, written out there (those modules
+    # cannot import this one's): held equal here.
+    assert barn_plan.LEFT_FIELD == "plan_move_left"
     for n, reason in enumerate(sorted(barn_plan.LEFT_ALERT_KEYS)):
         db.subscriptions.insert_one({
             "id": f"sub_left_{n}", "stripe_subscription_id": f"sub_left_{n}", "barn_id": f"acct_left_{n}",
@@ -503,6 +532,11 @@ def test_support_is_shown_each_plan_a_move_left_behind_and_why(client, isolated_
         assert (alert["severity"], alert["facility_id"], alert["count"]) == ("warning", f"barn_left_{n}", 1)
         assert alert["oldest_at"] == alert["newest_at"] == f"2026-11-15T0{n}:00:00+00:00"
         assert alert["drill_in"]["kind"] == "subscription" and f"sub_left_{n}" not in str(alert)
+    # A mark is only as good as the row is now: an ended plan, or one that is no longer a barn's, is not listed even
+    # if nothing has come to clear its mark (independent review, 15 Nov 2026).
+    db.subscriptions.update_one({"id": "sub_left_0"}, {"$set": {"status": "canceled"}})
+    db.subscriptions.update_one({"id": "sub_left_1"}, {"$set": {"plan_tier_code": "individual_owner"}})
+    assert sorted(a["facility_id"] for a in listed()) == ["barn_left_2", "barn_left_3"]
     db.subscriptions.update_many({}, {"$unset": {barn_plan.LEFT_FIELD: ""}})
     assert listed() == []
 
@@ -1189,6 +1223,7 @@ def test_an_end_handled_from_a_row_read_before_the_move_ends_the_barns_plan(monk
         assert await w.db.account_subscriptions.count_documents({"account_id": w.workspace}) == 0
         own = await w.db.barns.find_one({"id": w.workspace}, {"_id": 0})
         assert not own.get("subscription_id") and "last_inactive_subscription_id" not in own
+        assert await w.db[LEDGER].count_documents({"account_id": w.workspace}) == 0     # the end is the barn's fact too
     _scenario(check, monkeypatch)
 
 

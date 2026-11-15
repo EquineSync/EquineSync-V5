@@ -269,11 +269,14 @@ def register(router, ctx) -> None:
         # and stays on the buyer's own account (core/barn_plan.py, ``LEFT_FIELD``; the lead's review of #1466,
         # 15 Nov 2026). The barn does not have the plan, and the buyer may be paying for it beside another. One kind
         # for each reason. The mark goes when the plan moves or ends, so the alert ends by itself or needs a person.
-        from core.barn_plan import LEFT_ALERT_KEYS as _LEFT_KEYS, LEFT_FIELD as _LEFT
+        from core.barn_plan import BARN_TIERS as _BARN_TIERS, LEFT_ALERT_KEYS as _LEFT_KEYS, LEFT_FIELD as _LEFT, MOVES as _MOVES
         left_kinds = {reason: key for reason, key in _LEFT_KEYS.items() if (not scoped) or key in _BILLING_ADMIN_ALERT_KEYS}
         if left_kinds:
             rows = await db.subscriptions.find(
-                {f"{_LEFT}.reason": {"$in": sorted(left_kinds)}}, {"_id": 1, _LEFT: 1},
+                # The row as it is now, whatever its mark says: an ended plan, or one changed to a plan that is not a
+                # barn's, may still carry a mark nothing came to clear.
+                {f"{_LEFT}.reason": {"$in": sorted(left_kinds)}, "status": {"$in": sorted(_MOVES)},
+                 "plan_tier_code": {"$in": sorted(_BARN_TIERS)}}, {"_id": 1, _LEFT: 1},
             ).sort(f"{_LEFT}.at", 1).to_list(length=500)
             for r in rows:
                 left = r.get(_LEFT) or {}
