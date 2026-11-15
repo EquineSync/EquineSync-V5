@@ -73,8 +73,10 @@ export const BUSINESS_STATUS = {
 // copy is written against the full build plan (founder, 11 Nov 2026), so keep
 // every note about the reader's own setup and a row never needs revisiting
 // when a switch moves. This replaces the
-// earlier instruction here to mark what is not switched on yet; the TW9 gate
-// document still records that older posture.
+// earlier instruction here to mark what is not switched on yet. The TW9 gate
+// document keeps that older posture as approved on 30 Aug 2026 and records,
+// beside it, that the founder superseded it for public marketing copy on
+// 15 Nov 2026 (answer 21e).
 // backend/tests/test_trust_workflow_tw9.py holds the phrases this file may not
 // contain (test_landing_horse_passport_copy.py reads the page, not this file).
 // BUSINESS_PROOF_SIGNALS above is in-product and must stay true of today's

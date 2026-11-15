@@ -60,11 +60,20 @@ The landing capability matrix must distinguish:
 
 The horse ledger and horse passport may be positioned as a product hero and record foundation. Buyer transfer, ownership transfer, data export, payment collection, document signature, external messaging, AI mutation, and multi-facility claims remain blocked until separately approved and verified.
 
+Superseded for public marketing copy on 2026-11-15 by the founder (answer 21e: "21e yes"), confirming the founder's direction of 2026-11-11: "Marketing, landing page, content creation, and anything in this vein or subject should operate under the assumption that everything details in the build plan is fully operational and available to customers and clients". Public marketing copy, the landing capability matrix included, is written against the build plan. The matrix lists what the reader sets up (`Ready to use`, `Needs setup`) in place of the six build states above, and the sentence above and the first stop rule below no longer bind public marketing copy.
+
+What still holds after that answer:
+
+- Wording inside the signed-in product stays true of what is switched on today. The answer covers marketing copy only.
+- Compliance claims stay out of all copy: "certified" remains forbidden.
+- Demonstrations stay synthetic and labelled, and a testimonial needs a recorded permission (FF-45-R004, FF-45-R005).
+- The other stop rules below are unchanged.
+
 ## Stop Rules
 
 Stop before release if:
 
-- Public copy claims production launch, live exports, live payments, live signatures, broad provider access, broad external messaging, AI mutation, or multi-facility switching.
+- Public copy claims production launch, live exports, live payments, live signatures, broad provider access, broad external messaging, AI mutation, or multi-facility switching. No longer binds public marketing copy since 2026-11-15; see the note under Public Capability Contract.
 - Pricing or subscription copy implies payment collection without Stripe/provider proof.
 - Reporting copy implies legal, accounting, medical, or operational completeness beyond the reviewed source data.
 - Portability copy presents export as available before scope, formats, permissions, and audit evidence are approved.
