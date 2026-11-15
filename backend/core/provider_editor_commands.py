@@ -96,6 +96,10 @@ def register_create(router,db,get_current_user,adapter,model,callback):
             # R1: create_request's spend refused, before the address is looked up or the request written. Only a client
             # request spends; no other adapter here can raise it.
             raise not_applied(refusal.detail) from refusal
+        except clients.RefusedBeforeWrite as refusal:
+            # create_request's own checks refused (its plan, the provider's own address, a pending duplicate) after the
+            # re-run passed: before the spend and any write, with words about the provider's own account or rows.
+            raise not_applied(refusal.detail) from refusal
         except clients.RequestNotWritten as refusal:
             # The insert met a duplicate key (a replay under another resolved barn): this request wrote nothing, and the
             # row holding the id is an earlier request's, so the receipt must not reconcile to it as this one's.
