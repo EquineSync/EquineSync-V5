@@ -1306,6 +1306,7 @@ async def _h_subscription_deleted(db, event):
     if not local:
         raise _MetadataMissing(retryable=False, reason="no local subscription to cancel")
     barn_id = local.get("barn_id")
+    from core.barn_plan import LEFT_FIELD
     await db.subscriptions.update_one(
         {"stripe_subscription_id": stripe_subscription_id},
         {"$set": {
@@ -1314,8 +1315,8 @@ async def _h_subscription_deleted(db, event):
             "updated_at": _now_iso(),
             "last_event_at": _now_iso(),
          },
-         # An ended plan is no longer one a barn-plan move left behind (core.barn_plan.LEFT_FIELD).
-         "$unset": {"plan_move_left": ""}},
+         # An ended plan is no longer one a barn-plan move left behind.
+         "$unset": {LEFT_FIELD: ""}},
     )
     # The account is the one the row is filed on NOW, read after the write. A barn plan moves to the barn its buyer
     # creates (core.barn_plan), and that can commit between this handler's first read and its write: the row is then

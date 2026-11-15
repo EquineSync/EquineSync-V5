@@ -259,6 +259,15 @@ def _same_store_plan(sub: Dict[str, Any], target: Dict[str, Any], workspace: str
     return status in MOVES or (sub.get("store_last_event_at_ms") or 0) >= (target.get("store_last_event_at_ms") or 0)
 
 
+def left_now(sub: Dict[str, Any]) -> bool:
+    """Whether a row's mark still says something true: it carries one, it is still a barn's plan, and it can still be
+    in force. Read with the normalizers the move itself uses (a row with no status reads as active there; a tier is
+    compared lowercased), so the alert lists exactly what the move would mark (independent review, 15 Nov 2026)."""
+    return (bool((sub.get(LEFT_FIELD) or {}).get("reason"))
+            and (sub.get("plan_tier_code") or "").strip().lower() in BARN_TIERS
+            and normalize_subscription_status(sub.get("status")) in MOVES)
+
+
 async def _leave(db, outcome: Dict[str, Any], sub: Dict[str, Any], name: str, reason: str, barn_id: str, session) -> None:
     """The move leaves this plan where it is. Said to the caller, and kept on the row (``LEFT_FIELD``) while the plan
     can still be in force: an ended plan stays on the account it ended on and bills nobody, so it carries no mark.

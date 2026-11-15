@@ -514,9 +514,6 @@ def test_support_is_shown_each_plan_a_move_left_behind_and_why(client, isolated_
         return sorted((a for a in items if a["key"] in barn_plan.LEFT_ALERT_KEYS.values()), key=lambda a: a["key"])
 
     assert listed() == []
-    # The webhook's end of a plan and the end of a comp clear the mark by this name, written out there (those modules
-    # cannot import this one's): held equal here.
-    assert barn_plan.LEFT_FIELD == "plan_move_left"
     for n, reason in enumerate(sorted(barn_plan.LEFT_ALERT_KEYS)):
         db.subscriptions.insert_one({
             "id": f"sub_left_{n}", "stripe_subscription_id": f"sub_left_{n}", "barn_id": f"acct_left_{n}",
@@ -536,6 +533,11 @@ def test_support_is_shown_each_plan_a_move_left_behind_and_why(client, isolated_
     # if nothing has come to clear its mark (independent review, 15 Nov 2026).
     db.subscriptions.update_one({"id": "sub_left_0"}, {"$set": {"status": "canceled"}})
     db.subscriptions.update_one({"id": "sub_left_1"}, {"$set": {"plan_tier_code": "individual_owner"}})
+    assert sorted(a["facility_id"] for a in listed()) == ["barn_left_2", "barn_left_3"]
+    # Read as the move reads a row: one with no status recorded is in force there, and a tier is a tier whatever
+    # its capitals. Both are still listed.
+    db.subscriptions.update_one({"id": "sub_left_2"}, {"$unset": {"status": ""}})
+    db.subscriptions.update_one({"id": "sub_left_3"}, {"$set": {"plan_tier_code": " Starter_Barn "}})
     assert sorted(a["facility_id"] for a in listed()) == ["barn_left_2", "barn_left_3"]
     db.subscriptions.update_many({}, {"$unset": {barn_plan.LEFT_FIELD: ""}})
     assert listed() == []
