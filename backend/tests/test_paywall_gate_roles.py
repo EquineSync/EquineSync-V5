@@ -319,9 +319,10 @@ def test_checkout_still_finalizes_free_for_a_role_the_setting_does_not_name(clie
 # --- a barn made by sign-up, once it exists (lead's rulings, 15 Nov 2026) -----------------------------------------
 # A barn with no plan in force is restricted by nothing else (the facility gate stops a disabled barn and one in
 # dunning; plan limits only warn), so "payment before access" would end in free use: start a trial, create the barn,
-# cancel before the first charge. One rule, read from the barn: made by self-serve sign-up as a barn owner, it needs
-# a barn plan in force or once paid for. While it has none, its creator and its management are refused. Staff and
-# members are not read. A horse owner, who could create a barn on the owner plan, can no longer create one.
+# cancel before the first charge. One rule, read from the barn: made by self-serve sign-up, as a barn owner or a
+# horse owner, it needs a barn plan in force or once paid for. While it has none, its creator and its management are
+# refused. Staff and members are not read. A horse owner, who could create a barn on the owner plan, can no longer
+# create one; a barn they made before is read like any other.
 
 def _in_a_barn(**over):
     """Someone standing in a barn as its manager, who created it as a barn owner."""
@@ -336,9 +337,12 @@ _COULD_BE_REFUSED = [
     ("only_barn_owner_named", "barn_owner", _in_a_barn(), True),
     ("a_manager_who_created_nothing", BOTH, _in_a_barn(created_barn_as_role=None, signup_source="invite"), True),
     ("an_admin", BOTH, _in_a_barn(role="admin", created_barn_as_role=None), True),
+    # An account made by accepting an invite has no workspace on its row (routes/invites.py).
+    ("a_manager_invited_as_a_new_account", BOTH,
+     {"id": "u-invited", "role": "barn_manager", "barn_id": "barn-they-created", "via_invite_id": "inv_1"}, True),
     ("a_creator_demoted_to_staff", BOTH, _in_a_barn(role="groom"), True),
-    ("created_as_a_horse_owner", BOTH, _in_a_barn(created_barn_as_role="horse_owner"), True),   # the barn's read says no
-    ("created_as_a_trainer", BOTH, _in_a_barn(created_barn_as_role="trainer"), True),           # likewise
+    ("created_as_a_horse_owner", BOTH, _in_a_barn(created_barn_as_role="horse_owner"), True),
+    ("created_as_a_trainer", BOTH, _in_a_barn(created_barn_as_role="trainer"), True),     # the barn's read says no
     ("setting_unset", None, _in_a_barn(), False),
     ("only_trainer_named", "trainer", _in_a_barn(), False),
     ("staff_who_created_nothing", BOTH, _in_a_barn(role="groom", created_barn_as_role=None), False),
@@ -395,11 +399,11 @@ def _plan_ends_unpaid(db, barn_id):
 
 
 def _joins(db, barn_id, role):
-    """Another account in the barn, as an accepted invite leaves it."""
+    """Another account in the barn, with the fields accepting an invite as a NEW account writes (routes/invites.py):
+    no ``workspace`` and no sign-up source. The test below this one takes a real invite through the routes."""
     uid = f"u_{uuid.uuid4().hex[:10]}"
     db.users.insert_one({"id": uid, "email": f"{uid}@example.com", "full_name": f"Barn {role}", "role": role,
-                         "barn_id": barn_id, "workspace": "barn", "password_hash": hash_pwd("securepass1"),
-                         "email_verified": True, "signup_source": "invite"})
+                         "barn_id": barn_id, "password_hash": hash_pwd("securepass1"), "via_invite_id": f"inv_{uid}"})
     return {"Authorization": f"Bearer {create_token(uid, role, barn_id)}"}
 
 
@@ -453,6 +457,28 @@ def test_a_barn_that_has_never_paid_refuses_its_creator_and_its_management(clien
     assert _let_in(client, headers) and _let_in(client, second_manager)
 
 
+def test_a_second_manager_who_accepts_the_creators_invite_is_refused_too(client, isolated_app_database, monkeypatch):
+    """The way a co-manager really arrives: the creator invites an address during the trial, and that person accepts
+    as a new account. Their row has no ``workspace``; the rule missed them, and the barn was used free through them
+    (independent review, 15 Nov 2026)."""
+    from urllib.parse import parse_qs, urlparse
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    db = isolated_app_database
+    _, headers, barn_id = _created_barn(client, db, monkeypatch)
+    email = f"partner_{uuid.uuid4().hex[:8]}@example.com"
+    invite = client.post("/api/invites", headers=headers, json={"email": email, "role": "barn_manager", "full_name": "Partner"})
+    assert invite.status_code in (200, 201), invite.text
+    token = parse_qs(urlparse(invite.json()["dev_accept_url"]).query)["token"][0]
+    accepted = client.post("/api/invites/accept", json={"token": token, "password": "securepass1", "full_name": "Partner"})
+    assert accepted.status_code == 200, accepted.text
+    partner = {"Authorization": f"Bearer {accepted.json()['token']}"}
+    row = db.users.find_one({"email": email})
+    assert (row["role"], row["barn_id"]) == ("barn_manager", barn_id) and "workspace" not in row
+    assert _let_in(client, partner)
+    _plan_ends_unpaid(db, barn_id)
+    assert _refused(client, headers) and _refused(client, partner)
+
+
 def test_a_horse_owner_cannot_create_a_barn_while_barn_owners_are_named(client, isolated_app_database, monkeypatch):
     """A horse owner may create a barn (core.barn_joining.CREATOR_ROLES). On the owner plan the barn would cost the
     price of an owner plan, or nothing once its trial was cancelled; and creating it moves their home to the barn
@@ -500,7 +526,7 @@ def test_who_may_create_a_barn_is_otherwise_unchanged(client, isolated_app_datab
         user, headers = _signup(client, role=role, tier=tier)
         access = client.get("/api/barn-access", headers=headers).json()
         assert access["can_create_barn"] is True and access["cannot_create_barn_note"] is None, role
-        assert gate.barn_creation_refusal({"id": user["id"], "role": role}) is None
+        assert gate.barn_creation_refusal({"id": user["id"], "role": role, "workspace": "private"}) is None
         _paid(db, user, status="trialing", plan=tier)
         assert client.post("/api/barn-access/create", json=barn, headers=headers).status_code == 201, role
     # A horse owner while the setting does not name barn owners: as before.
@@ -513,15 +539,20 @@ def test_who_may_create_a_barn_is_otherwise_unchanged(client, isolated_app_datab
         assert client.post("/api/barn-access/create", json=barn, headers=headers).status_code == 201, switch
     # The emergency off switch turns this refusal off with the rest.
     _switch(monkeypatch)
-    assert gate.barn_creation_refusal({"id": "u", "role": " Horse_Owner "}) == gate.HORSE_OWNER_BARN_DETAIL
+    private = {"id": "u", "role": " Horse_Owner ", "workspace": "private"}
+    assert gate.barn_creation_refusal(private) == gate.HORSE_OWNER_BARN_DETAIL
     assert gate.barn_creation_refusal(None) is None
+    # Already in a barn (or an account from before workspaces): creation says so itself, as it always did.
+    assert gate.barn_creation_refusal({**private, "workspace": "barn"}) is None
+    assert gate.barn_creation_refusal({**private, "workspace": None}) is None
     monkeypatch.setenv(gate.DISABLE_ENV, "1")
-    assert gate.barn_creation_refusal({"id": "u", "role": "horse_owner"}) is None
+    assert gate.barn_creation_refusal(private) is None
 
 
-def test_a_barn_a_horse_owner_already_made_is_not_read_until_the_founder_rules(client, isolated_app_database, monkeypatch):
-    """Made before the setting named barn owners. Whether such barns are covered at switch-on waits for the
-    production count (lead, 15 Nov 2026): until then the barn rule covers barns made as a barn owner only."""
+def test_a_barn_a_horse_owner_already_made_needs_a_barn_plan(client, isolated_app_database, monkeypatch):
+    """Made before the setting named barn owners, on the owner plan. That plan is the owner's: it did not move to the
+    barn and is not a barn's plan. Lead's ruling on the production count (15 Nov 2026): the barn rule reads a barn a
+    horse owner made as it reads a barn owner's."""
     db = isolated_app_database
     _switch(monkeypatch, "trainer")
     user, headers = _signup(client)
@@ -529,11 +560,18 @@ def test_a_barn_a_horse_owner_already_made_is_not_read_until_the_founder_rules(c
     made = client.post("/api/barn-access/create", json={"name": "Earlier Stables", "facility_type": "boarding"}, headers=headers)
     assert made.status_code == 201, made.text
     barn_id = made.json()["barn"]["id"]
+    manager = _joins(db, barn_id, "barn_manager")
     assert db.users.find_one({"id": user["id"]})["created_barn_as_role"] == "horse_owner"
     assert db.subscriptions.count_documents({"barn_id": barn_id}) == 0                    # the owner plan did not move
+    assert db.subscriptions.count_documents({"barn_id": personal_workspace_id(user), "status": "trialing"}) == 1
+    assert _let_in(client, headers) and _let_in(client, manager)       # barn owners not named: nobody in a barn is read
     _switch(monkeypatch)
-    assert gate.BARN_CREATOR_ROLES == frozenset({"barn_owner"})
-    assert _let_in(client, headers) and _let_in(client, _joins(db, barn_id, "barn_manager"))
+    assert _refused(client, headers) and _refused(client, manager)     # the owner plan on their own account is not a barn plan
+    assert _let_in(client, _joins(db, barn_id, "groom"))
+    db.subscriptions.insert_one({"id": "sub_barn", "barn_id": barn_id, "status": "trialing",
+                                 "plan_tier_code": "starter_barn", "stripe_subscription_id": "sub_stripe_barn"})
+    db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": "sub_barn"}})
+    assert _let_in(client, headers) and _let_in(client, manager)
 
 
 def test_a_barn_that_once_paid_is_left_to_the_dunning_rules(client, isolated_app_database, monkeypatch):
