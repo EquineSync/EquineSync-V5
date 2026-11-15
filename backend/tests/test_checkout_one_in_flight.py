@@ -137,6 +137,7 @@ def _scenario(check, monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_one_checkout")
     monkeypatch.setenv("APP_BASE_URL", "http://localhost:3000")
     monkeypatch.setattr(S, "stripe_client", lambda *_a, **_k: stripe)
+    monkeypatch.setattr(H, "stripe_client", lambda *_a, **_k: stripe)      # the webhook expires other sessions through it
     monkeypatch.setattr(H, "_retrieve_stripe_subscription", lambda sid: {
         "id": sid, "status": "trialing", "items": {"data": [{}]},
         "metadata": stripe.sessions[sid[len("sub_"):]]["params"]["metadata"]})
@@ -752,6 +753,47 @@ def test_a_plan_counted_while_stripe_was_making_the_session_takes_that_session_b
         assert pressed.status_code == 409 and pressed.json()["detail"] == checkout_in_flight.JUST_CONFIRMED, pressed.text
         assert len(w.stripe.made) == 1 and w.stripe.open_ones() == []          # made, and withdrawn
         assert await w.memory("person", TRAINER["id"]) is None and await w.memory("account", TRAINER["barn_id"]) is None
+    _scenario(check, monkeypatch)
+
+
+def _half_remembered(w, session_id):
+    """The state the guard itself names (``in_flight``): a memory written for the person and lost before the
+    account's, a failure between the two writes. Nothing asked about the account then sees that session."""
+    return w.db[checkout_in_flight.COLLECTION].delete_one({"_id": f"account:{FACILITY}", "session_id": session_id})
+
+
+def test_a_plan_landing_on_the_account_expires_any_other_checkout_remembered_for_it(monkeypatch):
+    """The lead's review of #1477, 15 Nov 2026. A refusal leaves an open Checkout payable: with a plan in force on
+    the account, a session opened earlier for that account (another manager's, half-remembered; or one opened on a
+    barn a plan then moved to) could still be paid, and start a second plan. When the webhook stores a plan it
+    expires and forgets every OTHER session remembered for the account the plan landed on."""
+    async def check(w):
+        other = (await w.press(MANAGER_B, "starter_barn")).json()["session_id"]
+        assert (await _half_remembered(w, other)).deleted_count == 1
+        mine = await w.press(MANAGER_A, "starter_barn")
+        assert mine.status_code == 200, mine.text
+        mine = mine.json()["session_id"]
+        assert sorted(w.stripe.open_ones()) == sorted([other, mine])      # two payable sessions for one account
+        w.stripe.pay(mine)
+        await w.webhook(mine)
+        assert w.stripe.sessions[other]["status"] == "expired" and w.stripe.open_ones() == []
+        assert await w.memory("person", MANAGER_B["id"]) is None and await w.memory("account", FACILITY) is None
+    _scenario(check, monkeypatch)
+
+
+def test_a_session_that_cannot_be_expired_when_a_plan_lands_never_fails_the_event(monkeypatch):
+    """Best effort: Stripe unreachable for the expire leaves the event handled and the other session's memory in
+    place, so it is still accounted for (the next press about it reads it from Stripe)."""
+    async def check(w):
+        other = (await w.press(MANAGER_B, "starter_barn")).json()["session_id"]
+        assert (await _half_remembered(w, other)).deleted_count == 1
+        mine = (await w.press(MANAGER_A, "starter_barn")).json()["session_id"]
+        w.stripe.pay(mine)
+        w.stripe.fail_expire = True
+        await w.webhook(mine)                                             # asserts the event answered 200
+        assert w.stripe.sessions[other]["status"] == "open"
+        assert (await w.memory("person", MANAGER_B["id"]))["session_id"] == other
+        assert await w.db.subscriptions.count_documents({"barn_id": FACILITY}) == 1
     _scenario(check, monkeypatch)
 
 
