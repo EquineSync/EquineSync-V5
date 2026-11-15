@@ -32,7 +32,8 @@ def _world(check):
             await db.barns.insert_one({"id": BARN, "name": "Title Barn", "status": "active"})
             for uid, role, barn in (("olive", "horse_owner", BARN), ("wren", "horse_owner", BARN),
                                     ("cora", "horse_owner", BARN), ("mia", "barn_manager", BARN),
-                                    ("fenced", "barn_manager", BARN), ("away", "horse_owner", "barn_far")):
+                                    ("fenced", "barn_manager", BARN), ("away", "barn_manager", "barn_far"),
+                                    ("vet", "veterinarian", BARN)):
                 await db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid.title(),
                                            "role": role, "barn_id": barn, "account_status": "active",
                                            "role_status": "active", "created_at": _iso(days=30)})
@@ -99,7 +100,7 @@ def test_staff_fenced_off_one_horse_and_a_person_from_another_barn_get_the_gener
         event = _event()
         fenced = await _bell(db, "fenced", event)   # Willow's owner removed this manager (FD-27)
         assert fenced["title"] == "Medication task for Comet" and fenced["subject_horse_ids"] == ["comet"]
-        away = await _bell(db, "away", event)       # not a member of this barn: reads no horse
+        away = await _bell(db, "away", event)       # another barn's manager, not a member of this one: reads no horse
         assert away["title"] == "Medication task" and away["subject_horse_ids"] == []
         assert away["summary"] == "Medication task marked done"
     _world(check)
@@ -196,4 +197,36 @@ def test_the_owner_digest_and_recap_keep_a_title_only_for_a_reader_of_every_hors
         assert "Bute for Comet and Willow" in str(cora)
         recap = await owner_digest.build_weekly_recap_for_owner(db, "wren", now=NOW)
         assert "Smith" not in str(recap) and "Willow had a vet visit this week." in str(recap)
+    _world(check)
+
+
+def test_the_bell_list_route_says_no_more_than_the_reader_may_read():
+    async def check(db):
+        import httpx
+        from fastapi import FastAPI
+        event = _event()
+        await db.task_events.insert_one(dict(event))
+        await db.notifications.insert_one({"id": "n1", "user_id": "wren", "event_id": event["id"], "event_type": "task.completed",
+                                           "category": "medication", "title": "Bute for Comet and Willow",
+                                           "summary": "Bute for Comet and Willow marked done",
+                                           "subject_horse_ids": ["comet", "willow"], "read_at": None, "created_at": _iso(minutes=5)})
+        app = FastAPI()
+        reader = {"id": "wren", "role": "horse_owner", "barn_id": BARN}
+        app.include_router(notifications.build_router(db, lambda: reader, include_sms_webhooks=False), prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
+            items = (await api.get("/api/notifications")).json()["items"]
+        assert [(n["title"], n["summary"]) for n in items] == [("Medication task for Willow",
+                                                                "Medication task for Willow marked done")]
+        assert "Comet" not in str(items)
+    _world(check)
+
+
+def test_a_provider_reads_only_the_horses_their_grants_name():
+    async def check(db):
+        await db.horse_access_grants.insert_one({"id": "g_vet", "horse_id": "comet", "barn_id": BARN,
+                                                 "grant_type": "ledger_view", "category": "provider",
+                                                 "grantee_user_id": "vet", "status": "active"})
+        assert await scope.access(db, "vet", BARN, ["comet", "willow"]) == (False, {"comet"})
+        words = await scope.words_for(db, _event(), ["vet"])
+        assert words == {"full": False, "title": "Medication task for Comet", "horse_ids": ["comet"]}
     _world(check)
