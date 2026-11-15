@@ -277,3 +277,45 @@ def test_an_unread_urgent_change_more_than_twenty_versions_back_is_always_shown(
     assert item["version"] == 22 and 1 in shown and len(shown) == 21, shown
     status, body = as_(db, "groom_k", "post", "/api/care/instruction-reviews/horses/h_k/review", json={"version": 22})
     assert status == 200 and 1 in body["review"]["reviewed_versions"], body
+
+
+# ---------------- the lead's delta review of 31ca02ec (15 Nov 2026) ----------------
+
+def test_a_worker_with_many_old_urgent_rows_still_sees_the_horse_that_holds_them(client, on, db):
+    """Old urgent needs pile up: cleared, from earlier stays, on horses gone from the barn. Nothing prunes them, so the
+    list reads which horses they name, never a capped page of rows, or the held horse falls off it."""
+    db[cir.REVIEWS].insert_many([{
+        "id": f"cir_old_{i:04d}", "horse_id": f"h_gone_{i:04d}", "barn_id": BARN, "worker_id": "groom_k",
+        "version": 1, "change_id": f"cic_old_{i:04d}", "status": "superseded", "urgent": True,
+        "urgent_since": at(days=-60), "opened_at": at(days=-60), "closed_at": at(days=-59),
+        "superseded_by_version": 2} for i in range(150)])
+    task(db, "t_k", "groom_k")
+    change(client, "none", urgent=True)
+    db.tasks.update_one({"id": "t_k"}, {"$set": {"scheduled_at": at(days=10), "window_start": at(days=10)}})
+    held = complete(client, "groom_k", "t_k", "carry-done-0301")
+    assert held.status_code == 409, held.text
+    assert need(db, "groom_k", 1)["status"] == "unassigned"
+    item = _listed(db, "groom_k", "h_k")
+    status, body = _review_from(db, "groom_k", item)
+    assert status == 200 and body["review"]["status"] == "reviewed", body
+
+
+def test_a_settle_closing_the_need_mid_review_still_records_the_review_of_an_owed_worker(client, on, db, monkeypatch):
+    """The need is open when the review reads it; a settle racing it closes it as unassigned before the review's write.
+    The worker is still owed the urgent change, so the review is written in one step from unassigned, never a 404."""
+    task(db, "t_k", "groom_k")
+    change(client, "none", urgent=True)
+    assert need(db, "groom_k", 1)["status"] == "open"
+    real = cir._shown_changes
+    raced = []
+
+    async def a_settle_races(mdb, horse, worker_id, version):
+        if not raced:
+            raced.append(True)
+            await mdb[cir.REVIEWS].update_one({"worker_id": worker_id, "horse_id": horse["id"], "status": "open"},
+                                              {"$set": {"status": "unassigned", "closed_at": at()}})
+        return await real(mdb, horse, worker_id, version)
+    monkeypatch.setattr(cir, "_shown_changes", a_settle_races)
+    status, body = as_(db, "groom_k", "post", "/api/care/instruction-reviews/horses/h_k/review", json={"version": 1})
+    assert raced and status == 200 and body["review"]["status"] == "reviewed", body
+    assert need(db, "groom_k", 1)["status"] == "reviewed"
