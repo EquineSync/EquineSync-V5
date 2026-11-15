@@ -161,7 +161,7 @@ background each is for:
 |---|---|---|
 | `ice-on-dark`, `ice-lilac-on-dark` | 26 device pixels | Ice Blue at 65% reads stronger than lilac at 65% |
 | `lagoon-on-dark` | 26 device pixels | |
-| `lagoon-mist-on-deep-lagoon` | 27 device pixels | |
+| `lagoon-mist-on-deep-lagoon` | 25 device pixels | |
 | `eucalyptus-mist-on-deep-eucalyptus` | 24 device pixels | `check-sizes` sweeps it as one colour, once all Pearl and once all Eucalyptus Mist (both 24): its two inks differ by 15 levels, which the PNG estimate merges (see below) |
 | `deep-ice`, `deep-lagoon` | 28 device pixels | The same as the approved light logo |
 | `deep-eucalyptus` | 36 device pixels | Conservative: below that the limiting pixels are `#416354`, 0.7% of the image, where the green lines blend into the graphite outline. That blend is within the estimate's 16 levels of Deep Eucalyptus, so it counts as the green ink. Its blue sibling holds from 28 |
@@ -343,19 +343,26 @@ down.
   rings as octagons. Each traced line is sampled finely; every stretch that bends gently is
   smoothed along its length (4px for the outline, 2px for the circuits), fading in from each
   end so it meets its neighbours without a kink. Every stretch that bends tightly keeps its
-  traced shape, so it matches the plain trace: on the outline, more than 12° within 3px either
-  side (the ground line's square ends, where the legs meet the ground, the knee, hock and
-  fetlocks, the nose and muzzle, the poll, the ear and tail tips; the gentle stretches, where
-  the steps were, turn at most about 9°), and on the circuits more than 30° (the ends of the
-  dashes; the connector rings' outer arcs turn less and are smoothed). Each line is then one
-  continuous curve, rendered at 8× and traced once more, so the master's curves are compact
-  (smaller than a plain trace) and meet without kinks. Small closed rings (a connector's hole) are smoothed
-  whole.
+  traced shape, so it matches the plain trace.
+  - On the outline, a tight bend turns more than 12° within 3px either side and more than
+    20° within 8px: the ground line's square ends, where the legs meet the ground, the knee,
+    hock and fetlocks, the nose and muzzle, the poll, the ear and tail tips.
+  - The three largest stair-step bumps (on the tail, the back and the belly) turn 17–20°
+    within 3px but only 13–14° within 8px, because a bump turns one way and back, so they
+    are smoothed. The other gentle stretches turn at most 12° within 3px.
+  - On the circuits a tight bend turns more than 30° within 3px: the ends of the dashes. The
+    connector rings' outer arcs turn less and are smoothed.
+
+  Each line is then one continuous curve, rendered at 8× and traced once more, so the
+  master's curves are compact (smaller than a plain trace). Joining the stretches adds no
+  kinks: a check for sharp turns on the outline (over 5° within 0.15px) finds three, all
+  traced corners that a plain trace has in the same places; a plain trace has eight. Small
+  closed rings (a connector's hole) are smoothed whole.
 - **It still matches that PNG** when drawn at 1×: the outline at IoU 0.983 with an ink ratio
-  of 1.002, so the stroke weight is unchanged (a plain trace scored 0.994; the difference is
-  mostly the PNG's steps, which are no longer copied, and partly the gentle curves'
-  slight shift as they are smoothed). The circuit lines match at IoU 0.972, ink
-  ratio 0.993, measured away from the outline.
+  of 1.002, so the stroke weight is unchanged. A plain trace scored 0.994; the difference is
+  where the PNG's steps are no longer copied and where the gentle curves shift slightly as
+  they are smoothed. The circuit lines match at IoU 0.972, ink ratio 0.993, measured away
+  from the outline.
 - **One thing is left out on purpose:** the PNG has a faint 1px Smoky Lilac rim along every
   edge of the outline. The master leaves it out, so the outline sits cleanly on dark
   backgrounds.

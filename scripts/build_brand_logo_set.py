@@ -126,21 +126,25 @@ ONE_COLOUR_SWEEP = {"eucalyptus-mist-on-deep-eucalyptus"}
 
 # The approved PNG is 798x568, so long shallow curves (the back, the belly, the chest) are
 # stair-stepped, and a trace follows the steps as small bumps. Each traced contour is
-# therefore sampled finely, smoothed along its length with potrace's corners pinned, and
-# refitted as cubic curves. Strengths are in source pixels, chosen by eye at 6x.
+# therefore sampled finely and its gentle stretches are smoothed along their length, while
+# its tight bends keep their traced shape (see _tight); the result is retraced for compact
+# curves (see _retrace). Strengths are in source pixels, chosen by eye at 6x.
 OUTLINE_SMOOTHING, CIRCUIT_SMOOTHING = 4.0, 2.0
-# A stretch that turns more than this many degrees within _TIGHT_SPAN either side keeps its
-# traced shape. Measured on the trace: the outline's gentle stretches (the back, the chest)
-# turn at most 8.6 degrees, its small bends (fetlock, nose, muzzle, hock, knee, poll) 14 to 29.
-# The circuits keep 30: their dash ends are kept, their connector rings' arcs are smoothed.
-OUTLINE_TIGHT, CIRCUIT_TIGHT = 12.0, 30.0
+# A stretch keeps its traced shape when it turns more than the first limit within _TIGHT_SPAN
+# either side and, if a second limit is given, more than that within _NET_SPAN either side.
+# Measured on the outline's trace: its small bends (fetlock, nose, muzzle, hock, knee, poll)
+# turn 14-29 degrees within 3px and 26-50 within 8px; the stair-step bumps on the back, the
+# rump and the belly also turn 16-20 within 3px but only 13-15 within 8px, because a bump
+# turns one way and back. The circuits keep one limit, 30: their dash ends are kept, their
+# connector rings' arcs are smoothed.
+OUTLINE_TIGHT, CIRCUIT_TIGHT = (12.0, 20.0), (30.0, None)
 _STEP, _KNOT = 0.25, 2.5  # sampling step and refitted point spacing, source pixels
 _JOIN_KNOT = 1.0  # point spacing of a line with kept stretches, the same for every stretch
-# Tight bends keep their traced shape (see _tight): a stretch turning more than the layer's limit
-# within _TIGHT_SPAN either side. A ring shorter than _MIN_CORNER_LOOP (a connector's hole) is
+# Tight bends keep their traced shape (see _tight): a stretch turning more than the layer's limits
+# within _TIGHT_SPAN (and _NET_SPAN) either side. A ring shorter than _MIN_CORNER_LOOP (a connector's hole) is
 # smoothed whole. A gentle run shorter than _MIN_SMOOTH_RUN is left as traced too: stair-step
 # bumps only show on long shallow edges.
-_TIGHT_SPAN, _MIN_CORNER_LOOP = 3.0, 30.0  # source pixels
+_TIGHT_SPAN, _NET_SPAN, _MIN_CORNER_LOOP = 3.0, 8.0, 30.0  # source pixels
 _MIN_SMOOTH_RUN = 12.0  # source pixels
 
 
@@ -189,9 +193,10 @@ def _through(points, closed):
     return out
 
 
-def _tight(ring, limit):
+def _tight(ring, limits):
     """Which samples of a closed, evenly sampled ring lie where the line bends tightly: it
-    turns more than `limit` degrees between _TIGHT_SPAN before and after a sample, widened by
+    turns more than limits[0] degrees between _TIGHT_SPAN before and after a sample (and, if
+    limits[1] is set, more than that between _NET_SPAN before and after it), widened by
     _TIGHT_SPAN either side. Those stretches (ends, corners, hooves, the ear and nose, the
     tail's tip) keep their traced shape; only the gentle stretches between them, where the
     approved PNG's stair steps show as bumps, are smoothed. Found from the shape itself, so
@@ -200,10 +205,17 @@ def _tight(ring, limit):
     n = len(ring)
     if n * _STEP < _MIN_CORNER_LOOP:
         return np.zeros(n, bool)  # a small ring, such as a connector's hole, is one smooth curve
+
+    def turn(span):
+        k = max(2, round(span / _STEP))
+        before, after = ring - np.roll(ring, k, axis=0), np.roll(ring, -k, axis=0) - ring
+        cos = (before * after).sum(1) / (np.linalg.norm(before, axis=1) * np.linalg.norm(after, axis=1) + 1e-12)
+        return np.degrees(np.arccos(np.clip(cos, -1, 1)))
+    limit, net = limits
     w = max(2, round(_TIGHT_SPAN / _STEP))
-    before, after = ring - np.roll(ring, w, axis=0), np.roll(ring, -w, axis=0) - ring
-    cos = (before * after).sum(1) / (np.linalg.norm(before, axis=1) * np.linalg.norm(after, axis=1) + 1e-12)
-    tight = np.degrees(np.arccos(np.clip(cos, -1, 1))) > limit
+    tight = turn(_TIGHT_SPAN) > limit
+    if net is not None:
+        tight &= turn(_NET_SPAN) > net
     widened = np.zeros(n, bool)
     for shift in range(-w, w + 1):
         widened |= np.roll(tight, shift)
