@@ -429,9 +429,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
         A correction (founder answer 23; core/barn_age_corrections): a reason, a trainer only for riders in their
         programs, a required audit row with the old and new age and date before the change, and the guardians of a
-        minor told (queued after the response). For a rider who is a minor today (or, on a first recording, whose linked
-        profile is), the barn may not move them to a looser band or leave their next birthday boundary a year away or
-        less: EquineSync support's (founder 23-1)."""
+        minor told (in a held task the response does not wait for). For a rider who is a minor today (or, with no age
+        on the row, whose linked records say so), the barn may not move them to a looser band or bring their next
+        birthday boundary within a year: EquineSync support's (founder 23-1)."""
         if user.get("role") not in rider_access.RIDER_MANAGE_ROLES:
             raise HTTPException(403, "Only barn staff can edit rider records")
         rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
@@ -445,8 +445,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(422, "Enter a valid age or date of birth")
         reason = corrections.reason_for(rider, body.reason)
         await corrections.refuse_if_not_theirs(db, user, rider)
-        old_status = await corrections.old_band_for(db, rider)   # today's band, or the linked profile's
-        corrections.refuse_support_only(old_status, new_status=status, new_age=body.age,   # founder 23-1
+        before = await corrections.before_for(db, rider)   # today's band, or the strictest linked record's
+        old_status = before.band
+        corrections.refuse_support_only(before, new_status=status, new_age=body.age,   # founder 23-1
                                         new_birthdate=body.birthdate)
         update = {"age": body.age, "birthdate": body.birthdate, "minor_status": status}
         if status != "adult" and rider.get("account_user_id"):
@@ -477,19 +478,21 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 async def tell():
                     import logging
                     log = logging.getLogger(__name__)
-                    told, guardians = 0, []
+                    told, guardians, failed = 0, [], False
                     try:
                         guardians = await corrections.guardians_for_rider(db, {**rider, **update})
                         told = await corrections.tell_guardians(db, {**rider, **update}, guardians, new_status=status,
                                                                 corrected_by=user)
                     except Exception:
+                        failed = True   # not "no guardian": the read failed, so who should be told is unknown
                         log.exception("rider age correction: guardians of %s not told", rider_id)
-                    if not guardians:
+                    if not guardians and not failed:
                         log.warning("rider age correction: rider %s has no guardian to tell", rider_id)
                     # Counts only, no names (lead, 15 Nov 2026): support can see whether anyone was told.
                     await audit.record(action=corrections.AUDIT_ACTION + ".notice", user=user, resource_type="rider",
                                        resource_id=rider_id,
-                                       metadata={"guardians": len(guardians), "told": told})
+                                       metadata={"guardians": len(guardians), "told": told,
+                                                 **({"failed": True} if failed else {})})
                 corrections.spawn(tell())
         from core import hlc_notices
         from core.minor_communication import _RIDER_USER_FIELDS

@@ -57,9 +57,21 @@ def _intent(db, rider_id):
     return next(r for r in _audit(db, rider_id) if r["metadata"].get("phase") == "intent")["metadata"]
 
 
+@pytest.fixture(autouse=True)
+def _notices_settle():
+    """Every notice task this test started finishes before the next test's database (lead's review)."""
+    yield
+    for _ in range(100):
+        if not corrections._tasks:
+            break
+        time.sleep(0.05)
+    assert not corrections._tasks, "a guardian notice task outlived its test"
+
+
 def _told(db, user_id, *, expect=0):
-    """The notices written for this guardian. They are queued after the response, so wait for the expected number (at
-    most 3 s); expecting none, wait the full time a notice would take, so a late one is seen."""
+    """The notices written for this guardian. They are written in a held task the response does not wait for, so wait
+    for the expected number (at most 3 s); expecting none, wait the full time a notice would take, so a late one is
+    seen."""
     rows = []
     for _ in range(30):
         rows = list(db.notifications.find({"user_id": user_id, "event_type": corrections.AUDIT_ACTION}, {"_id": 0}))
@@ -67,6 +79,11 @@ def _told(db, user_id, *, expect=0):
             return rows
         time.sleep(0.1)
     return rows
+
+
+def _nothing_told_now(db):
+    """A refused request starts no notice task, so nothing can arrive later: check at once (lead's review)."""
+    return not corrections._tasks and db.notifications.count_documents({"event_type": corrections.AUDIT_ACTION}) == 0
 
 
 def _as(who):
@@ -198,26 +215,40 @@ def test_a_guardian_withheld_for_the_riders_own_profile_is_not_told_through_anot
 # --- 23-1: support only ---------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("who", ["manager", "trainer_a"])
-@pytest.mark.parametrize("rider_id, new_birthdate", [
-    ("rider-minor", _born(30)),                  # 13-17 to 18 or over
-    ("rider-child", _born(30)),                  # under 13 to 18 or over
-    ("rider-child", _born(14)),                  # under 13 to 13-17
-    ("rider-minor", _born(17, days=364)),        # still 17 today, 18 tomorrow: the two-step
-    ("rider-minor", _born(17, days=30)),         # 18 within the year
-    ("rider-child", _born(12, days=200)),        # under 13, 13 within the year
+# (years, days), never a computed date: a date in the parametrize ids changes at 00:00 UTC, so a CI run whose collect
+# and run straddle midnight fails the gate's named inventory.
+@pytest.mark.parametrize("rider_id, years, days", [
+    ("rider-minor", 30, 0),                      # 13-17 to 18 or over
+    ("rider-child", 30, 0),                      # under 13 to 18 or over
+    ("rider-child", 14, 0),                      # under 13 to 13-17
+    ("rider-minor", 17, 364),                    # still 17 today, 18 tomorrow: the two-step
+    ("rider-minor", 17, 30),                     # 18 within the year
+    ("rider-minor", 17, 0),                      # 18 exactly a year from today: within the year
+    ("rider-child", 12, 200),                    # under 13, 13 within the year
 ])
 def test_a_looser_band_or_a_boundary_within_a_year_is_support_only(client, isolated_app_database, who, rider_id,
-                                                                    new_birthdate):
+                                                                    years, days):
     """Founder 23-1 with the lead's next-boundary rule: refused for every barn role, in words true today; nothing
     changes, nothing is audited as a correction, nobody is told."""
     db = isolated_app_database
     _world(db, client)
     before = db.riders.find_one({"id": rider_id}, {"_id": 0})
-    r = _put(client, rider_id, headers=_as(who), birthdate=new_birthdate, reason=REASON)
+    r = _put(client, rider_id, headers=_as(who), birthdate=_born(years, days), reason=REASON)
     assert (r.status_code, r.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
     assert corrections.SUPPORT_ONLY == "The barn can't make this change. Email support@equine-sync.com."
     assert db.riders.find_one({"id": rider_id}, {"_id": 0}) == before
-    assert _audit(db, rider_id) == [] and _told(db, "guardian") == []
+    assert _audit(db, rider_id) == [] and _nothing_told_now(db)
+
+
+def test_the_boundary_a_day_past_a_year_and_a_move_inside_under_13_stay_with_the_barn(client, isolated_app_database):
+    """The other side of the line: 18 a year and a day away is the barn's (catches <= written as <), and so is a move
+    inside under 13 that keeps the 13th birthday years away (8 to 10)."""
+    db = isolated_app_database
+    _world(db, client)
+    day_after = (corrections._plus_years(TODAY, -17) + timedelta(days=1)).isoformat()
+    assert _put(client, "rider-minor", birthdate=day_after, reason=REASON).status_code == 200
+    assert _put(client, "rider-child", birthdate=_born(10), reason=REASON).status_code == 200
+    assert db.riders.find_one({"id": "rider-child"})["minor_status"] == "under_13"
 
 
 @pytest.mark.parametrize("new_age, allowed", [(16, True), (15, True), (17, False)])
@@ -242,6 +273,90 @@ def test_every_other_correction_stays_with_the_barn(client, isolated_app_databas
     if who == "manager":   # the adult rider is not trainer_a's
         assert _put(client, "rider-adult", age=16, reason=REASON).status_code == 200
         assert db.riders.find_one({"id": "rider-adult"})["minor_status"] == "minor_13_to_17"
+
+
+def test_toward_more_protection_is_the_barns_even_with_a_boundary_within_the_year(client, isolated_app_database):
+    """Lead's review (2a): 15 corrected to 12 and a half is more protection, so the 13th birthday in six months doesn't
+    make it support's."""
+    db = isolated_app_database
+    _world(db, client)
+    r = _put(client, "rider-minor", birthdate=_born(12, days=182), reason=REASON)
+    assert r.status_code == 200, r.text
+    assert db.riders.find_one({"id": "rider-minor"})["minor_status"] == "under_13"
+
+
+def test_a_minor_near_the_line_corrected_younger_stays_the_barns_and_older_does_not(client, isolated_app_database):
+    """Lead's review (2b): a date is refused only when its boundary is within a year AND earlier than the old date's. A
+    17 and a half year old corrected younger keeps the barn's say; corrected older, closer to 18, is support's. With no
+    old date (only a stored band), any boundary within the year is refused, as before."""
+    db = isolated_app_database
+    _world(db, client)
+    db.riders.insert_many([
+        {"id": "rider-near", "barn_id": BARN, "full_name": "Near", "birthdate": _born(17, days=182),
+         "minor_status": "minor_13_to_17", "created_at": "2026-09-01T00:00:00+00:00"},
+        {"id": "rider-banded", "barn_id": BARN, "full_name": "Banded", "minor_status": "minor_13_to_17",
+         "created_at": "2026-09-01T00:00:00+00:00"}])
+    older = _put(client, "rider-near", birthdate=_born(17, days=300), reason=REASON)
+    assert (older.status_code, older.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
+    younger = _put(client, "rider-near", birthdate=_born(17, days=90), reason=REASON)
+    assert younger.status_code == 200, younger.text
+    same = _put(client, "rider-near", birthdate=_born(17, days=90), reason="Confirmed against the passport")
+    assert same.status_code == 200, same.text   # the same boundary is not earlier
+    no_old_date = _put(client, "rider-banded", birthdate=_born(17, days=90), reason=REASON)
+    assert (no_old_date.status_code, no_old_date.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
+
+
+@pytest.mark.parametrize("years, band", [(17, "minor_13_to_17"), (12, "under_13")])
+def test_a_first_recording_of_a_profile_known_minors_true_age_is_the_barns(client, isolated_app_database, years, band):
+    """Lead's review (2c): Save age for a row with no age, whose profile says 17 (or 12), may record that true age; an
+    age alone is refused only on a correction."""
+    db = isolated_app_database
+    _world(db, client)
+    db.student_profiles.update_one({"id": "stu_minor"}, {"$set": {"birthdate": _born(years, days=100),
+                                                                  "minor_status": band}})
+    db.riders.insert_one({"id": "rider-new", "barn_id": BARN, "full_name": "New", "student_profile_id": "stu_minor",
+                          "created_at": "2026-09-01T00:00:00+00:00"})
+    r = _put(client, "rider-new", headers=_as("trainer_b"), age=years)
+    assert r.status_code == 200, r.text
+    assert db.riders.find_one({"id": "rider-new"})["minor_status"] == band
+
+
+@pytest.mark.parametrize("row", [
+    {"user_id": "minor_rider"},                              # a minor account, no profile (missing_ages' KIND_RIDER)
+    {"user_id": "no_age", "linked_profile": True},           # an account with no age whose linked profile is a minor
+    {"user_id": "minor_rider", "birthdate": "not-a-date"},   # an age that can't be read: today's band unknown
+])
+def test_a_row_without_a_readable_age_takes_the_strictest_linked_record(client, isolated_app_database, row):
+    """Lead's review (1): a legacy row naming a minor's account (user_id, no student_profile_id) can't be saved as 30
+    by any trainer; its band is the strictest of the profiles linked to its accounts and those accounts' own age."""
+    db = isolated_app_database
+    _world(db, client)
+    if row.get("linked_profile"):
+        db.student_profiles.insert_one({"id": "stu_noage", "barn_id": BARN, "full_name": "Linked", "user_id": "no_age",
+                                        "birthdate": _born(16), "status": "lesson_ready",
+                                        "created_at": "2026-09-01T00:00:00+00:00"})
+    doc = {"id": "rider-legacy-acct", "barn_id": BARN, "full_name": "Legacy Account", "user_id": row["user_id"],
+           "created_at": "2026-09-01T00:00:00+00:00", **({"birthdate": row["birthdate"]} if "birthdate" in row else {})}
+    db.riders.insert_one(doc)
+    body = {"age": 30, **({"reason": REASON} if "birthdate" in row else {})}
+    r = _put(client, "rider-legacy-acct", headers=_as("trainer_b") if "birthdate" not in row else MANAGER, **body)
+    assert (r.status_code, r.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
+    assert db.riders.find_one({"id": "rider-legacy-acct"}).get("age") is None
+
+
+def test_the_youngest_linked_date_sets_the_old_boundary(client, isolated_app_database):
+    """Two linked records in one band: the youngest date (the latest boundary) is the old one, so the rule errs toward
+    protection. Account 17y300d and profile 15: a first recording of 17y200d brings 18 closer than 15 did: refused."""
+    db = isolated_app_database
+    _world(db, client)
+    db.users.update_one({"id": "minor_rider"}, {"$set": {"birthdate": _born(17, days=300)}})
+    db.student_profiles.insert_one({"id": "stu_young", "barn_id": BARN, "full_name": "Young", "user_id": "minor_rider",
+                                    "birthdate": _born(15), "status": "lesson_ready",
+                                    "created_at": "2026-09-01T00:00:00+00:00"})
+    db.riders.insert_one({"id": "rider-two", "barn_id": BARN, "full_name": "Two Records", "user_id": "minor_rider",
+                          "created_at": "2026-09-01T00:00:00+00:00"})
+    r = _put(client, "rider-two", birthdate=_born(17, days=200))
+    assert (r.status_code, r.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
 
 
 def test_a_stale_minor_band_on_a_rider_now_adult_by_date_is_corrected_as_the_adult_they_are(client, isolated_app_database):
@@ -291,6 +406,28 @@ def test_a_legacy_rider_with_only_an_age_records_its_old_band(client, isolated_a
 
 
 # --- failure paths --------------------------------------------------------------------------------------------------
+
+def test_a_failed_guardian_read_is_recorded_as_failed_not_as_no_guardian(client, isolated_app_database, monkeypatch,
+                                                                         caplog):
+    """Lead's review (5): the counts-only row says "failed", and the "no guardian" warning is not logged."""
+    db = isolated_app_database
+    _world(db, client)
+
+    async def broken(db_, rider):
+        raise RuntimeError("synthetic guardian read failure")
+    monkeypatch.setattr(corrections, "guardians_for_rider", broken)
+    with caplog.at_level("WARNING"):
+        assert _put(client, "rider-minor", birthdate=_born(14), reason=REASON).status_code == 200
+        rows = []
+        for _ in range(30):
+            rows = _audit(db, "rider-minor", corrections.AUDIT_ACTION + ".notice")
+            if rows:
+                break
+            time.sleep(0.1)
+    [row] = rows
+    assert (row["metadata"]["failed"], row["metadata"]["guardians"], row["metadata"]["told"]) == (True, 0, 0)
+    assert "has no guardian to tell" not in caplog.text and "not told" in caplog.text
+
 
 def test_a_correction_racing_another_change_is_refused_and_its_outcome_says_refused(client, isolated_app_database,
                                                                                     monkeypatch):

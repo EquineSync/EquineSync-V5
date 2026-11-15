@@ -13,7 +13,7 @@ rider in the barn. Unswitched (it closes a live gap):
 - a required audit row is written before the change, with the old and new age and date, the bands, who and why
   (core.audit.required_action), so no correction happens unaudited;
 - when the rider is a minor before or after, every guardian who may be told about them gets an in-app notice, written
-  after the response, with no link, naming the new band (never the old date).
+  in a held task the response does not wait for, with no link, naming the new band (never the old date).
 
 Two crossings are EquineSync support's only (founder answer 23-1, 15 Nov 2026: "Support only"): moving a rider from
 under 18 to 18 or over, and from under 13 to 13-17. Both end or loosen guardian control. A barn role is refused with
@@ -21,17 +21,21 @@ words true today (support's rider-record route is the next PR; nothing here prom
 counts the next boundary as well as today's band (lead's review): for a rider who is a minor today, the barn may set a
 date only if it keeps the next boundary (the 13th or 18th birthday) more than a year from today, so a minor cannot be
 moved to "17 years and 364 days" and left to come of age tomorrow. The band "today" is read from a readable date as of
-today, or, without one, the stricter of the stored band and the typed age; a first recording takes it from the linked
-student profile (minor_safety.minor_status_for_student), so "Save age" cannot set a known minor's row to adult.
-Every other correction (within a band and clear of the boundary, or toward more protection) stays with barn owners,
-managers, admins and program trainers.
+today, or, without one, the stricter of the stored band and the typed age. A row with no age, or none that can be
+read, takes the strictest of what its linked records say: the student profile, the profiles linked to the accounts it
+names, and those accounts' own age (lead's review), so "Save age" cannot set a known minor's row to adult.
+Toward more protection is always the barn's. Within a band, a date is refused only when its next boundary is within a
+year AND earlier than the old date's (a minor corrected younger stays the barn's); with no old date, any boundary
+within a year is refused. On a first recording an age alone within the linked records' band is the barn's (the true
+age of a profile-known 17-year-old). Every other correction stays with barn owners, managers, admins and program
+trainers.
 """
 from __future__ import annotations
 
 import logging
 import uuid
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 
 from fastapi import HTTPException
 
@@ -86,16 +90,53 @@ def band_now(rider: Dict[str, Any], *, today: Optional[date] = None) -> str:
     return min(known, key=_RANK.get) if known else MINOR_STATUS_UNKNOWN
 
 
-async def old_band_for(db, rider: Dict[str, Any], *, today: Optional[date] = None) -> str:
-    """The band before the write: the record's own (band_now) once it holds an age; for a first recording, the linked
-    student profile's (minor_status_for_student), so a known minor is never recorded as adult by a barn role."""
-    if holds_age(rider):
-        return band_now(rider, today=today)
-    if not rider.get("student_profile_id"):
-        return MINOR_STATUS_UNKNOWN
+class Before(NamedTuple):
+    """The rider's age before the write: the band, the date it came from (None when no date gave it), and whether this
+    is a first recording (the row held no age)."""
+    band: str
+    birthdate: Optional[str]
+    first_recording: bool
+
+
+def _readable(value: Any) -> Optional[date]:
+    return _parse_birthdate(value) if str(value or "").strip() else None
+
+
+async def before_for(db, rider: Dict[str, Any], *, today: Optional[date] = None) -> Before:
+    """The record's own band (band_now) when it holds a readable age. Otherwise (no age, or none that can be read) the
+    STRICTEST of what its linked records say (lead's review): the student profile, the profiles linked to each account
+    the row names (_RIDER_USER_FIELDS, as guardians_for_rider gathers them) and those accounts' own age, all through
+    minor_status_for_student. So a legacy row naming a minor's account is never recorded as adult by a barn role. The
+    date kept is the youngest that gave that band (the latest boundary), so the boundary rule errs toward protection."""
+    first = not holds_age(rider)
+    if not first:
+        band = band_now(rider, today=today)
+        if band != MINOR_STATUS_UNKNOWN:
+            own = rider.get("birthdate") if minor_status_from_birthdate(rider.get("birthdate"), as_of=today) == band \
+                and _readable(rider.get("birthdate")) else None
+            return Before(band, own, False)
+    from core import birthdate_corrections
+    from core.minor_communication import _RIDER_USER_FIELDS
     from core.minor_safety import STUDENT_PROFILE_COLLECTION, minor_status_for_student
-    profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0})
-    return normalize_minor_status(minor_status_for_student(profile, as_of=today)) if profile else MINOR_STATUS_UNKNOWN
+    accounts = [str(rider[f]) for f in _RIDER_USER_FIELDS if f != "id" and rider.get(f)]
+    profile_ids = [str(rider["student_profile_id"])] if rider.get("student_profile_id") else []
+    for uid in accounts:
+        for pid in await birthdate_corrections.linked_profile_ids(db, {"id": uid}):
+            if pid not in profile_ids:
+                profile_ids.append(pid)
+    records = []
+    if profile_ids:
+        records += await db[STUDENT_PROFILE_COLLECTION].find({"id": {"$in": profile_ids}}, {"_id": 0}).to_list(50)
+    if accounts:
+        records += await db.users.find({"id": {"$in": accounts}},
+                                       {"_id": 0, "birthdate": 1, "minor_status": 1}).to_list(50)
+    known = [(normalize_minor_status(minor_status_for_student(r, as_of=today)), r.get("birthdate")) for r in records]
+    known = [(b, d) for b, d in known if b in _RANK]
+    if not known:
+        return Before(MINOR_STATUS_UNKNOWN, None, first)
+    band = min((b for b, _ in known), key=_RANK.get)
+    dates = [_readable(d) for b, d in known if b == band and _readable(d)]
+    return Before(band, max(dates).isoformat() if dates else None, first)
 
 
 def _plus_years(day: date, years: int) -> date:
@@ -105,22 +146,29 @@ def _plus_years(day: date, years: int) -> date:
         return day.replace(year=day.year + years, day=28)
 
 
-def refuse_support_only(old_band: str, *, new_status: str, new_age: Any, new_birthdate: Any,
+def refuse_support_only(before: Before, *, new_status: str, new_age: Any, new_birthdate: Any,
                         today: Optional[date] = None) -> None:
-    """Founder 23-1, with the lead's next-boundary rule: for a rider who is a minor today, the barn may not move them to
-    a looser band, nor to a date (or age) that leaves their next boundary a year away or less. 403, SUPPORT_ONLY."""
-    old, new = normalize_minor_status(old_band), normalize_minor_status(new_status)
+    """Founder 23-1, with the lead's next-boundary rule and review: for a rider who is a minor today, the barn may not
+    move them to a looser band; within the band, not to a date whose next boundary is a year away or less and earlier
+    than the old date's (or, with no old date, any within the year); nor to an age alone one below the boundary, except
+    on a first recording (the linked records' band, the true age). Toward more protection is always the barn's. 403."""
+    old, new = normalize_minor_status(before.band), normalize_minor_status(new_status)
     if old not in _NEXT_BOUNDARY_YEARS:
         return   # adult or unknown today: nothing to loosen
     if new not in _RANK or _RANK[new] > _RANK[old]:
         raise HTTPException(403, SUPPORT_ONLY)
-    years = _NEXT_BOUNDARY_YEARS[new]   # new is a minor band here (never looser than old)
+    if _RANK[new] < _RANK[old]:
+        return   # toward more protection (lead, 15 Nov 2026): 15 corrected to 12 and a half is the barn's
+    years = _NEXT_BOUNDARY_YEARS[new]   # the same band as old here
     today = today or datetime.now(timezone.utc).date()
     born = _parse_birthdate(new_birthdate) if new_birthdate else None
     if born is not None:
-        if _plus_years(born, years) <= _plus_years(today, 1):
-            raise HTTPException(403, SUPPORT_ONLY)
-    elif new_age is not None and int(new_age) >= years - 1:
+        boundary = _plus_years(born, years)
+        if boundary <= _plus_years(today, 1):
+            old_born = _readable(before.birthdate)
+            if old_born is None or boundary < _plus_years(old_born, years):
+                raise HTTPException(403, SUPPORT_ONLY)   # sooner than the old date's: a minor made older, near the line
+    elif new_age is not None and int(new_age) >= years - 1 and not before.first_recording:
         raise HTTPException(403, SUPPORT_ONLY)   # an age alone can't place the birthday: it may be within the year
 
 
@@ -162,7 +210,8 @@ def spawn(coro) -> None:
 
 
 async def drain() -> None:
-    """Wait for notices still being written (tests, shutdown)."""
+    """Wait for notices still being written. Nothing calls it today: the app never waits (a deploy in the second after a
+    correction can drop the notice; the correction's audit row is written either way), and the tests poll _tasks."""
     import asyncio
     while _tasks:
         await asyncio.gather(*list(_tasks), return_exceptions=True)
