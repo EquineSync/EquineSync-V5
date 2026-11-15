@@ -486,10 +486,14 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
                 grantee: Optional[Dict[str, Any]], grantee_email: Optional[str], redactions: Iterable[str],
                 ends_at: Optional[str], note: Optional[str], request=None,
                 now: Optional[datetime] = None, review: Optional[Dict[str, Any]] = None,
-                carried: bool = False) -> Dict[str, Any]:
+                carried: bool = False, brought_in_via: str = "ledger_share") -> Dict[str, Any]:
     """``carried``: for a caller that passes only hides already in force on the grantee (a handover's successor), so
     they are checked against the allowlist only, not against what a new provider grant may choose (5c): a hide that
-    exists stays. grant() does not check that they are in force; the caller does."""
+    exists stays. grant() does not check that they are in force; the caller does.
+
+    ``brought_in_via``: how an owner or a barn brought a provider in, recorded on a provider grantee's account
+    (core/provider_brought_in, founder 21m): a share, or a handover (``succession``). Recorded only; it changes no
+    trial and no screen (the lead, 15 Nov 2026: PF-1, PF-2 are the founder's)."""
     current = now or now_utc()
     doc = new_grant(horse=horse, grantor=grantor, grantor_kind=grantor_kind, category=category,
                     grantee_user_id=(grantee or {}).get("id"),
@@ -509,6 +513,10 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
                   "listing_state": doc["listing_state_at_grant"], "ends_at": ends_at,
                   "reviewed": bool(doc["projection_version"]), "projection_version": doc["projection_version"]},
     )
+    if doc["grantee_user_id"]:
+        from core import provider_brought_in
+        await provider_brought_in.record(db, provider_user_id=doc["grantee_user_id"], by_user_id=grantor.get("id"),
+                                         via=brought_in_via, grant_id=doc["id"], at=doc["created_at"])
     return doc
 
 
@@ -667,6 +675,12 @@ async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[dat
             metadata={"horse_id": row.get("horse_id"), "category": row.get("category"),
                       "grantee_user_id": user.get("id")},
         )
+        # Founder 21m: a share sent before the account existed brought the provider in; mark the account invited
+        # (only when nothing marks it yet), and record the share either way (core/provider_brought_in).
+        from core import provider_brought_in
+        await provider_brought_in.record(db, provider_user_id=user.get("id"), by_user_id=row.get("granted_by_user_id"),
+                                         via=provider_brought_in.VIA_LEDGER_SHARE, grant_id=row["id"], at=iso(current))
+        await provider_brought_in.mark_invited_if_share_came_first(db, provider_user_id=user.get("id"), grant_row=row)
         activated += 1
     return activated
 
