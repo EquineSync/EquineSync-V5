@@ -6,7 +6,7 @@ export const PROVIDER_ACCESS_SIGNALS = [
     id: "invite_scope",
     label: "Being given access",
     status: "available",
-    proof: "A horse's owner, its assigned trainer, or its barn's admin or manager can give you access to that horse's records. Some access has an end date; some lasts until someone ends it.",
+    proof: "A horse's owner, its assigned trainer, or its barn's admin or manager can give you access to that horse's records. Some access has an end date; other access has none.",
     nextStep: "On a plan that includes client requests, you can also ask an owner by email to add you.",
   },
   {
@@ -20,7 +20,7 @@ export const PROVIDER_ACCESS_SIGNALS = [
     id: "revocation",
     label: "Ending access",
     status: "available",
-    proof: "Whoever gave you access can end it at any time. If an end date was set, access also stops on that date.",
+    proof: "Your access can be ended at any time by the people responsible for the horse. If an end date was set, access also stops on that date.",
     nextStep: "You may not be told when access ends, for example when an end date passes, so check which horses you can still see.",
   },
   {
@@ -28,14 +28,14 @@ export const PROVIDER_ACCESS_SIGNALS = [
     label: "Your notes",
     status: "available",
     proof: "On a plan that includes visit notes, notes you save on a horse are not held for anyone's approval: everyone the horse's records are shared with can read them, including a buyer or lessee they are shared with.",
-    nextStep: "Where visit results are in use, what you write on a result is held back: it goes to the horse's owner side, and reaches the wider care record only if they choose to share it.",
+    nextStep: "Where visit results are in use, what you type on a result goes to the horse's owner side and any active lessee, and reaches the wider care record only if the owner side shares it.",
   },
   {
     id: "document_boundary",
     label: "Documents",
     status: "available",
     proof: "You can add a horse's certificates, such as Coggins, health certificates and vaccination records. Other documents can be uploaded on a plan that includes document uploads.",
-    nextStep: "Signing documents through EquineSync is not available to providers.",
+    nextStep: "Providers cannot send documents for signature through EquineSync.",
   },
   {
     id: "communication_boundary",
@@ -71,5 +71,5 @@ export const PROVIDER_ACCESS_STATUS = {
 export const PROVIDER_ACCESS_STOP_RULES = [
   "Your access covers the horses you have been given access to. It is not a barn, trainer, owner or admin account.",
   "You see a horse's records, not the barn's own business, staff, billing or settings.",
-  "Urgent access, signing documents, and messages sent by email or text are not available to providers.",
+  "Urgent access, sending documents for signature, and messages sent by email or text are not available to providers.",
 ];

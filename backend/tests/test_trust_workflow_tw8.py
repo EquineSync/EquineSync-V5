@@ -109,16 +109,16 @@ def test_provider_access_source_names_required_visit_and_access_boundaries():
     # notes are read by those with access to the horse's records; documents, messages and invoices are available on
     # the plans that include them; there is no urgent access and no signing for providers.
     for phrase in [
-        "A horse's owner, its assigned trainer, or its barn's admin or manager can give you access to that horse's records. Some access has an end date; some lasts until someone ends it.",
-        "Whoever gave you access can end it at any time. If an end date was set, access also stops on that date.",
+        "A horse's owner, its assigned trainer, or its barn's admin or manager can give you access to that horse's records. Some access has an end date; other access has none.",
+        "Your access can be ended at any time by the people responsible for the horse. If an end date was set, access also stops on that date.",
         "notes you save on a horse are not held for anyone's approval: everyone the horse's records are shared with can read them",
-        "reaches the wider care record only if they choose to share it.",
-        "Signing documents through EquineSync is not available to providers.",
+        "reaches the wider care record only if the owner side shares it.",
+        "Providers cannot send documents for signature through EquineSync.",
         "Messages stay in EquineSync, where the barn's admin and managers can read them. Nothing is sent by email or text.",
         "You can send invoices through EquineSync for your work on a horse you have access to.",
         "There is no urgent or emergency access for providers.",
         "It is not a barn, trainer, owner or admin account.",
-        "Urgent access, signing documents, and messages sent by email or text are not available to providers.",
+        "Urgent access, sending documents for signature, and messages sent by email or text are not available to providers.",
     ]:
         assert phrase in text
 
@@ -177,9 +177,21 @@ def test_tw8_does_not_claim_expanded_activation():
         "push is live",
         "AI mutation is live",
         "multi-facility switching is live",
-        # Lines this panel used to say, untrue of the product (lead, 15 Nov 2026).
+    ]
+    for phrase in forbidden_claims:
+        assert phrase not in changed
+
+
+def test_the_provider_screens_never_say_the_lines_that_were_untrue():
+    """Lines the provider's dashboard used to say, untrue of the product (lead, 15 Nov 2026). Only the screen files are
+    scanned: the gate document keeps its approved lines and may quote them in dated notes."""
+    screens = "\n".join(_read(path) for path in [PROVIDER_LIB, PROVIDER_PANEL, PROVIDER_DASHBOARD,
+                                                   FRONTEND / "lib" / "trustWorkflow.js"])
+    for phrase in [
         "go to the barn for review",
         "Review always happens before anything is shared further",
+        "reviewed before owners or staff see them",
+        "for facility review",
         "a named horse, a type of service and a set period",
         "it will also end on its own date",
         "Taking payment is not part of this",
@@ -187,6 +199,8 @@ def test_tw8_does_not_claim_expanded_activation():
         "Uploading documents, and signing them, are not switched on yet",
         "working across more than one barn are not switched on yet",
         "a barn inviting you",
-    ]
-    for phrase in forbidden_claims:
-        assert phrase not in changed
+        "You only see the horses a barn has shared with you",
+        "Facility-approved horse access",
+    ]:
+        assert phrase not in screens, phrase
+
