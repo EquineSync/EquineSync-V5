@@ -27,7 +27,7 @@ export const PROVIDER_ACCESS_SIGNALS = [
     id: "reviewed_notes",
     label: "Your notes",
     status: "available",
-    proof: "On a plan that includes visit notes, notes you save on a horse are not held for anyone's approval: everyone the horse's records are shared with can read them, including a buyer or lessee they are shared with.",
+    proof: "On a plan that includes visit notes, notes you save on a horse can be read by everyone its records are shared with by its owner, its trainer or its barn, such as a buyer or lessee.",
     nextStep: "Where visit results are in use, what you type on a result goes to the horse's owner side and any active lessee, and reaches the wider care record only if the owner side shares it.",
   },
   {

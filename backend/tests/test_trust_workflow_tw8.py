@@ -111,7 +111,7 @@ def test_provider_access_source_names_required_visit_and_access_boundaries():
     for phrase in [
         "A horse's owner, its assigned trainer, or its barn's admin or manager can give you access to that horse's records. Some access has an end date; other access has none.",
         "Your access can be ended at any time by the people responsible for the horse. If an end date was set, access also stops on that date.",
-        "notes you save on a horse are not held for anyone's approval: everyone the horse's records are shared with can read them",
+        "notes you save on a horse can be read by everyone its records are shared with by its owner, its trainer or its barn, such as a buyer or lessee.",
         "reaches the wider care record only if the owner side shares it.",
         "Providers cannot send documents for signature through EquineSync.",
         "Messages stay in EquineSync, where the barn's admin and managers can read them. Nothing is sent by email or text.",
