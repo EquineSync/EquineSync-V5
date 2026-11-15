@@ -389,6 +389,10 @@ function SubscriptionBillingWorkspace() {
   const planInForce = Boolean(me?.stripe_plan_in_force);
   // The plan shown is itself the one in force and behind on payment: its card says so, and how to pay.
   const pastDueInForce = planInForce && sub?.status === "past_due";
+  // The one sentence (lib/subscriptionBilling.js), with its support address made a link.
+  const inForceNote = PLAN_IN_FORCE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
+    ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-lavenderDeep underline">{SUPPORT_EMAIL}</a>, part]
+    : [part]));
   const manualAccessNote = (
     <div
       data-testid="subscription-manual-access-note"
@@ -438,6 +442,15 @@ function SubscriptionBillingWorkspace() {
       )}
 
       <BusinessReadinessPanel title="Plan and billing status" testid="subscription-business-readiness" />
+
+      {/* The plan shown has ended while another plan is in force on the account: no Resume card (its buttons would be
+          refused). A person reading only their own account has no plan section below to carry the note, so it is
+          said here; everyone else reads it where the plan grid was. */}
+      {ownOnly && isResumable && planInForce && !pastDueInForce && (
+        <p className="text-[13.5px] text-equine-inkMuted mb-6 max-w-2xl leading-relaxed" data-testid="subscription-plan-in-force-note">
+          {inForceNote}
+        </p>
+      )}
 
       {/* RESUME CTA — primary placement when the subscription is canceled,
           past_due, unpaid, or incomplete_expired. Soft-warn, not blocking. */}
@@ -752,9 +765,7 @@ function SubscriptionBillingWorkspace() {
         <>
         <SectionEyebrow>Change plan</SectionEyebrow>
         <p className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" data-testid="subscription-plan-in-force-note">
-          {PLAN_IN_FORCE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
-            ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-lavenderDeep underline">{SUPPORT_EMAIL}</a>, part]
-            : [part]))}
+          {inForceNote}
         </p>
         </>
       ) : (

@@ -429,7 +429,7 @@ def test_subscriptions_me_and_usage_show_a_facility_trainers_own_plan_never_the_
         # No plan of their own: their own (empty) account, not the facility's plan and not a refusal.
         mine, usage = await w.me(trainer), await w.usage(trainer)
         assert mine.status_code == 200 and usage.status_code == 200
-        assert mine.json() == {"barn_id": w.workspace(trainer), "subscription": None,
+        assert mine.json() == {"barn_id": w.workspace(trainer), "subscription": None, "stripe_plan_in_force": False,
                                "account": {"scope": "own", "in_barn": True, "plan_awaiting_payment": None}}
         assert usage.json()["plan_tier_code"] == "free"
         assert await w.db.barns.count_documents({"id": w.workspace(trainer)}) == 0     # a read creates no row

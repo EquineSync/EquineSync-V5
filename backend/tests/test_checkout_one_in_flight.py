@@ -740,7 +740,10 @@ def test_the_page_and_the_server_say_the_one_sentence_about_a_plan_in_force():
     assert said, "the page's sentence is no longer a plain string constant"
     assert said.group(1) == S.PLAN_IN_FORCE["message"]
     page = (Path(__file__).resolve().parents[2] / "frontend/src/pages/SubscriptionBilling.jsx").read_text(encoding="utf-8")
-    assert "{PLAN_IN_FORCE_NOTE}" in page and "second one cannot be started" not in page   # no second copy on the page
+    # No second copy on the page: it renders the constant, split once around the support address to make it a link.
+    assert page.count("PLAN_IN_FORCE_NOTE.split(SUPPORT_EMAIL)") == 1 and "second one cannot be started" not in page
+    address = re.search(r'export const SUPPORT_EMAIL = "([^"]+)";', source)
+    assert address and said.group(1).count(address.group(1)) == 1          # or the split leaves no link, or two
 
 
 def test_the_refusal_comes_before_anything_in_flight_is_touched(monkeypatch):
