@@ -317,3 +317,26 @@ def test_a_receipt_pending_across_the_change_completes_even_after_the_request_id
         assert checked.json()["result"]["id"] == old_id
     scenario(run)
 
+
+def test_a_rejected_receipt_in_another_barn_does_not_hold_the_old_request(monkeypatch):
+    """The one rejected state reachable here: before the change, a client request sent with the same request id under
+    another barn met barn A's row on the duplicate key and was read as nothing saved (#1476). It wrote nothing, so
+    barn A's receipt, left pending across the change, still completes with its old-id row."""
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        adapter = "provider_client_editor"
+        sent = await _send(c, adapter, "old-request")
+        assert sent.status_code == 200 and sent.json()["state"] == "completed", sent.text
+        old_id = await _as_before_the_change(db, actor, adapter, "old-request")
+        key = identity({**actor, "barn_id": "another-barn"}, adapter, "create", "old-request")
+        await db.registered_editor_command_receipts.insert_one({**key, "context": {"subject_id": "provider-dashboard",
+                                                                "source_version": "everyday-editor:v1",
+                                                                "adapter": adapter},
+                                                                "fingerprint": "x", "base_version": "new",
+                                                                "state": "rejected", "rejection_code": "module_action_not_applied",
+                                                                "started_at": "2026-11-14T23:00:00+00:00"})
+        checked = await c.get(f"/api/editor-commands/{adapter}/create/old-request")
+        assert checked.status_code == 200 and checked.json()["state"] == "completed", checked.text
+        assert checked.json()["result"]["id"] == old_id
+    scenario(run)
+

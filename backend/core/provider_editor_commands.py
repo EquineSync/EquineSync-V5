@@ -34,11 +34,13 @@ async def find_command_row(db,collection,user,adapter,action,receipt,extra):
     if not row:return None
     from core.editor_commands import COLLECTION as RECEIPTS
     others=await db[RECEIPTS].find({'actor_id':user['id'],'adapter':adapter,'action':action,'request_id':receipt['request_id'],
-                                    'barn_id':{'$ne':receipt.get('barn_id')}},{'_id':0,'barn_id':1,'state':1}).to_list(50)
+                                    'barn_id':{'$ne':receipt.get('barn_id')}},{'_id':0,'barn_id':1,'state':1}).to_list(51)
+    if len(others)>50:return None   # too many to check: held
     for other in others:
         if other.get('state')=='rejected':continue   # refused before any write
+        # Its own id is computed only by that receipt, so a row under it, whatever its state, is that receipt's write.
         own=command_id({'id':user['id'],'barn_id':other.get('barn_id')},adapter,receipt['request_id'])
-        if not await db[collection].find_one({'id':own,**extra},{'_id':1}):return None   # it may have written the old row
+        if not await db[collection].find_one({'id':own},{'_id':1}):return None   # it may have written the old row
     return row
 def stamp(row):
     command=active_command.get()
