@@ -47,8 +47,19 @@ export function noticeTitle(n) {
   const type = typeof n.event_type === "string" ? n.event_type : "";
   const summary = typeof n.summary === "string" ? n.summary.trim() : "";
   const untitled = !base || (type && (base === type || base.endsWith(`: ${type}`)));
-  const repeated = summary && (summary === base || (summary.startsWith(base) && /^[\s:,.;!?-]/.test(summary.slice(base.length))));
-  return untitled || repeated ? forWhom : title;
+  return untitled || saysTitle(summary, base) ? forWhom : title;
+}
+
+// The summary already says the title, as a whole phrase anywhere in it: a broadcast's "<sender>: <subject>" and its
+// reply's 'A reply to "<subject>"' (routes/broadcasts.py), or a task's "Feed marked done". "Feeder broken" does not.
+function saysTitle(summary, title) {
+  if (!summary || !title) return false;
+  for (let at = summary.indexOf(title); at !== -1; at = summary.indexOf(title, at + 1)) {
+    const before = at === 0 ? "" : summary[at - 1];
+    const after = summary[at + title.length] || "";
+    if (!/[\p{L}\p{N}]/u.test(before) && !/[\p{L}\p{N}]/u.test(after)) return true;
+  }
+  return false;
 }
 
 /**
@@ -399,7 +410,7 @@ function NotificationsWorkspace() {
                     {!n.read_at && <span className="sr-only">Unread: </span>}
                     <div className="flex-1 min-w-0">
                       {noticeTitle(n) && (
-                        <div className="text-[13px] text-equine-ink font-semibold leading-snug"
+                        <div className="text-[13px] text-equine-ink font-semibold leading-snug break-words line-clamp-2"
                           data-testid={`notification-title-${n.id}`}>{noticeTitle(n)}</div>
                       )}
                       <div className="text-[13px] text-equine-ink leading-snug">{n.summary}</div>

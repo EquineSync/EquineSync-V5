@@ -75,3 +75,21 @@ test("a guardian's copy of an untitled row keeps only who it is for", () => {
   expect(noticeTitle({ title: "  ", summary: "x" })).toBe("");
   expect(noticeTitle({ summary: "x" })).toBe("");
 });
+
+test("a long title wraps and stops at two lines", async () => {
+  render(<MemoryRouter><NotificationsBell /></MemoryRouter>);
+  await userEvent.click(screen.getByLabelText("Notifications"));
+  expect(await screen.findByTestId("notification-title-lesson")).toHaveClass("break-words", "line-clamp-2");
+});
+
+test("a summary that says the title anywhere, as a whole phrase, hides it", () => {
+  // routes/broadcasts.py: a broadcast's summary is "<sender>: <subject>", a reply's is 'A reply to "<subject>"'.
+  expect(noticeTitle({ title: "Hay delivery Monday", event_type: "broadcast.sent", summary: "Pat Lee: Hay delivery Monday" })).toBe("");
+  expect(noticeTitle({ title: "Hay delivery Monday", event_type: "broadcast.reply",
+    summary: 'A reply to "Hay delivery Monday"' })).toBe("");
+  expect(noticeTitle({ guardian_copy_for: "sam", title: "For Sam: Hay delivery Monday", event_type: "broadcast.sent",
+    summary: "Pat Lee: Hay delivery Monday" })).toBe("For Sam");
+  // Inside a longer word it is not the title said again.
+  expect(noticeTitle({ title: "Hay", event_type: "broadcast.sent", summary: "Pat Lee: Haylage arrives Monday" })).toBe("Hay");
+  expect(noticeTitle({ title: "Feed", event_type: "task.issue", summary: "Bute and Feeder notes" })).toBe("Feed");
+});
