@@ -599,3 +599,32 @@ def test_a_stored_client_id_naming_no_horse_never_skips_the_stored_names_fallbac
     rid = planned(db, name="Comett")
     db.medication_administration_logs.update_one({"id": rid}, {"$set": {"data.horse_id": "h_nonexistent"}})
     held(administer(client, rid, horse_name="Star"), ["h_comet"])
+
+
+# ---------------- the lead's review of 24e16b4e (15 Nov 2026) ----------------
+
+def test_creating_a_dose_under_an_unmatched_name_with_a_client_id_naming_no_horse_is_held(client, on, db):
+    """Fix B on create, where no stored record can rescue it: the client id can't stand in for a match."""
+    task(db, "h_comet")
+    change(client, "h_comet")
+    made = client.post(RECORDS, headers=h("groom_m"), json={"data": {**DOSE, "horse_name": "Comett",
+                                                                     "horse_id": "h_nonexistent", "status": "administered"}})
+    held(made, ["h_comet"])
+    assert db.medication_administration_logs.count_documents({}) == 0
+
+
+def test_the_fallback_reads_the_barns_urgent_changes_through_an_index_once_per_request(client, on, db, monkeypatch):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    real = cir.urgent_horses_of
+    calls = []
+
+    async def counted(*a, **k):
+        calls.append(1)
+        return await real(*a, **k)
+    monkeypatch.setattr(cir, "urgent_horses_of", counted)
+    rid = planned(db, name="Comett")                                         # stored and new names both unmatched
+    held(administer(client, rid, horse_name="Cometz"), ["h_comet"])
+    assert len(calls) == 1                                                   # once, though both names needed it
+    keys = [tuple(v["key"]) for v in db[cir.CHANGES].index_information().values()]
+    assert (("barn_id", 1), ("urgent", 1), ("horse_id", 1)) in keys
