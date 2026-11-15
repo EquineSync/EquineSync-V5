@@ -8,7 +8,8 @@ import { api } from "../lib/api";
 
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ setSession: jest.fn(), user: null }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, tokens: { set: jest.fn() } }));
-jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));
+let mockNativeShell = false;
+jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => mockNativeShell }));
 
 const PLANS = [
   { tier_code: "free", name: "Invited Horse Owner Portal", monthly_price_cents: 0 },
@@ -16,6 +17,7 @@ const PLANS = [
 ];
 
 beforeEach(() => {
+  mockNativeShell = false;
   api.get.mockImplementation(async (url) => ({ data: url === "/billing/plans" ? PLANS : [] }));
   api.post.mockImplementation(async (url, body) => ({ data: { token: "t", refresh_token: "r", user: { id: "u", role: body.role } } }));
 });
@@ -131,5 +133,12 @@ test("a barn owner the server asks to pay first is offered the barn plans and th
 test("a trainer the server lets in sees the plan step as before", async () => {
   await toPlanStepAs("trainer", TRAINER_FIELDS, { paymentRequired: false });
   expect(shownTiers().sort()).toEqual(ALL_PLANS.map((plan) => plan.tier_code).sort());
+  expect(screen.queryByTestId("signup-card-before-access")).toBeNull();
+});
+
+test("inside the native app, where the store sells the plan, nothing is said about a card or its trial", async () => {
+  mockNativeShell = true;
+  await toPlanStepAs("trainer", TRAINER_FIELDS, { paymentRequired: true });
+  expect(shownTiers()).toEqual(["trainer_no_lesson", "trainer_lesson_15"]);
   expect(screen.queryByTestId("signup-card-before-access")).toBeNull();
 });
