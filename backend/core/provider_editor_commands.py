@@ -109,16 +109,17 @@ def register_create(router,db,get_current_user,adapter,model,callback):
             # re-run passed: before the spend and any write, with words about the provider's own account or rows.
             raise not_applied(refusal.detail) from refusal
         except clients.RequestNotWritten as refusal:
-            # The insert met a duplicate key (a replay under another resolved barn): this request wrote nothing, and the
-            # row holding the id is an earlier request's, so the receipt must not reconcile to it as this one's.
+            # The insert met a duplicate key: this request wrote nothing, and the row holding the id is not this
+            # request, so the receipt must not reconcile to it as this one's. (Since command_id carries the barn, a
+            # replay under another barn no longer reaches this; it stays as the guard.)
             raise not_applied(clients.NOT_WRITTEN_MESSAGE) from refusal
         finally:active_command.reset(token)
     async def reconcile(user,context,receipt):
         row=await db[COLLECTIONS[adapter]].find_one({'id':command_id(user,adapter,receipt['request_id']),'provider_user_id':user['id']})
         if not row:return None
         if adapter=='provider_client_editor':
-            # The row's id has no barn and the receipt key does: a receipt claimed under another resolved barn (the same
-            # request id replayed after a barn switch) and left pending must not complete as the earlier request.
+            # A backstop: command_id carries the resolved barn, as the receipt key does, so a receipt from another barn
+            # computes another id; a row from another barn must still never complete this receipt.
             from core.tenancy import PRIMARY_BARN_ID
             if (row.get('provider_barn_id') or PRIMARY_BARN_ID)!=receipt.get('barn_id'):return None
         await recovery.validate_references(db,user,{'form':row},adapter)

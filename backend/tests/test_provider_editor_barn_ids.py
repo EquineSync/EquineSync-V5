@@ -40,14 +40,17 @@ async def _receipt(db, actor, adapter, action, request):
     return await db.registered_editor_command_receipts.find_one(identity(actor, adapter, action, request))
 
 
-async def _document(c, db, actor, title, request):
+async def _document_data(c, title):
     opened, attachment, _, _, _ = await setup_file(c, "provider_document_editor", "provider-dashboard",
                                                     source="everyday-editor:v1")
     form = {"horse_id": "horse", "kind": "farrier_report", "title": title}
     payload = {"form": form, "baseVersion": "new", "pendingCreate": None}
     assert (await c.put("/api/recovery-drafts/" + opened["draft_id"], json=encrypted(opened, payload))).status_code == 200
-    return await command(c, "provider_document_editor", "attach",
-                         {**form, "private_draft_id": opened["draft_id"], "private_attachment_id": attachment}, request)
+    return {**form, "private_draft_id": opened["draft_id"], "private_attachment_id": attachment}
+
+
+async def _document(c, db, actor, title, request):
+    return await command(c, "provider_document_editor", "attach", await _document_data(c, title), request)
 
 
 def test_the_id_carries_the_resolved_barn_and_no_other_id_is_built_by_hand():
@@ -148,14 +151,14 @@ def test_message_cross_barn_replay_writes_its_own_message_and_never_completes_as
 def test_document_same_barn_replay_returns_the_stored_receipt_and_writes_once(monkeypatch):
     async def run(c, db, actor):
         await world(c, db, actor, monkeypatch)
-        first = await _document(c, db, actor, "Trim notes", "doc-001")
+        data = await _document_data(c, "Trim notes")
+        first, again = await _twice(c, "provider_document_editor", "attach", data, "doc-001")
         assert first.status_code == 200 and first.json()["state"] == "completed", first.text
-        receipt = await _receipt(db, actor, "provider_document_editor", "attach", "doc-001")
-        again = await c.get("/api/editor-commands/provider_document_editor/attach/doc-001")
-        assert again.status_code == 200 and again.json()["result"] == first.json()["result"], again.text
-        assert (await _receipt(db, actor, "provider_document_editor", "attach", "doc-001")) == receipt
+        assert again.status_code == 200 and again.json() == first.json(), again.text
         ids = [r["id"] async for r in db.provider_documents.find({}, {"_id": 0, "id": 1})]
         assert ids == [command_id(actor, "provider_document_editor", "doc-001")] == [first.json()["result"]["id"]]
+        item = await db.private_recovery_attachments.find_one({"attachment_id": data["private_attachment_id"]})
+        assert [d["target_id"] for d in item["dependencies"] if d["kind"] == "provider_document"] == ids   # bound once
     scenario(run)
 
 
@@ -180,6 +183,26 @@ def test_document_cross_barn_replay_uploads_its_own_file_and_never_answers_uploa
         stored = await db.provider_documents.find_one({"id": second_id})
         assert stored["status"] == "uploaded" and stored["private_attachment_id"] != (
             await db.provider_documents.find_one({"id": first_id}))["private_attachment_id"]
+        item = await db.private_recovery_attachments.find_one({"attachment_id": stored["private_attachment_id"]})
+        assert [d["target_id"] for d in item["dependencies"] if d["kind"] == "provider_document"] == [second_id]
         first_row = await db.provider_documents.find_one({"id": first_id})
         assert first_row["title"] == "Trim notes"   # the earlier document is untouched
     scenario(run)
+
+
+# ---- client requests --------------------------------------------------------------------------------------------------
+
+def test_client_request_same_barn_replay_returns_the_stored_receipt_writes_once_and_counts_once(monkeypatch):
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+        first, again = await _twice(c, "provider_client_editor", "create", {"email": "once@example.com", "message": ""},
+                                    "pcr-001")
+        assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+        assert again.status_code == 200 and again.json() == first.json(), again.text
+        ids = [r["id"] async for r in db.provider_client_requests.find({}, {"_id": 0, "id": 1})]
+        assert ids == [command_id(actor, "provider_client_editor", "pcr-001")] == [first.json()["result"]["id"]]
+        person = await db.outbound_invite_limits.find_one({"_id": "person:" + actor["id"]})
+        assert len(person["hits"]) == 1   # one mail counted
+    scenario(run)
+
