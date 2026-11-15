@@ -94,7 +94,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # Rows a barn reader is never served (core/audit_barn_view.ROWS_HIDDEN_FROM_BARN), left out of the query so
         # the total counts only what is served.
         from core import audit_barn_view
-        hidden = audit_barn_view.hidden_rows_clause(user)
+        hidden = audit_barn_view.hidden_rows_clause(user) + await audit_barn_view.reason_rows_outside_barn_clause(db, user)
         if hidden:
             q["$nor"] = list(q.get("$nor") or []) + hidden
 
@@ -112,8 +112,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # No counts (C48 lead review): a count of rows hidden from some viewers would reveal they changed.
             metadata={"filters": echoed},
         )
-        # The lead, 12 Nov 2026: a barn reader reads the dormancy revoke reasons as "Removed" and without on_behalf_of
-        # (the minor's id); a platform reader sees the full record; the stored rows are unchanged.
+        # The lead, 12 Nov 2026: a barn reader reads the guardian flows without on_behalf_of (the minor's id); the
+        # dormancy revoke reasons read as written (founder, 21i, 15 Nov 2026); a platform reader sees the full record;
+        # the stored rows are unchanged.
         items = [audit_barn_view.shown(i, user) for i in items]
         return {"items": items, "total": total, "limit": limit, "offset": offset}
 

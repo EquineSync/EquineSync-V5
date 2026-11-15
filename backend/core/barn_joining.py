@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime, timezone
+import logging
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -111,6 +112,55 @@ async def search_barns(db, query: str) -> List[Dict[str, Any]]:
     return [_barn_card(b) for b in rows if _is_real_barn(b)][:10]
 
 
+logger = logging.getLogger(__name__)
+NOT_CREATED = "Your barn was not created, and nothing was saved. Please try again."
+
+
+class BarnNotCreated(Exception):
+    """Barn creation is KNOWN not to have happened: it failed before its commit point, or its transaction did not
+    commit. A verified outcome, not an unknown one (lead, 14 Nov 2026): the person is where they were, the marker a
+    registered command left on their row is cleared, and they can create their barn on the next try. The caller says
+    so: the route answers 503, and the editor command releases its receipt as not applied. Only a commit MongoDB
+    could not confirm stays held."""
+
+
+async def _not_created(db, user: Dict[str, Any], error: BaseException, barn_id: str) -> None:
+    """Raise ``BarnNotCreated``, once the person's own row shows it. "Nothing happened" is said only when it is so:
+    the failure's own account of itself is not enough (a commit can land and its error still carry no "unknown"
+    label, or the read that judges an unknown commit can fail in its turn; independent review, 14 Nov 2026). In
+    every other case the original failure is raised and the outcome stays held.
+
+    - Under a registered command: the marker is cleared with a filter that matches only a person still in their
+      private workspace and still carrying this command's marker. A creation that committed moved them and unset
+      it, so the clear matches nothing.
+    - On the plain route there is no marker: the person's row is read, and must show them still in their private
+      workspace and not in this barn."""
+    marker = te.CURRENT.get()
+    if marker:
+        try:
+            cleared = await db.users.update_one(
+                {"id": user["id"], "workspace": WORKSPACE_PRIVATE, "pending_barn_create_id": marker},
+                {"$unset": {"pending_barn_create_id": "", "barn_creation_intent": ""}})
+        except Exception:
+            raise error
+        if cleared.matched_count != 1:
+            raise error
+    else:
+        # The second of two overlapping requests lands here too: refused inside its transaction (409, the source
+        # changed) because the person had already moved. Its row shows them in a barn, so its own refusal is what
+        # is raised, not "try again".
+        from core import barn_plan
+        try:
+            placed = await barn_plan.where_the_person_is(db, user["id"])
+        except Exception:
+            raise error
+        if placed.get("workspace") != WORKSPACE_PRIVATE or placed.get("barn_id") == barn_id:
+            raise error
+    logger.warning("barn creation for user %s did not happen (%s); nothing was saved and it may be tried again",
+                   user.get("id"), type(error).__name__)
+    raise BarnNotCreated() from error
+
+
 async def create_own_barn(db, user: Dict[str, Any], *, name: str, facility_type: Optional[str], timezone_name: Optional[str]) -> Dict[str, Any]:
     _require_private(user)
     role = barn_scope.role_of(user)
@@ -133,15 +183,42 @@ async def create_own_barn(db, user: Dict[str, Any], *, name: str, facility_type:
     chosen_zone = {"timezone": zone} if barn_clock.valid_timezone(zone) else {}
     if te.CURRENT.get():
         await te.update_one(db, 'users', {'id': user['id'], 'workspace': WORKSPACE_PRIVATE}, {'$set': {'pending_barn_create_id': te.CURRENT.get(), 'barn_creation_intent': {'command_id': next(iter(te.canonical_marker({}))), 'barn_id': barn_id}}})
-    await write_barn_profile(db, barn_id, {
+    from core import barn_plan
+    update = {"barn_id": barn_id, "role": "barn_manager", "workspace": WORKSPACE_BARN,
+              "previous_workspace_id": user.get("barn_id"), "created_barn_as_role": role, "joined_barn_at": now}
+    # Still in their private workspace, on either path: of two overlapping requests the second then matches nothing
+    # and aborts, where it used to move the person on to a second barn and leave their plan on the first.
+    moved_in = {"id": user["id"], "workspace": WORKSPACE_PRIVATE,
+                **({"pending_barn_create_id": te.CURRENT.get()} if te.CURRENT.get() else {})}
+    change = {"$set": update, "$unset": {"pending_barn_create_id": ""}}
+    plan = None
+    profile = {
         "name": name, "facility_type": kind, "disciplines": [], "address": "",
         **chosen_zone,
         "contact_email": user.get("email") or "", "contact_phone": "", "logo_url": "", "banner_url": "",
         "status": "active", "created_by": user.get("id"), "created_at": now, "source": "self_serve_signup",
-    })
-    update = {"barn_id": barn_id, "role": "barn_manager", "workspace": WORKSPACE_BARN,
-              "previous_workspace_id": user.get("barn_id"), "created_barn_as_role": role, "joined_barn_at": now}
-    await te.update_one(db, "users", {"id": user["id"], **({"workspace": WORKSPACE_PRIVATE, "pending_barn_create_id": te.CURRENT.get()} if te.CURRENT.get() else {})}, {"$set": update, "$unset": {"pending_barn_create_id": ""}})
+    }
+
+    async def moved(session):
+        # The person first: a request that finds them already moved stops before it writes a barn.
+        await te.update_one_in_session(db, "users", moved_in, change, session)
+        await write_barn_profile(db, barn_id, profile, session=session)
+    try:
+        # The commit point. The barn's own record, the person's move into it, and a barn plan this person bought
+        # before the barn existed (core.barn_plan) are one transaction: all of it happened, or none of it did. The
+        # barn's record is inside it so a creation that does not commit leaves no barn for anyone to find.
+        if barn_plan.transactional(db):
+            plan = await barn_plan.move_into_barn(db, user["id"], barn_id, moved)
+        else:
+            await write_barn_profile(db, barn_id, profile)
+    except Exception as error:
+        if barn_plan.commit_unknown(error) or not barn_plan.transactional(db):
+            raise          # not known: the outcome stays held, as before
+        await _not_created(db, user, error, barn_id)
+    if barn_plan.transactional(db):
+        await barn_plan.finish(db, user["id"], plan)
+    else:
+        await te.update_one(db, "users", moved_in, change)
     await db[COLLECTION].update_many({"user_id": user["id"], "status": "pending"},
                                      {"$set": {"status": "withdrawn", "decided_at": now}})
     await backfill_account_memberships_from_users(db, users=[{**user, **update}])

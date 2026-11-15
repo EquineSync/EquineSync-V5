@@ -386,7 +386,12 @@ async def find_barn_doc(db, barn_id, projection=None):
     return _project(doc, projection)
 
 
-async def write_barn_profile(db, barn_id, fields) -> None:
+async def write_barn_profile(db, barn_id, fields, *, session=None) -> None:
     """Write facility profile fields to the barn's one record and mark it
-    authoritative. Callers pass the whole profile (the settings form does)."""
-    await db.barns.update_one({"id": barn_id}, {"$set": {**fields, "id": barn_id, BARN_PROFILE_FLAG: True}}, upsert=True)
+    authoritative. Callers pass the whole profile (the settings form does).
+
+    ``session``: barn creation writes a new barn's profile inside its own transaction (core.barn_joining), so a
+    creation that does not commit leaves no barn behind. Passed on only when given: older stand-in collections take
+    no such argument."""
+    await db.barns.update_one({"id": barn_id}, {"$set": {**fields, "id": barn_id, BARN_PROFILE_FLAG: True}}, upsert=True,
+                              **({"session": session} if session is not None else {}))
