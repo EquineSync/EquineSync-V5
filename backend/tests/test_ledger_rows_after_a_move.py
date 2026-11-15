@@ -42,7 +42,7 @@ def _seeded():
     reason, and the trainer removed by the owner with a typed reason (so fenced). Then the horse moves to barn-5."""
     db = _db()
     db.users.rows.append(dict(NEW_MANAGER))
-    live = _grant(db, TRAINER, user_id="vet-1", redactions=["financial"])
+    live = _grant(db, TRAINER, user_id="vet-1", redactions=["billing_identity"])
     assert live.status_code == 200, live.text
     ended = _grant(db, MANAGER, user_id="farrier-1")
     assert ended.status_code == 200, ended.text
@@ -71,7 +71,7 @@ def test_the_new_barn_reads_the_old_barns_rows_as_stubs():
     live = next(i for i in body["items"] if i.get("id") == live_id)
     assert set(live) == LIVE_STUB
     assert live["grantee"] == {"full_name": "Vic"} and live["status"] == "active" and live["category"] == "provider"
-    assert live["redactions"] == ["financial"] and live["in_effect"] is True and live["written_elsewhere"] is True
+    assert live["redactions"] == ["billing_identity"] and live["in_effect"] is True and live["written_elsewhere"] is True
     (ended,) = [i for i in body["items"] if i.get("status") == "revoked"]
     assert set(ended) == ENDED_STUB and ended["kind"] == "ledger_grant" and ended["revoked_at"]
     (gone,) = body["custodian_removals"]
