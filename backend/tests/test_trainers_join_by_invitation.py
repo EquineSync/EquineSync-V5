@@ -96,3 +96,23 @@ def test_approving_through_the_screen_a_request_made_as_a_rider_by_someone_now_a
             assert status == 404, (status, body)
         assert (await db.barn_join_requests.find_one({"id": "bjr_rider"}))["status"] == "pending"
     run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_approving_through_the_screen_a_request_from_someone_now_a_groom_uses_words_that_name_no_account_kind(_require_mongo):
+    """Lead, 15 Nov 2026: refused before the receipt is claimed, in the barn's words for a person who is neither a
+    trainer nor a role that may ask."""
+    async def check(db):
+        await _seed(db)
+        await db.users.insert_one({"id": "groom_now", "role": "groom", "email": "groom@example.com", "full_name": "Groom",
+                                   **bj.signup_workspace_fields({"id": "groom_now"})})
+        await db.barn_join_requests.insert_one({"id": "bjr_groom", "barn_id": "source", "user_id": "groom_now",
+                                                 "role": "rider", "status": "pending", "created_at": "2026-11-10T00:00:00+00:00"})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app(db, "manager")), base_url="http://test") as c:
+            response, _ = await command(c, "barn_join_review", "approve", "bjr_groom", {"confirmed": True})
+            assert (response.status_code, response.json()["detail"]) == (409, {
+                "code": "editor_command_rejected", "message": bj.APPROVE_REFUSED_OTHER})
+            status, body = await _receipt(c, "barn_join_review", "approve")
+            assert status == 404, (status, body)
+        assert (await db.barn_join_requests.find_one({"id": "bjr_groom"}))["status"] == "pending"
+    run_db(check)

@@ -312,3 +312,26 @@ def test_a_request_made_as_a_rider_cannot_be_approved_once_the_person_is_a_train
     refused = _client(db, MANAGER).post("/api/barn-join-requests/bjr_as_rider/approve")
     assert (refused.status_code, refused.json()["detail"]) == (409, bj.APPROVE_REFUSED)
     assert _user(db, "u-was-rider")["barn_id"] != "barn-est"
+
+
+@pytest.mark.parametrize("asked_as", ["rider", "trainer"])
+def test_the_barn_is_not_told_invite_this_trainer_when_the_person_is_now_neither_a_trainer_nor_may_ask(asked_as):
+    """Lead, 15 Nov 2026: a person who is now a groom (neither a trainer nor a role that may ask) is not called a
+    trainer, and the words never say what kind of account it is. The list, the route and the refusal agree."""
+    groom = _signup("u-now-groom", "groom", role_status="approved")
+    db = _db(groom)
+    db.barn_join_requests.rows.append({"id": "bjr_groom", "barn_id": "barn-est", "barn_name": "Established",
+                                       "user_id": "u-now-groom", "requester_name": "Now Groom", "role": asked_as,
+                                       "status": "pending", "created_at": "2026-11-10T00:00:00+00:00"})
+    words = "This person's account can't join by request. Invite them by email instead."
+    assert bj.APPROVE_REFUSED_OTHER == words
+    [listed] = _client(db, MANAGER).get("/api/barn-join-requests").json()["pending"]
+    assert (listed["approvable"], listed["not_approvable_note"]) == (False, words)
+    refused = _client(db, MANAGER).post("/api/barn-join-requests/bjr_groom/approve")
+    assert (refused.status_code, refused.json()["detail"]) == (409, words)
+    assert _user(db, "u-now-groom")["barn_id"] != "barn-est"
+    # The person's own screen: their request is not called a trainer's either (lead, 15 Nov 2026).
+    own = "This barn can no longer approve this request. Ask them to invite you by email."
+    assert bj.OLD_REQUEST_OTHER == own
+    [mine] = _client(db, groom).get("/api/barn-access").json()["requests"]
+    assert (mine["approvable"], mine["not_approvable_note"]) == (False, own)
