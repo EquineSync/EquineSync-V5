@@ -171,3 +171,62 @@ def test_a_recipient_with_several_shares_keeps_the_owner_approved_notes(client, 
     db.horse_access_grants.delete_one({"id": "do-g1"})   # only the barn's share left: no notes
     got = client.get("/api/horses/do-h1/ledger-view", headers=dorm.h(dorm.VET))
     assert got.status_code == 200 and got.json()["provider_visit_notes"] == []
+
+
+# ---- (a) the provider's operating center, (b) a share's preview (the lead, 15 Nov 2026) ------------------------------
+
+def _note(db, nid, horse_id, provider):
+    db.provider_visit_notes.insert_one({"id": nid, "provider_user_id": provider, "provider_name": provider.title(),
+                                        "horse_id": horse_id, "barn_id": dorm.BARN, "category": "exam",
+                                        "title": f"Title {nid}", "visit_date": "2026-11-02",
+                                        "created_at": "2026-11-02T00:00:00+00:00"})
+
+
+def _center_notes(client):
+    got = client.get("/api/service-provider/operating-center", headers=dorm.h(dorm.VET))
+    assert got.status_code == 200, got.text
+    return {n["id"] for n in got.json()["visit_notes"]}
+
+
+def test_the_operating_center_shows_another_providers_notes_only_under_an_owner_issued_share(client,
+                                                                                            isolated_app_database):
+    """do-h1: the vet holds the owner's share (do-g1). do-h2: a barn assignment only (do-a2). nf-h-t: a share the
+    trainer issued. Another provider's note shows only on do-h1; the vet's own notes show on every horse."""
+    db = isolated_app_database
+    _world(db)
+    db.horse_provider_assignments.update_one({"id": "do-a2"}, {"$set": {"category": "vet"}})   # a vet's assignment
+    db.horses.insert_one({"id": "nf-h-t", "barn_id": dorm.BARN, "name": "Trained", "owner_id": dorm.OWNER,
+                          "trainer_id": TRAINER})
+    db.horse_access_grants.insert_one({**db.horse_access_grants.find_one({"id": "do-g1"}, {"_id": 0}), "id": "nf-g-t",
+                                       "horse_id": "nf-h-t", "granted_by_user_id": TRAINER, "granted_by_role": "trainer"})
+    _note(db, "other-on-owner-share", "do-h1", dorm.BUSY)
+    _note(db, "other-on-assignment", "do-h2", dorm.BUSY)
+    _note(db, "other-on-trainer-share", "nf-h-t", dorm.BUSY)
+    _note(db, "mine-on-assignment", "do-h2", dorm.VET)
+    _note(db, "mine-on-trainer-share", "nf-h-t", dorm.VET)
+    shown = _center_notes(client)
+    assert {"other-on-owner-share", "mine-on-assignment", "mine-on-trainer-share"} <= shown
+    assert not {"other-on-assignment", "other-on-trainer-share"} & shown
+    db.horses.update_one({"id": "do-h1"}, {"$set": {"owner_id": dorm.STRANGER}})   # the owner who issued it sold
+    assert "other-on-owner-share" not in _center_notes(client)
+
+
+def _preview(client, uid, grant_id="do-g1"):
+    role = dorm.ROLES.get(uid) or ("trainer" if uid == TRAINER else "horse_owner")
+    from core.auth import create_token
+    headers = {"Authorization": "Bearer " + create_token(uid, role, dorm.BARN), "X-Active-Barn": dorm.BARN}
+    return client.get(f"/api/horses/do-h1/ledger-view?grant_id={grant_id}", headers=headers)
+
+
+def test_a_preview_carries_the_notes_only_for_the_owner_side(client, isolated_app_database):
+    """The owner previewing their own share sees what the recipient does, notes included; the barn's admin and the
+    assigned trainer may preview the same share but read no provider notes."""
+    db = isolated_app_database
+    _world(db)
+    owner = _preview(client, dorm.OWNER)
+    assert owner.status_code == 200, owner.text
+    assert [n["id"] for n in owner.json()["provider_visit_notes"]] == ["note-do-h1"]
+    for uid in ("do-staff", TRAINER):
+        seen = _preview(client, uid)
+        assert seen.status_code == 200, (uid, seen.text)
+        assert seen.json()["provider_visit_notes"] == [], uid

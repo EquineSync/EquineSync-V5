@@ -741,6 +741,33 @@ async def share_carries_provider_notes(db, horse: Dict[str, Any], grant_row: Dic
         return False
 
 
+async def owner_shared_provider_grants(db, grants: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Of a provider's grants (core/provider_access.provider_grants rows), those that come from a share the owner side
+    issued: FD-27 rows (``source`` "fd27_grant") whose real grant carries provider notes (share_carries_provider_notes).
+    A barn assignment, or a share the trainer or barn issued, is not the owner's approval (the lead, 15 Nov 2026). Any
+    failure to read a grant or its horse leaves it out (fail closed)."""
+    ids = [g.get("id") for g in grants if g.get("source") == "fd27_grant" and g.get("id")]
+    if not ids:
+        return []
+    try:
+        real = {r["id"]: r for r in await db[COLLECTION].find({"id": {"$in": ids}}, {"_id": 0}).to_list(len(ids))}
+        horses = {h["id"]: h for h in await db.horses.find(
+            {"id": {"$in": sorted({r.get("horse_id") for r in real.values() if r.get("horse_id")})}},
+            {"_id": 0}).to_list(len(ids))}
+    except Exception:  # noqa: BLE001 - fail closed: no other provider's notes when the shares can't be read
+        import logging
+        logging.getLogger(__name__).warning("operating center: shares unreadable; other providers' notes withheld",
+                                            exc_info=True)
+        return []
+    kept = []
+    for grant in grants:
+        row = real.get(grant.get("id"))
+        horse = horses.get((row or {}).get("horse_id"))
+        if row and horse and await share_carries_provider_notes(db, horse, row):
+            kept.append(grant)
+    return kept
+
+
 async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, Any], *,
                                every_barn: bool = False, carries_notes: Optional[bool] = None) -> Dict[str, Any]:
     """What a grantee sees: the horse's ledger with only the grant's identity

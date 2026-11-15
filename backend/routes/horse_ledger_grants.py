@@ -443,7 +443,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not is_grantee and not hlg.in_effect(row, horse, _now()):
                 status = hlg.effective_status(row, _now())
                 state = status if status != hlg.STATUS_ACTIVE else "not_listed"
-            return {**(await hlg.compose_granted_view(db, horse, row)), "preview": not is_grantee,
+            # A preview carries provider notes only for the owner side, and only when the share itself does: a
+            # trainer or manager in the barn previewing an owner-issued share reads none (the lead, 15 Nov 2026).
+            carries = await hlg.share_carries_provider_notes(db, horse, row) if (is_grantee or owner) else False
+            return {**(await hlg.compose_granted_view(db, horse, row, carries_notes=carries)), "preview": not is_grantee,
                     **({"share_state": state} if state else {})}
         rows = [r for r in await hlg.active_grants_for_user(db, user, _now(), horse_id=horse_id)
                 if hlg.in_effect(r, horse, _now())]  # FF-07-R004: a withdrawn listing ends prospective access
