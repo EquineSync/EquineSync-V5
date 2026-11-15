@@ -11,8 +11,8 @@ For a barn reader:
   dormant provider's access for a minor owner records ``guardian_revoked_dormant_provider`` on
   ``ledger_grant.revoked``, filed in the grant's barn (core/horse_ledger_grants.revoke): the horse's barn when the
   grant was made, which a later facility move does not change. Only that barn's admins and managers read its audit
-  log (``audit:read`` is not delegable, core/delegation.DELEGABLE_CAPABILITIES). A row whose grant has no barn is
-  left out for every barn reader (``unplaced_reason_rows_clause``). #1428 showed both codes as "Removed";
+  log (``audit:read`` is not delegable, core/delegation.DELEGABLE_CAPABILITIES). A barn reader is served such a row
+  only when its grant's barn is the reader's own (``reason_rows_outside_barn_clause``). #1428 showed both codes as "Removed";
   that is reversed here only. The ledger views (core/provider_dormancy.shown_reasons) still mask them for barn staff,
   share holders and co-owners.
 - ``MINOR_ID_KEYS`` are dropped: ``on_behalf_of`` on ``provider_dormancy.owner_revoked`` maps each horse to the minor
@@ -51,26 +51,26 @@ ROWS_HIDDEN_FROM_BARN = (
 )
 
 
-async def unplaced_reason_rows_clause(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The ``$nor`` entries that leave out, for a barn reader, a dormancy revoke row whose grant has no barn (the lead,
-    15 Nov 2026: fail closed). ``core/audit.record`` files such a row under the acting guardian's own barn, or
-    ``primary``, so the barn that would read the guardian's reason is not the horse's. Decided from the grant, so rows
-    already written are covered too. If the grants can't be read, every dormancy revoke row is left out for barn
-    readers. None for a platform reader. In the query, so the total counts only what the reader is served."""
+async def reason_rows_outside_barn_clause(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The ``$nor`` entry that serves a barn reader a dormancy revoke row only when its grant's barn is the reader's own
+    barn (the lead, 15 Nov 2026: a row whose barn can't be decided is shown to no barn reader). An allowlist: a grant
+    with no barn (its row is filed by ``core/audit.record``'s fallback under the acting guardian's own barn, or
+    ``primary``), a grant since deleted or changed, or one that can't be read, all leave the row out. Decided from the
+    grants, so rows already written are covered; bounded by one barn's dormancy revocations; in the query, so the
+    total counts only what is served. An empty list for a platform reader."""
     if is_platform_admin(user):
         return []
     from core import horse_ledger_grants as hlg
     from core.provider_dormancy import DORMANCY_REASONS
+    from core.tenancy import barn_filter
     reasons = {"$in": list(DORMANCY_REASONS)}
     try:
-        ids = await db[hlg.COLLECTION].distinct(
-            "id", {"revoke_reason": reasons, "$or": [{"barn_id": None}, {"barn_id": ""}]})
-    except Exception:  # noqa: BLE001 - fail closed: no barn reader reads a reason whose barn is unknown
+        placed = await db[hlg.COLLECTION].distinct(
+            "id", {"barn_id": barn_filter(user)["barn_id"], "revoke_reason": reasons})
+    except Exception:  # noqa: BLE001 - fail closed: no barn reader reads a reason whose grant can't be read
         logging.getLogger(__name__).warning("audit barn view: grants unreadable; dormancy reasons left out", exc_info=True)
-        return [{"action": "ledger_grant.revoked", "metadata.reason": reasons}]
-    if not ids:
-        return []
-    return [{"action": "ledger_grant.revoked", "resource_id": {"$in": ids}, "metadata.reason": reasons}]
+        placed = []
+    return [{"action": "ledger_grant.revoked", "metadata.reason": reasons, "resource_id": {"$nin": placed}}]
 
 
 def hidden_rows_clause(user: Dict[str, Any]) -> List[Dict[str, Any]]:

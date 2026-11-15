@@ -94,7 +94,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # Rows a barn reader is never served (core/audit_barn_view.ROWS_HIDDEN_FROM_BARN), left out of the query so
         # the total counts only what is served.
         from core import audit_barn_view
-        hidden = audit_barn_view.hidden_rows_clause(user) + await audit_barn_view.unplaced_reason_rows_clause(db, user)
+        hidden = audit_barn_view.hidden_rows_clause(user) + await audit_barn_view.reason_rows_outside_barn_clause(db, user)
         if hidden:
             q["$nor"] = list(q.get("$nor") or []) + hidden
 

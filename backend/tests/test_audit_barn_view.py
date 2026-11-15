@@ -240,12 +240,13 @@ def test_showing_the_reason_widens_no_reader_beyond_the_barns_admins_and_manager
         assert refused.json()["detail"] == _DENY_MESSAGES["audit:read"], (uid, refused.text)   # refused for audit:read
 
 
-def test_a_reason_row_whose_grant_has_no_barn_is_served_to_no_barn_reader(client, isolated_app_database, enabled,
+def test_a_reason_row_is_served_to_a_barn_reader_only_when_its_grant_is_in_their_barn(client, isolated_app_database, enabled,
                                                                          monkeypatch):
-    """The lead, 15 Nov 2026: a grant with no barn is audited under the acting guardian's own barn (or primary), so the
-    barn reading the guardian's reason would not be the horse's. Fail closed: no barn reader is served that row, and the
-    total counts only what is served; a platform reader still is. If the grants can't be read, no barn reader is
-    served any dormancy revoke row."""
+    """The lead, 15 Nov 2026: a row whose barn can't be decided is shown to no barn reader. A grant with no barn is
+    audited under the acting guardian's own barn (or primary), so the barn reading the guardian's reason would not be
+    the horse's. An allowlist: the row is served only while its grant is in the reader's barn; a grant with no barn,
+    an empty one, another barn's, a deleted one, or grants that can't be read all leave it out, and the total counts
+    only what is served. A platform reader is always served it."""
     db = isolated_app_database
     dorm.seed(db)
     dorm.guardianship(db)
@@ -269,8 +270,14 @@ def test_a_reason_row_whose_grant_has_no_barn_is_served_to_no_barn_reader(client
         assert "provider_dormancy.owner_revoked" in served(uid), uid   # only the reason row is left out
     for uid in PLATFORM_READERS:
         assert "ledger_grant.revoked" in served(uid), uid
-    db.horse_access_grants.update_one({"id": row["resource_id"]}, {"$set": {"barn_id": dorm.BARN}})
-    assert "ledger_grant.revoked" in served(BARN_READERS[0])   # placed again: served again
+    for barn in ("", "another-barn"):   # an empty barn, or a grant now in another barn: left out too
+        db.horse_access_grants.update_one({"id": row["resource_id"]}, {"$set": {"barn_id": barn}})
+        assert "ledger_grant.revoked" not in served(BARN_READERS[0]), barn
+    grant = db.horse_access_grants.find_one({"id": row["resource_id"]})
+    db.horse_access_grants.delete_one({"id": row["resource_id"]})   # a grant since deleted: left out
+    assert "ledger_grant.revoked" not in served(BARN_READERS[0])
+    db.horse_access_grants.insert_one({**grant, "barn_id": dorm.BARN})
+    assert "ledger_grant.revoked" in served(BARN_READERS[0])   # in the reader's barn: served
 
     from motor.motor_asyncio import AsyncIOMotorCollection
 
@@ -278,6 +285,7 @@ def test_a_reason_row_whose_grant_has_no_barn_is_served_to_no_barn_reader(client
         raise RuntimeError("synthetic: grants unreadable")
     monkeypatch.setattr(AsyncIOMotorCollection, "distinct", unreadable)
     assert "ledger_grant.revoked" not in served(BARN_READERS[0])   # fail closed
+    assert "provider_dormancy.owner_revoked" in served(BARN_READERS[0])   # the rest of the log is still served
     assert "ledger_grant.revoked" in served(PLATFORM_READERS[0])
 
 
