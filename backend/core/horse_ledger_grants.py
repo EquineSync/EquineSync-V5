@@ -1212,16 +1212,17 @@ def _standing_view(standing: Any) -> Dict[str, Any]:
     missing or odd one) reads as STANDING_APART."""
     if isinstance(standing, dict) and standing.get("dependent_on_facility") is True \
             and standing.get("basis") in DEPENDENT_BASES:
-        return {"dependent_on_facility": True, "basis": standing["basis"], "remedy": standing.get("remedy")}
+        return {"dependent_on_facility": True, "basis": standing["basis"], "remedy": ACCOUNT_STANDING_REMEDY}
     return {"dependent_on_facility": False, "basis": STANDING_APART, "remedy": None}
 
 
-def _history_view(history: Any) -> Any:
-    """A history entry keeps its basis only when it is one of DEPENDENT_BASES (a blocked request's); any other is dropped."""
+def _history_view(history: Any) -> List[Dict[str, Any]]:
+    """Fails closed too: dict entries only ([] when the history isn't a list), and an entry keeps its basis only when
+    it is one of DEPENDENT_BASES (a blocked request's)."""
     if not isinstance(history, list):
-        return history
-    return [{k: v for k, v in entry.items() if k != "basis" or v in DEPENDENT_BASES} if isinstance(entry, dict) else entry
-            for entry in history]
+        return []
+    return [{k: v for k, v in entry.items() if k != "basis" or v in DEPENDENT_BASES}
+            for entry in history if isinstance(entry, dict)]
 
 
 def removal_view(row: Dict[str, Any]) -> Dict[str, Any]:

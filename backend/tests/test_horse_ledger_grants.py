@@ -437,10 +437,13 @@ def test_a_removal_never_tells_the_facility_where_else_the_owner_stands(_quiet_a
     assert "barn-elsewhere" not in r.text and "another" not in r.text
     stored = next(x for x in db[hlg.REMOVAL_COLLECTION].rows if x["id"] == row["id"])
     assert "barn-elsewhere" not in str(stored) and "another" not in str(stored["account_standing"])
+    assert stored["account_standing"]["basis"] == hlg.STANDING_APART            # a membership elsewhere, at rest
     assert not any("barn-elsewhere" in str(a.get("metadata")) for a in _quiet_audit)
     # Olive's own Horse Owner account reads exactly the same, so the reason can't be told by elimination.
     olive = _removal(db, OWNER, target_user_id="trainer-1", reason="Moving to a dressage program").json()["removal"]
     assert olive["account_standing"] == row["account_standing"]
+    olive_stored = next(x for x in db[hlg.REMOVAL_COLLECTION].rows if x["id"] == olive["id"])
+    assert olive_stored["account_standing"]["basis"] == hlg.STANDING_APART      # an individual owner membership, at rest
     # A request stored before this, naming the other account, reads the same through every view.
     stored["account_standing"] = {"dependent_on_facility": False, "remedy": None,
                                   "basis": "membership in another account (barn-elsewhere)"}
@@ -540,6 +543,18 @@ def test_the_view_passes_a_dependent_standing_only_with_an_allowed_basis_and_onl
                                                              "remedy": hlg.ACCOUNT_STANDING_REMEDY}
 
 
+def test_the_view_fails_closed_on_the_remedy_and_on_odd_history():
+    """A dependent standing's remedy is always the constant, never what was stored; history keeps dict entries only
+    and reads [] when it isn't a list (the lead, 15 Nov)."""
+    row = {"account_standing": {"dependent_on_facility": True, "basis": hlg.ONLY_THIS_FACILITY, "remedy": "barn-elsewhere says so"},
+           "history": [{"event": "requested"}, "barn-elsewhere", 7, None, {"event": "blocked", "basis": hlg.ONLY_THIS_FACILITY}]}
+    view = hlg.removal_view(row)
+    assert view["account_standing"]["remedy"] == hlg.ACCOUNT_STANDING_REMEDY
+    assert view["history"] == [{"event": "requested"}, {"event": "blocked", "basis": hlg.ONLY_THIS_FACILITY}]
+    for odd in (None, "history", {"event": "x"}, 3):
+        assert hlg.removal_view({**row, "history": odd})["history"] == []
+
+
 def test_a_standalone_owner_reads_the_same_at_rest_and_in_the_view(_quiet_audit):
     db = _db()
     db.users.rows.append({"id": "owner-solo", "role": "horse_owner", "barn_id": None, "email": "solo@x.test", "full_name": "Sol"})
@@ -553,10 +568,12 @@ def test_a_standalone_owner_reads_the_same_at_rest_and_in_the_view(_quiet_audit)
 
 
 def test_the_listing_names_people_without_their_home_barn(_quiet_audit):
-    """_named gives a name and a role only: the barn's staff never read where a named person belongs."""
+    """_named gives a name, and only the role the row records for that person here: the barn's staff never read where
+    a named person belongs, or what they are there."""
     db = _db()
     _elsewhere(db)
-    _grant(db, TRAINER, user_id="vet-1")
+    granted = _grant(db, TRAINER, user_id="vet-1")
+    assert granted.status_code == 200, granted.text
     _removal(db, MANAGER, horse="h-duke", target_user_id="trainer-1", reason="Leaving the barn", successor_user_id="trainer-2")
     for horse in ("h-bella", "h-duke"):
         listed = _client(db, MANAGER).get(f"/api/horses/{horse}/ledger-access")
@@ -566,9 +583,10 @@ def test_the_listing_names_people_without_their_home_barn(_quiet_audit):
         for removal in body["custodian_removals"]:
             assert removal["account_standing"]["basis"] in (hlg.STANDING_APART, *hlg.DEPENDENT_BASES)
             for who in (removal.get("target"), removal.get("successor")):
-                assert who is None or set(who) == {"full_name", "role"}
-        for grant in body["items"]:
-            assert grant.get("grantee") is None or "barn_id" not in grant["grantee"]
+                assert who is None or set(who) <= {"full_name", "role"}
+        grantees = [g["grantee"] for g in body["items"] if g.get("grantee")]
+        assert all(set(g) == {"full_name"} for g in grantees)
+        assert horse != "h-bella" or grantees, body["items"]       # the grant above is really in the listing
     duke = _client(db, MANAGER).get("/api/horses/h-duke/ledger-access").json()["custodian_removals"][0]
     assert duke["account_standing"]["basis"] == hlg.STANDING_APART
 
