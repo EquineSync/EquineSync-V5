@@ -221,7 +221,7 @@ def _duration_min(props: Dict[str, Any], start: datetime, floating: ZoneInfo) ->
         if problem or not isinstance(end, datetime):
             return None, "Its end time can't be read."
         minutes = int((end - start).total_seconds() // 60)
-        return (minutes if minutes > 0 else None), None
+        return (minutes, None) if minutes > 0 else (None, "It ends before it starts.")
     raw = (props.get("DURATION") or ({}, ""))[1].strip().upper()
     if not raw:
         return None, None
@@ -231,7 +231,9 @@ def _duration_min(props: Dict[str, Any], start: datetime, floating: ZoneInfo) ->
         return None, "Its length can't be read."
     sign, weeks, days, hours, mins, secs = match.groups()
     total = (int(weeks or 0) * 7 + int(days or 0)) * 1440 + int(hours or 0) * 60 + int(mins or 0) + int(secs or 0) // 60
-    return (total if total > 0 and sign != "-" else None), None
+    if sign == "-" or total <= 0:   # a lesson's length is never negative, and under a minute is no lesson
+        return None, "Its length can't be read."
+    return total, None
 
 
 MAX_COUNT = 1000
@@ -537,7 +539,9 @@ def _keeps_barn_time(start: datetime, local: datetime, zone: ZoneInfo, until: Op
     wall = start.replace(tzinfo=None)
     shift = (local.date() - start.date()).days
     for week in range(0, 53):   # every week: US and EU clocks differ for only one week each autumn
-        if until is not None and (start + timedelta(weeks=week)).date() > until + timedelta(days=7):
+        # Stop at the series' end: its last lesson is ``until`` at the barn, which is ``until - shift`` in the
+        # event's own days. A clock change after the last lesson moves nothing.
+        if until is not None and (wall + timedelta(weeks=week)).date() + timedelta(days=shift) > until:
             break
         occurrence = (wall + timedelta(weeks=week)).replace(tzinfo=start.tzinfo).astimezone(zone)
         if (occurrence.date() - (wall + timedelta(weeks=week)).date()).days != shift or \

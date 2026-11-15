@@ -357,7 +357,19 @@ def test_every_rfc_length_is_read(client, db, length, minutes):
     assert (row["status"], row["duration_min"]) == ("ready", minutes)
 
 
-@pytest.mark.parametrize("length", ["P", "-P", "PT", "P1DT", "PT1X"])
+def test_an_end_at_or_before_the_start_holds_the_event(client, db):
+    row = one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000", end="20990105T150000")))
+    assert (row["status"], row["reasons"]) == ("held", ["It ends before it starts."])
+
+
+def test_a_utc_series_ending_before_the_clocks_change_is_ready(client, db):
+    # 17:00 UTC Mondays is 11:00 in Chicago until Chicago's clocks go forward (Sunday 8 Mar 2099); the last lesson is
+    # Monday 2 Mar, so the series never moves.
+    row = one(client, cal(ev("u1", "Bea Smith lesson", "20990209T170000Z", "RRULE:FREQ=WEEKLY;UNTIL=20990302T170000Z")))
+    assert (row["status"], row["weekly"]["start_time"], row["weekly"]["ends_on"]) == ("ready", "11:00", "2099-03-02")
+
+
+@pytest.mark.parametrize("length", ["P", "-P", "PT", "P1DT", "PT1X", "-PT15M", "PT0M"])
 def test_a_length_naming_nothing_is_held(client, db, length):
     row = one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000", f"DURATION:{length}")))
     assert (row["status"], row["reasons"]) == ("held", ["Its length can't be read."])
