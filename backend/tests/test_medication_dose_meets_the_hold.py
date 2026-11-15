@@ -9,8 +9,10 @@ A worker owed an urgent care-instruction change on a horse can't record its task
   - otherwise the normalised ``horse_name`` is matched against every horse in the barn with that name or barn name,
     and the worker is held if any of them holds them;
   - a client ``data.horse_id`` can only add a horse;
-  - a name matching no horse holds nothing. That's a known limit (a typo of a held horse's name slips through), closed
-    by the horse-picker PR that follows.
+  - a name matching no horse fails closed (the lead's ruling on review, 15 Nov 2026): the dose is held while the
+    worker owes an urgent change on any horse in the barn, so a typo or a look-alike name never slips through;
+  - a name is folded as the fence folds it (case, spacing, Unicode compatibility forms, invisible format characters),
+    and a name that isn't text is refused (422).
 - **A held queued dose written on review** (sync conflicts, ``write_incoming`` or ``both_distinct``): barn management
   writes it as the queued worker's record, so the queued worker's hold applies. The queue time is the device time,
   judged against the dose's scheduled time the way a task's window is.
@@ -125,12 +127,15 @@ def administer(client, record_id, user="groom_m", **data):
     return client.patch(f"{RECORDS}/{record_id}", headers=h(user), json={"data": {"status": "administered", **data}})
 
 
-def held(response, horses):
+DOSE_HOLD = "You have an urgent care change you haven't reviewed yet. Review it before you record a dose as given."
+
+
+def held(response, horses, message=DOSE_HOLD):
     assert response.status_code == 409, response.text
     detail = response.json()["detail"]
     assert detail["code"] == "instruction_review_required", detail
     assert detail["horse_ids"] == horses
-    assert "Comet" not in detail["message"] and "comet" not in detail["message"]
+    assert detail["message"] == message                                      # about a dose, never "this task"
 
 
 # ---------------- Health Care Logs: "Administered" ----------------
@@ -174,7 +179,7 @@ def test_two_horses_with_the_name_hold_if_either_holds_the_worker(client, on, db
 def test_a_client_horse_id_can_add_a_horse_but_never_take_one_away(client, on, db):
     task(db, "h_comet")
     change(client, "h_comet")
-    held(administer(client, planned(db, name="Nobody"), horse_id="h_comet"), ["h_comet"])   # adds
+    held(administer(client, planned(db, name="Star"), horse_id="h_comet"), ["h_comet"])     # adds: Star holds nobody
     held(administer(client, planned(db, name="Comet"), horse_id="h_star"), ["h_comet"])     # can't release
 
 
@@ -182,13 +187,38 @@ def test_a_server_written_horse_id_decides(client, on, db):
     task(db, "h_comet")
     change(client, "h_comet")
     held(administer(client, planned(db, name="Nobody", horse_id="h_comet")), ["h_comet"])
+    done = administer(client, planned(db, name="Comet", horse_id="h_star"))   # the server id, not the held name
+    assert done.status_code == 200, done.text
 
 
-def test_a_name_matching_no_horse_holds_nothing_known_limit(client, on, db):
+def test_a_name_matching_no_horse_fails_closed_for_a_worker_held_in_the_barn(client, on, db):
     task(db, "h_comet")
     change(client, "h_comet")
-    done = administer(client, planned(db, name="Comett"))                    # a typo: closed by the horse picker
+    held(administer(client, planned(db, name="Comett")), ["h_comet"])        # a typo of a held horse's name
+    done = administer(client, planned(db, name="Comett"), user="groom_n")    # groom_n is owed nothing here
     assert done.status_code == 200, done.text
+
+
+@pytest.mark.parametrize("name", ["Comet\u200b", "\u200dComet", "\uff23\uff4f\uff4d\uff45\uff54"],
+                         ids=["zero_width_space", "zero_width_joiner", "fullwidth"])
+def test_a_look_alike_name_is_folded_as_the_fence_folds_it(client, on, db, name):
+    """Held on Comet and on Star: the folded name matches Comet alone. Unfolded it would match nothing, and the
+    fail-closed rule would name both horses, so the horse ids tell the two apart."""
+    task(db, "h_comet")
+    task(db, "h_star")
+    change(client, "h_comet")
+    change(client, "h_star")
+    held(administer(client, planned(db, name=name)), ["h_comet"])
+
+
+@pytest.mark.parametrize("name", [["Comet"], {"name": "Comet"}, 7])
+def test_a_name_that_is_not_text_is_refused(client, on, db, name):
+    r = client.post(RECORDS, headers=h("groom_m"), json={"data": {**DOSE, "horse_name": name, "status": "scheduled"}})
+    assert r.status_code == 422, r.text
+    rid = planned(db)
+    r = client.patch(f"{RECORDS}/{rid}", headers=h("groom_m"), json={"data": {"horse_name": name}})
+    assert r.status_code == 422, r.text
+    assert db.medication_administration_logs.count_documents({}) == 1
 
 
 @pytest.mark.parametrize("outcome", ["missed", "held"])
@@ -221,11 +251,14 @@ def test_the_hold_is_the_recorders_own(client, on, db):
     assert done.status_code == 200, done.text
 
 
-def test_reviews_off_is_as_before(client, db, monkeypatch):
-    monkeypatch.delenv(cir.ENV, raising=False)
+def test_reviews_off_is_as_before(client, on, db, monkeypatch):
     task(db, "h_comet")
+    change(client, "h_comet")                                                # recorded while on
+    monkeypatch.delenv(cir.ENV, raising=False)
     done = administer(client, planned(db))
     assert done.status_code == 200, done.text
+    made = client.post(RECORDS, headers=h("groom_m"), json={"data": {**DOSE, "horse_name": "Comet", "status": "administered"}})
+    assert made.status_code == 200, made.text
 
 
 # ---------------- a held queued dose written on review ----------------
@@ -249,11 +282,12 @@ def _held_dose(db, *, queued_at, scheduled_time, status="given"):
     return asyncio.run(go())
 
 
-@pytest.mark.parametrize("decision", ["write_incoming", "both_distinct"])
-def test_writing_a_held_given_dose_meets_the_queued_workers_hold(client, on, db, decision):
+@pytest.mark.parametrize("decision,status", [("write_incoming", "given"), ("both_distinct", "given"),
+                                             ("write_incoming", "completed")])
+def test_writing_a_held_given_dose_meets_the_queued_workers_hold(client, on, db, decision, status):
     task(db, "h_comet")
     change(client, "h_comet")
-    conflict = _held_dose(db, queued_at=at(), scheduled_time=at(minutes=-30))   # queued after the change
+    conflict = _held_dose(db, queued_at=at(), scheduled_time=at(minutes=-30), status=status)   # queued after the change
     r = client.post(f"/api/sync-conflicts/{conflict['id']}/resolve", headers=h("mgr_m"), json={"decision": decision})
     assert r.status_code == 409, r.text
     detail = r.json()["detail"]
@@ -423,4 +457,75 @@ def test_a_legacy_log_stored_with_an_untidy_given_status_is_already_given(client
     change(client, "h_comet")
     r = client.patch("/api/medication-logs/ml_untidy", headers=h("groom_m"),
                      json={"status": "given", "notes": "With feed", "reason": "Add a note"})
+    assert r.status_code == 200, r.text
+
+
+# ---------------- the lead's review of 121ff456 (15 Nov 2026): tests that fail when their code is taken out ----------------
+
+def test_an_archived_horse_is_matched_by_name(db):
+    """Records keep their horse's name after it leaves the list, as the fence reads them."""
+    from core import health_module_fence as fence
+    db.horses.insert_one({"id": "h_gone", "barn_id": BARN, "name": "Rocket", "status": "archived", "archived_at": at(days=-3)})
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await fence.horses_named_by(mongo[db.name], BARN, {"data": {"horse_name": "rocket"}})
+        finally:
+            mongo.close()
+    assert asyncio.run(go()) == {"h_gone"}
+
+
+def test_a_client_list_of_horse_ids_adds_each(client, on, db):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    held(administer(client, planned(db, name="Star"), horse_ids=["h_star", "h_comet"]), ["h_comet"])
+
+
+def test_a_quick_add_held_by_the_dose_hold_releases_its_claim(client, on, db):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    headers = {**h("groom_m"), "X-Editor-Request-ID": "dose-hold-quick-add"}
+    body = {"data": {**DOSE, "horse_name": "Comet", "status": "administered"}}
+    held(client.post(RECORDS, headers=headers, json=body), ["h_comet"])
+    review(client, "h_comet")
+    retried = client.post(RECORDS, headers=headers, json=body)               # the same attempt, after the review
+    assert retried.status_code == 200, retried.text
+    assert db.medication_administration_logs.count_documents({}) == 1
+
+
+@pytest.mark.parametrize("owed_on", ["h_comet", "h_star"], ids=["the_logs_horse", "the_medications_horse"])
+def test_a_legacy_patch_holds_on_the_logs_horse_and_the_medications_horse(client, on, db, owed_on):
+    """A merge moves the medication to the kept horse; the log keeps the horse it was recorded on. Both count."""
+    task(db, owed_on)
+    db.medications.insert_one({"id": "med_m", "barn_id": BARN, "horse_id": "h_star", "name": "Bute", "dosage": "1g",
+                               "frequency": "daily", "status": "active", "created_at": at(days=-2)})
+    db.medication_logs.insert_one({"id": "ml_split", "barn_id": BARN, "horse_id": "h_comet", "medication_id": "med_m",
+                                   "status": "scheduled", "scheduled_time": at(minutes=-30), "completed_by": "groom_m",
+                                   "completed_at": at(minutes=-40)})
+    change(client, owed_on)
+    r = client.patch("/api/medication-logs/ml_split", headers=h("groom_m"),
+                     json={"status": "given", "reason": "Given at the scheduled time"})
+    assert r.status_code == 409 and r.json()["detail"]["horse_ids"] == [owed_on], r.text
+
+
+@pytest.mark.parametrize("owed_on", ["h_comet", "h_star"], ids=["the_conflicts_horse", "the_medications_horse"])
+def test_a_held_queued_dose_holds_on_the_conflicts_horse_and_the_medications_horse(client, on, db, owed_on):
+    task(db, owed_on)
+    conflict = _held_dose(db, queued_at=at(minutes=1), scheduled_time=at(minutes=-30))   # conflict on Comet
+    db.medications.update_one({"id": "med_c"}, {"$set": {"horse_id": "h_star"}})        # merged since: moved to Star
+    change(client, owed_on)
+    db.sync_conflicts.update_one({"id": conflict["id"]}, {"$set": {"queued_at": at()}})   # queued after the change
+    r = client.post(f"/api/sync-conflicts/{conflict['id']}/resolve", headers=h("mgr_m"), json={"decision": "write_incoming"})
+    assert r.status_code == 409 and r.json()["detail"]["horse_ids"] == [owed_on], r.text
+
+
+def test_reviews_off_the_legacy_and_sync_routes_are_as_before(client, on, db, monkeypatch):
+    task(db, "h_comet")
+    _med(db)
+    change(client, "h_comet")                                                # recorded while on
+    conflict = _held_dose(db, queued_at=at(), scheduled_time=at(minutes=-30))
+    monkeypatch.delenv(cir.ENV, raising=False)
+    assert post_log(client).status_code == 200
+    r = client.post(f"/api/sync-conflicts/{conflict['id']}/resolve", headers=h("mgr_m"), json={"decision": "write_incoming"})
     assert r.status_code == 200, r.text
