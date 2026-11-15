@@ -71,8 +71,11 @@ def test_the_read_is_of_the_stripe_plans_in_force_through_its_index(monkeypatch)
     the alerts. Startup makes the index the query is written for, and MongoDB answers the query through it."""
     import inspect
     assert S.TWO_PLANS_INDEX == [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)]
-    assert ('db.subscriptions, [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)])'
-            in inspect.getsource(lifespan))
+    source = inspect.getsource(lifespan)
+    # In a step of its own: a failure to make it costs speed, never a start (independent re-review, 15 Nov 2026).
+    assert ('            try:\n                await _ensure_index_on_keys(\n'
+            '                    db.subscriptions, [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)])\n'
+            '            except Exception:\n                logger.exception("two-plans alert index creation failed') in source
 
     async def check(w):
         await lifespan._ensure_index_on_keys(w.db.subscriptions, S.TWO_PLANS_INDEX)
@@ -187,9 +190,11 @@ def test_support_is_shown_an_account_with_two_paid_plans_in_force(client, isolat
     assert (alert["count"], alert["oldest_at"], alert["newest_at"]) == (
         3, "2026-11-15T03:00:00+00:00", "2026-11-15T10:00:00+00:00")
     assert alert["alert_ref"] != first_ref                  # other plans: another alert, as its reference says
-    # A plan stored with no status is in force, as checkout reads it.
+    # A plan stored with no status, or an empty one, is in force, as checkout reads it.
     plan("sub_two_d", "barn_two", 11)
     db.subscriptions.update_one({"id": "sub_two_d"}, {"$unset": {"status": ""}})
+    assert listed()[0]["count"] == 4
+    db.subscriptions.update_one({"id": "sub_two_d"}, {"$set": {"status": ""}})
     assert listed()[0]["count"] == 4
     db.subscriptions.delete_one({"id": "sub_two_d"})
     # It ends by itself: down to one plan in force, nothing is listed.

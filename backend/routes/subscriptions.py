@@ -209,9 +209,9 @@ def _stored_when(row: dict) -> str:
 # What the two-plans alert reads: the rows stored in force that carry a Stripe id. core/lifespan.py makes the index
 # these keys are served by (TWO_PLANS_INDEX), so a load of the alerts reads the Stripe plans in force and no other
 # row: not the ended ones, and not the free, manual, comped-without-Stripe or store rows (lead and independent
-# review, 15 Nov 2026). A row with no status is read (checkout reads it as active); a status spelt another way than
-# Stripe sends it is not.
-TWO_PLANS_QUERY = {"status": {"$in": ["active", "trialing", "past_due", None]},
+# review, 15 Nov 2026). A row with no status, or an empty one, is read (checkout reads both as active); a status
+# spelt another way than Stripe sends it is not.
+TWO_PLANS_QUERY = {"status": {"$in": ["active", "trialing", "past_due", None, ""]},
                    "stripe_subscription_id": {"$nin": [None, ""]}}
 TWO_PLANS_INDEX = [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)]
 
