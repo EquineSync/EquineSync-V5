@@ -76,10 +76,28 @@ Approved by the founder on 7 Nov 2026 as a status palette outside the colours ab
 - Words on every fill read at 6.3:1 or better. The urgent fill and the warning edge each reach 3:1 or better against a card, the tinted panel and Frost White.
 - On a navy panel marked `surface="dark"`, the urgent label gets a 1px Frost White ring. Over a photo marked `surface="photo"`, every label gets that ring.
 
+### Extended Palette
+Approved by the founder on 15 Nov 2026: four families beside the core palette, each with a pale surface, a mid-tone for charts and lines on dark, and a deep shade for text on light, all measured. Eucalyptus stays out of app status (green means done there), and Pearl has no deep shade (it would read brown).
+| Name | Hex | Usage |
+|---|---|---|
+| Ice Mist | `#EEF4F9` | Ice: Cool light surface for cards, panels and hero areas; Deep Ice text on it |
+| Ice Steel | `#8EADC2` | Ice: Mid-tone for charts, borders and lines on dark surfaces. Not for text on light (2.35:1 on white) |
+| Deep Ice | `#3A6788` | Ice: Text and lines on light: links, logo circuit lines and "Sync" (6.04:1 on white) |
+| Midnight Ice | `#233C4D` | Ice: Blue-leaning dark surface for hero sections, banners and dark logo backgrounds |
+| Lagoon Mist | `#E9F6F7` | Lagoon: Light teal surface; Deep Lagoon text on it |
+| Lagoon | `#73B2B4` | Lagoon: Teal mid-tone for charts and lines on Graphite or Navy. Not for text on light (2.39:1 on white) |
+| Deep Lagoon | `#3A6B6C` | Lagoon: Teal for text and lines on light (6.00:1 on white), and a dark teal background for pale logos |
+| Eucalyptus Mist | `#EAF5F0` | Eucalyptus: Light green surface; Deep Eucalyptus text on it. Marketing and illustration: in the app, green means done |
+| Deep Eucalyptus | `#446B59` | Eucalyptus: Green for text and lines on light (6.01:1 on white), and a dark green background for pale logos. Not for app status |
+| Pearl | `#F6F3F1` | Pearl: Warm light surface, a softer alternative to Frost White |
+| Stone | `#AEA6A0` | Pearl: Warm mid-tone for dividers and borders. Not for text (2.39:1 on white) |
+
 ### Gradient System
 - **Sidebar:** `#232734 → #2E3550` — sidebar bg, hero panels, premium cards
 - **Frost:** `#F7F8FA → #ECEFF4` — dashboard surfaces, cards, modals
 - **Lilac Atmosphere:** `#D8D2E3 → #E8E3EF` — premium highlights, onboarding, empty states
+- **Ice Atmosphere:** `#DCEAF4 → #EEF4F9` — light hero areas, onboarding, cool empty states
+- **Midnight Ice:** `#232734 → #233C4D` — a cooler alternative to Sidebar for heroes and banners
 
 ## Typography System
 

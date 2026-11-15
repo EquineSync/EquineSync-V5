@@ -13,9 +13,10 @@ Writes, from the repository root:
                                The signature's logo, served so an email can link it.
   docs/brand/kit/logo-usage-sheet.{svg,png,pdf}
                                One US Letter page (landscape) summarising docs/brand/README.md.
-  docs/brand/kit/brand-colour-card.{svg,png,pdf}
+  docs/brand/kit/brand-colour-card.{svg,png,pdf}, brand-colour-card-extended.{svg,png,pdf}
                                Every approved colour from docs/brand/brand-colors.json, with
-                               its contrast on white and on Graphite.
+                               its contrast on white and on Graphite: the core palette, then
+                               the extended families.
   docs/brand/kit/contrast.json Every kit SVG with a logo on it, on the background it carries;
                                scripts/brand_logo_contrast.py gates on it like the logo set.
 
@@ -570,6 +571,30 @@ class Kit:
         ]
         self.colour_card("Brand colours", "Every approved colour, from the brand guide", rows, "brand-colour-card")
 
+    def extended_colours(self):
+        """The extended palette (founder, 15 Nov 2026), family by family, from the tokens."""
+        t = self.tokens
+        ext = {k: v for k, v in t["extended"].items() if k != "about"}
+        families = []
+        for token in ext.values():
+            if token["family"] not in families:
+                families.append(token["family"])
+        hue = {"Ice": "blue", "Lagoon": "teal", "Eucalyptus": "green", "Pearl": "warm neutral"}
+        rows = []
+        for family in families:
+            items = [{"name": v["name"], "hex": v["hex"]} for v in ext.values() if v["family"] == family]
+            if family == "Ice":
+                items.insert(1, {"name": "Ice Blue (core)", "hex": t["accent"]["ice"]["hex"]})
+            title = f"{family} ({hue.get(family, family.lower())})"
+            # Two small families share a row, so the page holds them all.
+            if rows and len(items) <= 2 and len(rows[-1][2]) <= 2:
+                rows[-1] = (rows[-1][0] + " and " + title, "solid", rows[-1][2] + items)
+            else:
+                rows.append((title, "solid", items))
+        g = t["gradients"]
+        rows.append(("Gradients", "gradient", [g["iceAtmosphere"], g["midnightIce"]]))
+        self.colour_card("Extended colours", "Approved by the founder, 15 Nov 2026", rows, "brand-colour-card-extended")
+
 
 def build(_args) -> int:
     kit = Kit()
@@ -579,6 +604,7 @@ def build(_args) -> int:
     kit.signature()
     kit.usage_sheet()
     kit.approved_colours()
+    kit.extended_colours()
     KIT_MANIFEST.write_text(json.dumps({"base": ".", "rows": kit.manifest}, indent=1) + "\n")
     print(f"wrote {len(kit.written)} files and {KIT_MANIFEST.relative_to(ROOT)}")
     lowest = min(kit.pairs, key=lambda p: p[3])
