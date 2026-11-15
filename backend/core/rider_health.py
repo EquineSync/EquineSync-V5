@@ -148,6 +148,17 @@ def _effective(row: Optional[Dict[str, Any]]) -> bool:
 
 
 async def _next_seq(db, subject_user_id: str) -> int:
+    if not await db[CONSENT_SEQ].find_one({"_id": subject_user_id}, {"_id": 1}):
+        # core/retention removes the counter 90 days after the account's deletion. If it is ever needed again (the
+        # account deleted again, or a late retry), it carries on from the ledger's highest number, never from 1.
+        top = await db[CONSENT_EVENTS].find({"subject_user_id": subject_user_id, "seq": {"$exists": True}},
+                                            {"_id": 0, "seq": 1}).sort("seq", -1).to_list(1)
+        if top:
+            from pymongo.errors import DuplicateKeyError
+            try:
+                await db[CONSENT_SEQ].insert_one({"_id": subject_user_id, "seq": int(top[0]["seq"])})
+            except DuplicateKeyError:
+                pass  # another writer seeded or took it first; the $inc below carries on from there
     row = await db[CONSENT_SEQ].find_one_and_update(
         {"_id": subject_user_id}, {"$inc": {"seq": 1}}, upsert=True, return_document=True)
     return int(row["seq"])

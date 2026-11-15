@@ -18,6 +18,7 @@ import { Card, StatusPill } from "./Primitives";
 
 const ICONS = [KeyRound, ClipboardList, Ban, ShieldCheck, FileText, MessageSquare, Receipt, ShieldAlert];
 const TONE = {
+  available: "success",
   gated: "info",
   planned: "neutral",
   review_needed: "warning",
@@ -32,7 +33,7 @@ export default function ProviderAccessPanel({ testid = "provider-access-panel" }
           <div className="label-eyebrow mb-2">Provider Access</div>
           <h2 className="font-display text-3xl text-equine-ink leading-tight">What you can see</h2>
           <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted max-w-2xl">
-            Your access comes from a barn inviting you for a named horse and a set period. Here is what that covers, and what is not switched on yet.
+            Your access comes from the people responsible for a horse: its owner, its assigned trainer, or its barn. Here is what it covers.
           </p>
         </div>
       </div>

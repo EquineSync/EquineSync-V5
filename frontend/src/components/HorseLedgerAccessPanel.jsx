@@ -63,11 +63,14 @@ function ShareReview({ review, muted, text }) {
         {review.ends_at ? `Until ${fmtDate(review.ends_at)}` : "Open-ended: no end date. It lasts until you end it."}
       </div>
       <div className={muted} data-testid="ledger-share-review-hidden">
-        {review.redacted_fields?.length ? `Hidden from them: ${review.redacted_fields.map(nice).join(", ")}.` : "Nothing hidden."}
+        {review.redacted_fields?.length ? `Hidden from them: ${review.redacted_fields.map(nice).join(", ")}.`
+          : Object.values(sections).some((s) => s?.owner_only) ? "Nothing else hidden." : "Nothing hidden."}
       </div>
       <ul className={`${muted} list-disc pl-5`} data-testid="ledger-share-review-sections">
         {Object.entries(sections).map(([key, s]) => (
-          <li key={key}>{SECTION_LABEL[key] || nice(key)}: {s.shown}{s.truncated ? ` shown (the most recent ${s.cap})` : ""}</li>
+          <li key={key}>{SECTION_LABEL[key] || nice(key)}: {s.owner_only
+            ? "not included (only a share from the horse's owner, or a minor owner's guardian who can share for them, includes them)"
+            : `${s.shown}${s.truncated ? ` shown (the most recent ${s.cap})` : ""}`}</li>
         ))}
       </ul>
       <ul className={`${muted} list-disc pl-5`} data-testid="ledger-share-review-limitations">
@@ -639,6 +642,10 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
                   <span className={muted}> · on hold since the horse changed owners{g.held_waiting ? `, ${g.held_waiting}` : ""}.</span>
                 </li>
               ))}
+              {/* Keeping a held share leaves its issuer as it was (core/transfer_grant_review.confirm). */}
+              <li className={`text-[12px] ${muted}`} data-testid="held-grants-notes-rule">
+                Keeping one of these leaves who gave it unchanged, so it carries the horse's provider visit notes only if that person still decides as the horse's owner.
+              </li>
             </ul>
           )}
           {past.length > 0 && (

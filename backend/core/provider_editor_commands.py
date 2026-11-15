@@ -10,6 +10,39 @@ from core.recovery_attachments import manifest,decrypt,COLLECTION
 import json
 active_command=ContextVar('provider_editor_command',default=None)
 COLLECTIONS={'provider_client_editor':'provider_client_requests','provider_reminder_editor':'provider_care_schedules','provider_message_editor':'messages','provider_document_editor':'provider_documents'}
+def command_id(user,adapter,request_id):
+    # C (lead, 15 Nov 2026, option a): the id of the record a provider editor command writes carries the provider's
+    # resolved barn, as the receipt key does (core/editor_commands.identity) and as core/notification_editor_commands
+    # does. Without it, the same request id sent under a second resolved barn claimed a new receipt but reached the
+    # first command's row. Every id below comes from here; rows written before keep their old ids and are not
+    # rewritten (find_command_row still finds them for a receipt left pending across the change).
+    from core.tenancy import resolve_barn_id
+    return version([user['id'],resolve_barn_id(user),adapter,request_id])
+def _pre_barn_id(user,adapter,request_id):
+    # The id rows were written under before command_id carried the barn. Read only, by find_command_row.
+    return version([user['id'],adapter,request_id])
+async def find_command_row(db,collection,user,adapter,action,receipt,extra):
+    """The row a pending receipt's command wrote: under command_id, or, for a command claimed before ids carried the
+    barn, under the old id. The old id has no barn, so it is used only when every other receipt for this provider,
+    editor, action and request id (under another barn) is known not to have written it: rejected, or with its own row
+    under its own command_id. Otherwise (the same request id sent under two barns before the change, or one still in
+    flight) the receipt stays held rather than completing as another barn's record. Receipts are never deleted, so the
+    receipt that wrote an old-id row is always among them."""
+    row=await db[collection].find_one({'id':command_id(user,adapter,receipt['request_id']),**extra})
+    if row:return row
+    row=await db[collection].find_one({'id':_pre_barn_id(user,adapter,receipt['request_id']),**extra})
+    if not row:return None
+    from core.editor_commands import COLLECTION as RECEIPTS
+    others=await db[RECEIPTS].find({'actor_id':user['id'],'adapter':adapter,'action':action,'request_id':receipt['request_id'],
+                                    'barn_id':{'$ne':receipt.get('barn_id')}},{'_id':0,'barn_id':1,'state':1}).to_list(51)
+    if len(others)>50:return None   # too many to check: held
+    for other in others:
+        if not other.get('barn_id'):return None   # a barn-less receipt: never cleared by another barn's row
+        if other.get('state')=='rejected':continue   # refused before any write
+        # Its own id is computed only by that receipt, so a row under it, whatever its state, is that receipt's write.
+        own=command_id({'id':user['id'],'barn_id':other.get('barn_id')},adapter,receipt['request_id'])
+        if not await db[collection].find_one({'id':own},{'_id':1}):return None   # it may have written the old row
+    return row
 def stamp(row):
     command=active_command.get()
     if command:row.update({'_id':command['id'],'id':command['id'],'recovery_request_id':command['request_id']})
@@ -88,7 +121,7 @@ def register_create(router,db,get_current_user,adapter,model,callback):
             # routes/invites.register_invite_action releases its own. Another adapter's refusal stays as it was.
             if adapter=='provider_client_editor' and 400<=refusal.status_code<500:raise not_applied(refusal.detail) from refusal
             raise
-        token=active_command.set({'id':version([user['id'],adapter,request_id]),'request_id':request_id})
+        token=active_command.set({'id':command_id(user,adapter,request_id),'request_id':request_id})
         try:
             result=await callback(body,request,user)
             return {'id':result['id'],'status':result.get('status','saved')}   # P2: no mail result for a client request
@@ -101,16 +134,17 @@ def register_create(router,db,get_current_user,adapter,model,callback):
             # re-run passed: before the spend and any write, with words about the provider's own account or rows.
             raise not_applied(refusal.detail) from refusal
         except clients.RequestNotWritten as refusal:
-            # The insert met a duplicate key (a replay under another resolved barn): this request wrote nothing, and the
-            # row holding the id is an earlier request's, so the receipt must not reconcile to it as this one's.
+            # The insert met a duplicate key: this request wrote nothing, and the row holding the id is not this
+            # request, so the receipt must not reconcile to it as this one's. (Since command_id carries the barn, a
+            # replay under another barn no longer reaches this; it stays as the guard.)
             raise not_applied(clients.NOT_WRITTEN_MESSAGE) from refusal
         finally:active_command.reset(token)
     async def reconcile(user,context,receipt):
-        row=await db[COLLECTIONS[adapter]].find_one({'id':version([user['id'],adapter,receipt['request_id']]),'provider_user_id':user['id']})
+        row=await find_command_row(db,COLLECTIONS[adapter],user,adapter,'create',receipt,{'provider_user_id':user['id']})
         if not row:return None
         if adapter=='provider_client_editor':
-            # The row's id has no barn and the receipt key does: a receipt claimed under another resolved barn (the same
-            # request id replayed after a barn switch) and left pending must not complete as the earlier request.
+            # A backstop: command_id carries the resolved barn, as the receipt key does, so a receipt from another barn
+            # computes another id; a row from another barn must still never complete this receipt.
             from core.tenancy import PRIMARY_BARN_ID
             if (row.get('provider_barn_id') or PRIMARY_BARN_ID)!=receipt.get('barn_id'):return None
         await recovery.validate_references(db,user,{'form':row},adapter)
@@ -125,12 +159,12 @@ def register_messages(router,db,get_current_user,model):
         if not body.subject.strip() or not body.body.strip():raise HTTPException(422,'Subject and message are required')
     async def send(body,request,user,context,base,request_id):
         await preflight(body,user,context,base)
-        result=await pm.send_provider_message(db,user,**body.model_dump(),request=request,new_id=lambda:version([user['id'],adapter,request_id]))
+        result=await pm.send_provider_message(db,user,**body.model_dump(),request=request,new_id=lambda:command_id(user,adapter,request_id))
         from core import audit
         await audit.record(action='provider.message.sent',user=user,request=request,barn_id=result.get('barn_id'),resource_type='message',resource_id=result['id'],metadata={'horse_id':body.horse_id,'to_user_id':body.to_user_id,'capability':pm.CAPABILITY},_db=db)
         return {'id':result['id'],'status':'in_app_saved'}
     async def reconcile(user,context,receipt):
-        row=await db.messages.find_one({'id':version([user['id'],adapter,receipt['request_id']]),'from_user_id':user['id'],'provider_message':True})
+        row=await find_command_row(db,'messages',user,adapter,'send',receipt,{'from_user_id':user['id'],'provider_message':True})
         if not row:return None
         await recovery.validate_references(db,user,{'form':row},adapter)
         return {'state':'completed','result':{'id':row['id'],'status':'in_app_saved'}}
@@ -158,7 +192,7 @@ def register_documents(router,db,get_current_user):
         return horse,draft,item,metadata
     async def preflight(body,user,context,base):await checked(body,user,context,base)
     async def attach(body,request,user,context,base,request_id):
-        horse,draft,item,meta=await checked(body,user,context,base);identity=version([user['id'],adapter,request_id])
+        horse,draft,item,meta=await checked(body,user,context,base);identity=command_id(user,adapter,request_id)
         await db[COLLECTION].update_one({'_id':item['_id'],'state':'ready'},{'$addToSet':{'dependencies':{'kind':'provider_document','target_id':identity,'state':'accepted','policy':'official_record_controls'}},'$set':{'dependency_inventory':'official_reference'}})
         row={'_id':identity,'id':identity,'barn_id':horse['barn_id'],'horse_id':horse['id'],'horse_name':horse.get('name'),'provider_user_id':user['id'],'provider_name':user.get('full_name'),'kind':body.kind,'title':body.title.strip()[:160] or meta['name'],'filename':meta['name'],'mime_type':meta['type'],'byte_size':meta['size'],'sha256':meta['sha256'],'storage_provider':'protected_recovery','private_draft_id':draft['draft_id'],'private_attachment_id':item['attachment_id'],'status':'uploaded','created_at':now(),'uploaded_at':now()}
         await db.provider_documents.update_one({'_id':identity},{'$setOnInsert':row},upsert=True)
@@ -166,7 +200,7 @@ def register_documents(router,db,get_current_user):
         await audit.record(action='provider.document.uploaded',user=user,request=request,barn_id=horse['barn_id'],resource_type='provider_document',resource_id=identity,metadata={'horse_id':body.horse_id,'kind':body.kind,'sha256_present':True},_db=db)
         return {'id':identity,'status':'uploaded'}
     async def reconcile(user,context,receipt):
-        row=await db.provider_documents.find_one({'id':version([user['id'],adapter,receipt['request_id']]),'provider_user_id':user['id'],'status':'uploaded'})
+        row=await find_command_row(db,'provider_documents',user,adapter,'attach',receipt,{'provider_user_id':user['id'],'status':'uploaded'})
         if not row:return None
         await require_provider_horse_access(db,user,row['horse_id'])
         return {'state':'completed','result':{'id':row['id'],'status':'uploaded'}}

@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import SubscriptionBilling from "./SubscriptionBilling";
 import { api } from "../lib/api";
@@ -32,6 +32,9 @@ const PLANS = [
 const stripePlan = (tier, extra = {}) => ({ plan_tier_code: tier, status: "active", billing_provider: "stripe", billing_cycle: "monthly",
   current_period_end: "2026-12-13", ...extra });
 const OWN = { scope: "own", in_barn: false, plan_awaiting_payment: null };
+// What the server says of an account with a paid Stripe plan in force when every tier this person can press bills
+// that account (anyone but a manager): the account is in force, and every tier is refused.
+const IN_FORCE = { stripe_plan_in_force: true, plan_in_force_tiers: PLANS.map((plan) => plan.tier_code) };
 
 // What the server answers: `mine` for the caller's default account, `own` for ?scope=own (a manager's own account).
 // billingReads "refused": /billing/usage and /billing/plans answer 403, as they do for an account held for review.
@@ -135,11 +138,12 @@ test.each([[true], [false]])("a plan chosen at sign-up and not paid for is calle
 
 test("a horse owner reading their own account keeps the page they had, plan grid included", async () => {
   mockUser = person("horse_owner");
-  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });
+  serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });
   await show();
   expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
   expect(screen.getByTestId("subscription-usage-grid")).toBeInTheDocument();
-  expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();
+  // 14 Nov 2026: with a paid plan in force the grid gives way to the note (a second Checkout would bill both).
+  expect(screen.getByTestId("subscription-plan-in-force-note")).toBeInTheDocument();
   expect(screen.queryByTestId("subscription-own-no-plan")).not.toBeInTheDocument();
 });
 
@@ -167,10 +171,12 @@ test.each([
   ["an answer that names no own account (an older server)", { barn_id: "barn-a", subscription: stripePlan("starter_barn") }],
 ])("a manager with %s sees the barn's page as before and no second card", async (_name, own) => {
   mockUser = person("barn_manager");
-  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } }, own });
+  serve({ mine: { ...IN_FORCE, barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } }, own });
   await show();
   expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
-  expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();
+  // 14 Nov 2026: the barn's plan is in force, so where the plan grid was the page says a second plan cannot be
+  // started here. The rest of the barn's page is as before.
+  expect(screen.getByTestId("subscription-plan-in-force-note")).toBeInTheDocument();
   expect(screen.queryByTestId("subscription-own-plan-card")).not.toBeInTheDocument();
   expect(screen.queryByTestId("subscription-load-error")).not.toBeInTheDocument();
 });
@@ -352,16 +358,17 @@ test("when the plan itself cannot be read, a manager sees the error and nothing 
 
 test("with everything read, a manager sees usage and the plan grid and no error", async () => {
   mockUser = person("barn_manager");
-  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } } });
+  serve({ mine: { ...IN_FORCE, barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } } });
   await show();
   expect(screen.getByTestId("subscription-usage-grid")).toBeInTheDocument();
-  expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();
+  expect(screen.getByTestId("subscription-plan-in-force-note")).toBeInTheDocument();   // a plan in force: no grid
   expect(screen.queryByTestId("subscription-load-error")).not.toBeInTheDocument();
 });
 
 test("the Resume card on a person's own plan offers only what is there: no change of plan", async () => {
   mockUser = person("trainer");
-  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN } });
+  // A plan that resumes by Checkout (an unpaid one). A past-due plan's card is the test further down.
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "unpaid" }), account: OWN } });
   await show();
   const card = screen.getByTestId("subscription-resume-card");
   expect(card).toHaveTextContent("Pick a cycle to restart the same plan.");
@@ -370,14 +377,15 @@ test("the Resume card on a person's own plan offers only what is there: no chang
 
 test("the Resume card on a barn's plan keeps its words", async () => {
   mockUser = person("barn_manager");
-  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn", { status: "past_due" }), account: { scope: "barn" } } });
+  serve({ mine: { barn_id: "barn-a", subscription: stripePlan("starter_barn", { status: "unpaid" }), account: { scope: "barn" } } });
   await show();
   expect(screen.getByTestId("subscription-resume-card")).toHaveTextContent("or change plans anytime.");
+  expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();          // "below" is there to pick from
 });
 
 test("when the plan list cannot be read, the Resume card says so and does not claim billing setup is pending", async () => {
   mockUser = person("trainer");
-  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN },
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "unpaid" }), account: OWN },
     billingReads: "refused" });
   await show();
   const card = screen.getByTestId("subscription-resume-card");
@@ -388,13 +396,31 @@ test("when the plan list cannot be read, the Resume card says so and does not cl
   expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();     // the plan can still be managed
 });
 
-test("with the plan list read, a person's own past-due plan offers its cycles", async () => {
+test.each(["canceled", "unpaid", "incomplete_expired"])("with the plan list read, a person's own %s plan offers its cycles", async (status) => {
   mockUser = person("trainer");
-  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN } });
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status }), account: OWN } });
   await show();
   expect(screen.getByTestId("subscription-resume-card")).not.toHaveTextContent("could not be loaded");
   expect(screen.getByTestId("subscription-resume-trainer_no_lesson-monthly")).toBeEnabled();
   expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
+});
+
+// Independent review, 14 Nov 2026. Past due is still in force, and checkout now refuses a second plan beside a plan in
+// force. This card offered "Resume" Checkout buttons for it all the same: every press was refused, under words that
+// said to pick a cycle. (Until this change the test above pinned that button, for past due.)
+test("a past-due Stripe plan is sent to its payment method, with no Checkout button that would be refused", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN } });
+  await show();
+  const card = screen.getByTestId("subscription-resume-card");
+  expect(card).toHaveTextContent("Your subscription payment is past due.");
+  expect(screen.getByTestId("subscription-resume-words").textContent).toBe(
+    "Your trainer_no_lesson plan is Payment past due. Update your payment method in Manage in Stripe on this page. "
+    + "A new checkout cannot be started while this plan is in force.");
+  expect(screen.queryByTestId("subscription-resume-trainer_no_lesson-monthly")).not.toBeInTheDocument();
+  expect(card).not.toHaveTextContent(/pick a cycle|change plans/i);
+  expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
 });
 
 // Lead, 13 Nov 2026 (founder item 21m): a plan chosen at sign-up and never paid for said "not active yet" and offered
@@ -413,10 +439,54 @@ describe("a plan chosen at sign-up and never paid for", () => {
       .toBe("14-day free trial, then $29 / mo. You are not charged today.");
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue to monthly payment" })); });
     expect(api.post).toHaveBeenCalledTimes(1);
+    // The button sends the trial its words stated, so checkout can refuse if that is no longer so.
     expect(api.post).toHaveBeenCalledWith("/subscriptions/checkout",
-      { plan_tier_code: "trainer_no_lesson", billing_cycle: "monthly", origin_url: "http://localhost" }, expect.anything());
+      { plan_tier_code: "trainer_no_lesson", billing_cycle: "monthly", origin_url: "http://localhost", expected_trial_days: 14 }, expect.anything());
     await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("https://stripe.test/checkout"));
   });
+
+  // Lead, 14 Nov 2026. The words are true when the page loads. With Billing open in two tabs, a trial Checkout
+  // completed in one leaves the other saying "You are not charged today" over a button that would charge today.
+  test.each(["checkout_terms_changed", "plan_already_in_force", "checkout_plan_just_confirmed"])(
+    "a button whose words are out of date is refused (%s), and the page reads again", async (code) => {
+    mockUser = person("trainer");
+    serve({ mine: awaiting("trainer_no_lesson", 14) });
+    await show();
+    const reads = () => api.get.mock.calls.filter(([path, config]) => path === "/subscriptions/me" && !config?.params?.scope).length;
+    const before = reads();
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code,
+      message: "What you pay today for this plan has changed since this page loaded. The page now shows what applies. Check it and press again." } } } });
+    serve({ mine: awaiting("trainer_no_lesson", 0) });               // what the server says now
+    await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly")); });
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("has changed since this page loaded"));
+    expect(window.location.assign).not.toHaveBeenCalled();
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    await waitFor(() => expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent)
+      .toBe("You are charged $29 today, then $29 / mo."));
+  });
+
+  test("a refusal that says nothing about the page being out of date does not read it again", async () => {
+    mockUser = person("trainer");
+    serve({ mine: awaiting("trainer_no_lesson", 14) });
+    await show();
+    const reads = () => api.get.mock.calls.filter(([path, config]) => path === "/subscriptions/me" && !config?.params?.scope).length;
+    const before = reads();
+    api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "checkout_being_confirmed", message: "Your checkout is being confirmed." } } } });
+    await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly")); });
+    expect(toast.error).toHaveBeenCalledWith("Your checkout is being confirmed.");
+    expect(reads()).toBe(before);
+  });
+
+  test.each([[0, { expected_trial_days: 0 }], [null, {}], [undefined, {}]])(
+    "the trial the button sends is the one it was told (%p), and nothing when it was told none", async (told, sent) => {
+      mockUser = person("trainer");
+      api.post.mockResolvedValue({ data: { url: "https://stripe.test/checkout" } });
+      serve({ mine: awaiting("trainer_no_lesson", told) });
+      await show();
+      await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly")); });
+      expect(api.post).toHaveBeenCalledWith("/subscriptions/checkout",
+        { plan_tier_code: "trainer_no_lesson", billing_cycle: "monthly", origin_url: "http://localhost", ...sent }, expect.anything());
+    });
 
   test("with no trial: the words say today is charged, and promise no free days", async () => {
     mockUser = person("service_provider");
@@ -594,5 +664,162 @@ describe("a plan chosen at sign-up and never paid for", () => {
     expect(screen.queryByTestId("subscription-own-pay")).not.toBeInTheDocument();
     expect(screen.queryByTestId("subscription-own-pay-store-btn")).not.toBeInTheDocument();
     expect(screen.queryByTestId("subscription-own-pay-unavailable")).not.toBeInTheDocument();
+  });
+});
+
+
+// Lead, 14 Nov 2026. "Change plan" opened a second Stripe Checkout beside a plan in force, and both billed. Until the
+// founder decides how a change of plan works, the page offers no Checkout button there, and says what can be done.
+describe("a paid Stripe plan in force", () => {
+  test.each(["active", "trialing", "past_due"])("with a %s plan there is no plan grid, and the note says what can be done", async (status) => {
+    mockUser = person("horse_owner");
+    serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner", { status }), account: OWN } });
+    await show();
+    expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("plan-cta-trainer_no_lesson")).not.toBeInTheDocument();
+    expect(screen.getByTestId("subscription-plan-in-force-note").textContent).toBe(
+      "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the Subscription page. "
+      + "If that button is not shown, or to change to a different plan, contact support@equine-sync.com.");
+  });
+
+  test("a plan set to end at the period's end is still in force: no grid", async () => {
+    mockUser = person("horse_owner");
+    serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner", { cancel_at_period_end: true }), account: OWN } });
+    await show();
+    expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
+    expect(screen.getByTestId("subscription-plan-in-force-note")).toBeInTheDocument();
+  });
+
+  // Independent review, 15 Nov 2026. The page judged "in force" from the status of the row the account points at; the
+  // server reads every row on the account. With the pointed row ended and another row in force, the Resume buttons
+  // showed and every press was refused. Now the server says whether a plan is in force, and the page has no rule.
+  test("the server's answer decides: an ended plan shown while another plan is in force offers no Checkout at all", async () => {
+    mockUser = person("trainer");
+    serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x",
+      subscription: stripePlan("trainer_no_lesson", { status: "canceled" }), account: OWN } });
+    await show();
+    expect(screen.queryByTestId("subscription-resume-card")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-resume-trainer_no_lesson-monthly")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
+    expect(screen.getByTestId("subscription-plan-in-force-note")).toBeInTheDocument();
+    expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();    // the button the note names
+  });
+
+  test.each([false, undefined])("a row that reads active is not in force unless the server says so (%s): the grid stays", async (answer) => {
+    mockUser = person("horse_owner");
+    serve({ mine: { stripe_plan_in_force: answer, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });
+    await show();
+    expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();
+    expect(screen.queryByTestId("subscription-plan-in-force-note")).not.toBeInTheDocument();
+  });
+
+  // Independent review of the fix, 15 Nov 2026. A manager's grid sells barn plans (billed to the barn) and their own
+  // plans (billed to their own account). The server says which tiers a press would be refused for; the grid leaves
+  // out exactly those.
+  test("a manager whose barn has a plan in force is still offered their own plans, and not a second barn plan", async () => {
+    mockUser = person("barn_manager");
+    serve({ mine: { stripe_plan_in_force: true, plan_in_force_tiers: ["starter_barn"], barn_id: "barn-a",
+      subscription: stripePlan("starter_barn"), account: { scope: "barn" } } });
+    await show();
+    expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();
+    expect(screen.getByTestId("plan-card-trainer_no_lesson")).toBeInTheDocument();
+    expect(screen.queryByTestId("plan-card-starter_barn")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("subscription-plan-in-force-note")).toHaveLength(1);   // the barn's plan: said once
+  });
+
+  test("a manager whose own plan is in force is offered the barn's plans, and none of their own", async () => {
+    mockUser = person("barn_manager");
+    serve({ mine: { stripe_plan_in_force: false, plan_in_force_tiers: ["trainer_no_lesson", "service_provider_premium", "individual_owner"],
+      barn_id: "barn-a", subscription: null, account: { scope: "barn" } } });
+    await show();
+    expect(screen.getByTestId("plan-card-starter_barn")).toBeInTheDocument();
+    expect(screen.queryByTestId("plan-card-trainer_no_lesson")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("plan-card-individual_owner")).not.toBeInTheDocument();
+    // The sentence is about the account shown (the barn), which has no plan: it is not said.
+    expect(screen.queryByTestId("subscription-plan-in-force-note")).not.toBeInTheDocument();
+  });
+
+  // A person reading only their own account, whose account has lost its pointer to a plan that is in force and
+  // billed, was told "You don't have a plan of your own".
+  test("a person whose account lost its pointer to a plan in force is not told they have no plan", async () => {
+    mockUser = person("trainer");
+    serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x", subscription: null, account: OWN } });
+    render(<MemoryRouter initialEntries={["/billing/subscription"]}><SubscriptionBilling /></MemoryRouter>);
+    const card = await screen.findByTestId("subscription-own-plan-in-force");
+    expect(within(card).getByTestId("subscription-plan-in-force-note")).toHaveTextContent("This account already has a plan");
+    expect(screen.queryByTestId("subscription-own-no-plan")).not.toBeInTheDocument();
+    expect(screen.queryByText(/You don't have a plan of your own/)).not.toBeInTheDocument();
+  });
+
+  // Third review, 15 Nov 2026. The real catalog also lists plans a Checkout does not sell (sold by contact, or the
+  // free provider plan). No plan in force refuses those, so with every Checkout plan refused they were all that was
+  // left, and the grid showed again over "Choosing a plan starts a Stripe Checkout".
+  test("with every plan a Checkout sells refused, plans sold only by contact do not bring the grid back", async () => {
+    mockUser = person("horse_owner");
+    serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });
+    const served = api.get.getMockImplementation();
+    api.get.mockImplementation((path, config) => (path === "/billing/plans"
+      ? Promise.resolve({ data: [...PLANS, { tier_code: "enterprise", name: "Enterprise" }, { tier_code: "service_provider_free", name: "Provider Free" }] })
+      : served(path, config)));
+    await show();
+    expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("plan-card-enterprise")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("subscription-plan-in-force-note")).toHaveLength(1);
+  });
+
+  // CodeRabbit, 15 Nov 2026. Inside the native app the plan section sells through the device's store. A Stripe plan in
+  // force is a web-bought plan even when the account has lost its pointer to it: no store purchase is offered beside it.
+  test("inside the native app a web plan in force the account no longer points at gets the app's note, not a store plan grid", async () => {
+    mockNative = true;
+    mockStoreBilling = true;
+    mockUser = person("horse_owner");
+    serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x", subscription: null, account: OWN } });
+    await show();
+    expect(screen.queryByTestId("subscription-store-plan-grid")).not.toBeInTheDocument();
+    expect(screen.getByTestId("subscription-native-plan-note")).toHaveTextContent("Managed outside the app");
+  });
+
+  test("inside the native app a manager whose own plan is in force is offered only the barn's plans from the store", async () => {
+    mockNative = true;
+    mockStoreBilling = true;
+    mockUser = person("barn_manager");
+    serve({ mine: { stripe_plan_in_force: false, plan_in_force_tiers: ["trainer_no_lesson", "service_provider_premium", "individual_owner"],
+      barn_id: "barn-a", subscription: null, account: { scope: "barn" } } });
+    await show();
+    expect(within(screen.getByTestId("subscription-store-plan-grid")).getByTestId("plan-card-starter_barn")).toBeInTheDocument();
+    expect(screen.queryByTestId("plan-card-trainer_no_lesson")).not.toBeInTheDocument();
+  });
+
+  test("the support address in the note is a link", async () => {
+    mockUser = person("horse_owner");
+    serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });
+    await show();
+    const link = within(screen.getByTestId("subscription-plan-in-force-note")).getByRole("link", { name: "support@equine-sync.com" });
+    expect(link).toHaveAttribute("href", "mailto:support@equine-sync.com");
+  });
+
+  // Inside the native app a web-bought plan has no Manage in Stripe button (the app's own note stands in its place),
+  // so the past-due card must not send the person to one.
+  test("inside the native app the past-due card names no button the app does not show", async () => {
+    mockNative = true;
+    mockUser = person("trainer");
+    serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x",
+      subscription: stripePlan("trainer_no_lesson", { status: "past_due" }), account: OWN } });
+    await show();
+    expect(screen.queryByTestId("subscription-manage-stripe-btn")).not.toBeInTheDocument();
+    expect(screen.getByTestId("subscription-resume-card")).toHaveTextContent("Your subscription payment is past due.");
+    expect(screen.getByTestId("subscription-resume-words").textContent).toBe(
+      "Your trainer_no_lesson plan is Payment past due. A new checkout cannot be started while this plan is in force.");
+    expect(screen.queryByTestId("subscription-resume-trainer_no_lesson-monthly")).not.toBeInTheDocument();
+  });
+
+  test.each([
+    ["an ended plan", stripePlan("individual_owner", { status: "canceled" })],
+    ["a comped plan", stripePlan("individual_owner", { billing_provider: "comped" })],
+  ])("%s is not a plan in force here: the grid stays", async (_name, subscription) => {
+    mockUser = person("horse_owner");
+    serve({ mine: { barn_id: "acct_owner_x", subscription, account: OWN } });
+    await show();
+    expect(screen.queryByTestId("subscription-plan-in-force-note")).not.toBeInTheDocument();
   });
 });

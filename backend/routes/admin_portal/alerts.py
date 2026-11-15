@@ -62,6 +62,7 @@ _ALERTS_TAB_ROLES = {
 _BILLING_ADMIN_ALERT_KEYS = {
     "billing_webhook_retry", "payment_failure",
     "pending_subscription_email_stale", "deleted_owner_payment",
+    "paid_checkout_not_confirmed",
 }
 
 
@@ -235,6 +236,32 @@ def register(router, ctx) -> None:
                     "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
                 })
 
+        # 5e) paid_checkout_not_confirmed: a person completed Checkout and, ten minutes after this app first saw the
+        # session complete, no subscription is stored for it: its webhook has not been processed (lead, 13 Nov 2026;
+        # core/checkout_in_flight). They have paid, or started their trial, and cannot get in, and the checkout route
+        # refuses to sell them a second plan. The webhook clears the memory when it lands, so the alert ends by
+        # itself; until then it needs a person (resend the event from Stripe). The session id is in the error the
+        # checkout route logs, and is not shown here, as no Stripe id is.
+        if (not scoped) or "paid_checkout_not_confirmed" in _BILLING_ADMIN_ALERT_KEYS:
+            from core.checkout_in_flight import COLLECTION as _CHECKOUTS, STUCK_AFTER as _STUCK_AFTER
+            since = (now - _STUCK_AFTER).isoformat()
+            rows = await db[_CHECKOUTS].find(
+                {"holder": "person", "complete_seen_at": {"$ne": None, "$lte": since}}, {"_id": 0},
+            ).sort("complete_seen_at", 1).to_list(length=500)
+            for r in rows:
+                plan_id = r.get("subscription_id")
+                if plan_id and await db.subscriptions.find_one({"stripe_subscription_id": plan_id}, {"_id": 1}):
+                    continue      # its subscription is stored after all: only the clear of the memory was lost
+                alerts.append({
+                    "alert_ref": _alert_ref("paid_checkout_not_confirmed", [str(r.get("user_id"))]),
+                    "key": "paid_checkout_not_confirmed",
+                    "severity": "critical",
+                    "facility_id": r.get("account_id"), "facility_name": None,
+                    "count": 1,
+                    "oldest_at": r.get("complete_seen_at"), "newest_at": r.get("complete_seen_at"),
+                    "drill_in": {"kind": "user", "admin_ref": r.get("user_id")},
+                })
+
         # 6) rider_health_purge_failed (NOT in billing_admin scope): a deleted account whose rider-health readings
         # could not be removed and whose automatic retries stopped (FF-48-R005; consent draft 7.3). The sweep clears
         # the stamp once the rows are gone, so the alert ends when the deletion is finished by hand.
@@ -252,6 +279,26 @@ def register(router, ctx) -> None:
                     "count": 1,
                     "oldest_at": r.get("rider_health_purge_failed_at"),
                     "newest_at": r.get("rider_health_purge_failed_at"),
+                    "drill_in": {"kind": "user", "admin_ref": r["id"]},
+                })
+
+        # 7) gmail_held_revoke_failed (NOT in billing_admin scope; 21f): a deleted account under a legal hold whose Gmail
+        # grant could not be revoked at Google after core.account_lifecycle.GMAIL_HELD_REVOKE_ATTEMPTS tries. The
+        # access must be ended by hand (the hold keeps the rows, never the access).
+        if not scoped:
+            rows = await db.users.find(
+                {"account_status": "deleted", "gmail_held_revoke_failed_at": {"$exists": True}},
+                {"_id": 0, "id": 1, "gmail_held_revoke_failed_at": 1},
+            ).to_list(length=500)
+            for r in rows:
+                alerts.append({
+                    "alert_ref": _alert_ref("gmail_held_revoke_failed", [r["id"]]),
+                    "key": "gmail_held_revoke_failed",
+                    "severity": "critical",
+                    "facility_id": None, "facility_name": None,
+                    "count": 1,
+                    "oldest_at": r.get("gmail_held_revoke_failed_at"),
+                    "newest_at": r.get("gmail_held_revoke_failed_at"),
                     "drill_in": {"kind": "user", "admin_ref": r["id"]},
                 })
 

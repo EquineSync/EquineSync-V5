@@ -672,8 +672,14 @@ async def resolve_canonical_principal(db, *, original, session):
     effective_role, effective_barn = home_role, home_barn
     if requested and requested != home_barn:
         attempt = memberships._principal_attempt(db, session, memberships=True)
-        # Preserve active_barn's actual query/projection/cap and post-cap
-        # exclusions. No new sort or one-role-per-barn constraint is introduced.
+        # Follows active_barn's query and exclusions (mirror row, home barn), but
+        # not all of its selection: active_barn (since #1465) also sorts by _id
+        # before its cap, skips a role_status that is not active, and drops a
+        # role-less row, so the oldest current row with a role decides. This read
+        # keeps the stored order and takes the first row per barn. Where the two
+        # pick different rows, the membership id differs from the request's
+        # context and _principal_same_context refuses (principal_selection_changed):
+        # it fails closed, never open. A role-less pick refuses below.
         rows = await db.account_memberships.find(
             {"user_id": original.actor_id, "membership_status": "active",
              "account_type": "facility"}, {"_id": 0}, session=session,
@@ -707,7 +713,13 @@ async def resolve_canonical_principal(db, *, original, session):
                     _principal_facts(physical[0], _PRINCIPAL_MEMBERSHIP_FIELDS), member_facts)):
             _care_fail("principal_membership_identity_changed")
         physical_member = _care_copy(physical[0]["_id"])
-        effective_role = selected.get("role") or home_role
+        # A membership with no role (no key, null, empty or only spaces, as
+        # active_barn._role_of reads it) is not one the person can act in: it
+        # refuses, and never takes the home role (lead, 13 Nov 2026, with #1465).
+        role = selected.get("role")
+        if not (isinstance(role, str) and role.strip()):
+            _care_fail("principal_role_malformed")
+        effective_role = role.strip()
         effective_barn = requested
     actual = PrincipalContext(
         original.actor_id, original.requested_barn_id, home_barn, home_role,

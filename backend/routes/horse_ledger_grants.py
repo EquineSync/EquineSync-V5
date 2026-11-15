@@ -428,6 +428,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not row:
                 raise HTTPException(404, "Horse not found")
             is_grantee = row.get("grantee_user_id") == user.get("id")
+            owner = False
             if not is_grantee:
                 # A preview shows a grantor what the grantee sees: for whoever acts as the owner, or a
                 # grantor role in the horse's own barn. Never a reader only (a payer, a guardian, a minor
@@ -444,15 +445,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not is_grantee and not hlg.in_effect(row, horse, _now()):
                 status = hlg.effective_status(row, _now())
                 state = status if status != hlg.STATUS_ACTIVE else "not_listed"
-            return {**(await hlg.compose_granted_view(db, horse, row)), "preview": not is_grantee,
-                    **({"share_state": state} if state else {})}
+            # A preview carries provider notes only for the owner side, and only when the share itself does: a
+            # trainer or manager in the barn previewing an owner-issued share reads none (the lead, 15 Nov 2026).
+            # Their preview then says the recipient also sees notes, so it never claims to be the whole view.
+            share_has = await hlg.share_carries_provider_notes(db, horse, row)
+            carries = share_has if (is_grantee or owner) else False
+            withheld = (not is_grantee) and share_has and not carries
+            return {**(await hlg.compose_granted_view(db, horse, row, carries_notes=carries)), "preview": not is_grantee,
+                    **({"share_state": state} if state else {}),
+                    **({"preview_notes_withheld": True} if withheld else {})}
         rows = [r for r in await hlg.active_grants_for_user(db, user, _now(), horse_id=horse_id)
                 if hlg.in_effect(r, horse, _now())]  # FF-07-R004: a withdrawn listing ends prospective access
         if not rows:
             raise HTTPException(404, "Horse not found")
-        # Several active grants on one horse: the least-redacted view wins.
+        # Several active grants on one horse: the least-redacted view wins, and it carries the provider notes when any
+        # of the recipient's shares does (an owner-issued share's notes are not lost to a less-redacted barn-issued one).
         row = min(rows, key=lambda r: len(r.get("redactions") or []))
-        return {**(await hlg.compose_granted_view(db, horse, row)), "preview": False}
+        carries = False
+        for candidate in rows:
+            if await hlg.share_carries_provider_notes(db, horse, candidate):
+                carries = True
+                break
+        return {**(await hlg.compose_granted_view(db, horse, row, carries_notes=carries)), "preview": False}
 
     @router.get("/me/ledger-access")
     async def my_ledger_access(user=Depends(get_current_user)):

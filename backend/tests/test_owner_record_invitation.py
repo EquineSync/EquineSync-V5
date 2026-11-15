@@ -597,3 +597,36 @@ def test_a_failed_withdrawal_never_fails_the_acceptance(client, isolated_app_dat
     assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") == PAT
     assert db[links.COLLECTION].find_one({"owner_record_id": "own_rec"})["status"] == links.ACCEPTED
     assert _status(db, "bjr_pat_here")["status"] == "pending"
+
+
+@pytest.mark.parametrize("role", ["trainer", "rider", "service_provider"])
+def test_an_owner_invitation_never_overwrites_the_accounts_role(client, isolated_app_database, role):
+    """The lead, 15 Nov 2026 (before HLC_FEATURES=owner_invitations goes on): only an account that is already a horse
+    owner, or has no role yet, moves into the barn. A trainer, rider or provider keeps their role and private workspace
+    and gains the barn as an added owner membership; the record is linked as for anyone."""
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    db.users.update_one({"id": PAT}, {"$set": {"role": role}})
+    accepted = client.post("/api/owner-invitations/accept", json={"token": _token(_invite(client))},
+                           headers=_headers(PAT, role))
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["joined_barn"] is True
+    user = db.users.find_one({"id": PAT})
+    assert (user["role"], user["barn_id"], user["workspace"]) == (role, f"acct_owner_{PAT}", "private")
+    assert "joined_via_invite_id" not in user
+    [row] = _memberships(db)
+    assert (row["role"], row["membership_status"], row["is_primary"]) == ("horse_owner", "active", False)
+    assert db.owners.find_one({"id": "own_rec"})["linked_user_id"] == PAT
+
+
+def test_an_account_with_no_role_yet_moves_in_as_the_owner(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    db.users.update_one({"id": PAT}, {"$unset": {"role": ""}})
+    assert _accept(client, _token(_invite(client))).json()["joined_barn"] is True
+    user = db.users.find_one({"id": PAT})
+    assert (user["role"], user["barn_id"], user["workspace"]) == ("horse_owner", BARN, "barn")
+    [row] = _memberships(db)
+    assert row["is_primary"] is True
