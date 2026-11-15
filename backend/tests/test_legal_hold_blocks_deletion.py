@@ -279,22 +279,36 @@ def test_the_retries_leave_a_held_deleted_accounts_rows_until_the_hold_is_lifted
     run_db(check)
 
 
-def test_the_gmail_retry_leaves_a_held_deleted_accounts_connection(monkeypatch):
+def test_the_gmail_retry_revokes_a_held_account_but_keeps_its_rows_until_the_lift(monkeypatch):
+    """Lead, 15 Nov 2026: a hold preserves records, it never keeps access open. The grant is revoked and the token
+    cleared for a held deleted account too; its connection row and import candidates stay until the hold is lifted.
+    The real revoke_for_user (no Google client is configured here, so the Google call is skipped and the row is still
+    cleaned up, as it documents)."""
     from core import inbox_gmail
-    revoked = []
-
-    async def revoke(db_, uid):
-        revoked.append(uid)
-    monkeypatch.setattr(inbox_gmail, "revoke_for_user", revoke)
 
     async def check(db):
         await db.users.insert_many([_deleted_account("mail-held"), _deleted_account("mail-free")])
         for uid in ("mail-held", "mail-free"):
-            await db[inbox_gmail.CONNECTIONS].insert_one({"id": f"conn-{uid}", "user_id": uid, "status": "active"})
-        await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
-                                         scope={"user_id": "mail-held"}, placed_by=SUPPORT)
-        assert (await al.revoke_gmail_of_deleted_accounts(db))["revoked"] == 1
-        assert revoked == ["mail-free"]
+            await db[inbox_gmail.CONNECTIONS].insert_one({"id": f"conn-{uid}", "user_id": uid, "status": "active",
+                                                          "scopes": ["gmail.readonly"], "granted_at": "2026-11-01",
+                                                          "refresh_token_envelope": {"sealed": "synthetic"}})
+            await db[inbox_gmail.CANDIDATES].insert_one({"id": f"cand-{uid}", "connection_id": f"conn-{uid}"})
+        hold = await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                                scope={"user_id": "mail-held"}, placed_by=SUPPORT)
+        counts = await al.revoke_gmail_of_deleted_accounts(db)
+        assert (counts["revoked"], counts["held"], counts["failed"]) == (2, 1, 0)
+        held = await db[inbox_gmail.CONNECTIONS].find_one({"id": "conn-mail-held"}, {"_id": 0})
+        assert held["status"] == "revoked" and "refresh_token_envelope" not in held          # access ended
+        assert held["scopes"] == ["gmail.readonly"] and held["granted_at"] == "2026-11-01"   # the record kept
+        assert await db[inbox_gmail.CANDIDATES].count_documents({"connection_id": "conn-mail-held"}) == 1
+        assert await db[inbox_gmail.CANDIDATES].count_documents({"connection_id": "conn-mail-free"}) == 0
+        marks = (await db.users.find_one({"id": "mail-held"}))["deletion_cleanup_incomplete"]
+        assert al.GMAIL_STEP in marks
+        # Lifted, the next pass removes the candidates and clears the step.
+        await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
+        await al.revoke_gmail_of_deleted_accounts(db)
+        assert await db[inbox_gmail.CANDIDATES].count_documents({"connection_id": "conn-mail-held"}) == 0
+        assert al.GMAIL_STEP not in ((await db.users.find_one({"id": "mail-held"})).get("deletion_cleanup_incomplete") or [])
     run_db(check)
 
 

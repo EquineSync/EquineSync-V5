@@ -728,12 +728,22 @@ async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[st
             due.add(user["id"])
         elif await db[CONNECTIONS].find_one({"user_id": user["id"], **unfinished}, {"_id": 1}):
             due.add(user["id"])
-    # 21f: a legal hold covering the connection row leaves it, and its import candidates, until the hold is lifted.
-    due -= await held_account_ids(db, due, collections=[CONNECTIONS])
+    # 21f (lead, 15 Nov 2026): a hold preserves records, it never keeps access open. A held account's grant is still
+    # revoked at Google and its token cleared; the connection row (who, scopes, when granted and revoked) and the
+    # pending import candidates stay, and the step stays marked, so the pass after the lift removes the candidates.
+    held = await held_account_ids(db, due, collections=[CONNECTIONS])   # candidates name the connection: see deletion_rows
     if not apply:
-        return {"open_connections": len(due), "revoked": 0, "failed": 0}
+        return {"open_connections": len(due), "revoked": 0, "failed": 0, **({"held": len(held)} if held else {})}
     revoked = failed = 0
-    for uid in sorted(due):
+    for uid in sorted(held):
+        try:
+            await revoke_for_user(db, uid, keep_candidates=True)
+            await db.users.update_one({"id": uid}, {"$addToSet": {"deletion_cleanup_incomplete": GMAIL_STEP}})
+            revoked += 1
+        except Exception:
+            logger.exception("Gmail revoke for held deleted account %s not finished", uid)
+            failed += 1
+    for uid in sorted(due - held):
         try:
             await revoke_for_user(db, uid)
             conn = await db[CONNECTIONS].find_one({"user_id": uid}, {"_id": 0, "id": 1})
@@ -744,7 +754,7 @@ async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[st
         except Exception:
             logger.exception("Gmail revoke for deleted account %s not finished", uid)
             failed += 1
-    return {"open_connections": len(due), "revoked": revoked, "failed": failed}
+    return {"open_connections": len(due), "revoked": revoked, "failed": failed, **({"held": len(held)} if held else {})}
 
 
 RIDER_HEALTH_STEP = "rider_health"
