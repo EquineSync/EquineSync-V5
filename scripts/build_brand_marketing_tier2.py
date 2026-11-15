@@ -46,6 +46,8 @@ TAGLINE = " ".join(logo.TAGLINE)
 APP = mk.APP
 INK, MUTED, LAVENDER = APP["ink"], APP["inkMuted"], APP["lavender"]
 QR = "[QR code: address to come]"
+# Drawn outside COPY: also checked against the approved copy by the tests.
+ALSO_DRAWN = (TAGLINE, URL, "EquineSync", QR)
 
 # Every string drawn, word for word from the approved copy.
 COPY = {
@@ -160,7 +162,8 @@ COPY = {
 }
 
 POST_COLOURWAYS = ("slate-navy", "frost-white")
-LETTER, TABLOID = (round(8.5 * DPI), round(11 * DPI)), (round(11 * DPI), round(17 * DPI))
+LETTER, TABLOID = (round(8.5 * DPI), round(11 * DPI)), (round(11 * DPI), round(17 * DPI))  # trimmed
+BLEED = 0.125 * DPI  # the sell sheets, flyer and poster run their band off the trim into this
 SLIDE = (1920, 1080)
 AD_SIZES = {"300x250": (300, 250, 1.0), "728x90": (728, 90, 1.0), "160x600": (160, 600, 1.0),
             "320x50": (320, 50, 1.0), "meta-1080x1080": (1080, 1080, mk.POST_SHOWN),
@@ -236,10 +239,23 @@ class Tier2:
 
     # ------------------------------------------------------------------ files
 
-    def save(self, rel, svg, *, gate_on=(), size=None, pdf=False, at2x=False, render=True):
+    @staticmethod
+    def inches(w, h):
+        """A bled page's size in inches: the trimmed page plus BLEED on each side."""
+        return (w + 2 * BLEED) / DPI, (h + 2 * BLEED) / DPI
+
+    def save(self, rel, svg, *, gate_on=(), size=None, pdf=False, at2x=False, render=True, inches=None):
+        """Write an SVG master (with `inches`, its root declares its physical size; its PNG and PDF
+        are still rendered at its pixel size, at DPI)."""
         path = OUT / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(svg)
+        master = svg
+        if inches:
+            pixels = f'width="{size[0]:.0f}" height="{size[1]:.0f}"'
+            if master.count(pixels) != 1:
+                raise ValueError(f"{rel}: expected one {pixels} on the root")
+            master = master.replace(pixels, f'width="{inches[0]:g}in" height="{inches[1]:g}in"', 1)
+        path.write_text(master)
         self.written.append(str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path))
         for colour in gate_on:
             self.manifest.append({"file": rel, "background": colour})
@@ -282,7 +298,7 @@ class Tier2:
                     body, _ = self.m.put("mark", c["logo"], horse, w - margin, h - margin, 1, 1)
                     if label:
                         size = 0.034 * w
-                        paths, box = self.k.text(self.k.label, label.upper(), size, margin, margin + size, c["text"][1])
+                        paths, box = self.k.text(self.k.label, label, size, margin, margin + size, c["text"][1])
                         body += logo.path_markup(paths)
                         rule, _ = self.m.rule(margin + 0.09 * w, box[3] + 0.025 * w, 0.18 * w, version["circuits"],
                                               version["circuits_opacity"], 0.003 * w)
@@ -309,6 +325,13 @@ class Tier2:
         defs = f'<defs>{kit.gradient_def("band", g)}</defs>'
         return defs + f'<rect x="0" y="0" width="{w}" height="{top_h:.1f}" fill="url(#band)"/>', (g["from"], g["to"]), defs
 
+    def print_page(self, w, h, band, content):
+        """A trimmed page of w x h with a BLEED on every side: the band (drawn in the bleed's own
+        coordinates, so it runs off the trim) and the content, laid out on the trimmed page."""
+        W, H = w + 2 * BLEED, h + 2 * BLEED
+        return logo.svg_doc([], (0, 0, W, H), background=logo.WHITE, width=W, height=H,
+                            extra=band + f'<g transform="translate({BLEED} {BLEED})">{content}</g>')
+
     def page(self, w, h, body):
         return logo.svg_doc([], (0, 0, w, h), background=logo.WHITE, width=w, height=h, extra=body)
 
@@ -324,9 +347,10 @@ class Tier2:
             sub, bottom, _ = self.para(self.k.body, s["subhead"], 0.18 * DPI, M, bottom + 0.28 * DPI, w - 2 * M,
                                        LAVENDER, 1.4)
             top_h = bottom + 0.45 * DPI
-            band, band_ends, band_defs = self.band(w, top_h)
-            body = band + mark + head + sub
-            self.gate_copy(f"sell-sheet-{audience}", w, top_h, "url(#band)", band_defs, mark, band_ends)
+            band, band_ends, band_defs = self.band(w + 2 * BLEED, top_h + BLEED)  # runs into the bleed
+            body = mark + head + sub
+            self.gate_copy(f"sell-sheet-{audience}", w + 2 * BLEED, top_h + BLEED, "url(#band)", band_defs,
+                           f'<g transform="translate({BLEED} {BLEED})">{mark}</g>', band_ends)
             self.check(logo.FROST, band_ends, f"sheet {audience} headline")
             self.check(LAVENDER, band_ends, f"sheet {audience} subhead")
             y = top_h + 0.55 * DPI
@@ -356,7 +380,7 @@ class Tier2:
             cta, cbox = self.pill(M, y + 0.1 * DPI, s["cta"], 0.17 * DPI, logo.NAVY, logo.FROST)
             body += cta
             self.check(logo.FROST, (logo.NAVY,), f"sheet {audience} button")
-            foot = h - 1.55 * DPI
+            foot = h - 1.6 * DPI
             if cbox[3] > foot - 0.2 * DPI:
                 raise ValueError(f"sell sheet {audience}: the content runs into the footer")
             body += (f'<line x1="{M:.1f}" y1="{foot:.1f}" x2="{w - M:.1f}" y2="{foot:.1f}" '
@@ -368,11 +392,12 @@ class Tier2:
             paths, _ = self.k.text(self.k.body, URL, 0.13 * DPI, M, foot + 0.97 * DPI, MUTED)
             body += logo.path_markup(paths)
             q = 1.1 * DPI
-            body += self.qr_box(w - M - q, foot + 0.2 * DPI, q, MUTED, 0.075 * DPI)
+            body += self.qr_box(w - M - q, foot + 0.15 * DPI, q, MUTED, 0.075 * DPI)  # ends 0.35 in above the trim
             for c in (INK, MUTED, logo.DEEP_ICE):
                 self.check(c, (logo.WHITE,), f"sheet {audience} body")
-            svg = self.page(w, h, body)
-            self.save(f"sell-sheets/{audience}.svg", svg, size=(w, h), pdf=True)
+            svg = self.print_page(w, h, band, body)
+            self.save(f"sell-sheets/{audience}.svg", svg, size=(w + 2 * BLEED, h + 2 * BLEED), pdf=True,
+                      inches=self.inches(w, h))
             rows.append((audience, svg, None, ()))
         self.sheets["sell-sheets"] = rows
 
@@ -383,11 +408,12 @@ class Tier2:
             u = w / LETTER[0]  # scale from the letter layout
             M = 0.75 * DPI * u
             top_h = 0.52 * h
-            band, band_ends, band_defs = self.band(w, top_h)
-            body = band
+            band, band_ends, band_defs = self.band(w + 2 * BLEED, top_h + BLEED)  # runs into the bleed
+            body = ""
             mark, box = self.m.put("lockup-horizontal", "on-dark", 0.55 * DPI * u, M, 0.8 * DPI * u, 0, 0, shown=1)
             body += mark
-            self.gate_copy(name, w, top_h, "url(#band)", band_defs, mark, band_ends)
+            self.gate_copy(name, w + 2 * BLEED, top_h + BLEED, "url(#band)", band_defs,
+                           f'<g transform="translate({BLEED} {BLEED})">{mark}</g>', band_ends)
             text, bottom, _ = self.para(self.k.wordmark, f["headline"], 0.62 * DPI * u, M, box[3] + 1.0 * DPI * u,
                                         w - 2 * M, logo.FROST, 1.12)
             body += text
@@ -416,8 +442,8 @@ class Tier2:
             body += logo.path_markup(paths)
             for c in (INK, MUTED, logo.DEEP_ICE):
                 self.check(c, (logo.WHITE,), f"{name} body")
-            svg = self.page(w, h, body)
-            self.save(f"{name}.svg", svg, size=(w, h), pdf=True)
+            svg = self.print_page(w, h, band, body)
+            self.save(f"{name}.svg", svg, size=(w + 2 * BLEED, h + 2 * BLEED), pdf=True, inches=self.inches(w, h))
             rows.append((name, svg, None, ()))
         self.sheets["flyer-and-poster"] = rows
 
@@ -492,9 +518,10 @@ class Tier2:
                                             (d["content"][1], self.k.body, 0.045 * h, M, 0.3 * h, MUTED)],
                             ("on-light",))
         slot = 0.5 * w
-        shot = (f'<rect x="{w - M - slot:.1f}" y="{0.18 * h:.1f}" width="{slot:.1f}" height="{0.64 * h:.1f}" '
+        # The slot ends above the corner horse (its ink starts about 0.8 of the height down).
+        shot = (f'<rect x="{w - M - slot:.1f}" y="{0.14 * h:.1f}" width="{slot:.1f}" height="{0.6 * h:.1f}" '
                 f'fill="none" stroke="{MUTED}" stroke-width="2" stroke-dasharray="14 10"/>')
-        paths, _ = self.k.text(self.k.body, d["feature"][2], 0.036 * h, w - M - slot / 2, 0.5 * h, MUTED, "middle")
+        paths, _ = self.k.text(self.k.body, d["feature"][2], 0.036 * h, w - M - slot / 2, 0.45 * h, MUTED, "middle")
         specs["feature"] = (light, corner + shot + logo.path_markup(paths),
                             [(d["feature"][0], self.k.wordmark, 0.065 * h, M, 0.3 * h, INK),
                              (d["feature"][1], self.k.body, 0.045 * h, M, 0.45 * h, MUTED)], ("on-light",))
@@ -511,9 +538,12 @@ class Tier2:
             for text, face, size, x, top, colour in texts:
                 anchor = "middle" if name == "closing" else "start"
                 width = w - x - M if anchor == "start" else w - 2 * M
+                if name == "feature":  # the words stop short of the screenshot slot
+                    width = w - M - slot - 0.04 * w - x
                 markup, bottom, lines = self.para(face, text, size, x, top, width, colour, 1.25, anchor)
                 words += markup
-                boxes.append((text, face is self.k.wordmark, size, x, top, width, bottom, colour, anchor))
+                boxes.append((text, face is self.k.wordmark, face is self.k.label, size, x, top, width, bottom, colour,
+                              anchor))
                 self.check(colour, ends, f"deck {name}")
             bg_only = self.m.doc(w, h, fill, defs, art)
             svg = self.m.doc(w, h, fill, defs, art + words)
@@ -559,6 +589,7 @@ class Tier2:
             else:
                 body, art = self.small_ad(name, w, h, headline, cta, email, shown)
             self.check(logo.FROST, ends, f"ad {name}")
+            self.check(email["tagline"], ends, f"ad {name} tagline")
             self.check(INK, (logo.LILAC,), f"ad {name} button")
             svg = self.m.doc(w, h, fill, defs, body)
             # Not gated: the button's label sits on the button, a second background the gate's
@@ -583,40 +614,41 @@ class Tier2:
         if name == "300x250":
             M = 18
             lock, box = self.m.put("lockup-horizontal", "email", 30, M, M, 0, 0, shown=shown, version=version)
-            tag, ty = self.tagline_lines(box[0], box[3] + 8, T, LAVENDER, "start")
+            tag, ty = self.tagline_lines(box[0], box[3] + 8, T, version["tagline"], "start")
             text, bottom, _ = self.para(self.k.wordmark, headline, 27, M, ty + 18, w - 2 * M, logo.FROST, 1.1)
             button, bbox = self.pill(M, h - M - 2.1 * 14, cta, 14, logo.LILAC, INK)
             if bottom > bbox[1] - 6:
                 raise ValueError(f"ad {name}: the headline runs into the button")
-            body, art = lock + tag + text + button, lock
+            body, art, tagged = lock + tag + text + button, lock, True
         elif name == "728x90":
             M = 12
             lock, box = self.m.put("lockup-horizontal", "email", 26, M + 4, 16, 0, 0, shown=shown, version=version)
-            tag, ty = self.tagline_lines(box[0], box[3] + 7, T, LAVENDER, "start")
+            tag, ty = self.tagline_lines(box[0], box[3] + 7, T, version["tagline"], "start")
             button, bbox = self.pill(w - M, (h - 2.1 * 15) / 2, cta, 15, logo.LILAC, INK)
             bw = bbox[2] - bbox[0]
             button, bbox = self.pill(w - M - bw, (h - 2.1 * 15) / 2, cta, 15, logo.LILAC, INK)
-            left = max(box[2], self.k.text(self.k.tagline, TAGLINE, T, box[0], 0, LAVENDER)[1][2]) + 24
+            left = max(box[2], self.k.text(self.k.tagline, TAGLINE, T, box[0], 0, version["tagline"])[1][2]) + 24
             text, bottom, lines = self.para(self.k.wordmark, headline, 24, left, 0, bbox[0] - left - 20, logo.FROST)
             if len(lines) > 1:
                 raise ValueError(f"ad {name}: the headline does not fit on one line")
             text, bottom, _ = self.para(self.k.wordmark, headline, 24, left, h / 2 - 0.5 * 24 * 0.66, bbox[0] - left - 20,
                                         logo.FROST)
-            body, art = lock + tag + text + button, lock
+            body, art, tagged = lock + tag + text + button, lock, True
             if ty > h - 6:
                 raise ValueError(f"ad {name}: the tagline runs off the ad")
         elif name == "160x600":
             M = 14
-            horse = 44
-            mark, box = self.m.put("mark", "email", horse, w / 2, 40, 0.5, 0, shown=shown, version=version)
-            word, wbox = self.k.text(self.k.wordmark, "EquineSync", 26, w / 2, box[3] + 38, logo.FROST, "middle")
-            tag, ty = self.tagline_lines(w / 2, wbox[3] + 14, T, LAVENDER, "middle", one_line=False)
+            # The mark alone, with the tagline beneath it, one phrase a line: the wordmark at its
+            # 24px floor and with its clear space is wider than this ad.
+            horse = 48
+            mark, box = self.m.put("mark", "email", horse, w / 2, 44, 0.5, 0, shown=shown, version=version)
+            tag, ty = self.tagline_lines(w / 2, box[3] + 22, T, version["tagline"], "middle", one_line=False)
             text, bottom, _ = self.para(self.k.wordmark, headline, 30, w / 2, ty + 60, w - 2 * M, logo.FROST, 1.1,
                                         "middle")
             button, bbox = self.pill(w / 2, h - M - 2.1 * 14 - 10, cta, 14, logo.LILAC, INK, "middle")
             if bottom > bbox[1] - 10:
                 raise ValueError(f"ad {name}: the headline runs into the button")
-            body, art = mark + logo.path_markup(word) + tag + text + button, mark + logo.path_markup(word)
+            body, art, tagged = mark + tag + text + button, mark, True
         else:  # 320x50: the mark, the headline over the tagline, the button
             M = 6
             mark, box = self.m.put("mark", "email", 22, M + 2, (h - 22) / 2, 0, 0, shown=shown, version=version)
@@ -630,7 +662,9 @@ class Tier2:
                                             logo.FROST)
             if len(lines) > 1:
                 raise ValueError(f"ad {name}: the headline does not fit on one line")
-            body, art = mark + text + button, mark
+            body, art, tagged = mark + text + button, mark, False
+        if tagged == (name in TAGLINE_EXEMPT):
+            raise ValueError(f"ad {name}: carries a tagline only if it is not in TAGLINE_EXEMPT")
         return body, art
 
     # ------------------------------------------------------------------ editable files and overview
@@ -657,25 +691,54 @@ class Tier2:
             logo.render(bg_svg).convert("RGB").save(png)
             slide = prs.slides.add_slide(prs.slide_layouts[6])
             slide.shapes.add_picture(str(png), 0, 0, prs.slide_width, prs.slide_height)
-            for text, display, size, x, top, width, bottom, colour, anchor in boxes:
+            for text, display, bold, size, x, top, width, bottom, colour, anchor in boxes:
                 left = x - width / 2 if anchor == "middle" else x
-                box = slide.shapes.add_textbox(Emu(round(left * emu)), Emu(round((top - 0.35 * size) * emu)),
+                box = slide.shapes.add_textbox(Emu(round(left * emu)), Emu(round((top - 0.3 * size) * emu)),
                                                Emu(round(width * emu)), Emu(round((bottom - top + 0.8 * size) * emu)))
                 frame = box.text_frame
                 frame.word_wrap = True
+                frame.margin_left = frame.margin_right = frame.margin_top = frame.margin_bottom = 0
                 para = frame.paragraphs[0]
                 para.alignment = PP_ALIGN.CENTER if anchor == "middle" else PP_ALIGN.LEFT
                 run = para.add_run()
                 run.text = text
                 run.font.size = PPt(size * 7.5 * 72 / h)
                 run.font.name = "Libre Bodoni" if display else "Source Sans 3"
+                run.font.bold = bold
                 run.font.color.rgb = PRGB.from_string(colour.lstrip("#"))
         prs.save(out / "deck.pptx")
         for p in tmp.iterdir():
             p.unlink()
         tmp.rmdir()
 
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+
+        def brand_styles(doc):
+            """Body in Source Sans 3, headings in Libre Bodoni, all in ink: not Word's theme fonts
+            or its default heading blue (the theme-font links would override the names)."""
+            for name, font, size, bold in (("Normal", "Source Sans 3", 11, False), ("Heading 1", "Libre Bodoni", 20, False),
+                                           ("Heading 2", "Source Sans 3", 13, True)):
+                style = doc.styles[name]
+                style.font.name, style.font.size, style.font.bold = font, Pt(size), bold
+                style.font.color.rgb = RGBColor.from_string(INK.lstrip("#"))
+                fonts = style.element.get_or_add_rPr().get_or_add_rFonts()
+                for attr in ("w:asciiTheme", "w:hAnsiTheme", "w:eastAsiaTheme", "w:cstheme"):
+                    fonts.attrib.pop(qn(attr), None)
+                fonts.set(qn("w:ascii"), font)
+                fonts.set(qn("w:hAnsi"), font)
+
+        def rule_under(paragraph):
+            """The letterhead's divider: a Glacier Silver rule under the header's lockup."""
+            border = OxmlElement("w:pBdr")
+            bottom = OxmlElement("w:bottom")
+            for key, value in (("w:val", "single"), ("w:sz", "6"), ("w:space", "8"), ("w:color", logo.SILVER.lstrip("#"))):
+                bottom.set(qn(key), value)
+            border.append(bottom)
+            paragraph._p.get_or_add_pPr().append(border)
+
         def header_footer(doc):
+            brand_styles(doc)
             section = doc.sections[0]
             section.page_width, section.page_height = Inches(8.5), Inches(11)
             section.left_margin = section.right_margin = Inches(0.75)
@@ -685,6 +748,7 @@ class Tier2:
             logo.render(logo.svg_doc(paths, box, width=round(lw * DPI), height=round(0.3 * DPI * (box[3] - box[1]) / unit))
                         ).save(mark)
             section.header.paragraphs[0].add_run().add_picture(str(mark), width=Inches(lw))
+            rule_under(section.header.paragraphs[0])
             run = section.footer.paragraphs[0].add_run(COPY["letterhead_footer"])
             run.font.size, run.font.color.rgb = Pt(8), RGBColor.from_string(MUTED.lstrip("#"))
             return mark
@@ -732,9 +796,11 @@ class Tier2:
             cell_w = round(max(max(t[1].width for t in thumbs), max(probe.textlength(t[0], font=small) for t in thumbs))) + 24
             n_rows = -(-len(thumbs) // cols)
             row_h = [max(t[1].height for t in thumbs[r * cols:(r + 1) * cols]) + 44 for r in range(n_rows)]
-            sheet = Image.new("RGB", (cols * cell_w + 40, sum(row_h) + 80), "#F7F8FA")
+            title = f"EquineSync marketing, tier 2: {name}"
+            sheet_w = max(cols * cell_w + 40, round(probe.textlength(title, font=font)) + 40)
+            sheet = Image.new("RGB", (sheet_w, sum(row_h) + 80), "#F7F8FA")
             d = ImageDraw.Draw(sheet)
-            d.text((20, 18), f"EquineSync marketing, tier 2: {name}", fill=INK, font=font)
+            d.text((20, 18), title, fill=INK, font=font)
             for i, (label, image) in enumerate(thumbs):
                 x, y = 20 + (i % cols) * cell_w, 60 + sum(row_h[:i // cols])
                 d.text((x, y), label, fill=MUTED, font=small)

@@ -50,7 +50,7 @@ def plain(markdown: str) -> str:
 class Tier2CopyTests(unittest.TestCase):
     def test_every_string_drawn_is_in_the_approved_copy(self):
         copy = plain(COPY_FILE.read_text())
-        for s in strings(t2.COPY):
+        for s in list(strings(t2.COPY)) + list(t2.ALSO_DRAWN):
             with self.subTest(s):
                 self.assertIn(re.sub(r"\s+", " ", s), copy)
 
@@ -105,10 +105,16 @@ class Tier2FilesTests(unittest.TestCase):
         self.assertEqual(copies, expected)
 
     def test_print_pieces_are_us_letter_or_tabloid_at_300_dpi(self):
-        for rel, (w, h) in (("letterhead.svg", t2.LETTER), ("proposal.svg", t2.LETTER), ("flyer.svg", t2.LETTER),
-                            ("poster.svg", t2.TABLOID)):
+        for rel, (w, h) in (("letterhead.svg", t2.LETTER), ("proposal.svg", t2.LETTER)):
             with self.subTest(rel):
                 self.assertIn(f'width="{w}" height="{h}"', (OUT / rel).read_text().split(">", 1)[0])
+        # The pieces with a band carry 0.125 in of bleed on each side and declare their size in inches.
+        bled = [("flyer.svg", "8.75in", "11.25in"), ("poster.svg", "11.25in", "17.25in")] + \
+            [(f"sell-sheets/{a}.svg", "8.75in", "11.25in") for a in t2.COPY["sheets"]]
+        for rel, w, h in bled:
+            with self.subTest(rel):
+                self.assertIn(f'width="{w}" height="{h}"', (OUT / rel).read_text().split(">", 1)[0])
+        self.assertEqual(t2.BLEED, 37.5)
         self.assertEqual(t2.LETTER, (2550, 3300))
         self.assertEqual(t2.TABLOID, (3300, 5100))
 
