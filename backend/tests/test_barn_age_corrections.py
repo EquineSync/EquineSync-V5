@@ -9,7 +9,7 @@ relative to today, so no test ages out (a fixed date plus a rolling window is a 
 from __future__ import annotations
 
 import time
-from datetime import date, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -19,12 +19,15 @@ from test_c103_minor_owner_writes import BARN, _headers, _person, _seed
 
 MANAGER = _headers("manager", "barn_manager")
 REASON = "Typed the wrong year at intake"
-TODAY = date.today()
+def _today():
+    """Today as the server reckons it (UTC), read at each use: a local date fixed at import fails the exact-day cases
+    across a UTC midnight and on machines behind UTC (lead's review)."""
+    return datetime.now(timezone.utc).date()
 
 
 def _born(years: int, days: int = 0) -> str:
     """A birthdate that makes the person ``years`` old today, ``days`` further back."""
-    return (corrections._plus_years(TODAY, -years) - timedelta(days=days)).isoformat()
+    return (corrections._plus_years(_today(), -years) - timedelta(days=days)).isoformat()
 
 
 def _world(db, client):
@@ -245,7 +248,7 @@ def test_the_boundary_a_day_past_a_year_and_a_move_inside_under_13_stay_with_the
     inside under 13 that keeps the 13th birthday years away (8 to 10)."""
     db = isolated_app_database
     _world(db, client)
-    day_after = (corrections._plus_years(TODAY, -17) + timedelta(days=1)).isoformat()
+    day_after = (corrections._plus_years(_today(), -17) + timedelta(days=1)).isoformat()
     assert _put(client, "rider-minor", birthdate=day_after, reason=REASON).status_code == 200
     assert _put(client, "rider-child", birthdate=_born(10), reason=REASON).status_code == 200
     assert db.riders.find_one({"id": "rider-child"})["minor_status"] == "under_13"
@@ -362,6 +365,52 @@ def test_the_youngest_linked_date_sets_the_old_boundary(client, isolated_app_dat
     db.riders.insert_one({"id": "rider-two", "barn_id": BARN, "full_name": "Two Records", "user_id": "minor_rider",
                           "created_at": "2026-09-01T00:00:00+00:00"})
     r = _put(client, "rider-two", birthdate=_born(17, days=200))
+    assert (r.status_code, r.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
+
+
+@pytest.mark.parametrize("stored, stored_years, new_years, new_days", [
+    ("under_13", 13, 12, 364),          # stored under 13, its date 13y30d ago: recording 12y364d (13 tomorrow)
+    ("minor_13_to_17", 18, 17, 364),    # stored 13-17, its date says adult: recording 17y364d (18 tomorrow)
+])
+def test_a_linked_date_that_does_not_give_the_stored_band_sets_no_old_boundary(client, isolated_app_database, stored,
+                                                                               stored_years, new_years, new_days):
+    """Lead's review (blocker): a profile stored stricter than its own date has a boundary already past. That date is
+    not the old one, so with no old date a boundary within the year is refused: no trainer can record a minor a day
+    from the line, to be read as the looser band tomorrow."""
+    db = isolated_app_database
+    _world(db, client)
+    db.student_profiles.update_one({"id": "stu_minor"}, {"$set": {"minor_status": stored,
+                                                                  "birthdate": _born(stored_years, days=30)},
+                                                         "$unset": {"minor_status_basis": ""}})
+    db.riders.insert_one({"id": "rider-new", "barn_id": BARN, "full_name": "New", "student_profile_id": "stu_minor",
+                          "created_at": "2026-09-01T00:00:00+00:00"})
+    r = _put(client, "rider-new", headers=_as("trainer_b"), birthdate=_born(new_years, days=new_days))
+    assert (r.status_code, r.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
+    assert db.riders.find_one({"id": "rider-new"}).get("birthdate") is None
+
+
+def test_an_accounts_under_13_written_from_a_date_reads_13_to_17_once_the_date_says_so(client, isolated_app_database):
+    """Lead's review (2): the account's age basis is read, so a user stored under 13 from a date who has since turned 13
+    is 13-17, and recording their true age (13) is the barn's."""
+    db = isolated_app_database
+    _world(db, client)
+    db.users.update_one({"id": "little"}, {"$set": {"birthdate": _born(13, days=30), "minor_status_basis": "birthdate"}})
+    db.riders.insert_one({"id": "rider-grown", "barn_id": BARN, "full_name": "Grown", "user_id": "little",
+                          "created_at": "2026-09-01T00:00:00+00:00"})
+    r = _put(client, "rider-grown", headers=_as("trainer_b"), age=13)
+    assert r.status_code == 200, r.text
+    assert db.riders.find_one({"id": "rider-grown"})["minor_status"] == "minor_13_to_17"
+
+
+def test_a_stored_minor_band_with_an_unreadable_date_still_counts(client, isolated_app_database):
+    """Lead's review (4): a profile stored 13-17 whose date can't be read is not dropped, so an account stored adult does
+    not make the row adult: recording 30 is refused."""
+    db = isolated_app_database
+    _world(db, client)
+    db.student_profiles.update_one({"id": "stu_minor"}, {"$set": {"birthdate": "not-a-date", "minor_status": "minor_13_to_17"}})
+    db.riders.insert_one({"id": "rider-mixed-links", "barn_id": BARN, "full_name": "Mixed Links", "user_id": "adult",
+                          "student_profile_id": "stu_minor", "created_at": "2026-09-01T00:00:00+00:00"})
+    r = _put(client, "rider-mixed-links", headers=_as("trainer_b"), age=30)
     assert (r.status_code, r.json()["detail"]) == (403, corrections.SUPPORT_ONLY)
 
 

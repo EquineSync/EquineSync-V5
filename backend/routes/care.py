@@ -452,8 +452,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         update = {"age": body.age, "birthdate": body.birthdate, "minor_status": status}
         if status != "adult" and rider.get("account_user_id"):
             update["account_user_id"] = None
-        # Every field the checks above read is pinned (CodeRabbit on #1504): a trainer reassigned, or a profile or
-        # account relinked, between the check and the write makes it match nothing, and the 409 below refuses it.
+        # The row's own fields the checks read are pinned (CodeRabbit on #1504): the row given another trainer, or
+        # pointed at another profile or account, between the check and the write matches nothing, and the 409 below
+        # refuses it. A change on the linked profile or account itself, or a trainer-client link ended meanwhile, is
+        # not caught here.
         from core.minor_communication import _RIDER_USER_FIELDS as _CHECKED_ACCOUNT_FIELDS
         guarded = ("age", "birthdate", "minor_status", "account_user_id", "trainer_id", "student_profile_id",
                    *(f for f in _CHECKED_ACCOUNT_FIELDS if f != "id"))

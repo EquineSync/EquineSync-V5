@@ -106,8 +106,9 @@ async def before_for(db, rider: Dict[str, Any], *, today: Optional[date] = None)
     """The record's own band (band_now) when it holds a readable age. Otherwise (no age, or none that can be read) the
     STRICTEST of what its linked records say (lead's review): the student profile, the profiles linked to each account
     the row names (_RIDER_USER_FIELDS, as guardians_for_rider gathers them) and those accounts' own age, all through
-    minor_status_for_student. So a legacy row naming a minor's account is never recorded as adult by a barn role. The
-    date kept is the youngest that gave that band (the latest boundary), so the boundary rule errs toward protection."""
+    minor_status_for_student (a stored band whose date can't be read still counts). So a legacy row naming a minor's
+    account is never recorded as adult by a barn role. The date kept is the youngest that itself gives that band (the
+    latest boundary still ahead), so the boundary rule errs toward protection."""
     first = not holds_age(rider)
     if not first:
         band = band_now(rider, today=today)
@@ -117,7 +118,7 @@ async def before_for(db, rider: Dict[str, Any], *, today: Optional[date] = None)
             return Before(band, own, False)
     from core import birthdate_corrections
     from core.minor_communication import _RIDER_USER_FIELDS
-    from core.minor_safety import STUDENT_PROFILE_COLLECTION, minor_status_for_student
+    from core.minor_safety import AGE_BASIS_FIELD, STUDENT_PROFILE_COLLECTION, minor_status_for_student
     accounts = [str(rider[f]) for f in _RIDER_USER_FIELDS if f != "id" and rider.get(f)]
     profile_ids = [str(rider["student_profile_id"])] if rider.get("student_profile_id") else []
     for uid in accounts:
@@ -128,14 +129,23 @@ async def before_for(db, rider: Dict[str, Any], *, today: Optional[date] = None)
     if profile_ids:
         records += await db[STUDENT_PROFILE_COLLECTION].find({"id": {"$in": profile_ids}}, {"_id": 0}).to_list(50)
     if accounts:
+        # The basis too (as guardian_managed_login does): an under-13 written from a date reads 13-17 once it says so.
         records += await db.users.find({"id": {"$in": accounts}},
-                                       {"_id": 0, "birthdate": 1, "minor_status": 1}).to_list(50)
-    known = [(normalize_minor_status(minor_status_for_student(r, as_of=today)), r.get("birthdate")) for r in records]
+                                       {"_id": 0, "birthdate": 1, "minor_status": 1, AGE_BASIS_FIELD: 1}).to_list(50)
+
+    def band_of(record: Dict[str, Any]) -> str:
+        band = normalize_minor_status(minor_status_for_student(record, as_of=today))
+        # A stored band with a date that can't be read reads unknown there; the stored band still speaks (lead).
+        return band if band in _RANK else normalize_minor_status(record.get("minor_status"))
+    known = [(band_of(r), r.get("birthdate")) for r in records]
     known = [(b, d) for b, d in known if b in _RANK]
     if not known:
         return Before(MINOR_STATUS_UNKNOWN, None, first)
     band = min((b for b, _ in known), key=_RANK.get)
-    dates = [_readable(d) for b, d in known if b == band and _readable(d)]
+    # Only a date that itself gives the band (as the row's own path): a record stored stricter than its date (under 13
+    # with a date 13 years ago) has a boundary already past, which would let a date a day from the line through.
+    dates = [_readable(d) for b, d in known
+             if b == band and _readable(d) and minor_status_from_birthdate(d, as_of=today) == band]
     return Before(band, max(dates).isoformat() if dates else None, first)
 
 
