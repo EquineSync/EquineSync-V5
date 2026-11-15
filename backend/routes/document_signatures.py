@@ -139,16 +139,21 @@ def _manager_request_row(doc: Dict[str, Any]) -> Dict[str, Any]:
     """Barn management's list row. FF-30-R006 (behind COMMS_FEATURES=docusign_send): a request sent to each
     guardian also says how many copies went and how many did not (counts, never who), so the rest can be sent."""
     from core import docusign_envelopes, guardian_envelopes  # call time: harnesses stub core modules
+    from core import optional_consents
     projected = _projection(doc)
     summary = guardian_envelopes.copy_summary(doc) if docusign_envelopes.enabled() else None
     if summary:
         projected["guardian_copies"] = summary
+    if optional_consents.enabled():
+        # FF-30-R002 (COMMS_FEATURES=optional_consents): Required or Optional, from the type, never the stored row.
+        projected["consent"] = optional_consents.consent_kind(projected.get("document_type"))
     return projected
 
 
 def _owner_document_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
+    from core import optional_consents  # call time: harnesses stub core modules
     projected = _projection(doc)
-    return {
+    row = {
         "id": projected.get("id"),
         "kind": "document_request",
         "display_name": projected.get("display_name") or projected.get("document_type") or "Document request",
@@ -168,6 +173,10 @@ def _owner_document_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
         "updated_at": projected.get("updated_at"),
         "live_signing_enabled": False,
     }
+    if optional_consents.enabled():
+        # FF-30-R002 (COMMS_FEATURES=optional_consents): My Documents shows Required and Optional apart.
+        row["consent"] = optional_consents.consent_kind(projected.get("document_type"))
+    return row
 
 
 def _owner_form_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
@@ -415,8 +424,11 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
     )
     async def document_signature_document_types(user=Depends(get_current_user)):
         require_permission(user, DOCUMENT_READ_CAPABILITY)
+        from core import optional_consents  # call time: harnesses stub core modules
+        matrix = document_matrix()
         return {
-            "document_types": document_matrix(),
+            # FF-30-R002 (COMMS_FEATURES=optional_consents): each type says Required or Optional.
+            "document_types": optional_consents.effective_matrix(matrix) if optional_consents.enabled() else matrix,
             "launch_behavior": "soft_warning",
             "live_signing_enabled": False,
         }
@@ -491,6 +503,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             key=lambda row: str(row.get("updated_at") or row.get("created_at") or ""),
             reverse=True,
         )
+        from core import optional_consents
+        consents = {"optional_consents": True} if optional_consents.enabled() else {}
         if contexts:
             return {
                 "documents": documents,
@@ -499,11 +513,13 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                 "contexts": True,
                 "live_signing_enabled": False,
                 "provider_live_activation": "disabled",
+                **consents,
             }
         return {
             "documents": documents[:100],
             "live_signing_enabled": False,
             "provider_live_activation": "disabled",
+            **consents,
         }
 
     @router.get("/owner-portal/documents/{request_id}/sent-text")
@@ -539,6 +555,10 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             barn_filter(user),
             {"_id": 0},
         ).sort("created_at", -1).to_list(500)
+        from core import optional_consents  # call time: harnesses stub core modules
+        if optional_consents.enabled():
+            # FF-30-R002: a template stored before the change still lists roles; the code reads it as optional.
+            rows = [optional_consents.effective(row) for row in rows]
         return {"templates": [_projection(row) for row in rows]}
 
     @router.post("/document-signatures/templates")
@@ -561,6 +581,10 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             version=body.version,
             status=_clean_status(body.status),
         )
+        from core import optional_consents  # call time: harnesses stub core modules
+        if optional_consents.enabled():
+            # FF-30-R002 (founder 3c-1): an optional type is stored as optional, required of no one.
+            doc = optional_consents.effective(doc)
         doc.update({
             "created_by_user_id": user.get("id"),
             "created_at": now,

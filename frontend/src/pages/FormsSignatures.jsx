@@ -204,6 +204,12 @@ export default function FormsSignatures() {
                     <div className="min-w-0">
                       <div className="font-medium text-equine-ink truncate">{template.display_name}</div>
                       <div className="text-[12px] text-equine-inkMuted truncate">{template.document_type} · {template.workflow_kind}</div>
+                      {/* FF-30-R002 (COMMS_FEATURES=optional_consents): the server says which types are optional. */}
+                      {template.consent === "optional" && (
+                        <div className="text-[12px] text-equine-inkMuted" data-testid={`document-template-optional-${template.id}`}>
+                          Optional: no one is required to sign this.
+                        </div>
+                      )}
                     </div>
                     <StatusPill tone="neutral">{template.status}</StatusPill>
                   </div>
@@ -247,6 +253,11 @@ export default function FormsSignatures() {
                       <div className="text-[12px] text-equine-inkMuted truncate">
                         {request.minor_status || "unknown"} · {request.required_signer_count || 0} required signer(s)
                       </div>
+                      {request.consent === "optional" && (
+                        <div className="text-[12px] text-equine-inkMuted" data-testid={`document-request-optional-${request.id}`}>
+                          Optional: if they say no, nothing else is held up.
+                        </div>
+                      )}
                       {request.purpose && <div className="text-[12px] text-equine-ink break-words">Purpose: {request.purpose}</div>}
                       {request.due_at && <div className="text-[12px] text-equine-inkMuted">Due {fmtDate(request.due_at)}</div>}
                     </div>

@@ -133,6 +133,8 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
     current = _current_versions([t for t in templates if t.get("status") == "active"])
     required = {key: rows for key, rows in current.items()
                 if any(set(roles) & set(t.get("required_for_roles") or []) for t in rows)}
+    from core import optional_consents  # call time: harnesses stub core modules
+    consents = optional_consents.enabled()
     # A minor's paperwork may name their student profile instead of their login.
     subjects = [{"subject_user_id": subject_user_id}]
     if (subject or {}).get("student_profile_id"):
@@ -140,6 +142,16 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
     # A guardian's own DocuSign copy (core/guardian_envelopes.py) counts only through its request.
     requests = await db[DOCUMENT_REQUESTS_COLLECTION].find(
         {"barn_id": barn_id, "$or": subjects, "guardian_envelope_of": {"$exists": False}}, {"_id": 0}).to_list(500)
+    optional_items = []
+    if consents:
+        # FF-30-R002 (founder 3c-1): the code says which types are optional, never the stored row, which may still
+        # list roles copied from the contract before the change. An optional type is listed apart, never counted.
+        for key in sorted(k for k in current if optional_consents.is_optional(k)):
+            mine = [r for r in requests if r.get("document_type") == key]
+            if key in required or mine:
+                optional_items.append({**match(current[key], mine, versions, minor_status, now),
+                                       "consent": optional_consents.OPTIONAL})
+        required = {key: rows for key, rows in required.items() if not optional_consents.is_optional(key)}
     items = []
     for key in sorted(required):
         mine = [r for r in requests if r.get("document_type") == key]
@@ -149,7 +161,7 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
         uncertain.append("age_unknown")
     if not current:
         uncertain.append("no_active_templates_in_barn")
-    return {
+    result = {
         "subject_user_id": subject_user_id, "barn_id": barn_id, "as_of": now.isoformat(),
         "subject_roles": roles, "subject_age_known": minor_status != MINOR_STATUS_UNKNOWN,
         "subject_is_adult": minor_status == MINOR_STATUS_ADULT,
@@ -161,3 +173,7 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
                     "with_uncertainty": sum(bool(i["uncertain"]) for i in items)},
         "items": items,
     }
+    if consents:
+        # Not in "summary": an optional consent is never a gap in what the role requires.
+        result["optional_items"] = optional_items
+    return result

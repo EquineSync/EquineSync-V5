@@ -30,6 +30,8 @@ export default function OwnerDocuments() {
   const [barns, setBarns] = useState(null);
   // How many of the person's other barns were left out because that barn isn't open to them now (never named).
   const [withheld, setWithheld] = useState(0);
+  // FF-30-R002 (COMMS_FEATURES=optional_consents): Required and Optional are shown apart.
+  const [optionalConsents, setOptionalConsents] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -42,6 +44,7 @@ export default function OwnerDocuments() {
       setLiveSigningEnabled(Boolean(response.data.live_signing_enabled));
       setBarns(response.data.contexts === true ? response.data.barns || [] : null);
       setWithheld(response.data.contexts === true ? Number(response.data.withheld_barns) || 0 : 0);
+      setOptionalConsents(response.data.optional_consents === true);
     } catch (err) {
       setError(err?.response?.data?.detail || "Could not load documents.");
     } finally {
@@ -133,19 +136,47 @@ export default function OwnerDocuments() {
                 </h2>
                 {barn.active && <p className="text-[12.5px] text-equine-inkMuted">The barn you're working in</p>}
               </div>
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                {docs.map((doc) => (
-                  <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts />
-                ))}
-              </div>
+              <DocumentGrid docs={docs} liveSigningEnabled={liveSigningEnabled} contexts optionalConsents={optionalConsents}
+                testid={`owner-documents-barn-${barn.barn_id}`} />
             </section>
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5" data-testid="owner-documents-list">
-          {documents.map((doc) => (
-            <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts={false} />
-          ))}
+        <div data-testid="owner-documents-list">
+          <DocumentGrid docs={documents} liveSigningEnabled={liveSigningEnabled} contexts={false}
+            optionalConsents={optionalConsents} testid="owner-documents" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// The cards for one list. With optional consents on, an optional request is listed under its own heading, after the
+// rest, and says that saying no holds up nothing else; everything else (acknowledgements too) is under Required.
+function DocumentGrid({ docs, liveSigningEnabled, contexts, optionalConsents, testid }) {
+  const cards = (list) => (
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      {list.map((doc) => (
+        <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts={contexts} />
+      ))}
+    </div>
+  );
+  if (!optionalConsents) return cards(docs);
+  const optional = docs.filter((doc) => doc.consent === "optional");
+  const required = docs.filter((doc) => doc.consent !== "optional");
+  return (
+    <div className="space-y-5">
+      {required.length > 0 && (
+        <div data-testid={`${testid}-required`}>
+          <h3 className="label-eyebrow-muted mb-2">Required</h3>
+          {cards(required)}
+        </div>
+      )}
+      {optional.length > 0 && (
+        <div data-testid={`${testid}-optional`}>
+          <h3 className="label-eyebrow-muted mb-1">Optional</h3>
+          <p className="mb-2 text-[13px] text-equine-inkMuted">You can say no to these. Saying no never holds up anything else.</p>
+          {cards(optional)}
         </div>
       )}
     </div>
@@ -166,7 +197,10 @@ function DocumentCard({ doc, liveSigningEnabled, contexts }) {
           </div>
         </div>
         <div className="flex flex-col items-end gap-1">
-          <StatusPill tone={STATUS_TONE[doc.status] || "neutral"}>{statusLabel(doc.status)}</StatusPill>
+          {/* Saying no to an optional consent is a choice, not a problem, so it isn't shown in the warning colour. */}
+          <StatusPill tone={doc.consent === "optional" && doc.status === "declined" ? "neutral" : STATUS_TONE[doc.status] || "neutral"}>
+            {statusLabel(doc.status)}
+          </StatusPill>
           {doc.provider_attention && <StatusPill tone="warning">Needs attention</StatusPill>}
         </div>
       </div>
