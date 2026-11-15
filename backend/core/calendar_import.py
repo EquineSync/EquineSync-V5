@@ -245,9 +245,10 @@ def _weekly(rule: str, start: datetime, local: datetime,
     until = None
     if parts.get("UNTIL"):
         value, _ = _when(({}, parts["UNTIL"]), floating)
-        until = value.astimezone(floating).date() if isinstance(value, datetime) else value   # the barn's own day
-        if until is None:
+        if value is None:
             return None, None, "Its last date can't be read."
+        # The barn's own day: a time converts; a bare date is the event's own day, shifted as its weekdays are.
+        until = value.astimezone(floating).date() if isinstance(value, datetime) else value + timedelta(days=shift)
     elif parts.get("COUNT"):
         try:
             count = int(parts["COUNT"])
@@ -255,14 +256,16 @@ def _weekly(rule: str, start: datetime, local: datetime,
             count = 0
         if not 1 <= count <= MAX_COUNT:
             return None, None, "Its number of lessons can't be read."
-        day, seen = start.date(), 0
-        while True:   # the date of the last occurrence, counted day by day in the event's own zone
-            if day.weekday() in own:
-                seen += 1
-                if seen == count:
-                    break
-            day += timedelta(days=1)
-        until = day + timedelta(days=shift)
+        # RFC 5545: DTSTART is the first lesson, then each later day on one of the rule's weekdays. The pattern of those
+        # days repeats weekly, so the (count-1)th one after DTSTART is worked out, not walked (at most 7 steps).
+        first = start.date()
+        if count == 1:
+            last = first
+        else:
+            week = [first + timedelta(days=i) for i in range(1, 8) if (first + timedelta(days=i)).weekday() in own]
+            weeks, index = divmod(count - 2, len(week))
+            last = week[index] + timedelta(weeks=weeks)
+        until = last + timedelta(days=shift)
     return weekdays, until, None
 
 

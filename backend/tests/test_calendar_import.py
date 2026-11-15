@@ -286,6 +286,21 @@ def test_a_series_counted_in_lessons_ends_on_its_last_lesson(client, db):
     assert {r["weekly"]["ends_on"] for r in got} == {"2099-01-14"}
 
 
+def test_a_series_whose_first_lesson_isnt_on_a_rule_day_counts_it_first(client, db):
+    # RFC 5545: DTSTART (Tue 6 Jan) is the first lesson, then Mondays 12 and 19 Jan.
+    got = rows(client, cal(ev("u1", "Bea Smith lesson", "20990106T170000", "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=3")))
+    assert {r["weekly"]["ends_on"] for r in got} == {"2099-01-19"}
+
+
+def test_many_long_counted_series_are_read_quickly(client, db):
+    import time
+    events = [ev(f"u{i}", "Bea Smith lesson", "20990105T170000", "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=1000") for i in range(2000)]
+    started = time.monotonic()
+    got = rows(client, cal(*events))
+    assert len(got) == 2000 and got[0]["weekly"]["ends_on"] == "2118-02-28"   # 5 Jan 2099 + 999 weeks
+    assert time.monotonic() - started < 10
+
+
 def test_a_weekly_lesson_exported_in_utc_keeps_the_barns_weekday(client, db):
     # 01:00 UTC on Tuesday 6 Jan is 19:00 on Monday 5 Jan in Chicago.
     row = one(client, cal(ev("u1", "Bea Smith lesson", "20990106T010000Z", "RRULE:FREQ=WEEKLY;BYDAY=TU")))
