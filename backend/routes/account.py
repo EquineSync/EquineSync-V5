@@ -121,7 +121,7 @@ DELETION_NOT_FINISHED_MESSAGE = ("We could not finish deleting your account, so 
                                  "minutes, or email support@equine-sync.com.")
 
 
-# 21f (founder, 15 Nov 2026: "21f hold blocks"; lead's words, 15 Nov): an active legal hold covering what the deletion
+# 21f (founder, 14 Nov 2026: "21f hold blocks"; lead's words, 15 Nov): an active legal hold covering what the deletion
 # would change stops it (core.account_lifecycle.deletion_holds). The same words for a hold on the person or on a barn;
 # they never mention a hold. The holds are read before anything else is (Stripe included) and again just before the
 # deletion's first write.
@@ -565,7 +565,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except HoldsUnreadable:
             raise HTTPException(503, HOLDS_UNREAD_CHECK_MESSAGE) from None
         if held:
-            return {"decision": "block", "reason_code": REASON_DELETION_UNAVAILABLE, "message": HELD_MESSAGE}
+            # The same keys as every other reply (review of #1492), from the local rows: Stripe is not read for it.
+            local = await deletion_billing_state(db, user)
+            return {"decision": "block", "reason_code": REASON_DELETION_UNAVAILABLE, "message": HELD_MESSAGE,
+                    **local["summary"]}
         gate = await deletion_gate(db, user)
         try:
             billing = await _billing_from_stripe(user)

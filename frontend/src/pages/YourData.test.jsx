@@ -163,6 +163,28 @@ test("a store subscription needs the tick box, and the acknowledgement is sent",
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/account/delete", { confirm: true, acknowledge_store_subscription: true }));
 });
 
+test("an account found unavailable on deleting reads the check again and shows why, with no form", async () => {
+  // 21f: the check passed, the deletion was refused (a hold placed in between): the page reloads the check and the
+  // form goes, so a second press sends nothing.
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: {
+    code: "account_deletion_unavailable", message: "Your account can't be deleted right now. Please contact support." } } } });
+  let checks = 0;
+  api.get.mockImplementation((url) => url === "/account/deletion-check"
+    ? Promise.resolve({ data: (checks += 1) === 1 ? ALLOW : { decision: "block", reason_code: "account_deletion_unavailable",
+        message: "Your account can't be deleted right now. Please contact support.", plans_to_cancel: [], store_subscriptions: [] } })
+    : url === "/account/deletion-preview" ? Promise.resolve({ data: { sections: PREVIEW } })
+      : Promise.resolve({ data: { account: { email: "o@example.test" } } }));
+  useAuth.mockReturnValue({ user: { id: "o", role: "horse_owner" }, logout: jest.fn() });
+  render(<MemoryRouter><YourData /></MemoryRouter>);
+  fireEvent.change(await confirmBox(), { target: { value: "DELETE" } });
+  fireEvent.click(deleteButton());
+  expect(await screen.findByTestId("your-data-delete-blocked")).toHaveTextContent("Your account can't be deleted right now. Please contact support.");
+  expect(screen.queryByRole("button", { name: /Delete my account/ })).not.toBeInTheDocument();
+  expect(screen.queryByTestId("your-data-delete-error")).not.toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(checks).toBe(2);
+});
+
 test("an account that may not be deleted is told why and offered no button", async () => {
   show({ check: { decision: "block", reason_code: "sole_barn_admin", message: "Transfer barn ownership first.",
     plans_to_cancel: [], store_subscriptions: [] } });

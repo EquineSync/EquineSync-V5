@@ -114,8 +114,13 @@ function DeleteCard() {
     try {
       await api.post("/account/delete", { confirm: true, acknowledge_store_subscription: stores.length > 0 && acknowledged });
     } catch (err) {
-      setError({ code: detailOf(err)?.code, message: messageOf(err, "Your account could not be deleted. Please try again or contact support.") });
       busy.current = false; setDeleting(false);
+      if (detailOf(err)?.code === "account_deletion_unavailable") {
+        // 21f: read the check again, so the page shows why in place of the form and a retry sends nothing more.
+        setError(null); setTyped(""); load();
+        return;
+      }
+      setError({ code: detailOf(err)?.code, message: messageOf(err, "Your account could not be deleted. Please try again or contact support.") });
       return;
     }
     // The account is gone and its sessions are revoked: sign out on this device, and clear it here even if the

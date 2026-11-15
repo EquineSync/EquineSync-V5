@@ -415,7 +415,22 @@ async def disconnect(db, cfg: Optional[InboxConfig], user: Dict[str, Any]) -> Di
     return {"disconnected": True, "revocation_confirmed": confirmed, "connection_id": conn["id"]}
 
 
-async def revoke_for_user(db, user_id: str, *, keep_candidates: bool = False) -> None:
+async def revoke_grant_at_google(db, user_id: str) -> bool:
+    """21f (lead, 15 Nov 2026: a hold preserves records, it never keeps access open): revoke this person's grant at
+    Google and write nothing here, for a deleted account a legal hold covers; revoke_for_user tidies the rows after
+    the lift. True when Google confirmed. Never raises for a Google or token failure; database errors propagate."""
+    conn = await db[CONNECTIONS].find_one({"user_id": user_id}, {"_id": 0})
+    cfg = config()
+    if not conn or cfg is None or not conn.get("refresh_token_envelope"):
+        return False
+    try:
+        return bool(await revoke(open_token(cfg, conn)))
+    except Exception as exc:  # no traceback: it could carry the token
+        logger.warning("Inbox: revoking held connection %s failed (%s)", conn["id"], type(exc).__name__)
+        return False
+
+
+async def revoke_for_user(db, user_id: str) -> None:
     """For account deletion (Identity's account_lifecycle): revoke this person's Gmail grant
     and keep no usable token.
 
@@ -427,9 +442,6 @@ async def revoke_for_user(db, user_id: str, *, keep_candidates: bool = False) ->
     (revocation_confirmed stays False) but the row is still cleaned up, because a keyring
     restored later would make a kept token readable again. A no-op only when there is no
     connection. Never raises for a Google or token failure; database errors propagate.
-
-    ``keep_candidates`` (21f, lead 15 Nov 2026: a hold preserves records, never access): the grant is still revoked
-    at Google and the token cleared, but the pending candidates stay until the legal hold is lifted.
     """
     conn = await db[CONNECTIONS].find_one({"user_id": user_id}, {"_id": 0})
     if not conn or (conn.get("status") == "revoked" and not conn.get("refresh_token_envelope")):
@@ -447,8 +459,7 @@ async def revoke_for_user(db, user_id: str, *, keep_candidates: bool = False) ->
         "$set": {"status": "revoked", "status_reason": "account_deleted", "revocation_confirmed": confirmed,
                  "recurrence.enabled": False, "recurrence.state": "off", "updated_at": _iso(_now())},
         "$unset": {"refresh_token_envelope": ""}})
-    if not keep_candidates:
-        await db[CANDIDATES].delete_many({"connection_id": conn["id"]})
+    await db[CANDIDATES].delete_many({"connection_id": conn["id"]})
 
 
 # --- search --------------------------------------------------------------------

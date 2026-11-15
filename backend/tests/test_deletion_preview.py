@@ -289,12 +289,10 @@ def test_the_sweep_also_finishes_a_gmail_revoke(monkeypatch):
 
 def test_a_legal_hold_stops_the_deletion_and_the_later_clean_up(monkeypatch):
     """"A legal hold, which EquineSync places when records must be kept for a legal reason, stops an account being
-    deleted until it is lifted: you are asked to contact support instead. It also stops the later clean-up of the
-    records it covers." (21f, founder 15 Nov 2026; tests/test_legal_hold_blocks_deletion.py has the routes.)"""
+    deleted until it is lifted. It also stops the later clean-up of the records it covers." (21f, founder 14 Nov 2026; tests/test_legal_hold_blocks_deletion.py has the routes.)"""
     assert _section("held")["items"] == [
         "A legal hold, which EquineSync places when records must be kept for a legal reason, stops an account being "
-        "deleted until it is lifted: you are asked to contact support instead. It also stops the later clean-up of "
-        "the records it covers."]
+        "deleted until it is lifted. It also stops the later clean-up of the records it covers."]
 
     async def quiet(**kwargs):
         return None

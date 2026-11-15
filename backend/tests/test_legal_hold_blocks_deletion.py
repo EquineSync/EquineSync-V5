@@ -1,4 +1,4 @@
-"""21f (founder, 15 Nov 2026: "21f hold blocks"; lead's rulings 15 Nov 00:18Z): an active legal hold stops an account
+"""21f (founder, 14 Nov 2026: "21f hold blocks"; lead's rulings 15 Nov 00:18Z): an active legal hold stops an account
 being deleted when the deletion would change a row the hold covers, and the words never mention the hold.
 
 Sent as the screen sends it (GET /api/account/deletion-check, POST /api/account/delete) and as the barn's route takes it
@@ -11,6 +11,7 @@ import pytest
 
 from core import account_lifecycle as al
 from core import retention
+from core import horse_ledger_grants, inbox_gmail, leasee_grants, planned_rides, rider_health, show_approvals
 from core.account_memberships import MEMBERSHIP_COLLECTION
 from core.auth import create_token
 from routes import account as account_routes
@@ -68,8 +69,11 @@ def test_a_hold_on_the_person_refuses_their_deletion_before_stripe_and_the_page_
 
     check = client.get("/api/account/deletion-check", headers=headers)
     assert check.status_code == 200, check.text
-    assert check.json() == {"decision": "block", "reason_code": "account_deletion_unavailable",
-                            "message": "Your account can't be deleted right now. Please contact support."}
+    held_check = check.json()
+    assert {k: held_check[k] for k in ("decision", "reason_code", "message")} == {
+        "decision": "block", "reason_code": "account_deletion_unavailable",
+        "message": "Your account can't be deleted right now. Please contact support."}
+    assert held_check["plans_to_cancel"] and stripe.lists == []   # the local rows' summary, Stripe not read
 
     r = _delete(client, headers)
     assert r.status_code == 409, r.text
@@ -90,8 +94,9 @@ def test_a_hold_on_the_person_refuses_their_deletion_before_stripe_and_the_page_
     assert exported.status_code == 200, exported.text   # the export stays available
     assert al.DELETION_HELD_AUDIT_ACTION not in exported.text and hold["id"] not in exported.text
 
-    # Lifted, the same request goes through.
+    # Lifted, the same request goes through; the held check had the same keys as any other (review of #1492).
     _lift(db, hold)
+    assert set(client.get("/api/account/deletion-check", headers=headers).json()) == set(held_check)
     done = _delete(client, headers)
     assert done.status_code == 200, done.text
     assert _deleted(db, user) and [c["id"] for c in stripe.cancels] == [sid]
@@ -129,6 +134,65 @@ def test_a_hold_on_a_row_the_deletion_would_change_refuses(client, isolated_app_
     assert not _deleted(db, user)
 
 
+def _lease(db, gid, *, horse, grantee, granted_by, grant_type=leasee_grants.GRANT_TYPE, email=None):
+    db[leasee_grants.COLLECTION].insert_one({"id": gid, "grant_type": grant_type, "horse_id": horse,
+                                             "grantee_user_id": grantee, "grantee_email": email,
+                                             "granted_by_user_id": granted_by, "barn_id": "barn_lease",
+                                             "status": leasee_grants.STATUS_ACTIVE if grantee else leasee_grants.STATUS_PENDING})
+
+
+@pytest.mark.parametrize("where", ["leased_horse_as_lessee", "leased_horse_as_owner", "ledger_viewer_horse",
+                                   "lease_planned_ride", "lease_show_approval", "email_addressed_grant",
+                                   "consent_state", "consent_event", "gmail_candidate"])
+def test_a_hold_on_a_row_the_grants_and_purges_would_change_refuses(client, isolated_app_database, stripe, where):
+    """Review of #1492: the deletion's grant revokes rewrite the horse's lessee or ledger-viewer list (whichever side
+    the person is on), end the lease's planned rides and close its show approvals; it also revokes a grant addressed
+    to the person's email, rewrites the rider-health consent state, stamps existing consent events and removes Gmail
+    import candidates. A record hold on any of those rows refuses the deletion, and nothing is changed."""
+    db = isolated_app_database
+    user, headers = _owner(client)
+    uid = user["id"]
+    if where == "leased_horse_as_lessee":
+        db.horses.insert_one({"id": "h-lease", "barn_id": "barn_lease", leasee_grants.HORSE_FIELD: [uid]})
+        _lease(db, "g-1", horse="h-lease", grantee=uid, granted_by="owner-x")
+        held = ("horses", "h-lease")
+    elif where == "leased_horse_as_owner":
+        db.horses.insert_one({"id": "h-mine", "barn_id": "barn_lease", leasee_grants.HORSE_FIELD: ["lessee-y"]})
+        _lease(db, "g-2", horse="h-mine", grantee="lessee-y", granted_by=uid)
+        held = ("horses", "h-mine")
+    elif where == "ledger_viewer_horse":
+        db.horses.insert_one({"id": "h-ledger", "barn_id": "barn_lease", horse_ledger_grants.HORSE_FIELD: [uid]})
+        _lease(db, "g-3", horse="h-ledger", grantee=uid, granted_by="owner-x", grant_type=horse_ledger_grants.GRANT_TYPE)
+        held = ("horses", "h-ledger")
+    elif where == "lease_planned_ride":
+        _lease(db, "g-4", horse="h-ride", grantee=uid, granted_by="owner-x")
+        db[planned_rides.COLLECTION].insert_one({"id": "pr-1", "lease_id": "g-4", "status": planned_rides.STATUS_PLANNED})
+        held = (planned_rides.COLLECTION, "pr-1")
+    elif where == "lease_show_approval":
+        _lease(db, "g-5", horse="h-show", grantee=uid, granted_by="owner-x")
+        db[show_approvals.COLLECTION].insert_one({"id": "sa-1", "lease_id": "g-5", "status": show_approvals.REQUESTED})
+        held = (show_approvals.COLLECTION, "sa-1")
+    elif where == "email_addressed_grant":
+        _lease(db, "g-6", horse="h-mail", grantee=None, granted_by="owner-x", email=user["email"].lower())
+        held = (leasee_grants.COLLECTION, "g-6")
+    elif where == "consent_state":
+        db[rider_health.CONSENT_STATE].insert_one({"id": "cs-1", "subject_user_id": uid, "data_type": "heart_rate"})
+        held = (rider_health.CONSENT_STATE, "cs-1")
+    elif where == "consent_event":
+        db[rider_health.CONSENT_EVENTS].insert_one({"id": "ce-1", "subject_user_id": uid, "action": "grant"})
+        held = (rider_health.CONSENT_EVENTS, "ce-1")
+    else:
+        db[inbox_gmail.CANDIDATES].insert_one({"id": "cand-1", "user_id": uid, "connection_id": "conn-elsewhere"})
+        held = (inbox_gmail.CANDIDATES, "cand-1")
+    before = db[held[0]].find_one({"id": held[1]}, {"_id": 0})
+    _place(db, record_id=held[1])
+    r = _delete(client, headers)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "account_deletion_unavailable"
+    assert not _deleted(db, user)
+    assert db[held[0]].find_one({"id": held[1]}, {"_id": 0}) == before
+
+
 @pytest.mark.parametrize("kind", ["other_barn", "lifted", "unrelated_record", "other_collection"])
 def test_a_hold_that_covers_nothing_the_deletion_changes_does_not_refuse(client, isolated_app_database, stripe, kind):
     db = isolated_app_database
@@ -156,7 +220,7 @@ def test_a_holds_read_that_fails_refuses_with_try_again_words_and_changes_nothin
 
     async def broken(db_):
         raise RuntimeError("synthetic holds read failure")
-    monkeypatch.setattr(retention, "active_legal_holds", broken)
+    monkeypatch.setattr(retention, "all_active_legal_holds", broken)
     check = client.get("/api/account/deletion-check", headers=headers)
     assert check.status_code == 503, check.text
     r = _delete(client, headers)
@@ -279,12 +343,17 @@ def test_the_retries_leave_a_held_deleted_accounts_rows_until_the_hold_is_lifted
     run_db(check)
 
 
-def test_the_gmail_retry_revokes_a_held_account_but_keeps_its_rows_until_the_lift(monkeypatch):
-    """Lead, 15 Nov 2026: a hold preserves records, it never keeps access open. The grant is revoked and the token
-    cleared for a held deleted account too; its connection row and import candidates stay until the hold is lifted.
-    The real revoke_for_user (no Google client is configured here, so the Google call is skipped and the row is still
-    cleaned up, as it documents)."""
-    from core import inbox_gmail
+def test_the_gmail_retry_revokes_a_held_account_at_google_once_and_keeps_its_rows_until_the_lift(monkeypatch):
+    """Lead, 15 Nov 2026: a hold preserves records, it never keeps access open. For a held deleted account the grant is
+    revoked at Google (revoke_grant_at_google, which writes no row) once: the connection row, its token and the import
+    candidates stay as they were, the user row is marked so later passes do not call Google again, and after the lift
+    the usual revoke_for_user (real; no Google client is configured here) tidies the rows and clears the mark."""
+    google = []
+
+    async def at_google(db_, uid):
+        google.append(uid)
+        return True
+    monkeypatch.setattr(inbox_gmail, "revoke_grant_at_google", at_google)
 
     async def check(db):
         await db.users.insert_many([_deleted_account("mail-held"), _deleted_account("mail-free")])
@@ -292,23 +361,29 @@ def test_the_gmail_retry_revokes_a_held_account_but_keeps_its_rows_until_the_lif
             await db[inbox_gmail.CONNECTIONS].insert_one({"id": f"conn-{uid}", "user_id": uid, "status": "active",
                                                           "scopes": ["gmail.readonly"], "granted_at": "2026-11-01",
                                                           "refresh_token_envelope": {"sealed": "synthetic"}})
-            await db[inbox_gmail.CANDIDATES].insert_one({"id": f"cand-{uid}", "connection_id": f"conn-{uid}"})
+            await db[inbox_gmail.CANDIDATES].insert_one({"id": f"cand-{uid}", "user_id": uid,
+                                                         "connection_id": f"conn-{uid}"})
+        before = await db[inbox_gmail.CONNECTIONS].find_one({"id": "conn-mail-held"}, {"_id": 0})
         hold = await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
                                                 scope={"user_id": "mail-held"}, placed_by=SUPPORT)
         counts = await al.revoke_gmail_of_deleted_accounts(db)
         assert (counts["revoked"], counts["held"], counts["failed"]) == (2, 1, 0)
-        held = await db[inbox_gmail.CONNECTIONS].find_one({"id": "conn-mail-held"}, {"_id": 0})
-        assert held["status"] == "revoked" and "refresh_token_envelope" not in held          # access ended
-        assert held["scopes"] == ["gmail.readonly"] and held["granted_at"] == "2026-11-01"   # the record kept
+        assert google == ["mail-held"]                                                      # access ended at Google
+        assert await db[inbox_gmail.CONNECTIONS].find_one({"id": "conn-mail-held"}, {"_id": 0}) == before   # untouched
         assert await db[inbox_gmail.CANDIDATES].count_documents({"connection_id": "conn-mail-held"}) == 1
         assert await db[inbox_gmail.CANDIDATES].count_documents({"connection_id": "conn-mail-free"}) == 0
-        marks = (await db.users.find_one({"id": "mail-held"}))["deletion_cleanup_incomplete"]
-        assert al.GMAIL_STEP in marks
-        # Lifted, the next pass removes the candidates and clears the step.
+        held_user = await db.users.find_one({"id": "mail-held"})
+        assert held_user[al.GMAIL_HELD_REVOKE_MARK] and al.GMAIL_STEP in held_user["deletion_cleanup_incomplete"]
+        await al.revoke_gmail_of_deleted_accounts(db)
+        assert google == ["mail-held"]                                                      # not called again
+        # Lifted, the next pass tidies the rows and clears the mark.
         await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
         await al.revoke_gmail_of_deleted_accounts(db)
+        after = await db[inbox_gmail.CONNECTIONS].find_one({"id": "conn-mail-held"}, {"_id": 0})
+        assert after["status"] == "revoked" and "refresh_token_envelope" not in after
         assert await db[inbox_gmail.CANDIDATES].count_documents({"connection_id": "conn-mail-held"}) == 0
-        assert al.GMAIL_STEP not in ((await db.users.find_one({"id": "mail-held"})).get("deletion_cleanup_incomplete") or [])
+        tidy = await db.users.find_one({"id": "mail-held"})
+        assert al.GMAIL_HELD_REVOKE_MARK not in tidy and al.GMAIL_STEP not in (tidy.get("deletion_cleanup_incomplete") or [])
     run_db(check)
 
 
@@ -319,8 +394,100 @@ def test_the_retries_remove_nothing_when_the_holds_cannot_be_read(monkeypatch):
     async def check(db):
         await db.users.insert_one(_deleted_account("gone-unread"))
         await db.owner_tack_items.insert_one({"id": "tack-unread", "owner_user_id": "gone-unread"})
-        monkeypatch.setattr(retention, "active_legal_holds", broken)
+        monkeypatch.setattr(retention, "all_active_legal_holds", broken)
         with pytest.raises(al.HoldsUnreadable):
             await al.finish_removals_of_deleted_accounts(db)
         assert await db.owner_tack_items.count_documents({"owner_user_id": "gone-unread"}) == 1
+    run_db(check)
+
+
+# --- review of #1492: the branches inside the deletion, and the retries' narrowed and failed reads ------------------
+
+def _route_read_finds_nothing(monkeypatch):
+    async def nothing(db_, target, **kw):
+        return []
+    monkeypatch.setattr(account_routes, "deletion_holds", nothing)
+
+
+def test_after_a_plan_was_cancelled_a_failed_read_inside_the_deletion_says_the_plan_was_cancelled(
+        client, isolated_app_database, stripe, monkeypatch):
+    db = isolated_app_database
+    user, headers = _owner(client)
+    sid = _plan(db, stripe, user)
+    _route_read_finds_nothing(monkeypatch)
+
+    async def unreadable(db_, target, **kw):
+        raise al.HoldsUnreadable()
+    monkeypatch.setattr(al, "deletion_holds", unreadable)
+    r = _delete(client, headers)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"] == {"code": account_routes.REASON_DELETION_INCOMPLETE,
+                                  "message": account_routes.DELETION_INCOMPLETE_MESSAGE, "plans_cancelled": 1}
+    assert [c["id"] for c in stripe.cancels] == [sid] and not _deleted(db, user)
+
+
+@pytest.mark.parametrize("inside", ["held", "unreadable"])
+def test_the_barns_route_refuses_when_the_deletions_own_read_finds_a_hold_or_fails(
+        client, isolated_app_database, stripe, monkeypatch, inside):
+    db = isolated_app_database
+    headers = _barn(db)
+    _route_read_finds_nothing(monkeypatch)
+
+    async def found(db_, target, **kw):
+        if inside == "unreadable":
+            raise al.HoldsUnreadable()
+        return [{"id": "hold-inside"}]
+    monkeypatch.setattr(al, "deletion_holds", found)
+    r = client.post("/api/account/member_21f/delete", headers=headers, json={"confirm": True})
+    if inside == "held":
+        assert (r.status_code, r.json()["detail"]) == (409, {"code": "account_deletion_unavailable",
+                                                             "message": account_routes.HELD_OTHER_MESSAGE})
+        [row] = _blocked_rows(db, "member_21f")
+        assert row["metadata"]["hold_ids"] == ["hold-inside"] and row["actor_user_id"] is None
+    else:
+        assert (r.status_code, r.json()["detail"]) == (503, account_routes.HOLDS_UNREAD_OTHER_MESSAGE)
+    assert db.users.find_one({"id": "member_21f"})["account_status"] == "active"
+
+
+def test_the_retries_narrowed_read_finds_a_hold_on_only_the_rows_they_remove(monkeypatch):
+    """held_account_ids reads only the collections a retry removes from: a barn hold narrowed to report settings in
+    the barn of a deleted person's saved setting keeps it; the same hold narrowed to invoices does not. A collection
+    the deletion does not know fails closed."""
+    async def check(db):
+        await db.users.insert_one(_deleted_account("gone-narrow"))
+        await db.report_settings.insert_one({"id": "rs-narrow", "owner_user_id": "gone-narrow", "barn_id": "barn-rs"})
+        names = ["owner_tack_items", "recurring_orders", "report_settings"]
+        hold = await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                                scope={"barn_id": "barn-rs", "collection": "invoices"}, placed_by=SUPPORT)
+        assert await al.held_account_ids(db, ["gone-narrow"], collections=names) == set()
+        await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
+        await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                         scope={"barn_id": "barn-rs", "collection": "report_settings"}, placed_by=SUPPORT)
+        assert await al.held_account_ids(db, ["gone-narrow"], collections=names) == {"gone-narrow"}
+        with pytest.raises(al.HoldsUnreadable):
+            await al.held_account_ids(db, ["gone-narrow"], collections=["not_a_collection_the_deletion_writes"])
+    run_db(check)
+
+
+@pytest.mark.parametrize("retry", ["rider_health", "gmail"])
+def test_the_rider_health_and_gmail_retries_remove_nothing_when_the_holds_cannot_be_read(monkeypatch, retry):
+    async def broken(db_):
+        raise RuntimeError("synthetic holds read failure")
+    calls = []
+
+    async def revoke(db_, uid, **kw):
+        calls.append(uid)
+    monkeypatch.setattr(inbox_gmail, "revoke_for_user", revoke)
+
+    async def check(db):
+        await db.users.insert_one({**_deleted_account("gone-unread2"), "deletion_cleanup_incomplete": [al.GMAIL_STEP]})
+        await db[rider_health.SESSIONS].insert_one({"id": "rhs-unread", "user_id": "gone-unread2"})
+        monkeypatch.setattr(retention, "all_active_legal_holds", broken)
+        with pytest.raises(al.HoldsUnreadable):
+            if retry == "rider_health":
+                await al.retry_rider_health_purges(db)
+            else:
+                await al.revoke_gmail_of_deleted_accounts(db)
+        assert await db[rider_health.SESSIONS].count_documents({"user_id": "gone-unread2"}) == 1
+        assert calls == []
     run_db(check)
