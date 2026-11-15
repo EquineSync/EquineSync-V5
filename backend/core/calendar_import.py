@@ -225,11 +225,13 @@ def _duration_min(props: Dict[str, Any], start: datetime, floating: ZoneInfo) ->
     raw = (props.get("DURATION") or ({}, ""))[1].strip().upper()
     if not raw:
         return None, None
-    match = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?", raw)
-    if not match:
+    # RFC 5545 durations: [+|-]P then weeks, or days and a time of hours, minutes and seconds.
+    match = re.fullmatch(r"([+-]?)P(?:(\d+)W|(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)", raw)
+    if not match or raw.rstrip("+-P").endswith("T"):
         return None, "Its length can't be read."
-    days, hours, mins = (int(g or 0) for g in match.groups())
-    return (days * 1440 + hours * 60 + mins) or None, None
+    sign, weeks, days, hours, mins, secs = match.groups()
+    total = (int(weeks or 0) * 7 + int(days or 0)) * 1440 + int(hours or 0) * 60 + int(mins or 0) + int(secs or 0) // 60
+    return (total if total > 0 and sign != "-" else None), None
 
 
 MAX_COUNT = 1000
@@ -481,20 +483,21 @@ def _rows_for(event: Dict[str, Any], ctx: Dict[str, Any], existing: Dict[str, An
     if not isinstance(start, datetime):
         return [_row(_key(uid, recurrence), uid, SKIPPED, SKIPPED, ["An all-day event, with no time to book."], **shown)]
     local = start.astimezone(zone)
-    duration, problem = _duration_min(props, start, zone)
-    if problem:
-        return [_row(_key(uid, recurrence), uid, SKIPPED, HELD, [problem], **shown)]
-    duration = duration or 60   # an event with no end or length: the lesson form's own default
     hay = _words(f"{summary}\n{description}")
     riders = _names_in(hay, ctx["riders"])
     horses = _names_in(hay, ctx["horses"])
     first_only = [] if riders else _first_names_in(hay, ctx["riders"])
     kind_guess = _guess(summary, riders or first_only, horses)
-    when = {"start": local.isoformat(), "duration_min": min(duration, 480), **shown,
-            "riders": _pick(riders or first_only, "full_name"), "horses": _pick(horses, "name")}
-    if kind_guess == "other":
+    found = {"start": local.isoformat(), **shown,
+             "riders": _pick(riders or first_only, "full_name"), "horses": _pick(horses, "name")}
+    if kind_guess == "other":   # skipped before its length is read: an event that isn't ours is never held for it
         return [_row(_key(uid, recurrence), uid, SKIPPED, SKIPPED,
-                     ["Not a lesson or training: it names no rider or horse here and doesn't read as either."], **when)]
+                     ["Not a lesson or training: it names no rider or horse here and doesn't read as either."], **found)]
+    duration, problem = _duration_min(props, start, zone)
+    if problem:
+        return [_row(_key(uid, recurrence), uid, SKIPPED, HELD, [problem], **found)]
+    # An event with no end or length takes the lesson form's own default hour.
+    when = {**found, "duration_min": min(duration or 60, 480)}
     rule = (props.get("RRULE") or ({}, ""))[1].strip()
     if recurrence:
         return [_row(_key(uid, recurrence), uid, SKIPPED, SKIPPED,
@@ -533,7 +536,7 @@ def _keeps_barn_time(start: datetime, local: datetime, zone: ZoneInfo, until: Op
     wall clock, as RFC 5545 repeats it). A series set in UTC, or a zone whose clocks change on other dates, doesn't."""
     wall = start.replace(tzinfo=None)
     shift = (local.date() - start.date()).days
-    for week in range(0, 53, 4):
+    for week in range(0, 53):   # every week: US and EU clocks differ for only one week each autumn
         if until is not None and (start + timedelta(weeks=week)).date() > until + timedelta(days=7):
             break
         occurrence = (wall + timedelta(weeks=week)).replace(tzinfo=start.tzinfo).astimezone(zone)

@@ -351,6 +351,25 @@ def test_a_hold_ending_before_the_series_starts_isnt_already_here(client, db):
     assert one(client, cal(ev("u1", "Bea Smith lesson", "20990105T170000", "RRULE:FREQ=WEEKLY")))["status"] == "ready"
 
 
+@pytest.mark.parametrize("length,minutes", [("PT3600S", 60), ("PT1H0M0S", 60), ("PT45M", 45), ("P1W", 480)])
+def test_every_rfc_length_is_read(client, db, length, minutes):
+    row = one(client, cal(ev("u1", "Lesson Ada Lovelace", "20990105T160000", f"DURATION:{length}")))
+    assert (row["status"], row["duration_min"]) == ("ready", minutes)
+
+
+def test_an_event_that_isnt_ours_is_skipped_whatever_its_length(client, db):
+    row = one(client, cal(ev("u1", "Dentist", "20990105T160000", "DURATION:nonsense")))
+    assert (row["kind"], row["status"]) == ("skipped", "skipped")
+
+
+def test_a_series_whose_barn_time_moves_for_one_autumn_week_is_held(client, db):
+    # London's clocks go back the last Sunday of October; Chicago's a week later. That one week, 17:00 London is an
+    # hour earlier at the barn. A four-weekly sample could step over it.
+    row = one(client, cal(ev("u1", "Bea Smith lesson", "x", "DTSTART;TZID=Europe/London:20990105T170000",
+                             "RRULE:FREQ=WEEKLY")))
+    assert row["status"] == "held"
+
+
 def test_a_series_set_in_utc_that_moves_with_the_clocks_is_held(client, db):
     row = one(client, cal(ev("u1", "Bea Smith lesson", "20990106T010000Z", "RRULE:FREQ=WEEKLY;BYDAY=TU")))
     assert row["status"] == "held" and "moves when the clocks change" in row["reasons"][0]
