@@ -21,7 +21,7 @@ import test_provider_dormancy as dorm
 from core import horse_ledger_grants as hlg
 
 TRAINER, CO_OWNER, RECORD_PERSON = "nf-trainer", "nf-co-owner", "nf-record-person"
-EMPTY = {"shown": 0, "truncated": False, "cap": 100}
+EMPTY = {"shown": 0, "truncated": False, "cap": 100, "owner_only": True}
 
 
 def _world(db):
@@ -70,7 +70,7 @@ def test_a_share_the_owner_side_issued_carries_the_provider_notes(isolated_app_d
     _world(db)
     view = _view(db, horse_id, issuer)
     assert _notes(view) == [f"note-{horse_id}"]
-    assert view["sections"]["provider_visit_notes"] == {"shown": 1, "truncated": False, "cap": 100}
+    assert view["sections"]["provider_visit_notes"] == {"shown": 1, "truncated": False, "cap": 100}   # no owner_only
 
 
 @pytest.mark.parametrize("issuer", [TRAINER, "do-staff", dorm.STRANGER, None, "nf-no-such-user"])
@@ -80,7 +80,7 @@ def test_a_share_the_owner_side_did_not_issue_carries_no_provider_notes(isolated
     _world(db)
     view = _view(db, "do-h1", issuer)
     assert _notes(view) == []
-    assert view["sections"]["provider_visit_notes"] == EMPTY   # reads exactly as nothing recorded
+    assert view["sections"]["provider_visit_notes"] == EMPTY   # empty, and marked as the owner's to share
 
 
 @pytest.mark.parametrize("issuer", [dorm.KID, dorm.PAYER])
@@ -96,6 +96,16 @@ def test_a_guardian_without_the_grant_authority_scope_does_not_carry_them(isolat
     db = isolated_app_database
     _world(db)
     db.guardian_links.update_one({"id": "gl_do"}, {"$set": {"authority_scopes": []}})
+    assert _notes(_view(db, "do-h3", dorm.GUARD)) == []
+
+
+def test_a_guardian_the_owner_removed_no_longer_carries_them(isolated_app_database):
+    """A guardian with the grant-authority scope whom the owner side removed from the horse (FD-27's removed list):
+    access they gave others stays, but no longer with the provider notes (decides_as_owner)."""
+    db = isolated_app_database
+    _world(db)
+    assert _notes(_view(db, "do-h3", dorm.GUARD)) == ["note-do-h3"]
+    db.horses.update_one({"id": "do-h3"}, {"$set": {hlg.REMOVED_FIELD: [dorm.GUARD]}})
     assert _notes(_view(db, "do-h3", dorm.GUARD)) == []
 
 
@@ -155,6 +165,17 @@ def test_the_review_shows_what_the_issued_share_will_and_its_version_is_hashed_o
     assert [n["id"] for n in review["projection"]["provider_visit_notes"]] == shown
     issued = _view(db, "do-h1", issuer)
     assert _notes(issued) == shown
+
+
+def test_the_owners_and_the_trainers_review_versions_differ(isolated_app_database):
+    """The version the issue is checked against is hashed over the issuer's projection, so it differs between an
+    owner's review (with the notes) and a trainer's (without them, marked as the owner's to share)."""
+    db = isolated_app_database
+    _world(db)
+    owner, trainer = _review(db, dorm.OWNER), _review(db, TRAINER)
+    assert trainer["projection"]["sections"]["provider_visit_notes"].get("owner_only") is True
+    assert "owner_only" not in owner["projection"]["sections"]["provider_visit_notes"]
+    assert owner["projection_version"] != trainer["projection_version"]
 
 
 def test_a_recipient_with_several_shares_keeps_the_owner_approved_notes(client, isolated_app_database):

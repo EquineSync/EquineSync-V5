@@ -721,9 +721,10 @@ _NOT_SHARED = {"created_by_user_id": 0, "created_by_name": 0, "created_by_role":
 
 
 async def share_carries_provider_notes(db, horse: Dict[str, Any], grant_row: Dict[str, Any]) -> bool:
-    """Whether this share shows the horse's provider visit notes: only when the person who issued it acts as the horse's
-    owner now (``owner_standing``'s acts: an owner or co-owner, a person on an owner record, or a known minor owner's
-    guardian through a link that grants ``GUARDIAN_GRANT_AUTHORITY_SCOPE``). The founder, 31 Oct 2026: provider notes "should stay guarded and only be shared at owner's approval";
+    """Whether this share shows the horse's provider visit notes: only when the person who issued it decides as the
+    horse's owner now (``decides_as_owner``: an owner or co-owner, a person on an owner record, or a known minor owner's
+    guardian through a link that grants ``GUARDIAN_GRANT_AUTHORITY_SCOPE``, never someone the owner removed). The
+    founder, 31 Oct 2026: provider notes "should stay guarded and only be shared at owner's approval";
     a share issued by the assigned trainer or the barn is not the owner's approval (the lead, 15 Nov 2026). Decided
     from the grant's issuer at read time, so an issuer who has since lost owner standing stops carrying the notes, and
     any failure to decide shows none."""
@@ -734,7 +735,7 @@ async def share_carries_provider_notes(db, horse: Dict[str, Any], grant_row: Dic
         issuer = await db.users.find_one({"id": issuer_id}, {"_id": 0, "password_hash": 0})
         if not issuer:
             return False
-        return (await fd08.owner_standing(db, issuer, horse))[0]
+        return await decides_as_owner(db, issuer, horse)
     except Exception:  # noqa: BLE001 - fail closed: a share whose issuer can't be read shows no provider notes
         import logging
         logging.getLogger(__name__).warning("granted view: share issuer unreadable; provider notes withheld", exc_info=True)
@@ -854,7 +855,8 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     merged = await merged_away(db, horse_id)
     note_query = {"$or": [{"horse_id": horse_id}, *merged]} if merged else {"horse_id": horse_id}
     # Provider notes only on a share the owner side issued (share_carries_provider_notes); EquineSync support's
-    # every-barn view reads them whatever the share. The section stays present, empty when withheld.
+    # every-barn view reads them whatever the share. The section stays present, empty when withheld, and says the notes
+    # are the owner's to share (``owner_only``): on every such share, so it says nothing about whether any exist.
     # ``carries_notes`` given: decided by the caller over several shares (the ledger view of a recipient who holds more
     # than one on this horse).
     if carries_notes is None:
@@ -862,8 +864,8 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     if carries_notes:
         notes = [without_account_ids(shared_note(n)) for n in await capped(
             "provider_visit_notes", db.provider_visit_notes.find(note_query, {"_id": 0}).sort("created_at", -1), 100)]
-    else:   # withheld reads exactly as none recorded
-        notes, sections["provider_visit_notes"] = [], {"shown": 0, "truncated": False, "cap": 100}
+    else:
+        notes, sections["provider_visit_notes"] = [], {"shown": 0, "truncated": False, "cap": 100, "owner_only": True}
     # 14a: the provider visits completed on this horse, by horse_id like the notes (agreed with HLC, 9 Nov 2026):
     # structured facts and who made each, never the provider's words. Only with the switch on.
     visits = [{"id": v.get("id"), "completed_at": v.get("completed_at"),
