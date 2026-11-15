@@ -269,18 +269,22 @@ def register(router, ctx) -> None:
         # and stays on the buyer's own account (core/barn_plan.py, ``LEFT_FIELD``; the lead's review of #1466,
         # 15 Nov 2026). The barn does not have the plan, and the buyer may be paying for it beside another. One kind
         # for each reason. The mark goes when the plan moves or ends, so the alert ends by itself or needs a person.
-        from core.barn_plan import LEFT_ALERT_KEYS as _LEFT_KEYS, LEFT_FIELD as _LEFT, left_now as _left_now
+        from core.barn_plan import (LEFT_ALERT_KEYS as _LEFT_KEYS, LEFT_FIELD as _LEFT,
+                                    LEFT_NEVER_LISTED as _LEFT_ENDED, left_now as _left_now)
         left_kinds = {reason: key for reason, key in _LEFT_KEYS.items() if (not scoped) or key in _BILLING_ADMIN_ALERT_KEYS}
         if left_kinds:
             rows = await db.subscriptions.find(
-                {f"{_LEFT}.reason": {"$in": sorted(left_kinds)}}, {"_id": 1, _LEFT: 1, "status": 1, "plan_tier_code": 1},
+                # Ended rows are left out here, so that marks nothing came to clear cannot fill the 500 and hide a
+                # live one; ``_left_now`` then judges each row that is left.
+                {f"{_LEFT}.reason": {"$in": sorted(left_kinds)}, "status": {"$nin": list(_LEFT_ENDED)}},
+                {"_id": 1, _LEFT: 1, "status": 1, "plan_tier_code": 1},
             ).sort(f"{_LEFT}.at", 1).to_list(length=500)
             for r in rows:
                 # The row as it is now, whatever its mark says: an ended plan, or one changed to a plan that is not a
                 # barn's, may still carry a mark nothing came to clear.
                 if not _left_now(r):
                     continue
-                left = r.get(_LEFT) or {}
+                left = r[_LEFT]
                 alerts.append({
                     "alert_ref": _alert_ref(left_kinds[left["reason"]], [str(r["_id"])]),
                     "key": left_kinds[left["reason"]],

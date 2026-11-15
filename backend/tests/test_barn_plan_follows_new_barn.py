@@ -539,6 +539,15 @@ def test_support_is_shown_each_plan_a_move_left_behind_and_why(client, isolated_
     db.subscriptions.update_one({"id": "sub_left_2"}, {"$unset": {"status": ""}})
     db.subscriptions.update_one({"id": "sub_left_3"}, {"$set": {"plan_tier_code": " Starter_Barn "}})
     assert sorted(a["facility_id"] for a in listed()) == ["barn_left_2", "barn_left_3"]
+    # One odd row must not take every alert away: fields of another type (an import, a hand edit) are simply not
+    # listed, and the rest still are (independent review, 15 Nov 2026).
+    for n, odd in enumerate(({"plan_tier_code": 7}, {"status": 7}, {barn_plan.LEFT_FIELD: [{"reason": "barn_already_has_a_plan"}]})):
+        db.subscriptions.insert_one({"id": f"sub_odd_{n}", "stripe_subscription_id": f"sub_odd_{n}", "barn_id": f"acct_odd_{n}",
+                                     "status": "active", "plan_tier_code": "starter_barn",
+                                     barn_plan.LEFT_FIELD: {"reason": "barn_already_has_a_plan", "barn_id": f"barn_odd_{n}",
+                                                            "at": "2026-11-14T00:00:00+00:00"}, **odd})
+    assert sorted(a["facility_id"] for a in listed()) == ["barn_left_2", "barn_left_3"]
+    assert not any(barn_plan.left_now(row) for row in ({}, {barn_plan.LEFT_FIELD: "x"}, {barn_plan.LEFT_FIELD: {"reason": ""}}))
     db.subscriptions.update_many({}, {"$unset": {barn_plan.LEFT_FIELD: ""}})
     assert listed() == []
 

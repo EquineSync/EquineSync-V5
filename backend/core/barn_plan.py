@@ -71,7 +71,10 @@ _PLAN_FIELDS = ("subscription_id", "subscription_entitlements", "subscription_ti
 # the end of a Stripe plan or a comp clears it too, but no move runs for an account nothing ever moved off: so the
 # alert also judges the row as it is NOW (still a barn tier, in a status that can be in force) and never lists a
 # stale mark (independent review, 15 Nov 2026). Each reason is its own kind of alert.
-LEFT_FIELD = "plan_move_left"
+LEFT_FIELD = "plan_move_left"          # a stored field's name: renaming it would orphan the marks already written
+# Stored statuses that are plainly an end. The alert's query leaves these rows out, so that marks nothing came to
+# clear cannot fill its page and hide a live one; ``left_now`` then judges every row that is left.
+LEFT_NEVER_LISTED = ("canceled", "cancelled", "incomplete_expired")
 LEFT_ALERT_KEYS = {
     "barn_already_has_a_plan": "barn_plan_left_barn_has_plan",
     "workspace_points_elsewhere": "barn_plan_left_account_holds_another",
@@ -260,12 +263,19 @@ def _same_store_plan(sub: Dict[str, Any], target: Dict[str, Any], workspace: str
 
 
 def left_now(sub: Dict[str, Any]) -> bool:
-    """Whether a row's mark still says something true: it carries one, it is still a barn's plan, and it can still be
-    in force. Read with the normalizers the move itself uses (a row with no status reads as active there; a tier is
-    compared lowercased), so the alert lists exactly what the move would mark (independent review, 15 Nov 2026)."""
-    return (bool((sub.get(LEFT_FIELD) or {}).get("reason"))
-            and (sub.get("plan_tier_code") or "").strip().lower() in BARN_TIERS
-            and normalize_subscription_status(sub.get("status")) in MOVES)
+    """Whether a row's mark is still worth showing: it carries one, it is still a barn's plan, and it can still be
+    in force. The tier and the status are read with the normalizers the move itself uses (a row with no status reads
+    as active there; a tier is compared lowercased), so a row the move would mark is a row the alert lists. Whether
+    the reason still holds (the barn still has its other plan, say) is the move's to judge, when it next runs.
+
+    Never raises: the alerts route reads every marked row through this, and one odd row (a field of another type,
+    from an import or a hand edit) must not take every alert away from support (independent reviews, 15 Nov 2026)."""
+    left, tier, status = sub.get(LEFT_FIELD), sub.get("plan_tier_code"), sub.get("status")
+    if not (isinstance(left, dict) and left.get("reason")):
+        return False
+    if not isinstance(tier, str) or not (status is None or isinstance(status, str)):
+        return False
+    return tier.strip().lower() in BARN_TIERS and normalize_subscription_status(status) in MOVES
 
 
 async def _leave(db, outcome: Dict[str, Any], sub: Dict[str, Any], name: str, reason: str, barn_id: str, session) -> None:

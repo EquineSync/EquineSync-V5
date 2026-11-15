@@ -153,9 +153,12 @@ async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> boo
 
     KNOWN LIMIT, not closed here: a row this call wrote over that then moved keeps what this call wrote, so a grant
     answered "refused" has changed the comp the barn holds. Putting the content back on the moved row is not enough
-    (the move has already copied its tier and limits to the barn and derived the mirrors), and an ended earlier comp
-    can let the compare-and-set match after its row has moved. Both need the row write and the pointer write in one
-    transaction, so that a move in the same instant conflicts with the grant (independent reviews, 15 Nov 2026)."""
+    (the move has already copied its tier and limits to the barn and derived the mirrors). And where the earlier
+    comp had ENDED, the account's pointer is already empty, the move does not change it, and this call's
+    compare-and-set then matches: the grant answers that it worked and points the account at a row that has moved
+    away, which "a barn never points at a missing row" above does not hold for. Both need the row write and the
+    pointer write in one transaction, so that a move in the same instant conflicts with the grant (independent
+    reviews, 15 Nov 2026)."""
     from core.subscription_records import sync_account_subscription_records
     if target["barn"] is None:
         from routes.subscriptions import _resolve_or_create_barn
