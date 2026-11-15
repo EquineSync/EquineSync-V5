@@ -185,3 +185,59 @@ def test_a_provider_the_owner_names_is_recorded_as_succession(client, isolated_a
     row = db.users.find_one({"id": su.NEXT})
     assert "invited_by_id" not in row
     assert [e["via"] for e in row.get(pbi.FIELD, [])] == ["succession"]
+
+
+# ---- review round 1 ------------------------------------------------------------------------------------------------
+
+def test_a_guarded_approval_is_recorded_once_as_a_client_request(client, isolated_app_database, monkeypatch):
+    """With client_decision_guard on, the approval inserts its grants itself (not through grant()); each one it created
+    is still recorded, once, even when the same operation is replayed."""
+    import test_provider_client_decision_guard as g
+    monkeypatch.setenv("PROVIDER_FEATURES", "client_decision_guard")
+    db = g.seed(isolated_app_database)
+    assert g.approve(client).status_code == 200
+    assert g.approve(client).status_code == 200          # the same operation again: no second effect
+    row = db.users.find_one({"id": g.VET})
+    entries = row.get(pbi.FIELD, [])
+    assert sorted(e["grant_id"] for e in entries) == sorted(gr["id"] for gr in g.provider_grants(db))
+    assert {e["via"] for e in entries} == {"client_request"} and {e["by_user_id"] for e in entries} == {g.OWNER}
+    assert "invited_by_id" not in row                    # recorded only (an open founder question)
+
+
+def test_a_barn_invited_account_is_never_re_attributed_to_the_share(isolated_app_database):
+    """A barn invited the provider after an owner's share was sent: accepting made the account with via_invite_id. The
+    share is older, but the account is already marked, so its issuer is never written over the barn's invitation."""
+    db = isolated_app_database
+    _seed(db)
+    _share(db, email=EMAIL)
+    user = _provider(db, T0 + timedelta(days=1), via_invite_id="pbi-invite-1")
+    _activate(db, user)
+    assert "invited_by_id" not in db.users.find_one({"id": VET})
+
+
+def test_an_invite_membership_also_counts_as_already_marked(isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _share(db, email=EMAIL)
+    user = _provider(db, T0 + timedelta(days=1))
+    db.account_memberships.insert_one({"id": "pbi-m1", "user_id": VET, "barn_id": "pbi-other", "role": "veterinarian",
+                                       "invited_by_id": "pbi-barn-manager"})
+    _activate(db, user)
+    assert "invited_by_id" not in db.users.find_one({"id": VET})
+
+
+def test_the_same_grant_is_recorded_once(isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _provider(db, T0 - timedelta(days=5))
+    args = dict(provider_user_id=VET, by_user_id=OWNER, via="ledger_share", grant_id="pbi-g1", at=T0.isoformat())
+    assert _run(lambda m: pbi.record(m, **args)) is True
+    assert _run(lambda m: pbi.record(m, **args)) is False
+    assert len(db.users.find_one({"id": VET})[pbi.FIELD]) == 1
+
+
+def test_the_new_fields_stay_server_side():
+    from core.helpers import _user_safe
+    shown = _user_safe({"id": VET, pbi.FIELD: [{"via": "ledger_share"}], "invited_via_grant_id": "g",
+                        "invited_by_id": OWNER})
+    assert pbi.FIELD not in shown and "invited_via_grant_id" not in shown

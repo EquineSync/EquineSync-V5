@@ -48,7 +48,7 @@ async def _provider(db, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
     from core.provider_access import is_provider_user
     if not user_id:
         return None
-    row = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "role": 1, "created_at": 1, "invited_by_id": 1})
+    row = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "role": 1, "created_at": 1})
     return row if row and is_provider_user(row) else None
 
 
@@ -60,9 +60,10 @@ async def record(db, *, provider_user_id: Optional[str], by_user_id: Optional[st
         if not provider:
             return False
         entry = {"via": via, "grant_id": grant_id, "by_user_id": by_user_id, "at": at}
-        await db.users.update_one({"id": provider["id"]},
-                                  {"$push": {FIELD: {"$each": [entry], "$slice": -HISTORY_LIMIT}}})
-        return True
+        # Once per grant: a replayed approval or activation records nothing twice.
+        result = await db.users.update_one({"id": provider["id"], f"{FIELD}.grant_id": {"$ne": grant_id}},
+                                           {"$push": {FIELD: {"$each": [entry], "$slice": -HISTORY_LIMIT}}})
+        return bool(getattr(result, "modified_count", 0))
     except Exception:  # noqa: BLE001 - best effort: the share is saved
         logger.exception("Provider brought-in record failed for %s", provider_user_id)
         return False
@@ -80,8 +81,14 @@ async def mark_invited_if_share_came_first(db, *, provider_user_id: Optional[str
         shared, joined = _instant(grant_row.get("created_at")), _instant(provider.get("created_at"))
         if not shared or not joined or shared >= joined:
             return False
+        # Nothing marks it yet: no invite acceptance (``via_invite_id``) and no invite membership either, so a barn's
+        # invitation is never re-attributed to the share's issuer.
+        if await db.account_memberships.find_one(
+                {"user_id": provider["id"], "invited_by_id": {"$exists": True, "$ne": None}}, {"_id": 0, "id": 1}):
+            return False
         result = await db.users.update_one(
-            {"id": provider["id"], "$or": [{"invited_by_id": {"$exists": False}}, {"invited_by_id": None}]},
+            {"id": provider["id"], "via_invite_id": {"$in": [None]},
+             "$or": [{"invited_by_id": {"$exists": False}}, {"invited_by_id": None}]},
             {"$set": {"invited_by_id": issuer, "invited_via_grant_id": grant_row.get("id")}})
         return bool(getattr(result, "modified_count", 0))
     except Exception:  # noqa: BLE001 - best effort: the share is active
