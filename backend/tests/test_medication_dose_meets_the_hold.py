@@ -529,3 +529,33 @@ def test_reviews_off_the_legacy_and_sync_routes_are_as_before(client, on, db, mo
     assert post_log(client).status_code == 200
     r = client.post(f"/api/sync-conflicts/{conflict['id']}/resolve", headers=h("mgr_m"), json={"decision": "write_incoming"})
     assert r.status_code == 200, r.text
+
+
+# ---------------- CodeRabbit on 321a65bd (15 Nov 2026): the fail-closed fallback ----------------
+
+def test_an_unmatched_name_holds_a_worker_assigned_after_the_urgent_change(client, on, db):
+    """No review row of theirs exists yet: they were put on the horse's work after the change. The fallback still
+    finds the horse, because it reads the barn's urgent changes, and the hold's own settle gives them their need."""
+    change(client, "h_comet")
+    task(db, "h_comet")                                                       # assigned after the change
+    assert db[cir.REVIEWS].count_documents({"worker_id": "groom_m"}) == 0
+    held(administer(client, planned(db, name="Comett")), ["h_comet"])
+
+
+def test_a_client_id_naming_no_horse_never_skips_the_fallback(client, on, db):
+    task(db, "h_comet")
+    change(client, "h_comet")
+    held(administer(client, planned(db, name="Comett"), horse_id="h_nonexistent"), ["h_comet"])
+
+
+def test_a_note_on_a_given_dose_whose_name_matches_no_horse_is_not_held(client, on, db):
+    task(db, "h_comet")
+    given = planned(db, name="Comett")
+    assert administer(client, given).status_code == 200                       # given before any change
+    change(client, "h_comet")
+    noted = client.patch(f"{RECORDS}/{given}", headers=h("groom_m"),
+                         json={"data": {"notes": "Given with feed"}, "reason": "Add a note"})
+    assert noted.status_code == 200, noted.text                               # it points the dose at no new horse
+    moved = client.patch(f"{RECORDS}/{given}", headers=h("groom_m"),
+                         json={"data": {"horse_name": "Comet"}, "reason": "It was Comet's dose"})
+    held(moved, ["h_comet"])                                                  # renaming it onto a held horse is held
