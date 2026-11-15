@@ -24,6 +24,8 @@ Rules this module keeps:
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -298,7 +300,7 @@ def _project(session: Dict[str, Any], counts: Optional[Dict[str, int]] = None) -
                                         "created_at", "updated_at")} | {
         "segments": segments, "missing_segments": gaps, "sample_counts": counts or {},
         "corrections": list(session.get("corrections") or []), "effective": _effective_times(session),
-        "source_permissions": _permissions(session),
+        "source_permissions": _permissions(session), "confirmed_ride": session.get("confirmed_ride"),
         "basis": "observation", "proves_ride_occurred": False, "training_record_id": None}
 
 
@@ -637,6 +639,8 @@ async def read_readings(db, person, session_id: str) -> Dict[str, Any]:
 
 
 RIDE_DRAFT_LABEL = "Observation, not proof: from your own device's readings. Not a judgement about you or your ride."
+# Where a confirmed ride goes, true of the code (lead, 15 Nov 2026): the rider's own rider-health store, nowhere else.
+CONFIRMED_RIDE_LABEL = "Saved to your rider health. Only you can see it."
 
 
 async def ride_draft(db, person, session_id: str) -> Dict[str, Any]:
@@ -676,11 +680,45 @@ async def ride_draft(db, person, session_id: str) -> Dict[str, Any]:
             fields[data_type] = field(summary[data_type], segment_ids=every_segment,
                                       readings=int(counts.get(data_type) or 0),
                                       readings_cut=bool(data.get("truncated")))
-    return {"session_id": session["id"], "state": "draft", "fields": fields, "label": RIDE_DRAFT_LABEL,
+    # The version covers what the rider reads: a correction, a late reading or a permission report changes it.
+    version = hashlib.sha256(json.dumps({"updated_at": session.get("updated_at"),
+                                         "values": {k: v["value"] for k, v in fields.items()}},
+                                        sort_keys=True, default=str).encode()).hexdigest()
+    return {"session_id": session["id"], "state": "draft", "version": version,
+            "session_updated_at": session.get("updated_at"), "fields": fields, "label": RIDE_DRAFT_LABEL,
             "corrections_applied": len(session.get("corrections") or []),
             "source_permissions": session["source_permissions"]["latest"],
             "basis": "observation", "proves_ride_occurred": False, "model_used": False,
             "training_record_id": None}
+
+
+async def confirm_ride(db, person, session_id: str, *, request_id: str, version: str) -> Dict[str, Any]:
+    """The rider confirms the ride draft they read. It is kept on the session, in their rider-health store and
+    nowhere else (lead, 15 Nov 2026): the values as drafted, "confirmed by rider", who and when. It stays an
+    observation (proves_ride_occurred false) and is linked to no training record; anything leaving the private store
+    waits for the founder. ``version`` is the draft's: a correction or a late reading since then refuses, so the
+    rider confirms what they saw. Idempotent by request id; confirming again later replaces the earlier one."""
+    session = await own_session(db, person, session_id)
+    prior = session.get("confirmed_ride") or {}
+    if prior.get("request_id") == request_id:
+        if prior.get("draft_version") == version:
+            return {"confirmed_ride": prior, "label": CONFIRMED_RIDE_LABEL}  # exact replay
+        fail("rider_health_request_conflict", "This request id was used for a different confirmation.")
+    await require_consent(db, person["id"], ["workout"])
+    draft = await ride_draft(db, person, session_id)
+    if draft["version"] != version:
+        fail("rider_health_draft_changed", "The ride changed since you read it. Read the draft again.")
+    confirmed = {"request_id": request_id, "status": "confirmed_by_rider", "draft_version": version,
+                 "values": {name: f["value"] for name, f in draft["fields"].items()},
+                 "corrections_applied": draft["corrections_applied"], "basis": "observation",
+                 "proves_ride_occurred": False, "training_record_id": None,
+                 "confirmed_by_user_id": person["id"], "confirmed_at": now()}
+    result = await db[SESSIONS].update_one(
+        {"id": session_id, "user_id": person["id"], "updated_at": draft["session_updated_at"]},
+        {"$set": {"confirmed_ride": confirmed, "updated_at": now()}})
+    if result.matched_count != 1:
+        fail("rider_health_draft_changed", "The ride changed since you read it. Read the draft again.")
+    return {"confirmed_ride": confirmed, "label": CONFIRMED_RIDE_LABEL}
 
 async def delete_data(db, person, *, request_id: str, data_types: List[str]) -> Dict[str, Any]:
     """Explicit deletion. Sample types delete their samples; workout deletes

@@ -116,6 +116,11 @@ class PermissionsIn(BaseModel):
         return _iso(value)
 
 
+class ConfirmRideIn(BaseModel):
+    request_id: str = RequestId
+    version: str = Field(pattern=r"^[a-f0-9]{64}$")  # the draft's version, as read
+
+
 class DeleteIn(BaseModel):
     request_id: str = RequestId
     data_types: List[str] = Field(min_length=1, max_length=len(rh.DATA_TYPES))
@@ -234,6 +239,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # Built in code from the person's own readings; no model call (FF-48-R005, lead 15 Nov 2026).
         me = await own(user)
         return {"draft": await rh.ride_draft(db, me, session_id)}
+
+    @router.post("/sessions/{session_id}/ride-draft/confirm")
+    async def confirm_ride(session_id: str, body: ConfirmRideIn, user=Depends(get_current_user)):
+        # Kept in the rider's own rider-health store only; never a barn ride or training record (lead, 15 Nov 2026).
+        me = await person(user)
+        return await rh.confirm_ride(db, me, session_id, request_id=body.request_id, version=body.version)
 
     @router.post("/data/delete")
     async def delete(body: DeleteIn, request: Request, user=Depends(get_current_user)):

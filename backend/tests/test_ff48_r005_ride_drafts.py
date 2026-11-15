@@ -40,7 +40,8 @@ def test_switch_off_the_new_routes_answer_not_found():
             async with Harness() as h:
                 for method, path in (("POST", "/sessions/rhs_x/corrections"),
                                      ("POST", "/sessions/rhs_x/source-permissions"),
-                                     ("GET", "/sessions/rhs_x/ride-draft")):
+                                     ("GET", "/sessions/rhs_x/ride-draft"),
+                                     ("POST", "/sessions/rhs_x/ride-draft/confirm")):
                     r = await h.http.request(method, "/api/rider-health" + path, json={})
                     assert r.status_code == 404, path
                 assert await h.db.list_collection_names() == ["users"], "nothing stored with the switch off"
@@ -184,11 +185,83 @@ def test_corrections_and_permission_reports_go_with_the_export_and_the_account_d
                 await _correct(h, sid)
                 await h.http.post(f"/api/rider-health/sessions/{sid}/source-permissions",
                                   json={"reported_at": START, "statuses": {"heart_rate": "granted"}})
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                await _confirm(h, sid, version)
                 export = await rh.export_for_account(h.db, ADULT["id"])
                 [session] = export["sessions"]
                 assert len(session["corrections"]) == 1 and len(session["source_permissions"]) == 1
+                assert session["confirmed_ride"]["status"] == "confirmed_by_rider"
                 await rh.purge_for_account(h.db, ADULT["id"], at=END)
                 assert await h.db[rh.SESSIONS].count_documents({"user_id": ADULT["id"]}) == 0
+    run(go())
+
+
+def _confirm(h, sid, version, request_id="confirm_ride_0001"):
+    return h.http.post(f"/api/rider-health/sessions/{sid}/ride-draft/confirm",
+                       json={"request_id": request_id, "version": version})
+
+
+def test_the_rider_confirms_the_draft_they_read_into_their_own_rider_health_only():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                draft = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]
+                done = await _confirm(h, sid, draft["version"])
+                assert done.status_code == 200, done.text
+                body = done.json()
+                assert body["label"] == rh.CONFIRMED_RIDE_LABEL == "Saved to your rider health. Only you can see it."
+                ride = body["confirmed_ride"]
+                assert ride["status"] == "confirmed_by_rider" and ride["confirmed_by_user_id"] == ADULT["id"]
+                assert ride["values"] == {k: v["value"] for k, v in draft["fields"].items()}
+                assert ride["proves_ride_occurred"] is False and ride["training_record_id"] is None
+                assert ride["basis"] == "observation" and ride["confirmed_at"]
+                stored = await h.db[rh.SESSIONS].find_one({"id": sid}, {"_id": 0})
+                assert stored["confirmed_ride"] == ride
+                replay = await _confirm(h, sid, draft["version"])
+                assert replay.json()["confirmed_ride"] == ride, "a replay changes nothing"
+                reused = await _confirm(h, sid, "0" * 64)
+                assert reused.status_code == 409 and reused.json()["detail"]["code"] == "rider_health_request_conflict"
+                # Nothing lands anywhere a barn reads: only the rider-health collections and the people seeded.
+                names = set(await h.db.list_collection_names())
+                assert names <= {"users", rh.CONSENT_EVENTS, rh.CONSENT_STATE, rh.CONSENT_SEQ, rh.SESSIONS, rh.SAMPLES,
+                                 "audit_log"}, names
+    run(go())
+
+
+def test_a_late_reading_or_a_correction_after_reading_the_draft_refuses_the_confirmation():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                seen = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                await h.samples(sid, "segment_0002", [hr("hk_hr_late", 150, "2026-10-26T14:40:00+00:00")])
+                late = await _confirm(h, sid, seen)
+                assert late.status_code == 409 and late.json()["detail"]["code"] == "rider_health_draft_changed"
+                seen = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                await _correct(h, sid)
+                corrected = await _confirm(h, sid, seen, "confirm_ride_0002")
+                assert corrected.status_code == 409
+                assert corrected.json()["detail"]["code"] == "rider_health_draft_changed"
+                assert (await h.db[rh.SESSIONS].find_one({"id": sid}, {"_id": 0})).get("confirmed_ride") is None
+    run(go())
+
+
+def test_only_the_rider_with_ride_consent_in_force_may_confirm():
+    async def go():
+        with patch.dict("os.environ", ON):
+            async with Harness() as h:
+                sid = await _ride(h)
+                version = (await h.http.get(f"/api/rider-health/sessions/{sid}/ride-draft")).json()["draft"]["version"]
+                h.actor = {"id": "other-adult", "role": "trainer", "barn_id": "barn-r", "minor_status": "adult",
+                           "birthdate": "1985-01-01"}
+                other = await _confirm(h, sid, version)
+                assert other.status_code == 404
+                h.actor = dict(ADULT)
+                await h.grant("workout", action="revoke", version=None)
+                revoked = await _confirm(h, sid, version)
+                assert revoked.status_code == 403
+                assert (await h.db[rh.SESSIONS].find_one({"id": sid}, {"_id": 0})).get("confirmed_ride") is None
     run(go())
 
 
