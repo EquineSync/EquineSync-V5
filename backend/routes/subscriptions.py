@@ -190,8 +190,58 @@ async def _stripe_plan_in_force(db, account_id: Optional[str]) -> bool:
     # Every row: an account with a long history of ended plans must not hide the one in force (CodeRabbit, 15 Nov
     # 2026; the same fault #1466 fixed in the move).
     rows = await db.subscriptions.find({"barn_id": account_id}, {"_id": 0}).to_list(length=None)
-    return any(row.get("stripe_subscription_id") and subscription_provider(row) == "stripe" and is_active(row)
-               and normalize_plan_code(row.get("plan_tier_code")) not in paywall_gate.FREE_PLANS for row in rows)
+    return any(stripe_plan_row_in_force(row) for row in rows)
+
+
+def stripe_plan_row_in_force(row: Optional[dict]) -> bool:
+    """One stored row is a Stripe-billed paid plan in force: the question ``_stripe_plan_in_force`` asks of each of
+    an account's rows, and the one the two-plans alert asks of every row."""
+    from core import paywall_gate
+    return bool(row and row.get("stripe_subscription_id") and subscription_provider(row) == "stripe" and is_active(row)
+                and normalize_plan_code(row.get("plan_tier_code")) not in paywall_gate.FREE_PLANS)
+
+
+# Stored statuses that are plainly an end, as they are usually spelt: left out of the walk below, to read fewer.
+_PLAINLY_ENDED = ("canceled", "cancelled", "incomplete_expired")
+
+
+async def accounts_with_two_plans_in_force(db, *, limit: int = 500) -> list:
+    """Accounts with two or more Stripe-billed paid plans in force at once: both bill, and the app shows one (the
+    account points at whichever was stored last). Checkout refuses a second plan and a plan that lands expires the
+    account's other sessions, but two sessions paid within seconds still store two plans (the lead's money review of
+    #1514, 15 Nov 2026). Nothing is cancelled here or anywhere automatically: support decides (founder's 21g).
+
+    Read from the rows as they are, by the question checkout asks of each, not from a mark written when the second
+    plan was stored: two events handled in the same instant each see no plan in force, so a mark would miss the
+    very case, and plans stored before this was written carry none. Oldest first by when the second plan was
+    stored; ``limit`` accounts at most. One row of another shape (an import, a hand edit) is passed over, never
+    raised on: the admin alerts read every row through this."""
+    by_account: dict = {}
+    cursor = db.subscriptions.find(
+        {"status": {"$nin": list(_PLAINLY_ENDED)}},
+        {"_id": 1, "barn_id": 1, "status": 1, "plan_tier_code": 1, "billing_provider": 1, "stripe_subscription_id": 1,
+         "stripe_customer_id": 1, "store": 1, "created_at": 1},
+    ).sort("created_at", 1)
+    read = 0
+    async for row in cursor:
+        read += 1
+        if read > 100_000:     # a bound on the walk itself, many times every plan there is
+            break
+        try:
+            counts = isinstance(row.get("barn_id"), str) and bool(row["barn_id"]) and stripe_plan_row_in_force(row)
+        except Exception:
+            counts = False
+        if counts:
+            by_account.setdefault(row["barn_id"], []).append(row)
+    found = []
+    for account_id, rows in by_account.items():
+        if len(rows) < 2:
+            continue
+        stamps = sorted(str(row.get("created_at") or "") for row in rows)
+        found.append({"account_id": account_id, "count": len(rows), "row_ids": [row["_id"] for row in rows],
+                      "since": stamps[1] or None, "latest": stamps[-1] or None})
+    found.sort(key=lambda item: item["since"] or "")
+    return found[:limit]
 
 
 async def _tiers_a_plan_in_force_refuses(db, user: dict, known: Optional[dict] = None) -> list:

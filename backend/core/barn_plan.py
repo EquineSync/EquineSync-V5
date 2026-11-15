@@ -76,6 +76,11 @@ LEFT_FIELD = "plan_move_left"          # a stored field's name: renaming it woul
 # read fewer; it walks the other marked rows oldest first, ``left_now`` judges each as it is read, and it stops once
 # 500 are listed.
 LEFT_NEVER_LISTED = ("canceled", "cancelled", "incomplete_expired")
+# The statuses the alert lists: a plan in force, which bills (or will, at the end of its trial). The mark is written
+# for every status a move would move (``MOVES``), but a plan still incomplete, unpaid or paused bills nothing, and
+# the alert's words say the buyer may be paying (the lead's money review, 15 Nov 2026). It is judged as the row is
+# read, so such a plan is listed from the moment it comes into force.
+LEFT_LISTED = frozenset({"trialing", "active", "past_due"})
 LEFT_ALERT_KEYS = {
     "barn_already_has_a_plan": "barn_plan_left_barn_has_plan",
     "workspace_points_elsewhere": "barn_plan_left_account_holds_another",
@@ -277,7 +282,7 @@ def left_now(sub: Dict[str, Any]) -> bool:
         return False
     if not isinstance(tier, str) or not (status is None or isinstance(status, str)):
         return False
-    return tier.strip().lower() in BARN_TIERS and normalize_subscription_status(status) in MOVES
+    return tier.strip().lower() in BARN_TIERS and normalize_subscription_status(status) in LEFT_LISTED
 
 
 async def _leave(db, outcome: Dict[str, Any], sub: Dict[str, Any], name: str, reason: str, barn_id: str, session) -> None:
