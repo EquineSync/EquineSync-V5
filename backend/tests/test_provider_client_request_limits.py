@@ -357,6 +357,9 @@ def test_editor_replayed_under_another_barn_writes_its_own_request(monkeypatch):
         assert emails == {first.json()["result"]["id"]: "first@example.com", again.json()["result"]["id"]: "second@example.com"}
         person = await db.outbound_invite_limits.find_one({"_id": "person:" + actor["id"]})
         assert len(person["hits"]) == 2   # each request counted once
+        lost = await lose_receipt(c, db, actor, ADAPTER, "create", "replayed")   # barn B's, lost
+        assert lost.status_code == 200 and lost.json()["state"] == "completed", lost.text
+        assert lost.json()["result"]["id"] == again.json()["result"]["id"]
     scenario(run)
 
 

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from core.editor_commands import identity, version
 from core.provider_editor_commands import command_id
-from core.tenancy import resolve_barn_id
 from test_input_recovery import encrypted
 from test_private_attachments_custody import scenario, setup_file
 from test_provider_editor_recovery import command, lose_receipt, world
@@ -58,12 +57,15 @@ def test_the_id_carries_the_resolved_barn_and_no_other_id_is_built_by_hand():
     b = {"id": "p1", "barn_id": "barn-b"}
     assert command_id(a, "provider_reminder_editor", "req-001") == version(["p1", "barn-a", "provider_reminder_editor", "req-001"])
     assert command_id(a, "provider_reminder_editor", "req-001") != command_id(b, "provider_reminder_editor", "req-001")
-    assert command_id({"id": "p1"}, "provider_reminder_editor", "req-001") == command_id(
-        {"id": "p1", "barn_id": resolve_barn_id({"id": "p1"})}, "provider_reminder_editor", "req-001")   # no barn: primary
+    assert command_id({"id": "p1"}, "provider_reminder_editor", "req-001") == version(
+        ["p1", "primary", "provider_reminder_editor", "req-001"])   # no barn: the primary barn
     import inspect
     from core import provider_editor_commands as module
     source = inspect.getsource(module)
-    assert source.count("version([") == 1, "every provider editor id comes from command_id"
+    # command_id builds every id; _pre_barn_id only reads rows written before ids carried the barn.
+    assert source.count("version([") == 2, "every provider editor id comes from command_id"
+    assert "return version([user['id'],resolve_barn_id(user),adapter,request_id])" in source
+    assert "return version([user['id'],adapter,request_id])" in source
 
 
 # ---- care reminders ---------------------------------------------------------------------------------------------------
@@ -158,7 +160,7 @@ def test_document_same_barn_replay_returns_the_stored_receipt_and_writes_once(mo
         ids = [r["id"] async for r in db.provider_documents.find({}, {"_id": 0, "id": 1})]
         assert ids == [command_id(actor, "provider_document_editor", "doc-001")] == [first.json()["result"]["id"]]
         item = await db.private_recovery_attachments.find_one({"attachment_id": data["private_attachment_id"]})
-        assert [d["target_id"] for d in item["dependencies"] if d["kind"] == "provider_document"] == ids   # bound once
+        assert [d["target_id"] for d in item["dependencies"] if d["kind"] == "provider_document"] == ids   # bound to it
     scenario(run)
 
 
@@ -187,6 +189,9 @@ def test_document_cross_barn_replay_uploads_its_own_file_and_never_answers_uploa
         assert [d["target_id"] for d in item["dependencies"] if d["kind"] == "provider_document"] == [second_id]
         first_row = await db.provider_documents.find_one({"id": first_id})
         assert first_row["title"] == "Trim notes"   # the earlier document is untouched
+        lost = await lose_receipt(c, db, actor, "provider_document_editor", "attach", "doc-001")   # barn B's, lost
+        assert lost.status_code == 200 and lost.json()["state"] == "completed", lost.text
+        assert lost.json()["result"] == {"id": second_id, "status": "uploaded"}
     scenario(run)
 
 
@@ -204,5 +209,89 @@ def test_client_request_same_barn_replay_returns_the_stored_receipt_writes_once_
         assert ids == [command_id(actor, "provider_client_editor", "pcr-001")] == [first.json()["result"]["id"]]
         person = await db.outbound_invite_limits.find_one({"_id": "person:" + actor["id"]})
         assert len(person["hits"]) == 1   # one mail counted
+    scenario(run)
+
+
+# ---- a receipt pending across the change (the lead, 15 Nov 2026: option b) ------------------------------------------
+
+WRITES = {   # adapter: (action, collection, how a command is sent)
+    "provider_reminder_editor": ("create", "provider_care_schedules"),
+    "provider_message_editor": ("send", "messages"),
+    "provider_document_editor": ("attach", "provider_documents"),
+    "provider_client_editor": ("create", "provider_client_requests"),
+}
+
+
+async def _send(c, adapter, request, n=0):
+    if adapter == "provider_reminder_editor":
+        return await command(c, adapter, "create", {**SCHEDULE, "kind": ("farrier", "dental")[n]}, request)
+    if adapter == "provider_message_editor":
+        return await command(c, adapter, "send", {**MESSAGE, "subject": ("Trim", "Shoes")[n]}, request)
+    if adapter == "provider_document_editor":
+        return await command(c, adapter, "attach", await _document_data(c, ("Trim notes", "Shoeing notes")[n]), request)
+    return await command(c, adapter, "create", {"email": ("a@example.com", "b@example.com")[n], "message": ""}, request)
+
+
+async def _as_before_the_change(db, actor, adapter, request):
+    """Rewrite the row this command wrote to the id it would have had before ids carried the barn, and the receipt to
+    pending: a command whose response was lost just before the change."""
+    action, collection = WRITES[adapter]
+    new_id = command_id(actor, adapter, request)
+    old_id = version([actor["id"], adapter, request])
+    row = await db[collection].find_one({"id": new_id})
+    await db[collection].delete_one({"id": new_id})
+    if row.get("_id") == new_id:
+        row["_id"] = old_id
+    else:
+        row.pop("_id", None)
+    await db[collection].insert_one({**row, "id": old_id})
+    await db.registered_editor_command_receipts.update_one(identity(actor, adapter, action, request),
+                                                           {"$set": {"state": "pending"}, "$unset": {"result": ""}})
+    return old_id
+
+
+def _each_editor(fn):
+    import pytest
+    return pytest.mark.parametrize("adapter", list(WRITES))(fn)
+
+
+@_each_editor
+def test_a_receipt_pending_across_the_change_still_completes_with_the_row_written_under_the_old_id(monkeypatch,
+                                                                                                  adapter):
+    """Without this, the receipt would never reconcile, its form would stay held, and the held input could not be
+    discarded ("A submitted action has an unresolved outcome. Reconcile it before deleting this draft.")."""
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        sent = await _send(c, adapter, "old-request")
+        assert sent.status_code == 200 and sent.json()["state"] == "completed", sent.text
+        old_id = await _as_before_the_change(db, actor, adapter, "old-request")
+        checked = await c.get(f"/api/editor-commands/{adapter}/{WRITES[adapter][0]}/old-request")
+        assert checked.status_code == 200 and checked.json()["state"] == "completed", checked.text
+        assert checked.json()["result"]["id"] == old_id
+        assert (await _receipt(db, actor, adapter, WRITES[adapter][0], "old-request"))["state"] == "completed"
+    scenario(run)
+
+
+@_each_editor
+def test_an_old_id_row_is_not_used_when_the_request_id_was_also_claimed_under_another_barn(monkeypatch, adapter):
+    """Two barns' receipts for one request id, and a row under the old id: it could be either barn's, so a pending
+    receipt stays held instead of completing as the other barn's record."""
+    async def run(c, db, actor):
+        await world(c, db, actor, monkeypatch)
+        sent = await _send(c, adapter, "two-barns")
+        assert sent.status_code == 200 and sent.json()["state"] == "completed", sent.text
+        old_id = await _as_before_the_change(db, actor, adapter, "two-barns")
+        await db.registered_editor_command_receipts.update_one(identity(actor, adapter, WRITES[adapter][0], "two-barns"),
+                                                               {"$set": {"state": "completed", "result": {"id": old_id}}})
+        actor["barn_id"] = "another-barn"
+        key = identity(actor, adapter, WRITES[adapter][0], "two-barns")
+        await db.registered_editor_command_receipts.insert_one({**key, "context": {"subject_id": "provider-dashboard",
+                                                                "source_version": "everyday-editor:v1",
+                                                                "adapter": adapter},
+                                                                "fingerprint": "x", "base_version": "new",
+                                                                "state": "pending", "started_at": "2026-11-15T00:00:00+00:00"})
+        checked = await c.get(f"/api/editor-commands/{adapter}/{WRITES[adapter][0]}/two-barns")
+        assert checked.status_code == 200 and checked.json()["state"] != "completed", checked.text
+        assert (await db.registered_editor_command_receipts.find_one(key))["state"] == "pending"
     scenario(run)
 
