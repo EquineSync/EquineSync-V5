@@ -67,7 +67,7 @@ Stop before merge or release if:
 - A gated or pending state does not identify the review/dependency boundary.
 - A new registry row lacks owner, status, user-facing promise, evidence path, and next action.
 
-Note, 2026-11-15: for public marketing copy the founder superseded the second rule above (answer 21e); see the note under Public Capability Contract in `TW9_BUSINESS_MARKETING_PORTABILITY_GATE.md`. It still binds every statement inside the signed-in product.
+Note, 2026-11-15: public marketing copy is written against the build plan (the founder's direction of 2026-11-11, confirmed for the TW-9 gate on 2026-11-15). For that copy, the second stop rule above and the fourth copy rule ("Do not say a provider integration ... is live") are read as the note under Public Capability Contract in `TW9_BUSINESS_MARKETING_PORTABILITY_GATE.md` describes. Both still bind every statement inside the signed-in product.
 
 ## Accepted TW-0/TW-1 Deliverables
 

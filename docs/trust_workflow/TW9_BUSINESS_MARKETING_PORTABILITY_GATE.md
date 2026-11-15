@@ -65,13 +65,13 @@ Superseded for public marketing copy on 2026-11-15 by the founder (answer 21e: "
 The limit on that answer, as the merge-queue lead proposed it with the question:
 
 - Wording inside the signed-in product stays true of what is switched on today. The answer covers marketing copy only.
-- Compliance claims stay out of all copy: "certified" remains forbidden.
+- "certified" remains forbidden.
 
 Not changed by the answer, because each rests on something else:
 
-- Marketing copy may not contradict the build plan itself. A horse's transfer is a reviewed, managed process there, not an automatic one, so the last stop rule's point stands on those terms.
+- Marketing copy may not contradict the build plan itself. A horse's transfer is a reviewed, managed process in the product (`backend/routes/horse_transfers.py`: the owner approves, the barn approves when the barn changes, the new owner accepts), not an automatic one. So the last stop rule still bars copy that implies a transfer is automatic; its "before a later gate" condition is lifted for marketing copy with the rest.
 - Demonstrations stay synthetic and labelled, and a testimonial needs a recorded permission (FF-45-R004, FF-45-R005).
-- The tests keep their lists of "... is live" phrases. Those lists also scan files inside the product, where they still apply.
+- This change leaves the tests' lists of "... is live" phrases as they were. The list in `backend/tests/test_trust_workflow_tw9.py` scans six files together, three of them inside the product (the readiness panel, Subscription & Billing, the reports page), where it still applies. The list in `backend/tests/test_landing_horse_passport_copy.py` scans only the public landing files, so it rests on nothing but the August rule; it is kept for now as a guard on that exact wording, and whether it goes is the merge-queue lead's to say.
 
 ## Stop Rules
 
