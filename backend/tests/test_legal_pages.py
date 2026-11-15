@@ -107,7 +107,7 @@ def test_privacy_policy_answers_the_store_forms_and_keeps_the_carrier_language()
         # minors
         "does not knowingly create an account for a child under 13", "guardian-only messaging under 13, guardian copy from 13 to 17",
         # retention and deletion
-        "Backups of our database are kept for up to a year", "daily copies for 7 days, weekly copies for 4 weeks, monthly copies for 12 months and one yearly copy", "(the photo's stored image file is not yet deleted)", "unless a legal hold covers it", "the deletion then waits until the hold is lifted", "Crash reports in Sentry are kept for 90 days",
+        "Backups of our database are kept for up to a year", "daily copies for 7 days, weekly copies for 4 weeks, monthly copies for 12 months and one yearly copy", "(the photo's stored image file is not yet deleted)", "When you ask to delete your account, unless a legal hold covers it, your name", "the deletion then waits until the hold is lifted", "Crash reports in Sentry are kept for 90 days",
         "10. Deleting your account", "Settings, Your data, Delete account", "acknowledge deletion requests within 5 business days",
         # rights, security, transfers
         "data portability", "encrypted in transit", "processed in the United States",
