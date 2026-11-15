@@ -140,6 +140,17 @@ export const STATUS_TONE = {
   paused: "neutral",
 };
 
+// What the page says where the plan grid was, while a paid Stripe plan is in force. ONE sentence, the same one the
+// server answers a refused checkout with (routes/subscriptions.py, PLAN_IN_FORCE): a backend test holds the two
+// equal, so it is changed in both or the suite fails. It says only what is true of today's code (lead, 14 Nov 2026):
+// whether Stripe's portal offers a change of plan is a Dashboard setting nobody has confirmed, so a change of plan
+// goes to support. When that setting is confirmed, this sentence and the server's change together.
+// It names this page by its title (Subscription; "the Billing page" is /billing), and stays true where no Manage in
+// Stripe button is shown (the native app; an account that lost its pointer to the plan).
+export const PLAN_IN_FORCE_NOTE = "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the Subscription page. If that button is not shown, or to change to a different plan, contact support@equine-sync.com.";
+// The address in it, so the page can make it a link without a second copy of the sentence.
+export const SUPPORT_EMAIL = "support@equine-sync.com";
+
 // Statuses where the user should see a "Resume membership" CTA. Mirrors the
 // 15.B webhook lifecycle states that take a barn off paid access.
 export const RESUMABLE_STATUSES = new Set([

@@ -29,7 +29,12 @@ from core import audit
 from core import billing_workspace
 from core import subscription_payment_ledger as ledger
 from core.account_lifecycle import (
+    DELETION_HELD_AUDIT_ACTION,
     DELETION_PREVIEW,
+    REASON_DELETION_UNAVAILABLE,
+    AccountDeletionHeld,
+    HoldsUnreadable,
+    deletion_holds,
     can_still_charge,
     REASON_FACILITY_PLAN_PAYER,
     REASON_STORE_SUBSCRIPTION_ACK,
@@ -116,6 +121,21 @@ DELETION_NOT_FINISHED_MESSAGE = ("We could not finish deleting your account, so 
                                  "minutes, or email support@equine-sync.com.")
 
 
+# 21f (founder, 14 Nov 2026: "21f hold blocks"; lead's words, 15 Nov): an active legal hold covering what the deletion
+# would change stops it (core.account_lifecycle.deletion_holds). The same words for a hold on the person or on a barn;
+# they never mention a hold. The holds are read before anything else is (Stripe included) and again just before the
+# deletion's first write.
+HELD_MESSAGE = "Your account can't be deleted right now. Please contact support."
+HELD_OTHER_MESSAGE = "This account can't be deleted right now. Please contact support."
+# Only when a hold appears between the first read and the deletion's own, after a plan was already cancelled.
+HELD_AFTER_CANCEL_MESSAGE = ("Your plan was cancelled, with no refund, but your account can't be deleted right now. "
+                             "Please contact support.")
+HOLDS_UNREAD_MESSAGE = ("We could not check your account just now, so it was not deleted and nothing was changed. "
+                        "Please try again in a few minutes.")
+HOLDS_UNREAD_OTHER_MESSAGE = "We could not check this account just now, so it was not deleted. Please try again in a few minutes."
+HOLDS_UNREAD_CHECK_MESSAGE = "We could not check your account just now. Please try again in a few minutes."
+
+
 class StripeReadFailed(Exception):
     """Stripe could not answer now (timeout, rate limit, authentication), so whether a plan can still charge is unknown;
     the person may try again later."""
@@ -185,6 +205,29 @@ async def _is_active_guardian_of(db, guardian_user_id: str, target_user: Dict[st
 
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["account"])
+
+    async def _record_held(target_id: str, *, actor: Dict[str, Any], request: Request, hold_ids, **extra) -> None:
+        """21f: support is told which holds stopped a deletion. Filed under the platform audit barn with no actor, so it
+        is absent from every barn's audit log and exports, and from both people's own data download (export_user_data
+        reads only rows the person is the actor of). Who asked is in the metadata, which no export carries."""
+        await audit.record(
+            action=DELETION_HELD_AUDIT_ACTION, barn_id=audit.PLATFORM_AUDIT_BARN_ID, request=request,
+            resource_type="user", resource_id=target_id, outcome="denied",
+            metadata={"reason": "legal_hold", "hold_ids": list(hold_ids), "initiated_by": actor.get("id"), **extra},
+        )
+
+    async def _refuse_if_held(target: Dict[str, Any], *, actor: Dict[str, Any], request: Request, own: bool) -> None:
+        """21f: refuse before anything is read or written when an active legal hold covers what this deletion would
+        change. A holds read that fails refuses too (503): nothing is deleted on a guess."""
+        try:
+            held = await deletion_holds(db, target)
+        except HoldsUnreadable:
+            raise HTTPException(503, HOLDS_UNREAD_MESSAGE if own else HOLDS_UNREAD_OTHER_MESSAGE) from None
+        if held:
+            await _record_held(target["id"], actor=actor, request=request,
+                               hold_ids=AccountDeletionHeld(held).hold_ids, route="self" if own else "other")
+            raise HTTPException(409, {"code": REASON_DELETION_UNAVAILABLE,
+                                      "message": HELD_MESSAGE if own else HELD_OTHER_MESSAGE})
 
     def _judged(obj: Any) -> Dict[str, Any]:
         """A Stripe subscription in the shape can_still_charge reads, from Stripe's own fields. A cancel_at date counts
@@ -516,6 +559,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def deletion_check(user=Depends(get_current_user)):
         """What deleting this account would do, read before the person confirms: whether it may be deleted at all,
         the card plans it would cancel, and the store subscriptions that keep charging."""
+        # 21f: a held account reads as blocked before the person types anything, in the same words as the refusal.
+        try:
+            held = await deletion_holds(db, user)
+        except HoldsUnreadable:
+            raise HTTPException(503, HOLDS_UNREAD_CHECK_MESSAGE) from None
+        if held:
+            # The same keys as every other reply (review of #1492), from the local rows: Stripe is not read for it.
+            local = await deletion_billing_state(db, user)
+            return {"decision": "block", "reason_code": REASON_DELETION_UNAVAILABLE, "message": HELD_MESSAGE,
+                    **local["summary"]}
         gate = await deletion_gate(db, user)
         try:
             billing = await _billing_from_stripe(user)
@@ -557,6 +610,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         body: AccountDeleteBody, request: Request, user=Depends(get_current_user)
     ):
         _require_confirm(body)
+        # 21f: first, before the gate's other reasons and before Stripe is read or any plan is touched.
+        await _refuse_if_held(user, actor=user, request=request, own=True)
         gate = await deletion_gate(db, user)
         if gate["decision"] != "allow":
             await audit.record(
@@ -670,7 +725,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             )
         except HTTPException:
             raise   # a cancel's own refusal, which already says which plans were cancelled
-        except Exception:
+        except AccountDeletionHeld as held:
+            # 21f: a hold placed after the first read, found by the deletion's own read before its first write.
+            await _record_held(user["id"], actor=user, request=request, hold_ids=held.hold_ids, route="self",
+                               plans_cancelled=len(ours), pending_invoice_items_waived=_waived_record())
+            raise HTTPException(409, {"code": REASON_DELETION_UNAVAILABLE,
+                                      "message": HELD_AFTER_CANCEL_MESSAGE if ours else HELD_MESSAGE,
+                                      "plans_cancelled": len(ours)}) from None
+        except Exception as exc:
+            if isinstance(exc, HoldsUnreadable) and not ours and not waived:
+                raise HTTPException(503, HOLDS_UNREAD_MESSAGE) from None
             if deleted or (not ours and not waived):
                 raise   # nothing changed at Stripe, or the account is already deleted (never reported as not deleted)
             # A plan cancelled or a fee waived at Stripe cannot be undone; say so, record what was waived, and let a
@@ -708,6 +772,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # capability, same gate every other admin-only route in this
             # codebase uses.
             require(user, "barn:manage")
+
+        # 21f: after the caller is known to act for this account (so nobody else learns anything), before Stripe.
+        await _refuse_if_held(target, actor=user, request=request, own=False)
 
         # Another person never cancels this account's card plan: while it can still charge, the account is not deleted.
         # Nor is it deleted while it pays through a store that keeps renewing: only the holder can cancel there.
@@ -754,7 +821,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             )
             raise HTTPException(409, {"code": gate["reason_code"], "message": gate["message"]})
 
-        result = await anonymize_and_deactivate_user(db, target, performed_by=user, reason=body.reason)
+        try:
+            result = await anonymize_and_deactivate_user(db, target, performed_by=user, reason=body.reason)
+        except AccountDeletionHeld as held:
+            await _record_held(target_user_id, actor=user, request=request, hold_ids=held.hold_ids, route="other")
+            raise HTTPException(409, {"code": REASON_DELETION_UNAVAILABLE, "message": HELD_OTHER_MESSAGE}) from None
+        except HoldsUnreadable:
+            raise HTTPException(503, HOLDS_UNREAD_OTHER_MESSAGE) from None
         await revoke_all_user_refresh_tokens(db, target_user_id)
         await audit.record(
             action="account.deletion_completed",
