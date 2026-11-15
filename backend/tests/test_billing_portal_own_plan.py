@@ -676,6 +676,32 @@ def test_a_plan_on_their_own_account_with_no_owner_recorded_is_shown_but_not_ope
     _scenario(check, monkeypatch)
 
 
+def test_a_held_account_is_sold_nothing_whichever_barn_it_stands_in(monkeypatch):
+    """Review of #1463 (lead, 14 Nov 2026). Whether an account is held is judged from the role it signed up in.
+    core.active_barn puts a request in another barn with the role held THERE and keeps ``home_role``. A marketplace
+    sign-up in a reviewed role whose record carries no review status is held (a damaged record is never an
+    approval, core.auth.pending_account_blocked); standing in a facility as a horse owner it was read as a horse
+    owner, so it was not held, and it was sold a plan."""
+    from core.auth import PENDING_REFUSAL
+    provider, tier = PEOPLE["solo provider"]
+    damaged = {**_chose_at_sign_up(provider, tier), "signup_source": "marketplace"}
+    assert "role_status" not in damaged and damaged["role"] == "service_provider"
+
+    async def check(w):
+        at_home, asked = await _checkout_as(w, damaged, tier)
+        assert at_home.status_code == 403 and at_home.json()["detail"] == PENDING_REFUSAL and asked == []
+        await w.db.account_memberships.insert_one({
+            "id": f"am_{damaged['id']}", "user_id": damaged["id"], "barn_id": FACILITY, "role": "horse_owner",
+            "account_type": "facility", "membership_status": "active", "role_status": "active"})
+        standing = dict(damaged)
+        await active_barn.apply_active_barn(w.db, standing, FACILITY)
+        assert (standing["role"], standing["home_role"], standing["barn_id"]) == ("horse_owner", "service_provider", FACILITY)
+        refused, asked = await _checkout_as(w, standing, "individual_owner")   # a plan the role held there may buy
+        assert refused.status_code == 403 and refused.json()["detail"] == PENDING_REFUSAL and asked == [], refused.text
+        assert (await w.me(standing)).json()["account"].get("awaiting_review") is True
+    _scenario(check, monkeypatch)
+
+
 def test_the_no_age_rule_follows_the_persons_own_role_not_the_one_held_in_the_barn_they_stand_in(monkeypatch):
     """core.active_barn puts the request in another barn with the role held there and keeps home_role. An owner with no
     age fields is an adult wherever they stand; a rider with none is not served by standing somewhere as an owner."""
