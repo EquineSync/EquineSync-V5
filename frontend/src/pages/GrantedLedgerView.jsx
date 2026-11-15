@@ -50,7 +50,14 @@ const describe = (value) => {
 // Provider visit notes are part of a share only when the horse's owner (or a minor owner's guardian) gives it
 // (the founder, 31 Oct 2026; the lead, 15 Nov 2026). The server marks the section owner_only on every other share.
 const OWNER_ONLY = "Not included: only a share from the horse's owner (or a minor owner's guardian) includes provider visit notes.";
-const NOTES_PREVIEW_WITHHELD = "This share also includes the provider visit notes, which only the horse's owner (or a minor owner's guardian) can preview.";
+// A preview that leaves the notes out says the recipient sees them, in the tense the share's state needs.
+const NOTES_PREVIEW_WITHHELD = {
+  now: { banner: "This share also includes the provider visit notes", section: "sees them" },
+  ended: { banner: "It also showed the provider visit notes", section: "saw them" },
+  later: { banner: "They'll also see the provider visit notes", section: "will see them" },
+};
+const withheldCopy = (state) => NOTES_PREVIEW_WITHHELD[
+  ["revoked", "expired"].includes(state) ? "ended" : ["pending", "not_listed"].includes(state) ? "later" : "now"];
 const SHARE_STATE_COPY = {
   revoked: "This share has ended, so the person you shared it with no longer sees it. This is what it showed.",
   expired: "This share has expired, so the person you shared it with no longer sees it. This is what it showed.",
@@ -133,7 +140,7 @@ export default function GrantedLedgerView() {
         {view?.preview && (
           <p className="text-[13px] text-equine-inkMuted" data-testid="ledger-view-preview">
             {SHARE_STATE_COPY[view.share_state] || "This is what the person you shared it with sees."}
-            {view.preview_notes_withheld && ` ${NOTES_PREVIEW_WITHHELD}`}
+            {view.preview_notes_withheld && ` ${withheldCopy(view.share_state).banner}, which only the horse's owner (or a minor owner's guardian) can preview.`}
           </p>
         )}
         {view?.generated_at && <p className="text-[13px] text-equine-inkMuted">As of {fmtDate(view.generated_at)}</p>}
@@ -163,7 +170,8 @@ export default function GrantedLedgerView() {
             {Array.isArray(rows) && rows.length ? <ul>{rows.map((row, i) => <Row key={row?.id || i} row={row} />)}</ul>
               : section?.owner_only ? (
                 <p className="text-[13px] text-equine-inkMuted" data-testid={`${testidOf(label)}-owner-only`}>
-                  {view?.preview_notes_withheld ? "Not shown in your preview. The person you shared it with sees them." : OWNER_ONLY}
+                  {view?.preview_notes_withheld
+                    ? `Not shown in your preview. The person you shared it with ${withheldCopy(view.share_state).section}.` : OWNER_ONLY}
                 </p>
               ) : NONE}
             {section?.truncated && (

@@ -3,10 +3,11 @@
 The founder, 31 Oct 2026: provider notes "should stay guarded and only be shared at owner's approval". A share (the
 FD-27 granted view, core/horse_ledger_grants.compose_granted_view) is issued by the owner side, the assigned trainer or
 the barn's admin or manager; only the owner side's is the owner's approval. So the view carries the horse's provider
-visit notes only when the share's issuer acts as the owner now (leasee_grants.owner_standing: an owner or co-owner, a
-person on an owner record, or a known minor owner's guardian through a link with GUARDIAN_GRANT_AUTHORITY_SCOPE).
-Decided at read time, failing closed. A withheld section reads exactly as one with nothing recorded. EquineSync
-support's every-barn view, the provider's own reads and a successor provider's are unchanged.
+visit notes only when the share's issuer decides as the owner now (horse_ledger_grants.decides_as_owner: an owner or
+co-owner, a person on an owner record, or a known minor owner's guardian through a link with
+GUARDIAN_GRANT_AUTHORITY_SCOPE; never someone the owner removed). Decided at read time, failing closed. A withheld
+section is empty and marked owner_only, on every such share whether or not notes exist. EquineSync support's every-barn
+view, a provider's own notes and a successor provider's are unchanged.
 
 Real Mongo through the app's test database; the dormancy suite's barn, people and minor owner."""
 from __future__ import annotations
@@ -83,6 +84,19 @@ def test_a_share_the_owner_side_did_not_issue_carries_no_provider_notes(isolated
     assert view["sections"]["provider_visit_notes"] == EMPTY   # empty, and marked as the owner's to share
 
 
+def test_the_owner_only_marker_is_the_same_whether_or_not_notes_exist(isolated_app_database):
+    """A horse with no provider notes: a trainer's share reads exactly as one on a horse with notes (EMPTY, marked), and
+    the owner's carries no marker, so the marker says nothing about whether any note exists."""
+    db = isolated_app_database
+    _world(db)
+    db.horses.insert_one({"id": "nf-h-none", "barn_id": dorm.BARN, "name": "Quiet", "owner_id": dorm.OWNER,
+                          "trainer_id": TRAINER})
+    assert _view(db, "nf-h-none", TRAINER)["sections"]["provider_visit_notes"] == EMPTY
+    assert _view(db, "do-h1", TRAINER)["sections"]["provider_visit_notes"] == EMPTY
+    assert _view(db, "nf-h-none", dorm.OWNER)["sections"]["provider_visit_notes"] == {"shown": 0, "truncated": False,
+                                                                                      "cap": 100}
+
+
 @pytest.mark.parametrize("issuer", [dorm.KID, dorm.PAYER])
 def test_someone_who_reads_as_the_owner_side_but_does_not_act_carries_none(isolated_app_database, issuer):
     """A known minor owner who issued the share themselves (do-g3 in the seed), and an adult with only a paying-account
@@ -155,8 +169,7 @@ def _review(db, issuer):
 
 
 @pytest.mark.parametrize("issuer, shown", [(dorm.OWNER, ["note-do-h1"]), (TRAINER, [])])
-def test_the_review_shows_what_the_issued_share_will_and_its_version_is_hashed_over_it(isolated_app_database,
-                                                                                       issuer, shown):
+def test_the_review_shows_the_notes_the_issued_share_will(isolated_app_database, issuer, shown):
     """Review (FF-07-R003, "the exact projection"): the reviewer is the issuer, so the owner reviews the notes the
     recipient will read, and a trainer's review shows none, as their share will."""
     db = isolated_app_database

@@ -150,14 +150,17 @@ NESTED_REDACTIONS: Dict[str, Dict[str, tuple]] = {
     "owner_identity": {"emergency_vet_authorization": ("updated_by_name", "updated_by_user_id", "set_as")},
 }
 
-# What can never be withheld from a granted view (FD-27 no-hide rule). These
+# What no issuer can redact from a granted view (FD-27 no-hide rule). These
 # names are the sections of ``compose_granted_view``; a redaction request that
-# names any of them, or anything outside ``REDACTIONS``, is refused.
+# names any of them, or anything outside ``REDACTIONS``, is refused. Provider
+# visit notes are the exception to "always part of": a share carries them only
+# when the owner side issued it (the founder, 31 Oct 2026; share_carries_provider_notes).
 MATERIAL_RECORDS = ("care_profile", "health", "farrier_history", "provider_visit_notes", "daily_checks",
                     "alerts", "equipment", "service_providers", "injuries", "vet_records", "medications")
 NO_HIDE_RULE = ("Information material to a buyer, lessee, or trainer cannot be hidden: care, farrier, vet, "
                 "injury, daily-check, and alert records are always part of a granted view. Only owner identity, "
-                "billing identity, and emergency contacts may be redacted.")
+                "billing identity, and emergency contacts may be redacted. Provider visit notes are included only "
+                "in a share from the horse's owner (or a minor owner's guardian).")
 
 # --- custodian removal ----------------------------------------------------------------------
 

@@ -71,6 +71,21 @@ test("a share that isn't the owner's says its provider notes aren't included, no
   expect(screen.getByTestId("ledger-view-notice")).toHaveTextContent("Nothing else is hidden in this share.");
 });
 
+test.each([
+  ["revoked", "It also showed the provider visit notes", "The person you shared it with saw them."],
+  ["expired", "It also showed the provider visit notes", "The person you shared it with saw them."],
+  ["pending", "They'll also see the provider visit notes", "The person you shared it with will see them."],
+  ["not_listed", "They'll also see the provider visit notes", "The person you shared it with will see them."],
+])("a preview that withholds the notes speaks in the share's tense (%s)", async (state, banner, section) => {
+  api.get.mockResolvedValue({ data: { ...VIEW, preview: true, preview_notes_withheld: true, share_state: state,
+    provider_visit_notes: [],
+    sections: { ...VIEW.sections, provider_visit_notes: { shown: 0, truncated: false, cap: 100, owner_only: true } } } });
+  mount();
+  expect(await screen.findByTestId("ledger-view-preview")).toHaveTextContent(banner);
+  expect(screen.getByTestId("ledger-view-preview")).not.toHaveTextContent("This share also includes");
+  expect(screen.getByTestId("ledger-view-provider-visit-notes-owner-only")).toHaveTextContent(section);
+});
+
 test("a preview that withholds the notes says so in the section", async () => {
   api.get.mockResolvedValue({ data: { ...VIEW, preview: true, preview_notes_withheld: true, provider_visit_notes: [],
     sections: { ...VIEW.sections, provider_visit_notes: { shown: 0, truncated: false, cap: 100, owner_only: true } } } });
