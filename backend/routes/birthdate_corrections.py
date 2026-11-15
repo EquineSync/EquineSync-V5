@@ -49,7 +49,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, "A barn record holds this person's age. Correct it on the rider's record (the barn, "
                                      "or support for a change the barn may not make).")
         change = corrections.plan(target, birthdate=body.birthdate, reason=body.reason, evidence_note=body.evidence_note)
-        guardians_before = await corrections.guardians_who_may_be_told(db, target)
+        guardians_before = None
         # The intent row (old and new date, who, why, any evidence) is required before anything changes; the
         # outcome row follows (refused if the account changed meanwhile).
         async with audit.required_action(
@@ -63,6 +63,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not await corrections.apply(db, target, change):
                 act.external_started_at = None   # matched nothing, so nothing was written: a plain refusal
                 raise HTTPException(409, "The date on this account changed meanwhile. Read it again and retry.")
+            # The guardians who stand just after the write and before the coming-of-age step (the lead's review of
+            # #1512): one whose link lapsed during the correction is not told; one this correction's own coming of
+            # age releases is (their access ends). A failed read tells none of them.
+            try:
+                guardians_before = await corrections.guardians_who_may_be_told(db, target)
+            except Exception:
+                guardians_before = []
+                act.note(guardians_unread=True)
             # Lead, 9 Nov 2026: a correction to 18 or over does what an 18th birthday would (guardian access ends,
             # or continues on its existing rule). A correction to a minor needs nothing more: minor routing (C47) and,
             # with its switch on, the under-13 lock read the new age on the next request.
@@ -97,12 +105,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if rider.get("student_profile_id") else None
         change = rider_ages.support_plan(rider, before, birthdate=body.birthdate, reason=body.reason,
                                          evidence_note=body.evidence_note, profile=profile)
-        guardians_before = await rider_ages.guardians_for_rider(db, rider)
+        guardians_mid = None
         async with audit.required_action(
                 action=rider_ages.SUPPORT_AUDIT_ACTION, user=user, request=request, resource_type="rider",
                 resource_id=rider_id,
                 metadata={"barn_id": rider.get("barn_id"), "old_age": rider.get("age"),
-                          "old_birthdate": rider.get("birthdate"), "old_minor_status": change["old_band"],
+                          "old_birthdate": rider.get("birthdate"),
+                          # A first recording had no band of its own; the linked records' band is kept apart.
+                          "old_minor_status": None if change["first_recording"] else change["old_band"],
+                          "linked_minor_status": change["old_band"] if change["first_recording"] else None,
                           "profile_id": (change["profile"] or {}).get("id"),
                           "old_profile_birthdate": (change["profile"] or {}).get("old_birthdate"),
                           "old_profile_minor_status": (change["profile"] or {}).get("old_minor_status"),
@@ -114,6 +125,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not await rider_ages.apply_support(db, rider, change):
                 act.external_started_at = None   # matched nothing, so nothing was written: a plain refusal
                 raise HTTPException(409, "This rider's record changed meanwhile. Read it again and retry.")
+            after_row = {**rider, **change["update"]}
+            try:   # the guardians just after the write, before the coming-of-age step (as on the account route)
+                guardians_mid = await rider_ages.guardians_for_rider(db, after_row)
+            except Exception:
+                guardians_mid = None   # told nobody from this read; the counts row says failed
+            came_of_age = []
+            if change["to_adult"] and change["profile"]:
+                # What an 18th birthday does, for the profile this correction moved (the lead's review of #1512).
+                came_of_age = await corrections.come_of_age_profiles(db, [change["profile"]["id"]])
+                act.note(adulthood=[{k: v for k, v in row.items() if k != "outcome"} for row in came_of_age])
+                if any(row.get("error") for row in came_of_age):
+                    act.outcome_override = "uncertain"   # the date is written; the adulthood step did not complete
             try:   # read after the write: a failure here must not make the committed correction read uncertain
                 disagree = await rider_ages.records_that_disagree(db, {**rider, **change["update"]},
                                                                   change["minor_status"])
@@ -122,14 +145,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 logging.getLogger(__name__).exception("linked records of rider %s not read after a correction", rider_id)
                 disagree = None
             act.note(linked_records_disagree=disagree)
+        # Unread (None): the cautious words, never "now recorded as" (the lead's review of #1512).
         notice = await rider_ages.tell_after_support(db, rider, change, before=before,
-                                                     guardians_before=guardians_before, corrected_by=user,
-                                                     disagree=bool(disagree))
+                                                     guardians_before=guardians_mid, corrected_by=user,
+                                                     disagree=disagree is None or bool(disagree))
         from core import hlc_notices
         from core.minor_communication import _RIDER_USER_FIELDS
         await hlc_notices.an_age_was_recorded(db, user_ids=[rider.get(field) for field in _RIDER_USER_FIELDS])
         return {"ok": True, "rider_id": rider_id, "birthdate": change["update"]["birthdate"],
                 "minor_status": change["minor_status"], "notified": notice["told"],
-                "profile_corrected": bool(change["profile"]), "linked_records_disagree": disagree or []}
+                "profile_corrected": bool(change["profile"]), "linked_records_disagree": disagree,
+                "adulthood": came_of_age}
 
     return router

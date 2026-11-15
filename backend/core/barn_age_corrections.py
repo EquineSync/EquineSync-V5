@@ -96,6 +96,7 @@ class Before(NamedTuple):
     band: str
     birthdate: Optional[str]
     first_recording: bool
+    dated: bool = False   # some linked record holds a readable date (even one that doesn't give the band)
 
 
 def _readable(value: Any) -> Optional[date]:
@@ -125,14 +126,15 @@ async def before_for(db, rider: Dict[str, Any], *, today: Optional[date] = None)
         # a guardian link standing for a linked profile makes the rider a minor here (13-17: the looser minor band, so
         # the barn still records a true age; moving them to adult is support's, with evidence).
         if await a_guardian_stands_for(db, profile_ids):
-            return Before(MINOR_STATUS_MINOR_13_TO_17, None, first)
-        return Before(MINOR_STATUS_UNKNOWN, None, first)
+            return Before(MINOR_STATUS_MINOR_13_TO_17, None, first, False)
+        return Before(MINOR_STATUS_UNKNOWN, None, first, False)
     band = min((b for b, _ in known), key=_RANK.get)
     # Only a date that itself gives the band (as the row's own path): a record stored stricter than its date (under 13
     # with a date 13 years ago) has a boundary already past, which would let a date a day from the line through.
     dates = [_readable(d) for b, d in known
              if b == band and _readable(d) and minor_status_from_birthdate(d, as_of=today) == band]
-    return Before(band, max(dates).isoformat() if dates else None, first)
+    return Before(band, max(dates).isoformat() if dates else None, first,
+                  any(_readable(d) for _, d in known))
 
 
 def record_band(record: Optional[Dict[str, Any]], *, today: Optional[date] = None) -> str:
@@ -217,8 +219,13 @@ def refuse_support_only(before: Before, *, new_status: str, new_age: Any, new_bi
         boundary = _plus_years(born, years)
         if boundary <= _plus_years(today, 1):
             old_born = _readable(before.birthdate)
-            if old_born is None or boundary < _plus_years(old_born, years):
-                raise HTTPException(403, SUPPORT_ONLY)   # sooner than the old date's: a minor made older, near the line
+            if old_born is not None:
+                if boundary < _plus_years(old_born, years):
+                    raise HTTPException(403, SUPPORT_ONLY)   # sooner than the old date's: a minor made older
+            elif not (before.first_recording and not before.dated):
+                # No old date: refused, except on a first recording no linked record dates (the lead's review of
+                # #1512): nothing was set to move, so a true 17-and-a-half year old's first date is recorded.
+                raise HTTPException(403, SUPPORT_ONLY)
     elif new_age is not None and int(new_age) >= years - 1 and not before.first_recording:
         raise HTTPException(403, SUPPORT_ONLY)   # an age alone can't place the birthday: it may be within the year
 
@@ -316,7 +323,8 @@ def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reaso
         if p_band in _RANK and (before.band not in _RANK or _RANK[p_band] < _RANK[before.band]):
             p_date = profile.get("birthdate") if _readable(profile.get("birthdate")) and \
                 minor_status_from_birthdate(profile.get("birthdate"), as_of=today) == p_band else None
-            before = Before(p_band, p_date, before.first_recording)
+            before = Before(p_band, p_date, before.first_recording,
+                            before.dated or bool(_readable(profile.get("birthdate"))))
     try:
         refuse_support_only(before, new_status=status, new_age=None, new_birthdate=raw, today=today)
         loosens = False
@@ -330,8 +338,12 @@ def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reaso
         update["account_user_id"] = None   # a minor is reached through a verified guardian, as the barn's route does
     profile_change = None
     if with_profile:
-        p_set: Dict[str, Any] = {"birthdate": raw, "minor_status": status, SUPPORT_SET_FIELD: raw,
-                                 "updated_at": datetime.now(timezone.utc).isoformat()}
+        to_adult_profile = is_minor(before.band) and status == MINOR_STATUS_ADULT
+        # Moved to adult: the profile's band is left for the coming-of-age step (core.birthdate_corrections.come_of_age,
+        # run by the route), which honours a guardian's choice to continue (FF-04-R013), as the account route does.
+        p_set: Dict[str, Any] = {"birthdate": raw, SUPPORT_SET_FIELD: raw,
+                                 "updated_at": datetime.now(timezone.utc).isoformat(),
+                                 **({} if to_adult_profile else {"minor_status": status})}
         p_unset: Dict[str, Any] = {}
         if status == MINOR_STATUS_UNDER_13:
             p_set[AGE_BASIS_FIELD] = AGE_BASIS_BIRTHDATE   # as support's account route writes an under-13 date
@@ -342,7 +354,9 @@ def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reaso
         profile_change = {"id": profile["id"], "guard": guard, "ops": {"$set": p_set, **({"$unset": p_unset} if p_unset else {})},
                           "old_birthdate": profile.get("birthdate"), "old_minor_status": record_band(profile, today=today)}
     return {"update": update, "minor_status": status, "reason": cleaned, "evidence_note": evidence or None,
-            "loosens": loosens, "old_band": before.band, "profile": profile_change}
+            "loosens": loosens, "old_band": before.band, "profile": profile_change,
+            "first_recording": before.first_recording,
+            "to_adult": is_minor(before.band) and status == MINOR_STATUS_ADULT}
 
 
 class _Changed(Exception):
@@ -377,18 +391,20 @@ async def apply_support(db, rider: Dict[str, Any], change: Dict[str, Any]) -> bo
 
 
 async def records_that_disagree(db, rider_after: Dict[str, Any], new_status: str) -> List[Dict[str, Any]]:
-    """The linked records (profiles and accounts) that, read now, hold a band other than the new one: the age readers
-    keep the stricter, so guardian access follows them, not this correction. Kinds and ids only."""
+    """The linked records (profiles and accounts) that, read now, hold a STRICTER band than the new one: the age readers
+    keep the stricter, so guardian access follows them, not this correction (a looser one changes nothing: the
+    correction's band applies). Kinds and ids only."""
     out: List[Dict[str, Any]] = []
+    new = normalize_minor_status(new_status)
     for kind, record in await linked_records(db, rider_after):
         band = record_band(record)
-        if band in _RANK and band != normalize_minor_status(new_status):
+        if band in _RANK and new in _RANK and _RANK[band] < _RANK[new]:
             out.append({"kind": kind, "id": record.get("id"), "minor_status": band})
     return out
 
 
 async def tell_after_support(db, rider: Dict[str, Any], change: Dict[str, Any], *, before: Before,
-                             guardians_before: List[str], corrected_by: Dict[str, Any],
+                             guardians_before: Optional[List[str]], corrected_by: Dict[str, Any],
                              disagree: bool = False) -> Dict[str, Any]:
     """When the rider is a minor before or after: every guardian who may be told, before or after the change, gets one
     notice (no link, the new band, never the old date). A counts-only audit row records it; a failed guardian read is
@@ -397,7 +413,8 @@ async def tell_after_support(db, rider: Dict[str, Any], change: Dict[str, Any], 
     after_row = {**rider, **change["update"]}
     if not (is_minor(before.band) or is_minor(change.get("old_band")) or is_minor(change["minor_status"])):
         return {"guardians": 0, "told": 0}
-    told, failed, after = 0, False, []
+    told, failed, after = 0, guardians_before is None, []
+    guardians_before = guardians_before or []   # None: the read just after the write failed (told nobody from it)
     try:
         after = await guardians_for_rider(db, after_row)
     except Exception:   # the guardians read before the change are still told
@@ -417,7 +434,8 @@ async def tell_after_support(db, rider: Dict[str, Any], change: Dict[str, Any], 
         guardians = []
     try:
         told = await tell_guardians(db, after_row, guardians, new_status=change["minor_status"],
-                                    corrected_by=corrected_by, by_support=True, disagree=disagree)
+                                    corrected_by=corrected_by, by_support=True, disagree=disagree,
+                                    to_adult=bool(change.get("to_adult")))
     except Exception:
         failed = True
         logger.exception("support's rider age correction: guardians of %s not told", rider.get("id"))
@@ -463,7 +481,8 @@ async def guardians_for_rider(db, rider: Dict[str, Any]) -> List[str]:
 
 
 async def tell_guardians(db, rider: Dict[str, Any], guardian_ids: List[str], *, new_status: str,
-                         corrected_by: Dict[str, Any], by_support: bool = False, disagree: bool = False) -> int:
+                         corrected_by: Dict[str, Any], by_support: bool = False, disagree: bool = False,
+                         to_adult: bool = False) -> int:
     """One in-app notice per guardian (an adult told about their ward), with no link, naming the barn and the new band.
     Best effort: a failed write is logged, never raised (the correction already stands)."""
     from core import in_app_notices
@@ -481,10 +500,15 @@ async def tell_guardians(db, rider: Dict[str, Any], guardian_ids: List[str], *, 
     if by_support and disagree:
         # Lead's review: true when another record the age readers consult still holds a different age.
         summary = (f"EquineSync support corrected the date of birth on {name}'s rider record at {barn_name}. Another "
-                   f"record still holds a different date, so guardian access hasn't changed yet.")
+                   f"record still holds a different age, so guardian access hasn't changed yet.")
+    elif band and to_adult:
+        from core import adulthood
+        # As support's account route says it (lead's review of #1512): the coming-of-age step ran for the profile.
+        summary += (f" {name} is now recorded as 18 or over, so your guardian access ends as it does at 18"
+                    + (", unless you chose to continue for billing or horse care." if adulthood.enabled() else "."))
     elif band:
         summary += f" {name} is now recorded as {band}."
-    if by_support and not disagree:
+    if by_support:
         summary += f" If this is wrong, contact {SUPPORT}."
     told = 0
     action = SUPPORT_AUDIT_ACTION if by_support else AUDIT_ACTION

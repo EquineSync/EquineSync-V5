@@ -84,8 +84,15 @@ async def refuse_linked_caller(db, caller: Dict[str, Any], profile_ids: List[str
     if await db[GUARDIAN_LINK_COLLECTION].find_one({"student_profile_id": {"$in": profile_ids}, "guardian_user_id": uid},
                                                    {"_id": 1}):
         raise HTTPException(403, "Another member of EquineSync support corrects the age of someone you are a guardian of.")
-    if await db[STUDENT_PROFILE_COLLECTION].find_one(
-            {"id": {"$in": profile_ids}, "$or": [{field: uid} for field in _STUDENT_USER_FIELDS]}, {"_id": 1}):
+    email = str(caller.get("email") or "").strip().lower()
+    if email and await db.invites.find_one({"email": email, "role": "parent", "status": "pending",
+                                            "intended_student_profile_ids": {"$in": profile_ids}}, {"_id": 1}):
+        # A pending guardian invite (routes/student_guardians.py, GUARDIAN_INVITE_ROLE): about to be their guardian.
+        raise HTTPException(403, "Another member of EquineSync support corrects the age of someone you are a guardian of.")
+    own = await db.users.find_one({"id": uid}, {"_id": 0, "student_profile_id": 1}) or {}
+    if str(own.get("student_profile_id") or caller.get("student_profile_id") or "") in profile_ids or \
+            await db[STUDENT_PROFILE_COLLECTION].find_one(
+                {"id": {"$in": profile_ids}, "$or": [{field: uid} for field in _STUDENT_USER_FIELDS]}, {"_id": 1}):
         raise HTTPException(403, "Another member of EquineSync support corrects your own date of birth.")
 
 
@@ -199,6 +206,15 @@ async def come_of_age(db, target: Dict[str, Any], *, today=None) -> List[Dict[st
     except Exception as exc:   # noted (uncertain) like a profile's failure; the notices still go out
         logger.exception("linked profiles for %s could not be read after a birthdate correction", target.get("id"))
         return [{"student_profile_id": None, "error": type(exc).__name__}]
+    done += await come_of_age_profiles(db, profile_ids, today=today)
+    return [row for row in done if row]
+
+
+async def come_of_age_profiles(db, profile_ids: List[str], *, today=None) -> List[Dict[str, Any]]:
+    """come_of_age for these profiles (also support's rider-record route, for the profile it corrects)."""
+    from core import minor_safety
+    today = today or minor_safety._today_utc()
+    done: List[Dict[str, Any]] = []
     for profile_id in profile_ids:
         try:
             done.append(await _come_of_age_one(db, profile_id, today=today))

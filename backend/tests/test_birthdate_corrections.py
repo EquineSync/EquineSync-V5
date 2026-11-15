@@ -503,8 +503,9 @@ def test_an_unknown_age_moved_to_adult_needs_the_evidence_note(on):
     run_db(check)
 
 
-def test_a_guardian_withheld_during_the_correction_is_not_told_and_a_before_only_one_still_is(on, monkeypatch):
-    """CodeRabbit on #1512, the account route: those read before the change are checked again for withholding."""
+def test_a_guardian_withheld_or_whose_link_lapsed_during_the_correction_is_not_told(on, monkeypatch):
+    """CodeRabbit and the lead's review of #1512, the account route: the guardians read just after the write, checked
+    again for withholding: par-1 (withheld meanwhile) and par-3 (link lapsed meanwhile) are not told."""
     from core import birthdate_corrections as core_corrections
     real = core_corrections.apply
 
@@ -523,7 +524,7 @@ def test_a_guardian_withheld_during_the_correction_is_not_told_and_a_before_only
         resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
         assert resp.status_code == 200, resp.text
         told = {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)}
-        assert told == {"kid-1", "par-3"}
+        assert told == {"kid-1"}
     run_db(check)
 
 

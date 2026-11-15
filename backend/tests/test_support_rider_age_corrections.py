@@ -241,8 +241,8 @@ def test_each_guardian_who_may_be_told_is_told_with_no_link_and_never_the_old_da
         [n] = await db.notifications.find({}, {"_id": 0}).to_list(10)
         assert n["user_id"] == "par-1" and n["event_type"] == rider_ages.SUPPORT_AUDIT_ACTION
         assert n["summary"] == ("EquineSync support corrected the age on Sam Rider's rider record at Synthetic Barn. "
-                                "Sam Rider is now recorded as 18 or over. If this is wrong, contact "
-                                "support@equine-sync.com.")
+                                "Sam Rider is now recorded as 18 or over, so your guardian access ends as it does at "
+                                "18. If this is wrong, contact support@equine-sync.com.")
         assert _born(15) not in n["summary"] and not any(k in n for k in ("url", "link", "href"))
         counts = next(meta for action, meta in audit_rows if action == rider_ages.SUPPORT_AUDIT_ACTION + ".notice")
         assert counts == {"guardians": 1, "told": 1}
@@ -344,8 +344,8 @@ def test_when_another_record_still_disagrees_the_notice_says_so(audit_rows):
                                                            "minor_status": "minor_13_to_17"}]
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
         assert n["summary"] == ("EquineSync support corrected the date of birth on Sam Rider's rider record at Synthetic "
-                                "Barn. Another record still holds a different date, so guardian access hasn't changed "
-                                "yet.")
+                                "Barn. Another record still holds a different age, so guardian access hasn't changed "
+                                "yet. If this is wrong, contact support@equine-sync.com.")
     run_db(check)
 
 
@@ -403,7 +403,9 @@ def test_an_unknown_age_with_a_standing_guardian_is_a_minor_here(audit_rows):
         r = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON})
         assert (r.status_code, r.json()["detail"]) == (422, rider_ages.EVIDENCE_MISSING)
         ok = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
-        assert ok.status_code == 200 and _intent(audit_rows)["old_minor_status"] == "minor_13_to_17", ok.text
+        intent = _intent(audit_rows)
+        assert ok.status_code == 200 and (intent["old_minor_status"], intent["linked_minor_status"]) == (
+            None, "minor_13_to_17"), ok.text   # a first recording: no band of its own
         assert await db.notifications.count_documents({"user_id": "par-1"}) == 1
     run_db(check)
 
@@ -479,9 +481,9 @@ def test_the_intent_keeps_the_old_age_and_whether_the_payer_was_unlinked(audit_r
     run_db(check)
 
 
-def test_a_guardian_withheld_during_the_correction_is_not_told_and_a_before_only_one_still_is(monkeypatch):
-    """CodeRabbit on #1512: those read before the change are checked again for withholding before the notice. A report
-    opened meanwhile about par-1 withholds them; par-2, whose link lapsed meanwhile but who is not withheld, is told."""
+def test_a_guardian_withheld_or_whose_link_lapsed_during_the_correction_is_not_told(monkeypatch):
+    """CodeRabbit and the lead's review of #1512: the guardians are read just after the write, then checked again for
+    withholding. A report opened meanwhile about par-1 withholds them; par-2's link lapsed meanwhile: neither is told."""
     real = rider_ages.apply_support
 
     async def meanwhile(db_, rider, change):
@@ -497,8 +499,7 @@ def test_a_guardian_withheld_during_the_correction_is_not_told_and_a_before_only
                                    "account_status": "active"})
         await db.guardian_links.insert_one(_link("gl-2", "par-2"))
         assert (await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})).status_code == 200
-        told = {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)}
-        assert told == {"par-2"}
+        assert await db.notifications.count_documents({}) == 0
     run_db(check)
 
 
@@ -535,4 +536,88 @@ def test_a_rider_row_recorded_adult_whose_profile_is_a_minor_needs_the_evidence_
         assert ok.status_code == 200, ok.text
         intent = _intent(audit_rows)
         assert (intent["old_minor_status"], intent["loosens"]) == ("minor_13_to_17", True)
+    run_db(check)
+
+
+
+def test_a_correction_to_adult_does_what_an_18th_birthday_does_for_the_profile(audit_rows):
+    """The lead's review of #1512: the profile's band is left for the coming-of-age step, which runs inside the
+    correction (switch off here: the profile reads adult and its guardians' active links end, as at 18), is noted, and
+    the guardian is told their access ends."""
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200, resp.text
+        [step] = resp.json()["adulthood"]
+        assert step["student_profile_id"] == "stu-1" and "error" not in step
+        prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
+        assert (prof["minor_status"], prof["minor_status_source"]) == ("adult", "birthdate_correction")
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] != "active"
+        outcome = [meta for action, meta in audit_rows
+                   if action == rider_ages.SUPPORT_AUDIT_ACTION and meta.get("phase") == "outcome"]
+        assert outcome and outcome[0].get("adulthood") == [{k: v for k, v in step.items() if k != "outcome"}]
+        [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
+        assert "so your guardian access ends as it does at 18." in n["summary"]
+    run_db(check)
+
+
+def test_a_looser_linked_record_is_no_disagreement(audit_rows):
+    """The lead's review of #1512: adult to 15 while the rider's account still says adult. The stricter band (the
+    correction's) applies, so the notice says it is now recorded, not that guardian access hasn't changed."""
+    async def check(db):
+        await _seed(db, years=30)
+        await db.users.insert_one({"id": "kid-1", "role": "rider", "barn_id": "barn-1", "full_name": "Sam Rider",
+                                   "birthdate": _born(30), "minor_status": "adult", "account_status": "active"})
+        await db.riders.update_one({"id": "rider-1"}, {"$set": {"user_id": "kid-1"}})
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(15), "reason": REASON})
+        assert resp.status_code == 200 and resp.json()["linked_records_disagree"] == [], resp.text
+        [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
+        assert "is now recorded as 13 to 17" in n["summary"]
+    run_db(check)
+
+
+def test_if_the_linked_records_cannot_be_read_after_the_write_the_words_stay_cautious(monkeypatch):
+    async def broken(db_, rider_after, new_status):
+        raise RuntimeError("synthetic linked-record read failure")
+    monkeypatch.setattr(rider_ages, "records_that_disagree", broken)
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})
+        assert resp.status_code == 200 and resp.json()["linked_records_disagree"] is None, resp.text
+        [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
+        assert "guardian access hasn't changed yet" in n["summary"] and "now recorded as" not in n["summary"]
+    run_db(check)
+
+
+def test_a_first_recording_no_linked_record_dates_is_not_refused_near_the_line(audit_rows):
+    """The lead's review of #1512: nothing was set, so a true 17-and-a-half year old's first date is recorded (a minor
+    by a standing guardian, so the band before is 13-17, but no record holds a date to move)."""
+    async def check(db):
+        await _seed(db)
+        await db.riders.update_one({"id": "rider-1"}, {"$unset": {"birthdate": "", "minor_status": ""}})
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$unset": {"birthdate": ""}})
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(17, 182), "reason": REASON})
+        assert resp.status_code == 200, resp.text
+        intent = _intent(audit_rows)
+        assert (intent["old_minor_status"], intent["linked_minor_status"], intent["loosens"]) == (
+            None, "minor_13_to_17", False)
+    run_db(check)
+
+
+@pytest.mark.parametrize("link", ["pending invite", "own profile"])
+def test_support_never_corrects_someone_it_is_about_to_guard_or_is(link):
+    async def check(db):
+        await _seed(db)
+        if link == "pending invite":
+            await db.invites.insert_one({"id": "inv-1", "email": "pa1@example.test", "role": "parent", "status": "pending",
+                                         "intended_student_profile_ids": ["stu-1"]})
+            caller = {**PA, "email": "PA1@example.test"}
+        else:
+            await db.users.insert_one({"id": "pa-1", "role": "admin", "platform_role": "platform_admin",
+                                       "barn_id": "platform", "student_profile_id": "stu-1", "account_status": "active"})
+            caller = PA
+        resp = await _call(db, caller, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 403 and resp.json()["detail"].startswith("Another member of EquineSync support corrects")
+        assert (await _row(db))["birthdate"] == _born(15)
     run_db(check)
