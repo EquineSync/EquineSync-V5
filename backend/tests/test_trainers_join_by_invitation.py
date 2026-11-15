@@ -99,7 +99,7 @@ def test_approving_through_the_screen_a_request_made_as_a_rider_by_someone_now_a
 
 
 @pytest.mark.requires_mongo
-def test_approving_through_the_screen_a_request_from_someone_now_a_groom_uses_words_that_name_no_account_kind(_require_mongo):
+def test_approving_through_the_screen_a_request_from_someone_now_a_groom_uses_words_that_name_nothing_of_them(_require_mongo):
     """Lead, 15 Nov 2026: refused before the receipt is claimed, in the barn's words for a person who is neither a
     trainer nor a role that may ask."""
     async def check(db):
@@ -115,4 +115,31 @@ def test_approving_through_the_screen_a_request_from_someone_now_a_groom_uses_wo
             status, body = await _receipt(c, "barn_join_review", "approve")
             assert status == 404, (status, body)
         assert (await db.barn_join_requests.find_one({"id": "bjr_groom"}))["status"] == "pending"
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_approving_through_the_screen_a_request_from_someone_who_has_since_joined_a_barn_is_refused_before_the_claim(
+        _require_mongo):
+    """Review of #1479: a rider whose request was left pending after they joined a barn another way (an owner-record
+    link, a horse move, another barn's invitation) used to show Approve and fail after the claim, leaving the form
+    stuck. Now refused before the receipt is claimed, in words that name nothing about their account."""
+    async def check(db):
+        await _seed(db)
+        await db.users.insert_one({"id": "rider_moved", "role": "rider", "email": "moved@example.com",
+                                   "full_name": "Moved Rider", "barn_id": "elsewhere", "workspace": bj.WORKSPACE_BARN})
+        await db.barn_join_requests.insert_one({"id": "bjr_moved", "barn_id": "source", "user_id": "rider_moved",
+                                                 "role": "rider", "status": "pending", "created_at": "2026-11-10T00:00:00+00:00"})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app(db, "manager")), base_url="http://test") as c:
+            listed = await c.get("/barn-join-requests")
+            assert listed.status_code == 200, listed.text
+            [row] = listed.json()["pending"]
+            assert (row["approvable"], row["not_approvable_note"]) == (False, bj.APPROVE_REFUSED_OTHER)
+            response, _ = await command(c, "barn_join_review", "approve", "bjr_moved", {"confirmed": True})
+            assert (response.status_code, response.json()["detail"]) == (409, {
+                "code": "editor_command_rejected", "message": bj.APPROVE_REFUSED_OTHER})
+            status, body = await _receipt(c, "barn_join_review", "approve")
+            assert status == 404, (status, body)                     # no receipt at all: refused before the claim
+        assert (await db.barn_join_requests.find_one({"id": "bjr_moved"}))["status"] == "pending"
+        assert (await db.users.find_one({"id": "rider_moved"}))["barn_id"] == "elsewhere"
     run_db(check)

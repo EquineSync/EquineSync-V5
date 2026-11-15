@@ -64,7 +64,7 @@ export default function BarnAccess() {
   return (
     <div data-testid="barn-access-page">
       <PageHeader eyebrow="Your barn" title={access.barn ? access.barn.name : "Create a barn or join one"}
-        subtitle={access.barn ? "This account belongs to this barn." : "Your account is on its own until you create a barn or a barn accepts your request to join. Nothing you enter is visible to anyone else in the meantime."} />
+        subtitle={access.barn ? "This account belongs to this barn." : "Your account is on its own until you create a barn or join one. Nothing you enter is visible to anyone else in the meantime."} />
 
       <CareEditorStatus editor={editor} />
       {creationReceipts.length>0 && <Card><h3>Facility creation activity</h3>{creationReceipts.map(receipt=><p key={receipt.request_id}>{receipt.state==="completed" ? "Creation confirmed. The original private input remains retained." : "Creation outcome is awaiting confirmation; do not create another facility."}</p>)}{access.barn&&creationReceipts.some(receipt=>receipt.state==="completed")&&<button type="button" className="btn-primary" onClick={()=>navigate(SETUP_ROUTE)}>Continue facility setup</button>}</Card>}

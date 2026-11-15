@@ -70,9 +70,8 @@ def register_barn(router,db,get_current_user,namespace):
             if name=='barn_join' and action=='request' and barn_scope_role(actual) not in bj.JOINABLE_ROLES:raise HTTPException(403,"This kind of account joins a barn by the barn's own invitation")
             if name=='barn_join_review' and action=='approve':
                 pending=await db.barn_join_requests.find_one({'id':context.get('subject_id'),'barn_id':user.get('barn_id'),'status':'pending'},{'_id':0,'role':1,'user_id':1})
-                asker=await db.users.find_one({'id':(pending or {}).get('user_id')},{'_id':0,'id':1,'role':1}) if pending else None
-                current=barn_scope_role(asker) if asker else None
-                if pending and not bj._may_approve(pending,current):raise HTTPException(409,bj.approve_refusal(pending,current))
+                asker=await db.users.find_one({'id':(pending or {}).get('user_id')},{'_id':0,'id':1,'role':1,'workspace':1}) if pending else None
+                if pending and not bj._may_approve(pending,asker):raise HTTPException(409,bj.approve_refusal(pending,asker))
         async def execute(body,request,user,context,base,request_id,callback=callback,model=model,name=name,action=action):
             actual=await db.users.find_one({'id':user['id']},{'_id':0}) or user
             token=CURRENT.set(request_id)

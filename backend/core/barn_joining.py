@@ -43,11 +43,11 @@ INVITED_SINCE_21N = frozenset({"trainer"})
 # The words for a person who joins only by invitation, and for a barn shown an old request it can no longer approve.
 JOIN_BY_INVITATION = "Barns add trainers by invitation. Ask the barn to invite you by email."
 APPROVE_REFUSED = "Barns add trainers by invitation. Invite this trainer by email instead."
-# Lead, 15 Nov 2026: the barn's words when the person is now neither a trainer nor a role that may ask (a groom, say).
-# They never say what kind of account it is.
-APPROVE_REFUSED_OTHER = "This person's account can't join by request. Invite them by email instead."
+# Lead, 15 Nov 2026 (after review of #1479): for anyone else the words name nothing about the person's account, so the
+# barn never learns how they stand elsewhere.
+APPROVE_REFUSED_OTHER = "This request can no longer be approved. Invite them by email instead."
 OLD_REQUEST = "This barn can no longer approve a trainer's request. Ask them to invite you by email."
-# Lead, 15 Nov 2026: the person's own words when they are not a trainer now.
+# Lead, 15 Nov 2026: the person's own words in the same case.
 OLD_REQUEST_OTHER = "This barn can no longer approve this request. Ask them to invite you by email."
 CREATOR_ROLES = frozenset({"barn_owner", "trainer", "horse_owner"})
 FACILITY_TYPES = ("boarding", "training", "lesson", "private", "breeding", "rehab", "show")
@@ -188,7 +188,7 @@ async def my_access(db, user: Dict[str, Any]) -> Dict[str, Any]:
     private = in_private_workspace(user)
     role = barn_scope.role_of(user)
     barn = None if private else await db.barns.find_one({"id": user.get("barn_id")}, {"_id": 0})
-    mine = [_with_approvable(r, own_request_note(r, role), role) for r in await db[COLLECTION].find({"user_id": user["id"]}, {"_id": 0, "requester_email": 0}).sort("created_at", -1).to_list(50)]
+    mine = [_with_approvable(r, own_request_note(r, user), user) for r in await db[COLLECTION].find({"user_id": user["id"]}, {"_id": 0, "requester_email": 0}).sort("created_at", -1).to_list(50)]
     return {
         "workspace": WORKSPACE_PRIVATE if private else WORKSPACE_BARN,
         "barn": _barn_card(barn) if barn else None,
@@ -203,32 +203,38 @@ async def my_access(db, user: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _may_approve(row: Dict[str, Any], current_role: Optional[str]) -> bool:
-    """A request may be approved only while BOTH the role it was made with and the person's role now may still ask:
-    a rider who asked and has since become a trainer elsewhere joins by invitation too (review of #1479)."""
-    return row.get("role") in JOINABLE_ROLES and (current_role is None or current_role in JOINABLE_ROLES)
+def _may_approve(row: Dict[str, Any], asker: Optional[Dict[str, Any]]) -> bool:
+    """A request may be approved only while the role it was made with and the person's role now may both still ask
+    (a rider who asked and has since become a trainer elsewhere joins by invitation too), and while the person is still
+    in their private workspace: one who has since joined a barn another way (an owner-record link, a horse move,
+    another barn's invitation) would otherwise fail after the claim (reviews of #1479). With no account to read, only
+    the request's role is judged; decide refuses after the claim as before."""
+    if row.get("role") not in JOINABLE_ROLES:
+        return False
+    return asker is None or (barn_scope.role_of(asker) in JOINABLE_ROLES and in_private_workspace(asker))
 
 
-def _is_trainer_now(row: Dict[str, Any], current_role: Optional[str]) -> bool:
-    """The one rule for which words a request that can no longer be approved gets: the trainer words while the person
-    is a trainer now (or, with no account to read, asked as one); otherwise words that name no kind of account."""
-    return (current_role if current_role is not None else row.get("role")) in INVITED_SINCE_21N
+def _trainer_words(row: Dict[str, Any], asker: Optional[Dict[str, Any]]) -> bool:
+    """The one rule for the words a request that can no longer be approved gets: the trainer words when the request's
+    role or the person's role now is one 21n took off (INVITED_SINCE_21N); otherwise words that name nothing about the
+    person's account (lead, 15 Nov 2026)."""
+    return row.get("role") in INVITED_SINCE_21N or (asker is not None and barn_scope.role_of(asker) in INVITED_SINCE_21N)
 
 
-def approve_refusal(row: Dict[str, Any], current_role: Optional[str]) -> str:
+def approve_refusal(row: Dict[str, Any], asker: Optional[Dict[str, Any]]) -> str:
     """The barn's words for a request it can no longer approve."""
-    return APPROVE_REFUSED if _is_trainer_now(row, current_role) else APPROVE_REFUSED_OTHER
+    return APPROVE_REFUSED if _trainer_words(row, asker) else APPROVE_REFUSED_OTHER
 
 
-def own_request_note(row: Dict[str, Any], current_role: Optional[str]) -> str:
+def own_request_note(row: Dict[str, Any], asker: Optional[Dict[str, Any]]) -> str:
     """The person's own words for their request the barn can no longer approve."""
-    return OLD_REQUEST if _is_trainer_now(row, current_role) else OLD_REQUEST_OTHER
+    return OLD_REQUEST if _trainer_words(row, asker) else OLD_REQUEST_OTHER
 
 
-def _with_approvable(row: Dict[str, Any], note: str, current_role: Optional[str] = None) -> Dict[str, Any]:
+def _with_approvable(row: Dict[str, Any], note: str, asker: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """A request as a screen shows it: whether the barn may still approve it, and, when not, the words for whoever
     reads it. A request is never rewritten."""
-    approvable = _may_approve(row, current_role)
+    approvable = _may_approve(row, asker)
     return {**row, "approvable": approvable, **({} if approvable else {"not_approvable_note": note})}
 
 
@@ -236,8 +242,8 @@ async def list_for_barn(db, user: Dict[str, Any]) -> Dict[str, Any]:
     barn_scope.require_barn_management(user)
     found = await db[COLLECTION].find({"barn_id": user.get("barn_id")}, {"_id": 0}).sort("created_at", -1).to_list(200)
     asking = sorted({r.get("user_id") for r in found if r.get("status") == "pending" and r.get("user_id")})
-    roles = {u["id"]: barn_scope.role_of(u) for u in await db.users.find({"id": {"$in": asking}}, {"_id": 0, "id": 1, "role": 1}).to_list(None)} if asking else {}
-    rows = [_with_approvable(r, approve_refusal(r, roles.get(r.get("user_id"))), roles.get(r.get("user_id")))
+    askers = {u["id"]: u for u in await db.users.find({"id": {"$in": asking}}, {"_id": 0, "id": 1, "role": 1, "workspace": 1}).to_list(None)} if asking else {}
+    rows = [_with_approvable(r, approve_refusal(r, askers.get(r.get("user_id"))), askers.get(r.get("user_id")))
             for r in found]
     return {"pending": [r for r in rows if r.get("status") == "pending"],
             "answered": [r for r in rows if r.get("status") != "pending"][:50]}
@@ -250,13 +256,13 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, approve: bool, re
         raise HTTPException(404, "Request not found")
     if row.get("status") != "pending":
         raise HTTPException(409, "This request has already been answered")
-    # Before anything is claimed (lead, 15 Nov 2026): a request from a role that may no longer ask, a trainer's, made
-    # before 21n, cannot be approved. Decline and the person's own withdraw still work.
+    # Before anything is claimed (lead, 15 Nov 2026): a request from a role that may no longer ask (a trainer's, made
+    # before 21n), or from someone no longer in their private workspace, cannot be approved. Decline and the person's
+    # own withdraw still work.
     if approve:
-        asker = await db.users.find_one({"id": row.get("user_id")}, {"_id": 0, "id": 1, "role": 1})
-        current = barn_scope.role_of(asker) if asker else None
-        if not _may_approve(row, current):
-            raise HTTPException(409, approve_refusal(row, current))
+        asker = await db.users.find_one({"id": row.get("user_id")}, {"_id": 0, "id": 1, "role": 1, "workspace": 1})
+        if not _may_approve(row, asker):
+            raise HTTPException(409, approve_refusal(row, asker))
     await te.claim_join(db, row)
     now = _now()
     decision = {"decided_at": now, "decided_by_user_id": user.get("id"), "decided_by_name": user.get("full_name") or user.get("email")}

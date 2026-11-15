@@ -207,9 +207,10 @@ def test_staff_roles_and_trainers_join_by_invitation_and_an_approval_closes_othe
     assert _user(db, "u-r")["barn_id"] == "barn-est" and _user(db, "u-r")["role"] == "rider"
 
 
-def test_a_trainers_request_made_before_21n_cannot_be_approved_but_can_be_declined_or_withdrawn():
+def test_a_trainers_request_made_before_21n_cannot_be_approved_but_can_be_withdrawn():
     """A trainer's request written before 21n stays as it is (no row is rewritten). The barn sees it without an
-    approve and with the words; approving is refused before anything is claimed; declining and withdrawing work."""
+    approve and with the words; approving is refused before anything is claimed; the person can withdraw it.
+    Declining is sent as the screen sends it in tests/test_trainers_join_by_invitation.py."""
     trainer = _signup("u-t", "trainer", role_status="approved")
     db = _db(trainer)
     old = {"id": "bjr_old_trainer", "barn_id": "barn-est", "barn_name": "Established", "user_id": "u-t",
@@ -314,24 +315,27 @@ def test_a_request_made_as_a_rider_cannot_be_approved_once_the_person_is_a_train
     assert _user(db, "u-was-rider")["barn_id"] != "barn-est"
 
 
-@pytest.mark.parametrize("asked_as", ["rider", "trainer"])
-def test_the_barn_is_not_told_invite_this_trainer_when_the_person_is_now_neither_a_trainer_nor_may_ask(asked_as):
-    """Lead, 15 Nov 2026: a person who is now a groom (neither a trainer nor a role that may ask) is not called a
-    trainer, and the words never say what kind of account it is. The list, the route and the refusal agree."""
+@pytest.mark.parametrize("asked_as, barn_words, own_words", [
+    ("rider", "This request can no longer be approved. Invite them by email instead.",
+     "This barn can no longer approve this request. Ask them to invite you by email."),
+    ("trainer", bj.APPROVE_REFUSED, bj.OLD_REQUEST),
+])
+def test_a_request_from_someone_now_neither_trainer_nor_able_to_ask_names_nothing_of_their_account(
+        asked_as, barn_words, own_words):
+    """Lead, 15 Nov 2026 (review of #1479): for someone who is now a groom the words name nothing about their account;
+    the trainer words stay only when the request's role or the role now is one 21n took off. The barn's list, its
+    refusal and the person's own screen follow the one rule."""
     groom = _signup("u-now-groom", "groom", role_status="approved")
     db = _db(groom)
     db.barn_join_requests.rows.append({"id": "bjr_groom", "barn_id": "barn-est", "barn_name": "Established",
                                        "user_id": "u-now-groom", "requester_name": "Now Groom", "role": asked_as,
                                        "status": "pending", "created_at": "2026-11-10T00:00:00+00:00"})
-    words = "This person's account can't join by request. Invite them by email instead."
-    assert bj.APPROVE_REFUSED_OTHER == words
+    assert bj.APPROVE_REFUSED_OTHER == "This request can no longer be approved. Invite them by email instead."
+    assert bj.OLD_REQUEST_OTHER == "This barn can no longer approve this request. Ask them to invite you by email."
     [listed] = _client(db, MANAGER).get("/api/barn-join-requests").json()["pending"]
-    assert (listed["approvable"], listed["not_approvable_note"]) == (False, words)
+    assert (listed["approvable"], listed["not_approvable_note"]) == (False, barn_words)
     refused = _client(db, MANAGER).post("/api/barn-join-requests/bjr_groom/approve")
-    assert (refused.status_code, refused.json()["detail"]) == (409, words)
+    assert (refused.status_code, refused.json()["detail"]) == (409, barn_words)
     assert _user(db, "u-now-groom")["barn_id"] != "barn-est"
-    # The person's own screen: their request is not called a trainer's either (lead, 15 Nov 2026).
-    own = "This barn can no longer approve this request. Ask them to invite you by email."
-    assert bj.OLD_REQUEST_OTHER == own
     [mine] = _client(db, groom).get("/api/barn-access").json()["requests"]
-    assert (mine["approvable"], mine["not_approvable_note"]) == (False, own)
+    assert (mine["approvable"], mine["not_approvable_note"]) == (False, own_words)
