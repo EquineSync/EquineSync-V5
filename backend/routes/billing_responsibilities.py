@@ -175,7 +175,13 @@ def build_router(*, db, get_current_user):
         from core import provider_payer_designation as ppd
         if ppd.enabled():
             # FF-27-R010: the owner's rows plus any this person pays as a designated payer.
-            return [{**r, 'financial_projection': project_provider_invoice(r)} for r in await ppd.visible_provider_invoices(db, user)]
+            rows = await ppd.visible_provider_invoices(db, user)
+            from core import paywall_gate
+            if await paywall_gate.payment_required(db, user):
+                # Founder 21h (lead, 15 Nov 2026): an owner who has not paid EquineSync is let in only to pay bills
+                # issued to them, so they see the ones they pay, not the owner's view of a bill someone else pays.
+                rows = [r for r in rows if (r.get('payer_access') or {}).get('can_pay')]
+            return [{**r, 'financial_projection': project_provider_invoice(r)} for r in rows]
         rows = await db.provider_invoices.find(barn_filter(user, {'owner_id': user['id']}), {'_id': 0}).sort('created_at', -1).to_list(length=None)
         return [{**r, 'financial_projection': project_provider_invoice(r)} for r in rows if r.get('status') != 'draft']
 

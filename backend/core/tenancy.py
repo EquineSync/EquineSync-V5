@@ -127,9 +127,11 @@ def make_require_active_facility(db, get_current_user):
         # (their workspace often has no barns row yet, and the horse-owner dunning carve-out is for paying customers).
         # Pure check first, so only that account pays the reads. PAYWALL_GATE_DISABLED=1 turns it off (core/paywall_gate).
         # The sharing editor's own private-draft calls are let past it (_sharing_draft_call), so an owner can always
-        # revoke access they gave.
+        # revoke access they gave, and so are the calls that pay a bill already issued to them (BILL_PAYMENT_ROUTES)
+        # and the billing age confirmation's draft, which paying one can need.
         from core import paywall_gate
         if (paywall_gate.applies_to(user) and not await paywall_gate.has_paid(db, user)
+                and not (request is not None and _route_key(request) in BILL_PAYMENT_ROUTES)
                 and not await _sharing_draft_call(db, user, request)):
             raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
         barn_id = user.get("barn_id") or resolve_barn_id(user)
@@ -276,6 +278,45 @@ SHARING_ROUTES = frozenset({
     ("POST", "/api/editor-commands/" + SHARING_ADAPTER + "/save"),
     ("GET", "/api/editor-commands/" + SHARING_ADAPTER + "/save/{request_id}"),
 })
+# Founder 21h, 14 Nov 2026 ("let them pay"; scope, lead 15 Nov 2026): an owner who has not paid EquineSync can still
+# pay a bill already issued to them, a barn's, a provider's or a trainer's, because that money is owed to someone else.
+# These are the calls My bills makes to list, show and pay such a bill (pages/MyBills, components/
+# OwnerBillingCard, OwnerProviderInvoicesCard, TrainerPayerInvoices, BillingAgeConfirmation, HistoricalInvoices, and the
+# provider bill's own page). Each route still checks the person may see or pay that bill. Buying anything new (a
+# trainer's package), disputes and every product read stay refused. Matched on method and route template, never the
+# URL; both payment checks read it (the facility gate and the paid-owner gate).
+BILL_PAYMENT_ROUTES = frozenset({
+    # what is owed and who pays it
+    ("GET", "/api/billing/capabilities"),
+    ("GET", "/api/billing/age-eligibility"),
+    ("POST", "/api/billing/age-confirmation"),
+    ("GET", "/api/billing/age-confirmation/receipts/{request_id}"),
+    ("GET", "/api/billing/my-responsibilities"),
+    ("GET", "/api/billing/my-history"),
+    ("GET", "/api/billing/my-package-purchases"),   # past purchases only; buying one stays refused
+    # a barn's bill
+    ("GET", "/api/billing/my-invoices"),
+    ("POST", "/api/invoices/{invoice_id}/viewed"),
+    ("GET", "/api/invoices/{invoice_id}/fee-preview"),
+    ("POST", "/api/invoices/{invoice_id}/checkout"),
+    ("GET", "/api/invoices/{invoice_id}/document"),
+    ("GET", "/api/invoices/{invoice_id}/attachments/{attachment_id}"),
+    # a provider's bill
+    ("GET", "/api/billing/my-provider-invoices"),
+    ("GET", "/api/provider-invoices/payment-options"),
+    ("GET", "/api/provider-invoices/{invoice_id}/pricing"),
+    ("GET", "/api/provider-invoices/{invoice_id}/branding"),
+    ("POST", "/api/provider-invoices/{invoice_id}/checkout"),
+    # a trainer's bill
+    ("GET", "/api/billing/trainer-invoices"),
+    ("GET", "/api/billing/trainer-invoices/{invoice_id}/payment-preview"),
+    ("POST", "/api/billing/trainer-invoices/{invoice_id}/checkout"),
+})
+_OPEN_TO_UNPAID = SHARING_ROUTES | BILL_PAYMENT_ROUTES
+# The private drafts an unpaid owner's editors keep (founder 21h; review 15 Nov 2026): the sharing editor's, and the
+# billing age confirmation on My bills, which saves its draft before it confirms (components/BillingAgeConfirmation).
+BILLING_AGE_ADAPTER = "billing_age_confirmation"
+_OPEN_DRAFT_ADAPTERS = frozenset({SHARING_ADAPTER, BILLING_AGE_ADAPTER})
 _SHARING_DRAFT_OPEN = ("POST", "/api/recovery-drafts/open")
 _SHARING_DRAFT_CALLS = frozenset({
     ("GET", "/api/recovery-drafts/{draft_id}"),
@@ -289,7 +330,8 @@ def _route_key(request):
 
 
 async def _sharing_draft_call(db, user, request) -> bool:
-    """Whether this request is one of the sharing editor's own private-draft calls (see SHARING_ADAPTER)."""
+    """Whether this request is one of the sharing editor's or the billing age confirmation's own private-draft calls
+    (_OPEN_DRAFT_ADAPTERS)."""
     if request is None:
         return False
     key = _route_key(request)
@@ -298,7 +340,7 @@ async def _sharing_draft_call(db, user, request) -> bool:
             body = await request.json()   # FastAPI has read and cached it for the route already
         except Exception:
             return False
-        return isinstance(body, dict) and body.get("adapter") == SHARING_ADAPTER
+        return isinstance(body, dict) and body.get("adapter") in _OPEN_DRAFT_ADAPTERS
     if key not in _SHARING_DRAFT_CALLS:
         return False
     from uuid import UUID
@@ -308,7 +350,7 @@ async def _sharing_draft_call(db, user, request) -> bool:
     except (TypeError, ValueError):
         return False
     row = await db[COLLECTION].find_one({"draft_id": draft_id, "user_id": user.get("id")}, {"_id": 0, "adapter": 1})
-    return (row or {}).get("adapter") == SHARING_ADAPTER
+    return (row or {}).get("adapter") in _OPEN_DRAFT_ADAPTERS
 
 
 def _allowed_while_read_only(request) -> bool:
@@ -390,12 +432,14 @@ def make_require_paid_owner_optional_auth(db, security):
     Refinements (review, 12 Nov 2026):
     - sharing a horse stays open (SHARING_ROUTES, matched on method and route template), so an owner can always revoke
       access they gave;
+    - paying a bill already issued stays open (BILL_PAYMENT_ROUTES; founder 21h, 14 Nov 2026), so money owed to someone
+      else can always be paid; buying something new does not;
     - the request is judged in the barn it names with ``X-Active-Barn``, as get_current_user does, so an owner working
       in a facility they belong to is not refused where the facility gate lets them in;
     - an account the route itself refuses (suspended, deleted or disabled, signed out everywhere, email not verified,
       awaiting review) is let through to the route, so it gets the route's own answer, not "payment required".
 
-    Cost: every request on these routers whose bearer token decodes, other than the sharing routes, pays one users read
+    Cost: every request on these routers whose bearer token decodes, other than the sharing and bill-payment routes, pays one users read
     here (plus a membership check when ``X-Active-Barn`` names another barn), on top of the route's own
     get_current_user. applies_to is pure, so only an account it covers goes on to has_paid's reads.
     """
@@ -415,7 +459,7 @@ def make_require_paid_owner_optional_auth(db, security):
                     or pending_account_blocked(user, path))
 
     async def _gate(request: Request, creds=Depends(security)):
-        if not creds or _route_key(request) in SHARING_ROUTES:
+        if not creds or _route_key(request) in _OPEN_TO_UNPAID:
             return None
         try:
             payload = _jwt.decode(creds.credentials, JWT_SECRET, algorithms=[JWT_ALG])

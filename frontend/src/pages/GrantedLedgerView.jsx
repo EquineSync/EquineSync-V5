@@ -47,11 +47,26 @@ const describe = (value) => {
     return text ? `${words(key)}: ${text}` : "";
   }).filter(Boolean).join(" · ");
 };
+// Provider visit notes are part of a share only when the horse's owner (or a minor owner's guardian who can share for them) gives it
+// (the founder, 31 Oct 2026; the lead, 15 Nov 2026). The server marks the section owner_only on every other share.
+const OWNER_ONLY = "Not included: only a share from the horse's owner (or a minor owner's guardian who can share for them) includes provider visit notes.";
+// A preview that leaves the notes out says the recipient sees them, in the tense the share's state needs.
+const NOTES_PREVIEW_WITHHELD = {
+  now: { banner: "This share also includes the provider visit notes", section: "sees this section" },
+  ended: { banner: "It also showed the provider visit notes", section: "saw this section" },
+  later: { banner: "It is set to include the provider visit notes", section: "is set to see this section" },
+  // Held: keeping it may restore it, leave it pending or waiting on a listing, or find it expired, so only a condition.
+  held: { banner: "In effect, it would also include the provider visit notes", section: "would see this section if this share were in effect" },
+};
+const withheldCopy = (state) => NOTES_PREVIEW_WITHHELD[
+  ["revoked", "expired"].includes(state) ? "ended" : state === "held_for_new_owner_review" ? "held" : ["pending", "not_listed"].includes(state) ? "later" : "now"];
 const SHARE_STATE_COPY = {
   revoked: "This share has ended, so the person you shared it with no longer sees it. This is what it showed.",
   expired: "This share has expired, so the person you shared it with no longer sees it. This is what it showed.",
   pending: "This share hasn't started yet, so nobody sees it until the person accepts. This is what they'll see.",
   not_listed: "The horse isn't listed now, so this buyer's share is paused until it is. This is what they'll see.",
+  // core/transfer_grant_review: a held share gives nothing until the new owner keeps or ends it.
+  held_for_new_owner_review: "The horse changed owners, so this share is paused while the new owner reviews it, and nobody sees it meanwhile. This is what it would show if it were in effect.",
 };
 
 function Row({ row }) {
@@ -118,6 +133,8 @@ export default function GrantedLedgerView() {
   const hidden = (view?.redactions_applied || []).map((key) => REDACTION_LABELS[key] || words(key));
   const profile = Object.entries(view?.care_profile || {}).filter(([, value]) => describe(value));
   const allergies = view?.health?.allergies || [];
+  // owner_only on a preview that withholds the notes: the share includes them, only this preview leaves them out.
+  const ownerOnly = Boolean(view?.sections?.provider_visit_notes?.owner_only) && !view?.preview_notes_withheld;
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="ledger-view-page">
       <BackLink />
@@ -127,13 +144,14 @@ export default function GrantedLedgerView() {
         {view?.preview && (
           <p className="text-[13px] text-equine-inkMuted" data-testid="ledger-view-preview">
             {SHARE_STATE_COPY[view.share_state] || "This is what the person you shared it with sees."}
+            {view.preview_notes_withheld && ` ${withheldCopy(view.share_state).banner}, which only the horse's owner (or a minor owner's guardian who can share for them) can preview.`}
           </p>
         )}
         {view?.generated_at && <p className="text-[13px] text-equine-inkMuted">As of {fmtDate(view.generated_at)}</p>}
       </header>
       <div className="equine-card p-4 text-[13px] text-equine-ink space-y-1" data-testid="ledger-view-notice">
         <p>{view?.material_records_notice}</p>
-        <p className="text-equine-inkMuted">{hidden.length ? `Hidden in this share: ${hidden.join(", ")}.` : "Nothing is hidden in this share."}</p>
+        <p className="text-equine-inkMuted">{hidden.length ? `Hidden in this share: ${hidden.join(", ")}.` : ownerOnly ? "Nothing else is hidden in this share." : "Nothing is hidden in this share."}</p>
       </div>
       <Section title="Care profile" testid="ledger-view-care-profile">
         {profile.length ? (
@@ -153,7 +171,13 @@ export default function GrantedLedgerView() {
         const section = view?.sections?.[key];
         return (
           <Section key={label} title={label} testid={testidOf(label)}>
-            {Array.isArray(rows) && rows.length ? <ul>{rows.map((row, i) => <Row key={row?.id || i} row={row} />)}</ul> : NONE}
+            {Array.isArray(rows) && rows.length ? <ul>{rows.map((row, i) => <Row key={row?.id || i} row={row} />)}</ul>
+              : section?.owner_only ? (
+                <p className="text-[13px] text-equine-inkMuted" data-testid={`${testidOf(label)}-owner-only`}>
+                  {view?.preview_notes_withheld
+                    ? `Not shown in your preview. The person this share is with ${withheldCopy(view.share_state).section}.` : OWNER_ONLY}
+                </p>
+              ) : NONE}
             {section?.truncated && (
               <p className="text-[13px] text-equine-inkMuted mt-2" data-testid={`${testidOf(label)}-truncated`}>
                 Showing {section.shown} records. More are recorded than this share shows.

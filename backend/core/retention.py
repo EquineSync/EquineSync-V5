@@ -41,7 +41,6 @@ what the retention table says must go.
 """
 from __future__ import annotations
 
-import logging
 import os
 import re
 import uuid
@@ -49,8 +48,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from core import audit
-
-logger = logging.getLogger(__name__)
 
 RETENTION_POLICY_VERSION = "FD-2026-09-09-20"
 
@@ -358,6 +355,8 @@ async def list_legal_holds(db, *, status: Optional[str] = None) -> List[Dict[str
 
 
 async def active_legal_holds(db) -> List[Dict[str, Any]]:
+    """At most 500, newest first (list_legal_holds): for showing. Anything that decides what may be deleted reads
+    all_active_legal_holds, so an old hold is never cut off by a page size."""
     return await list_legal_holds(db, status=HOLD_ACTIVE)
 
 
@@ -597,7 +596,6 @@ RIDER_HEALTH_PERSON_COLLECTIONS: Dict[str, str] = {
 _RIDER_HEALTH_COUNTER = "rider_health_consent_seq"
 _RIDER_HEALTH_READINGS = ("rider_health_sessions", "rider_health_samples")
 _LOOKUP_CHUNK = 500
-_HOLDS_READ_CAP = 500  # list_legal_holds' to_list(500)
 
 
 async def _purge_rider_health_person_records(
@@ -611,22 +609,15 @@ async def _purge_rider_health_person_records(
     account, or one still holding readings, again; a given-up account it leaves until support has removed its
     readings, then finishes its ledger. Either way purge_for_account takes a counter value for each revoke it still
     has to write, and a counter started over would put those revokes out of order. Those accounts are counted and
-    retried on a later run. Held accounts stay, as in _purge_deleted_accounts; with more active holds than one read
-    returns, nothing is removed. ``limit`` caps removals, not accounts looked at, so held or unfinished accounts early
-    in the order never keep a later eligible one waiting. Unlike the other phases, every counter id is read each run
-    (only people who used rider health have one).
+    retried on a later run. Held accounts stay, as in _purge_deleted_accounts; ``holds`` is every active hold,
+    uncapped (all_active_legal_holds), so an old hold is never cut off by a page size. ``limit`` caps removals, not
+    accounts looked at, so held or unfinished accounts early in the order never keep a later eligible one waiting.
+    Unlike the other phases, every counter id is read each run (only people who used rider health have one).
     """
     stats: Dict[str, Any] = {
         "candidates": 0, "held": 0, "unfinished": 0, "purged": 0,
         "rows_removed": {name: 0 for name in RIDER_HEALTH_PERSON_COLLECTIONS},
     }
-    if len(holds) >= _HOLDS_READ_CAP:
-        # list_legal_holds reads at most 500 (newest first): at the cap an older hold may be unread, even if a hold was
-        # lifted during the run, and a held person's rows would go. Fail closed: this phase removes nothing then.
-        stats["refused"] = "as many active legal holds as one read returns; nothing removed"
-        logger.warning("Retention: rider-health person records not removed this run: %d active legal holds reached "
-                       "the read cap of %d", len(holds), _HOLDS_READ_CAP)
-        return stats
     ids = sorted(row["_id"] for row in await db[_RIDER_HEALTH_COUNTER].find({}, {"_id": 1}).to_list(None))
     for start in range(0, len(ids), _LOOKUP_CHUNK):
         if stats["purged"] >= limit:
@@ -775,7 +766,10 @@ async def run_retention_job(
     run_id = new_id()
     mode = MODE_APPLY if apply else MODE_DRY_RUN
     per_collection = limit or batch_size()
-    holds = await active_legal_holds(db)
+    # Every active hold, uncapped, for every phase (lead, 15 Nov 2026, found reading #1507): list_legal_holds reads at
+    # most 500, newest first, so with more active holds an older one was ignored and the rows it holds went. The $nor
+    # each phase builds from these stays small at pilot scale.
+    holds = await all_active_legal_holds(db)
 
     soft_cutoff = iso(current - timedelta(days=SOFT_DELETE_RECOVERY_DAYS))
     account_cutoff = iso(current - timedelta(days=DELETED_ACCOUNT_PURGE_DAYS))
@@ -867,9 +861,7 @@ async def run_retention_job(
         user=actor, actor_role=None if actor else "system",
         resource_type="retention_run", resource_id=run_id,
         metadata={"mode": mode, "trigger": trigger, "totals": totals,
-                  "active_legal_holds": len(holds), "policy_version": RETENTION_POLICY_VERSION,
-                  **({"refused": {"rider_health_person_records": rider_health_records["refused"]}}
-                     if rider_health_records.get("refused") else {})},
+                  "active_legal_holds": len(holds), "policy_version": RETENTION_POLICY_VERSION},
     )
     return run
 

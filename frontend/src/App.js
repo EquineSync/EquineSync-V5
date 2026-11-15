@@ -272,6 +272,9 @@ const BN17D_DIRECT_ROUTE_ROLES = {
   barnOperations: ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"],
   horseDirectory: ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"],
   facilityDirectory: ["admin", "barn_owner"],
+  // The roles the server lets manage owner records (core/barn_scope.BARN_MANAGEMENT_ROLES; routes/care.py, the owner
+  // invitations): the lead, 15 Nov 2026, so a barn manager has the screen for what the server already lets them do.
+  ownerDirectory: ["admin", "barn_owner", "barn_manager"],
   trainingWorkflow: ["admin", "barn_owner", "barn_manager", "trainer"],
   careWorkflow: CARE_WORKFLOW_ROLES,
   inventoryWorkflow: ["admin", "barn_owner", "barn_manager"],
@@ -450,7 +453,7 @@ function App() {
               <Route path="/rider-assessments" element={permit(<RiderAssessments />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />
               <Route path="/rider-practice" element={permit(<RiderPractice />, ["admin", "barn_manager", "trainer"])} />
               <Route path="/riders" element={permit(<Riders />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
-              <Route path="/owners" element={permit(<Owners />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
+              <Route path="/owners" element={permit(<Owners />, BN17D_DIRECT_ROUTE_ROLES.ownerDirectory)} />
               <Route path="/lessons" element={permit(<Lessons />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />
               <Route path="/training" element={permit(<Training />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />
               <Route path="/health" element={permit(<Health />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />

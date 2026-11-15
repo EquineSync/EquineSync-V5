@@ -37,11 +37,48 @@ OWNER = {
     "/api/tasks": 403,
 }
 GATED = list(OWNER)
-# Paying a provider's bill and buying a trainer package (the lead confirmed both are gated; founder item 21h).
+# Buying a trainer package is something new, so it stays gated (founder 21h, 14 Nov 2026: "let them pay" is for bills
+# already sent; see BILL_PAYMENT below).
 WRITES = {
-    "/api/provider-invoices/pi_probe/checkout": 404,
     "/api/trainer-packages/tp_probe/purchase": 422,
 }
+# Founder 21h ("let them pay"; scope, lead 15 Nov 2026): every call My bills makes to list, show, accept and pay a bill
+# already issued (a barn's, a provider's, a trainer's) stays open to an owner who has not paid EquineSync. The probe ids
+# do not exist and this owner has no bills or confirmed billing age, so each route answers it itself (measured on this
+# branch). core.tenancy.BILL_PAYMENT_ROUTES must list exactly these.
+BILL_PAYMENT = [
+    ("get", "/api/billing/capabilities", None, 200),
+    ("get", "/api/billing/age-eligibility", None, 200),
+    ("post", "/api/billing/age-confirmation", {}, 422),
+    ("get", "/api/billing/age-confirmation/receipts/req_probe", None, 404),
+    ("get", "/api/billing/my-responsibilities", None, 409),
+    ("get", "/api/billing/my-history", None, 403),
+    ("get", "/api/billing/my-package-purchases", None, 200),
+    ("get", "/api/billing/my-invoices", None, 200),
+    ("post", "/api/invoices/inv_probe/viewed", {}, 404),
+    ("get", "/api/invoices/inv_probe/fee-preview", None, 404),
+    ("post", "/api/invoices/inv_probe/checkout", {"payment_rail": "card"}, 404),
+    ("get", "/api/invoices/inv_probe/document", None, 403),
+    ("get", "/api/invoices/inv_probe/attachments/att_probe", None, 404),
+    ("get", "/api/billing/my-provider-invoices", None, 200),
+    ("get", "/api/provider-invoices/payment-options", None, 200),
+    ("get", "/api/provider-invoices/pi_probe/pricing", None, 404),
+    ("get", "/api/provider-invoices/pi_probe/branding", None, 404),
+    ("post", "/api/provider-invoices/pi_probe/checkout", {"payment_rail": "card"}, 404),
+    ("get", "/api/billing/trainer-invoices", None, 409),
+    ("get", "/api/billing/trainer-invoices/ti_probe/payment-preview", None, 404),
+    ("post", "/api/billing/trainer-invoices/ti_probe/checkout", {}, 404),
+]
+# Not bills already issued: buying something new, changing or disputing a bill, and the product reads.
+STILL_GATED = [
+    ("post", "/api/trainer-packages/tp_probe/purchase", {}),
+    ("post", "/api/billing/trainer-invoices", {}),
+    ("post", "/api/billing/responsibilities/pa_probe/revoke", {}),
+    ("post", "/api/billing/responsibilities/pa_probe/accept", {}),   # takes on future bills; pays none (lead, 15 Nov)
+    ("get", "/api/billing/my-invoices/inv_probe/disputes", None),
+    ("get", "/api/provider-invoices", None),
+    ("get", "/api/horses", None),
+]
 OWNER_ALL = {**OWNER, **WRITES}
 STAFF = {
     "barn_manager": {**OWNER_ALL, "/api/horses/h_probe/timeline": 200, "/api/owner-intake/profile": 403, "/api/tasks": 200},
@@ -245,6 +282,195 @@ def test_an_unpaid_owner_revokes_sharing_through_the_editor(client, isolated_app
     assert discarded.status_code == 200, discarded.text
     # The same owner is still refused a product read.
     assert client.get("/api/horses", headers=headers).status_code == 402
+
+
+def _bill_calls(client, headers, calls):
+    out = []
+    for method, path, body, *_ in calls:
+        r = getattr(client, method)(path, headers=headers, **({"json": body} if body is not None else {}))
+        out.append((method, path, r.status_code, r.json().get("detail") if r.status_code == 402 else None))
+    return out
+
+
+def test_an_unpaid_owner_can_still_pay_a_bill_already_issued(client, isolated_app_database, gate_on):
+    """Founder 21h: money owed to a barn, a provider or a trainer can be paid whatever the owner's own plan. Each call
+    reaches its route and gets the route's own answer; anything new, and every product read, is still refused."""
+    _, headers = _signup(client)
+    for (method, path, status, detail), (_, _, _, expected) in zip(_bill_calls(client, headers, BILL_PAYMENT), BILL_PAYMENT):
+        assert (status, detail) == (expected, None), (method, path, status, detail)
+    for method, path, status, detail in _bill_calls(client, headers, STILL_GATED):
+        assert (status, detail) == PAYMENT, (method, path, status)
+
+
+def test_each_bill_route_answers_an_unpaid_owner_as_it_answers_a_paying_one(client, isolated_app_database, gate_on):
+    """The exemption only lets the call through: the route's answer is the one an owner with a plan in force gets."""
+    db = isolated_app_database
+    _, unpaid = _signup(client)
+    user, paid = _signup(client)
+    _pay(db, user, "active")
+    assert [c[2] for c in _bill_calls(client, unpaid, BILL_PAYMENT)] == [c[2] for c in _bill_calls(client, paid, BILL_PAYMENT)]
+
+
+def test_an_unpaid_owner_can_confirm_their_billing_age(client, isolated_app_database, gate_on):
+    """Paying an issued bill can need a confirmed billing age first (core/billing_responsibility.require_adult). The
+    form saves a private draft before it confirms (components/BillingAgeConfirmation), so that draft's calls go through
+    for an unpaid owner too; once age is confirmed, My bills' responsibilities answer as they do for anyone."""
+    user, headers = _signup(client)
+    eligibility = client.get("/api/billing/age-eligibility", headers=headers)
+    assert eligibility.status_code == 200, eligibility.text
+    policy = eligibility.json()["policy_id"]
+    descriptor = {"adapter": "billing_age_confirmation", "subject_id": user["id"], "record_id": None,
+                  "source_version": policy}
+    opened = client.post("/api/recovery-drafts/open", headers=headers, json=descriptor)
+    assert opened.status_code == 200, opened.text
+    draft = opened.json()
+    form = {"form": {"birthdate": "1990-04-02", "confirm_accuracy": False, "policy_id": policy}, "pendingConfirmation": None}
+    saved = client.put(f"/api/recovery-drafts/{draft['draft_id']}", headers=headers, json=encrypted(draft, form))
+    assert saved.status_code == 200, saved.text
+    assert client.get(f"/api/recovery-drafts/{draft['draft_id']}", headers=headers).status_code == 200
+    assert client.get("/api/billing/my-responsibilities", headers=headers).status_code == 409   # age not yet confirmed
+    confirmed = client.post("/api/billing/age-confirmation", headers=headers, json={
+        "birthdate": "1990-04-02", "confirm_accuracy": True, "policy_id": policy, "request_id": f"req_{uuid.uuid4().hex[:8]}"})
+    assert confirmed.status_code == 200, confirmed.text
+    assert client.get("/api/billing/my-responsibilities", headers=headers).status_code == 200
+    discarded = client.delete(f"/api/recovery-drafts/{draft['draft_id']}", headers=headers,
+                              params={"expected_revision": saved.json()["revision"]})
+    assert discarded.status_code == 200, discarded.text
+    # Still refused: another editor's draft, someone else's age draft, and the product.
+    other = {**descriptor, "adapter": "care_editor_access_ledger", "subject_id": "h_probe"}
+    assert client.post("/api/recovery-drafts/open", headers=headers, json=other).status_code == 402
+    from core.input_recovery import COLLECTION
+    someone_elses = str(uuid4())
+    isolated_app_database[COLLECTION].insert_one({"draft_id": someone_elses, "user_id": "someone_else",
+                                                  "adapter": "billing_age_confirmation"})
+    assert client.get(f"/api/recovery-drafts/{someone_elses}", headers=headers).status_code == 402
+    assert client.get("/api/horses", headers=headers).status_code == 402
+
+
+class _StripeSessions:
+    def __init__(self, calls):
+        self.calls = calls
+
+    def create(self, params, options=None):
+        self.calls.append(params)
+        return {"id": "cs_test_rg_1", "url": "https://checkout.stripe.com/c/test_rg"}
+
+
+class _Stripe:
+    def __init__(self, calls):
+        self.v1 = self
+        self.checkout = type("Checkout", (), {"sessions": _StripeSessions(calls)})()
+
+
+def test_an_unpaid_owner_pays_a_vet_bill_through_stripe(client, isolated_app_database, gate_on, monkeypatch):
+    """The founder's case: a vet's open bill, issued to an owner who has not paid EquineSync. Pricing shows it and
+    checkout opens a Stripe session for it (Stripe stubbed), while the owner's product reads stay refused."""
+    db = isolated_app_database
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_read_gate")
+    calls = []
+    monkeypatch.setattr("routes.service_provider_payments.stripe_client", lambda api_key=None: _Stripe(calls))
+    user, headers = _signup(client)
+    vet = f"vet_{uuid.uuid4().hex[:8]}"
+    db.users.insert_one({"id": vet, "email": f"{vet}@example.com", "full_name": "Dr. Synthetic", "role": "veterinarian",
+                         "barn_id": personal_workspace_id(user), "stripe_connect_account_id": "acct_rg_1",
+                         "stripe_connect_status": "active"})
+    invoice_id = f"pinv_{uuid.uuid4().hex[:8]}"
+    db.provider_invoices.insert_one({"id": invoice_id, "barn_id": personal_workspace_id(user), "owner_id": user["id"],
+                                     "provider_user_id": vet, "provider_name": "Dr. Synthetic", "horse_name": "Bella",
+                                     "total": 100.0, "status": "open", "created_at": "2026-11-15T00:00:00+00:00"})
+    assert client.get("/api/horses", headers=headers).status_code == 402
+    listed = client.get("/api/billing/my-provider-invoices", headers=headers)
+    assert listed.status_code == 200 and [r["id"] for r in listed.json()] == [invoice_id], listed.text
+    assert client.get(f"/api/provider-invoices/{invoice_id}/pricing", headers=headers).status_code == 200
+    paid = client.post(f"/api/provider-invoices/{invoice_id}/checkout", headers=headers, json={"payment_rail": "card"})
+    assert paid.status_code == 200, paid.text
+    assert paid.json()["url"] == "https://checkout.stripe.com/c/test_rg"
+    assert calls and calls[0]["line_items"][0]["price_data"]["unit_amount"] == 10600   # $100 plus the 6% fee
+    assert calls[0]["payment_intent_data"]["transfer_data"]["destination"] == "acct_rg_1"
+
+
+def test_an_unpaid_owner_sees_only_the_provider_bills_they_pay(client, isolated_app_database, gate_on, monkeypatch):
+    """With payer designation on, an owner can also see, read-only, a bill someone else pays. An owner who has not
+    paid EquineSync is let in only to pay, so those owner's-view bills are left out of their list, and their pricing
+    and branding answer as the payment gate does. A paying owner still sees both."""
+    from core import provider_payer_designation as ppd
+    db = isolated_app_database
+    monkeypatch.setenv("PROVIDER_FEATURES", ppd.FEATURE)
+    unpaid_user, unpaid = _signup(client)
+    paid_user, paid = _signup(client)
+    _pay(db, paid_user, "active")
+    rows = {}
+    for who in (unpaid_user, paid_user):
+        for kind in ("payer", "owner_view"):
+            rid = f"pinv_{kind}_{uuid.uuid4().hex[:6]}"
+            rows[(who["id"], kind)] = rid
+            db.provider_invoices.insert_one({"id": rid, "barn_id": personal_workspace_id(who), "owner_id": who["id"],
+                                             "provider_user_id": "vet_x", "provider_name": "Dr. X", "total": 50.0,
+                                             "status": "open", "created_at": "2026-11-15T00:00:00+00:00"})
+
+    def access_for(row):
+        return {"access": "payer", "can_pay": True} if "_payer_" in row["id"] else {"access": "owner_view", "can_pay": False}
+
+    async def visible(db_, user, extra_query=None):
+        found = await db_.provider_invoices.find({"owner_id": user["id"]}, {"_id": 0}).to_list(length=None)
+        return [{**r, "payer_access": access_for(r)} for r in found]
+
+    async def access(db_, user, invoice, **_):
+        return access_for(invoice) if invoice and invoice.get("owner_id") == user.get("id") else None
+
+    monkeypatch.setattr(ppd, "visible_provider_invoices", visible)
+    monkeypatch.setattr(ppd, "provider_invoice_access", access)
+    mine = client.get("/api/billing/my-provider-invoices", headers=unpaid)
+    assert mine.status_code == 200 and [r["id"] for r in mine.json()] == [rows[(unpaid_user["id"], "payer")]], mine.text
+    for path in ("pricing", "branding"):
+        r = client.get(f"/api/provider-invoices/{rows[(unpaid_user['id'], 'owner_view')]}/{path}", headers=unpaid)
+        assert (r.status_code, r.json()["detail"]) == PAYMENT, (path, r.text)
+        assert client.get(f"/api/provider-invoices/{rows[(unpaid_user['id'], 'payer')]}/{path}",
+                          headers=unpaid).status_code == 200, path
+    theirs = client.get("/api/billing/my-provider-invoices", headers=paid)
+    assert sorted(r["id"] for r in theirs.json()) == sorted([rows[(paid_user["id"], "payer")], rows[(paid_user["id"], "owner_view")]])
+    for path in ("pricing", "branding"):
+        assert client.get(f"/api/provider-invoices/{rows[(paid_user['id'], 'owner_view')]}/{path}",
+                          headers=paid).status_code == 200, path
+
+
+def test_the_exempt_list_is_exactly_the_bill_calls():
+    """A route added to core.tenancy.BILL_PAYMENT_ROUTES without a test here (or the reverse) fails."""
+    import re
+    from core.tenancy import BILL_PAYMENT_ROUTES
+    def template(path):
+        return re.sub(r"/(req|pa|inv|pi|ti|att)_probe", lambda m: {"req": "/{request_id}", "pa": "/{assignment_id}",
+                                                                   "att": "/{attachment_id}"}.get(m.group(1), "/{invoice_id}"), path)
+    assert {(m.upper(), template(p)) for m, p, *_ in BILL_PAYMENT} == set(BILL_PAYMENT_ROUTES)
+
+
+def test_the_bill_pages_are_ones_an_unpaid_owner_can_reach():
+    """The screen side of 21h: My bills, the provider bill's page (where the bill email and Stripe's return land) and
+    the trainer invoice return are under paths the payment gate lets through; buying a package is not."""
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    src = root / "frontend" / "src"
+    allowed = re.search(r"PAYMENT_REQUIRED_PATHS = \[([^\]]*)\]", (src / "lib" / "paymentGatePaths.js").read_text())
+    prefixes = re.findall(r'"([^"]+)"', allowed.group(1))
+
+    def reachable(path):
+        return any(path == p or path.startswith(p + "/") for p in prefixes)
+
+    app = (src / "App.js").read_text()
+    for page in ("MyBills", "InvoicePaymentReturn kind=\"provider\"", "InvoicePaymentReturn kind=\"barn\""):
+        routes = re.findall(r'<Route path="([^"]+)" element=\{<' + page, app)
+        assert len(routes) == 1, (page, routes)
+        assert reachable(routes[0]), (page, routes[0], prefixes)
+    payments = (root / "backend" / "routes" / "service_provider_payments.py").read_text()
+    links = set(re.findall(r'f"(?:\{base_url\})?(/billing/provider-invoices/)\{invoice', payments))
+    assert links == {"/billing/provider-invoices/"}, links
+    assert reachable("/billing/provider-invoices/inv_1")
+    billing = (root / "backend" / "routes" / "billing.py").read_text()
+    assert 'f"{base_url}/billing/invoices/{invoice_id}?paid=1"' in billing and reachable("/billing/invoices/inv_1")
+    trainer = (root / "backend" / "core" / "trainer_invoice_payments.py").read_text()
+    assert "'/my-bills?payment=checking'" in trainer and reachable("/my-bills")
+    assert not reachable("/trainer-packages") and not reachable("/billing/trainer-packages")
 
 
 def test_only_the_sharing_editors_own_drafts_are_let_through(client, isolated_app_database, gate_on):
