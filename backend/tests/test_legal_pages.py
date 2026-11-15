@@ -61,12 +61,16 @@ def test_pages_show_the_version_and_the_draft_status_and_cover_the_register_wind
         assert needle in page, needle
     # The privacy text states the decided retention windows (register §2) and
     # the minor communication posture, and never claims things that are not built.
-    for needle in ("export your records for 30 days", "restored by an admin for 30 days",
+    for needle in ("Download them before you delete your account; afterwards, email support@equine-sync.com",
+                   "Download your records before you delete; afterwards, email support@equine-sync.com",
+                   "restored by an admin for 30 days",
                    "irreversible deletion completes within 90 days unless a legal hold applies",
                    "kept for seven years", "routed to the guardian, or copied to the guardian",
                    "We do not sell personal data", "Stripe Connected Accounts"):
         assert needle in page, needle
-    for forbidden in ("payments are live", "signatures are live", "SMS is live", "certified"):
+    # Founder 31-2 (14 Nov 2026): no export after deletion; download first, then email support.
+    for forbidden in ("payments are live", "signatures are live", "SMS is live", "certified",
+                      "export your records for 30 days", "30-day export window"):
         assert forbidden not in page, forbidden
 
 
@@ -131,3 +135,16 @@ def test_doc_records_the_versioning_rule_and_the_legal_review_gate():
     for needle in ("TERMS_VERSION", "PRIVACY_VERSION", "legalVersions.js", "core/signup_requirements.py",
                    "draft_pending_legal_review", "legal review", "/terms", "/privacy"):
         assert needle in doc, needle
+
+
+def test_terms_payments_section_states_the_cancellation_rule():
+    """Founder 31-3 (14 Nov 2026; the 12 Nov refund rule): cancelling stops renewal, the plan runs to the end of the
+    period, and the time left is not refunded. It belongs to the Terms' Payments section, not anywhere on the page."""
+    page = PAGE.read_text(encoding="utf-8")
+    terms = page[page.index("const TERMS_SECTIONS"):page.index("const PRIVACY_SECTIONS")]
+    payments = terms[terms.index('["4. Payments"'):terms.index('["5. Acceptable use"')]
+    for needle in ("Cancelling stops it renewing", "keeps working until the end of the period already paid for",
+                   "the time left in that period is not refunded",
+                   "Deleting your account cancels a card plan at once, and the time left is not refunded either",
+                   "cancelled in that store, under its rules"):
+        assert needle in payments, needle
