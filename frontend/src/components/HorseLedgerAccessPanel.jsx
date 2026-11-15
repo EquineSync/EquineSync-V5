@@ -349,26 +349,34 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   const who = (grant) => (grant.grantee_withheld ? "Not shown" : grant.grantee?.full_name || grant.grantee_email || unnamed(grant.grantee));
   const named = (n, id) => (n?.full_name ? `${n.full_name}${n.role ? ` (${nice(n.role)})` : ""}` : id || "—");
 
+  // The lead, 15 Nov 2026 (the move gap): a grant the horse's previous barn wrote comes as a stub to anyone here who does
+  // not act as the owner. One still in effect says who reads the horse and until when, and can be ended; any other
+  // says only that it was there and when.
+  const elsewhereTitle = (grant) => (grant.id ? (grant.grantee?.full_name || "Not named") : "Access given at a previous barn");
+  const elsewhereDetail = (grant) => (grant.id
+    ? <>{grant.category_label} · given at a previous barn{grant.ends_at ? ` · until ${fmtDate(grant.ends_at)}` : " · open-ended"}{(grant.redactions || []).length ? ` · redacted: ${grant.redactions.map(nice).join(", ")}` : " · nothing redacted"}</>
+    : <>from {fmtDate(grant.starts_at || grant.created_at)}{grant.revoked_at || grant.ends_at ? ` · ended ${fmtDate(grant.revoked_at || grant.ends_at)}` : ""}</>);
+
   const GrantRow = ({ grant, showActions }) => (
-    <li className={rowFrame} data-testid={`ledger-grant-${grant.id}`}>
+    <li className={rowFrame} data-testid={grant.written_elsewhere ? `ledger-grant-elsewhere-${grant.id || grant.status}` : `ledger-grant-${grant.id}`}>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div className="min-w-0">
-          <div className={`text-[14px] ${text} break-words`}>{who(grant)}</div>
+          <div className={`text-[14px] ${text} break-words`}>{grant.written_elsewhere ? elsewhereTitle(grant) : who(grant)}</div>
           <div className={`text-[12px] ${muted}`}>
-            {grant.category_label}{grant.granted_by_role ? ` · granted by ${nice(grant.granted_by_role)}` : " · granted"} on {fmtDate(grant.created_at)}
+            {grant.written_elsewhere ? elsewhereDetail(grant) : <>{grant.category_label}{grant.granted_by_role ? ` · granted by ${nice(grant.granted_by_role)}` : " · granted"} on {fmtDate(grant.created_at)}
             {grant.ends_at ? ` · until ${fmtDate(grant.ends_at)}` : " · open-ended"}
             {(grant.redactions || []).length ? ` · redacted: ${grant.redactions.map(nice).join(", ")}`
               : (grant.redacted_fields || []).length ? " · some records redacted" : " · nothing redacted"}
             {grant.note ? ` · ${grant.note}` : ""}
-            {grant.revoke_reason ? ` · ended: ${grant.revoke_reason}` : ""}
+            {grant.revoke_reason ? ` · ended: ${grant.revoke_reason}` : ""}</>}
           </div>
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <StatusPill tone={STATUS_TONE[grant.status] || "neutral"}>{grant.status}</StatusPill>
-          {peopleShown && <InAppLink to={`/horses/${encodeURIComponent(horseId)}/ledger-view?grant_id=${encodeURIComponent(grant.id)}`} className={`text-[11px] ${muted} underline`} data-testid={`ledger-grant-preview-${grant.id}`}>
+          {peopleShown && !grant.written_elsewhere && <InAppLink to={`/horses/${encodeURIComponent(horseId)}/ledger-view?grant_id=${encodeURIComponent(grant.id)}`} className={`text-[11px] ${muted} underline`} data-testid={`ledger-grant-preview-${grant.id}`}>
             preview
           </InAppLink>}
-          {peopleShown && <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`ledger-grant-history-${grant.id}`}>
+          {peopleShown && !grant.written_elsewhere && <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`ledger-grant-history-${grant.id}`}>
             history
           </button>}
           {showActions && grant.can_extend && (
@@ -440,7 +448,18 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     </li>
   );
 
-  const RemovalRow = ({ row }) => (
+  // The move gap: a removal the previous barn wrote, as a stub (what it was and when, never who or why).
+  const RemovalRow = ({ row }) => (row.written_elsewhere ? (
+    <li className={rowFrame} data-testid={`custodian-removal-elsewhere-${row.status}`}>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="min-w-0">
+          <div className={`text-[14px] ${text} break-words`}>A custodian removal at a previous barn</div>
+          <div className={`text-[12px] ${muted}`}>requested {fmtDate(row.created_at)}{row.effective_at ? ` · took effect ${fmtDate(row.effective_at)}` : ""}</div>
+        </div>
+        <div className="self-start sm:self-auto"><StatusPill tone={REMOVAL_TONE[row.status] || "neutral"}>{nice(row.status)}</StatusPill></div>
+      </div>
+    </li>
+  ) : (
     <li className={rowFrame} data-testid={`custodian-removal-${row.id}`}>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div className="min-w-0">
@@ -516,7 +535,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
         </div>
       )}
     </li>
-  );
+  ));
 
   return (
     <div data-testid="horse-ledger-access-panel" data-viewer-role={viewerRole || ""}>
@@ -611,12 +630,12 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
         <div className={`text-[13px] ${muted}`} data-testid="ledger-grants-empty">No ledger access granted on this horse.</div>
       ) : (
         <>
-          {live.length > 0 && <ul className="space-y-2">{live.map((g) => <React.Fragment key={g.id}>{GrantRow({ grant: g, showActions: true })}</React.Fragment>)}</ul>}
+          {live.length > 0 && <ul className="space-y-2">{live.map((g, i) => <React.Fragment key={g.id || `elsewhere-${i}`}>{GrantRow({ grant: g, showActions: true })}</React.Fragment>)}</ul>}
           {held.length > 0 && (
             <ul className="space-y-2" data-testid="held-grants">
-              {held.map((g) => (
-                <li key={g.id} className={`${rowFrame} text-[13px]`} data-testid={`held-grant-${g.id}`}>
-                  <span className={text}>{who(g)}</span>
+              {held.map((g, i) => (
+                <li key={g.id || `elsewhere-${i}`} className={`${rowFrame} text-[13px]`} data-testid={`held-grant-${g.id || `elsewhere-${i}`}`}>
+                  <span className={text}>{g.written_elsewhere ? "Access given at a previous barn" : who(g)}</span>
                   <span className={muted}> · on hold since the horse changed owners{g.held_waiting ? `, ${g.held_waiting}` : ""}.</span>
                 </li>
               ))}
@@ -625,7 +644,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
           {past.length > 0 && (
             <details className="mt-3">
               <summary className={`text-[12px] ${muted} cursor-pointer`}>Ended access ({past.length})</summary>
-              <ul className="space-y-2 mt-2">{past.map((g) => <React.Fragment key={g.id}>{GrantRow({ grant: g, showActions: false })}</React.Fragment>)}</ul>
+              <ul className="space-y-2 mt-2">{past.map((g, i) => <React.Fragment key={g.id || `elsewhere-${i}`}>{GrantRow({ grant: g, showActions: false })}</React.Fragment>)}</ul>
             </details>
           )}
         </>
@@ -654,11 +673,16 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
           </button>
         </form>
       )}
-      {openRemovals.length > 0 && <ul className="space-y-2">{openRemovals.map((r) => <React.Fragment key={r.id}>{RemovalRow({ row: r })}</React.Fragment>)}</ul>}
+      {data.removed_elsewhere?.count > 0 && (
+        <p className={`text-[12.5px] ${muted} mb-2`} data-testid="custodian-removed-elsewhere">
+          {data.removed_elsewhere.count === 1 ? "One person was" : `${data.removed_elsewhere.count} people were`} removed from this horse&apos;s care at a previous barn{(data.removed_elsewhere.dates || []).length ? ` (${data.removed_elsewhere.dates.map(fmtDate).join(", ")})` : ""}. They stay removed here.
+        </p>
+      )}
+      {openRemovals.length > 0 && <ul className="space-y-2">{openRemovals.map((r, i) => <React.Fragment key={r.id || `elsewhere-${i}`}>{RemovalRow({ row: r })}</React.Fragment>)}</ul>}
       {closedRemovals.length > 0 && (
         <details className="mt-3">
           <summary className={`text-[12px] ${muted} cursor-pointer`}>Past requests ({closedRemovals.length})</summary>
-          <ul className="space-y-2 mt-2">{closedRemovals.map((r) => <React.Fragment key={r.id}>{RemovalRow({ row: r })}</React.Fragment>)}</ul>
+          <ul className="space-y-2 mt-2">{closedRemovals.map((r, i) => <React.Fragment key={r.id || `elsewhere-${i}`}>{RemovalRow({ row: r })}</React.Fragment>)}</ul>
         </details>
       )}
     </div>

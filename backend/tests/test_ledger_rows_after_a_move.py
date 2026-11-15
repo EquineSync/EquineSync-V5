@@ -164,3 +164,35 @@ def test_the_relationships_read_names_nobody_by_account_or_home_role_for_the_new
     # The owner still reads everyone, by account id.
     owner_items = _client(db, OWNER).get("/api/horses/h-bella/relationships").json()["items"]
     assert next(i for i in owner_items if i["source_record"].startswith("custodian_removal"))["person"]["id"] == "trainer-1"
+
+
+def _review(db, who):
+    """The access editor's review (GET /editor-sources/care_editor_access_ledger?review=true), as the route builds it."""
+    import asyncio
+
+    from core import recovery_access_editors as editors
+    from core.care_editor_review import project
+    from core.recovery_care_editors import SOURCE_VERSION
+    context = {"adapter": "care_editor_access_ledger", "subject_id": "h-bella", "record_id": None,
+               "source_version": SOURCE_VERSION}
+    snapshot = asyncio.run(editors.snapshot(db, dict(who), context))
+    return snapshot, project(snapshot, context)
+
+
+def test_the_access_editor_review_shows_the_new_barn_the_same_stubs():
+    db, live_id, ended_id, removal = _seeded()
+    snapshot, review = _review(db, NEW_MANAGER)
+    said = _strings(review)
+    for word in ("Missed three shoeing visits", "trainer-1", "trainer-2", "vet-1", "farrier-1", ended_id, removal["id"]):
+        assert word not in said, word
+    grants = [r["values"] for r in review if r["label"] == "horse access grants"]
+    assert {"id": live_id, "grant_type": "ledger_view", "category": "provider", "status": "active",
+            "redactions": ["billing_identity"], "written_elsewhere": True} in grants
+    assert {"label": "custodian removal requests",
+            "values": {"status": "approved", "created_at": removal["created_at"], "written_elsewhere": True}} in review
+    (horse,) = [r["values"] for r in review if r["label"] == "horses"]
+    assert horse["removed_custodian_user_ids"] == [] and horse["removed_elsewhere"]["count"] == 1
+    # The rows stay whole in the evidence, which guards the write; the owner's review is whole and carries no stubs.
+    assert any(r.get("reason") == "Missed three shoeing visits" for r in snapshot["_access_rows"]["custodian_removal_requests"])
+    owner_snapshot, owner_review = _review(db, OWNER)
+    assert "_review_stubs" not in owner_snapshot and "Missed three shoeing visits" in _strings(owner_review)
