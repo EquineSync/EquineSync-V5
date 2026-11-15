@@ -357,6 +357,11 @@ async def active_legal_holds(db) -> List[Dict[str, Any]]:
     return await list_legal_holds(db, status=HOLD_ACTIVE)
 
 
+async def all_active_legal_holds(db) -> List[Dict[str, Any]]:
+    """Every active hold, uncapped (21f): what blocks an account deletion must never be cut off at a page size."""
+    return await db[LEGAL_HOLDS_COLLECTION].find({"status": HOLD_ACTIVE}, {"_id": 0}).to_list(None)
+
+
 def hold_for(row: Dict[str, Any], collection: str, holds: Iterable[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """The first active hold covering ``row`` in ``collection``, else None."""
     row_id = row.get("id")

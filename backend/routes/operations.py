@@ -1722,6 +1722,31 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         readable = await db.horses.find(horse_read_filter(user, {"id": {"$in": sorted(ids)}}), {"_id": 0, "id": 1}).to_list(None)
         return {"restricted": True, "date": day, "horse_ids": sorted(h["id"] for h in readable if h.get("id"))}
 
+    # Founder 3b-2: at a boarding-and-training barn, the trainers the facility lets log sessions on a horse. 404 unless
+    # ``session_logging_restricted`` is on.
+    def _log_trainers_on() -> None:
+        from core import training_log_authority as logging_rules
+        if not logging_rules.enabled():
+            raise HTTPException(404, "Not found")
+
+    @router.get("/horses/{horse_id}/log-trainers")
+    async def get_log_trainers(horse_id: str, user=Depends(get_current_user)):
+        _log_trainers_on()
+        from core import training_log_authority as logging_rules
+        return await logging_rules.log_trainers(db, user, horse_id)
+
+    @router.put("/horses/{horse_id}/log-trainers")
+    async def put_log_trainers(horse_id: str, request: Request, body: Dict[str, Any] = Body(...),
+                               user=Depends(get_current_user)):
+        _log_trainers_on()
+        from core import training_log_authority as logging_rules
+        view, before = await logging_rules.set_log_trainers(db, user, horse_id, body)
+        if before is not None:
+            await audit.record(action="training_log_trainers.set", user=user, request=request, resource_type="horse",
+                               resource_id=view["horse_id"], outcome="success", status_code=200,
+                               metadata={"trainer_user_ids": view["trainer_user_ids"], "before": before})
+        return view
+
     @router.get("/training")
     async def list_training(horse_id: Optional[str] = None, user=Depends(get_current_user)):
         extra = {"horse_id": horse_id} if horse_id else {}

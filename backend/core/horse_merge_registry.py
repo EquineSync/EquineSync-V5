@@ -112,6 +112,8 @@ HOLDS: Dict[str, Dict] = {
     "trainer_horse_grants": {"message": "A trainer holds a grant on this profile", "open": {"active": True}},
     "training_secondary_grants": {"message": "A specialty or clinic trainer holds a permission on this profile",
                                   "open": {"state": "active"}},
+    "training_log_trainers": {"message": "The barn chose who logs training sessions on this profile",   # founder 3b-2
+                              "open": {"trainer_user_ids.0": {"$exists": True}}},
     "horse_health_review_grants": {"message": "The owner has granted health records review on this profile",
                                    "open": {"granted": True, "ended": {"$exists": False}}},
     "horse_provider_assignments": {"message": "A provider holds a grant on this profile", "open": {"status": "active"}},

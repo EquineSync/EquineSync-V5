@@ -143,7 +143,7 @@ function ProviderWorkspace() {
             <Panel
               title="Shared Horses"
               icon={HeartPulse}
-              empty="Facility-approved horse access will appear here with only the context needed for care."
+              empty="Horses you are given access to will appear here, with only the records shared with you."
               rows={data.shared_horses || []}
               render={(horse) => (
                 <div>
@@ -221,7 +221,7 @@ function ProviderWorkspace() {
             title="Recent Visit Notes"
             icon={FileText}
             empty={notesGranted
-              ? "Visit notes you author will appear here for facility review and follow-up."
+              ? "Visit notes you author will appear here, for you and everyone the horse's records are shared with."
               : "No visit notes yet. Authoring notes requires the Provider plan."}
             rows={data.visit_notes || []}
             wide

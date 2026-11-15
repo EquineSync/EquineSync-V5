@@ -755,12 +755,26 @@ async def test_principal_alternate_denies_stale_ambiguous_or_unbound(monkeypatch
 
 
 @_run_async
-async def test_principal_role_and_barn_fallbacks_preserve_raw_facts(monkeypatch):
-    db, session = principal_environment(monkeypatch, member_rows=[member_row(barn_id=None, role=None)])
-    result = await care.resolve_canonical_principal(db, original=other_context(role="trainer"), session=session)
-    assert result.context.role == "trainer" and result.is_provider is False
+@pytest.mark.parametrize("role", ["missing", None, "", "   "], ids=["no_key", "null", "empty", "only_spaces"])
+async def test_principal_membership_with_no_role_refuses_and_never_takes_the_home_role(monkeypatch, role):
+    """A membership with no role (no key, null, empty, only spaces: core/active_barn._role_of) is not one the person can
+    act in (lead, 13 Nov 2026, with #1465): it refuses, where it once took the home role ("trainer" here)."""
+    row = member_row(barn_id=None, role=role)
+    if role == "missing":
+        del row["role"]
+    db, session = principal_environment(monkeypatch, member_rows=[row])
+    with pytest.raises(care.CareAuthorityUnavailable, match="principal_role_malformed"):
+        await care.resolve_canonical_principal(db, original=other_context(role="trainer"), session=session)
+    assert not [call for call in db.users.calls if call[0] == "update"]
+
+
+@_run_async
+async def test_principal_barn_fallback_preserves_raw_facts(monkeypatch):
+    db, session = principal_environment(monkeypatch, member_rows=[member_row(barn_id=None, role=" farrier ")])
+    result = await care.resolve_canonical_principal(db, original=other_context(), session=session)
+    assert result.context.role == "farrier" and result.is_provider is True   # the stored role, read as active_barn reads it
     assert result.membership_facts["barn_id"] == (True, None)
-    assert result.membership_facts["role"] == (True, None)
+    assert result.membership_facts["role"] == (True, " farrier ")
     db, session = principal_environment(monkeypatch, user_changes={"barn_id": None})
     result = await care.resolve_canonical_principal(db, original=home_context(home_barn_id="primary", barn_id="primary"), session=session)
     assert result.user_facts["barn_id"] == (True, None)

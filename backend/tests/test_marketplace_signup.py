@@ -11,6 +11,7 @@ import time
 
 import requests
 from _signup_fixtures import signup_fields  # noqa: E402
+from core import paywall_gate  # noqa: E402
 
 
 def _base_url():
@@ -35,7 +36,9 @@ def _payload(role: str, *, tier: str | None = None, profile: dict | None = None)
         "full_name": f"Mkt {role}",
         "role": role,
         "location": "Lexington, KY",
-        "tier": tier or "free",
+        # A public horse-owner sign-up is refused on "free" while the paywall gate is on (core/paywall_gate
+        # .refuses_signup_tier); the server's own default owner plan is used instead. Other roles keep "free".
+        "tier": tier or (paywall_gate.DEFAULT_OWNER_PLAN if role == "horse_owner" else "free"),
         **signup_fields(role),
         "profile": {**signup_fields(role)["profile"], **(profile or {})},
     }
@@ -130,7 +133,7 @@ def test_checkout_free_flips_subscription_status():
     Free-tier finalize now flows through /api/subscriptions/checkout —
     covered by tests/test_subscriptions_15g.py.
     """
-    p = _payload("horse_owner", tier="free")
+    p = _payload("horse_owner", tier="individual_owner")   # the gated owner plan; "free" is refused
     r = requests.post(f"{API}/auth/signup", json=p, timeout=15)
     assert r.status_code == 200
     token = r.json()["token"]

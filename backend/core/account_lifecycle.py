@@ -33,7 +33,7 @@ from __future__ import annotations
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from fastapi import HTTPException
 
@@ -708,7 +708,18 @@ async def end_staff_grants_of_ended_accounts(db, *, apply: bool = True) -> Dict[
 GMAIL_STEP = "gmail_connection"
 
 
-async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
+GMAIL_HELD_REVOKE_MARK = "gmail_revoked_while_held_at"
+# A held account's Google revoke that keeps failing is tried at most this many times (Google answers 400 for a token
+# that is already dead), then stamped for support (admin Alerts, gmail_held_revoke_failed), as rider health does.
+GMAIL_HELD_REVOKE_ATTEMPTS = 5
+GMAIL_HELD_REVOKE_FAILED = "gmail_held_revoke_failed_at"
+# Tries are spaced in time, not passes (the loop also runs after every boot): a held account whose last try failed
+# less than this long ago is not tried again yet (review of #1492; as RIDER_HEALTH_PURGE_GAP).
+GMAIL_HELD_REVOKE_GAP = timedelta(minutes=55)
+GMAIL_HELD_REVOKE_LAST_FAILED = "gmail_held_revoke_last_failed_at"
+
+
+async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True, now: Optional[datetime] = None) -> Dict[str, Any]:
     """FF-05-R009: finish the Gmail revoke for deleted accounts that still need it.
 
     Selected: a deleted account whose connection still holds a token or was
@@ -717,32 +728,72 @@ async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[st
     pending candidates were removed). Dry run with ``apply=False``. Only
     deleted accounts: a suspended or disabled login is left to the inbox job,
     which pauses it. Each account is finished on its own; one failure is
-    logged and counted, keeps its flag, and does not stop the rest."""
-    from core.inbox_gmail import CANDIDATES, CONNECTIONS, revoke_for_user
+    logged and counted, keeps its flag, and does not stop the rest.
+
+    21f (lead, 15 Nov 2026): a hold preserves records, it never keeps access open. For an account a legal hold
+    covers, the grant is revoked at Google once (inbox_gmail.revoke_grant_at_google, which writes no row); the
+    connection row, its sealed token (dead once revoked) and the import candidates stay, the step stays marked, and
+    the user row carries GMAIL_HELD_REVOKE_MARK so later passes do not call Google again. After the lift the usual
+    revoke_for_user tidies the rows and the mark is cleared."""
+    from core.inbox_gmail import CANDIDATES, CONNECTIONS, revoke_for_user, revoke_grant_at_google
     unfinished = {"$or": [{"status": {"$ne": "revoked"}},
                           {"refresh_token_envelope": {"$exists": True, "$nin": [None, "", {}]}}]}
-    due = set()
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    at, cutoff = now.isoformat(), (now - GMAIL_HELD_REVOKE_GAP).isoformat()
+    due, marked = set(), set()
     async for user in db.users.find({"account_status": "deleted"},
-                                    {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1}):
+                                    {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1, GMAIL_HELD_REVOKE_MARK: 1,
+                                     GMAIL_HELD_REVOKE_FAILED: 1, GMAIL_HELD_REVOKE_LAST_FAILED: 1}):
+        if user.get(GMAIL_HELD_REVOKE_MARK) or user.get(GMAIL_HELD_REVOKE_FAILED) or \
+                str(user.get(GMAIL_HELD_REVOKE_LAST_FAILED) or "") > cutoff:
+            marked.add(user["id"])   # done, given up on, or tried within the gap (a held account only: see below)
         if GMAIL_STEP in (user.get("deletion_cleanup_incomplete") or []):
             due.add(user["id"])
         elif await db[CONNECTIONS].find_one({"user_id": user["id"], **unfinished}, {"_id": 1}):
             due.add(user["id"])
+    held = await held_account_ids(db, due, collections=[CONNECTIONS, CANDIDATES])
+    extra = {"held": len(held)} if held else {}
     if not apply:
-        return {"open_connections": len(due), "revoked": 0, "failed": 0}
+        return {"open_connections": len(due), "revoked": 0, "failed": 0, **extra}
     revoked = failed = 0
-    for uid in sorted(due):
+    for uid in sorted(held - marked):
+        try:
+            outcome = await revoke_grant_at_google(db, uid)
+            if outcome is False:
+                # Not revoked (review of #1492): no mark, so the next pass tries again; counted as failed, so the loop
+                # records a job failure. After GMAIL_HELD_REVOKE_ATTEMPTS the account is stamped for support.
+                failed += 1
+                await db.users.update_one({"id": uid}, {"$inc": {"gmail_held_revoke_attempts": 1},
+                                                        "$set": {GMAIL_HELD_REVOKE_LAST_FAILED: at},
+                                                        "$addToSet": {"deletion_cleanup_incomplete": GMAIL_STEP}})
+                await db.users.update_one(
+                    {"id": uid, "gmail_held_revoke_attempts": {"$gte": GMAIL_HELD_REVOKE_ATTEMPTS},
+                     GMAIL_HELD_REVOKE_FAILED: {"$exists": False}},
+                    {"$set": {GMAIL_HELD_REVOKE_FAILED: at}})
+                continue
+            await db.users.update_one({"id": uid}, {
+                "$set": {GMAIL_HELD_REVOKE_MARK: _now_iso(), "gmail_held_revoke_confirmed": outcome is True},
+                "$addToSet": {"deletion_cleanup_incomplete": GMAIL_STEP}})
+            revoked += 1
+        except Exception:
+            logger.exception("Gmail revoke for held deleted account %s not finished", uid)
+            failed += 1
+    for uid in sorted(due - held):
         try:
             await revoke_for_user(db, uid)
             conn = await db[CONNECTIONS].find_one({"user_id": uid}, {"_id": 0, "id": 1})
             if conn:
                 await db[CANDIDATES].delete_many({"connection_id": conn["id"]})
-            await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": GMAIL_STEP}})
+            await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": GMAIL_STEP},
+                                                    "$unset": {GMAIL_HELD_REVOKE_MARK: "", "gmail_held_revoke_confirmed": "",
+                                                               "gmail_held_revoke_attempts": "",
+                                                               GMAIL_HELD_REVOKE_LAST_FAILED: "",
+                                                               GMAIL_HELD_REVOKE_FAILED: ""}})
             revoked += 1
         except Exception:
             logger.exception("Gmail revoke for deleted account %s not finished", uid)
             failed += 1
-    return {"open_connections": len(due), "revoked": revoked, "failed": failed}
+    return {"open_connections": len(due), "revoked": revoked, "failed": failed, **extra}
 
 
 RIDER_HEALTH_STEP = "rider_health"
@@ -794,8 +845,13 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
             continue  # tried within the gap, by an earlier boot's pass
         if RIDER_HEALTH_STEP in (user.get("deletion_cleanup_incomplete") or []) or await holds_rows(uid):
             due.append(uid)
-    due = sorted(due)[:RIDER_HEALTH_PURGE_BATCH]
-    counts = {"due": len(due), "purged": 0, "failed": 0, "stopped": 0, "resolved": len(resolved)}
+    # 21f: a deleted account a legal hold covers keeps its sessions and samples until the hold is lifted.
+    held = await held_account_ids(db, [*due, *resolved],
+                                  collections=[rh.SESSIONS, rh.SAMPLES, rh.CONSENT_STATE, rh.CONSENT_EVENTS])
+    due = sorted(uid for uid in due if uid not in held)[:RIDER_HEALTH_PURGE_BATCH]
+    resolved = [uid for uid in resolved if uid not in held]
+    counts = {"due": len(due), "purged": 0, "failed": 0, "stopped": 0, "resolved": len(resolved),
+              **({"held": len(held)} if held else {})}
     if not apply:
         return counts
     clear = {"$pull": {"deletion_cleanup_incomplete": RIDER_HEALTH_STEP},
@@ -858,7 +914,13 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
                                      "deletion_cleanup_incomplete": {"$in": list(_PERSONAL_LIST_STEPS)}},
                                     {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1}):
         due.setdefault(user["id"], set()).update(set(user["deletion_cleanup_incomplete"]) & set(_PERSONAL_LIST_STEPS))
+    # 21f: a deleted account a legal hold covers keeps these rows until the hold is lifted (HoldsUnreadable: none go).
+    held = await held_account_ids(db, due, collections=_PERSONAL_LIST_STEPS.values())
+    for uid in held:
+        due.pop(uid, None)
     counts["accounts"] = len(due)
+    if held:
+        counts["held"] = len(held)
     if apply:
         for uid in sorted(due):
             for step in sorted(due[uid]):
@@ -880,8 +942,9 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
 # anonymize_and_deactivate_user and core/retention.py, not from the legal page; tests/test_deletion_preview.py pins
 # each line to the code it describes. Periods appear only where the code guarantees them: the retention job removes
 # nothing until it is switched to apply or a super_admin runs it with apply, so no line promises a removal date, and
-# "at least seven years" holds because no pass removes a legal record sooner (LEGAL_RECORD_RETENTION_DAYS). Nothing on
-# the deletion path reads a legal hold: a hold only stops the retention job, so the held line says exactly that.
+# "at least seven years" holds because no pass removes a legal record sooner (LEGAL_RECORD_RETENTION_DAYS). Since 21f
+# (founder, 14 Nov 2026) a legal hold covering what a deletion would change stops the deletion (deletion_holds below),
+# and the hourly retries skip a deleted account a hold covers; the held line says so, the same for everyone.
 DELETION_PREVIEW: List[Dict[str, Any]] = [
     {"kind": "removed", "title": "Removed when you delete", "items": [
         "Your name, email address, phone number and photo on your account, and your password: you can no longer "
@@ -910,10 +973,169 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "set-up records and your rider health consent choices: kept for at least seven years.",
     ]},
     {"kind": "held", "title": "Held", "items": [
-        "A legal hold stops the later clean-up of the records it covers until it is lifted. It does not stop what "
-        "is removed when you delete.",
+        "A legal hold, which EquineSync places when records must be kept for a legal reason, stops an account "
+        "being deleted until it is lifted. It also stops the later clean-up of the records it covers.",
     ]},
 ]
+
+
+
+# ---------------------------------------------------------------------------
+# 21f: a legal hold blocks account deletion (founder, 14 Nov 2026: "21f hold blocks"; lead's rulings 15 Nov 00:18Z)
+# ---------------------------------------------------------------------------
+# A hold blocks a deletion by its effect: when the deletion would change or remove a row the hold covers (the rule
+# core.retention.hold_for applies, through retention.hold_clauses). A hold naming the person always does, and so does a
+# barn hold on the person's home barn; a barn hold covers every barn the deletion writes in (membership rows of any
+# status included), and a record hold the one record. A deletion's own filters also carry status conditions (only
+# active grants end, for example); the check leaves them out, so a hold on a row the deletion would skip still blocks.
+# When unsure, block. The words never mention the hold (routes/account.py, the same for a user or a barn hold);
+# support reads the platform-filed audit row and GET /admin/retention/legal-holds.
+
+REASON_DELETION_UNAVAILABLE = "account_deletion_unavailable"
+DELETION_HELD_AUDIT_ACTION = "account.delete_blocked"
+
+
+class AccountDeletionHeld(Exception):
+    """An active legal hold covers what this deletion would change: nothing is deleted."""
+
+    def __init__(self, holds: List[Dict[str, Any]]):
+        super().__init__("account deletion held")
+        self.hold_ids = sorted(str(h.get("id")) for h in holds)
+
+
+class HoldsUnreadable(Exception):
+    """The legal holds could not be read, so whether one covers this deletion is unknown: nothing is deleted."""
+
+
+def deletion_rows() -> Dict[str, tuple]:
+    """Each collection anonymize_and_deactivate_user changes or removes rows in by the person's id, with the fields its
+    filters name them by. deletion_targets adds what is found through the grants it revokes (their horses, planned
+    rides and show approvals) and the grants addressed to the person's email. The rider-health consent revoke events
+    the deletion inserts are new rows; the existing events it stamps and the state it rewrites are here."""
+    from core import (barn_grants, care_health_review_grant, care_review_delegation, delegation, inbox_gmail,
+                      leasee_grants, rider_health, trainer_authority, trainer_billing_authority, trainer_clients)
+    return {
+        "users": ("id",),
+        "guardian_links": ("guardian_user_id",),
+        "horses": ("guardian_user_ids", "guardian_user_id"),
+        "horse_provider_assignments": ("provider_user_id",),
+        "subscriptions": ("owner_user_id",),
+        MEMBERSHIP_COLLECTION: ("user_id",),
+        leasee_grants.COLLECTION: ("grantee_user_id", "granted_by_user_id"),   # horse_ledger_grants shares it
+        barn_grants.COLLECTION: ("grantee_user_id", "grantor_user_id"),
+        trainer_billing_authority.GRANTS: ("grantee_user_id", "grantor_user_id"),
+        delegation.COLLECTION: ("from_user_id", "to_user_id"),
+        care_health_review_grant.COLLECTION: ("set_by_user_id",),
+        care_review_delegation.COLLECTION: ("delegate_user_id", "set_by_user_id"),
+        trainer_authority.GRANTS: ("granted_by_user_id", "trainer_user_id"),
+        trainer_clients.LINKS: ("trainer_user_id", "client_user_id"),
+        rider_health.SESSIONS: ("user_id",),
+        rider_health.SAMPLES: ("user_id",),
+        rider_health.CONSENT_STATE: ("subject_user_id",),    # purge_for_account rewrites the state
+        rider_health.CONSENT_EVENTS: ("subject_user_id",),   # and stamps retention_from on existing events
+        "owner_tack_items": ("owner_user_id",),
+        "recurring_orders": ("owner_user_id",),
+        "report_settings": ("owner_user_id",),
+        inbox_gmail.CONNECTIONS: ("user_id",),
+        inbox_gmail.CANDIDATES: ("user_id",),
+    }
+
+
+def _derived_collections() -> tuple:
+    from core import planned_rides, show_approvals
+    return (planned_rides.COLLECTION, show_approvals.COLLECTION)
+
+
+async def deletion_targets(db, user: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Collection -> a filter for the rows this account's deletion would change. Beyond deletion_rows: a lease or
+    ledger grant addressed to the person's email before they claimed it (the deletion's own email filter), and, for the
+    open grants the deletion revokes (each module's revoke, review of #1492), the horse rows it rewrites (the lessee
+    or ledger-viewer list, whichever side the person is on), the planned rides it ends and the show approvals it closes
+    (both by lease id)."""
+    from core import leasee_grants
+    uid = user["id"]
+    targets = {name: {"$or": [{field: uid} for field in fields]} for name, fields in deletion_rows().items()}
+    email = (user.get("email") or "").strip().lower()
+    grants = targets[leasee_grants.COLLECTION]
+    if email:
+        grants["$or"].append({"grantee_user_id": None, "grantee_email": email})
+    revoked = await db[leasee_grants.COLLECTION].find(
+        {**grants, "status": {"$in": [leasee_grants.STATUS_ACTIVE, leasee_grants.STATUS_PENDING]}},
+        {"_id": 0, "id": 1, "horse_id": 1}).to_list(None)
+    horse_ids = sorted({g["horse_id"] for g in revoked if g.get("horse_id")})
+    lease_ids = sorted({g["id"] for g in revoked if g.get("id")})
+    if horse_ids:
+        targets["horses"]["$or"].append({"id": {"$in": horse_ids}})
+    if lease_ids:
+        for name in _derived_collections():
+            targets[name] = {"lease_id": {"$in": lease_ids}}
+    return targets
+
+
+async def _all_active_holds(db) -> List[Dict[str, Any]]:
+    """Every active hold, with no cap: a capped read could miss one and let a deletion through (review of #1492)."""
+    from core import retention
+    try:
+        return await retention.all_active_legal_holds(db)
+    except Exception as exc:
+        raise HoldsUnreadable() from exc
+
+
+async def deletion_holds(db, user: Dict[str, Any], *, collections: Optional[Iterable[str]] = None
+                         ) -> List[Dict[str, Any]]:
+    """The active legal holds covering a row this account's deletion would change, oldest placed first; [] when none.
+
+    ``collections`` narrows the check to the rows a later step removes (the hourly retries); a name the deletion does
+    not know raises, so a mistake fails closed. Raises HoldsUnreadable when the holds or a row cannot be read: the
+    caller then deletes nothing."""
+    from core import retention
+    holds = await _all_active_holds(db)
+    if not holds:
+        return []
+    uid = user["id"]
+    covering = []
+    try:
+        targets = await deletion_targets(db, user)
+        if collections is not None:
+            known, narrowed = set(deletion_rows()) | set(_derived_collections()), {}
+            for name in collections:
+                if name not in known:
+                    raise KeyError(name)   # fails closed (HoldsUnreadable below)
+                if name in targets:        # rides and approvals only exist when a grant is revoked
+                    narrowed[name] = targets[name]
+            targets = narrowed
+        for hold in sorted(holds, key=lambda h: str(h.get("placed_at") or "")):
+            scope = hold.get("scope") or {}
+            only = scope.get("collection")
+            if scope.get("user_id") == uid and not scope.get("record_id"):
+                covering.append(hold)   # a hold naming the person: always, whatever collection it names
+                continue
+            if only and only not in targets:
+                continue   # this deletion changes nothing there
+            # Everything else by effect. The user row carries the home barn, so a hold on it is found here.
+            for name, rows in ({only: targets[only]} if only else targets).items():
+                clauses = retention.hold_clauses(name, [hold])
+                if clauses and await db[name].find_one({"$and": [rows, {"$or": clauses}]}, {"_id": 1}):
+                    covering.append(hold)
+                    break
+    except HoldsUnreadable:
+        raise
+    except Exception as exc:
+        raise HoldsUnreadable() from exc
+    return covering
+
+
+async def held_account_ids(db, uids: Iterable[str], *, collections: Iterable[str]) -> set:
+    """Which of these deleted accounts a legal hold covers for the rows a later step removes. Raises HoldsUnreadable
+    when the holds cannot be read, so the pass removes nothing rather than something held."""
+    if not await _all_active_holds(db):
+        return set()
+    names, held = list(collections), set()
+    for uid in sorted(set(uids)):
+        row = await db.users.find_one({"id": uid}, {"_id": 0, "id": 1, "barn_id": 1, "email": 1})
+        if await deletion_holds(db, row or {"id": uid}, collections=names):
+            held.add(uid)
+    return held
 
 
 async def anonymize_and_deactivate_user(
@@ -932,6 +1154,13 @@ async def anonymize_and_deactivate_user(
     guardian and any active provider-horse grants.
     """
     uid = user["id"]
+    # 21f: read again just before the first write, so a hold placed after the route's own check (while Stripe was read
+    # and plans cancelled) still stops it. A hold placed after this read, in the milliseconds before a later step (the
+    # grant revokes that rewrite horse rows, say), does not stop that step; the hourly retries then keep the rows it
+    # covers.
+    held = await deletion_holds(db, user)
+    if held:
+        raise AccountDeletionHeld(held)
     now = _now_iso()
     tombstone_email = f"deleted-{uid}@{_TOMBSTONE_DOMAIN}"
     unusable_hash = "!" + secrets.token_hex(32)  # never a valid bcrypt hash — login becomes impossible

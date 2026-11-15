@@ -150,3 +150,14 @@ def test_the_horse_merge_sweep_is_off_in_tests():
     switch = {job.loop: job.switch for job in background_jobs.JOBS}["_horse_merge_sweep_loop"]
     assert switch == "DISABLE_HORSE_MERGE_SWEEP"
     assert conftest.TEST_ENV_DEFAULTS[switch] == "true"
+
+
+@pytest.mark.parametrize("loop", ["_handover_notice_retry_loop", "_lesson_notice_retry_loop"])
+def test_the_notice_retries_are_off_in_tests(loop):
+    """A retry pass, first 8 minutes after the session's app boots, landed between a hand-over test's failed delivery
+    and the trainer agreeing, and sent the asking notice the test expected the agreement to replace: a gate failure on
+    #1482's run 43669124863 (15 Nov 2026). Tests that need a pass run the sweep directly."""
+    from core import background_jobs
+
+    job = {job.loop: job for job in background_jobs.JOBS}[loop]
+    assert job.on_when_unset and conftest.TEST_ENV_DEFAULTS[job.switch] == "true"
