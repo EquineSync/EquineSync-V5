@@ -307,11 +307,17 @@ test("held with no urgent change to name, the sentence does not call the change 
   await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
   const box = await screen.findByTestId("merge-urgent-change");
   const day = new Date(2026, 10, 14).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-  expect(box).toHaveTextContent(`Staff on the other profile still have an urgent care change to read. Its latest change is from ${day}: turnout, "Wet field". The plan stays on the old profile, so people working on this horse's own tasks will not be asked about it. Read the other profile's plan and make sure this horse's plan covers it before you merge.`);
+  expect(box).toHaveTextContent(`Staff on the other profile still have an urgent care change to read. The other profile's latest change, from ${day}, is turnout, "Wet field". The plan stays on the old profile, so people working on this horse's own tasks will not be asked about it. Read the other profile's plan and make sure this horse's plan covers it before you merge.`);
   expect(box).not.toHaveTextContent("has an urgent care change from");
   expect(box).not.toHaveTextContent("A later change followed it");
   expect(box).toHaveTextContent("I've read the other profile's care plan, and this horse's plan covers it.");
   expect(screen.getByTestId("merge-urgent-change-open-plan")).toHaveAttribute("href", "/horses/h2?tab=care#care-plan-changes");
+});
+
+test("the fallback with no date leaves the date out", () => {
+  const words = urgentChangeSentence({ what: "turnout", changed_at: null, urgent: false });
+  expect(words).toContain("The other profile's latest change is turnout.");
+  expect(words).not.toContain("recently");
 });
 
 test("an older server with no urgent field keeps the urgent wording", () => {

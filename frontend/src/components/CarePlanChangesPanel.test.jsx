@@ -7,7 +7,7 @@ jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options 
 }) }));
 beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
@@ -71,6 +71,29 @@ test("a link to the plan's changes lands on them once they have loaded", async (
     expect(scroll.mock.instances[0]).toBe(screen.getByTestId("care-plan-changes"));
   } finally {
     window.location.hash = "";
+    delete Element.prototype.scrollIntoView;
+  }
+});
+
+test("a ledger reload that mounts the panel again does not land it again, a new visit does", async () => {
+  const scroll = jest.fn();
+  window.history.pushState({ key: "visit-1" }, "", "/horses/h2?tab=care#care-plan-changes");
+  Element.prototype.scrollIntoView = scroll;
+  try {
+    api.get.mockResolvedValue({ data: { owner_view: false, changes: [] } });
+    const first = render(<CarePlanChangesPanel horseId="h2" />);
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+    first.unmount();                                   // CareLedgerTab's refetch shows "Loading" and drops the panel
+    render(<CarePlanChangesPanel horseId="h2" />);
+    await screen.findByText(/A change with its reason/);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    window.history.pushState({ key: "visit-2" }, "", "/horses/h2?tab=care#care-plan-changes");   // the link again
+    cleanup();
+    render(<CarePlanChangesPanel horseId="h2" />);
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(2));
+  } finally {
+    window.history.replaceState(null, "", "/");
     delete Element.prototype.scrollIntoView;
   }
 });
