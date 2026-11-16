@@ -148,6 +148,10 @@ export const STATUS_TONE = {
 // It names this page by its title (Subscription; "the Billing page" is /billing), and stays true where no Manage in
 // Stripe button is shown (the native app; an account that lost its pointer to the plan).
 export const PLAN_IN_FORCE_NOTE = "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the Subscription page. If that button is not shown, or to change to a different plan, contact support@equine-sync.com.";
+// What the page calls a plan with no name to show: the plan list was not read, or no longer lists the plan. A plan
+// is shown by its name in the catalog and never by its stored code ("starter_barn"), which is not for a customer to
+// read (promotion 78 rehearsal, R-1 and R-1b, 16 Nov 2026).
+export const NO_PLAN_NAME = "Your plan";
 // The address in it, so the page can make it a link without a second copy of the sentence.
 export const SUPPORT_EMAIL = "support@equine-sync.com";
 // 21g-a (lead's words, 15 Nov 2026): said to a barn's management when the person who bought the barn's plan has

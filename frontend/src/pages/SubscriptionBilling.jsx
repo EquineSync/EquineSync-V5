@@ -56,6 +56,8 @@ import {
   isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
   CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
 } from "../lib/subscriptionBilling";
+// Its own line: backend tests read the import above as it is written.
+import { NO_PLAN_NAME } from "../lib/subscriptionBilling";
 
 // Gate 7: manual/free access tiers never go through Stripe. Mirrors the
 // backend's LOCAL_FREE_TIERS in routes/subscriptions.py.
@@ -298,6 +300,10 @@ function SubscriptionBillingWorkspace() {
     () => plans.find((p) => p.tier_code === planTier) || null,
     [plans, planTier],
   );
+  // The words for the plan (R-1b): its name in the catalog, never its code. An account with no plan reads "Free", as
+  // it always has; a plan with no name to show is "Your plan".
+  const planName = planTier === "free" ? null : (currentPlan?.name || null);
+  const planLabel = planTier === "free" ? "Free" : (planName || NO_PLAN_NAME);
 
   if (locked) return <p role="status">Billing is locked. Reopen after signing in.</p>;
 
@@ -503,7 +509,7 @@ function SubscriptionBillingWorkspace() {
                 {pastDueInForce ? "Your subscription payment is past due." : "Resume your membership"}
               </div>
               <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-resume-words">
-                Your <span className="font-medium capitalize">{planTier}</span> plan is{" "}
+                {planName ? <>Your <span className="font-medium">{planName}</span> plan is{" "}</> : <>Your plan is{" "}</>}
                 <span className="font-medium">{STATUS_LABEL[sub.status] || sub.status}</span>.
                 {pastDueInForce
                   // Past due is still in force: a Checkout for it would be a second plan, which the server refuses.
@@ -582,8 +588,8 @@ function SubscriptionBillingWorkspace() {
           <div className="flex items-start justify-between gap-4 flex-wrap mb-5">
             <div>
               <div className="label-eyebrow mb-2">Current plan</div>
-              <div className="font-display text-3xl text-equine-ink capitalize" data-testid="subscription-plan-tier">
-                {planTier}
+              <div className="font-display text-3xl text-equine-ink" data-testid="subscription-plan-tier">
+                {planLabel}
               </div>
               <div className="mt-2 flex items-center gap-2 flex-wrap">
                 {status && (
@@ -956,7 +962,7 @@ function OwnPlanCard({ plan, planName, nativeShell, busy, onManage }) {
         <div>
           <div className="label-eyebrow mb-2">Your own plan</div>
           <div className="font-display text-2xl text-equine-ink" data-testid="subscription-own-plan-tier">
-            {planName || plan.plan_tier_code}
+            {planName || NO_PLAN_NAME}
           </div>
           <div className="mt-2 flex items-center gap-2 flex-wrap">
             {plan.status && (
@@ -1085,7 +1091,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
   const ctaCopy = contactSales
     ? "Contact sales"
     : storeMode
-    ? (isCurrent ? "Current plan" : busy ? "Opening…" : `Choose ${plan.name || plan.tier_code}`)
+    ? (isCurrent ? "Current plan" : busy ? "Opening…" : `Choose ${plan.name || "this plan"}`)
     : noCyclesAvailable
     ? "Billing setup pending"
     : !checkoutable
@@ -1096,7 +1102,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
     ? `Switch to ${CYCLE_SENTENCE[cycle]}`
     : busy
     ? "Opening…"
-    : `Switch to ${plan.name || plan.tier_code}`;
+    : `Switch to ${plan.name || "this plan"}`;
 
   const ctaDisabled = storeMode ? (busy || isCurrent) : (busy || isCurrentCycle || (!contactSales && !checkoutable));
 
@@ -1108,8 +1114,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
     >
       <div className="flex items-start justify-between gap-2 mb-3">
         <div>
-          <div className="label-eyebrow mb-1.5">{plan.name || plan.tier_code}</div>
-          <div className="font-display text-2xl text-equine-ink capitalize">{plan.tier_code}</div>
+          <div className="font-display text-2xl text-equine-ink">{plan.name || "Plan"}</div>
         </div>
         {isCurrent && (
           <StatusPill tone="saddle" dot>Current</StatusPill>
