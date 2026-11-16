@@ -150,6 +150,10 @@ export const STATUS_TONE = {
 export const PLAN_IN_FORCE_NOTE = "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the Subscription page. If that button is not shown, or to change to a different plan, contact support@equine-sync.com.";
 // The address in it, so the page can make it a link without a second copy of the sentence.
 export const SUPPORT_EMAIL = "support@equine-sync.com";
+// 21g-a (lead's words, 15 Nov 2026): said to a barn's management when the person who bought the barn's plan has
+// deleted their account. True whatever the Stripe portal allows: it changes to the Manage in Stripe wording only
+// once the lead has confirmed the portal's setting with the founder. The one constant for it.
+export const PLAN_BUYER_GONE_NOTE = "The person who set up this plan no longer has an account. Contact support to move the plan to a card of your own: support@equine-sync.com.";
 
 // Statuses where the user should see a "Resume membership" CTA. Mirrors the
 // 15.B webhook lifecycle states that take a barn off paid access.

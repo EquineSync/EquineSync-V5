@@ -295,7 +295,8 @@ def test_which_plans_checkout_refuses_an_account_the_gate_covers(monkeypatch):
 
 def test_what_the_gate_covers_is_read_back_with_any_name_it_did_not_recognise(client, monkeypatch):
     """A mistyped role name covers nobody and nothing else says so. The keyless readiness probe reports the roles
-    covered and every name in the setting that has no plans, so the setting can be read back after a build."""
+    covered and the names in the setting that have no plans (those shaped like a role name, ten at most, and a count
+    of the rest), so the setting can be read back after a build."""
     _switch(monkeypatch, "barn_owner, trainers; Service-Provider horse_owner")
     told = {"off": False, "roles": ["barn_owner", "horse_owner"], "unrecognised": ["service_provider", "trainers"],
             "unrecognised_not_shown": 0}

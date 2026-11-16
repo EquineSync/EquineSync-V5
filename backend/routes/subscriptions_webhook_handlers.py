@@ -814,6 +814,105 @@ async def _deleted_owner(db, owner_id: Optional[str]) -> Optional[dict]:
     return owner if owner and (owner.get("account_status") or "").strip().lower() == "deleted" else None
 
 
+async def _stored_on_a_barn(db, owner: dict, stripe_subscription_id: Optional[str],
+                            row: Optional[dict] = None) -> bool:
+    """Whether this plan is already stored as a BARN's plan: not ended, a barn plan by its kind
+    (``core.barn_plan.BARN_TIERS``), on an account that is not its buyer's own workspace and whose record is a
+    barn's. Such a plan is never ended or re-filed by a later event: asked again at each renewal, the rule would end
+    a plan months later because the departed person's row had changed meanwhile, and nothing is stopped
+    automatically (independent review, 16 Nov 2026).
+
+    The kind matters (the re-read of that fix): before 27 Oct 2026 a person who did not manage a facility could
+    attach a plan of their OWN (an owner's, a trainer's, a provider's) to it. Such a row sits on a facility too, and
+    it is still theirs: it is re-filed and ended as before, never kept, and the facility is never pointed at it. A
+    barn plan could only ever be bought through Checkout by the barn's management. A known limit: the stored kind
+    follows the plan's price at Stripe (the updated handler rewrites it when the price changes), so such a row
+    switched to a barn price at Stripe, by support or in the customer portal if it allows plan changes (not
+    confirmed: founder item 21x), would read as a barn's.
+
+    Not stored as a barn's: a row whose cancel Stripe did not confirm (it carries
+    ``owner_deleted_cancel_failed_at`` and the cancel is retried), and a plan on a person's own account row,
+    whatever that row's id. ``row`` is the stored row when the caller has already read it."""
+    if not stripe_subscription_id:
+        return False
+    from core import barn_plan
+    if row is None:
+        row = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0})
+    if not (row and (row.get("status") or "").strip().lower() != "canceled"
+            and isinstance(row.get("barn_id"), str) and row["barn_id"]
+            and row["barn_id"] != billing_workspace.personal_workspace_id(owner)
+            and not row.get("owner_deleted_cancel_failed_at")
+            and normalize_plan_code(row.get("plan_tier_code")) in barn_plan.BARN_TIERS):
+        return False
+    account = await db.barns.find_one({"id": row["barn_id"]}, {"_id": 0, "id": 1, "billing_scope": 1, "account_type": 1})
+    return bool(account) and not billing_workspace.is_personal_row(account)
+
+
+async def _keeps_barn_plan(db, owner: dict, barn_id: Optional[str],
+                           stripe_subscription_id: Optional[str] = None,
+                           plan_tier_code: Optional[str] = None) -> bool:
+    """Founder, 14 Nov 2026: "21g Keep Barn Plan" (lead's ruling, 15 Nov 2026). A plan whose buyer's account is
+    deleted stays with the BARN it was bought for: it is not cancelled, the barn is pointed at it as for a living
+    buyer, and it keeps billing the card that buyer entered until a manager replaces it or support acts (the
+    founder's "21g Alert only": nothing is stopped automatically). Support is told from the rows themselves, not
+    from this event (routes/subscriptions.barn_plans_whose_buyer_is_deleted; the admin alert
+    ``barn_plan_buyer_deleted``).
+
+    A plan first seen now is the barn's by the rule every handler files a plan by
+    (``billing_workspace.billing_barn_for``), so the two cannot disagree: the plan's account is not the buyer's own
+    workspace, the buyer could bill it, and that barn's record exists and is not a person's own account row.
+    Deletion leaves the role and barn on the person's row and ``may_bill_barn`` judges placement, not account
+    status, so a deleted manager whose home is the barn still reads as its buyer. One who managed it only through a
+    membership row does not (deletion ends those rows): a plan of theirs first seen after the deletion is ended as
+    before. So are a personal plan, a barn-tier plan bought before any barn existed (it is filed on the buyer's own
+    workspace), and a plan for a barn the buyer could not bill.
+
+    Only a BARN plan is ever the barn's (``core.barn_plan.BARN_TIERS``; the stored row's kind when there is one,
+    else the event's): a manager's own plan that sits on the facility, from before personal plans were filed on a
+    person's own account, is theirs and is ended (CodeRabbit on #1538, 16 Nov 2026).
+
+    The question is asked once: a barn plan already stored on a barn is kept whoever bought it and whatever has
+    changed since (``_stored_on_a_barn``). A plan the rule keeps after an earlier event tried to end it and Stripe
+    did not confirm is no longer being ended, so what that attempt marked on the row is cleared. Stripe is read
+    first: that attempt may have gone through with its reply lost, and a plan ended at Stripe is not kept. If
+    Stripe cannot be read the event is retried, so the plan is neither kept on a guess nor ended."""
+    row = None
+    if stripe_subscription_id:
+        row = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0})
+        # A plan already ended is never kept: a cancelled Stripe subscription cannot become active again, and its
+        # payment stays marked for support.
+        if ((row or {}).get("status") or "").strip().lower() == "canceled":
+            return False
+        if row and await _stored_on_a_barn(db, owner, stripe_subscription_id, row):
+            return True
+    if not barn_id or barn_id == billing_workspace.personal_workspace_id(owner):
+        return False
+    from core import barn_plan
+    if normalize_plan_code((row or {}).get("plan_tier_code") or plan_tier_code) not in barn_plan.BARN_TIERS:
+        return False
+    if await billing_workspace.billing_barn_for(db, barn_id, owner.get("id")) != barn_id:
+        return False
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "billing_scope": 1, "account_type": 1})
+    keep = bool(barn) and not billing_workspace.is_personal_row(barn)
+    if keep and row and row.get("owner_deleted_cancel_failed_at"):
+        try:
+            at_stripe = (_as_dict(_retrieve_stripe_subscription(stripe_subscription_id)).get("status") or "").strip().lower()
+        except Exception as error:
+            logger.exception("deleted-owner plan: %s has an unconfirmed cancel and Stripe could not be read",
+                             stripe_subscription_id)
+            raise _MetadataMissing(retryable=True, reason="stripe unreadable after an unconfirmed cancel") from error
+        if at_stripe == "canceled":
+            return False
+    if keep and stripe_subscription_id:
+        # What an earlier attempt to end it left on the row: the "cancel failed" mark, and the payment marked for a
+        # refund decision. The plan is kept, so the payment bought the barn its plan and neither alert is true of it.
+        await db.subscriptions.update_one(
+            {"stripe_subscription_id": stripe_subscription_id},
+            {"$unset": {"owner_deleted_cancel_failed_at": "", "owner_deleted_payment_at": "",
+                        "owner_deleted_amount_cents": ""}})
+    return keep
+
+
 def _began_after_deletion(owner: dict, ts: Optional[int]) -> bool:
     """True when a plan that began charging at ``ts`` (epoch seconds) began after the owner's account was deleted."""
     deleted_at = _iso_to_dt(owner.get("deleted_at"))
@@ -951,9 +1050,10 @@ async def _h_checkout_session_completed(db, event):
 
     # Lead, 12 Nov 2026: a Checkout session opened before the account was deleted and paid after it must never start a
     # plan that bills a deleted owner. Cancel it at once, record why, and leave the payment for support (whether it is
-    # refunded is the founder's call).
+    # refunded is the founder's call). A real barn's plan is kept instead (21g-a, _keeps_barn_plan) and takes the
+    # ordinary path below.
     owner = await _deleted_owner(db, metadata.get("owner_user_id"))
-    if owner:
+    if owner and not await _keeps_barn_plan(db, owner, barn_id, stripe_subscription_id, plan_tier_code):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=barn_id, stripe_subscription_id=stripe_subscription_id,
             plan_tier_code=plan_tier_code, customer=_ref_id(session.get("customer")),
@@ -1071,17 +1171,25 @@ async def _h_subscription_created(db, event):
     # does not order events) and must never rewrite the row or repoint a barn (review, 12 Nov 2026).
     if owner and ((existing or {}).get("status") or "").strip().lower() == "canceled":
         return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
+    # 21g-a: a deleted buyer's BARN plan already stored on a barn stays filed there. The re-check above files a stored row
+    # by what its buyer's row says today; for a departed person that row is not theirs to change any more, and
+    # re-filed to their own account the barn's plan would be ended at its next event (_stored_on_a_barn: asked once).
+    if owner and existing and await _stored_on_a_barn(db, owner, stripe_subscription_id, existing):
+        barn_id = existing["barn_id"]
     # Only a plan that began after the deletion (a checkout paid after it): an older plan of a deleted owner, such as
     # a facility's plan bought before 12 Nov by a manager since deleted, is never ended by a renewal event (money
     # review, 12 Nov 2026: another person never changes someone's billing).
     # Or a barn's plan this handler has never recorded (its checkout webhook was delayed past the buyer's deletion,
     # which therefore never saw it): ended and alerted like a late checkout (lead, 12 Nov 2026). A barn plan already
-    # recorded here is an older plan and keeps main's path.
+    # recorded here is an older plan and keeps main's path. Since 21g-a a REAL barn's plan is never ended here
+    # (_keeps_barn_plan): what is still ended is a plan for a barn with no record, or one the buyer could not bill.
     session_barn = (existing or {}).get("barn_id") or metadata.get("barn_id")
     unseen_barn_plan = owner and not existing and session_barn and \
         session_barn != billing_workspace.personal_workspace_id(owner)
     if owner and (obj.get("status") or "").strip().lower() in _DELETED_OWNER_CHARGING and \
-            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan):
+            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan) and \
+            not await _keeps_barn_plan(db, owner, session_barn if unseen_barn_plan else barn_id,
+                                       stripe_subscription_id, metadata.get("plan_tier_code")):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=session_barn if unseen_barn_plan else barn_id,
             stripe_subscription_id=stripe_subscription_id,
@@ -1176,12 +1284,15 @@ async def _h_subscription_updated(db, event):
     # review, 12 Nov 2026: another person never changes someone's billing).
     # Or a barn's plan this handler has never recorded (its checkout webhook was delayed past the buyer's deletion,
     # which therefore never saw it): ended and alerted like a late checkout (lead, 12 Nov 2026). A barn plan already
-    # recorded here is an older plan and keeps main's path.
+    # recorded here is an older plan and keeps main's path. Since 21g-a a REAL barn's plan is never ended here
+    # (_keeps_barn_plan): what is still ended is a plan for a barn with no record, or one the buyer could not bill.
     session_barn = (local or {}).get("barn_id") or metadata.get("barn_id")
     unseen_barn_plan = owner and not local and session_barn and \
         session_barn != billing_workspace.personal_workspace_id(owner)
     if owner and (obj.get("status") or "").strip().lower() in _DELETED_OWNER_CHARGING and \
-            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan):
+            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan) and \
+            not await _keeps_barn_plan(db, owner, session_barn if unseen_barn_plan else barn_id,
+                                       stripe_subscription_id, metadata.get("plan_tier_code")):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=session_barn if unseen_barn_plan else barn_id,
             stripe_subscription_id=stripe_subscription_id,
