@@ -85,6 +85,23 @@ def clock_time(row: Dict[str, Any], zone: Any) -> Optional[str]:
         return None   # a date the barn's clock can't hold
 
 
+def start_phase(row: Dict[str, Any], zone: Any) -> Optional[str]:
+    """What of a template's start its rule takes its days from (dateutil): nothing for a plain FREQ=DAILY, the weekday
+    for a plain FREQ=WEEKLY, the start date for any other rule (an interval, a monthly day, a count). Two rules that
+    differ here run on different days, so they are never the same (CodeRabbit on #1531)."""
+    rule = str(row.get("rrule") or "").strip().upper().removeprefix("RRULE:")
+    if rule == "FREQ=DAILY":
+        return ""
+    start = _parse(row.get("dtstart"))
+    if start is None or zone is None:
+        return None
+    try:
+        local = start.astimezone(zone)
+    except (OverflowError, ValueError, OSError):
+        return None
+    return local.strftime("%a") if rule == "FREQ=WEEKLY" else local.date().isoformat()
+
+
 def _pair_key(collection: str, row: Dict[str, Any]) -> Optional[Tuple[Any, ...]]:
     field = "payload_defaults" if collection == "task_templates" else "payload"
     head = ("feed", _fold(row[field]["meal"])) if _is_feed(row, field) else (row.get("category"), _fold(row.get("title")))
@@ -99,7 +116,7 @@ def _same_key(collection: str, row: Dict[str, Any], zone: Any) -> Tuple[Any, ...
         # A feed template's description is its ration as text (feed_schedule.ration_text, supplements as typed), so
         # only the ration itself counts there, with supplements as a set.
         notes = None if _is_feed(row, "payload_defaults") else row.get("description")
-        return (row.get("rrule"), clock_time(row, zone), row.get("window_minutes_before"), row.get("window_minutes_after"),
+        return (row.get("rrule"), clock_time(row, zone), start_phase(row, zone), row.get("window_minutes_before"), row.get("window_minutes_after"),
                 row.get("default_assignee_user_id"), row.get("default_assignee_role"), notes,
                 _payload(row, "payload_defaults"))
     return (_parse(row.get("window_start")), _parse(row.get("window_end")), row.get("assignee_user_id"),

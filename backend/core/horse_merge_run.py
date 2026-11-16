@@ -380,9 +380,12 @@ async def restore_ended(db, merge_id: str) -> Dict[str, int]:
                 return   # another call restored it
             kept_id = next((c["after"] for c in entry["changes"] if c["path"] == "duplicate_of"), None)
             ours = {"duplicate_of": kept_id}
+            # Each row as this merge left it, stamped with the journal's own time: a row edited since is skipped
+            # (CodeRabbit on #1531), never reopened as it now stands.
+            as_left = {**ours, "updated_at": entry["at"]}
             if entry["collection"] == "task_templates":
                 back = await db.task_templates.update_one(
-                    {"_id": entry["row_id"], "active": False, **ours},
+                    {"_id": entry["row_id"], "active": False, **as_left},
                     {"$set": {"active": True, "updated_at": now.isoformat()}, "$unset": {"duplicate_of": ""}}, session=session)
                 tasks = [(i["id"], i["before"]) for i in entry.get("cancelled") or []]
                 if back.modified_count != 1:   # gone or changed since: its tasks stay as they are
@@ -394,9 +397,10 @@ async def restore_ended(db, merge_id: str) -> Dict[str, int]:
                 before = next((c["before"] for c in entry["changes"] if c["path"] == "status"), "scheduled")
                 tasks = [((row or {}).get("id"), before)]
             for task_id, before in tasks:
-                row = await db.tasks.find_one({"id": task_id, "status": "cancelled", "cancel_reason": same_work.REASON, **ours},
+                row = await db.tasks.find_one({"id": task_id, "status": "cancelled", "cancel_reason": same_work.REASON, **as_left},
                                               {"_id": 1, "scheduled_at": 1}, session=session) if task_id else None
-                if not row or (same_work._parse(row.get("scheduled_at")) or now) <= now:
+                checked = _now()   # read at each check, so a task that came due meanwhile (or on a retry) stays ended
+                if not row or (same_work._parse(row.get("scheduled_at")) or checked) <= checked:
                     counts[1] += 1
                     continue
                 back = await db.tasks.update_one({"_id": row["_id"], "status": "cancelled", "cancel_reason": same_work.REASON},
