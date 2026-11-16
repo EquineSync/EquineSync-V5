@@ -1030,6 +1030,18 @@ def test_the_profiles_own_account_whose_date_already_says_adult_agrees(audit_row
     run_db(check)
 
 
+def test_the_profiles_own_account_with_a_different_adult_date_still_holds_the_step(audit_rows):
+    """SF-3: the profile's own rider account stores 13 to 17 and its own date says adult, but it isn't the date this
+    correction records. The two records still disagree on the person's age, so it doesn't agree: the step waits."""
+    async def check(db):
+        await _profiles_rider_account(db, linked=True)
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(25)}})
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+    run_db(check)
+
+
 def test_an_account_only_named_on_the_row_still_holds_the_step(audit_rows):
     """SF-3: the same account, but not the profile's own rider account: no case lifts its band, so it still disagrees
     and the step waits."""
