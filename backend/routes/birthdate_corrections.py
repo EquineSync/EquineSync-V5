@@ -156,11 +156,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if waits_for is not None:
                 act.note(adulthood_waits_for=waits_for)
             elif change["to_adult"] and step_profile_id:
-                # What an 18th birthday does (the lead's review of #1512); guarded on this correction's date when it
-                # corrected the profile (CodeRabbit).
-                came_of_age = await corrections.come_of_age_profiles(
-                    db, [step_profile_id],
-                    expect_birthdate=change["update"]["birthdate"] if change["profile"] else None)
+                # Read again right before the step (the lead's notes, N1): a stricter record that appeared since the
+                # check before the write makes it wait too, and the profile is marked so the sweep waits as well.
+                try:
+                    again = await rider_ages.records_that_disagree(
+                        db, after_row, change["minor_status"], skip_profile_ids=(step_profile_id,),
+                        step=(step_profile_id, change["update"]["birthdate"]))
+                except Exception:
+                    again = None
+                if again is None or again:
+                    waits_for = again if again is not None else "unread"
+                    act.note(adulthood_waits_for=waits_for)
+                    if change["profile"]:
+                        await rider_ages.mark_waiting_now(db, change["profile"]["id"], rider_id,
+                                                          change["update"]["birthdate"])
+                else:
+                    # What an 18th birthday does (the lead's review of #1512); guarded on this correction's date when
+                    # it corrected the profile (CodeRabbit).
+                    came_of_age = await corrections.come_of_age_profiles(
+                        db, [step_profile_id],
+                        expect_birthdate=change["update"]["birthdate"] if change["profile"] else None)
             released = corrections.released_by(came_of_age)
             came_of_age = corrections.without_released(came_of_age)
             if came_of_age:

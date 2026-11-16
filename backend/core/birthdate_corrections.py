@@ -405,14 +405,21 @@ async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_
         copied = {str(r["user_id"]) for r in rows}
         told += len(copied)
         guardians_told += len(copied)
-    after = await guardians_who_may_be_told(db, {**target, **change})
+    second_read = True
+    try:
+        after = await guardians_who_may_be_told(db, {**target, **change})
+    except Exception:   # the correction is committed: tell those read just after the write, as the rider route does (N5)
+        logger.exception("guardians of %s not read again after a birthdate correction", target.get("id"))
+        after, second_read = [], False
     # Those read before the change are checked again for withholding now (CodeRabbit on #1512): a protected report
     # opened during the correction withholds them. If that read fails, no guardian is told (fail closed) and it is
     # recorded for support.
     unchecked = False
     try:
         withheld_now = await withheld_guardians(db, await linked_profile_ids(db, {**target, **change}))
-        recipients = [g for g in join_guardian_reads(guardians_before, after, released or set()) if g not in withheld_now]
+        joined = join_guardian_reads(guardians_before, after, released or set()) if second_read \
+            else list(dict.fromkeys(guardians_before))
+        recipients = [g for g in joined if g not in withheld_now]
     except Exception:
         logger.exception("withholding for %s not read again after a birthdate correction", target.get("id"))
         recipients, unchecked = [], True

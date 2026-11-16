@@ -434,6 +434,16 @@ def mark_waiting(change: Dict[str, Any], rider_id: str) -> None:
             del ops["$unset"]
 
 
+async def mark_waiting_now(db, profile_id: str, rider_id: str, for_birthdate: str) -> None:
+    """The waiting mark written after the date (N1: a stricter record found right before the step): only while the
+    profile still holds this correction's date and carries no mark."""
+    from core.minor_safety import STUDENT_PROFILE_COLLECTION
+    await db[STUDENT_PROFILE_COLLECTION].update_one(
+        {"id": profile_id, "birthdate": for_birthdate, WAITS_FIELD: {"$exists": False}},
+        {"$set": {WAITS_FIELD: {"rider_id": rider_id, "since": datetime.now(timezone.utc).isoformat(),
+                                "for_birthdate": for_birthdate}}})
+
+
 def mark_still_holds(profile: Dict[str, Any]) -> bool:
     """The mark speaks only while the profile's date is the one it was set for (B2)."""
     mark = profile.get(WAITS_FIELD) or {}
@@ -498,6 +508,20 @@ async def records_that_disagree(db, rider_after: Dict[str, Any], new_status: str
             if kind == "account" and new == MINOR_STATUS_ADULT and await account_agrees(db, str(record.get("id")), step):
                 continue
             out.append({"kind": kind, "id": record.get("id"), "minor_status": band})
+    if step and step[0] and new == MINOR_STATUS_ADULT:
+        # Every account the step's case would lift (adulthood.rider_user_ids: the profile's linked user and any account
+        # carrying its id), not only those the row names: complete() reaches them, so the check reads them too (N6).
+        from core import adulthood
+        from core.minor_safety import AGE_BASIS_FIELD, STUDENT_PROFILE_COLLECTION
+        step_profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(step[0])}, {"_id": 0})
+        seen = {str(r["id"]) for r in out if r["kind"] == "account"} | {
+            str(record.get("id")) for kind, record in await linked_records(db, rider_after) if kind == "account"}
+        extra = [uid for uid in (await adulthood.rider_user_ids(db, step_profile) if step_profile else []) if uid not in seen]
+        for account in await db.users.find({"id": {"$in": extra}}, {"_id": 0, "id": 1, "birthdate": 1, "minor_status": 1,
+                                                                  AGE_BASIS_FIELD: 1}).to_list(20) if extra else []:
+            band = record_band(account)
+            if band in _RANK and _RANK[band] < _RANK[new] and not await account_agrees(db, str(account["id"]), step):
+                out.append({"kind": "account", "id": account.get("id"), "minor_status": band})
     return out
 
 
