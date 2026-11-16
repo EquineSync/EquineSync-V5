@@ -572,6 +572,32 @@ def test_a_barn_creation_refused_after_the_claim_releases_its_receipt(client, is
         "private", personal_workspace_id(user), None)
 
 
+def test_any_other_refusal_after_the_claim_is_left_for_the_receipt_check(client, isolated_app_database, monkeypatch):
+    """Only the two cannot-create refusals are a witness that nothing was made. Any other refusal raised after the
+    claim is passed on as it is and its receipt stays pending, as before: the editor does not guess."""
+    db = isolated_app_database
+    _switch(monkeypatch)
+    user, headers = _signup(client)
+    _paid(db, user)
+    source = client.get("/api/editor-sources/care_editor_barn_create", params={"subject_id": user["id"]}, headers=headers)
+    body = {"request_id": "create-other-refusal", "context": {"subject_id": user["id"], "record_id": None,
+                                                              "source_version": "everyday-editor:v1"},
+            "base_version": source.json()["source_version"], "data": {"name": "Owner's Stables", "facility_type": "boarding"}}
+    other = {"code": "some_other_refusal", "message": "Refused for another reason."}
+    asked = []
+
+    def allowed_once_then_refused_otherwise(_user):
+        asked.append(1)
+        return None if len(asked) == 1 else dict(other)
+    monkeypatch.setattr(gate, "barn_creation_refusal", allowed_once_then_refused_otherwise)
+    command = client.post("/api/editor-commands/care_editor_barn_create/create", json=body, headers=headers)
+    assert len(asked) == 2
+    assert command.status_code == 403 and command.json()["detail"] == other, command.text
+    [receipt] = list(db.registered_editor_command_receipts.find({"actor_id": user["id"]}))
+    assert receipt["state"] == "pending"
+    assert db.barns.count_documents({"created_by": user["id"]}) == 0
+
+
 def test_a_trainer_cannot_create_a_barn_while_barn_owners_are_named(client, isolated_app_database, monkeypatch):
     """Until the founder answers the trainer-fee questions: the trainer plan is the trainer's and never moves to a
     barn, and creating a barn moves their home to it for good. The route and the editor command refuse, in words of
