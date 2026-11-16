@@ -664,10 +664,37 @@ def test_a_late_task_stays_ended_when_its_template_was_deleted_since(client, iso
 
 
 
+class _JournalReadBackwards:
+    """The merge journal read in reverse, so a task's entry comes before its template's (the index order is by collection
+    name, templates first); every other read and write goes to the real database."""
+    def __init__(self, db):
+        self._db = db
+
+    def __getitem__(self, name):
+        real = self._db[name]
+        if name != run_module.ITEMS:
+            return real
+
+        class Backwards:
+            def find(self, *args, **kwargs):
+                cursor = real.find(*args, **kwargs)
+
+                class Listed:
+                    async def to_list(self, length):
+                        return list(reversed(await cursor.to_list(length)))
+                return Listed()
+
+            def __getattr__(self, attr):
+                return getattr(real, attr)
+        return Backwards()
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+
 def test_a_late_task_reopens_with_its_template_even_when_its_entry_is_read_first(client, isolated_app_database, monkeypatch):
-    """Review on #1531: restored as left, the template and the late task made for it both come back. The template's
-    journal entry is written again, so in the store's natural order the task's entry comes first; only restoring
-    templates first lets the late task find its template running again."""
+    """Review on #1531: restored as left, the template and the late task made for it both come back, even when the
+    journal hands over the task's entry first: only restoring templates first lets it find its template running."""
     db = isolated_app_database
     _seed(db)
     db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup")])
@@ -683,12 +710,19 @@ def test_a_late_task_reopens_with_its_template_even_when_its_entry_is_read_first
     merge_id = _merge(client).json()["run"]["id"]
     _finish(client, merge_id)
     assert db.tasks.find_one({"id": "late"})["status"] == "cancelled"
-    entry = db.horse_merge_move_items.find_one({"collection": "task_templates", "state": "ended"})
-    db.horse_merge_move_items.delete_one({"_id": entry["_id"]})
-    db.horse_merge_move_items.insert_one({k: v for k, v in entry.items() if k != "_id"})
-    order = [e["collection"] for e in db.horse_merge_move_items.find({"merge_id": merge_id, "state": "ended"})]
-    assert order == ["tasks", "task_templates"]   # the task's entry is read first
-    assert _restore(db, merge_id) == {"restored": 2, "skipped": 0}
+
+    async def call():
+        from motor.motor_asyncio import AsyncIOMotorClient
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            backwards = _JournalReadBackwards(motor[db.name])
+            listed = [e["collection"] for e in await backwards[run_module.ITEMS].find(
+                {"merge_id": merge_id, "state": "ended"}).to_list(None)]
+            assert listed == ["tasks", "task_templates"]   # the task's entry first
+            return await run_module.restore_ended(backwards, merge_id)
+        finally:
+            motor.close()
+    assert asyncio.run(call()) == {"restored": 2, "skipped": 0}
     assert db.task_templates.find_one({"id": "dup"})["active"] is True
     back = db.tasks.find_one({"id": "late"})
     assert back["status"] == "scheduled" and "duplicate_of" not in back and "cancel_reason" not in back
