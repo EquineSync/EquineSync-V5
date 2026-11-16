@@ -570,3 +570,18 @@ def test_a_task_generated_for_a_template_after_it_ended_ends_too_and_never_moves
     row = db.tasks.find_one({"id": "late"})
     assert (row["status"], row["cancel_reason"], row["duplicate_of"], row["linked_horse_ids"]) == (
         "cancelled", "merged_duplicate", "kept", ["h_dup"])
+
+
+@pytest.mark.parametrize("side", ["dup", "kept"])
+def test_a_feed_template_whose_feed_horse_is_another_horse_is_shared_never_ended(client, isolated_app_database, side):
+    """CodeRabbit on #1531: "this horse only" reads both references. A template linked to one horse but fed for
+    another is shared, so it is listed and never ended (a later merge of that horse could move it unseen)."""
+    db = isolated_app_database
+    _seed(db)
+    kept, dup = _feed("kept", "h_main", "Comet"), _feed("dup", "h_dup", "comet")
+    (dup if side == "dup" else kept)["feed_horse_id"] = "h_other"
+    db.task_templates.insert_many([kept, dup])
+    assert [p["why"] for p in _preview(client)["same_work"]["check"]] == ["shared"]
+    _merged(client)
+    row = db.task_templates.find_one({"id": "dup"})
+    assert row["active"] is True and "duplicate_of" not in row
