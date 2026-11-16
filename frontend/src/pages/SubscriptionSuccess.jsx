@@ -20,6 +20,7 @@ export default function SubscriptionSuccess() {
   const [sub, setSub] = useState(null);
   const [loading, setLoading] = useState(true);
   const [polls, setPolls] = useState(0);
+  const [plans, setPlans] = useState([]);
   const stopped = useRef(false);
 
   // Poll /subscriptions/me up to 6 times (12s) — webhooks usually land
@@ -61,6 +62,17 @@ export default function SubscriptionSuccess() {
   }, [fetchOnce]);
   useRefreshWhenPaid(sub?.status);
 
+  // The plan catalog, read once, for the plan's name: the subscription carries only the plan's code
+  // ("starter_barn"), which is not something to show a customer (rehearsal finding R-1, 16 Nov 2026). The same list
+  // the Subscription page reads. A refused or failed read leaves no name, and the page then says "subscribed".
+  useEffect(() => {
+    let alive = true;
+    api.get("/billing/plans")
+      .then(({ data }) => { if (alive) setPlans(Array.isArray(data) ? data : []); })
+      .catch(() => { /* no name: the heading says "subscribed" */ });
+    return () => { alive = false; };
+  }, []);
+
   if (loading) {
     return (
       <div data-testid="subscription-success-page" className="pb-20 lg:pb-8">
@@ -69,7 +81,7 @@ export default function SubscriptionSuccess() {
     );
   }
 
-  const planTier = sub?.plan_tier_code;
+  const planName = plans.find((p) => p.tier_code === sub?.plan_tier_code)?.name;
   const status = sub?.status;
 
   return (
@@ -86,9 +98,9 @@ export default function SubscriptionSuccess() {
             <CheckCircle2 className="w-5 h-5 text-equine-lilacDeep" />
           </div>
           <div className="flex-1 min-w-[220px]">
-            <div className="font-display text-2xl text-equine-ink mb-1">
-              {planTier ? (
-                <>You&apos;re on <span className="capitalize">{planTier}</span></>
+            <div className="font-display text-2xl text-equine-ink mb-1" data-testid="success-plan-heading">
+              {planName ? (
+                <>You&apos;re on <span>{planName}</span></>
               ) : (
                 <>You&apos;re subscribed</>
               )}
