@@ -8,7 +8,7 @@ jest.mock("../hooks/useCareRead",()=>({__esModule:true,default:()=>require("../l
 beforeEach(()=>{mockTransitionExecute.mockReset();mockTransitionExecute.mockResolvedValue({data:{ok:true}});});
 import React from "react";
 const mockCreate=jest.fn();
-jest.mock("../hooks/useBarnCreation",()=>({__esModule:true,default:options=>({disabled:false,recovery:{status:"inactive"},execute:async()=>{await mockCreate(options.form);await options.onAccepted?.({id:"created"});return true;}})}));
+jest.mock("../hooks/useBarnCreation",()=>({__esModule:true,default:options=>({disabled:false,recovery:{status:"inactive"},execute:async()=>{const out=await mockCreate(options.form);if(out==="refused"){await options.onRefused?.();return false;}await options.onAccepted?.({id:"created"});return true;}})}));
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -168,4 +168,21 @@ test("21m: an account that may create a barn is shown the card and no such note"
   render(<MemoryRouter><BarnAccess /></MemoryRouter>);
   expect(await screen.findByTestId("barn-access-create")).toBeInTheDocument();
   expect(screen.queryByTestId("barn-access-cannot-create")).toBeNull();
+});
+
+// The lead's reviewer on #1539 (after 78): the form was offered from an answer that is no longer true (the gate was
+// switched on, or the account changed, since the page loaded). After the refusal the page reads again what the
+// account may do, and the note takes the form's place.
+test("an account refused as one that cannot create a barn is shown the note in place of the form", async () => {
+  const note = "A horse owner account can't create a barn. To run a barn too, contact support@equine-sync.com.";
+  let may = true;
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access"
+    ? access(may ? {} : { can_create_barn: false, cannot_create_barn_note: note }) : [] }));
+  mockCreate.mockImplementation(async () => { may = false; return "refused"; });
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  await userEvent.type(await screen.findByTestId("barn-access-name"), "Oak Hill");
+  await userEvent.click(screen.getByTestId("barn-access-create-submit"));
+  expect(await screen.findByTestId("barn-access-cannot-create")).toHaveTextContent(note);
+  expect(screen.queryByTestId("barn-access-create")).toBeNull();
+  mockCreate.mockReset();
 });
