@@ -1,4 +1,5 @@
-"""Calendar import, step C1: read a calendar (.ics) and preview what each event would become. Writes nothing.
+"""Calendar import, steps C1 and C2: read a calendar (.ics), preview what each event would become (writing nothing),
+and plan the writes for the rows an importer confirms.
 
 Founder, 15 Nov 2026 12:51Z: "calendar sync needs to be built before launch. firstly to import current lesson and
 training schedules". Answers 13:40-13:42Z (relayed by the lead): "file or link"; "standing weekly lesson"; "past logged,
@@ -8,9 +9,11 @@ shared notes calendar-import-design-2026-11-15.md. Behind ``TRAINING_FEATURES=ca
 
 The calendar text is untrusted: a broken or unreadable event becomes a held or skipped row with words, never an
 error, and the reader stops at fixed size and event caps. Reliability's link side hands its fetched text to the same
-``preview``; the commit (later steps) re-reads everything and runs the normal lesson and training checks.
+``preview``; ``commit_plan`` (step C2) re-reads everything, and each confirmed row goes through the normal lesson or
+training path with its checks. An import is a one-time action that can be run again (founder, CAL-2 "one-time,
+re-runnable"): a re-run never doubles what is already here, and nothing syncs in the background.
 
-What an event becomes (the importer can change the kind and the match before the commit):
+What an event becomes (the importer can pick the rider or horse before the commit; not the kind):
 * a lesson: a future, one-off event that reads as a lesson, or names one of the barn's riders;
 * a standing weekly lesson: a lesson that repeats every week (one row per weekday it names);
 * past training: a past event that reads as training or names one of the barn's horses (a training-log entry);
@@ -391,18 +394,43 @@ async def _importer(db, user: Dict[str, Any], trainer_user_id: Any) -> Tuple[str
     return barn_id, trainer_user_id
 
 
-def trainers_records(trainer_id: str, *, lessons: bool) -> List[Dict[str, str]]:
-    """The $or for "this trainer's" lessons or training: what the preview reads as already here, and what a commit
-    re-checks for its calendar key inside the write's transaction (the two must agree)."""
-    fields = ("trainer_id", "trainer_user_id", "substitute_trainer_id") if lessons else ("trainer_id", "trainer_user_id")
-    return [{name: trainer_id} for name in fields]
+def trainers_records(trainer_id: str) -> List[Dict[str, str]]:
+    """The $or for "this trainer's" lessons or training, a substitute's included: what the preview reads as already
+    here, and what a commit re-checks inside the write's transaction (the two must agree)."""
+    return [{name: trainer_id} for name in ("trainer_id", "trainer_user_id", "substitute_trainer_id")]
+
+
+def _now_has(row: Dict[str, Any], who: str) -> Optional[str]:
+    """The trainer or horse a lesson or session has now: a substitute takes it over (POST /training/{id}/substitute,
+    the lesson substitution), as the readers read it."""
+    return row.get(f"substitute_{who}_id") or row.get(f"{who}_id") or (row.get("trainer_user_id") if who == "trainer" else None)
+
+
+def _trained(row: Dict[str, Any], trainer_id: str) -> Optional[Tuple[Any, str]]:
+    """(horse, day) of a training row this trainer has now, not cancelled; else None."""
+    if row.get("cancelled") or row.get("status") == "cancelled" or _now_has(row, "trainer") != trainer_id:
+        return None
+    return _now_has(row, "horse"), str(row.get("date") or "")[:10]
+
+
+TRAINING_FIELDS = {"_id": 0, "horse_id": 1, "substitute_horse_id": 1, "trainer_id": 1, "trainer_user_id": 1,
+                   "substitute_trainer_id": 1, "date": 1, "cancelled": 1, "status": 1, "calendar_event_key": 1}
+
+
+async def training_already_logged(db, barn_id: str, trainer_id: str, horse_id: str, day: str, session=None) -> bool:
+    """CAL-6, inside a commit's transaction: this horse has training with this trainer that day (two files with
+    different event IDs for one session, committed at once, can't both log it)."""
+    rows = await db.training.find({"barn_id": barn_id, "date": {"$gte": day, "$lt": day + "~"},
+                                   "$or": trainers_records(trainer_id)}, TRAINING_FIELDS,
+                                  session=session).to_list(None)
+    return any(_trained(row, trainer_id) == (horse_id, day) for row in rows)
 
 
 async def _existing(db, barn_id: str, trainer_id: str, lo: datetime, hi: datetime, zone: ZoneInfo,
                     today: date) -> Dict[str, Any]:
     """What's already here for this trainer: lessons (rider, start), training (horse, day), standing holds and
     imported calendar IDs. A lesson stored without an offset is the barn's wall-clock time (core/lesson_leases)."""
-    lessons = await db.lessons.find({"barn_id": barn_id, "$or": trainers_records(trainer_id, lessons=True)}, {
+    lessons = await db.lessons.find({"barn_id": barn_id, "$or": trainers_records(trainer_id)}, {
         "_id": 0, "rider_id": 1, "substitute_rider_id": 1, "trainer_id": 1, "trainer_user_id": 1,
         "substitute_trainer_id": 1, "start_time": 1, "cancelled": 1, "status": 1, "calendar_event_key": 1}).to_list(None)
     starts = set()
@@ -413,7 +441,7 @@ async def _existing(db, barn_id: str, trainer_id: str, lo: datetime, hi: datetim
         if row.get("cancelled") or row.get("status") == "cancelled":
             continue
         # The lesson's trainer now: a substitute takes it over, so it is theirs, and no longer the one they cover for.
-        if (row.get("substitute_trainer_id") or row.get("trainer_id") or row.get("trainer_user_id")) != trainer_id:
+        if _now_has(row, "trainer") != trainer_id:
             continue
         try:
             when = datetime.fromisoformat(str(row.get("start_time")).replace("Z", "+00:00"))
@@ -426,13 +454,11 @@ async def _existing(db, barn_id: str, trainer_id: str, lo: datetime, hi: datetim
             starts.add((row.get("substitute_rider_id") or row.get("rider_id"), when.astimezone(timezone.utc)))
     trained = set()
     for row in await db.training.find({"barn_id": barn_id, "date": {"$gte": lo.astimezone(zone).date().isoformat()},
-                                       "$or": trainers_records(trainer_id, lessons=False)},
-                                      {"_id": 0, "horse_id": 1, "date": 1, "cancelled": 1, "status": 1,
-                                       "calendar_event_key": 1}).to_list(None):
+                                       "$or": trainers_records(trainer_id)}, TRAINING_FIELDS).to_list(None):
         if row.get("calendar_event_key"):
             keys.add(row["calendar_event_key"])
-        if not (row.get("cancelled") or row.get("status") == "cancelled"):
-            trained.add((row.get("horse_id"), str(row.get("date") or "")[:10]))
+        if _trained(row, trainer_id):   # the horse and trainer it has now, as for lessons
+            trained.add(_trained(row, trainer_id))
     # Standing weekly lessons this trainer already holds: {(rider, weekday, HH:MM): [(starts_on, ends_on or None)]}.
     from core import lesson_openings
     openings = {o["id"]: o for o in await db[lesson_openings.OPENINGS].find(
@@ -510,6 +536,7 @@ async def preview(db, user: Dict[str, Any], text: Any, *, trainer_user_id: Any =
 
 MAX_COMMIT = 300   # rows confirmed in one commit; each is its own checked write
 ALREADY_IMPORTED = "Already imported from this calendar."
+ALREADY_TRAINED = "This horse already has training logged with this trainer that day."
 DUPLICATE = "duplicate"   # a commit-only status: a second copy of a row in the same file
 DUPLICATE_LESSON = ("Another event in this file is the same lesson (same rider, trainer and start), so this copy is "
                     "left out.")
@@ -562,7 +589,13 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
         if row is None:
             results.append(_result(key, "not_found", ["This event isn't in the calendar file any more."]))
             continue
-        if row["status"] in (SKIPPED, HELD, ALREADY):   # first: a held repeating lesson isn't promised a later step
+        # "Already here" for the rider or horse the preview matched says nothing of another the importer picks (the
+        # pick is checked as itself below); an event already imported stays already here whatever is picked.
+        picks = {LESSON: "rider_id", PAST_TRAINING: "horse_id"}
+        picked = choice.get(picks.get(row["kind"], ""))
+        repicked = (row["status"] == ALREADY and key not in existing["keys"] and isinstance(picked, str)
+                    and picked != row.get(picks.get(row["kind"], "")))
+        if row["status"] in (SKIPPED, HELD, ALREADY) and not repicked:   # first: a held standing lesson isn't "later"
             results.append(_result(key, row["status"], row["reasons"], kind=row["kind"]))
             continue
         if row["kind"] in (STANDING, FUTURE_TRAINING):
@@ -604,7 +637,7 @@ async def commit_plan(db, user: Dict[str, Any], text: Any, *, trainer_user_id: A
                 continue
             day = row["start"][:10]
             if (horse_id, day) in existing["trained"]:
-                results.append(_result(key, ALREADY, ["This horse already has training logged with this trainer that day."],
+                results.append(_result(key, ALREADY, [ALREADY_TRAINED],
                                        kind=PAST_TRAINING))
                 continue
             if (horse_id, day) in queued_trained:
@@ -804,7 +837,7 @@ def _training_row(uid, start, local, now, today, horses, existing, when) -> Dict
         return _row(key, uid, kind, CHOOSE, [reason], horse_id=None, **when)
     horse_id = horses[0]["id"]
     if (horse_id, day.isoformat()) in existing["trained"]:
-        return _row(key, uid, kind, ALREADY, ["This horse already has training logged with this trainer that day."],
+        return _row(key, uid, kind, ALREADY, [ALREADY_TRAINED],
                     horse_id=horse_id, **when)
     reasons = [] if past else ["Planned on the horse's training program when imported; held if no program covers the day."]
     return _row(key, uid, kind, READY, reasons, horse_id=horse_id, **when)

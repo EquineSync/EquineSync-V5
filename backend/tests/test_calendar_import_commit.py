@@ -239,6 +239,80 @@ def test_an_import_racing_another_finds_its_record_already_there(client, db):
     assert db.lessons.count_documents({"calendar_event_key": keys["l1"]}) == 1
 
 
+def test_training_substituted_to_this_trainer_or_horse_is_already_here(client, db):
+    # A re-run never doubles: a session handed to this trainer (or moved to this horse) by a substitution is the
+    # trainer's and the horse's now (POST /training/{id}/substitute), as a substituted lesson is.
+    stamp = past_stamp(3)
+    day = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").date().isoformat()
+    db.training.insert_many([
+        {"id": "t_sub_trainer", "barn_id": BARN, "horse_id": "h_apple", "trainer_id": "trainer_two",
+         "substitute_trainer_id": "trainer_cal", "date": day},
+        {"id": "t_sub_horse", "barn_id": BARN, "horse_id": "h_apple", "substitute_horse_id": "h_berry",
+         "trainer_id": "trainer_cal", "date": day}])
+    text = cal(ev("p1", "Schooling Apple", stamp), ev("p2", "Schooling Berry", stamp.replace("T150000Z", "T170000Z")))
+    got = {r["uid"]: r for r in rows(client, text)}
+    assert (got["p1"]["status"], got["p2"]["status"]) == ("already_here", "already_here")
+    assert db.training.count_documents({}) == 2
+
+
+def test_two_commits_of_one_session_under_different_ids_log_it_once(client, db):
+    # The second of two simultaneous commits (two exports of one calendar, different event IDs) meets, inside its own
+    # transaction, the first one's entry for the same horse and day: refused, not doubled.
+    stamp = past_stamp(3)
+    day = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").date().isoformat()
+    text = cal(ev("p1", "Schooling Apple", stamp))
+    key = key_of(client, text)
+    db.training.insert_one({"id": "t_won", "barn_id": BARN, "horse_id": "h_apple", "trainer_id": "trainer_cal",
+                            "date": day, "calendar_event_key": "cal_other_export"})
+    import core.calendar_import as ci
+    real = ci._existing
+
+    async def blind(*args, **kwargs):   # the plan read before the winner wrote
+        got = await real(*args, **kwargs)
+        got["trained"], got["keys"] = set(), set()
+        return got
+    from unittest import mock
+    with mock.patch.object(ci, "_existing", blind):
+        result = ok_commit(client, text, [{"key": key}])[key]
+    assert (result["status"], result["detail"]) == ("refused", "This horse already has training logged with this "
+                                                               "trainer that day.")
+    assert db.training.count_documents({}) == 1
+
+
+def test_another_rider_picked_is_checked_as_itself(client, db):
+    # Ada already has 4pm with this trainer, so the title's match reads "already here"; the event is really Bea's.
+    # Bea is checked as herself: not "this rider already has a lesson" (untrue of Bea), but the lesson path's own
+    # answer, the trainer is busy then (a clash refusal, as an approved lesson request gets).
+    db.lessons.insert_one({"id": "l_ada", "barn_id": BARN, "rider_id": "r_ada", "trainer_id": "trainer_cal",
+                           "start_time": "2099-01-05T22:00:00+00:00", "duration_min": 60})
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA))
+    key = key_of(client, text)
+    assert rows(client, text)[0]["status"] == "already_here"
+    assert ok_commit(client, text, [{"key": key}])[key]["status"] == "already_here"
+    picked = ok_commit(client, text, [{"key": key, "rider_id": "r_bea"}])[key]
+    assert picked["status"] == "refused" and picked["detail"]["code"] == "trainer_busy", picked
+    assert db.lessons.count_documents({}) == 1
+
+
+def test_an_imported_event_stays_already_here_whoever_is_picked(client, db):
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA))
+    key = key_of(client, text)
+    assert ok_commit(client, text, [{"key": key}])[key]["status"] == "created"
+    assert ok_commit(client, text, [{"key": key, "rider_id": "r_bea"}])[key]["status"] == "already_here"
+    assert db.lessons.count_documents({}) == 1
+
+
+def test_a_cancelled_copy_sharing_an_id_is_held_with_the_other(client, db):
+    # The commit keeps one row per key (the last): a cancelled copy last in the file must not answer "skipped" for
+    # a key the preview showed held.
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA), ev("u1", "Lesson Ada Lovelace", LESSON_ADA,
+                                                                "STATUS:CANCELLED"))
+    got = rows(client, text)
+    assert [r["status"] for r in got] == ["held", "held"]
+    assert ok_commit(client, text, [{"key": got[0]["key"]}])[got[0]["key"]]["status"] == "held"
+    assert db.lessons.count_documents({}) == 0
+
+
 def test_a_barn_owner_who_cant_book_or_log_cant_import(client, db, monkeypatch):
     from tests import test_calendar_import as base
     monkeypatch.setitem(base.ROLES, "owner_cal", "barn_owner")
