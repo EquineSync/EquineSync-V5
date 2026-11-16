@@ -119,6 +119,19 @@ def register_barn(router,db,get_current_user,namespace):
                     raise ModuleActionNotApplied({'actor_id':user['id'],'barn_id':user.get('barn_id'),'request_id':request_id,'action':action,
                                                   'subject_id':context.get('subject_id'),'target_id':(body or {}).get('target_id'),
                                                   'effect':'not_recorded'},bj.NOT_CREATED) from error
+                except HTTPException as error:
+                    # create_own_barn asks who may create a barn once more, as its last word, and refuses BEFORE its
+                    # first write (core/barn_joining.py). The check above already passed, so this is the answer having
+                    # changed after the claim. Raised as it is, it left the receipt pending for good. It is a witness
+                    # that nothing was made: the receipt is released with the refusal's own words, exactly as a
+                    # creation known not to have committed is (the lead's reviewer on #1539).
+                    from core.editor_commands import KEPT_REFUSAL_CODES, ModuleActionNotApplied
+                    detail=error.detail
+                    if not (name=='barn_create' and action=='create' and error.status_code==403
+                            and isinstance(detail,dict) and detail.get('code') in KEPT_REFUSAL_CODES):raise
+                    raise ModuleActionNotApplied({'actor_id':user['id'],'barn_id':user.get('barn_id'),'request_id':request_id,'action':action,
+                                                  'subject_id':context.get('subject_id'),'target_id':(body or {}).get('target_id'),
+                                                  'effect':'not_recorded'},detail) from error
                 if name=='barn_create':return {'id':result['barn']['id'],'role':result['role'],'status':'created'}
                 return {'id':result['id'],'status':result['status']}
             finally:CURRENT.reset(token);COMMAND_CONTEXT.reset(context_token)

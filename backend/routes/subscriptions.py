@@ -120,12 +120,28 @@ async def plans_moved_from(db, account_id: Optional[str]) -> int:
         {"moved_from_account_id": account_id, "barn_id": {"$ne": account_id}})
 
 
+# The indexes ``plans_ever_had`` is answered through, one for each side of its query; startup makes them
+# (core/lifespan.py). Without them each Checkout walked every subscription three times.
+PLANS_EVER_HAD_INDEXES = [[("barn_id", 1)], [("moved_from_account_id", 1)]]
+
+
+def plans_ever_had_query(account_id: Optional[str]) -> dict:
+    """The plans an account has had: filed under it now, or bought on it and moved to a barn since."""
+    return {"$or": [{"barn_id": account_id}, {"moved_from_account_id": account_id}]}
+
+
 async def plans_ever_had(db, account_id: Optional[str]) -> int:
     """Every plan this account has had: the rows filed under it now, and the plans bought on it that moved to a barn
     (``plans_moved_from``). The trial is decided from this, and Checkout's two re-checks compare it again, so a plan
     stored for the account and then moved to a barn while one request waits on Stripe is still seen: the rows filed
-    under the account would be back where they were (CodeRabbit on #1533, 16 Nov 2026)."""
-    return await db.subscriptions.count_documents({"barn_id": account_id}) + await plans_moved_from(db, account_id)
+    under the account would be back where they were (CodeRabbit on #1533, 16 Nov 2026).
+
+    ONE read, so each plan is counted once wherever it is at that moment. As two reads, a plan that moved between
+    them was counted on both sides, and the re-check then refused one honest request for nothing (the lead's reviewer
+    on #1539). No account: none."""
+    if not account_id:
+        return 0
+    return await db.subscriptions.count_documents(plans_ever_had_query(account_id))
 
 
 class TrialEligibilityUnavailable(Exception):
@@ -989,7 +1005,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # (core.billing_workspace).
         if tier in LOCAL_FREE_TIERS:
             # Lead's ruling, 10 Nov 2026: "free" is never a self-serve horse owner's choice (core/paywall_gate.py).
-            # Finalizing it would also spend the 14-day trial (prior_sub_count below counts every row).
+            # Finalizing it would also spend the 14-day trial (prior_total below counts every row).
             from core import paywall_gate
             if paywall_gate.applies_to(user):
                 raise HTTPException(422, paywall_gate.signup_detail(user.get("role")))
@@ -1096,19 +1112,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         # 14-day trial only if this barn has no prior subscription. Decided
         # before any Stripe call, so an unreadable invite leaves nothing behind.
-        prior_sub_count = await db.subscriptions.count_documents({"barn_id": barn["id"]})
+        # Every plan the account has had, wherever it sits now: a plan bought here that moved to the barn its buyer
+        # created still counts, so there is no second trial. One read (plans_ever_had), asked again by both re-checks.
+        prior_total = await plans_ever_had(db, barn["id"])
         # One paid Stripe plan in force, no second Checkout (PLAN_IN_FORCE; the cross-source rule above is the same
         # rule for a store plan). Asked only of an account that has a subscription row, and before any Stripe call:
         # nothing is created or expired for a refused request.
-        if prior_sub_count and await _stripe_plan_in_force(db, barn["id"]):
+        if prior_total and await _stripe_plan_in_force(db, barn["id"]):
             raise HTTPException(409, dict(PLAN_IN_FORCE))
         try:
             invited = await provider_was_invited(db, user) if tier == "service_provider_premium" else False
         except TrialEligibilityUnavailable:
             raise HTTPException(503, "We couldn't confirm whether this plan includes a free trial. "
                                      "Nothing was charged; please try again in a moment.")
-        # A plan this account bought that moved to the barn its buyer created still counts: no second trial.
-        prior_total = prior_sub_count + await plans_moved_from(db, barn["id"])
         trial_days: Optional[int] = trial_days_for(user, tier, prior_total, invited=invited)
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         # A founder proof (Directive 23, FD-2026-09-23-31) must produce one

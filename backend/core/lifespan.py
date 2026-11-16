@@ -380,6 +380,14 @@ def register_lifecycle(app, *, send_nudges):
                     db.subscriptions, [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)])
             except Exception:
                 logger.exception("two-plans alert index creation failed; the alert stays correct, only slower")
+            # Checkout counts every plan an account has had, three times for one Checkout made
+            # (routes/subscriptions.py, plans_ever_had): the rows filed under the account, or moved off it to a barn.
+            # One index for each side of that read. Its own step, as above: a failure costs only speed.
+            try:
+                await _ensure_index_on_keys(db.subscriptions, [("barn_id", 1)])
+                await _ensure_index_on_keys(db.subscriptions, [("moved_from_account_id", 1)])
+            except Exception:
+                logger.exception("plan-history index creation failed; Checkout stays correct, only slower")
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt
