@@ -876,10 +876,9 @@ async def _kept_plan_takes_pointer(db, owner: Optional[dict], barn_id: Optional[
     pointer = barn.get("subscription_id")
     if not pointer or pointer == stripe_subscription_id:
         return True
+    # The whole row: its provider is inferred from several fields (core.store_subscriptions.subscription_provider).
     current = await db.subscriptions.find_one(
-        {"$or": [{"stripe_subscription_id": pointer}, {"id": pointer}]},
-        {"_id": 0, "status": 1, "owner_user_id": 1, "billing_provider": 1, "stripe_subscription_id": 1,
-         "stripe_customer_id": 1, "store": 1})
+        {"$or": [{"stripe_subscription_id": pointer}, {"id": pointer}]}, {"_id": 0})
     if not current or (current.get("status") or "").strip().lower() not in _IN_FORCE:
         return True
     from core.store_subscriptions import MANAGED_PROVIDERS, subscription_provider
@@ -888,6 +887,8 @@ async def _kept_plan_takes_pointer(db, owner: Optional[dict], barn_id: Optional[
         return True
     if provider != "stripe":
         return False
+    if not current.get("stripe_subscription_id"):
+        return True     # "stripe" inferred from a customer id alone: no Stripe plan is behind the row
     return bool(await _deleted_owner(db, current.get("owner_user_id")))
 
 
