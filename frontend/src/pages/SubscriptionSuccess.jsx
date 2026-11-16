@@ -14,6 +14,9 @@ import { BrandLoader } from "../components/BrandLoader";
 import { STATUS_LABEL, STATUS_TONE } from "../lib/subscriptionBilling";
 import { useRefreshWhenPaid } from "../components/PaymentGate";
 
+// How long the page waits for the plan catalog before it shows itself without a plan name.
+const PLANS_WAIT_MS = 4000;
+
 export default function SubscriptionSuccess() {
   const [params] = useSearchParams();
   const sessionId = params.get("session_id");
@@ -66,15 +69,19 @@ export default function SubscriptionSuccess() {
   // The plan catalog, read once, for the plan's name: the subscription carries only the plan's code
   // ("starter_barn"), which is not something to show a customer (rehearsal finding R-1, 16 Nov 2026). The same list
   // the Subscription page reads. A refused or failed read leaves no name, and the page then says "subscribed".
-  // The page waits for this read to finish, either way, before it shows its heading: shown earlier, the heading said
-  // "You're subscribed" and then changed to the plan's name (lead's review of #1542).
+  // The page waits for this read to finish, either way, before it shows its heading: with the plan already known the
+  // heading said "You're subscribed" and then changed to the plan's name a moment later (lead's review of #1542).
+  // (A plan that arrives on a later poll, after the webhook, still changes the heading: that is what the poll is
+  // for.) The wait is bounded, because the catalog only supplies a name and the request has no timeout of its own:
+  // after PLANS_WAIT_MS the page is shown without it, and a catalog that answers later still names the plan.
   useEffect(() => {
     let alive = true;
+    const giveUp = setTimeout(() => { if (alive) setPlansRead(true); }, PLANS_WAIT_MS);
     api.get("/billing/plans")
       .then(({ data }) => { if (alive) setPlans(Array.isArray(data) ? data : []); })
       .catch(() => { /* no name: the heading says "subscribed" */ })
-      .finally(() => { if (alive) setPlansRead(true); });
-    return () => { alive = false; };
+      .finally(() => { clearTimeout(giveUp); if (alive) setPlansRead(true); });
+    return () => { alive = false; clearTimeout(giveUp); };
   }, []);
 
   if (loading || !plansRead) {
