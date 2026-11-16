@@ -431,6 +431,152 @@ def test_a_barn_that_already_points_at_another_plan_is_left_as_it_is(monkeypatch
     _scenario(check, monkeypatch)
 
 
+async def _left_behind(w):
+    """A plan in force on the person's own account that the move leaves there: the barn points at another plan."""
+    params, sub_id = await w.start_checkout()
+    barn_id = await w.create_barn()
+    await w.db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": "sub_already_here"}})
+    await w.checkout_completed(params, sub_id)
+    return sub_id, barn_id
+
+
+def test_a_plan_in_force_that_a_move_leaves_behind_is_marked_and_the_mark_goes_when_it_moves(monkeypatch):
+    """The lead's review of #1466, 15 Nov 2026. What a move left behind was returned to its caller and stored
+    nowhere: someone paying for a barn plan their barn does not have (it has another) reached no one. The plan's row
+    says why it was left and since when; the admin alert reads that. Said once: a repeat keeps the first time."""
+    async def check(w):
+        sub_id, barn_id = await _left_behind(w)
+        left = (await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}))[barn_plan.LEFT_FIELD]
+        assert (left["reason"], left["barn_id"]) == ("barn_already_has_a_plan", barn_id) and left["at"]
+        await barn_plan.settle(w.db, OWNER)
+        assert (await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}))[barn_plan.LEFT_FIELD] == left
+        # The barn lets its other plan go: this one moves, and nothing is left to tell support.
+        await w.db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": None}})
+        assert [m["to_account_id"] for m in (await barn_plan.settle(w.db, OWNER))["moved"]] == [barn_id]
+        row = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id})
+        assert row["barn_id"] == barn_id and barn_plan.LEFT_FIELD not in row
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_left_behind_that_then_ends_is_no_longer_marked(monkeypatch):
+    """An ended plan stays on the account it ended on, and bills nobody: nothing for support to do. The end arrives
+    as Stripe sends it, and that event runs no move for an account nothing ever moved off (independent review,
+    15 Nov 2026: the mark stayed, and the alert with it)."""
+    async def check(w):
+        sub_id, barn_id = await _left_behind(w)
+        params = {"customer": (await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}))["stripe_customer_id"],
+                  "metadata": {"barn_id": w.workspace, "owner_user_id": OWNER, "plan_tier_code": "starter_barn"}}
+        await w.subscription_event("customer.subscription.deleted", params, sub_id, "canceled")
+        row = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id})
+        assert (row["barn_id"], row["status"]) == (w.workspace, "canceled") and barn_plan.LEFT_FIELD not in row
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_left_behind_that_an_update_ends_is_no_longer_marked(monkeypatch):
+    """The other way a plan ends: an update that says so. That event does run the move, which finds the plan ended
+    and clears the mark as it leaves the plan where it ended."""
+    async def check(w):
+        sub_id, barn_id = await _left_behind(w)
+        params = {"customer": (await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}))["stripe_customer_id"],
+                  "metadata": {"barn_id": w.workspace, "owner_user_id": OWNER, "plan_tier_code": "starter_barn"}}
+        await w.subscription_event("customer.subscription.updated", params, sub_id, "incomplete_expired")
+        row = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id})
+        assert (row["barn_id"], row["status"]) == (w.workspace, "incomplete_expired") and barn_plan.LEFT_FIELD not in row
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_left_behind_that_is_changed_to_a_plan_of_the_persons_own_is_no_longer_marked(monkeypatch):
+    """A change of plan to one that is not a barn's leaves nothing to move. The next call says so."""
+    async def check(w):
+        sub_id, barn_id = await _left_behind(w)
+        await w.db.subscriptions.update_one({"stripe_subscription_id": sub_id}, {"$set": {"plan_tier_code": "individual_owner"}})
+        await barn_plan.settle(w.db, OWNER)
+        assert barn_plan.LEFT_FIELD not in await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id})
+    _scenario(check, monkeypatch)
+
+
+def test_support_is_shown_each_plan_a_move_left_behind_and_why(client, isolated_app_database):
+    """The alert, through the admin route: one for each plan left, of the kind that says why, naming the barn it
+    was not moved to. A billing admin sees them. No Stripe id is shown, as nowhere in the admin portal."""
+    from core.auth import hash_pwd
+    from privileged_session_support import establish_privileged_session
+
+    db = isolated_app_database
+    admin_id = "plat_plan_left_alert"
+    db.users.insert_one({"id": admin_id, "email": f"{admin_id}@example.com", "full_name": "Platform", "role": "admin",
+                         "platform_role": "billing_admin", "barn_id": None, "password_hash": hash_pwd("securepass1"),
+                         "email_verified": True})
+    token = establish_privileged_session(db, admin_id)
+
+    def listed():
+        alerts = client.get("/api/admin/portal/alerts", headers={"Authorization": f"Bearer {token}"}).json()
+        items = alerts.get("items", alerts) if isinstance(alerts, dict) else alerts
+        return sorted((a for a in items if a["key"] in barn_plan.LEFT_ALERT_KEYS.values()), key=lambda a: a["key"])
+
+    assert listed() == []
+    for n, reason in enumerate(sorted(barn_plan.LEFT_ALERT_KEYS)):
+        db.subscriptions.insert_one({
+            "id": f"sub_left_{n}", "stripe_subscription_id": f"sub_left_{n}", "barn_id": f"acct_left_{n}",
+            "status": "active", "plan_tier_code": "starter_barn",
+            barn_plan.LEFT_FIELD: {"reason": reason, "barn_id": f"barn_left_{n}", "at": f"2026-11-15T0{n}:00:00+00:00"}})
+    db.subscriptions.insert_one({"id": "sub_not_left", "stripe_subscription_id": "sub_not_left", "barn_id": "acct_fine",
+                                 "status": "active", "plan_tier_code": "starter_barn"})
+    alerts = listed()
+    assert sorted(a["key"] for a in alerts) == sorted(barn_plan.LEFT_ALERT_KEYS.values()) and len(alerts) == 4
+    for alert in alerts:
+        reason = next(r for r, key in barn_plan.LEFT_ALERT_KEYS.items() if key == alert["key"])
+        n = sorted(barn_plan.LEFT_ALERT_KEYS).index(reason)
+        assert (alert["severity"], alert["facility_id"], alert["count"]) == ("warning", f"barn_left_{n}", 1)
+        assert alert["oldest_at"] == alert["newest_at"] == f"2026-11-15T0{n}:00:00+00:00"
+        assert alert["drill_in"]["kind"] == "subscription" and f"sub_left_{n}" not in str(alert)
+    # A mark is only as good as the row is now: an ended plan, or one that is no longer a barn's, is not listed even
+    # if nothing has come to clear its mark (independent review, 15 Nov 2026).
+    db.subscriptions.update_one({"id": "sub_left_0"}, {"$set": {"status": "canceled"}})
+    db.subscriptions.update_one({"id": "sub_left_1"}, {"$set": {"plan_tier_code": "individual_owner"}})
+    assert sorted(a["facility_id"] for a in listed()) == ["barn_left_2", "barn_left_3"]
+    # Read as the move reads a row: one with no status recorded is in force there, and a tier is a tier whatever
+    # its capitals. Both are still listed.
+    db.subscriptions.update_one({"id": "sub_left_2"}, {"$unset": {"status": ""}})
+    db.subscriptions.update_one({"id": "sub_left_3"}, {"$set": {"plan_tier_code": " Starter_Barn "}})
+    assert sorted(a["facility_id"] for a in listed()) == ["barn_left_2", "barn_left_3"]
+    # One odd row must not take every alert away: fields of another type (an import, a hand edit) are simply not
+    # listed, and the rest still are (independent review, 15 Nov 2026).
+    for n, odd in enumerate(({"plan_tier_code": 7}, {"status": 7}, {barn_plan.LEFT_FIELD: [{"reason": "barn_already_has_a_plan"}]})):
+        db.subscriptions.insert_one({"id": f"sub_odd_{n}", "stripe_subscription_id": f"sub_odd_{n}", "barn_id": f"acct_odd_{n}",
+                                     "status": "active", "plan_tier_code": "starter_barn",
+                                     barn_plan.LEFT_FIELD: {"reason": "barn_already_has_a_plan", "barn_id": f"barn_odd_{n}",
+                                                            "at": "2026-11-14T00:00:00+00:00"}, **odd})
+    assert sorted(a["facility_id"] for a in listed()) == ["barn_left_2", "barn_left_3"]
+    assert not any(barn_plan.left_now(row) for row in ({}, {barn_plan.LEFT_FIELD: "x"}, {barn_plan.LEFT_FIELD: {"reason": ""}}))
+    # The same for a mark whose own fields are of another type (fourth independent review, 15 Nov 2026). A reason
+    # that is a list matches the query (MongoDB looks inside arrays) and would be used as a key: not listed. A barn
+    # that is not text is listed without one, so the alert is still shown.
+    reason = sorted(barn_plan.LEFT_ALERT_KEYS)[0]
+    db.subscriptions.insert_one({"id": "sub_odd_reason", "stripe_subscription_id": "sub_odd_reason", "barn_id": "acct_odd_r",
+                                 "status": "active", "plan_tier_code": "starter_barn",
+                                 barn_plan.LEFT_FIELD: {"reason": [reason], "barn_id": "barn_odd_r", "at": "2026-11-14T00:00:00+00:00"}})
+    db.subscriptions.insert_one({"id": "sub_odd_barn", "stripe_subscription_id": "sub_odd_barn", "barn_id": "acct_odd_b",
+                                 "status": "active", "plan_tier_code": "starter_barn",
+                                 barn_plan.LEFT_FIELD: {"reason": reason, "barn_id": {"not": "text"}, "at": "2026-11-14T00:00:00+00:00"}})
+    shown = listed()
+    assert sorted(str(a["facility_id"]) for a in shown) == ["None", "barn_left_2", "barn_left_3"]
+    assert [a["key"] for a in shown if a["facility_id"] is None] == [barn_plan.LEFT_ALERT_KEYS[reason]]
+    db.subscriptions.delete_many({"id": {"$in": ["sub_odd_reason", "sub_odd_barn"]}})
+    # Eligibility before the cap (CodeRabbit, 15 Nov 2026). 501 older marks on plans changed to a tier that is not a
+    # barn's filled the page of 500 before any was judged, and the live ones behind them were never shown.
+    db.subscriptions.insert_many([{
+        "id": f"sub_stale_{n}", "stripe_subscription_id": f"sub_stale_{n}", "barn_id": f"acct_stale_{n}", "status": "active",
+        "plan_tier_code": "individual_owner",
+        barn_plan.LEFT_FIELD: {"reason": reason, "barn_id": f"barn_stale_{n}", "at": "2026-11-01T00:00:00+00:00"}} for n in range(501)])
+    assert sorted(a["facility_id"] for a in listed()) == ["barn_left_2", "barn_left_3"]
+    db.subscriptions.delete_many({"id": {"$regex": "^sub_stale_"}})
+    # An end the query does not know by its spelling is still an end: the row is read as the move reads it.
+    db.subscriptions.update_one({"id": "sub_left_2"}, {"$set": {"status": " Canceled "}})
+    assert sorted(a["facility_id"] for a in listed()) == ["barn_left_3"]
+    db.subscriptions.update_many({}, {"$unset": {barn_plan.LEFT_FIELD: ""}})
+    assert listed() == []
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Money rows keep where they came from
 # ---------------------------------------------------------------------------------------------------------------------
@@ -638,6 +784,38 @@ def test_a_settle_that_fails_in_the_webhook_is_retried_by_stripes_replay(monkeyp
     _scenario(check, monkeypatch)
 
 
+def test_a_failed_payment_redelivered_after_its_re_file_failed_is_counted_once(monkeypatch):
+    """CodeRabbit on #1466, 14 Nov 2026. After a handler files what it read, the webhook puts it with the plan if the
+    plan has moved; a failure there answers 502 and Stripe sends the event again. The handler had already counted
+    the failed payment, and counted it again on the redelivery: one failed attempt read as two on the invoice
+    (admins read that count). An attempt is counted once, by its event; the next failed attempt is another event."""
+    async def check(w):
+        from fastapi import HTTPException
+        params, sub_id = await w.buy(status="active")
+        failed_payment = {"id": "in_failed", "subscription": sub_id, "customer": params["customer"], "amount_due": 6999,
+                          "currency": "usd", "status": "open"}
+        real, failed = barn_plan.settle_for_account, []
+
+        async def fails_once(db, account_id):
+            if not failed:
+                failed.append(True)
+                raise ConnectionError("the store did not answer")
+            return await real(db, account_id)
+
+        async def counted():
+            return (await w.db.subscription_invoices.find_one({"stripe_invoice_id": "in_failed"}))["payment_failure_count"]
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(barn_plan, "settle_for_account", fails_once)
+            with pytest.raises(HTTPException) as refused:
+                await w.event("invoice.payment_failed", failed_payment, event_id="evt_failed_1")
+            assert refused.value.status_code == 502 and await counted() == 1
+            code, _ = await w.event("invoice.payment_failed", failed_payment, event_id="evt_failed_1")
+        assert code == 200 and await counted() == 1
+        code, _ = await w.event("invoice.payment_failed", failed_payment, event_id="evt_failed_2")
+        assert code == 200 and await counted() == 2
+    _scenario(check, monkeypatch)
+
+
 def test_a_commit_mongodb_could_not_confirm_is_judged_by_where_the_person_is(monkeypatch):
     async def check(w):
         from pymongo.errors import PyMongoError
@@ -734,6 +912,36 @@ def test_the_old_accounts_mirrors_are_removed_even_when_the_first_attempt_failed
         from core import subscription_records
         params, sub_id = await w.buy()
         assert await w.db.account_subscriptions.count_documents({"account_id": w.workspace}) == 1
+        real, down = subscription_records.sync_account_subscription_by_id, [True]
+
+        async def fails_while_down(db, **kwargs):
+            if down:
+                raise ConnectionError("the store did not answer")
+            return await real(db, **kwargs)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(subscription_records, "sync_account_subscription_by_id", fails_while_down)
+            patch.setattr(barn_plan, "FINISH_WAITS", (0.01, 0.01))
+            barn_id = await w.create_barn()                       # the creation does not fail, whatever its tries did
+            assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 0
+            down.clear()
+            await w.subscription_event("customer.subscription.updated", params, sub_id, "active")
+        assert await w.db.account_subscriptions.count_documents({"account_id": w.workspace}) == 0
+        assert await w.db.account_subscriptions.count_documents({"account_id": barn_id}) == 1
+        assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
+    _scenario(check, monkeypatch)
+
+
+def test_a_follow_up_that_fails_once_is_tried_again_at_once_with_no_plan_event(monkeypatch):
+    """CodeRabbit on #1466, 14 Nov 2026. The follow-up of a barn creation (the mirrors, the audit) that failed was
+    left to "the next plan event". A comped plan has none: one failed read left the barn's mirrors and the audit of
+    its move undone for good. It is tried again where it failed."""
+    async def check(w):
+        from core import subscription_records
+        old_id = comped_plans.comp_id(w.workspace)
+        await w.db.subscriptions.insert_one({"id": old_id, "stripe_subscription_id": None, "barn_id": w.workspace,
+                                             "owner_user_id": OWNER, "status": "active", "plan_tier_code": "starter_barn",
+                                             "billing_provider": "comped", "entitlements_snapshot": {"horse_limit": 20}})
+        await w.db.barns.insert_one({"id": w.workspace, "subscription_id": old_id, "owner_user_id": OWNER})
         real, failed = subscription_records.sync_account_subscription_by_id, []
 
         async def fails_once(db, **kwargs):
@@ -743,12 +951,12 @@ def test_the_old_accounts_mirrors_are_removed_even_when_the_first_attempt_failed
             return await real(db, **kwargs)
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(subscription_records, "sync_account_subscription_by_id", fails_once)
-            barn_id = await w.create_barn()                       # the creation does not fail
-            assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 0
-            await w.subscription_event("customer.subscription.updated", params, sub_id, "active")
-        assert await w.db.account_subscriptions.count_documents({"account_id": w.workspace}) == 0
+            patch.setattr(barn_plan, "FINISH_WAITS", (0.01, 0.01), raising=False)
+            barn_id = await w.create_barn()
+        assert failed                                                    # it did fail once
         assert await w.db.account_subscriptions.count_documents({"account_id": barn_id}) == 1
         assert await w.db.audit_log.count_documents({"action": barn_plan.AUDIT_ACTION}) == 1
+        assert not (await w.db.subscriptions.find_one({"id": comped_plans.comp_id(barn_id)})).get("plan_mirrors_stale")
     _scenario(check, monkeypatch)
 
 
@@ -853,6 +1061,96 @@ def test_a_comped_barn_plan_moves_and_takes_none_of_the_accounts_other_money_row
     _scenario(check, monkeypatch)
 
 
+def test_a_plan_change_landing_while_the_plan_moved_does_not_leave_the_old_limits_on_the_barn(monkeypatch):
+    """CodeRabbit on #1466, 15 Nov 2026. A change of plan writes the new limits twice: on the plan's row, then on
+    the account that holds it. The move can commit between the two. It gave the barn the limits it found on the old
+    account, the OLD ones, and the second write then went to an account that no longer held the plan. The barn kept
+    the old plan's limits for good. A barn that points at a plan has that plan's limits: the put-right pass writes
+    them again from the row."""
+    new_limits = {"horse_limit": 99, "staff_limit": 12}
+
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        old_limits = (await w.db.barns.find_one({"id": w.workspace}))["subscription_entitlements"]
+        assert old_limits and old_limits != new_limits
+        # The first of the two writes has landed; the second has not.
+        await w.db.subscriptions.update_one({"stripe_subscription_id": sub_id}, {"$set": {"entitlements_snapshot": new_limits}})
+        barn_id = await w.create_barn()
+        barn = await w.db.barns.find_one({"id": barn_id}, {"_id": 0})
+        assert barn["subscription_id"] == sub_id and barn["subscription_entitlements"] == new_limits
+        # Done once: a later call finds nothing to put right.
+        again = await barn_plan.settle(w.db, OWNER)
+        assert again["moved"] == [] and again["refiled"] == []
+    _scenario(check, monkeypatch)
+
+
+def test_a_plan_with_no_limits_recorded_on_its_row_leaves_the_barns_limits_alone(monkeypatch):
+    """An older row may carry no snapshot of its limits. The barn's limits are then all there is, and stay."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        old_limits = (await w.db.barns.find_one({"id": w.workspace}))["subscription_entitlements"]
+        await w.db.subscriptions.update_one({"stripe_subscription_id": sub_id}, {"$unset": {"entitlements_snapshot": ""}})
+        barn_id = await w.create_barn()
+        assert (await w.db.barns.find_one({"id": barn_id}))["subscription_entitlements"] == old_limits
+    _scenario(check, monkeypatch)
+
+
+async def _the_one_move_audit(w):
+    rows = await w.db.audit_log.find({"action": barn_plan.AUDIT_ACTION}, {"_id": 0}).to_list(length=5)
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+def test_the_audit_of_a_comped_plans_move_says_what_moved_and_what_the_record_was_called(monkeypatch):
+    """The lead's review of #1466, 15 Nov 2026. A comped plan's row takes a new id when it moves. The audit looked
+    the move's counts up under the OLD name, so it recorded none, and it named only the new id: nothing said which
+    record on the person's own account this had been."""
+    async def check(w):
+        old_id = comped_plans.comp_id(w.workspace)
+        await w.db.subscriptions.insert_one({"id": old_id, "stripe_subscription_id": None, "barn_id": w.workspace,
+                                             "owner_user_id": OWNER, "status": "active", "plan_tier_code": "starter_barn",
+                                             "billing_provider": "comped", "entitlements_snapshot": {"horse_limit": 20}})
+        await w.db.barns.insert_one({"id": w.workspace, "subscription_id": old_id, "owner_user_id": OWNER})
+        barn_id = await w.create_barn()
+        new_id = comped_plans.comp_id(barn_id)
+        assert (await w.db.subscriptions.find_one({"id": new_id}))["moved_from_row_id"] == old_id
+        audited = await _the_one_move_audit(w)
+        assert audited["resource_id"] == new_id and audited["metadata"]["from_row_id"] == old_id
+        assert audited["metadata"]["rows_moved"] == {"invoices": 0, "payments": 0, "ledger_facts": 0}
+    _scenario(check, monkeypatch)
+
+
+def test_the_audit_of_a_store_plans_move_says_what_moved_and_what_the_record_was_called(monkeypatch):
+    """The same for a store-bought plan, whose row id is made from its account too. Its purchase fact moves with it,
+    and the audit says so."""
+    monkeypatch.setenv("APP_ENV", "test")
+
+    async def check(w):
+        code, body = await SW.process_store_event(w.db, _store_event("INITIAL_PURCHASE", 1763000000000))
+        assert code == 200 and body["handled"], body
+        old_id = stores.store_subscription_row_id(w.workspace)
+        barn_id = await w.create_barn()
+        new_id = stores.store_subscription_row_id(barn_id)
+        assert (await w.db.subscriptions.find_one({"id": new_id}))["moved_from_row_id"] == old_id
+        audited = await _the_one_move_audit(w)
+        assert audited["resource_id"] == new_id and audited["metadata"]["from_row_id"] == old_id
+        moved = audited["metadata"]["rows_moved"]
+        assert moved and moved["ledger_facts"] == await w.db[LEDGER].count_documents({"account_id": barn_id}) >= 1
+    _scenario(check, monkeypatch)
+
+
+def test_the_audit_of_a_stripe_plans_move_names_no_earlier_record(monkeypatch):
+    """A Stripe plan's row keeps its id when it moves: the audit names no earlier record, and the row carries none."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        barn_id = await w.create_barn()
+        assert "moved_from_row_id" not in await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id})
+        audited = await _the_one_move_audit(w)
+        assert audited["resource_id"] == sub_id and audited["metadata"]["from_row_id"] is None
+        assert audited["metadata"]["rows_moved"] is not None
+    _scenario(check, monkeypatch)
+
+
 def test_a_stripe_billed_plan_whose_row_names_no_customer_takes_the_accounts(monkeypatch):
     """The other side of the comped rule: a row Stripe bills is paid for by the account's customer when the row
     itself names none, and that customer goes to the barn with the plan."""
@@ -933,6 +1231,35 @@ def test_a_plan_let_go_by_an_update_read_before_the_move_is_the_barns_plan_let_g
         # The end of the plan, when it comes, is the barn's.
         await w.subscription_event("customer.subscription.deleted", params, sub_id, "canceled")
         assert (await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}))["barn_id"] == barn_id
+    _scenario(check, monkeypatch)
+
+
+def test_an_end_handled_from_a_row_read_before_the_move_ends_the_barns_plan(monkeypatch):
+    """The lead's review of #1466, 15 Nov 2026. ``customer.subscription.deleted`` read the row before the move and
+    wrote after it. It marked the row cancelled where it now is (on the barn), then let the plan go on the account
+    it had READ, the person's own, which no longer held it. The barn kept its pointer, its paid limits and an active
+    mirror for a plan that had ended, and nothing later came to end it: Stripe sends no event after this one."""
+    async def check(w):
+        params, sub_id = await w.buy(status="active")
+        before_the_move = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}, {"_id": 0})
+        barn_id = await w.create_barn()
+        assert (await w.db.barns.find_one({"id": barn_id}))["subscription_id"] == sub_id
+
+        async def stale(_db, _subscription_id):
+            return dict(before_the_move)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(H, "_resolve_subscription_local", stale)
+            await w.subscription_event("customer.subscription.deleted", params, sub_id, "canceled")
+        row = await w.db.subscriptions.find_one({"stripe_subscription_id": sub_id}, {"_id": 0})
+        barn = await w.db.barns.find_one({"id": barn_id}, {"_id": 0})
+        assert (row["barn_id"], row["status"]) == (barn_id, "canceled")
+        assert barn["subscription_id"] is None and barn["last_inactive_subscription_id"] == sub_id
+        assert barn["subscription_entitlements"] == await barn_plan._free_limits(w.db)
+        assert (await w.db.account_subscriptions.find_one({"account_id": barn_id}))["subscription_status"] == "canceled"
+        assert await w.db.account_subscriptions.count_documents({"account_id": w.workspace}) == 0
+        own = await w.db.barns.find_one({"id": w.workspace}, {"_id": 0})
+        assert not own.get("subscription_id") and "last_inactive_subscription_id" not in own
+        assert await w.db[LEDGER].count_documents({"account_id": w.workspace}) == 0     # the end is the barn's fact too
     _scenario(check, monkeypatch)
 
 

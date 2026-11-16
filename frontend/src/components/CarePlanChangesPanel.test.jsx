@@ -7,7 +7,7 @@ jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options 
 }) }));
 beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
 
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
@@ -56,4 +56,65 @@ test("the owner's view speaks of this horse, since a guardian reads it too", asy
   api.get.mockResolvedValue({ data: { owner_view: true, changes: [] } });
   render(<CarePlanChangesPanel horseId="h1" ownerView />);
   expect(await screen.findByText(/Changes the barn made to this horse's routine/)).toBeInTheDocument();
+});
+
+// The merge form's "Open the other profile's care plan" links to ?tab=care#care-plan-changes (#1469 B items, 15 Nov 2026).
+test("a link to the plan's changes lands on them once they have loaded", async () => {
+  const scroll = jest.fn();
+  window.location.hash = "#care-plan-changes";
+  Element.prototype.scrollIntoView = scroll;
+  try {
+    let arrive;
+    api.get.mockReturnValue(new Promise((resolve) => { arrive = resolve; }));   // the changes load after the ledger
+    render(<CarePlanChangesPanel horseId="h1" />);
+    expect(screen.getByTestId("care-plan-changes")).toHaveAttribute("id", "care-plan-changes");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(scroll).not.toHaveBeenCalled();   // not while they are still loading: the card has no height yet
+    await act(async () => { arrive({ data: { owner_view: false, changes: [] } }); });
+    await waitFor(() => expect(scroll).toHaveBeenCalled());
+    expect(scroll.mock.instances[0]).toBe(screen.getByTestId("care-plan-changes"));
+  } finally {
+    window.location.hash = "";
+    delete Element.prototype.scrollIntoView;
+  }
+});
+
+test("a ledger reload that mounts the panel again does not land it again, a new visit does", async () => {
+  const scroll = jest.fn();
+  window.history.pushState({ key: "visit-1" }, "", "/horses/h2?tab=care#care-plan-changes");
+  Element.prototype.scrollIntoView = scroll;
+  try {
+    api.get.mockResolvedValue({ data: { owner_view: false, changes: [] } });
+    const first = render(<CarePlanChangesPanel horseId="h2" />);
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+    first.unmount();                                   // CareLedgerTab's refetch shows "Loading" and drops the panel
+    render(<CarePlanChangesPanel horseId="h2" />);
+    await screen.findByTestId("care-plan-changes-empty");   // loaded again, so the effect has had its chance
+    await new Promise((r) => setTimeout(r, 0));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    window.history.pushState({ key: "visit-2" }, "", "/horses/h2?tab=care#care-plan-changes");   // the link again
+    cleanup();
+    render(<CarePlanChangesPanel horseId="h2" />);
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(2));
+  } finally {
+    window.history.replaceState(null, "", "/");
+    delete Element.prototype.scrollIntoView;
+  }
+});
+
+test("without the hash the panel does not scroll", async () => {
+  const scroll = jest.fn();
+  // A visit of its own, never landed before, so only the missing hash keeps it from scrolling (not the visits set).
+  window.history.pushState({ key: "visit-without-hash" }, "", "/horses/h1?tab=care");
+  Element.prototype.scrollIntoView = scroll;
+  try {
+    api.get.mockResolvedValue({ data: { owner_view: false, changes: [] } });
+    render(<CarePlanChangesPanel horseId="h1" />);
+    await screen.findByTestId("care-plan-changes-empty");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(scroll).not.toHaveBeenCalled();
+  } finally {
+    window.history.replaceState(null, "", "/");
+    delete Element.prototype.scrollIntoView;
+  }
 });

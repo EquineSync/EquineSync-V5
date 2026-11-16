@@ -25,6 +25,9 @@ const humanize = (v) => FIELD_NAMES[v] || String(v || "").replace(/_/g, " ");
 const show = (v) => (v == null || v === "" ? "—" : Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v));
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13.5px]";
 
+// Visits already landed on #care-plan-changes, kept outside the component so a remount remembers (one entry per link).
+const LANDED_VISITS = new Set();
+
 export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerView = false, className = "" }) {
   const [history, setHistory] = useState(null);
   const historyRequest = useRef(0);
@@ -71,6 +74,18 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
     load();
     return () => { historyRequest.current += 1; };
   }, [load]);
+  // The merge form links here as ?tab=care#care-plan-changes, where the other profile's urgent change is listed
+  // (CareLedgerTab's #care-plan is the tab's top). The changes load after the ledger, so land on the card once they have,
+  // and once per visit: CareLedgerTab's own reloads (a save, a synced daily check) mount this panel again, and must not
+  // jump the page. A visit is the history entry (React Router keys each one); following the link again is a new one.
+  const ready = history?.phase === "ready";
+  useEffect(() => {
+    if (!ready || window.location.hash !== "#care-plan-changes") return;
+    const visit = window.history.state?.key ?? window.location.href;
+    if (LANDED_VISITS.has(visit)) return;
+    LANDED_VISITS.add(visit);
+    document.getElementById("care-plan-changes")?.scrollIntoView?.({ block: "start" });
+  }, [ready]);
   const fields = FIELDS[section] || [];
 
   const submit = async (e) => {
@@ -95,7 +110,7 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
     : phase === "unavailable" ? (data ? "Could not refresh care-plan history. Showing the last successfully loaded history; it may be out of date." : "Care-plan history is unavailable. Try again.")
     : null;
   return (
-    <Card className={className} data-testid="care-plan-changes">
+    <Card id="care-plan-changes" className={className} data-testid="care-plan-changes">
       <div className="label-eyebrow mb-1">Care plan</div>
       <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><ClipboardList className="w-5 h-5 text-equine-lilac" /> Care-plan changes</h3>
       <p className="text-[12.5px] text-equine-inkMuted mt-1 mb-3">{ownerView ? "Changes the barn made to this horse's routine, with the reason and the date they took effect." : "A change with its reason and effective date; what it replaced stays on the record, and the owner can be told."}</p>

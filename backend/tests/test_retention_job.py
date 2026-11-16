@@ -637,20 +637,23 @@ def test_routes_are_platform_tier_and_apply_needs_the_top_roles(monkeypatch, sto
     assert [r["mode"] for r in runs.json()["runs"]] == ["apply", "dry_run"]
 
 
-def test_hold_routes_place_by_three_roles_and_lift_by_super_admin_only(monkeypatch):
+def test_hold_routes_place_and_lift_by_super_admin_only(monkeypatch):
+    """APG-01 D02/D05 matrix row 67 (R-483-02): placing a legal hold is critical, super_admin only; reading stays wider."""
     db = _DB()
     _capture_audit(monkeypatch)
     body = {"reference": "Notice 2026-20", "reason": "Written notice received",
             "scope": {"user_id": "u-gone"}}
-    assert _client(AUDITOR, db).post("/api/admin/retention/legal-holds", json=body).status_code == 403
-    assert _client(BARN_ADMIN, db).post("/api/admin/retention/legal-holds", json=body).status_code == 403
-    placed = _client(SUPPORT, db).post("/api/admin/retention/legal-holds", json=body)
+    for who in (AUDITOR, BARN_ADMIN, PLATFORM, SUPPORT):
+        assert _client(who, db).post("/api/admin/retention/legal-holds", json=body).status_code == 403, who["id"]
+    assert db[retention.LEGAL_HOLDS_COLLECTION].rows == []
+    placed = _client(SUPER, db).post("/api/admin/retention/legal-holds", json=body)
     assert placed.status_code == 201
     hold_id = placed.json()["id"]
     assert placed.json()["scope"] == {"collection": None, "record_id": None, "user_id": "u-gone", "barn_id": None}
+    assert [h["id"] for h in _client(SUPPORT, db).get("/api/admin/retention/legal-holds").json()["holds"]] == [hold_id]
 
-    empty = _client(SUPPORT, db).post("/api/admin/retention/legal-holds",
-                                      json={**body, "scope": {"collection": "users"}})
+    empty = _client(SUPER, db).post("/api/admin/retention/legal-holds",
+                                    json={**body, "scope": {"collection": "users"}})
     assert empty.status_code == 400
 
     listed = _client(AUDITOR, db).get("/api/admin/retention/legal-holds?status=active")
@@ -1034,3 +1037,56 @@ def test_a_failed_delete_never_undoes_a_claim_another_run_took_over(monkeypatch,
     _run(db, apply=True, actor=SUPER)
     row = next(r for r in coll.rows if r["id"] == "pd-old")
     assert (row["status"], row["retention_run_id"]) == ("upload_abandoned", "run-b")
+
+
+# ---------------------------------------------------------------------------
+# Every active hold, uncapped (lead, 15 Nov 2026, found reading #1507)
+# ---------------------------------------------------------------------------
+
+def _newer_unrelated_holds(n: int) -> List[Dict[str, Any]]:
+    return [{"id": f"hold-new-{i}", "reference": f"N-{i}", "reason": "synthetic", "status": retention.HOLD_ACTIVE,
+             "scope": {"collection": None, "record_id": None, "user_id": None, "barn_id": f"unrelated-barn-{i}"},
+             "placed_at": _ago(100 - i * 0.01)} for i in range(n)]
+
+
+def _behind_600_newer(oldest_scope: Dict[str, Any]) -> _DB:
+    db = _DB()
+    db.seed(retention.LEGAL_HOLDS_COLLECTION, [
+        {"id": "hold-oldest", "reference": "N-old", "reason": "synthetic", "status": retention.HOLD_ACTIVE,
+         "scope": {"collection": None, "record_id": None, "user_id": None, "barn_id": None, **oldest_scope},
+         "placed_at": _ago(5000)}] + _newer_unrelated_holds(600))
+    capped = {h["id"] for h in asyncio.run(retention.active_legal_holds(db))}
+    assert "hold-oldest" not in capped, "the capped read drops it"
+    return db
+
+
+def test_a_deleted_account_held_by_the_oldest_of_601_holds_is_kept(monkeypatch, storage):
+    db = _behind_600_newer({"user_id": "u-held"})
+    db.seed("users", [{"id": u, "account_status": "deleted", "deleted_at": _ago(120), "barn_id": "barn-1"}
+                      for u in ("u-held", "u-free")])
+    _capture_audit(monkeypatch)
+    run = asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    accounts = run["phases"]["deleted_accounts"]
+    assert (accounts["held"], accounts["purged"]) == (1, 1), accounts
+    rows = {r["id"]: r for r in db["users"].rows}
+    assert "retention_purged_at" not in rows["u-held"] and rows["u-free"].get("retention_purged_at")
+    assert run["active_legal_holds"] == 601
+
+
+def test_a_soft_deleted_row_held_by_the_oldest_of_601_holds_is_kept(monkeypatch, storage):
+    db = _behind_600_newer({"collection": "stall_assignments", "record_id": "sa-held"})
+    db.seed("stall_assignments", [{"id": s, "barn_id": "barn-1", "archived_at": _ago(31)}
+                                  for s in ("sa-held", "sa-free")])
+    _capture_audit(monkeypatch)
+    run = asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
+    stats = run["phases"]["soft_delete_recovery_expired"]["collections"]["stall_assignments"]
+    assert (stats["held"], stats["purged"]) == (1, 1), stats
+    assert [r["id"] for r in db["stall_assignments"].rows] == ["sa-held"]
+
+
+def test_every_phase_reads_the_same_uncapped_holds_once(monkeypatch):
+    """One read for the whole run: the uncapped one (a phase given the capped list would drop old holds)."""
+    import inspect
+    body = inspect.getsource(retention.run_retention_job)
+    assert body.count("await all_active_legal_holds(db)") == 1
+    assert "await active_legal_holds(db)" not in body and "list_legal_holds(" not in body

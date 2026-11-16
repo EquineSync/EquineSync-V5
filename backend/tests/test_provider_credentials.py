@@ -442,7 +442,7 @@ def test_the_review_queue_reads_these_fields_from_the_real_routes(client, isolat
     from routes.admin_portal._helpers import SECTION_CAPABILITIES
 
     seed(isolated_app_database)
-    assert set(SECTION_CAPABILITIES["credentials"]) == set(pc.REVIEWER_ROLES)     # who sees it is who may decide
+    assert set(SECTION_CAPABILITIES["credentials"]) == set(pc.QUEUE_ROLES)     # who sees the queue (Q24-1: fewer decide)
     made = claim(client).json()
     listed = client.get("/api/admin/provider-credentials", headers=ADMIN_H(), params={"status": "pending_review"})
     assert listed.status_code == 200, listed.text

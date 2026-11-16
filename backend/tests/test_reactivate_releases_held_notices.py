@@ -82,3 +82,17 @@ def test_a_release_that_fails_never_fails_the_reactivation(client, family, monke
     body = _reactivate(client, _operator(family), "guardian_ra")
     assert body["account_status"] == "active"
     assert family.users.find_one({"id": "guardian_ra"})["account_status"] == "active"
+
+
+
+def test_a_deleted_account_cannot_be_reactivated(client, db):  # noqa: F811
+    """The lead's ruling of 15 Nov (I1 record): a deleted account's details are already removed, so reactivating it
+    restores nothing and would leave an active empty account the 90-day purge skips. Refused, and it stays deleted."""
+    operator = _operator(db)
+    db.users.insert_one({"id": "gone_ra", "email": "deleted-gone_ra@deleted.local", "role": "horse_owner",
+                         "barn_id": BARN, "account_status": "deleted", "deleted_at": "2026-08-01T00:00:00+00:00",
+                         "full_name": "Deleted user", "role_status": "active"})
+    r = client.post("/api/admin/portal/users/gone_ra/reactivate",
+                    headers={**operator, "Idempotency-Key": "reactivate-" + uuid.uuid4().hex[:12]})
+    assert (r.status_code, r.json()["detail"]) == (409, "This account was deleted, so it can't be reactivated.")
+    assert db.users.find_one({"id": "gone_ra"})["account_status"] == "deleted"

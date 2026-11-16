@@ -687,7 +687,7 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
                                       category=hlg.CATEGORY_PROVIDER, grantee=successor, grantee_email=None,
                                       redactions=redactions, ends_at=None,
                                       note=f"Handover from {row.get('predecessor_name') or 'the previous provider'}",
-                                      request=request, carried=True)
+                                      request=request, carried=True, brought_in_via="succession")
             except Exception:   # release the claim, so the owner can try again
                 await db[REQUESTS].update_one({"id": request_id, "status": ACCEPTING, "version": claimed},
                                               {"$set": {"status": PENDING}, "$inc": {"version": 1}})
@@ -804,7 +804,7 @@ async def name(db, user: Dict[str, Any], request_id: str, provider_id: Any, *, r
                                   category=hlg.CATEGORY_PROVIDER, grantee=named, grantee_email=None,
                                   redactions=await _issued_redactions(db, row, horse, named), ends_at=None,
                                   note=f"Named to take over from {row.get('predecessor_name') or 'the previous provider'}",
-                                  request=request, carried=True)
+                                  request=request, carried=True, brought_in_via="succession")
             grant_id = doc["id"]
     except Exception:
         # Not handed over: nobody is named, so this owner, or another, can name again. Only this call's claim.

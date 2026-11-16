@@ -237,8 +237,9 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     # (reviews also need directory_reviews); off through the pilot. The queue names
     # providers; held-review reads show review text and author ids; the decision,
     # restrict and lift change a provider's public standing and step up in their
-    # handlers. The D-02 role set (super_admin, platform_admin, support_admin) and a
-    # D-03 step-up inventory entry await a Founder classification. Audit rows are the
+    # handlers. Roles (founder, Q24-1, 15 Nov 2026): super_admin, platform_admin and
+    # support_admin read the queue; only super_admin and platform_admin decide. A
+    # D-03 step-up inventory entry awaits a Founder classification. Audit rows are the
     # plain fail-open audit.record after each write.
     ("GET", "/api/admin/provider-directory/queue"),
     ("POST", "/api/admin/provider-directory/versions/{version_id}/decision"),

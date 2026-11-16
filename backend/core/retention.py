@@ -355,6 +355,8 @@ async def list_legal_holds(db, *, status: Optional[str] = None) -> List[Dict[str
 
 
 async def active_legal_holds(db) -> List[Dict[str, Any]]:
+    """At most 500, newest first (list_legal_holds): for showing. Anything that decides what may be deleted reads
+    all_active_legal_holds, so an old hold is never cut off by a page size."""
     return await list_legal_holds(db, status=HOLD_ACTIVE)
 
 
@@ -764,7 +766,10 @@ async def run_retention_job(
     run_id = new_id()
     mode = MODE_APPLY if apply else MODE_DRY_RUN
     per_collection = limit or batch_size()
-    holds = await active_legal_holds(db)
+    # Every active hold, uncapped, for every phase (lead, 15 Nov 2026, found reading #1507): list_legal_holds reads at
+    # most 500, newest first, so with more active holds an older one was ignored and the rows it holds went. The $nor
+    # each phase builds from these stays small at pilot scale.
+    holds = await all_active_legal_holds(db)
 
     soft_cutoff = iso(current - timedelta(days=SOFT_DELETE_RECOVERY_DAYS))
     account_cutoff = iso(current - timedelta(days=DELETED_ACCOUNT_PURGE_DAYS))
@@ -786,10 +791,8 @@ async def run_retention_job(
         db, cutoff=account_cutoff, holds=holds, apply=apply,
         limit=per_collection, run_id=run_id, actor=actor,
     )
-    # Every active hold, uncapped (21f): active_legal_holds above reads at most 500, newest first, and an older hold
-    # missed here would let a held person's rider-health rows go.
     rider_health_records = await _purge_rider_health_person_records(
-        db, cutoff=account_cutoff, holds=await all_active_legal_holds(db), apply=apply,
+        db, cutoff=account_cutoff, holds=holds, apply=apply,
         limit=per_collection, run_id=run_id, actor=actor,
     )
 

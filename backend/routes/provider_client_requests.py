@@ -376,11 +376,34 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if horse and fd08.is_owner_of(user, horse) and not await fd08.acts_as_owner(db, user, horse):
                 raise HTTPException(403, fd08.MINOR_OWNER_MESSAGE)
 
+    async def _record_guarded_approval(request_id: str, owner) -> None:
+        """Founder 21m: the guarded approval inserts its grants itself (core/provider_client_decisions), not through
+        horse_ledger_grants.grant, so after it commits each grant it created is recorded here as a client request.
+        Recorded only (core/provider_brought_in); best effort, once per grant."""
+        from core import provider_brought_in
+        from core import provider_client_decisions as pcd
+        try:
+            row = await db[pcr.COLLECTION].find_one({"id": request_id}, {"_id": 0, "status": 1,
+                                                                         "provider_user_id": 1, pcd.PROOF: 1})
+        except Exception:  # noqa: BLE001 - best effort: the approval is committed
+            return
+        proof = (row or {}).get(pcd.PROOF) or {}
+        if (row or {}).get("status") != "approved":
+            return
+        for effect in proof.get("grants") or []:
+            if effect.get("created"):
+                await provider_brought_in.record(
+                    db, provider_user_id=row.get("provider_user_id"), by_user_id=owner.get("id"),
+                    via=provider_brought_in.VIA_CLIENT_REQUEST, grant_id=effect.get("grant_id"),
+                    at=proof.get("decision_checked_at") or pcr.now_utc().isoformat())
+
     @router.post("/me/client-requests/{request_id}/approve")
     async def approve_request(request_id: str, body: ApproveIn, request: Request, user=Depends(get_current_user)):
         await _refuse_a_minor_owner(user, request_id, body.horse_ids)  # before either path writes anything
         if _guard_on():
-            return await _guarded_approve(request_id, body, request, user)
+            result = await _guarded_approve(request_id, body, request, user)
+            await _record_guarded_approval(request_id, user)
+            return result
         row = await _owner_pending(user, request_id)
         try:
             updated = await pcr.approve(db, row=row, owner=user, horse_ids=list(dict.fromkeys(body.horse_ids)), request=request)

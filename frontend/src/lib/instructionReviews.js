@@ -50,8 +50,9 @@ export function useInstructionReviewsAvailable(enabled = true) {
   return available;
 }
 
-// The worker's open reviews keyed by horse: { [horseId]: { version, urgent, horseName, taskIds } }. taskIds are the
-// worker's tasks that a merge moved off that profile (design B): they follow its change as its own tasks do.
+// The worker's reviews to do (open needs, and horses an unread urgent change holds them on), keyed by horse:
+// { [horseId]: { version, urgent, horseName, taskIds } }. taskIds are the worker's tasks that a merge moved off that
+// profile (design B): they follow its change as its own tasks do.
 export function reviewsByHorse(items) {
   const out = {};
   for (const item of items || []) {
@@ -74,7 +75,7 @@ export function urgentHeldHorses(task, byHorse) {
 
 const NONE = { available: false, items: [], byHorse: {} };
 
-// A fresh read of the worker's open reviews, for pages that act on them (Today). Read again when the window regains
+// A fresh read of the worker's reviews to do, for pages that act on them (Today). Read again when the window regains
 // focus or the page asks (after a sync failure), so a change recorded or reviewed elsewhere shows here. Only the
 // newest read is applied; a "not here" (404) clears it, any other failure keeps what was last read.
 export function useMyInstructionReviews(enabled = true) {
@@ -119,7 +120,7 @@ export const HOLD_SENTENCE = "An urgent care change you have not reviewed yet co
 // an issue still record.
 export const HOLD_OUTCOMES = ["done", "partial"];
 
-// The worker's open reviews plus the client side of the C65 hold, shared by Today and the engine task pages, so the
+// The worker's reviews to do plus the client side of the C65 hold, shared by Today and the engine task pages, so the
 // rule is the same on each. Their toast names the horse whose instructions changed (true in every case); Turnout's
 // held line prints HOLD_SENTENCE, the server's own refusal. The server enforces the hold whatever this says.
 export function useInstructionReviewHold(enabled = true) {

@@ -258,3 +258,145 @@ def test_another_barns_pending_invite_names_no_address_in_relationships():
     assert not any("private-practice.test" in w for w in _strings(items))
     owner_items = _client(db, OWNER).get("/api/horses/h-bella/relationships").json()["items"]
     assert any(i["person"].get("invited_as") == "n…@private-practice.test" for i in owner_items)
+
+
+# ---- the #1483 follow-up (the lead, 15 Nov 2026) ----------------------------------------------------------------
+
+def _moved_with(db, *people):
+    """The horse moves to barn-5, and these people's accounts with it."""
+    _horse(db)["barn_id"] = "barn-5"
+    for p in people:
+        next(u for u in db.users.rows if u["id"] == p["id"])["barn_id"] = "barn-5"
+    return [{**p, "barn_id": "barn-5"} for p in people]
+
+
+def test_the_removal_impact_shows_a_non_owner_another_barns_grants_as_stubs_and_no_email(_quiet_audit):
+    db = _db()
+    db.users.rows.append(dict(NEW_MANAGER))
+    named = _grant(db, TRAINER, user_id="vet-1")
+    invited = _grant(db, TRAINER, email="newvet@private-practice.test")
+    assert named.status_code == 200 and invited.status_code == 200, (named.text, invited.text)
+    _moved_with(db, TRAINER)                                   # the trainer comes too, and is a custodian here
+    asked = _removal(db, NEW_MANAGER, target_user_id="trainer-1", reason="Starting with a new trainer here")
+    assert asked.status_code == 200, asked.text
+    rid = asked.json()["removal"]["id"]
+    impact = _client(db, NEW_MANAGER).get(f"/api/horses/h-bella/custodian-removals/{rid}/impact")
+    assert impact.status_code == 200, impact.text
+    grants = {g["id"]: g for g in impact.json()["issued_grants"]}
+    assert grants[named.json()["grant"]["id"]] == {
+        "id": named.json()["grant"]["id"], "grant_type": "ledger_view", "category": "provider", "status": "active",
+        "ends_at": None, "grantee": {"full_name": "Vic"}, "written_elsewhere": True}
+    assert grants[invited.json()["grant"]["id"]]["grantee"] is None
+    said = _strings(impact.json())
+    assert not any("private-practice.test" in w for w in said) and "barn-1" not in said
+    whole = _client(db, OWNER).get(f"/api/horses/h-bella/custodian-removals/{rid}/impact").json()
+    assert {g.get("grantee_email") for g in whole["issued_grants"]} >= {"newvet@private-practice.test"}
+    assert all("written_elsewhere" not in g and "barn_id" not in g for g in whole["issued_grants"])
+
+
+def test_relationships_hide_another_barns_provider_and_past_owner_row_ids():
+    db, _live, _ended, _removal_row = _seeded()
+    db.horse_provider_assignments.rows.append({"id": "pa-old", "horse_id": "h-bella", "barn_id": "barn-1",
+                                               "provider_user_id": "farrier-1", "status": "active", "category": "farrier"})
+    db.horse_transfer_requests.rows.append({"id": "t-old", "horse_id": "h-bella", "status": "accepted",
+                                            "from_owner_user_id": "prior-1", "to_owner_user_id": "owner-1",
+                                            "accepted_at": "2026-09-01T00:00:00+00:00"})
+    db.users.rows.append({"id": "prior-1", "role": "horse_owner", "barn_id": "barn-1", "full_name": "Pip"})
+    items = _client(db, NEW_MANAGER).get("/api/horses/h-bella/relationships").json()["items"]
+    said = _strings(items)
+    assert "provider_assignment:pa-old" not in said and "transfer:t-old" not in said and "Fay" not in said
+    (old,) = [i for i in items if i["source_record"] == "provider_assignment"]
+    assert old["person"] == {"id": None, "name": None, "role": None, "withheld": "provided at another barn"}
+    assert old["scope"] == [] and old["status"] == "suspended"
+    assert any(i["source_record"] == "transfer" and i["person"]["name"] == "Pip" for i in items)
+    mine = {i["source_record"] for i in _client(db, OWNER).get("/api/horses/h-bella/relationships").json()["items"]}
+    assert {"provider_assignment:pa-old", "transfer:t-old"} <= mine
+
+
+def test_cancelling_another_barns_removal_answers_with_a_stub_and_files_here(_quiet_audit):
+    db = _db()
+    asked = _removal(db, MANAGER, target_user_id="trainer-1", reason="Missed three shoeing visits")
+    assert asked.status_code == 200, asked.text
+    (moved,) = _moved_with(db, MANAGER)                       # the manager who opened it now works at barn-5
+    done = _client(db, moved).post(f"/api/horses/h-bella/custodian-removals/{asked.json()['removal']['id']}/cancel",
+                                   json={"reason": "Not needed after the move"})
+    assert done.status_code == 200, done.text
+    assert set(done.json()["removal"]) == REMOVAL_STUB and done.json()["removal"]["status"] == "cancelled"
+    (event,) = [a for a in _quiet_audit if a["action"] == "custodian_removal.cancelled"]
+    assert event["barn_id"] == "barn-5"
+
+
+def test_ending_another_barns_grant_is_filed_under_the_barn_that_ended_it(_quiet_audit):
+    db, live_id, _ended, _removal_row = _seeded()
+    _quiet_audit.clear()
+    assert _client(db, NEW_MANAGER).post(f"{ACCESS}/{live_id}/revoke", json={"reason": "Not our vet"}).status_code == 200
+    (event,) = [a for a in _quiet_audit if a["action"] == "ledger_grant.revoked"]
+    assert event["barn_id"] == "barn-5"
+
+
+def test_the_move_editors_review_shows_no_account_id_lists_of_the_horse():
+    from core.care_editor_review import project
+    horse = {"id": "h-bella", "name": "Bella", "owner_id": "owner-1", "removed_custodian_user_ids": ["trainer-1"],
+             "ledger_viewer_user_ids": ["vet-1"], "leasee_user_ids": ["lessee-1"], "listing_status": "not_listed"}
+    for form in ("horse_move", "horse_move_action"):
+        review = project({"_access_rows": {"horses": [horse]}}, {"adapter": f"care_editor_{form}"})
+        (row,) = [r["values"] for r in review if r["label"] == "horses"]
+        assert row["name"] == "Bella"
+        assert not {"removed_custodian_user_ids", "ledger_viewer_user_ids", "leasee_user_ids"} & set(row), form
+
+
+def test_ending_grants_with_an_approval_files_them_where_it_was_approved_and_names_no_old_grantee(_quiet_audit):
+    """Independent review of #1500: the approval's own grant endings are filed under the horse's barn too, and an event
+    filed away from the grant's barn carries no grantee account id."""
+    db = _db()
+    issued = _grant(db, TRAINER, user_id="vet-1")
+    assert issued.status_code == 200, issued.text
+    gid = issued.json()["grant"]["id"]
+    asked = _removal(db, OWNER, target_user_id="trainer-1", reason="Moving to a new trainer")
+    assert asked.status_code == 200, asked.text
+    _horse(db)["barn_id"] = "barn-5"
+    next(u for u in db.users.rows if u["id"] == "trainer-2")["barn_id"] = "barn-5"
+    _quiet_audit.clear()
+    done = _client(db, OWNER).post(f"/api/horses/h-bella/custodian-removals/{asked.json()['removal']['id']}/approve",
+                                   json={"successor_user_id": "trainer-2", "end_issued_grant_ids": [gid]})
+    assert done.status_code == 200, done.text
+    (event,) = [a for a in _quiet_audit if a["action"] == "ledger_grant.revoked"]
+    assert event["barn_id"] == "barn-5" and "grantee_user_id" not in event["metadata"]
+
+
+def test_a_grant_written_here_shows_a_non_owner_no_invitee_address_in_the_impact(_quiet_audit):
+    db = _db()
+    invited = _grant(db, TRAINER, email="newvet@private-practice.test")
+    assert invited.status_code == 200, invited.text
+    asked = _removal(db, MANAGER, target_user_id="trainer-1", reason="Starting with a new trainer")
+    assert asked.status_code == 200, asked.text
+    impact = _client(db, MANAGER).get(f"/api/horses/h-bella/custodian-removals/{asked.json()['removal']['id']}/impact")
+    (g,) = impact.json()["issued_grants"]
+    assert "grantee_email" not in g and "written_elsewhere" not in g and g["id"] == invited.json()["grant"]["id"]
+
+
+def test_a_current_provider_here_stays_named_and_the_owners_cancel_answers_whole(_quiet_audit):
+    db = _db()
+    db.horse_provider_assignments.rows.append({"id": "pa-here", "horse_id": "h-bella", "barn_id": "barn-1",
+                                               "provider_user_id": "farrier-1", "status": "active", "category": "farrier"})
+    items = _client(db, MANAGER).get("/api/horses/h-bella/relationships").json()["items"]
+    here = next(i for i in items if i["source_record"] == "provider_assignment:pa-here")
+    assert here["person"]["name"] == "Fay" and here["status"] == "current"
+    asked = _removal(db, OWNER, target_user_id="trainer-1", reason="Moving to a new trainer")
+    _horse(db)["barn_id"] = "barn-5"
+    _quiet_audit.clear()
+    done = _client(db, OWNER).post(f"/api/horses/h-bella/custodian-removals/{asked.json()['removal']['id']}/cancel",
+                                   json={"reason": "Changed my mind"})
+    assert done.status_code == 200, done.text
+    assert done.json()["removal"]["reason"] == "Moving to a new trainer" and "written_elsewhere" not in done.json()["removal"]
+    (event,) = [a for a in _quiet_audit if a["action"] == "custodian_removal.cancelled"]
+    assert event["barn_id"] == "barn-5"
+
+
+def test_the_access_reviews_still_show_the_horses_id_lists():
+    from core.care_editor_review import project
+    horse = {"id": "h-bella", "name": "Bella", "removed_custodian_user_ids": ["trainer-1"],
+             "ledger_viewer_user_ids": ["vet-1"]}
+    review = project({"_access_rows": {"horses": [horse]}}, {"adapter": "care_editor_access_ledger"})
+    (row,) = [r["values"] for r in review if r["label"] == "horses"]
+    assert row["removed_custodian_user_ids"] == ["trainer-1"] and row["ledger_viewer_user_ids"] == ["vet-1"]

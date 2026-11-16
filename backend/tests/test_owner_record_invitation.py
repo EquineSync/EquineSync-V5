@@ -630,3 +630,40 @@ def test_an_account_with_no_role_yet_moves_in_as_the_owner(client, isolated_app_
     assert (user["role"], user["barn_id"], user["workspace"]) == ("horse_owner", BARN, "barn")
     [row] = _memberships(db)
     assert row["is_primary"] is True
+
+
+def test_a_fourth_invitation_to_one_address_in_a_day_is_refused_writing_nothing_and_a_failed_send_counts_for_nothing(
+        client, isolated_app_database, monkeypatch):
+    """The lead, 15 Nov 2026 (owner_invitations check 7, before promotion 78): with the R1 limits as shipped (three mails
+    to one address in 24 hours, #1461), a send the mail provider refuses is given back; three sends are accepted; the
+    fourth is refused before anything is written, and the invitation already sent stays the live one."""
+    import mailer
+    for name in ("OUTBOUND_INVITE_ADDRESS_CAP", "OUTBOUND_INVITE_PERSON_CAP", "OUTBOUND_INVITE_BARN_CAP",
+                 "OUTBOUND_INVITE_NEVER_PAID_CAP", "OUTBOUND_INVITE_WINDOW_HOURS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    db = isolated_app_database
+    _world(db)
+    real_send = mailer.send
+
+    async def provider_refuses(**kwargs):
+        return {"status": "error"}
+
+    monkeypatch.setattr(mailer, "send", provider_refuses)
+    failed = _invite(client)
+    assert failed.status_code == 200 and failed.json()["sent"] == "error"   # refused by the provider: given back
+    monkeypatch.setattr(mailer, "send", real_send)
+    for _ in range(3):                                                     # so three more still go out
+        assert _invite(client).status_code == 200
+    live = db[links.COLLECTION].find_one({"owner_record_id": "own_rec", "status": links.PENDING}, {"_id": 0})
+    rows, sent = db[links.COLLECTION].count_documents({"owner_record_id": "own_rec"}), len(_audits(db, "owner_record.invitation_sent"))
+
+    fourth = _invite(client)
+    assert fourth.status_code == 429, fourth.text
+    detail = fourth.json()["detail"]
+    assert detail["code"] == "invitation_mail_limit" and detail["scope"] == "address"
+    assert 0 < int(fourth.headers["Retry-After"]) <= 24 * 3600
+    # Nothing written: no new invitation, the live one not revoked or replaced, no audit row.
+    assert db[links.COLLECTION].count_documents({"owner_record_id": "own_rec"}) == rows
+    assert db[links.COLLECTION].find_one({"id": live["id"]}, {"_id": 0})["status"] == links.PENDING
+    assert len(_audits(db, "owner_record.invitation_sent")) == sent
