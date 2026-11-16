@@ -794,3 +794,36 @@ def test_restoring_a_late_task_writes_its_template_so_a_pause_meanwhile_conflict
     monkeypatch.setattr(run_module.same_work, "_parse", pause_while_restoring)
     _restore(db, merge_id)
     assert paused and db.tasks.find_one({"id": "late"})["status"] == "cancelled"
+
+
+def test_two_late_tasks_of_one_template_each_conflict_with_a_pause_during_their_own_restore(client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1531: each late task's restore writes its template with a value of its own, so the second write is
+    never a no-op the database lets pass, and a pause during the second task's restore still conflicts."""
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup")])
+    real, first, second = run_module._end_if_doubled, _soon(4), _soon(5)
+
+    async def generator_races(mdb, run, collection, row, *rest):
+        ended = await real(mdb, run, collection, row, *rest)
+        if ended and collection == "task_templates":
+            db.tasks.insert_many([_task("late_1", "h_dup", first, template_id="dup"),
+                                  _task("late_2", "h_dup", second, template_id="dup")])
+        return ended
+
+    monkeypatch.setattr(run_module, "_end_if_doubled", generator_races)
+    merge_id = _merge(client).json()["run"]["id"]
+    _finish(client, merge_id)
+    real_parse, paused = run_module.same_work._parse, []
+
+    def pause_during_the_second(value):
+        if not paused and value == _iso(second):
+            paused.append(True)
+            db.task_templates.update_one({"id": "dup"}, {"$set": {"active": False}})
+        return real_parse(value)
+
+    monkeypatch.setattr(run_module.same_work, "_parse", pause_during_the_second)
+    _restore(db, merge_id)
+    assert paused
+    assert db.tasks.find_one({"id": "late_1"})["status"] == "scheduled"
+    assert db.tasks.find_one({"id": "late_2"})["status"] == "cancelled"
