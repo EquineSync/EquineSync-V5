@@ -269,3 +269,31 @@ def test_a_credit_whose_terms_are_not_in_force_covers_a_lesson_and_shows_no_expi
     mine = c["call"]("GET", "/my-lessons", role="rider").json()["allowances"]
     shown = next(a for a in mine if a["id"] == "package:" + past)
     assert shown["expired"] is False and shown["expires_at"] is None
+
+
+# ---------------------------------------------------------------- purchases returned by a write
+
+def test_a_refund_or_a_resync_returns_the_purchase_as_the_lists_show_it(monkeypatch):
+    """Review finding (16 Nov): the trainer's refund and the operator's resync returned the raw row."""
+    from test_trainer_billing_packages import _admin, _paid_purchase, _stuck_bank_purchase
+    _switch(monkeypatch, ON)
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    legacy = {"credit_expiry": SHOWN, "credit_expires_at": EXPIRED}  # bought before the marker: never expires
+
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_paid_purchase(**legacy))
+    refunded = _client(_trainer(), db)[0].post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "Moved away"})
+    assert refunded.status_code == 200, refunded.text
+    assert not {"credit_expiry", "credit_expires_at"} & set(refunded.json()["purchase"])
+
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client",
+                        lambda api_key=None: _FakeStripeClient(calls, "paid", "succeeded"))
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append(_stuck_bank_purchase(**legacy))
+    db.riders.rows.append({"id": "rider-1", "full_name": "Sam Rider"})
+    resynced = _client(_admin(), db)[0].post("/api/admin/billing/trainer-package-purchases/tpp-stuck/resync")
+    assert resynced.status_code == 200, resynced.text
+    assert not {"credit_expiry", "credit_expires_at"} & set(resynced.json()["purchase"])
+    assert db.trainer_package_purchases.rows[0]["credit_expiry"] == SHOWN  # hidden, never rewritten

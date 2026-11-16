@@ -855,7 +855,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             _db=db,
         )
         row = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
-        return {"purchase": _safe_row(row or {}), "refund": entry, "disclosure": disclosure}
+        return {"purchase": package_terms.shown_purchase(_safe_row(row or {})), "refund": entry, "disclosure": disclosure}
 
     # ---------------- account credit (FF-14-R006, FINANCE_FEATURES=account_credit) ----------------
 
@@ -1448,7 +1448,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         row = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
         return {"applied": applied, "session_payment_status": payment_status, "intent_status": intent_status,
-                "purchase": _safe_row(row or {})}
+                "purchase": package_terms.shown_purchase(_safe_row(row or {}))}
 
     @router.post("/webhook/stripe-trainer-packages")
     async def trainer_packages_webhook(request: Request):
