@@ -688,3 +688,49 @@ def test_keeping_a_plan_is_audited_once(client, isolated_app_database, stripe): 
     assert db.audit_log.count_documents({"action": KEPT, "resource_id": sid}) == 1
     assert db.audit_log.count_documents({"action": ENDED, "resource_id": sid}) == 0
 
+
+def test_a_keep_that_is_retried_is_still_audited_once(client, isolated_app_database, stripe, monkeypatch):  # noqa: F811
+    """The event that first keeps the plan can fail after the keep and before the row is stored, and Stripe delivers
+    it again: the plan is judged for the first time twice. One audit row all the same."""
+    from routes import subscriptions_webhook_handlers as handlers
+    db = isolated_app_database
+    _plan(db)
+    barn_id = _barn(db)
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    _delete(db, buyer)
+    sid = _sub(stripe)
+    event = _paid_checkout(buyer, barn_id, sid)
+    real = handlers._resolve_plan_for_snapshot
+
+    async def fails_once(*args, **kwargs):
+        monkeypatch.setattr(handlers, "_resolve_plan_for_snapshot", real)
+        raise RuntimeError("the database blinked")
+    monkeypatch.setattr(handlers, "_resolve_plan_for_snapshot", fails_once)
+    assert client.post(WEBHOOK, json=event).status_code >= 500           # kept, audited, then the handler failed
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid}) is None
+    assert db.audit_log.count_documents({"action": KEPT, "resource_id": sid}) == 1
+    assert client.post(WEBHOOK, json=event).status_code == 200           # Stripe's redelivery
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["status"] == "active"
+    assert db.audit_log.count_documents({"action": KEPT, "resource_id": sid}) == 1
+
+
+@pytest.mark.parametrize("kind", ["customer.subscription.created", "customer.subscription.updated"])
+def test_a_kept_plans_first_subscription_event_does_not_take_the_pointer_either(
+        client, isolated_app_database, stripe, kind):  # noqa: F811
+    """Stripe does not order its events: the departed buyer's plan can first be seen through a subscription event,
+    with no row yet. It is kept and stored, and the barn goes on pointing at the living buyer's plan in force."""
+    db = isolated_app_database
+    _plan(db)
+    barn_id = _barn(db)
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    other, _ = _member(db, barn_id, "barn_manager")
+    theirs = _stored_barn_plan(db, barn_id, other)
+    db.barns.update_one({"id": barn_id}, {"$set": {"subscription_entitlements": {"horses": 25}}})
+    _delete(db, buyer)
+    sid = _sub(stripe)
+    assert client.post(WEBHOOK, json=_subscription_event(kind, buyer, barn_id, sid)).status_code == 200
+    kept = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert (kept["status"], kept["barn_id"], kept["owner_user_id"]) == ("active", barn_id, buyer) and stripe.cancels == []
+    barn = db.barns.find_one({"id": barn_id})
+    assert (barn["subscription_id"], barn["subscription_entitlements"]) == (theirs, {"horses": 25})
+
