@@ -283,10 +283,12 @@ def test_the_webhook_closes_the_attempt(world, monkeypatch, event_type):
 @pytest.mark.parametrize("change", [
     lambda pkg: pkg.update(price=pkg["price"] + 100),
     lambda pkg: pkg.update(lesson_credits=pkg["lesson_credits"] + 2),
-    lambda pkg: pkg.update(credit_expiry={"months": 6}),
+    lambda pkg: pkg.update(credit_expiry={"expires": True, "expires_after_days": 90, "at_expiry": "forfeit",
+                                          "refund_form": None, "terms_version": 1}),
     lambda pkg: pkg.update(name="12-Lesson Package"),
 ], ids=["price", "credits", "expiry", "name"])
-def test_changed_terms_start_a_fresh_purchase_and_expire_the_old_session(world, change):
+def test_changed_terms_start_a_fresh_purchase_and_expire_the_old_session(world, change, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "packages,credit_expiry")  # expiry terms reach a purchase only then
     db, fake = world
     assert _buy(db).status_code == 200
     old = _rows(db)[0]
