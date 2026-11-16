@@ -10,8 +10,9 @@ The founder (15 Nov 2026): "21k move, no doubles". The lead's rulings the same d
 - **When a pair is the same.** Everything else equal too: for a template the recurrence, the time on the barn's clock
   (task_engine._expand_rrule reads ``dtstart`` that way), the window, the assignee, the description and the payload
   (the ration, for feed, with supplements compared as a set); for a task the slot, window, assignee, note and payload.
-- **What ends.** A same pair whose rows are each on their own horse only, both in the kept horse's barn, both still
-  open (a template active, a task scheduled, not started) and neither care-bound. The merged profile's copy ends where
+- **What ends.** A same pair whose rows are each on their own horse only (linked and, for feed, fed), both in the kept
+  horse's barn, both still open (a template active, a task scheduled, not started), neither care-bound, and the kept
+  template already started (one still to start would leave a gap until it does). The merged profile's copy ends where
   it is; the kept horse's stays live. Anything else moves as today and is listed for a person ("check").
 - **How it ends.** As a template's delete does (task_engine.delete_template): a task is cancelled, a template paused
   and its open future instances cancelled, each with ``cancel_reason`` "merged_duplicate" and ``duplicate_of``.
