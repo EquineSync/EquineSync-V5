@@ -604,10 +604,11 @@ def test_a_late_task_stays_when_the_kept_template_was_paused_meanwhile(client, i
     real, late = run_module._end_if_doubled, _soon(4)
 
     async def generator_races(mdb, run, collection, row, *rest):
+        if collection == "tasks" and row.get("id") == "late":   # after the template's ending committed, before the late task
+            db.task_templates.update_one({"id": "kept"}, {"$set": {"active": False}})   # a person paused it meanwhile
         ended = await real(mdb, run, collection, row, *rest)
         if ended and collection == "task_templates":
             db.tasks.insert_one(_task("late", "h_dup", late, template_id="dup"))
-            db.task_templates.update_one({"id": "kept"}, {"$set": {"active": False}})   # paused by a person meanwhile
         return ended
 
     monkeypatch.setattr(run_module, "_end_if_doubled", generator_races)
