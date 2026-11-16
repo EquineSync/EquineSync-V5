@@ -86,7 +86,9 @@ def test_the_export_manifest_leaves_out_a_corrected_file_with_its_reason(client,
     manifest = client.get(f"/api/horses/{hid}/documents/export-manifest", headers=owner).json()
     assert [e["id"] for e in manifest["included"]] == [new["id"]]
     assert {e["id"]: e["reason"] for e in manifest["omitted"]} == {old["id"]: "earlier version kept privately: not served"}
-    assert old["id"] not in str(manifest["included"])
+    [omitted] = manifest["omitted"]
+    assert "url" not in omitted and "download_path" not in omitted   # no way to fetch the corrected file
+    assert manifest["included"][0]["supersedes_document_id"] == old["id"]   # the replacement still names it
 
 
 # --- temporary requests ---------------------------------------------------------------------------------------------
