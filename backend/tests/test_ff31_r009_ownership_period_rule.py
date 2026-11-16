@@ -114,3 +114,21 @@ def test_legacy_media_rows_follow_the_horses_they_name():
             {"id": "m-person", "data": {"owner_user_id": "seller"}, "created_at": BEFORE}]
     out = asyncio.run(period.legacy_media_readable(db, rows, reader_ids=["buyer"]))
     assert {r["id"] for r in out} == {"m-after", "m-person"}
+
+
+def test_a_migrated_media_update_is_not_emailed_to_a_buyer():
+    """Lead, 16 Nov: migrated legacy media are routine, so they can be emailed (per update or in the daily digest;
+    digest_updates asks care_update_audience for each candidate). The legacy module still takes new rows and the
+    migration can run again, keeping a row's own date, so a pre-sale row can land in a digest window after the
+    sale. care_update_audience therefore applies the same rule."""
+    from core import owner_update_email as oue
+    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"]}), barn_id="b")
+    db.seed("users", [{"id": "buyer", "role": "horse_owner", "barn_id": "b", "account_status": "active"}])
+    base = {"horse_id": "h", "barn_id": "b", "status": "published", "visibility": "owner_facing"}
+    media_before = {**base, "id": "m1", "kind": "routine", "legacy_source": "owner_media_updates",
+                    "created_at": BEFORE, "published_at": BEFORE}
+    media_after = {**media_before, "id": "m2", "created_at": AFTER, "published_at": AFTER}
+    routine_before = {**base, "id": "r1", "kind": "routine", "created_at": BEFORE, "published_at": BEFORE}
+    assert asyncio.run(oue.care_update_audience(db, media_before)) == []
+    assert asyncio.run(oue.care_update_audience(db, media_after)) == ["buyer"]
+    assert asyncio.run(oue.care_update_audience(db, routine_before)) == ["buyer"]
