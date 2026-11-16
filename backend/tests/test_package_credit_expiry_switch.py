@@ -297,3 +297,34 @@ def test_a_refund_or_a_resync_returns_the_purchase_as_the_lists_show_it(monkeypa
     assert resynced.status_code == 200, resynced.text
     assert not {"credit_expiry", "credit_expires_at"} & set(resynced.json()["purchase"])
     assert db.trainer_package_purchases.rows[0]["credit_expiry"] == SHOWN  # hidden, never rewritten
+
+
+# ---------------------------------------------------------------- stored terms survive while hidden
+
+def test_hidden_terms_cannot_be_erased_because_a_package_is_never_rewritten(monkeypatch):
+    """Lead, 16 Nov: the trainer's own list hides stored terms while expiry is off, so a save from the panel
+    (TrainerPackagesPanel builds its payload without credit_expiry) must not erase them. It can't: a package has
+    no update path. The panel and its editor command only create (POST /trainer/packages inserts a new row), and the
+    only other writer, scripts/backfill_trainer_package_pricing.py, sets pricing fields. If an update route is ever
+    added, this test fails, and that route must keep the stored credit_expiry when the body omits it and expiry is off."""
+    import server
+    from core.finance_editor_commands import REGISTRY
+    routes = {(route.path, method) for route in server.app.routes if route.path.startswith("/api/trainer/packages")
+              for method in getattr(route, "methods", ()) if method != "HEAD"}
+    assert routes == {("/api/trainer/packages", "GET"), ("/api/trainer/packages", "POST"),
+                      ("/api/trainer/packages/terms-options", "GET")}
+    assert [(adapter, action) for adapter, action, _path, _method in REGISTRY["packages"] if adapter == "trainer_package"] \
+        == [("trainer_package", "create")]
+
+    _switch(monkeypatch, "packages")
+    db = _FakeDB()
+    db.trainer_packages.rows.append(_package_row(credit_expiry=SHOWN))
+    client = _client(_trainer(), db)[0]
+    assert "credit_expiry" not in client.get("/api/trainer/packages").json()[0]
+    saved = create(client)  # what the panel sends: no credit_expiry
+    assert saved.status_code == 200 and saved.json()["id"] != "tpkg-1"
+    assert db.trainer_packages.rows[0]["credit_expiry"] == SHOWN and "credit_expiry" not in db.trainer_packages.rows[1]
+    assert create(client, credit_expiry={"expires": False, "in_force": True}).status_code == 422  # the marker is never accepted
+    _switch(monkeypatch, ON)
+    listed = {row["id"]: row for row in client.get("/api/trainer/packages").json()}
+    assert listed["tpkg-1"]["credit_expiry"] == SHOWN  # back on: shown again, as stored
