@@ -584,7 +584,8 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
         from core import task_event_scope as scope   # call time: harnesses stub core modules
         if scope.applies(event.get("event_type")):
             # As in the bell: a guardian's copy reads as the young person it stands for (``scope_user_ids``).
-            words = await scope.words_for(db, event, _EMAIL_SCOPE.get() or [recipient_user_id])
+            stands_for = _EMAIL_SCOPE.get()   # [] is a copy that stands for no one: the generic words
+            words = await scope.words_for(db, event, stands_for if stands_for is not None else [recipient_user_id])
             if not words["full"]:
                 summary = _summarize(event, title=words["title"])
         subject = f"EquineSync · {summary}"
@@ -619,7 +620,7 @@ def _scoped_deliveries(resolution: dict) -> List[dict]:
     it gets the generic words."""
     stands_for: Dict[str, List[str]] = {}
     for applied in (resolution.get("policy") or {}).get("applied") or []:
-        for guardian in (applied.get("guardian_copies") or applied.get("guardian_user_ids") or []):
+        for guardian in (applied.get("guardian_copies") or []):   # only a guardian who got a copy for them
             stands_for.setdefault(guardian, []).append(applied.get("user_id"))
     from core.minor_communication import AS_RECIPIENT
     return [{**d, "scope_user_ids": [d["user_id"]] if d.get("as", AS_RECIPIENT) == AS_RECIPIENT

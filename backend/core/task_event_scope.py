@@ -6,9 +6,10 @@ The rule, the care records' own (``core/horse_scope.care_read_filter``, audit fi
 
 - the reader is put in the event's barn the way a request is (``core.active_barn.apply_active_barn``, which checks the
   membership first); someone who does not belong there reads no horse;
-- barn staff (``barn_scope.is_barn_staff``) read every horse of that barn their owner has not removed them from
-  (``horse_scope.horse_read_filter``, the FD-27 fence);
-- a provider reads the horses their grants name (``provider_access``);
+- barn staff (``barn_scope.is_barn_staff``) read every horse but those whose owner removed them
+  (``horse_scope.fenced_horse_ids``, the FD-27 fence), exactly as ``care_read_filter`` reads it for staff;
+- a provider reads the horses their grants name (``provider_access``), as the care lists do (``routes/care.py``,
+  ``_care_scope``);
 - anyone else reads only their own horses (``barn_scope.own_horse_ids``: owner, co-owner, guardian, rider, lessee).
 
 A reader who may read every horse on the task gets the task's own words. Anyone else gets the generic ones, from the
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 # The marker on a bell row whose words were decided here when it was written (a row without one is older).
 SCOPED = "title_scope"
+NAMES = "__names__"   # memo key: the page's horse names, read once
 FULL = "full"
 GENERIC = "generic"
 
@@ -68,12 +70,14 @@ async def access(db, user_id: Optional[str], barn_id: Optional[str], horse_ids: 
         from fastapi import HTTPException
         from core import barn_scope
         from core.active_barn import apply_active_barn
-        from core.horse_scope import horse_read_filter
+        from core.horse_scope import fenced_horse_ids
         from core.provider_access import grant_horse_filter, is_provider_user, provider_grants
+        from core.tenancy import resolve_barn_id
         user = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
         if not user:
             return False, set()
         reader = dict(user)
+        reader["barn_id"] = resolve_barn_id(reader)   # as core.auth does: a legacy user with no barn is in "primary"
         try:
             await apply_active_barn(db, reader, barn_id)   # their home barn, or a membership it checks
         except HTTPException:
@@ -87,11 +91,10 @@ async def access(db, user_id: Optional[str], barn_id: Optional[str], horse_ids: 
             rows = await db.horses.find({"$and": [grant_horse_filter(grants), {"id": {"$in": ids}}]},
                                         {"_id": 0, "id": 1}).to_list(len(ids))
             return False, {r["id"] for r in rows}
-        if barn_scope.is_barn_staff(reader):
+        if barn_scope.is_barn_staff(reader):   # care_read_filter's staff rule: every horse but the fenced ones
             if not ids:
                 return True, set()
-            rows = await db.horses.find(horse_read_filter(reader, {"id": {"$in": ids}}), {"_id": 0, "id": 1}).to_list(len(ids))
-            return True, {r["id"] for r in rows}
+            return True, set(ids) - set(await fenced_horse_ids(db, reader))
         own = set(await barn_scope.own_horse_ids(db, reader, barn_id))
         return False, own & set(ids)
     except Exception:  # noqa: BLE001 - fail closed
@@ -113,11 +116,16 @@ async def readable(db, user_ids: Iterable[str], barn_id: Optional[str], horse_id
     return full, [h for h in ids if h in seen]
 
 
-async def _names(db, horse_ids: List[str]) -> List[str]:
+async def _names(db, horse_ids: List[str], memo: Optional[Dict[Any, Any]] = None) -> List[str]:
+    """The horses' names, from the page's one read (``memo["names"]``, filled by ``for_reader``) when there is one."""
     if not horse_ids:
         return []
-    rows = await db.horses.find({"id": {"$in": horse_ids}}, {"_id": 0, "id": 1, "name": 1}).to_list(len(horse_ids))
-    by_id = {r["id"]: r.get("name") for r in rows}
+    known = (memo or {}).get(NAMES)
+    if known is not None and all(h in known for h in horse_ids):
+        by_id = known
+    else:
+        rows = await db.horses.find({"id": {"$in": horse_ids}}, {"_id": 0, "id": 1, "name": 1}).to_list(len(horse_ids))
+        by_id = {r["id"]: r.get("name") for r in rows}
     return [n.strip() for n in (by_id.get(h) for h in horse_ids) if isinstance(n, str) and n.strip()]
 
 
@@ -125,11 +133,11 @@ def _join(names: List[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
-async def generic_title(db, category: Any, horse_ids: List[str]) -> str:
+async def generic_title(db, category: Any, horse_ids: List[str], memo: Optional[Dict[Any, Any]] = None) -> str:
     """The words without the task's own: its category and the horses the reader may read ("Feed task for Comet")."""
     label = CATEGORY_LABELS.get(category) if isinstance(category, str) else None
     base = f"{label} task" if label else "Task"
-    names = await _names(db, horse_ids)
+    names = await _names(db, horse_ids, memo)
     return f"{base} for {_join(names)}" if names else base
 
 
@@ -140,7 +148,7 @@ async def words_for(db, event: Dict[str, Any], user_ids: Iterable[str], memo: Op
     full, named = await readable(db, user_ids, event_barn(event), horses, memo)
     if full:
         return {"full": True, "title": None, "horse_ids": horses}
-    return {"full": False, "title": await generic_title(db, event.get("category"), named), "horse_ids": named}
+    return {"full": False, "title": await generic_title(db, event.get("category"), named, memo), "horse_ids": named}
 
 
 def without_title(event: Dict[str, Any]) -> Dict[str, Any]:
@@ -181,15 +189,19 @@ _GUARDIAN_PREFIX = re.compile(r"^(For [^:]+):\s*")
 async def for_reader(db, rows: List[Dict[str, Any]], summarize: Any) -> List[Dict[str, Any]]:
     """The bell list: each task row's words decided again from its event and the reader's access now (lead, 15 Nov
     2026), so a row written before this, or before a horse was sold or a reader removed, says no more than they may
-    read. A guardian's copy reads as the young person it is for and keeps its "For <name>" prefix. An older row that
-    has no category or no horses on it, or whose event is gone, reads fully generic. ``summarize``:
-    ``notifications._summarize``."""
+    read. A guardian's copy reads as the young person it is for, keeps its "For <name>" prefix, and is never raised
+    back to the task's own words (whether they still guard that young person is not re-checked here). A row whose
+    event is gone reads its category's neutral words, with no outcome. ``summarize``: ``notifications._summarize``."""
     picked = [r for r in rows if applies(r.get("event_type"))]
     if not picked:
         return rows
     ids = sorted({r.get("event_id") for r in picked if isinstance(r.get("event_id"), str)})
     events = {e["id"]: e for e in await db.task_events.find({"id": {"$in": ids}}, {"_id": 0}).to_list(len(ids))} if ids else {}
     memo: Dict[Any, Any] = {}
+    horses = sorted({h for e in events.values() for h in _ids(e.get("subject_horse_ids"))})
+    if horses:   # one names read for the page, not one per row
+        rows_ = await db.horses.find({"id": {"$in": horses}}, {"_id": 0, "id": 1, "name": 1}).to_list(len(horses))
+        memo[NAMES] = {h: None for h in horses} | {r["id"]: r.get("name") for r in rows_}
     out = []
     for row in rows:
         if not applies(row.get("event_type")):
@@ -207,15 +219,12 @@ async def _row_for_reader(db, row: Dict[str, Any], event: Optional[Dict[str, Any
     if ward and isinstance(row.get("title"), str):
         found = _GUARDIAN_PREFIX.match(row["title"])
         prefix = f"{found.group(1)}: " if found else ""
-    older = row.get(SCOPED) is None
-    stub = {"event_type": row.get("event_type"), "payload_snapshot": {}}
-    if event is None or (older and (not row.get("category") or not _ids(row.get("subject_horse_ids")))):
-        title = await generic_title(db, None, [])
-        return {**row, "title": f"{prefix}{title}", "summary": summarize(event or stub, title=title),
-                "subject_horse_ids": [], SCOPED: GENERIC}
+    if event is None:   # nothing to decide from: the category's words, and no outcome (C58: never "done" unseen)
+        title = await generic_title(db, row.get("category"), [], memo)
+        return {**row, "title": f"{prefix}{title}", "summary": title, "subject_horse_ids": [], SCOPED: GENERIC}
     words = await words_for(db, event, who, memo)
     if words["full"]:
-        if row.get(SCOPED) == GENERIC:   # written when they could read less: the task's own words now
+        if row.get(SCOPED) == GENERIC and not ward:   # written when they could read less: the task's own words now
             own = (event.get("payload_snapshot") or {}).get("title") or event.get("event_type")
             return {**row, "title": f"{prefix}{own}", "summary": summarize(event),
                     "subject_horse_ids": words["horse_ids"], SCOPED: FULL}

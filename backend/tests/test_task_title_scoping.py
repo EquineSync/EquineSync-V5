@@ -176,8 +176,10 @@ def test_older_bell_rows_are_decided_again_from_the_readers_access_now():
         assert out["r_wren"]["subject_horse_ids"] == ["willow"]
         assert out["r_mia"] == rows[1]                                   # staff: as it was
         assert out["r_mum"]["title"] == "For Wren: Medication task for Willow"
-        assert (out["r_nocat"]["title"], out["r_nocat"]["summary"]) == ("Task", "Task marked done")
-        assert out["r_gone"]["title"] == "Task" and out["r_gone"]["subject_horse_ids"] == []
+        assert out["r_nocat"] == rows[3]                                 # staff, decided from the event: as it was
+        # The event is gone: the category's words, and no outcome (C58: never "done" when it can't be seen).
+        assert (out["r_gone"]["title"], out["r_gone"]["summary"]) == ("Medication task", "Medication task")
+        assert out["r_gone"]["subject_horse_ids"] == []
         assert out["r_now_full"]["title"] == "Bute for Comet and Willow"  # a co-owner of both now: the task's words
         assert out["r_message"] == rows[-1]                              # not a task event: not this rule
     _world(check)
@@ -232,4 +234,108 @@ def test_a_provider_reads_only_the_horses_their_grants_name():
         assert await scope.access(db, "vet", BARN, ["comet", "willow"]) == (False, {"comet"})
         words = await scope.words_for(db, _event(), ["vet"])
         assert words == {"full": False, "title": "Medication task for Comet", "horse_ids": ["comet"]}
+    _world(check)
+
+
+def test_a_guardians_copy_is_never_raised_back_to_the_tasks_own_words():
+    """Lead's review: a guardian's generic copy is not upgraded when the young person's access widens, since whether the
+    guardian still guards them is not re-checked here."""
+    async def check(db):
+        event = _event()
+        await db.task_events.insert_one(dict(event))
+        await db.horses.update_one({"id": "comet"}, {"$push": {"secondary_owner_ids": "wren"}})   # Wren now co-owns both
+        row = {"id": "r_mum", "user_id": "mum", "guardian_copy_for": "wren", "event_id": event["id"],
+               "event_type": "task.completed", "category": "medication", scope.SCOPED: scope.GENERIC,
+               "title": "For Wren: Medication task for Willow", "summary": "Medication task for Willow marked done",
+               "subject_horse_ids": ["willow"]}
+        [out] = await scope.for_reader(db, [row], notifications._summarize)
+        assert out == row
+        own = {**row, "id": "r_wren", "user_id": "wren", "title": "Medication task for Willow"}
+        own.pop("guardian_copy_for")
+        [mine] = await scope.for_reader(db, [own], notifications._summarize)
+        assert mine["title"] == "Bute for Comet and Willow"   # her own row is raised: she reads both now
+    _world(check)
+
+
+def test_a_guardian_stands_only_for_the_young_people_they_got_a_copy_for():
+    """Lead's review: an allowlisted 13-17 recipient's entry names guardians but gives them no copy, so a guardian's email
+    for an under-13 sibling must not read as for the teen too."""
+    from core.minor_communication import AS_GUARDIAN_IN_PLACE
+    resolution = {"deliveries": [{"user_id": "mum", "address": "mum@example.test", "as": AS_GUARDIAN_IN_PLACE}],
+                  "policy": {"applied": [{"user_id": "teen", "rule": "guardian_copy", "outcome": "notice_allowlisted",
+                                          "guardian_user_ids": ["mum"]},
+                                         {"user_id": "kid", "rule": "guardian_only", "outcome": "guardians_in_place",
+                                          "guardian_user_ids": ["mum"], "guardian_copies": ["mum"]}]}}
+    assert notifications._scoped_deliveries(resolution)[0]["scope_user_ids"] == ["kid"]
+
+
+def _guardian_resolution(monkeypatch):
+    from core import minor_communication
+    from core.minor_communication import AS_GUARDIAN_COPY
+
+    async def resolve(db, *, channel, recipient_user_ids, source, template=None, actor_user=None, request=None):
+        return {"deliveries": [{"user_id": "mum", "address": "mum@example.test", "as": AS_GUARDIAN_COPY}], "held": [],
+                "policy": {"applied": [{"user_id": "wren", "rule": "guardian_copy", "guardian_user_ids": ["mum"],
+                                        "guardian_copies": ["mum"]}]}}
+    monkeypatch.setattr(minor_communication, "resolve_delivery_recipients", resolve)
+
+
+def _dispatch_records_the_email_scope(monkeypatch, comms):
+    monkeypatch.setenv("COMMS_FEATURES", comms)
+    _guardian_resolution(monkeypatch)
+    seen = []
+
+    async def fake_email(_db, uid, event, _mailer, to_email=None):
+        seen.append((uid, notifications._EMAIL_SCOPE.get()))
+        return "accepted"
+    monkeypatch.setattr(notifications, "_deliver_email", fake_email)
+
+    async def check(db):
+        await db.users.update_one({"id": "mum"}, {"$set": {"id": "mum"}}, upsert=True)
+        # A skipped critical dose: an event the default settings email (as the dispatch ledger tests use).
+        await db.task_events.insert_one(dict(_event(event_type="task.skipped", payload_snapshot={
+            "title": "Bute for Comet and Willow", "priority": "critical"})))
+        await notifications.drain_once(db)
+    _world(check)
+    return seen
+
+
+def test_the_dispatcher_hands_each_email_its_scope_with_the_ledger_on(monkeypatch):
+    """Lead's review: the wiring itself, through drain_once and _ledgered_email: the guardian's email is decided as Wren."""
+    assert ("mum", ["wren"]) in _dispatch_records_the_email_scope(monkeypatch, "dispatch_ledger")
+
+
+def test_the_dispatcher_hands_each_email_its_scope_with_the_ledger_off(monkeypatch):
+    assert ("mum", ["wren"]) in _dispatch_records_the_email_scope(monkeypatch, "")
+
+
+def test_an_owner_who_is_not_a_member_of_the_barn_reads_no_horse():
+    """Lead's review: Willow's owner on record, home barn elsewhere and no membership in this barn, reads no horse."""
+    async def check(db):
+        await db.users.update_one({"id": "wren"}, {"$set": {"barn_id": "barn_far"}})
+        row = await _bell(db, "wren", _event())
+        assert (row["title"], row["subject_horse_ids"]) == ("Medication task", [])
+    _world(check)
+
+
+def test_a_member_acts_in_the_events_barn_with_that_memberships_role():
+    """A horse owner at home who manages this barn through a membership is barn staff here."""
+    async def check(db):
+        await db.users.update_one({"id": "away"}, {"$set": {"role": "horse_owner"}})
+        await db.account_memberships.insert_one({"user_id": "away", "barn_id": BARN, "role": "barn_manager",
+                                                 "membership_status": "active", "account_type": "facility"})
+        row = await _bell(db, "away", _event())
+        assert row["title"] == "Bute for Comet and Willow" and row[scope.SCOPED] == scope.FULL
+    _world(check)
+
+
+def test_an_access_read_that_fails_gives_the_generic_words(monkeypatch):
+    async def check(db):
+        from core import barn_scope
+
+        async def broken(*_a, **_k):
+            raise RuntimeError("the read failed")
+        monkeypatch.setattr(barn_scope, "own_horse_ids", broken)
+        row = await _bell(db, "olive", _event(subject_horse_ids=["comet"], payload_snapshot={"title": "Bute", "outcome": "done"}))
+        assert (row["title"], row["subject_horse_ids"]) == ("Medication task", [])
     _world(check)
