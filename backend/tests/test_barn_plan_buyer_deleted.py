@@ -167,6 +167,53 @@ def test_a_subscription_event_arriving_first_keeps_the_barns_plan_too(client, is
     assert stripe.cancels == [] and len(_support(client, db)) == 1
 
 
+def test_a_kept_plan_is_never_judged_again_at_a_later_event(client, isolated_app_database, stripe):  # noqa: F811
+    """The question is asked once. A renewal months later must not end the barn's plan because the departed person's
+    row, or the barn's record, is no longer what it was (independent review, 16 Nov 2026): nothing is stopped
+    automatically."""
+    db = isolated_app_database
+    _plan(db)
+    barn_id = _barn(db)
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    _delete(db, buyer)
+    sid = _sub(stripe)
+    assert client.post(WEBHOOK, json=_paid_checkout(buyer, barn_id, sid)).status_code == 200
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["status"] == "active"
+    # The departed person's row no longer says they manage the barn (their staff place was ended by a manager, say).
+    db.users.update_one({"id": buyer}, {"$set": {"role": "groom"}})
+    for kind in ("customer.subscription.updated", "customer.subscription.created"):
+        assert client.post(WEBHOOK, json=_subscription_event(kind, buyer, barn_id, sid)).status_code == 200
+    # Nor does a second delivery of the Checkout's own event end it.
+    assert client.post(WEBHOOK, json=_paid_checkout(buyer, barn_id, sid)).status_code == 200
+    assert stripe.cancels == []
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert (row["status"], row["barn_id"]) == ("active", barn_id) and "canceled_reason" not in row
+    assert db.barns.find_one({"id": barn_id})["subscription_id"] == sid
+    assert [a["facility_id"] for a in _support(client, db)] == [barn_id]
+
+
+def test_a_plan_whose_cancel_stripe_did_not_confirm_is_not_listed_as_kept(client, isolated_app_database, stripe):  # noqa: F811
+    """A plan the handlers are still trying to end is stored in force on the session's barn until Stripe confirms.
+    It is the other alert's (critical there): support must not be told to keep it and replace its card."""
+    db = isolated_app_database
+    _plan(db)
+    barn_id = _barn(db)
+    _, manager = _member(db, barn_id, "barn_manager")
+    buyer, _ = _member(db, barn_id, "groom")                   # staff: their plan is not the barn's, so it is ended
+    _delete(db, buyer)
+    sid = _sub(stripe)
+    stripe.cancel_outcomes = ["raise"]
+    event = _paid_checkout(buyer, barn_id, sid)
+    assert client.post(WEBHOOK, json=event).status_code == 502
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert (row["status"], row["barn_id"]) == ("active", barn_id) and row["owner_deleted_cancel_failed_at"]
+    assert _support(client, db) == []
+    # Stripe retries: the same answer, not "already stored on a barn", and the cancel goes through.
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [sid, sid]
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["status"] == "canceled"
+
+
 # --- what is still ended, as before ----------------------------------------------------------------------------------
 def test_a_barn_tier_plan_with_no_barn_is_still_ended(client, isolated_app_database, stripe):  # noqa: F811
     """A barn plan bought in the buyer's own workspace, before any barn exists, has no barn to stay with."""
@@ -286,3 +333,11 @@ def test_a_plan_on_a_persons_own_account_row_is_still_ended_whatever_its_id(clie
     assert [c["id"] for c in stripe.cancels] == [sid]
     assert db.subscriptions.find_one({"stripe_subscription_id": sid})["status"] == "canceled"
     assert _support(client, db) == []
+    # A plan already stored in force on that own-account row is not "stored on a barn": it is ended as well.
+    stored = _sub(stripe)
+    db.subscriptions.insert_one({"id": stored, "stripe_subscription_id": stored, "barn_id": "acct_legacy_own",
+                                 "owner_user_id": buyer, "status": "active", "billing_provider": "stripe",
+                                 "plan_tier_code": "individual_owner"})
+    assert client.post(WEBHOOK, json=_paid_checkout(buyer, "acct_legacy_own", stored)).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [sid, stored]
+    assert db.subscriptions.find_one({"stripe_subscription_id": stored})["status"] == "canceled"

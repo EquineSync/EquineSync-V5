@@ -32,7 +32,7 @@ const ALERT_LABEL = {
   two_paid_plans_in_force: "Two or more paid plans are in force for one account and may all be billing. None is cancelled automatically: decide with the customer which to keep",
   // 21g-a (founder's "21g Keep Barn Plan" and "21g Alert only"): the plan stays with the barn and keeps billing
   // the card its buyer entered. The steps are in the order support takes them (lead's ruling, 15 Nov 2026).
-  barn_plan_buyer_deleted: "A barn's plan is still billing a card entered by a person whose account has been deleted. Nothing is cancelled automatically. In order: ask one of the barn's managers to replace the card through Manage in Stripe; change the barn customer's email at Stripe if it is the departed person's; then move the plan's buyer to a living manager. Critical means the barn has no manager left",
+  barn_plan_buyer_deleted: "A barn's plan is still billing a card entered by a person whose account has been deleted. Nothing is cancelled automatically. In order: ask one of the barn's managers to replace the card through Manage in Stripe; then change the barn customer's email at Stripe if it is the departed person's. The plan's buyer on record stays the departed person. Critical means the barn has no manager left",
   gmail_held_revoke_failed: "Gmail access not ended (deleted account under a legal hold)",
 };
 

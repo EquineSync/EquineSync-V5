@@ -336,7 +336,7 @@ def register(router, ctx) -> None:
         # 5h) barn_plan_buyer_deleted: a barn's paid plan in force whose recorded buyer's account is deleted. The
         # plan stays with the barn and keeps billing the card that person entered (founder's "21g Keep Barn Plan"
         # and "21g Alert only", 14 Nov 2026): nothing is cancelled automatically. Read from the rows as they are
-        # (lead's ruling, 15 Nov 2026), so one barn is one alert whatever events arrived, and it ends when the
+        # (lead's ruling, 15 Nov 2026), so one plan is one alert whatever events arrived, and it ends when the
         # buyer on the row is a living account or the plan ends. Critical when the barn has no manager left:
         # nobody there can open its billing. deleted_owner_payment above stays for a person's own plan, which is
         # still cancelled.

@@ -221,6 +221,8 @@ async def plan_buyer_is_deleted(db, row: Optional[dict]) -> bool:
     owner = (row or {}).get("owner_user_id")
     if not isinstance(owner, str) or not owner or not stripe_plan_row_in_force(row):
         return False
+    if row.get("owner_deleted_cancel_failed_at"):      # being ended, not kept: the other alert's
+        return False
     return bool(await db.users.find_one({"id": owner, "account_status": "deleted"}, {"_id": 1}))
 
 
@@ -235,7 +237,9 @@ async def barn_plans_whose_buyer_is_deleted(db, *, limit: int = 500) -> list:
     not listed (the plan's account is the buyer's own workspace, or a person's own account row): the deletion ends
     those. ``has_manager`` says whether the barn has a current management account left: with none, nobody there
     can open the barn's billing. Oldest deletion first; ``limit`` barns at most. A row of another shape is passed
-    over, never raised on: the admin alerts read every row through this.
+    over, never raised on: the admin alerts read every row through this. A plan the handlers tried to end and
+    Stripe did not confirm (``owner_deleted_cancel_failed_at``) is not listed: it is not kept, its cancel is
+    retried, and ``deleted_owner_payment`` already lists it as critical.
 
     The read is ``TWO_PLANS_QUERY`` over its index, as the two-plans alert's is, then one read of the buyers."""
     from core.barn_members import member_ids
@@ -244,7 +248,7 @@ async def barn_plans_whose_buyer_is_deleted(db, *, limit: int = 500) -> list:
     cursor = db.subscriptions.find(
         TWO_PLANS_QUERY,
         {"_id": 1, "barn_id": 1, "owner_user_id": 1, "status": 1, "plan_tier_code": 1, "billing_provider": 1,
-         "stripe_subscription_id": 1, "store": 1, "created_at": 1},
+         "stripe_subscription_id": 1, "store": 1, "created_at": 1, "owner_deleted_cancel_failed_at": 1},
     ).sort("created_at", -1)
     async for row in cursor:
         read += 1
@@ -253,7 +257,7 @@ async def barn_plans_whose_buyer_is_deleted(db, *, limit: int = 500) -> list:
         try:
             counts = (isinstance(row.get("barn_id"), str) and bool(row["barn_id"])
                       and isinstance(row.get("owner_user_id"), str) and bool(row["owner_user_id"])
-                      and stripe_plan_row_in_force(row)
+                      and stripe_plan_row_in_force(row) and not row.get("owner_deleted_cancel_failed_at")
                       and row["barn_id"] != billing_workspace.personal_workspace_id({"id": row["owner_user_id"]}))
         except Exception:
             counts = False
