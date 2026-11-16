@@ -448,6 +448,70 @@ def test_support_is_told_of_a_buyer_deleted_by_any_route_and_the_alert_ends_when
     assert _support(client, db) == [] and _me(client, headers)["account"] == {"scope": "barn"}
 
 
+def _stored_barn_plan(db, barn_id, buyer, **over):
+    """A Stripe-billed barn plan in force, stored on the barn and pointed at by it, bought by this person."""
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    db.subscriptions.insert_one({"id": sid, "stripe_subscription_id": sid, "barn_id": barn_id, "owner_user_id": buyer,
+                                 "status": "active", "billing_provider": "stripe", "plan_tier_code": "starter_barn",
+                                 "stripe_customer_id": "cus_barn", "created_at": "2026-10-01T00:00:00+00:00", **over})
+    db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": sid}})
+    return sid
+
+
+def _days_from_now(days):
+    return datetime.fromtimestamp(int(time.time()) + days * 86400, timezone.utc).isoformat()
+
+
+# What the webhook stores for a plan set to end (routes/subscriptions_webhook_handlers._cancel_state): the flag, and
+# under Stripe's newer shape a date too. ``cancel_at`` is in days after the paid period's end (None: no date stored).
+@pytest.mark.parametrize("status, cancel_at, billed_again", [
+    ("active", None, False),          # the older shape: the flag alone
+    ("active", 0, False),             # the newer shape: a date, the paid period's end
+    ("trialing", None, False),        # a trial set to end: never billed
+    ("past_due", None, True),         # its unpaid invoice is retried
+    ("active", 90, True),             # a date after the paid period: the periods before it are billed
+], ids=["the flag alone", "a date at the period's end", "a trial set to end", "past due", "a date after the period"])
+def test_a_plan_set_to_end_with_no_further_charge_is_not_listed_as_still_billing(
+        client, isolated_app_database, stripe, status, cancel_at, billed_again):  # noqa: F811
+    """Lead's review of 417a8937 (B1). A manager who bought the barn's plan sets it to end at the period's end, then
+    deletes their account: deletion lets that through, because the plan will not charge again
+    (core.account_lifecycle.can_still_charge). The alert says "still billing a card" and the page says to contact
+    support to move the plan to another card, and neither is true of it. Judged by the one rule deletion itself
+    uses (``ends_without_another_charge``): a past-due plan and a plan with an end date after the paid period are
+    still billed, so they are still listed."""
+    db = isolated_app_database
+    barn_id = _barn(db)
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    _, headers = _member(db, barn_id, "barn_manager")
+    ending = {"status": status, "cancel_at_period_end": True, "current_period_end": _days_from_now(20)}
+    if cancel_at is not None:
+        ending["cancel_at"] = _days_from_now(20 + cancel_at)
+    _stored_barn_plan(db, barn_id, buyer, **ending)
+    _delete(db, buyer)
+    listed, account = _support(client, db), _me(client, headers)["account"]
+    if billed_again:
+        assert [a["facility_id"] for a in listed] == [barn_id] and account == {"scope": "barn", "plan_buyer_gone": True}
+    else:
+        assert listed == [] and account == {"scope": "barn"}
+
+
+def test_a_plan_that_is_not_a_barn_plan_is_never_listed_as_the_barns(client, isolated_app_database, stripe):  # noqa: F811
+    """Lead's review of 417a8937 (S1). The webhook keeps only a barn plan (core.barn_plan.BARN_TIERS). A manager's
+    own plan that sits on the facility, from before personal plans were filed on a person's own account, is theirs:
+    it is not the kept plan the alert and the page sentence speak of. The tier alone decides it: the same row as a
+    barn plan is listed."""
+    db = isolated_app_database
+    barn_id = _barn(db)
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    _, headers = _member(db, barn_id, "barn_manager")
+    sid = _stored_barn_plan(db, barn_id, buyer, plan_tier_code="individual_owner")
+    _delete(db, buyer)
+    assert _support(client, db) == [] and _me(client, headers)["account"] == {"scope": "barn"}
+    db.subscriptions.update_one({"id": sid}, {"$set": {"plan_tier_code": "starter_barn"}})
+    assert [a["facility_id"] for a in _support(client, db)] == [barn_id]
+    assert _me(client, headers)["account"] == {"scope": "barn", "plan_buyer_gone": True}
+
+
 def test_a_persons_own_plan_is_never_listed_as_a_barns(client, isolated_app_database, stripe):  # noqa: F811
     """A deleted person's own plan still in force (its cancel was not confirmed, say) is the other alert's."""
     db = isolated_app_database
