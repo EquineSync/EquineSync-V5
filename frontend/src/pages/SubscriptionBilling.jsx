@@ -454,7 +454,12 @@ function SubscriptionBillingWorkspace() {
           {buyerGoneNote}
         </p>
       )}
-      {user?.payment_required === true && (
+      {user?.payment_required === true && user?.barn_plan_required === true && (
+        <p className="mb-6 text-[13.5px] text-equine-inkMuted" data-testid="subscription-barn-plan-note">
+          This barn needs its own barn plan. Choose one below to keep using it.
+        </p>
+      )}
+      {user?.payment_required === true && user?.barn_plan_required !== true && (
         <p className="mb-6 text-[13.5px] text-equine-inkMuted" data-testid="subscription-leave-note">
           Not ready to choose a plan? You can{" "}
           <Link to="/settings/your-data" className="underline">download your data or delete your account</Link>.

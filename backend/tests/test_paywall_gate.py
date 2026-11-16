@@ -21,6 +21,12 @@ from core.billing_workspace import personal_workspace_id
 PRODUCT = "/api/delegations"      # a GET on a product router mounted behind require_active_facility
 
 
+@pytest.fixture(autouse=True)
+def _no_other_role_is_named(monkeypatch):
+    """Everything here is the gate with PAYWALL_GATE_ROLES unset, wherever the tests run."""
+    monkeypatch.delenv(gate.ROLES_ENV, raising=False)
+
+
 def _signup_response(client, role="horse_owner", tier="individual_owner", **extra):
     email = f"paywall_{uuid.uuid4().hex[:10]}@example.com"
     body = {"email": email, "password": "securepass1", "full_name": "Pat Payer", "role": role,

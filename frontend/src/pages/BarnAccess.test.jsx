@@ -145,3 +145,27 @@ test("21n: every account on its own, a new barn owner too, reads the same invita
   expect(screen.getByTestId("barn-access-invite-only")).toHaveTextContent("This account joins a barn by the barn's own invitation. Ask the barn to invite you by email.");
   expect(screen.queryByTestId("barn-access-join")).not.toBeInTheDocument();
 });
+
+// 21m (lead, 15 Nov 2026): while payment before access covers barn owners a horse owner cannot create a barn. The
+// server says so (can_create_barn false, and why); the screen offers no create card and shows the server's words.
+test("21m: a horse owner who cannot create a barn is offered no create card and is told why", async () => {
+  const note = "A horse owner account can't create a barn. To run a barn too, contact support@equine-sync.com.";
+  const invite = "This account joins a barn by the barn's own invitation. Ask the barn to invite you by email.";
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access" ? access({ can_create_barn: false, cannot_create_barn_note: note,
+    can_request_to_join: false, joins_by_invitation: true, join_by_invitation_note: invite }) : [] }));
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  expect(await screen.findByTestId("barn-access-cannot-create")).toHaveTextContent(note);
+  expect(screen.queryByTestId("barn-access-create")).toBeNull();
+  // Since 21n a barn's invitation is the only way in: the one invitation card follows the note, set apart from it.
+  const card = screen.getByTestId("barn-access-invite-only");
+  expect(card).toHaveTextContent(invite);
+  expect(card.className).toContain("mt-6");
+  expect(screen.queryByTestId("barn-access-join")).toBeNull();
+});
+
+test("21m: an account that may create a barn is shown the card and no such note", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access" ? access() : [] }));
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  expect(await screen.findByTestId("barn-access-create")).toBeInTheDocument();
+  expect(screen.queryByTestId("barn-access-cannot-create")).toBeNull();
+});

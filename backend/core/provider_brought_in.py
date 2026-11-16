@@ -49,8 +49,10 @@ async def _provider(db, user_id: Optional[str]) -> Optional[Dict[str, Any]]:
     from core.provider_access import is_provider_user
     if not user_id:
         return None
-    row = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "role": 1, "created_at": 1})
-    return row if row and is_provider_user(row) else None
+    row = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "role": 1, "created_at": 1,
+                                                     "account_status": 1})
+    # A deleted account records nothing more: a write racing its deletion never puts the record back on it.
+    return row if row and is_provider_user(row) and row.get("account_status") != "deleted" else None
 
 
 async def record(db, *, provider_user_id: Optional[str], by_user_id: Optional[str], via: str,
@@ -64,18 +66,25 @@ async def record(db, *, provider_user_id: Optional[str], by_user_id: Optional[st
         # Once per grant, however long ago: a durable marker decides, so a replay after the account's list has
         # dropped an old entry records nothing and pushes out nothing newer.
         from pymongo.errors import DuplicateKeyError
+        key = f"{provider['id']}:{grant_id}"
         try:
-            await db[RECORDS].insert_one({"_id": f"{provider['id']}:{grant_id}", **entry,
-                                          "provider_user_id": provider["id"]})
+            # ``id`` repeats the key: a legal hold on one record names it by ``id`` (core/retention.hold_clauses), as
+            # on every other collection, so a hold on this row is seen by account deletion and its hourly retry.
+            await db[RECORDS].insert_one({"_id": key, "id": key, **entry, "provider_user_id": provider["id"]})
         except DuplicateKeyError:
             return False
         try:
-            await db.users.update_one({"id": provider["id"]},
-                                      {"$push": {FIELD: {"$each": [entry], "$slice": -HISTORY_LIMIT}}})
+            # Never onto a deleted account, even one deleted since _provider read it: the check is in the write.
+            pushed = await db.users.update_one({"id": provider["id"], "account_status": {"$ne": "deleted"}},
+                                               {"$push": {FIELD: {"$each": [entry], "$slice": -HISTORY_LIMIT}}})
         except Exception:
             # The entry didn't land: free the marker so a later replay can finish it, then report the failure.
-            await db[RECORDS].delete_one({"_id": f"{provider['id']}:{grant_id}"})
+            await db[RECORDS].delete_one({"_id": key})
             raise
+        if not getattr(pushed, "matched_count", 0):
+            # Deleted in between: keep no marker either (account deletion removes the person's markers).
+            await db[RECORDS].delete_one({"_id": key})
+            return False
         return True
     except Exception:  # noqa: BLE001 - best effort: the share is saved
         logger.exception("Provider brought-in record failed for %s", provider_user_id)
@@ -100,7 +109,7 @@ async def mark_invited_if_share_came_first(db, *, provider_user_id: Optional[str
                 {"user_id": provider["id"], "invited_by_id": {"$exists": True, "$ne": None}}, {"_id": 0, "id": 1}):
             return False
         result = await db.users.update_one(
-            {"id": provider["id"], "via_invite_id": {"$in": [None]},
+            {"id": provider["id"], "via_invite_id": {"$in": [None]}, "account_status": {"$ne": "deleted"},
              "$or": [{"invited_by_id": {"$exists": False}}, {"invited_by_id": None}]},
             {"$set": {"invited_by_id": issuer, "invited_via_grant_id": grant_row.get("id")}})
         return bool(getattr(result, "modified_count", 0))

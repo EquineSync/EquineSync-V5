@@ -109,6 +109,17 @@ def trial_days_for(user: dict, tier: str, prior_sub_count: int, *, invited: Opti
     return TRIAL_DAYS
 
 
+async def plans_moved_from(db, account_id: Optional[str]) -> int:
+    """Plans bought on this account that now sit on another. core.barn_plan moves a barn plan bought before the barn
+    existed to the barn its buyer creates, and the buyer's own account is left with no plan filed under it. They are
+    still plans this account has had: the trial is given once (founder, 14 Nov 2026: "free trials occur only once").
+    Asked of the account a Checkout bills, so a barn is judged on its own history whoever buys for it."""
+    if not account_id:
+        return 0
+    return await db.subscriptions.count_documents(
+        {"moved_from_account_id": account_id, "barn_id": {"$ne": account_id}})
+
+
 class TrialEligibilityUnavailable(Exception):
     """The invite lookup that decides the Provider trial could not be read."""
 
@@ -552,8 +563,10 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
     chosen = normalize_plan_code(user.get("subscription_plan_code") or "")
     if (not subscription and (user.get("subscription_status") or "").strip().lower() == "pending_payment"
             and chosen in SUBSCRIBABLE_TIERS
-            and await db.subscriptions.count_documents({"barn_id": row["id"]}, limit=1) == 0):
-        # Chosen at sign-up and never paid for: no subscription has ever existed on this account.
+            and await db.subscriptions.count_documents({"barn_id": row["id"]}, limit=1) == 0
+            and await plans_moved_from(db, row["id"]) == 0):
+        # Chosen at sign-up and never paid for: no subscription has ever existed on this account, and none it paid
+        # for has moved to a barn its owner created (the user row still reads "pending_payment" after that).
         awaiting = chosen
     view = {"scope": OWN_SCOPE, "in_barn": in_barn, "plan_awaiting_payment": awaiting}
     if awaiting and _held_for_review(user):
@@ -950,7 +963,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # Finalizing it would also spend the 14-day trial (prior_sub_count below counts every row).
             from core import paywall_gate
             if paywall_gate.applies_to(user):
-                raise HTTPException(422, paywall_gate.SIGNUP_DETAIL)
+                raise HTTPException(422, paywall_gate.signup_detail(user.get("role")))
             barn = await _resolve_or_create_barn(db, user, tier=tier)
             await _require_may_bill(db, user, barn)
             current = await db.subscriptions.find_one({"id": barn.get("subscription_id")}, {"_id": 0}) if barn.get("subscription_id") else None
@@ -1006,6 +1019,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _require_checkout_permission(user, tier)
         if tier not in SUBSCRIBABLE_TIERS:
             raise HTTPException(400, f"Tier '{tier}' is not subscribable. Choose one of {sorted(SUBSCRIBABLE_TIERS)}.")
+        # While the paywall gate covers the account it buys a plan of its own family: any other paid plan would
+        # count as paid, and a barn owner's management permission lets them start one (core/paywall_gate.py).
+        from core import paywall_gate
+        if paywall_gate.checkout_refuses_tier(user, tier):
+            raise HTTPException(422, paywall_gate.checkout_detail(user.get("role")))
+        # A manager whose barn the barn rule refuses is sold the barn's plan and no other: a plan of their own would
+        # be charged to their own account and open nothing.
+        if await paywall_gate.barn_checkout_refuses_tier(db, user, tier):
+            raise HTTPException(422, paywall_gate.checkout_detail(paywall_gate.BARN_RULE_ROLE))
         if cycle not in BILLING_CYCLES:
             raise HTTPException(400, f"billing_cycle must be one of {', '.join(BILLING_CYCLES)}.")
         # FD-2026-09-11-03: one active subscription per account from one source.
@@ -1056,7 +1078,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except TrialEligibilityUnavailable:
             raise HTTPException(503, "We couldn't confirm whether this plan includes a free trial. "
                                      "Nothing was charged; please try again in a moment.")
-        trial_days: Optional[int] = trial_days_for(user, tier, prior_sub_count, invited=invited)
+        # A plan this account bought that moved to the barn its buyer created still counts: no second trial.
+        trial_days: Optional[int] = trial_days_for(
+            user, tier, prior_sub_count + await plans_moved_from(db, barn["id"]), invited=invited)
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         # A founder proof (Directive 23, FD-2026-09-23-31) must produce one
         # real charge, so a live session opened by a platform billing role
