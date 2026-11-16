@@ -120,6 +120,14 @@ async def plans_moved_from(db, account_id: Optional[str]) -> int:
         {"moved_from_account_id": account_id, "barn_id": {"$ne": account_id}})
 
 
+async def plans_ever_had(db, account_id: Optional[str]) -> int:
+    """Every plan this account has had: the rows filed under it now, and the plans bought on it that moved to a barn
+    (``plans_moved_from``). The trial is decided from this, and Checkout's two re-checks compare it again, so a plan
+    stored for the account and then moved to a barn while one request waits on Stripe is still seen: the rows filed
+    under the account would be back where they were (CodeRabbit on #1533, 16 Nov 2026)."""
+    return await db.subscriptions.count_documents({"barn_id": account_id}) + await plans_moved_from(db, account_id)
+
+
 class TrialEligibilityUnavailable(Exception):
     """The invite lookup that decides the Provider trial could not be read."""
 
@@ -958,7 +966,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # A manager whose barn the barn rule refuses is sold the barn's plan and no other: a plan of their own would
         # be charged to their own account and open nothing.
         if await paywall_gate.barn_checkout_refuses_tier(db, user, tier):
-            raise HTTPException(422, paywall_gate.checkout_detail(paywall_gate.BARN_RULE_ROLE))
+            raise HTTPException(422, dict(paywall_gate.BARN_CHECKOUT_DETAIL))
         if cycle not in BILLING_CYCLES:
             raise HTTPException(400, f"billing_cycle must be one of {', '.join(BILLING_CYCLES)}.")
         # FD-2026-09-11-03: one active subscription per account from one source.
@@ -1010,8 +1018,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(503, "We couldn't confirm whether this plan includes a free trial. "
                                      "Nothing was charged; please try again in a moment.")
         # A plan this account bought that moved to the barn its buyer created still counts: no second trial.
-        trial_days: Optional[int] = trial_days_for(
-            user, tier, prior_sub_count + await plans_moved_from(db, barn["id"]), invited=invited)
+        prior_total = prior_sub_count + await plans_moved_from(db, barn["id"])
+        trial_days: Optional[int] = trial_days_for(user, tier, prior_total, invited=invited)
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         # A founder proof (Directive 23, FD-2026-09-23-31) must produce one
         # real charge, so a live session opened by a platform billing role
@@ -1047,7 +1055,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # and turns active without a new row (independent review, 15 Nov 2026).
         if await _stripe_plan_in_force(db, barn["id"]):
             raise HTTPException(409, dict(PLAN_IN_FORCE))
-        if await db.subscriptions.count_documents({"barn_id": barn["id"]}) != prior_sub_count:
+        if await plans_ever_had(db, barn["id"]) != prior_total:
             raise HTTPException(409, dict(checkout_in_flight.JUST_CONFIRMED))
         if held:
             return answer(held)
@@ -1122,7 +1130,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # And the count, as after Stripe was read: a row stored in that window that is not in force (a plan still
         # incomplete, a free plan finalized in another tab) changes the count the trial was decided from, and this
         # session carries a trial the account no longer has (CodeRabbit on #1477, 15 Nov 2026).
-        if await db.subscriptions.count_documents({"barn_id": barn["id"]}) != prior_sub_count:
+        if await plans_ever_had(db, barn["id"]) != prior_total:
             await checkout_in_flight.take_back(db, client, session["id"])
             raise HTTPException(409, dict(checkout_in_flight.JUST_CONFIRMED))
         return {

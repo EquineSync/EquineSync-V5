@@ -188,13 +188,23 @@ def switched_roles(env: Optional[Mapping[str, str]] = None) -> FrozenSet[str]:
     return frozenset(name for name in _named(env) if name in ROLE_PLANS and name != OWNER_ROLE)
 
 
+# What the keyless readiness probe may show of a name the gate has no plans for: only a token shaped like a role
+# name, and only so many of them. The probe needs no sign-in, so a secret pasted into the wrong setting must never be
+# read back (the lead's independent review of #1533, 16 Nov 2026).
+_ROLE_NAME_SHAPE = re.compile(r"^[a-z][a-z_]{0,39}$")
+UNRECOGNISED_SHOWN = 10
+
+
 def snapshot(env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
     """What the gate covers now, for the keyless readiness probe; no secret. A mistyped role name covers nobody and
-    nothing else says so: ``unrecognised`` lists every name in the setting that has no plans here, so whoever set
-    it can read back from the running service that it took."""
+    nothing else says so: ``unrecognised`` lists the names in the setting that have no plans here, so whoever set it
+    can read back from the running service that it took. Only names shaped like a role name are listed, ten at
+    most; ``unrecognised_not_shown`` counts the rest, so a value that is not a role name is counted, never shown."""
     off = disabled(env)
+    unknown = sorted({name for name in _named(env) if name not in ROLE_PLANS})
+    shown = [name for name in unknown if _ROLE_NAME_SHAPE.match(name)][:UNRECOGNISED_SHOWN]
     return {"off": off, "roles": [] if off else sorted({OWNER_ROLE} | switched_roles(env)),
-            "unrecognised": sorted({name for name in _named(env) if name not in ROLE_PLANS})}
+            "unrecognised": shown, "unrecognised_not_shown": len(unknown) - len(shown)}
 
 
 def gated_plans_for(role: Optional[str]) -> FrozenSet[str]:
@@ -208,6 +218,12 @@ def gated_plans_for(role: Optional[str]) -> FrozenSet[str]:
 def signup_detail(role: Optional[str]) -> Dict[str, str]:
     """The plan_required refusal in the words for this role's plans."""
     return dict(_SIGNUP_DETAILS.get(_role(role), SIGNUP_DETAIL))
+
+
+# Checkout's refusal of a plan that is not a barn's, to a manager the barn rule refuses (``barn_checkout_refuses_tier``).
+# "keep using": their barn exists and they have been using it. "start using" (``checkout_detail``) is for an account
+# that has no barn yet (lead's words, 16 Nov 2026).
+BARN_CHECKOUT_DETAIL = {"code": "plan_required", "message": "Choose a barn plan to keep using EquineSync."}
 
 
 def checkout_detail(role: Optional[str]) -> Dict[str, str]:
