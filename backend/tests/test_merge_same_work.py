@@ -640,3 +640,26 @@ def test_a_late_task_reopens_only_with_its_template(client, isolated_app_databas
     db.horse_merge_move_items.update_many({"collection": "tasks", "state": "ended"}, {"$set": {"at_order": 0}})
     assert _restore(db, merge_id)["restored"] == 0
     assert db.tasks.find_one({"id": "late"})["status"] == "cancelled"
+
+
+def test_a_late_task_stays_ended_when_its_template_was_deleted_since(client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1531: the late task's journal names its template, so a template deleted since can't let it
+    reopen (a lookup of templates that still exist would miss it)."""
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup")])
+    real, late = run_module._end_if_doubled, _soon(4)
+
+    async def generator_races(mdb, run, collection, row, *rest):
+        ended = await real(mdb, run, collection, row, *rest)
+        if ended and collection == "task_templates":
+            db.tasks.insert_one(_task("late", "h_dup", late, template_id="dup"))
+        return ended
+
+    monkeypatch.setattr(run_module, "_end_if_doubled", generator_races)
+    merge_id = _merge(client).json()["run"]["id"]
+    _finish(client, merge_id)
+    assert db.tasks.find_one({"id": "late"})["status"] == "cancelled"
+    db.task_templates.delete_one({"id": "dup"})
+    _restore(db, merge_id)
+    assert db.tasks.find_one({"id": "late"})["status"] == "cancelled"
