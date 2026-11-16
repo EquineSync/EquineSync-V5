@@ -648,6 +648,7 @@ def test_a_plan_kept_after_an_unconfirmed_cancel_is_stored_whole(client, isolate
     ("a store plan in force, whoever its row names", False),       # only the store can end it: never displaced
     ("support's comp", True),                                       # any paid source may replace a comp, as for a living buyer
     ("the barn's free row", True),                                  # nor is a free row a plan to protect
+    ("a row with a Stripe customer but no Stripe plan", True),      # no plan is behind it: nothing to protect
     ("a plan that has ended", True),
     ("a plan whose own buyer is deleted too", True)])
 def test_a_kept_plan_does_not_take_the_pointer_from_a_living_buyers_plan(
@@ -680,6 +681,13 @@ def test_a_kept_plan_does_not_take_the_pointer_from_a_living_buyers_plan(
         theirs = f"store_{barn_id}"                             # bought in the app by the person who has since left
         db.subscriptions.insert_one({"id": theirs, "barn_id": barn_id, "owner_user_id": buyer, "status": "active",
                                      "billing_provider": "apple", "plan_tier_code": "starter_barn"})
+    elif pointed == "a row with a Stripe customer but no Stripe plan":
+        # Not a row today's code writes for a barn to point at: a shape older code or a hand edit could have left.
+        # A provider is inferred as Stripe from a customer id alone (core.store_subscriptions.subscription_provider).
+        db.subscriptions.delete_one({"id": theirs})
+        theirs = f"legacy_{barn_id}"
+        db.subscriptions.insert_one({"id": theirs, "barn_id": barn_id, "owner_user_id": other, "status": "active",
+                                     "stripe_customer_id": "cus_barn", "plan_tier_code": "free"})
     elif pointed == "the barn's free row":
         db.subscriptions.delete_one({"id": theirs})
         theirs = f"free_{barn_id}"                              # as routes/subscriptions.py finalises the free tier
