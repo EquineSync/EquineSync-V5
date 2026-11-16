@@ -105,9 +105,9 @@ class Tier2FilesTests(unittest.TestCase):
         self.assertEqual(copies, expected)
 
     def test_print_pieces_are_us_letter_or_tabloid_at_300_dpi(self):
-        for rel, (w, h) in (("letterhead.svg", t2.LETTER), ("proposal.svg", t2.LETTER)):
+        for rel in ("letterhead.svg", "proposal.svg"):
             with self.subTest(rel):
-                self.assertIn(f'width="{w}" height="{h}"', (OUT / rel).read_text().split(">", 1)[0])
+                self.assertIn('width="8.5in" height="11in"', (OUT / rel).read_text().split(">", 1)[0])
         # The pieces with a band carry 0.125 in of bleed on each side and declare their size in inches.
         bled = [("flyer.svg", "8.75in", "11.25in"), ("poster.svg", "11.25in", "17.25in")] + \
             [(f"sell-sheets/{a}.svg", "8.75in", "11.25in") for a in t2.COPY["sheets"]]

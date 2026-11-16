@@ -24,13 +24,14 @@ a background image with its text in editable boxes), letterhead.docx and proposa
 App-store screenshot frames are not built here: each needs a real screen from the staging
 sample barn behind it (the lead's rule), captured separately.
 
-  python scripts/build_brand_marketing_tier2.py build --out-dir /Volumes/EquineSync/Evidence/<date>-brand-tier2
+  python scripts/build_brand_marketing_tier2.py build --out-dir /Volumes/EquineSync/Evidence/2026-11-15-brand-tier2
 """
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -467,7 +468,7 @@ class Tier2:
         svg = self.page(w, h, base)
         # Not gated: its divider rule is Glacier Silver, decoration under 3:1 on white, which the
         # gate would judge as an ink. The lockup is on-light on white, gated in the logo set.
-        self.save("letterhead.svg", svg, size=(w, h), pdf=True)
+        self.save("letterhead.svg", svg, size=(w, h), pdf=True, inches=(w / DPI, h / DPI))
         self.gate_copy("letterhead-and-proposal", w, h, logo.WHITE, "", self.letterhead_mark, (logo.WHITE,))
         rows = [("letterhead", svg, None, ())]
         p = COPY["proposal"]
@@ -491,7 +492,7 @@ class Tier2:
         body += text
         self.check(INK, (logo.WHITE,), "proposal")
         svg = self.page(w, h, body)
-        self.save("proposal.svg", svg, size=(w, h), pdf=True)
+        self.save("proposal.svg", svg, size=(w, h), pdf=True, inches=(w / DPI, h / DPI))
         rows.append(("proposal", svg, None, ()))
         self.sheets["letterhead-and-proposal"] = rows
 
@@ -684,8 +685,8 @@ class Tier2:
         prs = Presentation()
         prs.slide_width, prs.slide_height = Emu(12192000), Emu(6858000)  # 13.333 x 7.5 in
         emu = 12192000 / w
-        tmp = out / "deck" / "_backgrounds"
-        tmp.mkdir(parents=True, exist_ok=True)
+        (out / "deck").mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(dir=out / "deck", prefix="_backgrounds-"))  # this run's own folder
         for name, (bg_svg, boxes) in self.slides.items():
             png = tmp / f"{name}.png"
             logo.render(bg_svg).convert("RGB").save(png)
@@ -707,8 +708,8 @@ class Tier2:
                 run.font.bold = bold
                 run.font.color.rgb = PRGB.from_string(colour.lstrip("#"))
         prs.save(out / "deck.pptx")
-        for p in tmp.iterdir():
-            p.unlink()
+        for name in self.slides:
+            (tmp / f"{name}.png").unlink()
         tmp.rmdir()
 
         from docx.oxml import OxmlElement

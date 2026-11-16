@@ -27,7 +27,7 @@ Writes, from the repository root, under docs/brand/marketing/:
 With --png-dir, it also writes every SVG as a PNG at its own size under that folder. The
 full PNG set is kept out of git; the folder must be outside the repository.
 
-  python scripts/build_brand_marketing.py build --png-dir /Volumes/EquineSync/Evidence/<date>-brand-marketing
+  python scripts/build_brand_marketing.py build --png-dir /Volumes/EquineSync/Evidence/2026-11-15-brand-marketing
 
 Needs the scratch virtualenv of scripts/build_brand_logo_set.py, plus numpy.
 """

@@ -137,7 +137,7 @@ rebuilt only on a Mac (the file records the profile's MD5).
 In the virtualenv from `docs/brand/README.md`:
 
 ```bash
-python scripts/build_brand_marketing.py build --png-dir /Volumes/EquineSync/Evidence/<date>-brand-marketing
+python scripts/build_brand_marketing.py build --png-dir /Volumes/EquineSync/Evidence/2026-11-15-brand-marketing
 python scripts/brand_logo_contrast.py file --manifest docs/brand/marketing/contrast.json
 ```
 

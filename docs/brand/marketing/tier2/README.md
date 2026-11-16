@@ -26,7 +26,7 @@ out of git, on the brand drive and in the founder's Desktop brand kit folder. Th
 | `posts/` | Six post templates (tip, spotlight, quote, numbers, announcement, countdown) in Slate Navy and Frost White. Each has a fixed label and the corner logo; the poster adds their own words. | 1080×1350 and 1080×1080 |
 | `sell-sheets/` | Three one-page sell sheets: barns, owners and trainers, service providers | US Letter plus 0.125 in bleed, 300 dpi |
 | `flyer.svg`, `poster.svg` | Flyer and bulletin-board poster | US Letter; 11×17; both plus 0.125 in bleed |
-| `letterhead.svg`, `proposal.svg` | Letterhead, and a proposal page on it | US Letter |
+| `letterhead.svg`, `proposal.svg` | Letterhead, and a proposal page on it | US Letter (8.5×11 in), 300 dpi |
 | `deck/` | Six slide kinds: title, section, content, feature, pricing, closing | 1920×1080 |
 | `play-feature-graphic.svg` | Google Play's feature graphic: the lockup and the tagline | 1024×500 |
 | `ads/` | Display ads (300×250, 728×90, 160×600, 320×50) and Meta (1080×1080, 1080×1920) | as named |
@@ -101,6 +101,6 @@ out of git, on the brand drive and in the founder's Desktop brand kit folder. Th
 In the virtualenv from `docs/brand/README.md`, plus `python-pptx==1.0.2 python-docx==1.1.2`:
 
 ```bash
-python scripts/build_brand_marketing_tier2.py build --out-dir /Volumes/EquineSync/Evidence/<date>-brand-tier2
+python scripts/build_brand_marketing_tier2.py build --out-dir /Volumes/EquineSync/Evidence/2026-11-15-brand-tier2
 python scripts/brand_logo_contrast.py file --manifest docs/brand/marketing/tier2/contrast.json
 ```
