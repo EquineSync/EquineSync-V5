@@ -267,11 +267,14 @@ def test_a_plan_kept_after_an_unconfirmed_cancel_is_no_longer_marked_as_being_en
     stripe.cancel_outcomes = ["raise"]
     event = _paid_checkout(buyer, barn_id, sid)
     assert client.post(WEBHOOK, json=event).status_code == 502
-    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["owner_deleted_cancel_failed_at"]
+    marked = db.subscriptions.find_one({"stripe_subscription_id": sid})
+    assert marked["owner_deleted_cancel_failed_at"] and marked["owner_deleted_payment_at"]
     db.barns.update_one({"id": barn_id}, {"$set": {"name": "Late Barn", "stripe_customer_id": "cus_barn"}}, upsert=True)
     assert client.post(WEBHOOK, json=event).status_code == 200
     row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
-    assert row["status"] == "active" and "owner_deleted_cancel_failed_at" not in row
+    assert row["status"] == "active"
+    # Neither the "cancel failed" mark nor the payment marked for a refund decision stays: the plan was kept.
+    assert not {"owner_deleted_cancel_failed_at", "owner_deleted_payment_at", "owner_deleted_amount_cents"} & set(row)
     assert len(stripe.cancels) == 1                                  # the first attempt only
     assert [a["facility_id"] for a in _support(client, db)] == [barn_id]
 
@@ -320,6 +323,36 @@ def test_a_plan_for_a_barn_with_no_record_is_still_ended(client, isolated_app_da
     assert client.post(WEBHOOK, json=_paid_checkout(buyer, "barn_never_made", sid)).status_code == 200
     assert [c["id"] for c in stripe.cancels] == [sid]
     assert db.subscriptions.find_one({"stripe_subscription_id": sid})["status"] == "canceled"
+    assert _support(client, db) == []
+    # The same for a barn plan already stored in force on an account with no record: not "stored on a barn".
+    stored = _sub(stripe)
+    db.subscriptions.insert_one({"id": stored, "stripe_subscription_id": stored, "barn_id": "barn_never_made",
+                                 "owner_user_id": buyer, "status": "active", "billing_provider": "stripe",
+                                 "plan_tier_code": "starter_barn"})
+    assert client.post(WEBHOOK, json=_paid_checkout(buyer, "barn_never_made", stored)).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [sid, stored]
+    assert db.subscriptions.find_one({"stripe_subscription_id": stored})["status"] == "canceled"
+
+
+def test_a_plan_already_ended_is_never_kept_afterwards(client, isolated_app_database, stripe):  # noqa: F811
+    """The plan was ended (the barn had no record). The barn's record then appears and the Checkout's event is
+    delivered again: an ended plan is not revived, the barn is not pointed at it, and the payment stays marked."""
+    db = isolated_app_database
+    _plan(db)
+    barn_id = f"barn_{uuid.uuid4().hex[:8]}"
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    _delete(db, buyer)
+    sid = _sub(stripe)
+    event = _paid_checkout(buyer, barn_id, sid)
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    ended = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert ended["status"] == "canceled" and ended["owner_deleted_payment_at"]
+    db.barns.update_one({"id": barn_id}, {"$set": {"name": "Late Barn", "stripe_customer_id": "cus_barn"}}, upsert=True)
+    assert client.post(WEBHOOK, json={**event, "id": f"evt_{uuid.uuid4().hex[:12]}"}).status_code == 200
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["status"] == "canceled" and row["owner_deleted_payment_at"] == ended["owner_deleted_payment_at"]
+    assert (db.barns.find_one({"id": barn_id}) or {}).get("subscription_id") != sid
+    assert [c["id"] for c in stripe.cancels] == [sid]            # ended once; no second cancel
     assert _support(client, db) == []
 
 

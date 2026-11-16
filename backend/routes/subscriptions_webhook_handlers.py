@@ -825,7 +825,10 @@ async def _stored_on_a_barn(db, owner: dict, stripe_subscription_id: Optional[st
     The kind matters (the re-read of that fix): before 27 Oct 2026 a person who did not manage a facility could
     attach a plan of their OWN (an owner's, a trainer's, a provider's) to it. Such a row sits on a facility too, and
     it is still theirs: it is re-filed and ended as before, never kept, and the facility is never pointed at it. A
-    barn plan could only ever be bought by the barn's management.
+    barn plan could only ever be bought through Checkout by the barn's management. A known limit: the stored kind
+    follows the plan's price at Stripe (the updated handler rewrites it when the price changes), so such a row
+    switched to a barn price at Stripe, by support or in the customer portal if it allows plan changes (not
+    confirmed: founder item 21x), would read as a barn's.
 
     Not stored as a barn's: a row whose cancel Stripe did not confirm (it carries
     ``owner_deleted_cancel_failed_at`` and the cancel is retried), and a plan on a person's own account row,
@@ -865,9 +868,15 @@ async def _keeps_barn_plan(db, owner: dict, barn_id: Optional[str],
 
     The question is asked once: a barn plan already stored on a barn is kept whoever bought it and whatever has
     changed since (``_stored_on_a_barn``). A plan the rule keeps after an earlier event tried to end it and Stripe
-    did not confirm is no longer being ended, so that mark is cleared."""
-    if await _stored_on_a_barn(db, owner, stripe_subscription_id):
-        return True
+    did not confirm is no longer being ended, so what that attempt marked on the row is cleared."""
+    if stripe_subscription_id:
+        row = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0})
+        # A plan already ended is never kept: a cancelled Stripe subscription cannot become active again, and its
+        # payment stays marked for support.
+        if ((row or {}).get("status") or "").strip().lower() == "canceled":
+            return False
+        if row and await _stored_on_a_barn(db, owner, stripe_subscription_id, row):
+            return True
     if not barn_id or barn_id == billing_workspace.personal_workspace_id(owner):
         return False
     if await billing_workspace.billing_barn_for(db, barn_id, owner.get("id")) != barn_id:
@@ -875,9 +884,12 @@ async def _keeps_barn_plan(db, owner: dict, barn_id: Optional[str],
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "billing_scope": 1, "account_type": 1})
     keep = bool(barn) and not billing_workspace.is_personal_row(barn)
     if keep and stripe_subscription_id:
+        # What an earlier attempt to end it left on the row: the "cancel failed" mark, and the payment marked for a
+        # refund decision. The plan is kept, so the payment bought the barn its plan and neither alert is true of it.
         await db.subscriptions.update_one(
-            {"stripe_subscription_id": stripe_subscription_id, "owner_deleted_cancel_failed_at": {"$exists": True}},
-            {"$unset": {"owner_deleted_cancel_failed_at": ""}})
+            {"stripe_subscription_id": stripe_subscription_id},
+            {"$unset": {"owner_deleted_cancel_failed_at": "", "owner_deleted_payment_at": "",
+                        "owner_deleted_amount_cents": ""}})
     return keep
 
 
