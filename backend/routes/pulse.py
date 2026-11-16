@@ -129,6 +129,25 @@ def _owner_safe_total_horses_enabled(policy: Dict[str, Any]) -> bool:
     return bool(counts.get("total_horses"))
 
 
+def owner_safe_horse_count_allowed(role: Any, policy: Dict[str, Any]) -> bool:
+    """The one rule for who outside the barn's staff sees its horse count: an owner-safe role, and only while the
+    barn's visibility policy shares it. The pulse's cards and /dashboard/summary both read it (the lead's ruling,
+    14 Nov 2026)."""
+    return _clean(role) in OWNER_SAFE_ROLES and _owner_safe_total_horses_enabled(policy)
+
+
+async def summary_visibility(db, barn_id: str, role: Any) -> Dict[str, Any]:
+    """What a barn-wide summary may show this role (routes/dashboard.py /summary; the lead's ruling, 14 Nov 2026).
+    The pulse's manager and staff roles: everything (no policy read). An owner-safe role: the horse count only when the
+    barn's policy shares it. Any other role the pulse doesn't name: nothing, as its cards show them nothing."""
+    clean = _clean(role)
+    if clean in MANAGER_ROLES or clean in STAFF_ROLES:
+        return {"scope": "staff"}
+    policy = await _barn_visibility_policy(db, barn_id)
+    return {"scope": "owner_safe" if clean in OWNER_SAFE_ROLES else "none", "policy": policy["mode"],
+            "total_horses": owner_safe_horse_count_allowed(clean, policy)}
+
+
 def _policy_response(policy: Dict[str, Any], barn_id: str) -> Dict[str, Any]:
     return {
         "barn_id": barn_id,
@@ -232,7 +251,7 @@ async def _build_facility_cards(
     staff_visible = manager_visible or role in STAFF_ROLES
     owner_safe_visible = role in OWNER_SAFE_ROLES
     visibility_policy = await _barn_visibility_policy(db, barn_id)
-    owner_safe_total_horses = owner_safe_visible and _owner_safe_total_horses_enabled(visibility_policy)
+    owner_safe_total_horses = owner_safe_horse_count_allowed(role, visibility_policy)
 
     task_base = {
         "tenant_id": tenant_id,

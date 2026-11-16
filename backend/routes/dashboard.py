@@ -9,11 +9,12 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone, timedelta
 import math
-from typing import Optional
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, Response
 
-from core import barn_scope, billing_access, invoice_aging
+from core import barn_scope, billing_access, invoice_aging, privileged_session
 from core.account_route_context import resolve_read_facility_barn_id
+from core.permissions import PLATFORM_ROLES
 from core.billing_projection import MAX_CENTS, enrich_invoices
 from core.trainer_billing_authority import program_bound
 
@@ -105,6 +106,24 @@ async def _billing_summary(db, barn_id, *, as_of=None, now=None):
     }
 
 
+_NOT_AUTHORIZED_BILLING = {"status": "not_authorized", "currency": "USD", "outstanding_cents": 0,
+                           "outstanding_invoice_count": 0, "overdue_cents": 0, "overdue_invoice_count": 0,
+                           "review_required_count": 0}
+
+
+async def _withheld_summary(db, barn_id: str, visibility: Dict[str, Any]) -> Dict[str, Any]:
+    """The summary for a role outside the barn's staff: every key kept for the screens, every barn-wide figure null
+    except the horse count when the policy shares it. Nothing else is read. Billing reads not authorized, as before."""
+    total = await db.horses.count_documents({"barn_id": barn_id}) if visibility.get("total_horses") else None
+    return {
+        "total_horses": total, "feed_pending": None, "feed_today_total": None, "meds_due": None, "meds_missed": None,
+        "stall_rest": None, "active_injuries": None, "billing_summary": dict(_NOT_AUTHORIZED_BILLING),
+        "overdue_invoices": 0, "overdue_amount": 0.0, "pending_service_requests": None, "open_incidents": None,
+        "lessons_today": None, "avg_wellness": None, "wellness_summary": None, "visibility": visibility,
+        "_source": "engine",
+    }
+
+
 def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
     router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -118,6 +137,18 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         today_start_iso = today_start.isoformat()
         today_end_iso = today_end.isoformat()
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
+        # The lead's ruling (14 Nov 2026): the summary follows the barn's visibility policy, decided by the pulse's own
+        # rule. Staff read it as before; an owner-safe role (horse owner, parent, rider) reads the horse count only when
+        # the policy shares it, and any other role nothing barn-wide. A withheld figure is null (the screens show a
+        # dash), never a zero that reads as "none". A platform account on a privileged session reads it as before
+        # (whatever its own role, which is often horse_owner), as the pulse keeps a platform branch of its own.
+        from routes import pulse
+        if user.get("platform_role") in PLATFORM_ROLES and privileged_session.ok(user):
+            visibility = {"scope": "staff"}
+        else:
+            visibility = await pulse.summary_visibility(db, barn_id, user.get("role"))
+        if visibility["scope"] != "staff":
+            return await _withheld_summary(db, barn_id, visibility)
 
         total_horses = await db.horses.count_documents({"barn_id": barn_id})
         from core.horse_scope import fence_clause   # FD-27: a horse whose owner removed the reader is not counted
@@ -182,6 +213,7 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
             "lessons_today": lessons_today,
             "avg_wellness": avg_wellness,
             "wellness_summary": wellness_summary,
+            "visibility": visibility,
             "_source": "engine",
         }
 

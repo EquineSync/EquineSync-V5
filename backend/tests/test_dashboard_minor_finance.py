@@ -21,6 +21,9 @@ class Collection:
         self.name, self.calls = name, calls
 
     async def find_one(self, query, projection=None):
+        if self.name == "barn_visibility_policies":   # the pulse's policy read (no policy row: siloed)
+            assert query == {"barn_id": "barn-a"}
+            return None
         assert query == {"id": "barn-a"}
         return {"id": "barn-a", "status": "active", "timezone": "America/New_York"}
 
@@ -53,10 +56,13 @@ class DB:
     def __getattr__(self, name):
         return Collection(name, self.calls)
 
+    def __getitem__(self, name):
+        return Collection(name, self.calls)
 
-def read_summary(role, status):
+
+def read_summary(role, status, **extra):
     db = DB()
-    user = {"id": "synthetic-user", "barn_id": "barn-a", "home_barn_id": "barn-a", "role": role}
+    user = {"id": "synthetic-user", "barn_id": "barn-a", "home_barn_id": "barn-a", "role": role, **extra}
     if status is not None:
         user["minor_status"] = status
 
@@ -105,4 +111,18 @@ def test_nonmanagement_adults_do_not_gain_facility_financial_totals(role):
     assert result["overdue_amount"] == 0
     assert result["overdue_invoices"] == 0
     assert not any(name == "invoices" for name, _, _ in calls)
-    assert result["total_horses"] == 2
+    # The lead's ruling (14 Nov 2026): staff read the horse count; an owner-safe role reads it only when the barn's
+    # visibility policy shares it, and this fixture has no policy (siloed).
+    assert result["total_horses"] == (2 if role in ("trainer", "groom") else None)
+
+
+def test_a_platform_account_on_a_privileged_session_reads_the_summary_whatever_its_own_role():
+    """The lead's ruling (14 Nov 2026) leaves platform reads as they were: a platform admin on a privileged session
+    reads the barn's figures even when their own role is horse_owner; without that session they read as that role."""
+    from privileged_session_support import proven_verdict
+    privileged, _ = read_summary("horse_owner", "adult", platform_role="platform_admin",
+                                 _privileged_session=proven_verdict())
+    assert privileged["total_horses"] == 2 and privileged["feed_pending"] == 1
+    assert privileged["visibility"] == {"scope": "staff"}
+    plain, _ = read_summary("horse_owner", "adult", platform_role="platform_admin")
+    assert plain["total_horses"] is None and plain["feed_pending"] is None
