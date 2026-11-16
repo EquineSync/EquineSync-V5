@@ -726,3 +726,67 @@ def test_a_late_task_reopens_with_its_template_even_when_its_entry_is_read_first
     assert db.task_templates.find_one({"id": "dup"})["active"] is True
     back = db.tasks.find_one({"id": "late"})
     assert back["status"] == "scheduled" and "duplicate_of" not in back and "cancel_reason" not in back
+
+
+# -- CodeRabbit on #1531, fifth round (16 Nov 2026) -----------------------------------------------------------------------
+
+def test_a_feed_horse_fenced_from_the_merger_hides_the_title(client, isolated_app_database):
+    """The title names the horse it feeds: fenced from the person merging, it is not theirs to read (FD-27)."""
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_feed("kept", "h_main", "Comet"), {**_feed("dup", "h_dup", "comet"), "feed_horse_id": "h_other"}])
+    db.horses.update_one({"id": "h_other"}, {"$set": {"removed_custodian_user_ids": ["k21_admin"]}})
+    shown = _preview(client)["same_work"]["check"]
+    assert [(p["why"], p["title"]) for p in shown] == [("shared", None)]
+
+
+def test_a_late_task_stays_when_the_kept_template_changed_its_work_meanwhile(client, isolated_app_database, monkeypatch):
+    """Still running, but no longer the same work (a ration changed since the template ended): the late task made from
+    the old work stays where it is, for a person."""
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_feed("kept", "h_main", "Comet"), _feed("dup", "h_dup", "comet")])
+    real, late = run_module._end_if_doubled, _soon(4)
+
+    async def generator_races(mdb, run, collection, row, *rest):
+        if collection == "tasks" and row.get("id") == "late":   # after the template's ending committed
+            db.task_templates.update_one({"id": "kept"}, {"$set": {"payload_defaults.hay_lbs": 7}})
+        ended = await real(mdb, run, collection, row, *rest)
+        if ended and collection == "task_templates":
+            db.tasks.insert_one(_task("late", "h_dup", late, template_id="dup", category="feed"))
+        return ended
+
+    monkeypatch.setattr(run_module, "_end_if_doubled", generator_races)
+    _merged(client)
+    row = db.tasks.find_one({"id": "late"})
+    assert (row["status"], row["linked_horse_ids"]) == ("scheduled", ["h_dup"]) and "duplicate_of" not in row
+
+
+def test_restoring_a_late_task_writes_its_template_so_a_pause_meanwhile_conflicts(client, isolated_app_database, monkeypatch):
+    """The restore reads the late task's template and writes it (as the ending does), so a person pausing that template
+    during the restore makes the restore try again and leave the task ended."""
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup")])
+    real, late = run_module._end_if_doubled, _soon(4)
+
+    async def generator_races(mdb, run, collection, row, *rest):
+        ended = await real(mdb, run, collection, row, *rest)
+        if ended and collection == "task_templates":
+            db.tasks.insert_one(_task("late", "h_dup", late, template_id="dup"))
+        return ended
+
+    monkeypatch.setattr(run_module, "_end_if_doubled", generator_races)
+    merge_id = _merge(client).json()["run"]["id"]
+    _finish(client, merge_id)
+    real_parse, paused = run_module.same_work._parse, []
+
+    def pause_while_restoring(value):   # called when the late task's time is checked, inside its transaction
+        if not paused and value == _iso(late):
+            paused.append(True)
+            db.task_templates.update_one({"id": "dup"}, {"$set": {"active": False}})
+        return real_parse(value)
+
+    monkeypatch.setattr(run_module.same_work, "_parse", pause_while_restoring)
+    _restore(db, merge_id)
+    assert paused and db.tasks.find_one({"id": "late"})["status"] == "cancelled"
