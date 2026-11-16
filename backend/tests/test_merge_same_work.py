@@ -636,8 +636,6 @@ def test_a_late_task_reopens_only_with_its_template(client, isolated_app_databas
     _finish(client, merge_id)
     assert db.tasks.find_one({"id": "late"})["status"] == "cancelled"
     db.task_templates.update_one({"id": "dup"}, {"$set": {"updated_at": "2099-01-01T00:00:00+00:00"}})   # edited since
-    # The task's entry first: the order Mongo returns is not promised.
-    db.horse_merge_move_items.update_many({"collection": "tasks", "state": "ended"}, {"$set": {"at_order": 0}})
     assert _restore(db, merge_id)["restored"] == 0
     assert db.tasks.find_one({"id": "late"})["status"] == "cancelled"
 
@@ -663,3 +661,34 @@ def test_a_late_task_stays_ended_when_its_template_was_deleted_since(client, iso
     db.task_templates.delete_one({"id": "dup"})
     _restore(db, merge_id)
     assert db.tasks.find_one({"id": "late"})["status"] == "cancelled"
+
+
+
+def test_a_late_task_reopens_with_its_template_even_when_its_entry_is_read_first(client, isolated_app_database, monkeypatch):
+    """Review on #1531: restored as left, the template and the late task made for it both come back. The template's
+    journal entry is written again, so in the store's natural order the task's entry comes first; only restoring
+    templates first lets the late task find its template running again."""
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup")])
+    real, late = run_module._end_if_doubled, _soon(4)
+
+    async def generator_races(mdb, run, collection, row, *rest):
+        ended = await real(mdb, run, collection, row, *rest)
+        if ended and collection == "task_templates":
+            db.tasks.insert_one(_task("late", "h_dup", late, template_id="dup"))
+        return ended
+
+    monkeypatch.setattr(run_module, "_end_if_doubled", generator_races)
+    merge_id = _merge(client).json()["run"]["id"]
+    _finish(client, merge_id)
+    assert db.tasks.find_one({"id": "late"})["status"] == "cancelled"
+    entry = db.horse_merge_move_items.find_one({"collection": "task_templates", "state": "ended"})
+    db.horse_merge_move_items.delete_one({"_id": entry["_id"]})
+    db.horse_merge_move_items.insert_one({k: v for k, v in entry.items() if k != "_id"})
+    order = [e["collection"] for e in db.horse_merge_move_items.find({"merge_id": merge_id, "state": "ended"})]
+    assert order == ["tasks", "task_templates"]   # the task's entry is read first
+    assert _restore(db, merge_id) == {"restored": 2, "skipped": 0}
+    assert db.task_templates.find_one({"id": "dup"})["active"] is True
+    back = db.tasks.find_one({"id": "late"})
+    assert back["status"] == "scheduled" and "duplicate_of" not in back and "cancel_reason" not in back
