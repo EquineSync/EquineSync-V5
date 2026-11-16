@@ -461,3 +461,36 @@ def test_claims_the_database_reads_but_python_does_not_take_no_readable_claims_p
     ids = [r["id"] for r in items]
     assert len(ids) == 500 and len(set(ids)) == 500 and ids[0] == target
     assert all(i.startswith("later-") for i in ids[1:])
+
+
+def test_claims_the_database_reads_at_another_time_take_no_readable_claims_place(client, isolated_app_database,
+                                                                                 monkeypatch, step_ups):
+    """600 claims the database reads as a month ago but pc.waiting_instant reads as an hour ago (stood in for by a
+    patch), and one that has waited a week: those 600 don't count as read alike, so the database's order is taken
+    further and the week-old wait is first (independent review on #1530)."""
+    from core import provider_credentials as pc
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    now = datetime.now(timezone.utc)
+    target = tpc.claim(client).json()["id"]
+    base = db.provider_credentials.find_one({"id": target}, {"_id": 0})
+    db.provider_credentials.update_one({"id": target}, {"$set": {"created_at": (now - timedelta(days=7)).isoformat()}})
+    db.provider_credentials.insert_many([{**base, "id": f"shifted-{n}", "license_key": f"shifted{n}",
+                                          "created_at": (now - timedelta(days=30)).isoformat()} for n in range(600)])
+    real = pc.waiting_instant
+    monkeypatch.setattr(pc, "waiting_instant", lambda row: now - timedelta(hours=1)
+                        if str(row.get("id", "")).startswith("shifted-") else real(row))
+    items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
+    assert len(items) == 500 and items[0]["id"] == target
+
+
+def test_two_stored_claims_sharing_an_id_both_show(client, isolated_app_database, monkeypatch, step_ups):
+    """The reads are merged on the database's own _id, so two stored claims that share an id (never written by the
+    app) both show, as they did before the merge (independent review on #1530)."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    target = tpc.claim(client).json()["id"]
+    base = db.provider_credentials.find_one({"id": target}, {"_id": 0})
+    db.provider_credentials.insert_one({**base, "license_key": "twin"})
+    items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
+    assert [r["id"] for r in items] == [target, target]
