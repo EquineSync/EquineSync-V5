@@ -66,9 +66,11 @@ async def record(db, *, provider_user_id: Optional[str], by_user_id: Optional[st
         # Once per grant, however long ago: a durable marker decides, so a replay after the account's list has
         # dropped an old entry records nothing and pushes out nothing newer.
         from pymongo.errors import DuplicateKeyError
+        key = f"{provider['id']}:{grant_id}"
         try:
-            await db[RECORDS].insert_one({"_id": f"{provider['id']}:{grant_id}", **entry,
-                                          "provider_user_id": provider["id"]})
+            # ``id`` repeats the key: a legal hold on one record names it by ``id`` (core/retention.hold_clauses), as
+            # on every other collection, so a hold on this row is seen by account deletion and its hourly retry.
+            await db[RECORDS].insert_one({"_id": key, "id": key, **entry, "provider_user_id": provider["id"]})
         except DuplicateKeyError:
             return False
         try:
