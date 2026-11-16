@@ -1,6 +1,6 @@
 import React, { useEffect } from "react";
 import { render, act } from "@testing-library/react";
-import { lastSendStatus, sendFailed, useReloadAfterSend, SETTLE_MS } from "./inviteSends";
+import { lastSendStatus, sendFailed, useReloadAfterSend, SETTLE_MS, LATE_MS } from "./inviteSends";
 
 test("the last send's status, and only a real failure counts as failed", () => {
   expect(lastSendStatus({ sends: [{ status: "error" }, { status: "saved" }] })).toBe("saved");
@@ -9,7 +9,7 @@ test("the last send's status, and only a real failure counts as failed", () => {
   expect(sendFailed({ sends: [{ status: "saved" }] })).toBe(false);
 });
 
-test("the list is read once more, SETTLE_MS after the last send, and never after the page is left", () => {
+test("the list is read again at SETTLE_MS and at LATE_MS after the last send, and never after the page is left", () => {
   jest.useFakeTimers();
   const load = jest.fn();
   let trigger;
@@ -20,9 +20,13 @@ test("the list is read once more, SETTLE_MS after the last send, and never after
   expect(load).not.toHaveBeenCalled();
   act(() => { jest.advanceTimersByTime(1); });
   expect(load).toHaveBeenCalledTimes(1);
+  act(() => { jest.advanceTimersByTime(LATE_MS - SETTLE_MS - 1); });
+  expect(load).toHaveBeenCalledTimes(1);
+  act(() => { jest.advanceTimersByTime(1); });
+  expect(load).toHaveBeenCalledTimes(2);            // a send still queued at the first read settles by the second
   act(() => { trigger(); });
   unmount();
-  act(() => { jest.advanceTimersByTime(SETTLE_MS); });
-  expect(load).toHaveBeenCalledTimes(1);
+  act(() => { jest.advanceTimersByTime(LATE_MS); });
+  expect(load).toHaveBeenCalledTimes(2);
   jest.useRealTimers();
 });

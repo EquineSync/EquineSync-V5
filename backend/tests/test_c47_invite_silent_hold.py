@@ -430,3 +430,185 @@ def test_a_request_that_ends_without_any_response_still_starts_its_send():
         await invite_holds.drain()
         assert events == ["send started"]
     asyncio.run(go())
+
+
+class _Recorder:
+    """Outermost: notes when the response's last body chunk leaves the app, beside the age checks the spy notes."""
+
+    def __init__(self, app, events):
+        self.app, self.events = app, events
+
+    async def __call__(self, scope, receive, send):
+        import asyncio
+
+        async def noting(message):
+            await asyncio.sleep(0.01)   # a real server's write yields: a send started too early would run here
+            await send(message)
+            if message.get("type") == "http.response.body" and not message.get("more_body", False):
+                self.events.append(f"response {self.status} sent")
+
+        async def status(message):
+            if message.get("type") == "http.response.start":
+                self.status = message["status"]
+            await noting(message)
+        self.status = None
+        await self.app(scope, receive, status)
+
+
+def _spy_on_the_age_check(monkeypatch, events):
+    real = invite_holds.is_minor_address
+
+    async def spy(*a, **k):
+        events.append("age check")
+        return await real(*a, **k)
+    monkeypatch.setattr(invite_holds, "is_minor_address", spy)
+
+
+def test_through_the_real_editor_command_route_the_age_check_waits_for_the_whole_response(monkeypatch, _require_mongo):
+    """CodeRabbit on #1516 (lead ruling, 15 Nov 2026): the editor command route, which awaits its receipt after the
+    invitation code, answers before the age check starts."""
+    import httpx
+    from test_onboarding_recovery_commands import actor, run_db, setup_app
+    from test_workspace_editor_commands import command, source
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    events = []
+    _spy_on_the_age_check(monkeypatch, events)
+
+    async def check(db):
+        user = actor()
+        app = setup_app(db, user)
+        invite_holds.hold_outside_error_handler(app)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_Recorder(app, events)), base_url="http://test") as c:
+            version = await source(c, "workspace_invite", user["barn_id"])
+            events.clear()
+            made = await c.post("/editor-commands/workspace_invite/create", json=command(
+                "workspace_invite", user["barn_id"], {"email": "someone@example.com", "role": "horse_owner"}, version,
+                request="hold-after-response-1"))
+            await invite_holds.drain()
+        assert made.status_code == 200, made.text
+        assert events == ["response 200 sent", "age check"]
+    run_db(check)
+
+
+def test_an_unhandled_error_sends_its_500_before_the_age_check_starts(monkeypatch, _require_mongo):
+    """The 500 for an unhandled error is written by Starlette's ServerErrorMiddleware, outside every user middleware;
+    hold_outside_error_handler wraps it too, so the send still waits for that response."""
+    import httpx
+    from core import audit
+    from test_onboarding_recovery_commands import actor, run_db, setup_app
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    events = []
+    _spy_on_the_age_check(monkeypatch, events)
+
+    async def boom(*_a, **_k):
+        raise RuntimeError("the audit row could not be written")
+
+    async def check(db):
+        user = actor()
+        app = setup_app(db, user)
+        invite_holds.hold_outside_error_handler(app)
+        monkeypatch.setattr(audit, "record", boom)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_Recorder(app, events), raise_app_exceptions=False),
+                                     base_url="http://test") as c:
+            made = await c.post("/invites", json={"email": "someone@example.com", "role": "horse_owner"})
+            await invite_holds.drain()
+        assert made.status_code == 500
+        assert events == ["response 500 sent", "age check"]
+    run_db(check)
+
+
+def test_the_app_holds_sends_outside_its_error_handler_and_the_inner_holder_steps_aside():
+    import asyncio
+    import server
+    from starlette.middleware.errors import ServerErrorMiddleware
+    stack = server.app.build_middleware_stack()
+    assert isinstance(stack, invite_holds.SendsAfterResponse) and isinstance(stack.app, ServerErrorMiddleware)
+
+    async def go():
+        events = []
+
+        async def the_send():
+            events.append("send started")
+
+        async def raw_app(scope, receive, send):
+            invite_holds.after_response(the_send())
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"{}", "more_body": False})
+            events.append("inner app done")
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            if message["type"] == "http.response.body":
+                events.append("body out")
+        both = invite_holds.SendsAfterResponse(invite_holds.SendsAfterResponse(raw_app))
+        await both({"type": "http", "method": "POST", "path": "/x", "headers": []}, receive, send)
+        await invite_holds.drain()
+        assert events.count("send started") == 1 and events.index("body out") < events.index("send started")
+    asyncio.run(go())
+
+
+def test_with_both_holders_an_unhandled_errors_500_goes_out_before_the_send_starts():
+    """As the app is built: the outer holder, Starlette's ServerErrorMiddleware, then the in-stack holder. The inner one
+    steps aside, so its finally cannot start the send before the 500 is written."""
+    import asyncio
+    from starlette.middleware.errors import ServerErrorMiddleware
+
+    async def go():
+        events = []
+
+        async def the_send():
+            events.append("send started")
+
+        async def raw_app(scope, receive, send):
+            invite_holds.after_response(the_send())
+            raise RuntimeError("unhandled")
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            await asyncio.sleep(0.01)   # a real server's write yields: a send started too early would run here
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                events.append("500 out")
+        app = invite_holds.SendsAfterResponse(ServerErrorMiddleware(invite_holds.SendsAfterResponse(raw_app)))
+        try:
+            await app({"type": "http", "method": "POST", "path": "/x", "headers": []}, receive, send)
+        except RuntimeError:
+            pass
+        await invite_holds.drain()
+        assert events == ["500 out", "send started"]
+    asyncio.run(go())
+
+
+def test_a_send_that_asks_for_another_send_starts_it():
+    """A started send runs outside its request's held list, so a send it asks for is never put in a list already
+    released (review of #1537)."""
+    import asyncio
+
+    async def go():
+        events = []
+
+        async def second():
+            events.append("second started")
+
+        async def first():
+            events.append("first started")
+            invite_holds.after_response(second())
+
+        async def raw_app(scope, receive, send):
+            invite_holds.after_response(first())
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"{}", "more_body": False})
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(_message):
+            await asyncio.sleep(0)
+        await invite_holds.SendsAfterResponse(raw_app)({"type": "http", "method": "POST", "path": "/x", "headers": []},
+                                                       receive, send)
+        await invite_holds.drain()
+        assert events == ["first started", "second started"]
+    asyncio.run(go())
