@@ -21,6 +21,8 @@ class Collection:
         self.name, self.calls = name, calls
 
     async def find_one(self, query, projection=None):
+        if self.name == "account_memberships":   # the pulse's left-this-barn read: no such row here
+            return None
         if self.name == "barn_visibility_policies":   # the pulse's policy read (no policy row: siloed)
             assert query == {"barn_id": "barn-a"}
             return None

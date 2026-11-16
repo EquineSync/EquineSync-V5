@@ -136,3 +136,29 @@ def test_a_home_owner_switched_to_a_barn_where_they_train_reads_that_barns_figur
     body = client.get("/api/dashboard/summary", headers=headers).json()
     assert body["visibility"] == {"scope": "staff"}
     assert (body["total_horses"], body["active_injuries"], body["meds_due"]) == (2, 1, 1)   # BARN's, not the home barn's 3
+
+
+
+# (A row active in membership with a rejected role is still a selectable context to core/account_context, so the pulse
+# reads that barn too; the summary mirrors the pulse and does the same.)
+@pytest.mark.parametrize("status", [{"membership_status": "ended"}, {"membership_status": "suspended"}])
+def test_a_person_whose_place_in_the_barn_ended_reads_nothing_barn_wide(client, isolated_app_database, status):
+    """The lead's after-78 list (#1540): the pulse shows nothing to someone whose only row for the barn says their place
+    there ended, was suspended or was rejected (routes/pulse.py _left_this_barn). The summary now does the same, even
+    for a staff role still on the account."""
+    _seed(isolated_app_database)
+    isolated_app_database.account_memberships.update_one({"id": "m-trainer"}, {"$set": status})
+    body = _read(client, "trainer").json()
+    for key in WITHHELD + ["total_horses"]:
+        assert body[key] is None, key
+    assert body["visibility"] == {"scope": "left"}
+
+
+def test_a_staff_member_with_an_ended_row_and_a_current_one_still_reads_the_summary(client, isolated_app_database):
+    """A row can only narrow when no current row exists (the pulse's rule): a current row for the barn still counts."""
+    _seed(isolated_app_database)
+    isolated_app_database.account_memberships.insert_one({
+        "id": "m-trainer-old", "user_id": "u-trainer", "account_type": "facility", "account_id": BARN, "barn_id": BARN,
+        "role": "trainer", "membership_status": "ended", "role_status": "active"})
+    body = _read(client, "trainer").json()
+    assert body["visibility"] == {"scope": "staff"} and body["total_horses"] == 2
