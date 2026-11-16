@@ -138,3 +138,12 @@ def test_a_horse_that_cannot_be_found_hides_every_fenced_row():
     db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"]}))
     rows = [{**r, "horse_id": "gone"} for r in ROWS]
     assert _shown(db, ["buyer"], rows=rows) == {"routine"}
+
+
+def test_an_owner_record_on_the_list_never_exempts_whoever_stands_behind_it_now():
+    """Lead, 16 Nov 22:03Z (after HLC's #1548 review): exempt only by plain membership of the recorded list. A row can
+    hold a raw owner-record id (HLC's management rows, after a failed lookup). The record is linked to the buyer now,
+    but who stands behind it now is not who owned the horse at the sale, so the buyer stays fenced."""
+    db = _db(transfer=("horse_transfers", {"from_owner_id": "rec-1", "from_owner_people": ["rec-1"]}))
+    db.seed("owners", [{"id": "rec-1", "user_ids": ["buyer"], "user_id": "buyer", "linked_user_id": "buyer"}])
+    assert _shown(db, ["buyer"]) == FENCED
