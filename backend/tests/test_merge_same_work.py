@@ -506,11 +506,17 @@ def test_a_templates_task_is_never_cancelled_against_a_one_off_task_on_the_kept_
     ("2026-11-02T15:00:00+00:00", "2026-11-16T15:00:00+00:00", "FREQ=WEEKLY", "same"),           # both Mondays
     ("2026-11-02T15:00:00+00:00", "2026-11-03T15:00:00+00:00", "FREQ=DAILY;INTERVAL=2", "differs"),   # other days
     ("2026-11-02T15:00:00+00:00", "2026-11-09T15:00:00+00:00", "FREQ=DAILY", "same"),            # every day either way
-    ("2026-12-07T15:00:00+00:00", "2026-11-02T15:00:00+00:00", "FREQ=DAILY", "differs"),         # kept starts later: a gap
-], ids=["weekly_other_weekday", "weekly_same_weekday", "every_other_day_out_of_step", "daily_any_start", "kept_starts_later"])
+    ("AHEAD", "2026-11-02T15:00:00+00:00", "FREQ=DAILY", "differs"),         # the kept one hasn't started: a gap until it does
+    ("2026-11-09T15:00:00+00:00", "2026-11-02T15:00:00+00:00", "FREQ=DAILY", "same"),   # it started later, and runs now
+], ids=["weekly_other_weekday", "weekly_same_weekday", "every_other_day_out_of_step", "daily_any_start", "kept_starts_ahead",
+        "kept_started_later_and_runs"])
 def test_a_rule_that_takes_its_day_from_the_start_compares_the_start(client, isolated_app_database, kept_start, dup_start, rrule, verdict):
     db = isolated_app_database
     _seed(db)
+    if kept_start == "AHEAD":   # 20 days from today at 08:00 on the barn's clock, worked out here so the ids stay fixed
+        from zoneinfo import ZoneInfo
+        day = (datetime.now(timezone.utc) + timedelta(days=20)).date()
+        kept_start = _iso(datetime(day.year, day.month, day.day, 8, tzinfo=ZoneInfo("America/Denver")))
     db.task_templates.insert_many([_tpl("kept", "h_main", rrule=rrule, dtstart=kept_start),
                                    _tpl("dup", "h_dup", rrule=rrule, dtstart=dup_start)])
     shown = _preview(client)["same_work"]

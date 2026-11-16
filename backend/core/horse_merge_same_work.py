@@ -136,7 +136,10 @@ def classify(collection: str, dup: Dict[str, Any], kept: Dict[str, Any], *, zone
         return None
     if CARE_MARKER in dup or CARE_MARKER in kept:
         return "care_bound"
-    if dup.get("linked_horse_ids") != [source] or kept.get("linked_horse_ids") != [target]:
+    # "This horse only" reads both references a row can hold: its linked horses and, for feed, the horse it feeds
+    # (a template edit can leave them naming different horses; CodeRabbit on #1531).
+    if (dup.get("linked_horse_ids") != [source] or kept.get("linked_horse_ids") != [target]
+            or dup.get("feed_horse_id") not in (None, source) or kept.get("feed_horse_id") not in (None, target)):
         return "shared"
     if dup.get("barn_id") != barn_id or kept.get("barn_id") != barn_id:
         return "other_barn"
@@ -144,8 +147,13 @@ def classify(collection: str, dup: Dict[str, Any], kept: Dict[str, Any], *, zone
         return "started"
     if collection == "task_templates" and clock_time(dup, zone) is None:
         return "differs"   # its time can't be read, so it can't be shown to be the same
-    if collection == "task_templates" and (_parse(kept.get("dtstart")) or _FAR) > (_parse(dup.get("dtstart")) or _FAR):
-        return "differs"   # the kept one starts later: ending this one would leave nothing until then (review on #1531)
+    if collection == "task_templates":
+        kept_start, dup_start = _parse(kept.get("dtstart")) or _FAR, _parse(dup.get("dtstart")) or _FAR
+        if kept_start > max(dup_start, datetime.now(timezone.utc)):
+            # The kept one hasn't started yet: ending this one would leave nothing until it does (reviews on #1531).
+            # One that started later and runs now is a double like any other. The verdict turns once, at that start,
+            # and the preview's version then asks again.
+            return "differs"
     if _same_key(collection, dup, zone) != _same_key(collection, kept, zone):
         return "differs"
     return "same"
