@@ -439,6 +439,10 @@ def test_a_template_with_more_open_future_tasks_than_one_step_ends_stays_whole(c
     dup = db.task_templates.find_one({"id": "dup"})
     assert run["left"] >= 1 and dup["active"] is True and dup["linked_horse_ids"] == ["h_dup"]
     assert db.tasks.count_documents({"cancel_reason": "merged_duplicate"}) == 0
+    # Its open tasks stay with it, never split onto the kept horse (CodeRabbit on #1531).
+    for n in range(3):
+        row = db.tasks.find_one({"id": f"next_{n}"})
+        assert (row["status"], row["linked_horse_ids"]) == ("scheduled", ["h_dup"])
 
 
 def test_a_feed_template_named_only_by_its_feed_horse_is_listed(client, isolated_app_database):
@@ -544,3 +548,24 @@ def test_restoring_reads_the_time_at_each_check(client, isolated_app_database, m
     monkeypatch.setattr(run_module, "_now", clock)
     assert _restore(db, merge_id) == {"restored": 1, "skipped": 1}
     assert db.tasks.find_one({"id": "i_a"})["status"] == "cancelled"
+
+
+def test_a_task_generated_for_a_template_after_it_ended_ends_too_and_never_moves(client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1531: the generator can insert a task for a template the merge has just paused. During the run
+    such a task ends with its template, so the kept horse never gets a second copy."""
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup")])
+    real, late = run_module._end_if_doubled, _soon(4)
+
+    async def generator_races(mdb, run, collection, row, *rest):
+        ended = await real(mdb, run, collection, row, *rest)
+        if ended and collection == "task_templates":   # the generator read the template before the pause, inserts after
+            db.tasks.insert_one(_task("late", "h_dup", late, template_id="dup"))
+        return ended
+
+    monkeypatch.setattr(run_module, "_end_if_doubled", generator_races)
+    _merged(client)
+    row = db.tasks.find_one({"id": "late"})
+    assert (row["status"], row["cancel_reason"], row["duplicate_of"], row["linked_horse_ids"]) == (
+        "cancelled", "merged_duplicate", "kept", ["h_dup"])
