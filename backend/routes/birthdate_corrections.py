@@ -105,8 +105,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         before = await rider_ages.before_for(db, rider)
         profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0}) \
             if rider.get("student_profile_id") else None
+        from core import adulthood
+        case = await adulthood.case_for(db, str(profile["id"])) if profile else None
         change = rider_ages.support_plan(rider, before, birthdate=body.birthdate, reason=body.reason,
-                                         evidence_note=body.evidence_note, profile=profile)
+                                         evidence_note=body.evidence_note, profile=profile,
+                                         profile_case_completed=(case or {}).get("status") == adulthood.COMPLETED)
         guardians_mid = None
         # The coming-of-age step's profile: the row's own, corrected or not (the lead's reviewer on #1512: an ageless
         # profile's guardians are released too, and told so). It waits while any other record the age readers consult
@@ -166,7 +169,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 act.outcome_override = "uncertain"   # the date is written; the adulthood step did not complete
             try:   # read after the write: a failure here must not make the committed correction read uncertain
                 disagree = await rider_ages.records_that_disagree(db, {**rider, **change["update"]},
-                                                                  change["minor_status"])
+                                                                  change["minor_status"],
+                                                                  step=(step_profile_id, change["update"]["birthdate"]))
             except Exception:
                 import logging
                 logging.getLogger(__name__).exception("linked records of rider %s not read after a correction", rider_id)

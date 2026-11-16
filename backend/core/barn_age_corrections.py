@@ -295,11 +295,15 @@ async def refuse_support_target(db, caller: Dict[str, Any], rider: Dict[str, Any
     await birthdate_corrections.refuse_linked_caller(db, caller, await profile_ids_for_rider(db, rider))
 
 
-def _kept_band(profile: Dict[str, Any], before: Before, today: Optional[date]) -> str:
+def _kept_band(profile: Dict[str, Any], before: Before, today: Optional[date], case_completed: bool = False) -> str:
     """The band a profile moved to adult keeps until its coming-of-age step: its own, when that is a minor band; else
     the band the correction read (a minor: to adult moves only a minor). An unreadable date with no stored band reads
     unknown, and unknown kept beside an adult date would read adult at once (the lead's reviewer on #1512: S1)."""
     from core.minor_safety import minor_status_for_student
+    if case_completed:
+        # The profile's adulthood case is COMPLETED: nothing can claim it again (adulthood._claim), so a minor band kept
+        # now would never lift, whatever the profile reads today (the lead's reviewer on a7f8b6c4: round 5, 2).
+        return MINOR_STATUS_ADULT
     if normalize_minor_status(minor_status_for_student(profile, as_of=today)) == MINOR_STATUS_ADULT:
         # Already adult (a completed adulthood case, say, with the row still dated 15): a completed case can't be
         # claimed again, so a minor band written now would never lift (the lead's reviewer on 3b5a6179: BL-1).
@@ -310,7 +314,7 @@ def _kept_band(profile: Dict[str, Any], before: Before, today: Optional[date]) -
 
 def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reason: str,
                  evidence_note: Optional[str], profile: Optional[Dict[str, Any]] = None,
-                 today: Optional[date] = None) -> Dict[str, Any]:
+                 today: Optional[date] = None, profile_case_completed: bool = False) -> Dict[str, Any]:
     """What support's correction changes, or the refusal (422/409) in words that say what is missing. ``loosens`` is
     whether the barn would be refused this change (refuse_support_only, from the band the app reads now): such a change
     needs the evidence note. The row's own student profile, when it holds an age, is corrected in the same change
@@ -362,7 +366,7 @@ def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reaso
         # reviewer on #1512).
         p_set: Dict[str, Any] = {"birthdate": raw, SUPPORT_SET_FIELD: raw,
                                  "updated_at": datetime.now(timezone.utc).isoformat(),
-                                 "minor_status": _kept_band(profile, before, today) if to_adult_profile else status}
+                                 "minor_status": _kept_band(profile, before, today, profile_case_completed) if to_adult_profile else status}
         # A later correction ends any earlier wait (the lead's reviewer: B2); mark_waiting takes this out again when
         # this correction waits too.
         p_unset: Dict[str, Any] = {WAITS_FIELD: ""}
@@ -458,9 +462,11 @@ async def account_agrees(db, account_id: str, step: Optional[tuple]) -> bool:
     SF-3): an account stored 13 to 17 agrees with a move to adult only when it is the step profile's own rider account
     (adulthood.rider_user_ids, so the case lifts its band), its own readable date says adult, and that date is the one
     the step is for. step: (the step profile's id, the date it is for)."""
-    if not step or not step[0]:
-        return False
     from core import adulthood
+    if not step or not step[0] or not adulthood.enabled():
+        # With adulthood off no case runs, so nothing lifts the account's band: it doesn't agree, and the step waits
+        # (the lead's reviewer on a7f8b6c4: round 5, 1).
+        return False
     from core.minor_safety import STUDENT_PROFILE_COLLECTION
     profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(step[0])}, {"_id": 0})
     if not profile or account_id not in await adulthood.rider_user_ids(db, profile):

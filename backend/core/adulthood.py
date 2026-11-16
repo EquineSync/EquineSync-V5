@@ -544,7 +544,11 @@ async def _tell_wait_ended(db, case_id: str, profile: Dict[str, Any], before: se
     """The guardians told "guardian access hasn't changed yet" are told when it does: each whose link this case ended
     (the lead's reviewer on #1512, notes). A guardian who continues is told by complete() itself."""
     name = (profile.get("display_name") or profile.get("full_name") or "Your rider").strip()
-    still = {str(link.get("guardian_user_id")) for link in await _active_links(db, profile["id"])}
+    # A guardian who chose to continue still stands (LINK_CONTINUING): complete() tells them their continued access
+    # started, so they are never told it ended (the lead's reviewer on a7f8b6c4: round 5, 3).
+    still = {str(link.get("guardian_user_id")) for link in await db[GUARDIAN_LINK_COLLECTION].find(
+        {"student_profile_id": profile["id"], "status": {"$in": [GUARDIAN_LINK_ACTIVE, LINK_CONTINUING]}},
+        {"_id": 0, "guardian_user_id": 1}).to_list(50)}
     for guardian_id in sorted(before - still):
         await _notify(db, guardian_id, case_id=case_id, event_type="adulthood_wait_ended", barn_id=profile.get("barn_id"),
                       title=f"{name}'s guardian access has ended",
@@ -608,7 +612,10 @@ async def sweep(db, *, today: Optional[date] = None) -> Dict[str, int]:
             if await complete(db, case_id, today=today) is not None:
                 counts["completed"] += 1
                 if pid in ended_waits:
-                    await _tell_wait_ended(db, case_id, *ended_waits[pid])
+                    try:
+                        await _tell_wait_ended(db, case_id, *ended_waits[pid])
+                    except Exception:   # the case completed; only its notice failed (round 5, 5)
+                        logger.exception("Adulthood transition: the wait-ended notice for case %s failed", case_id)
         except Exception:
             counts["failed"] += 1
             logger.exception("Adulthood transition: case %s failed to complete", case_id)

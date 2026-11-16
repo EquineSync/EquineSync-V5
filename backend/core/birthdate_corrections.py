@@ -240,7 +240,8 @@ async def _come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Opti
     # The step runs now, so a support correction's "waits" mark (barn_age_corrections.WAITS_FIELD) is done with.
     from core.barn_age_corrections import WAITS_FIELD
     if profile.get(WAITS_FIELD):
-        await db[STUDENT_PROFILE_COLLECTION].update_one({"id": profile_id}, {"$unset": {WAITS_FIELD: ""}})
+        # Only the mark this step read: one a newer correction wrote meanwhile stays (round 5, 4).
+        await adulthood.drop_waiting_mark(db, profile)
     if adulthood.enabled():
         case = await adulthood.case_for(db, profile_id)
         stamp = datetime.now(timezone.utc).isoformat()
