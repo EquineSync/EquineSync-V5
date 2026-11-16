@@ -356,6 +356,9 @@ test("when the plan itself cannot be read, a manager sees the error and nothing 
   expect(await screen.findByTestId("subscription-load-error")).toHaveTextContent("Service unavailable");
   expect(screen.queryByTestId("subscription-manage-stripe-btn")).not.toBeInTheDocument();
   expect(api.get.mock.calls.filter(([, config]) => config?.params?.scope === "own")).toHaveLength(0);
+  // Nothing was read about the plan, so the page does not call it Free (R-1c).
+  expect(screen.getByTestId("subscription-plan-tier").textContent).toBe("Your plan");
+  expect(screen.queryByTestId("subscription-status-pill")).toBeNull();
 });
 
 test("with everything read, a manager sees usage and the plan grid and no error", async () => {
@@ -761,7 +764,7 @@ describe("a paid Stripe plan in force", () => {
     serve({ mine: { ...IN_FORCE, barn_id: "acct_owner_x", subscription: stripePlan("individual_owner"), account: OWN } });
     const served = api.get.getMockImplementation();
     api.get.mockImplementation((path, config) => (path === "/billing/plans"
-      ? Promise.resolve({ data: [...PLANS, { tier_code: "enterprise", name: "Enterprise" }, { tier_code: "service_provider_free", name: "Provider Free" }] })
+      ? Promise.resolve({ data: [...PLANS, { tier_code: "enterprise", name: "Enterprise" }, { tier_code: "service_provider_free", name: "Provider invited access" }] })
       : served(path, config)));
     await show();
     expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();

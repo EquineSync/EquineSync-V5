@@ -31,7 +31,8 @@ test("a plan in good standing shows no banner", async () => {
   api.get.mockResolvedValue({ data: { subscription: { plan_tier_code: "starter_barn", status: "active" } } });
   const { container } = render(view());
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/subscriptions/me"));
-  await act(async () => { await Promise.resolve(); await Promise.resolve(); });      // the read has been applied
+  // The read has been applied: its promise has settled and its then, catch and finally have run.
+  await act(async () => { await api.get.mock.results[0].value; await new Promise((resolve) => setTimeout(resolve)); });
   expect(screen.queryByTestId("dashboard-resume-banner")).toBeNull();
   expect(container.textContent).not.toContain("membership is");
 });

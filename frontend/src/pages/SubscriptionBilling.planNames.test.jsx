@@ -23,11 +23,11 @@ const PLANS = [
 ];
 const sub = (extra = {}) => ({ plan_tier_code: "starter_barn", status: "active", billing_cycle: "monthly", billing_provider: "stripe",
   current_period_end: "2026-12-15T00:00:00+00:00", manage_through: "stripe", ...extra });
-const serve = ({ subscription, plans = PLANS, inForce = !!subscription }) => api.get.mockImplementation((path) => (
+const serve = ({ subscription, plans = PLANS, inForce = !!subscription, usageTier }) => api.get.mockImplementation((path) => (
   path === "/billing/plans" ? (plans ? Promise.resolve({ data: plans }) : Promise.reject({ response: { status: 403 } }))
     : Promise.resolve({ data: path === "/subscriptions/me"
       ? { barn_id: "barn-a", subscription, account: { scope: "barn" }, stripe_plan_in_force: inForce, plan_in_force_tiers: inForce ? ["starter_barn"] : [] }
-      : { plan_tier_code: subscription?.plan_tier_code || "free", usage: {}, limits: {} } })));
+      : { plan_tier_code: usageTier || subscription?.plan_tier_code || "free", usage: {}, limits: {} } })));
 const view = () => <MemoryRouter initialEntries={["/billing/subscription"]}><SubscriptionBilling /></MemoryRouter>;
 const CODES = ["starter_barn", "advanced_barn", "legacy_plan_x"];
 const noCodeOnThePage = () => {
@@ -81,6 +81,7 @@ test("an account read as having no plan, and nothing in force, reads Free", asyn
   serve({ subscription: null });
   render(view());
   expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("Free");
+  expect(screen.queryByTestId("subscription-status-pill")).toBeNull();        // the heading says it, once
 });
 
 test("an account on the free tier's own row reads Free", async () => {
@@ -95,10 +96,20 @@ test("behind the paywall, an account with no plan reads No plan yet, not Free", 
   serve({ subscription: null });
   render(view());
   expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("No plan yet");
+  expect(screen.queryByTestId("subscription-status-pill")).toBeNull();        // no "free" beside "No plan yet"
 });
 
 test("a plan in force that the page was given no row for is Your plan, never Free", async () => {
   serve({ subscription: null, inForce: true });
   render(view());
   expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("Your plan");
+  expect(screen.queryByTestId("subscription-status-pill")).toBeNull();        // nor beside "Your plan"
+});
+
+test("with no row and nothing in force, an account whose limits are a paid plan's is not called Free", async () => {
+  // The account's row and its limits can disagree for a moment (a pointer cleared before the limits follow). The
+  // page goes on naming the plan the limits are from, as it did; it does not call the account Free.
+  serve({ subscription: null, usageTier: "starter_barn" });
+  render(view());
+  expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("Starter Barn");
 });
