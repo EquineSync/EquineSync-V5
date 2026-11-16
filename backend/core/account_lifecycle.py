@@ -943,9 +943,16 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
     held = await held_account_ids(db, due, collections=_PERSONAL_LIST_STEPS.values())
     for uid in held:
         due.pop(uid, None)
+    # The share's mark is on the user row, which the lists' holds don't reach: a hold covering that row (on the
+    # person's home barn, or on the row itself) keeps the mark, and the step stays recorded until the hold is lifted.
+    # Only the mark waits: the step's rows go unless a hold on them keeps them (above).
+    marks_held = await held_account_ids(db, [uid for uid, steps in due.items() if PROVIDER_BROUGHT_IN_STEP in steps],
+                                        collections=["users"])
     counts["accounts"] = len(due)
     if held:
         counts["held"] = len(held)
+    if marks_held:
+        counts["marks_held"] = len(marks_held)
     if apply:
         for uid in sorted(due):
             for step in sorted(due[uid]):
@@ -953,6 +960,8 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
                     result = await db[_PERSONAL_LIST_STEPS[step]].delete_many({_list_field(step): uid})
                     counts["removed"] += int(getattr(result, "deleted_count", 0) or 0)
                     if step == PROVIDER_BROUGHT_IN_STEP:
+                        if uid in marks_held:
+                            continue
                         await _remove_share_mark(db, uid)
                     await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": step}})
                 except Exception:

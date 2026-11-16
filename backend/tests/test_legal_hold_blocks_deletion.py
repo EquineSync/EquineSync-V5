@@ -752,3 +752,34 @@ def test_the_reconcile_script_exits_1_when_the_gmail_step_did_not_run(monkeypatc
         with pytest.raises(SystemExit) as exited:
             asyncio.run(reconcile_grant_access._main())
         assert exited.value.code == code
+
+
+@pytest.mark.parametrize("scope", ["barn", "row"])
+def test_a_hold_on_the_user_row_keeps_a_share_mark_until_it_is_lifted(scope):
+    """A hold covering a deleted provider's user row (one on their home barn, or on the row itself) keeps the share's
+    mark (invited_by_id with invited_via_grant_id) and leaves the step recorded; their brought-in records, which that
+    hold doesn't cover, still go. Once the hold is lifted the hourly retry removes the mark (review on #1536)."""
+    async def check(db):
+        await db.users.insert_many([
+            {**_deleted_account("gone-mark"), "invited_by_id": "owner_x", "invited_via_grant_id": "hlg_1",
+             "deletion_cleanup_incomplete": [al.PROVIDER_BROUGHT_IN_STEP]},
+            {**_deleted_account("gone-free"), "invited_by_id": "owner_y", "invited_via_grant_id": "hlg_2"}])
+        await db.provider_brought_in_records.insert_one({"_id": "gone-mark:hlg_1", "provider_user_id": "gone-mark"})
+        held_scope = ({"barn_id": "barn-gone-mark"} if scope == "barn"
+                      else {"collection": "users", "record_id": "gone-mark"})
+        hold = await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                                scope=held_scope, placed_by=SUPPORT)
+        counts = await al.finish_removals_of_deleted_accounts(db)
+        assert counts["marks_held"] == 1
+        kept = await db.users.find_one({"id": "gone-mark"})
+        assert kept["invited_by_id"] == "owner_x" and kept["invited_via_grant_id"] == "hlg_1"
+        assert kept["deletion_cleanup_incomplete"] == [al.PROVIDER_BROUGHT_IN_STEP]
+        assert await db.provider_brought_in_records.count_documents({"provider_user_id": "gone-mark"}) == 0
+        free = await db.users.find_one({"id": "gone-free"})
+        assert "invited_by_id" not in free and "invited_via_grant_id" not in free
+        await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
+        assert "marks_held" not in await al.finish_removals_of_deleted_accounts(db)
+        done = await db.users.find_one({"id": "gone-mark"})
+        assert "invited_by_id" not in done and "invited_via_grant_id" not in done
+        assert al.PROVIDER_BROUGHT_IN_STEP not in (done.get("deletion_cleanup_incomplete") or [])
+    run_db(check)
