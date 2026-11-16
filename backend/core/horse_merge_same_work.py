@@ -25,6 +25,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 REASON = "merged_duplicate"
+TOO_MANY = "it has too many open tasks to end in one step; a person ends it"   # a template left whole, its tasks with it
+_FAR = datetime.max.replace(tzinfo=timezone.utc)
 CARE_MARKER = "care_instruction_binding_id"   # core/care_instruction_versions.MARKER: a care-bound template or task
 OPEN_TASK = ("scheduled", "in_progress")
 INSTANCES_MAX = 2000   # a template's open future instances ended with it in one transaction; more is left for a person
@@ -142,6 +144,8 @@ def classify(collection: str, dup: Dict[str, Any], kept: Dict[str, Any], *, zone
         return "started"
     if collection == "task_templates" and clock_time(dup, zone) is None:
         return "differs"   # its time can't be read, so it can't be shown to be the same
+    if collection == "task_templates" and (_parse(kept.get("dtstart")) or _FAR) > (_parse(dup.get("dtstart")) or _FAR):
+        return "differs"   # the kept one starts later: ending this one would leave nothing until then (review on #1531)
     if _same_key(collection, dup, zone) != _same_key(collection, kept, zone):
         return "differs"
     return "same"

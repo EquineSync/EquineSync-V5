@@ -235,6 +235,7 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
         reads = {**reads, **same_work.projection(collection)}
         zone = await preview.barn_zone_or_none(db, run["barn_id"])
         taken = await _moved_ids(db, run, collection)   # rows this merge brought across are not the kept horse's own
+        ended_templates = await _ended_templates(db, run) if collection == "tasks" else {}
     ahead = registry.MOVE_SCOPES.get(collection, {}).get("ahead")
     if ahead:
         zone = await preview.barn_zone_or_none(db, run["barn_id"])
@@ -257,7 +258,7 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
                 raise _Stays("its date couldn't be read")
             if start <= _now():
                 return
-        if matching and await _end_if_doubled(db, run, collection, row, zone, taken, entry, session):
+        if matching and await _end_if_doubled(db, run, collection, row, zone, taken, entry, session, ended_templates):
             moved[0] = True   # progress for the pass; the journal counts it as ended, not moved
             return
         changes = rewrite_row(row, fields, source, target)
@@ -312,12 +313,37 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
     return False
 
 
+async def _ended_templates(db, run: Dict[str, Any]) -> Dict[str, Any]:
+    """{template id: the kept template it doubled} for the templates this merge ended."""
+    entries = await db[ITEMS].find({"merge_id": run["merge_id"], "collection": "task_templates", "state": "ended"},
+                                   {"_id": 0, "row_id": 1, "changes": 1}).to_list(None)
+    kept = {e["row_id"]: next((c["after"] for c in e["changes"] if c["path"] == "duplicate_of"), None) for e in entries}
+    rows = await db.task_templates.find({"_id": {"$in": list(kept)}}, {"_id": 1, "id": 1}).to_list(None) if kept else []
+    return {row.get("id"): kept[row["_id"]] for row in rows if row.get("id")}
+
+
 async def _end_if_doubled(db, run: Dict[str, Any], collection: str, row: Dict[str, Any], zone: Any, taken: List[Any],
-                          entry: Dict[str, Any], session) -> bool:
+                          entry: Dict[str, Any], session, ended_templates: Optional[Dict[str, Any]] = None) -> bool:
     """21k: end this row where it is when the kept horse already has the same work (horse_merge_same_work.classify),
     in the move's own transaction, journalled "ended". False: it isn't an exact double, so it moves as today."""
     if collection == "task_templates" and row.get("active") is False:
         return False   # a paused template does no work, so there is nothing to double
+    if collection == "tasks" and row.get("template_id") in (ended_templates or {}):
+        # Made for a template this merge ended, after it ended (the generator read it before the pause): it ends with
+        # its template if still open and ahead; a started or past one moves as today (CodeRabbit on #1531).
+        now = _now()
+        if row.get("status") != "scheduled" or (same_work._parse(row.get("scheduled_at")) or now) <= now:
+            return False
+        kept_id = ended_templates[row.get("template_id")]
+        written = await db.tasks.update_one(
+            {"_id": row["_id"], "status": "scheduled"},
+            {"$set": {"status": "cancelled", "cancel_reason": same_work.REASON, "duplicate_of": kept_id, "updated_at": now.isoformat()}},
+            session=session)
+        if written.matched_count != 1:
+            raise _Stays("it changed while it was ending")
+        await db[ITEMS].insert_one({**entry, "id": uuid.uuid4().hex, "state": "ended", "at": now.isoformat(),
+                                    "changes": same_work.ending_changes("tasks", row, kept_id), "cancelled": []}, session=session)
+        return True
     candidates = await same_work.kept_work(db, collection, run["target_horse_id"], session=session, not_ids=taken)
     verdict, kept = same_work.best(collection, row, candidates, zone=zone, barn_id=run["barn_id"],
                                    source=run["source_horse_id"], target=run["target_horse_id"])
@@ -339,7 +365,7 @@ async def _end_if_doubled(db, run: Dict[str, Any], collection: str, row: Dict[st
                                                      {"$set": {"active": False, "duplicate_of": kept.get("id"), **stamp}}, session=session)
         instances = await same_work.future_instances(db, row, now, session=session)
         if len(instances) > same_work.INSTANCES_MAX:
-            raise _Stays("it has too many open tasks to end in one step; a person ends it")
+            raise _Stays(same_work.TOO_MANY)
         if instances:
             ended = await db.tasks.update_many(
                 {"_id": {"$in": [i["_id"] for i in instances]}, "status": "scheduled"},
@@ -594,6 +620,15 @@ async def _left_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
     return [row["row_id"] for row in rows]
 
 
+async def _left_whole_templates(db, run: Dict[str, Any]) -> List[str]:
+    """The ids of templates left on the duplicate because they had too many open tasks to end (CodeRabbit on #1531)."""
+    row_ids = [e["row_id"] for e in await db[ITEMS].find(
+        {"merge_id": run["merge_id"], "collection": "task_templates", "state": "left", "reason": same_work.TOO_MANY},
+        {"_id": 0, "row_id": 1}).to_list(None)]
+    rows = await db.task_templates.find({"_id": {"$in": row_ids}}, {"_id": 0, "id": 1}).to_list(None) if row_ids else []
+    return [row["id"] for row in rows if row.get("id")]
+
+
 async def _ended_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
     rows = await db[ITEMS].find({"merge_id": run["merge_id"], "collection": collection, "state": "ended"}, {"_id": 0, "row_id": 1}).to_list(None)
     return [row["row_id"] for row in rows]
@@ -724,6 +759,10 @@ async def _one_pass(db, run: Dict[str, Any], user: Dict[str, Any], budget: int, 
         skip = [*await _left_ids(db, run, collection), *await _ended_ids(db, run, collection)]   # an ended row stays put
         if skip:
             query["_id"] = {"$nin": skip}
+        if collection == "tasks":   # a template left whole (too many open tasks to end) keeps its tasks with it
+            whole = await _left_whole_templates(db, run)
+            if whole:
+                query["template_id"] = {"$nin": whole}
         if scope.get("ahead"):   # only sessions still to come, and any whose time can't be read (left for a person)
             later, unreadable = await preview.ahead(db, collection, barn_id, query, scope["ahead"], _now())
             rows = [{"_id": row_id} for row_id in [*later, *unreadable][:budget]]
