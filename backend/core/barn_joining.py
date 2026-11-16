@@ -168,6 +168,10 @@ async def create_own_barn(db, user: Dict[str, Any], *, name: str, facility_type:
     role = barn_scope.role_of(user)
     if role not in CREATOR_ROLES:
         raise HTTPException(403, "This kind of account joins a barn; it does not create one")
+    from core import paywall_gate
+    refusal = paywall_gate.barn_creation_refusal(user)      # the route and the editor command ask first; this is the last word
+    if refusal:
+        raise HTTPException(403, refusal)
     if _is_minor(user):
         raise HTTPException(403, "A barn is created by an adult account")
     name = (name or "").strip()
@@ -268,10 +272,14 @@ async def my_access(db, user: Dict[str, Any]) -> Dict[str, Any]:
     role = barn_scope.role_of(user)
     barn = None if private else await db.barns.find_one({"id": user.get("barn_id")}, {"_id": 0})
     mine = [_with_approvable(r, own_request_note(r, user), user) for r in await db[COLLECTION].find({"user_id": user["id"]}, {"_id": 0, "requester_email": 0}).sort("created_at", -1).to_list(50)]
+    from core import paywall_gate
+    cannot_create = paywall_gate.barn_creation_refusal(user) if private else None
     return {
         "workspace": WORKSPACE_PRIVATE if private else WORKSPACE_BARN,
         "barn": _barn_card(barn) if barn else None,
-        "can_create_barn": private and role in CREATOR_ROLES and not _is_minor(user),
+        "can_create_barn": private and role in CREATOR_ROLES and not _is_minor(user) and not cannot_create,
+        # Why a horse owner is offered no barn to create, in the server's words (the screen shows these, never its own).
+        "cannot_create_barn_note": cannot_create["message"] if cannot_create else None,
         "can_request_to_join": private and role in JOINABLE_ROLES,
         # A person in their private workspace who may not ask: the screen says a barn must invite them.
         "joins_by_invitation": private and role not in JOINABLE_ROLES,

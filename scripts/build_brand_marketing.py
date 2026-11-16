@@ -27,7 +27,7 @@ Writes, from the repository root, under docs/brand/marketing/:
 With --png-dir, it also writes every SVG as a PNG at its own size under that folder. The
 full PNG set is kept out of git; the folder must be outside the repository.
 
-  python scripts/build_brand_marketing.py build --png-dir /Volumes/EquineSync/Evidence/<date>-brand-marketing
+  python scripts/build_brand_marketing.py build --png-dir /Volumes/EquineSync/Evidence/2026-11-15-brand-marketing
 
 Needs the scratch virtualenv of scripts/build_brand_logo_set.py, plus numpy.
 """
@@ -453,29 +453,15 @@ class Marketing:
         self.sheets["social"] = rows
 
     def banners(self):
-        H = self.vb[3]
+        # Laid out by the kit's banner_logo, which also lifts the tagline to its 14px floor as shown.
         for cw, (bg, floor_name, version) in BANNER_VERSIONS.items():
             fill, defs, gate_colours = fill_of(bg)
-            lpaths, lbox, _ = self.k.piece("lockup-horizontal", version)
-            word_left = self.vb[2] / self.vb[3] * H + 0.61 * H
-            tsize = 0.36 * H
-            tcap = self.k.tagline.cap * tsize / self.k.tagline.upem
-            baseline = lbox[3] + 0.42 * H + tcap
-            tpaths, tbox = self.k.text(self.k.tagline, " ".join(logo.TAGLINE), tsize, word_left, baseline, version["tagline"])
-            paths = lpaths + tpaths
-            box = (min(lbox[0], tbox[0]), lbox[1], max(lbox[2], tbox[2]), tbox[3])
             for name, (w, h, safe, shown) in kit.BANNERS.items():
-                sx0, sy0, sx1, sy1 = safe
-                inner = ((sx0 + sx1) / 2 - 0.35 * (sx1 - sx0), (sy0 + sy1) / 2 - 0.45 * (sy1 - sy0),
-                         (sx0 + sx1) / 2 + 0.35 * (sx1 - sx0), (sy0 + sy1) / 2 + 0.45 * (sy1 - sy0))
-                q = 0.25 * H
-                k, dx, dy = self.k.fit((box[0] - q, box[1] - q, box[2] + q, box[3] + q), inner)
-                if k * H * shown / w < FLOORS[floor_name]:
-                    raise ValueError(f"{name}-{cw}: horse {k * H * shown / w:.1f}px as shown, under its floor")
-                if k * (lbox[2] - lbox[0]) * shown / w < MONO_LOCKUP_FLOOR:
-                    raise ValueError(f"{name}-{cw}: lockup {k * (lbox[2] - lbox[0]) * shown / w:.0f}px wide as shown, "
+                markup, _, _, _, lockup_px = self.k.banner_logo(version, w, h, safe, shown, FLOORS[floor_name])
+                if lockup_px < MONO_LOCKUP_FLOOR:
+                    raise ValueError(f"{name}-{cw}: lockup {lockup_px:.0f}px wide as shown, "
                                      f"under the one-colour lockup's {MONO_LOCKUP_FLOOR}px")
-                svg = self.doc(w, h, fill, defs, self.k.group(paths, k, dx, dy))
+                svg = self.doc(w, h, fill, defs, markup)
                 rel = f"social/{name}-{cw}.svg"
                 self.save(rel, svg, gate_on=gate_colours, size=(w, h))
                 for colour in gate_colours:

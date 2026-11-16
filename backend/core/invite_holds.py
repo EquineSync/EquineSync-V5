@@ -146,8 +146,12 @@ def after_response(coro: Any) -> None:
 
 
 def _start(coro: Any) -> None:
-    """The task is kept until it ends, a failure is logged, and shutdown drains it (core/lifespan)."""
-    task = asyncio.get_running_loop().create_task(coro)
+    """The task is kept until it ends, a failure is logged, and shutdown drains it (core/lifespan). It runs with no
+    request's list in its context: anything it asks to send starts when asked, never into a list already released
+    (review of #1537)."""
+    context = contextvars.copy_context()
+    context.run(_HELD_FOR_RESPONSE.set, None)
+    task = asyncio.get_running_loop().create_task(coro, context=context)
     _PENDING.add(task)
 
     def _done(t: "asyncio.Task[Any]") -> None:
@@ -173,8 +177,8 @@ class SendsAfterResponse:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") != "http":
-            await self.app(scope, receive, send)
+        if scope.get("type") != "http" or _HELD_FOR_RESPONSE.get() is not None:
+            await self.app(scope, receive, send)   # not HTTP, or an outer holder already waits for this response
             return
         held: list = []
         token = _HELD_FOR_RESPONSE.set(held)
@@ -192,3 +196,12 @@ class SendsAfterResponse:
         finally:
             _HELD_FOR_RESPONSE.reset(token)
             release()
+
+
+def hold_outside_error_handler(app) -> None:
+    """Wrap the app's whole built stack in ``SendsAfterResponse``, Starlette's ``ServerErrorMiddleware`` included, so the
+    500 that middleware writes for an unhandled error is the last chunk a send waits for too (CodeRabbit on #1516; lead
+    ruling, 15 Nov 2026). The in-stack ``SendsAfterResponse`` then steps aside for it. Starlette builds the stack on the
+    first request, from ``build_middleware_stack``."""
+    build = app.build_middleware_stack
+    app.build_middleware_stack = lambda: SendsAfterResponse(build())
