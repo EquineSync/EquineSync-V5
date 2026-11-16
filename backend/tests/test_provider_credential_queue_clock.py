@@ -307,7 +307,8 @@ def test_an_empty_waiting_since_falls_back_to_created_at_in_the_database_order(c
 
 @pytest.mark.parametrize("unreadable", ["!", "not a time", 12345, "2025-99-99", "2020-01-01xyz", "2020-01-01T10:00:00",
                                         True, ["2020-01-01"], "0000-01-01", "2026-02-30",
-                                        "\x002026-01-01T10:00:00+00:00", "2026-01-01T24:00:00+00:00"])
+                                        "\x002026-01-01T10:00:00+00:00", "2026-01-01T24:00:00+00:00",
+                                        "9999-12-31T23:00:00-05:00"])
 def test_unreadable_waiting_times_never_push_a_readable_wait_out_of_the_500(client, isolated_app_database,
                                                                             monkeypatch, step_ups, unreadable):
     """500 claims sent a month ago whose waiting time can't be read, and one that has waited a week: the week-old wait
@@ -494,3 +495,18 @@ def test_two_stored_claims_sharing_an_id_both_show(client, isolated_app_database
     db.provider_credentials.insert_one({**base, "license_key": "twin"})
     items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
     assert [r["id"] for r in items] == [target, target]
+
+
+@pytest.mark.parametrize("stored,ms,agrees", [
+    ("2026-11-15T20:34:14.123456+00:00", 1794774854123, True),    # microseconds floor to the database's millisecond
+    ("2026-11-15T20:34:14.123999+00:00", 1794774854123, True),    # never rounded up
+    ("2026-11-15T20:34:14.123456+00:00", 1794774854124, False),
+    ("2026-11-15T15:34:14.5-05:00", 1794774854500, True),         # an offset, read as the same instant
+    ("2026-11-15", 1794787199999, True),                           # a date alone: 23:59:59.999999 floors to .999
+    ("not a time", 1794774854123, False),
+    ("2026-11-15T20:34:14+00:00", None, False),
+    ("2026-11-15T20:34:14+00:00", True, False),                    # a bool is not a millisecond count
+])
+def test_agreement_is_the_parsed_instant_floored_to_the_millisecond(stored, ms, agrees):
+    from routes import provider_credentials as route
+    assert route._agrees({"waiting_since": stored, "_waiting_ms": ms}) is agrees
