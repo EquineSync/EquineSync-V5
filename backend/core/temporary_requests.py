@@ -278,7 +278,8 @@ async def for_provider(db, user) -> List[Dict[str, Any]]:
                                       "horse_id": {"$in": granted}}, {"_id": 0}).sort("created_at", -1).to_list(200)
     out = []
     for r in rows:
-        v = await view(db, r, reader=user)
+        # The provider's projection below carries no documents, so none is looked up (CodeRabbit, #1544).
+        v = await view(db, {**r, "documents": None}, reader=user)
         decision = v.get("decision") or {}
         out.append({**{k: v.get(k) for k in ("id", "horse_id", "horse_name", "kind", "requested", "instructions",
                                              "phase", "note")},
