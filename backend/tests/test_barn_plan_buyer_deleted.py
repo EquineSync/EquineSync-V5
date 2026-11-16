@@ -279,6 +279,67 @@ def test_a_plan_kept_after_an_unconfirmed_cancel_is_no_longer_marked_as_being_en
     assert [a["facility_id"] for a in _support(client, db)] == [barn_id]
 
 
+def test_a_deleted_managers_own_plan_on_the_facility_is_never_kept_as_the_barns(client, isolated_app_database, stripe):  # noqa: F811
+    """CodeRabbit on #1538. A manager could bill the facility, so the filing rule says the facility. Their OWN plan
+    (an owner's, a trainer's) sitting on it, from before personal plans were filed on a person's own account, is
+    still theirs: when they are deleted it is ended, and the facility keeps its own plan. Only a barn plan is the
+    barn's."""
+    db = isolated_app_database
+    _plan(db)
+    barn_id = _barn(db)
+    db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": "sub_the_barns_own"}})
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    theirs = _sub(stripe)
+    db.subscriptions.insert_one({"id": theirs, "stripe_subscription_id": theirs, "barn_id": barn_id,
+                                 "owner_user_id": buyer, "status": "active", "billing_provider": "stripe",
+                                 "plan_tier_code": "individual_owner", "stripe_customer_id": "cus_barn"})
+    _delete(db, buyer)
+    replay = _paid_checkout(buyer, barn_id, theirs)
+    replay["data"]["object"]["metadata"]["plan_tier_code"] = "individual_owner"
+    assert client.post(WEBHOOK, json=replay).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [theirs]
+    assert db.subscriptions.find_one({"stripe_subscription_id": theirs})["status"] == "canceled"
+    assert db.barns.find_one({"id": barn_id})["subscription_id"] == "sub_the_barns_own"
+    # The same for one first seen now: a plan of their own that names the facility is not the barn's.
+    first_seen = _sub(stripe)
+    event = _paid_checkout(buyer, barn_id, first_seen)
+    event["data"]["object"]["metadata"]["plan_tier_code"] = "trainer_no_lesson"
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [theirs, first_seen]
+    assert db.barns.find_one({"id": barn_id})["subscription_id"] == "sub_the_barns_own"
+
+
+@pytest.mark.parametrize("at_stripe", ["ended", "unreadable"])
+def test_a_plan_with_an_unconfirmed_cancel_is_read_at_stripe_before_it_is_kept(client, isolated_app_database, stripe, at_stripe):  # noqa: F811
+    """CodeRabbit on #1538. The earlier attempt to end it may have gone through with its reply lost. Before the plan
+    is kept (the barn's record exists by the retry), Stripe is read: ended there, it is not kept and the barn is
+    never pointed at it; unreadable, the event is retried and nothing changes."""
+    db = isolated_app_database
+    _plan(db)
+    barn_id = f"barn_{uuid.uuid4().hex[:8]}"
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    _delete(db, buyer)
+    sid = _sub(stripe)
+    stripe.cancel_outcomes = ["raise"]
+    event = _paid_checkout(buyer, barn_id, sid)
+    assert client.post(WEBHOOK, json=event).status_code == 502
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["owner_deleted_cancel_failed_at"]
+    db.barns.update_one({"id": barn_id}, {"$set": {"name": "Late Barn", "stripe_customer_id": "cus_barn"}}, upsert=True)
+    if at_stripe == "ended":
+        stripe.subs[sid]["status"] = "canceled"            # the cancel had gone through; only its reply was lost
+        assert client.post(WEBHOOK, json=event).status_code == 200
+        row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+        assert row["status"] == "canceled" and "owner_deleted_cancel_failed_at" not in row
+    else:
+        del stripe.subs[sid]                               # Stripe cannot say
+        assert client.post(WEBHOOK, json=event).status_code == 503
+        row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+        assert row["status"] == "active" and row["owner_deleted_cancel_failed_at"]
+        assert len(stripe.cancels) == 1                    # no second attempt to end a plan the rule would keep
+    assert (db.barns.find_one({"id": barn_id}) or {}).get("subscription_id") != sid
+    assert _support(client, db) == []
+
+
 # --- what is still ended, as before ----------------------------------------------------------------------------------
 def test_a_barn_tier_plan_with_no_barn_is_still_ended(client, isolated_app_database, stripe):  # noqa: F811
     """A barn plan bought in the buyer's own workspace, before any barn exists, has no barn to stay with."""
