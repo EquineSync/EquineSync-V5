@@ -74,11 +74,11 @@ beforeEach(() => {
 });
 
 test.each([
-  ["trainer", "trainer_no_lesson", "trainer_no_lesson"],
-  ["service_provider", "service_provider_premium", "service_provider_premium"],
-  ["farrier", "service_provider_premium", "service_provider_premium"],
-  ["veterinarian", "service_provider_premium", "service_provider_premium"],
-  ["rider", "individual_owner", "individual_owner"],
+  ["trainer", "trainer_no_lesson", "Trainer"],
+  ["service_provider", "service_provider_premium", "Provider Premium"],
+  ["farrier", "service_provider_premium", "Provider Premium"],
+  ["veterinarian", "service_provider_premium", "Provider Premium"],
+  ["rider", "individual_owner", "Individual Owner"],
 ])("a %s with a plan of their own sees it and manages it in Stripe, with no barn usage and no plan grid", async (role, tier, shown) => {
   mockUser = person(role);
   serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan(tier), account: OWN } });
@@ -153,7 +153,7 @@ test("a manager with a plan of their own sees both, and each Manage button opens
     own: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "trialing" }), account: { ...OWN, in_barn: true } } });
   await show();
   expect(api.get).toHaveBeenCalledWith("/subscriptions/me", expect.objectContaining({ params: { scope: "own" } }));
-  expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent("starter_barn");
+  expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent("Starter Barn");
   expect(screen.getByTestId("subscription-usage-grid")).toBeInTheDocument();
   const own = screen.getByTestId("subscription-own-plan-card");
   expect(screen.getByTestId("subscription-own-plan-tier")).toHaveTextContent("Trainer");
@@ -277,7 +277,7 @@ test("a barn owner whose barn is their own workspace sees one plan card, not the
     own: { barn_id: "acct_owner_x", subscription: plan, account: OWN } });       // both reads return the same account
   await show();
   expect(api.get).toHaveBeenCalledWith("/subscriptions/me", expect.objectContaining({ params: { scope: "own" } }));
-  expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent("starter_barn");
+  expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent("Starter Barn");
   expect(screen.queryByTestId("subscription-own-plan-card")).not.toBeInTheDocument();
   expect(screen.queryByText(/It bills you, not the barn/)).not.toBeInTheDocument();
 });
@@ -305,7 +305,7 @@ test.each(["trainer", "service_provider"])("a held %s whose usage and plan reads
   mockUser = person(role);
   serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson"), account: OWN }, billingReads: "refused" });
   await show();
-  expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent("trainer_no_lesson");
+  expect(screen.getByTestId("subscription-plan-tier").textContent).toBe("Your plan");      // the plan list was refused: no name, and never the code
   expect(screen.queryByTestId("subscription-load-error")).not.toBeInTheDocument();
   await act(async () => { fireEvent.click(screen.getByTestId("subscription-manage-stripe-btn")); });
   expect(api.post).toHaveBeenCalledWith("/subscriptions/customer-portal", { origin_url: "http://localhost" }, expect.anything());
@@ -327,7 +327,7 @@ test.each(["barn_manager", "horse_owner"])("for a %s a refused usage and plan-li
     billingReads: "refused" });
   await show();
   expect(screen.getByTestId("subscription-load-error")).toHaveTextContent("Your account is awaiting review");
-  expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent("starter_barn");
+  expect(screen.getByTestId("subscription-plan-tier").textContent).toBe("Your plan");
   expect(screen.getByTestId("subscription-manage-stripe-btn")).toBeInTheDocument();
   // No meter shows a zero that was never counted, and there is no empty plan grid.
   expect(screen.queryByTestId("subscription-usage-grid")).not.toBeInTheDocument();
@@ -415,7 +415,7 @@ test("a past-due Stripe plan is sent to its payment method, with no Checkout but
   const card = screen.getByTestId("subscription-resume-card");
   expect(card).toHaveTextContent("Your subscription payment is past due.");
   expect(screen.getByTestId("subscription-resume-words").textContent).toBe(
-    "Your trainer_no_lesson plan is Payment past due. Update your payment method in Manage in Stripe on this page. "
+    "Your Trainer plan is Payment past due. Update your payment method in Manage in Stripe on this page. "
     + "A new checkout cannot be started while this plan is in force.");
   expect(screen.queryByTestId("subscription-resume-trainer_no_lesson-monthly")).not.toBeInTheDocument();
   expect(card).not.toHaveTextContent(/pick a cycle|change plans/i);
@@ -809,7 +809,7 @@ describe("a paid Stripe plan in force", () => {
     expect(screen.queryByTestId("subscription-manage-stripe-btn")).not.toBeInTheDocument();
     expect(screen.getByTestId("subscription-resume-card")).toHaveTextContent("Your subscription payment is past due.");
     expect(screen.getByTestId("subscription-resume-words").textContent).toBe(
-      "Your trainer_no_lesson plan is Payment past due. A new checkout cannot be started while this plan is in force.");
+      "Your Trainer plan is Payment past due. A new checkout cannot be started while this plan is in force.");
     expect(screen.queryByTestId("subscription-resume-trainer_no_lesson-monthly")).not.toBeInTheDocument();
   });
 
