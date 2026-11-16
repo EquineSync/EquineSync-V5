@@ -527,13 +527,14 @@ def test_a_persons_own_plan_is_never_listed_as_a_barns(client, isolated_app_data
                                  "owner_user_id": buyer, "status": "active", "billing_provider": "stripe",
                                  "plan_tier_code": "individual_owner"})
     # The same person's plan on an older own-account row, whose id is not derived from theirs, and a plan whose
-    # account has no record at all: neither is a barn's.
+    # account has no record at all: neither is a barn's. These two are BARN plans (one bought before its barn
+    # existed sits on its buyer's own account), so their kind does not pass them over: only the account's record does.
     db.barns.insert_one({"id": "acct_legacy_own", "account_type": "individual_owner", "owner_user_id": buyer})
     for account in ("acct_legacy_own", "barn_with_no_record"):
         other = f"sub_{uuid.uuid4().hex[:10]}"
         db.subscriptions.insert_one({"id": other, "stripe_subscription_id": other, "barn_id": account,
                                      "owner_user_id": buyer, "status": "active", "billing_provider": "stripe",
-                                     "plan_tier_code": "individual_owner"})
+                                     "plan_tier_code": "starter_barn"})
     _delete(db, buyer)
     assert _support(client, db) == []
 
