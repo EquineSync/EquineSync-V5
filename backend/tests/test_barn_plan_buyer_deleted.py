@@ -575,7 +575,8 @@ def test_a_plan_that_expired_unpaid_is_ended_not_kept(client, isolated_app_datab
     """Stripe has two ended states: canceled and incomplete_expired (core.barn_plan.STAYS). The keep rule read only
     the first, so a deleted buyer's barn plan that expired unpaid was kept and the barn pointed at it; and the cancel
     helper read its expiry as a cancel that failed, so Stripe was asked to retry the event for good. It is ended:
-    stored with Stripe's own status, never pointed at, and not recorded as cancelled by us (we did not cancel it)."""
+    stored with Stripe's own status, never pointed at, and not recorded as cancelled by us (we did not cancel it).
+    Its Checkout was never paid, so no payment is marked for support either."""
     db = isolated_app_database
     _plan(db)
     barn_id = f"barn_{uuid.uuid4().hex[:8]}"
@@ -583,6 +584,7 @@ def test_a_plan_that_expired_unpaid_is_ended_not_kept(client, isolated_app_datab
     _delete(db, buyer)
     sid = _sub(stripe, status="incomplete")
     event = _paid_checkout(buyer, barn_id, sid)
+    event["data"]["object"]["payment_status"] = "unpaid"        # a plan that expires unpaid was never paid for
     if how.startswith("its cancel"):
         stripe.cancel_outcomes = ["raise"]                     # the barn has no record yet: ended, and Stripe fails
         assert client.post(WEBHOOK, json=event).status_code == 502
@@ -596,16 +598,19 @@ def test_a_plan_that_expired_unpaid_is_ended_not_kept(client, isolated_app_datab
     stripe.cancel_outcomes = ["raise"]                         # Stripe refuses to cancel what has already expired
     assert client.post(WEBHOOK, json=event).status_code == 200     # answered: nothing is left to retry
     row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
-    assert row["status"] == "incomplete_expired" and "owner_deleted_cancel_failed_at" not in row
+    assert row["status"] == "incomplete_expired"
+    assert not {"owner_deleted_cancel_failed_at", "owner_deleted_payment_at", "owner_deleted_amount_cents"} & set(row)
     assert (db.barns.find_one({"id": barn_id}) or {}).get("subscription_id") != sid
     assert db.audit_log.count_documents({"action": {"$in": [KEPT, ENDED]}, "resource_id": sid}) == 0
     assert _support(client, db) == []
 
 
-def test_a_plan_kept_after_an_unconfirmed_cancel_is_stored_whole(client, isolated_app_database, stripe):  # noqa: F811
+@pytest.mark.parametrize("carrier", ["checkout", "customer.subscription.created", "customer.subscription.updated"])
+def test_a_plan_kept_after_an_unconfirmed_cancel_is_stored_whole(client, isolated_app_database, stripe, carrier):  # noqa: F811
     """The failed cancel leaves a row holding only who, where and a status. When the retry keeps the plan (the barn's
     record exists by then) that row was all the barn's plan had: no cycle, period, price, plan or limits until some
-    later event, and the cycle never. It is completed from Stripe at the moment it is kept."""
+    later event, and the cycle never. It is completed from Stripe at the moment it is kept, and the barn is pointed
+    at it with its limits, whichever of the three events it is that Stripe retries."""
     db = isolated_app_database
     _plan(db)
     barn_id = f"barn_{uuid.uuid4().hex[:8]}"
@@ -613,10 +618,14 @@ def test_a_plan_kept_after_an_unconfirmed_cancel_is_stored_whole(client, isolate
     _delete(db, buyer)
     sid = _sub(stripe)
     now = int(time.time())
-    stripe.subs[sid].update(current_period_start=now - 3600, current_period_end=now + 30 * 86400,
-                            metadata={"billing_cycle": "monthly"})
+    period = {"current_period_start": now - 3600, "current_period_end": now + 30 * 86400}
+    stripe.subs[sid].update(**period, metadata={"billing_cycle": "monthly"})
     stripe.cancel_outcomes = ["raise"]
-    event = _paid_checkout(buyer, barn_id, sid)
+    if carrier == "checkout":
+        event = _paid_checkout(buyer, barn_id, sid)
+    else:
+        event = _subscription_event(carrier, buyer, barn_id, sid)
+        event["data"]["object"].update(period)                 # as Stripe's own event carries them
     assert client.post(WEBHOOK, json=event).status_code == 502
     half = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
     assert "current_period_end" not in half and "entitlements_snapshot" not in half       # what the failure left
@@ -628,28 +637,47 @@ def test_a_plan_kept_after_an_unconfirmed_cancel_is_stored_whole(client, isolate
     assert row["current_period_start"] == datetime.fromtimestamp(now - 3600, timezone.utc).isoformat()
     assert row["current_period_end"] == datetime.fromtimestamp(now + 30 * 86400, timezone.utc).isoformat()
     assert (row["cancel_at_period_end"], row["trial_end"], row["entitlements_snapshot"]) == (False, None, {"horses": 10})
+    assert not {"owner_deleted_cancel_failed_at", "owner_deleted_payment_at", "owner_deleted_amount_cents"} & set(row)
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, {"horses": 10})
 
 
-@pytest.mark.parametrize("pointed, moves", [("a living buyer's plan in force", False), ("a plan that has ended", True),
-                                            ("a plan whose own buyer is deleted too", True)])
+@pytest.mark.parametrize("pointed, moves", [
+    ("a living buyer's plan in force", False),
+    ("a living buyer's plan with no status stored", False),        # read as in force, as the alerts read it
+    ("support's comp, whose row names the departed buyer", False),  # a comp is protected for what it is
+    ("the barn's free row", True),                                  # a free row is no plan to protect
+    ("a plan that has ended", True),
+    ("a plan whose own buyer is deleted too", True)])
 def test_a_kept_plan_does_not_take_the_pointer_from_a_living_buyers_plan(
         client, isolated_app_database, stripe, pointed, moves):  # noqa: F811
     """A living manager bought the barn a plan while the departed buyer's Checkout was still open. That session is
-    then paid, and its plan is kept. It is stored, so both plans are in force and support is told; but the barn goes
-    on pointing at the living buyer's plan, with that plan's limits."""
+    then paid, and its plan is kept. It is stored and support is told; but the barn goes on pointing at the plan it
+    has, with that plan's limits. The same for a plan support comped, whoever its row names. A barn that is on the
+    free tier, or whose plan has ended or belongs to another departed buyer, takes the kept plan, as before."""
     db = isolated_app_database
     _plan(db)
     barn_id = _barn(db)
     buyer, _ = _member(db, barn_id, "barn_manager")
     other, _ = _member(db, barn_id, "barn_manager")
     theirs = _stored_barn_plan(db, barn_id, other)
-    db.barns.update_one({"id": barn_id}, {"$set": {"subscription_entitlements": {"horses": 25}}})
     if pointed == "a plan that has ended":
         db.subscriptions.update_one({"id": theirs}, {"$set": {"status": "canceled"}})
     elif pointed == "a plan whose own buyer is deleted too":
         _delete(db, other)
+    elif pointed == "a living buyer's plan with no status stored":
+        db.subscriptions.update_one({"id": theirs}, {"$unset": {"status": ""}})
+    elif pointed == "support's comp, whose row names the departed buyer":
+        db.subscriptions.delete_one({"id": theirs})
+        theirs = f"comp_{barn_id}"
+        db.subscriptions.insert_one({"id": theirs, "barn_id": barn_id, "owner_user_id": buyer, "status": "active",
+                                     "billing_provider": "comped", "plan_tier_code": "starter_barn"})
+    elif pointed == "the barn's free row":
+        db.subscriptions.delete_one({"id": theirs})
+        theirs = f"free_{barn_id}"                              # as routes/subscriptions.py finalises the free tier
+        db.subscriptions.insert_one({"id": theirs, "barn_id": barn_id, "owner_user_id": other, "status": "active",
+                                     "stripe_subscription_id": None, "plan_tier_code": "free", "amount_cents": 0})
+    db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": theirs, "subscription_entitlements": {"horses": 25}}})
     _delete(db, buyer)
     sid = _sub(stripe)
     assert client.post(WEBHOOK, json=_paid_checkout(buyer, barn_id, sid)).status_code == 200
@@ -682,7 +710,8 @@ def test_keeping_a_plan_is_audited_once(client, isolated_app_database, stripe): 
     [kept] = list(db.audit_log.find({"action": KEPT, "resource_id": sid}))
     assert (kept["barn_id"], kept["resource_type"], kept["outcome"]) == (barn_id, "subscription", "success")
     assert kept["metadata"] == {"owner_user_id": buyer, "plan_tier_code": "starter_barn", "stripe_cancel": False}
-    assert client.post(WEBHOOK, json=event).status_code == 200                                       # a replay
+    # Delivered again under a new event id (the same id is answered without running the handler at all).
+    assert client.post(WEBHOOK, json={**event, "id": f"evt_{uuid.uuid4().hex[:12]}"}).status_code == 200
     renewal = _subscription_event("customer.subscription.updated", buyer, barn_id, sid, created_ago=86400)
     assert client.post(WEBHOOK, json=renewal).status_code == 200
     assert db.audit_log.count_documents({"action": KEPT, "resource_id": sid}) == 1
