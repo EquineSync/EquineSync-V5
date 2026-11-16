@@ -79,11 +79,11 @@ async def record(db, *, provider_user_id: Optional[str], by_user_id: Optional[st
                                                {"$push": {FIELD: {"$each": [entry], "$slice": -HISTORY_LIMIT}}})
         except Exception:
             # The entry didn't land: free the marker so a later replay can finish it, then report the failure.
-            await db[RECORDS].delete_one({"_id": f"{provider['id']}:{grant_id}"})
+            await db[RECORDS].delete_one({"_id": key})
             raise
         if not getattr(pushed, "matched_count", 0):
             # Deleted in between: keep no marker either (account deletion removes the person's markers).
-            await db[RECORDS].delete_one({"_id": f"{provider['id']}:{grant_id}"})
+            await db[RECORDS].delete_one({"_id": key})
             return False
         return True
     except Exception:  # noqa: BLE001 - best effort: the share is saved

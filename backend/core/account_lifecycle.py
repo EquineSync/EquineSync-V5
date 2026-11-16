@@ -1153,6 +1153,10 @@ async def deletion_holds(db, user: Dict[str, Any], *, collections: Optional[Iter
             # Everything else by effect. The user row carries the home barn, so a hold on it is found here.
             for name, rows in ({only: targets[only]} if only else targets).items():
                 clauses = retention.hold_clauses(name, [hold])
+                if clauses and name == "provider_brought_in_records" and scope.get("record_id"):
+                    # A record there written before core/provider_brought_in stored its key as ``id`` has only
+                    # ``_id`` (#1525's rows, staging only): a hold naming that key covers it too, with nothing written.
+                    clauses = [*clauses, {"_id": scope["record_id"]}]
                 if clauses and await db[name].find_one({"$and": [rows, {"$or": clauses}]}, {"_id": 1}):
                     covering.append(hold)
                     break

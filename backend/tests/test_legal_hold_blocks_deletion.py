@@ -807,3 +807,24 @@ def test_a_hold_on_one_brought_in_record_keeps_it_until_it_is_lifted():
         await al.finish_removals_of_deleted_accounts(db)
         assert await db[pbi.RECORDS].count_documents({"provider_user_id": "vet-held"}) == 0
     run_db(check)
+
+
+def test_a_hold_on_an_older_brought_in_record_with_no_id_keeps_it_too():
+    """A record written before rows carried ``id`` (only ``_id``, as #1525 wrote them) is kept by a hold naming its
+    key, and nothing is written to it (CodeRabbit on #1536)."""
+    from core import provider_brought_in as pbi
+
+    async def check(db):
+        await db.users.insert_one(_deleted_account("vet-old"))
+        await db[pbi.RECORDS].insert_one({"_id": "vet-old:hlg_old", "provider_user_id": "vet-old",
+                                          "grant_id": "hlg_old", "via": "ledger_share"})
+        hold = await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                                scope={"collection": pbi.RECORDS, "record_id": "vet-old:hlg_old"},
+                                                placed_by=SUPPORT)
+        assert (await al.finish_removals_of_deleted_accounts(db))["held"] == 1
+        row = await db[pbi.RECORDS].find_one({"_id": "vet-old:hlg_old"})
+        assert row is not None and "id" not in row
+        await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
+        await al.finish_removals_of_deleted_accounts(db)
+        assert await db[pbi.RECORDS].count_documents({"provider_user_id": "vet-old"}) == 0
+    run_db(check)
