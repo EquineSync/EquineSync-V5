@@ -12,9 +12,8 @@ import math
 from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, Response
 
-from core import barn_scope, billing_access, invoice_aging, privileged_session
+from core import barn_scope, billing_access, invoice_aging
 from core.account_route_context import resolve_read_facility_barn_id
-from core.permissions import PLATFORM_ROLES
 from core.billing_projection import MAX_CENTS, enrich_invoices
 from core.trainer_billing_authority import program_bound
 
@@ -112,8 +111,8 @@ _NOT_AUTHORIZED_BILLING = {"status": "not_authorized", "currency": "USD", "outst
 
 
 async def _withheld_summary(db, barn_id: str, visibility: Dict[str, Any]) -> Dict[str, Any]:
-    """The summary for a role outside the barn's staff: every key kept for the screens, every barn-wide figure null
-    except the horse count when the policy shares it. Nothing else is read. Billing reads not authorized, as before."""
+    """The summary for a role outside the barn's staff: every key kept, every barn-wide figure null except the horse
+    count when the policy shares it. Nothing else is read. Billing reads not authorized, as before."""
     total = await db.horses.count_documents({"barn_id": barn_id}) if visibility.get("total_horses") else None
     return {
         "total_horses": total, "feed_pending": None, "feed_today_total": None, "meds_due": None, "meds_missed": None,
@@ -138,15 +137,13 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         today_end_iso = today_end.isoformat()
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
         # The lead's ruling (14 Nov 2026): the summary follows the barn's visibility policy, decided by the pulse's own
-        # rule. Staff read it as before; an owner-safe role (horse owner, parent, rider) reads the horse count only when
-        # the policy shares it, and any other role nothing barn-wide. A withheld figure is null (the screens show a
-        # dash), never a zero that reads as "none". A platform account on a privileged session reads it as before
-        # (whatever its own role, which is often horse_owner), as the pulse keeps a platform branch of its own.
+        # rule, by the person's role in this barn. The barn's staff read it as before; an owner-safe role (horse owner,
+        # parent, rider) reads the horse count only when the policy shares it, and any other role nothing barn-wide.
+        # There is no platform exception (the lead, on #1540): a platform account reads as its role here, and an assist
+        # read of a barn has its own route, with a stated reason and an audit entry (core/platform_assist).
+        # A withheld figure is null, not a zero; a screen whose role is out of date may still show it as 0.
         from routes import pulse
-        if user.get("platform_role") in PLATFORM_ROLES and privileged_session.ok(user):
-            visibility = {"scope": "staff"}
-        else:
-            visibility = await pulse.summary_visibility(db, barn_id, user.get("role"))
+        visibility = await pulse.summary_visibility(db, barn_id, user.get("role"))
         if visibility["scope"] != "staff":
             return await _withheld_summary(db, barn_id, visibility)
 

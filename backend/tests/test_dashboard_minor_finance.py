@@ -116,13 +116,15 @@ def test_nonmanagement_adults_do_not_gain_facility_financial_totals(role):
     assert result["total_horses"] == (2 if role in ("trainer", "groom") else None)
 
 
-def test_a_platform_account_on_a_privileged_session_reads_the_summary_whatever_its_own_role():
-    """The lead's ruling (14 Nov 2026) leaves platform reads as they were: a platform admin on a privileged session
-    reads the barn's figures even when their own role is horse_owner; without that session they read as that role."""
+@pytest.mark.parametrize("platform_role", ["super_admin", "platform_admin", "support_admin", "billing_admin",
+                                           "read_only_auditor"])
+def test_a_platform_account_reads_the_summary_as_its_role_in_the_barn_even_on_a_privileged_session(platform_role):
+    """The lead's ruling on #1540: there is no platform exception. "Staff unchanged" means the barn's staff roles, not
+    EquineSync's platform accounts: a platform account whose role in the barn is horse_owner reads the withheld body,
+    privileged session or not (an assist read has its own route, with a stated reason and an audit entry)."""
     from privileged_session_support import proven_verdict
-    privileged, _ = read_summary("horse_owner", "adult", platform_role="platform_admin",
-                                 _privileged_session=proven_verdict())
-    assert privileged["total_horses"] == 2 and privileged["feed_pending"] == 1
-    assert privileged["visibility"] == {"scope": "staff"}
-    plain, _ = read_summary("horse_owner", "adult", platform_role="platform_admin")
-    assert plain["total_horses"] is None and plain["feed_pending"] is None
+    for extra in ({"_privileged_session": proven_verdict()}, {}):
+        result, calls = read_summary("horse_owner", "adult", platform_role=platform_role, **extra)
+        assert result["total_horses"] is None and result["feed_pending"] is None and result["meds_due"] is None
+        assert result["visibility"] == {"scope": "owner_safe", "policy": "siloed", "total_horses": False}
+        assert not any(name in ("tasks", "injuries", "incidents", "invoices") for name, _, _ in calls)

@@ -14,6 +14,7 @@ from core.auth import create_token
 BARN = "summary-policy-barn"
 STAFF = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"]
 OWNER_SAFE = ["horse_owner", "parent", "rider"]
+OTHERS = ["service_provider", "veterinarian", "farrier"]   # roles the pulse doesn't name
 WITHHELD = ["feed_pending", "feed_today_total", "meds_due", "meds_missed", "stall_rest", "active_injuries",
             "pending_service_requests", "open_incidents", "lessons_today", "avg_wellness"]
 
@@ -23,7 +24,7 @@ def _seed(db, *, policy=None):
     today = now.date().isoformat()
     at = now.replace(hour=12, minute=0, second=0, microsecond=0).isoformat()
     db.barns.insert_one({"id": BARN, "status": "active"})
-    for role in STAFF + OWNER_SAFE + ["service_provider"]:
+    for role in STAFF + OWNER_SAFE + OTHERS:
         db.users.insert_one({"id": "u-" + role, "role": role, "barn_id": BARN, "account_status": "active",
                              "role_status": "active", "minor_status": "adult"})
         db.account_memberships.insert_one({"id": "m-" + role, "user_id": "u-" + role, "account_type": "facility",
@@ -69,7 +70,17 @@ def test_a_policy_that_shares_the_horse_count_shares_that_alone(client, isolated
     assert body["total_horses"] == 2
     for key in WITHHELD:
         assert body[key] is None, (role, key, body[key])
+    assert body["wellness_summary"] is None and body["billing_summary"]["status"] == "not_authorized"
     assert body["visibility"] == {"scope": "owner_safe", "policy": policy["mode"], "total_horses": True}
+
+
+@pytest.mark.parametrize("role", OWNER_SAFE)
+def test_a_custom_policy_that_keeps_the_horse_count_shares_nothing(client, isolated_app_database, role):
+    _seed(isolated_app_database, policy={"mode": "custom", "owner_safe_summary_counts": {"total_horses": False}})
+    body = _read(client, role).json()
+    for key in WITHHELD + ["total_horses"]:
+        assert body[key] is None, (role, key, body[key])
+    assert body["visibility"] == {"scope": "owner_safe", "policy": "custom", "total_horses": False}
 
 
 @pytest.mark.parametrize("role", STAFF)
@@ -82,10 +93,46 @@ def test_staff_read_the_summary_as_before(client, isolated_app_database, role):
     assert body["visibility"] == {"scope": "staff"}
 
 
-def test_a_role_outside_the_pulses_sets_reads_nothing_barn_wide_even_when_the_policy_shares(client, isolated_app_database):
-    """The pulse shows a role it doesn't name (a service provider) no horse count at all, whatever the policy."""
+@pytest.mark.parametrize("role", OTHERS)
+def test_a_role_outside_the_pulses_sets_reads_nothing_barn_wide_even_when_the_policy_shares(client, isolated_app_database,
+                                                                                         role):
+    """The pulse shows a role it doesn't name (a service provider, vet or farrier) no horse count, whatever the policy."""
     _seed(isolated_app_database, policy={"mode": "community"})
-    body = _read(client, "service_provider").json()
+    body = _read(client, role).json()
     for key in WITHHELD + ["total_horses"]:
         assert body[key] is None, key
     assert body["visibility"] == {"scope": "none", "policy": "community", "total_horses": False}
+
+
+OTHER_BARN = "summary-policy-home-barn"
+
+
+def _two_barns(db, *, home_role, other_role):
+    """A person at home in OTHER_BARN (three horses) with an active membership in BARN (two horses) under other_role."""
+    _seed(db)
+    db.barns.insert_one({"id": OTHER_BARN, "status": "active"})
+    db.horses.insert_many([{"id": f"home-{i}", "barn_id": OTHER_BARN, "status": "active"} for i in range(3)])
+    db.users.insert_one({"id": "u-two", "role": home_role, "barn_id": OTHER_BARN, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    db.account_memberships.insert_many([
+        {"id": "m-two-home", "user_id": "u-two", "account_type": "facility", "account_id": OTHER_BARN,
+         "barn_id": OTHER_BARN, "role": home_role, "membership_status": "active", "role_status": "active"},
+        {"id": "m-two-other", "user_id": "u-two", "account_type": "facility", "account_id": BARN, "barn_id": BARN,
+         "role": other_role, "membership_status": "active", "role_status": "active"}])
+    return {"Authorization": "Bearer " + create_token("u-two", home_role, OTHER_BARN), "X-Active-Barn": BARN}
+
+
+def test_a_home_trainer_switched_to_a_barn_where_they_are_an_owner_reads_as_an_owner(client, isolated_app_database):
+    """The lead's reviewer on #1540: the role that decides is the person's role in the active barn (core/active_barn)."""
+    headers = _two_barns(isolated_app_database, home_role="trainer", other_role="horse_owner")
+    body = client.get("/api/dashboard/summary", headers=headers).json()
+    for key in WITHHELD + ["total_horses"]:
+        assert body[key] is None, key
+    assert body["visibility"] == {"scope": "owner_safe", "policy": "siloed", "total_horses": False}
+
+
+def test_a_home_owner_switched_to_a_barn_where_they_train_reads_that_barns_figures(client, isolated_app_database):
+    headers = _two_barns(isolated_app_database, home_role="horse_owner", other_role="trainer")
+    body = client.get("/api/dashboard/summary", headers=headers).json()
+    assert body["visibility"] == {"scope": "staff"}
+    assert (body["total_horses"], body["active_injuries"], body["meds_due"]) == (2, 1, 1)   # BARN's, not the home barn's 3
