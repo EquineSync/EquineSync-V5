@@ -58,3 +58,19 @@ def test_a_transfer_that_changes_no_owner_records_none(client, isolated_app_data
     noted = _transfer(client, "pending")
     assert noted.status_code == 200, noted.text
     assert "from_owner_people" not in db.horse_transfers.find_one({"id": noted.json()["id"]}, {"_id": 0})
+
+
+def test_a_failed_lookup_never_stops_the_transfer_and_records_the_ids(client, isolated_app_database, monkeypatch):
+    """As the accept paths: the transfer completes, and the row keeps the owner ids as they stood."""
+    db = isolated_app_database
+    _world(db)
+    from core import leasee_grants
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("owners lookup unavailable")
+
+    monkeypatch.setattr(leasee_grants, "people_behind", down)
+    done = _transfer(client, "completed")
+    assert done.status_code == 200, done.text
+    row = db.horse_transfers.find_one({"id": done.json()["id"]}, {"_id": 0})
+    assert row["from_owner_people"] == [OWNER, "rec_co", "rec_nobody"]
