@@ -420,9 +420,13 @@ async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_
             continue
         from core import adulthood
         ended = ""
-        if change.get("to_adult"):
+        if change.get("to_adult") and guardian_id in (released or set()):
+            # Only a guardian whose link this correction's own step ended is told it did (the lead's reviewer on #1512:
+            # S2, with B1): a step that failed, or met a case another run holds or already finished, ended nobody's.
             ended = f" {name} is now recorded as 18 or over, so your guardian access ends as it does at 18"
             ended += (", unless you chose to continue for billing or horse care." if adulthood.enabled() else ".")
+        elif change.get("to_adult"):
+            ended = " Guardian access hasn't changed yet."
         if await send(row(guardian_id, f"{name}'s date of birth was corrected",
                           f"EquineSync support corrected the date of birth on {name}'s account to "
                           f"{change['birthdate']}.{ended} If this is wrong, contact {SUPPORT}."), True) is not None:

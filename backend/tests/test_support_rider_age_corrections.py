@@ -711,7 +711,9 @@ def test_a_failed_step_for_an_ageless_profile_keeps_the_words_cautious(monkeypat
         await db.riders.update_one({"id": "rider-1"}, {"$unset": {"birthdate": "", "minor_status": ""}})
         await db.student_profiles.update_one({"id": "stu-1"}, {"$unset": {"birthdate": ""}})
         resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
-        assert resp.status_code == 200 and resp.json()["linked_records_disagree"] == [], resp.text
+        # With its step failed, the ageless profile still has a standing guardian, so it still reads as a minor (B1(a)).
+        assert resp.status_code == 200 and resp.json()["linked_records_disagree"] == [
+            {"kind": "student_profile", "id": "stu-1", "minor_status": "minor_13_to_17"}], resp.text
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
         assert "ends as it does at 18" not in n["summary"] and "hasn't changed yet" in n["summary"], n["summary"]
@@ -815,4 +817,145 @@ def test_support_never_corrects_someone_it_is_about_to_guard_or_is(link):
         resp = await _call(db, caller, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
         assert resp.status_code == 403 and resp.json()["detail"].startswith("Another member of EquineSync support corrects")
         assert (await _row(db))["birthdate"] == _born(15)
+    run_db(check)
+
+
+# --- the lead's reviewer on 11a72da0 -----------------------------------------------------------------------------------
+
+async def _sibling(db, *, account_band=None, account_birthdate=None):
+    """The rider's own account kid-1 (no age, unless given) links a second profile stu-2 with no age of its own; par-2's
+    link stands on stu-2. The row's own profile stu-1 (15) has par-1."""
+    await _seed(db)
+    kid = {"id": "kid-1", "role": "rider", "barn_id": "barn-1", "full_name": "Sam Rider", "account_status": "active"}
+    if account_band:
+        kid["minor_status"] = account_band
+    if account_birthdate:
+        kid["birthdate"] = account_birthdate
+    await db.users.insert_many([kid, {"id": "par-2", "role": "parent", "barn_id": "barn-1", "full_name": "Second Parent",
+                                      "account_status": "active"}])
+    await db.student_profiles.insert_one({"id": "stu-2", "barn_id": "barn-1", "display_name": "Sam Rider",
+                                          "linked_user_id": "kid-1", "status": "lesson_ready"})
+    await db.guardian_links.insert_one({**_link("gl-2", "par-2"), "student_profile_id": "stu-2"})
+    await db.riders.update_one({"id": "rider-1"}, {"$set": {"user_id": "kid-1"}})
+
+
+def test_a_sibling_profile_of_unknown_age_with_a_standing_guardian_makes_the_step_wait(audit_rows):
+    """B1(a): before_for reads such a profile as 13 to 17, so the stricter-record check does too: the step waits, both
+    guardians keep their links, and nobody is told their access ends."""
+    async def check(db):
+        await _sibling(db)
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
+        for link in ("gl-1", "gl-2"):
+            assert (await db.guardian_links.find_one({"id": link}))["status"] == "active", link
+        for guardian in ("par-1", "par-2"):
+            [n] = await db.notifications.find({"user_id": guardian}, {"_id": 0}).to_list(5)
+            assert "ends as it does at 18" not in n["summary"], (guardian, n["summary"])
+    run_db(check)
+
+
+def test_only_a_guardian_the_step_released_is_told_their_access_ends(monkeypatch, audit_rows):
+    """B1(b): with the stricter-record check made to find nothing, the step runs on the row's own profile and releases
+    par-1 only. par-2, on the sibling profile, still stands, so they get the cautious words."""
+    async def nothing_stricter(db_, rider_after, new_status, **kw):
+        return []
+    monkeypatch.setattr(rider_ages, "records_that_disagree", nothing_stricter)
+
+    async def check(db):
+        await _sibling(db)
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and len(resp.json()["adulthood"]) == 1, resp.text
+        assert (await db.guardian_links.find_one({"id": "gl-2"}))["status"] == "active"
+        [one] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
+        [two] = await db.notifications.find({"user_id": "par-2"}, {"_id": 0}).to_list(5)
+        assert "so your guardian access ends as it does at 18" in one["summary"], one["summary"]
+        assert "ends as it does at 18" not in two["summary"] and "hasn't changed yet" in two["summary"], two["summary"]
+    run_db(check)
+
+
+async def _waiting(db):
+    """stu-1 corrected to 30 while the rider's account still says 15: the step waits and the profile is marked."""
+    await _seed(db)
+    await db.users.insert_one({"id": "kid-1", "role": "rider", "barn_id": "barn-1", "full_name": "Sam Rider",
+                               "birthdate": _born(15), "minor_status": "minor_13_to_17", "account_status": "active"})
+    await db.riders.update_one({"id": "rider-1"}, {"$set": {"user_id": "kid-1"}})
+    resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+    assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
+    prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
+    assert prof[rider_ages.WAITS_FIELD]["for_birthdate"] == _born(30), prof
+    return prof
+
+
+def test_the_waiting_mark_names_no_other_record(audit_rows):
+    """N2: barn management reads raw profile documents (GET /students), so the mark carries the rider row, when and the
+    date it waits for, never another record's id or band (those stay in the audit row)."""
+    from routes.student_guardians import _load_student_or_404
+
+    async def check(db):
+        await _waiting(db)
+        doc = await _load_student_or_404(db, {"id": "own-1", "role": "barn_owner", "barn_id": "barn-1"}, "stu-1")
+        assert set(doc[rider_ages.WAITS_FIELD]) == {"rider_id", "since", "for_birthdate"}
+        assert "kid-1" not in str(doc[rider_ages.WAITS_FIELD])
+        outcome = [meta for action, meta in audit_rows
+                   if action == rider_ages.SUPPORT_AUDIT_ACTION and meta.get("phase") == "outcome"]
+        assert [w["id"] for w in outcome[0]["adulthood_waits_for"]] == ["kid-1"]
+    run_db(check)
+
+
+def test_a_correction_back_to_a_minor_clears_the_waiting_mark(audit_rows):
+    """B2(b): support corrects the profile back to 15; the mark is removed in the same write."""
+    async def check(db):
+        await _waiting(db)
+        back = await _call(db, PA, "rider-1", {"birthdate": _born(15, days=10), "reason": REASON})
+        assert back.status_code == 200, back.text
+        prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
+        assert rider_ages.WAITS_FIELD not in prof and prof["birthdate"] == _born(15, days=10)
+    run_db(check)
+
+
+def test_with_adulthood_on_a_mark_for_another_date_is_dropped_and_the_case_opens(monkeypatch, audit_rows):
+    """B2(a): the sweep honours the mark only while the profile's date is the one it was set for."""
+    from core import adulthood
+
+    async def check(db):
+        await _waiting(db)
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"birthdate": _born(31)}})   # another date
+        monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
+        await adulthood.sweep(db)
+        prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
+        assert rider_ages.WAITS_FIELD not in prof
+        assert await adulthood.case_for(db, "stu-1") is not None
+    run_db(check)
+
+
+def test_with_adulthood_on_an_account_whose_own_date_is_past_18_stops_the_wait(monkeypatch, audit_rows):
+    """B2(c): the account keeps its stored 13 to 17 band, but its own readable date now says adult: it agrees."""
+    from core import adulthood
+
+    async def check(db):
+        await _waiting(db)
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(18, days=2)}})   # band left as stored
+        monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
+        await adulthood.sweep(db)
+        assert await adulthood.case_for(db, "stu-1") is not None
+    run_db(check)
+
+
+def test_an_unreadable_profile_date_waits_at_the_rows_band(audit_rows):
+    """S1: the profile's date can't be read and it stores no band, so its own band reads unknown. Kept as unknown beside
+    the adult date it would read adult at once; it keeps the row's minor band instead, so a guardian read ends no link."""
+    from routes.student_guardians import _load_student_or_404
+
+    async def check(db):
+        await _seed(db)
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"birthdate": "not-a-date"}})
+        await db.users.insert_one({"id": "kid-1", "role": "rider", "barn_id": "barn-1", "full_name": "Sam Rider",
+                                   "birthdate": _born(15), "minor_status": "minor_13_to_17", "account_status": "active"})
+        await db.riders.update_one({"id": "rider-1"}, {"$set": {"user_id": "kid-1"}})
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
+        prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
+        assert prof["minor_status"] == "minor_13_to_17", prof
+        await _load_student_or_404(db, {"id": "own-1", "role": "barn_owner", "barn_id": "barn-1"}, "stu-1")
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
     run_db(check)

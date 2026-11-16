@@ -123,7 +123,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 stricter = None
             if stricter is None or stricter:
                 waits_for = stricter if stricter is not None else "unread"
-                rider_ages.mark_waiting(change, rider_id, waits_for)
+                rider_ages.mark_waiting(change, rider_id)
         async with audit.required_action(
                 action=rider_ages.SUPPORT_AUDIT_ACTION, user=user, request=request, resource_type="rider",
                 resource_id=rider_id,

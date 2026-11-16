@@ -544,7 +544,9 @@ async def sweep(db, *, today: Optional[date] = None) -> Dict[str, int]:
             # changed yet" stays true (the lead's reviewer on #1512). Once it agrees, the mark goes and the case runs.
             from core import barn_age_corrections
             if profile.get(barn_age_corrections.WAITS_FIELD):
-                if await barn_age_corrections.still_waits(db, profile):
+                # Only while the profile's date is the one the mark was set for (the reviewer on #1512, B2): a later
+                # date drops the mark and the case runs.
+                if barn_age_corrections.mark_still_holds(profile) and await barn_age_corrections.still_waits(db, profile):
                     continue
                 await db[STUDENT_PROFILE_COLLECTION].update_one(
                     {"id": profile["id"]}, {"$unset": {barn_age_corrections.WAITS_FIELD: ""}})

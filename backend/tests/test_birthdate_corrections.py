@@ -602,3 +602,24 @@ def test_with_c47_on_a_withholding_read_that_fails_before_the_send_tells_nobody(
         held = [meta for action, meta in audit_rows if action == "account.birthdate_corrected.notice_held"]
         assert held and "could not be read" in held[0]["reason"]
     run_db(check)
+
+
+
+@pytest.mark.parametrize("row", [{"error": "RuntimeError"},
+                                 {"outcome": "already_completing", "adulthood_case_id": "adt_synthetic"}])
+def test_a_step_that_did_not_end_a_link_never_says_access_ends(on, monkeypatch, row):
+    """S2 (the lead's reviewer on 11a72da0): the step failed, or met a case another run holds or already finished.
+    Nobody's link ended in this correction, so no guardian is told it did."""
+    from core import birthdate_corrections as core_corrections
+
+    async def step(db_, target, **kw):
+        return [{"student_profile_id": "stu-1", **row}]
+    monkeypatch.setattr(core_corrections, "come_of_age", step)
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200, resp.text
+        [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
+        assert "ends as it does at 18" not in n["summary"], n["summary"]
+    run_db(check)
