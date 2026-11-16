@@ -18,6 +18,7 @@ const TONE = { pending: "warning", approved: "success", declined: "neutral", wit
 const STATUS = { pending: "Waiting for the barn", approved: "Approved", declined: "Declined", withdrawn: "Withdrawn" };
 const label = (v) => String(v || "").replace(/_/g, " ");
 
+const notReleased=receipt=>!(receipt.state==="rejected"&&receipt.rejection_code==="module_action_not_applied");
 export default function BarnAccess() {
   const navigate = useNavigate();
   const { user, refreshMe } = useAuth();
@@ -68,7 +69,8 @@ export default function BarnAccess() {
         subtitle={access.barn ? "This account belongs to this barn." : "Your account is on its own until you create a barn or join one. Nothing you enter is visible to anyone else in the meantime."} />
 
       <CareEditorStatus editor={editor} />
-      {creationReceipts.length>0 && <Card><h3>Facility creation activity</h3>{creationReceipts.map(receipt=><p key={receipt.request_id}>{receipt.state==="completed" ? "Creation confirmed. The original private input remains retained." : "Creation outcome is awaiting confirmation; do not create another facility."}</p>)}{access.barn&&creationReceipts.some(receipt=>receipt.state==="completed")&&<button type="button" className="btn-primary" onClick={()=>navigate(SETUP_ROUTE)}>Continue facility setup</button>}</Card>}
+      {/* A creation the server released (it says nothing was made) is not activity to wait on or to warn about. */}
+      {creationReceipts.filter(notReleased).length>0 && <Card><h3>Facility creation activity</h3>{creationReceipts.filter(notReleased).map(receipt=><p key={receipt.request_id}>{receipt.state==="completed" ? "Creation confirmed. The original private input remains retained." : "Creation outcome is awaiting confirmation; do not create another facility."}</p>)}{access.barn&&creationReceipts.some(receipt=>receipt.state==="completed")&&<button type="button" className="btn-primary" onClick={()=>navigate(SETUP_ROUTE)}>Continue facility setup</button>}</Card>}
       {access.can_create_barn && (
         <Card data-testid="barn-access-create"><CareEditorStatus editor={creation} />
           <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Building2 className="w-5 h-5 text-equine-lilac" /> Create my barn</h3>

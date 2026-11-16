@@ -608,8 +608,7 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
     chosen = normalize_plan_code(user.get("subscription_plan_code") or "")
     if (not subscription and (user.get("subscription_status") or "").strip().lower() == "pending_payment"
             and chosen in SUBSCRIBABLE_TIERS
-            and await db.subscriptions.count_documents({"barn_id": row["id"]}, limit=1) == 0
-            and await plans_moved_from(db, row["id"]) == 0):
+            and await plans_ever_had(db, row["id"]) == 0):
         # Chosen at sign-up and never paid for: no subscription has ever existed on this account, and none it paid
         # for has moved to a barn its owner created (the user row still reads "pending_payment" after that).
         awaiting = chosen
@@ -1116,7 +1115,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # created still counts, so there is no second trial. One read (plans_ever_had), asked again by both re-checks.
         prior_total = await plans_ever_had(db, barn["id"])
         # One paid Stripe plan in force, no second Checkout (PLAN_IN_FORCE; the cross-source rule above is the same
-        # rule for a store plan). Asked only of an account that has a subscription row, and before any Stripe call:
+        # rule for a store plan). Asked only of an account that has had a plan, and before any Stripe call:
         # nothing is created or expired for a refused request.
         if prior_total and await _stripe_plan_in_force(db, barn["id"]):
             raise HTTPException(409, dict(PLAN_IN_FORCE))

@@ -376,9 +376,13 @@ def test_startup_makes_the_indexes_the_count_is_answered_through(monkeypatch):
             [{"id": f"other_{n}", "barn_id": f"acct_{n}", "status": "active"} for n in range(60)]
             + [{"id": "mine_here", "barn_id": "acct_mine"},
                {"id": "mine_moved", "barn_id": "barn_mine", "moved_from_account_id": "acct_mine"}])
-        plan = await w.db.subscriptions.find(S.plans_ever_had_query("acct_mine")).explain()
+        plan = await w.db.command("explain", {"find": "subscriptions", "filter": S.plans_ever_had_query("acct_mine")},
+                                  verbosity="executionStats")
         assert "COLLSCAN" not in str(plan["queryPlanner"]["winningPlan"]), plan["queryPlanner"]["winningPlan"]
         assert plan["executionStats"]["totalDocsExamined"] == 2 == await S.plans_ever_had(w.db, "acct_mine")
+        # What the page is told before Checkout is decided by the same count.
+        import inspect
+        assert "await plans_ever_had(db, row[\"id\"]) == 0" in inspect.getsource(S._own_account_view)
     _scenario(check, monkeypatch)
 
 

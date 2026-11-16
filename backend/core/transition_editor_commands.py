@@ -120,11 +120,12 @@ def register_barn(router,db,get_current_user,namespace):
                                                   'subject_id':context.get('subject_id'),'target_id':(body or {}).get('target_id'),
                                                   'effect':'not_recorded'},bj.NOT_CREATED) from error
                 except HTTPException as error:
-                    # create_own_barn asks who may create a barn once more, as its last word, and refuses BEFORE its
-                    # first write (core/barn_joining.py). The check above already passed, so this is the answer having
-                    # changed after the claim. Raised as it is, it left the receipt pending for good. It is a witness
-                    # that nothing was made: the receipt is released with the refusal's own words, exactly as a
-                    # creation known not to have committed is (the lead's reviewer on #1539).
+                    # The callback asks who may create a barn twice more: the route first (routes/barn_joining.py
+                    # create_barn), then create_own_barn as its last word (core/barn_joining.py), each BEFORE any
+                    # write. The check before the claim already passed, so either refusal is the answer having changed
+                    # since. Raised as it is, it left the receipt pending for good. It is a witness that nothing was
+                    # made: the receipt is released with the refusal's own words, exactly as a creation known not to
+                    # have committed is (the lead's reviewer on #1539).
                     from core.editor_commands import KEPT_REFUSAL_CODES, ModuleActionNotApplied
                     detail=error.detail
                     if not (name=='barn_create' and action=='create' and error.status_code==403

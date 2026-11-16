@@ -186,3 +186,21 @@ test("an account refused as one that cannot create a barn is shown the note in p
   expect(screen.queryByTestId("barn-access-create")).toBeNull();
   mockCreate.mockReset();
 });
+
+// Independent review of the after-78 items: the page listed EVERY receipt that is not completed as "awaiting
+// confirmation; do not create another facility", a released one included (the server says nothing was made).
+test("a creation the server released is not listed as awaiting confirmation; a pending one still is", async () => {
+  const released = { request_id: "r-released", adapter: "care_editor_barn_create", action: "create", state: "rejected",
+    rejection_code: "module_action_not_applied", requires_source_review: true, message: "Nothing was saved." };
+  let receipts = [released];
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access" ? access() : { receipts } }));
+  const first = render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  expect(await screen.findByTestId("barn-access-create")).toBeInTheDocument();
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/barn-access/creation-receipts"));
+  expect(screen.queryByText(/awaiting confirmation/)).toBeNull();
+  expect(screen.queryByText("Facility creation activity")).toBeNull();
+  first.unmount();
+  receipts = [released, { request_id: "r-pending", adapter: "care_editor_barn_create", action: "create", state: "pending" }];
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  expect(await screen.findAllByText("Creation outcome is awaiting confirmation; do not create another facility.")).toHaveLength(1);
+});

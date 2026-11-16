@@ -126,3 +126,14 @@ test.each([['horse_owner_cannot_create_barn',1],['trainer_cannot_create_barn',1]
   expect(refused).toHaveBeenCalledTimes(times);
   expect(accepted).not.toHaveBeenCalled();
 });
+
+// After the claim the server releases the same refusal as a receipt saying nothing was made (it answers 200, not an
+// error): the page is told then too.
+test('the page is told when the server releases a create it claimed',async()=>{
+  api.post.mockImplementationOnce((path,body)=>Promise.resolve({data:{...notCreated(body.request_id),message:"A horse owner account can't create a barn."}}));
+  render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'Oak Hill'}});fireEvent.click(screen.getByText('Create'));
+  await screen.findByText("A horse owner account can't create a barn.");
+  expect(refused).toHaveBeenCalledTimes(1);
+  expect(accepted).not.toHaveBeenCalled();
+});
