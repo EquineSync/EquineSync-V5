@@ -188,6 +188,26 @@ class PayoutBackfillBody(BaseModel):
     limit: int = Field(100, ge=1, le=100)
 
 
+class PlanBuyerMoveBody(BaseModel):
+    """Make a named, current manager of the barn the buyer on record of the barn's plan (21g-a PR B)."""
+    manager_ref: str = Field(..., min_length=4, max_length=80)
+    reason: str = Field(..., min_length=10, max_length=500)
+
+
+PLAN_BUYER_NOT_DELETED = {
+    "code": "plan_buyer_not_deleted",
+    "message": "This is not a barn's plan in force whose buyer has deleted their account. Nothing was changed.",
+}
+PLAN_BUYER_NOT_A_MANAGER = {
+    "code": "plan_buyer_not_a_manager",
+    "message": "That person is not a current manager of this barn. Nothing was changed.",
+}
+PLAN_BUYER_CHANGED = {
+    "code": "plan_buyer_changed",
+    "message": "This plan's buyer changed while it was being moved. Nothing was changed: check it and try again.",
+}
+
+
 class WebhookEventNoteBody(BaseModel):
     """An audited operator note on a webhook event row (never a deletion)."""
     note: str
@@ -877,6 +897,54 @@ def build_router(*, db, get_current_user) -> APIRouter:
             metadata={"reason": f"operator resync of {kind} from Stripe", "kind": kind, "result": result},
         )
         return {"ok": True, "object": result, "action": entry}
+
+    @router.post("/admin/billing/subscriptions/by-ref/{admin_ref}/buyer")
+    async def move_plan_buyer(admin_ref: str, body: PlanBuyerMoveBody, request: Request,
+                              user=Depends(get_current_user)):
+        """Founder, 14 Nov 2026 ("21g Keep Barn Plan"); lead's ruling, 15 Nov 2026, point 4. A barn's plan whose
+        buyer has deleted their account stays with the barn and keeps billing; support is told by an alert that
+        ends only when the buyer on record is a living account. This is how support ends it: the buyer on the
+        row becomes a named, current manager of that barn. From then the plan's emails go to that manager, and
+        they, not a departed person, are who the app refuses to delete while the plan can charge.
+
+        Nothing is written at Stripe: the card on file and the customer's email there are changed by the manager
+        (Manage in Stripe) and by support in Stripe. Addressed by the portal's opaque references, never a raw id.
+        Refused for any plan the alert would not list, and for anyone who is not a current manager of that barn.
+        The write is conditional on the buyer it read, so two moves cannot both land."""
+        _require_platform_billing_authority(user)
+        from routes.admin_portal._helpers import _resolve_admin_ref
+        from routes import subscriptions as plans
+        sub = await db.subscriptions.find_one({"_id": _resolve_admin_ref("as", admin_ref)})
+        if not sub:
+            raise HTTPException(404, "Not found.")
+        if not await plans.barn_plan_buyer_is_deleted(db, sub):
+            raise HTTPException(409, dict(PLAN_BUYER_NOT_DELETED))
+        target = await db.users.find_one({"_id": _resolve_admin_ref("au", body.manager_ref)}, {"_id": 0, "id": 1})
+        managers = {m["id"] for m in await plans.living_managers_of(db, sub["barn_id"])}
+        if not target or target.get("id") not in managers:
+            raise HTTPException(409, dict(PLAN_BUYER_NOT_A_MANAGER))
+        previous, now = sub.get("owner_user_id"), _now_iso()
+        moved = await db.subscriptions.update_one(
+            {"_id": sub["_id"], "owner_user_id": previous},
+            {"$set": {"owner_user_id": target["id"], "buyer_moved_from": previous, "buyer_moved_at": now,
+                      "buyer_moved_by": user.get("id"), "updated_at": now},
+             "$unset": {"owner_deleted_at": ""}})
+        if not getattr(moved, "modified_count", 0):
+            raise HTTPException(409, dict(PLAN_BUYER_CHANGED))
+        entry = {
+            "id": f"billing_action_{uuid.uuid4().hex[:12]}", "action": "subscription.buyer_move", "tier": "platform",
+            "subscription_id": sub.get("id"), "barn_id": sub.get("barn_id"), "owner_user_id": target["id"],
+            "previous_owner_user_id": previous, "reason": body.reason,
+            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"), "created_at": now,
+        }
+        await db.billing_actions.insert_one(dict(entry))
+        await audit.record(
+            action="admin.billing.subscription.buyer_move", user=user, request=request, barn_id=sub.get("barn_id"),
+            resource_type="subscription", resource_id=sub.get("id"), outcome="success", status_code=200,
+            metadata={"previous_owner_user_id": previous, "owner_user_id": target["id"], "reason": body.reason,
+                      "stripe_write": False},
+        )
+        return {"ok": True, "admin_ref": admin_ref, "buyer_moved_at": now}
 
     @router.post("/admin/billing/webhook-events/{admin_ref}/note")
     async def note_webhook_event(admin_ref: str, body: WebhookEventNoteBody, request: Request,

@@ -310,6 +310,18 @@ def register(router, ctx) -> None:
         except Exception:
             recent_audit = []
 
+        # 21g-a: a barn's plan whose buyer has deleted their account keeps billing that person's card. The drawer
+        # says so and offers the barn's current managers, by opaque reference, to whoever may move the buyer
+        # (routes/admin_billing_actions.move_plan_buyer). None for every other plan.
+        buyer = None
+        from routes import subscriptions as plans
+        stored = await db.subscriptions.find_one({"_id": oid}, {"_id": 0})
+        if await plans.barn_plan_buyer_is_deleted(db, stored):
+            buyer = {"deleted": True,
+                     "managers": [{"manager_ref": _admin_ref("au", m["_id"]), "full_name": m["full_name"],
+                                   "email": m["email"], "role": m["role"]}
+                                  for m in await plans.living_managers_of(db, stored["barn_id"])]}
+
         # Mint outbound admin_ref + drop raw Stripe-shaped id.
         sub = _attach_admin_ref("as", sub)
 
@@ -323,4 +335,5 @@ def register(router, ctx) -> None:
             "subscription": sub,
             "facility": facility,
             "recent_activity": recent_audit,
+            "buyer": buyer,
         }

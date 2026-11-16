@@ -125,6 +125,8 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/payouts/backfill"),
     ("POST", "/api/admin/billing/resync"),
     ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"),
+    # 21g-a: the buyer on record of a barn's plan becomes a current manager of that barn; no Stripe write
+    ("POST", "/api/admin/billing/subscriptions/by-ref/{admin_ref}/buyer"),
     ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
     ("GET", "/api/admin/billing/provider-invoices"),
     ("GET", "/api/admin/billing/fee-tiers"),

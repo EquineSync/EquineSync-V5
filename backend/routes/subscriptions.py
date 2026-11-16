@@ -226,6 +226,35 @@ async def plan_buyer_is_deleted(db, row: Optional[dict]) -> bool:
     return bool(await db.users.find_one({"id": owner, "account_status": "deleted"}, {"_id": 1}))
 
 
+async def barn_plan_buyer_is_deleted(db, row: Optional[dict]) -> bool:
+    """Whether this row is one ``barn_plans_whose_buyer_is_deleted`` lists: a Stripe-billed paid plan in force, on
+    a barn's own record (not its buyer's own account), whose recorded buyer is a deleted account. The one question
+    support's move action and the admin drawer ask, so neither offers a move the alert would not have raised."""
+    if not await plan_buyer_is_deleted(db, row):
+        return False
+    account = row.get("barn_id")
+    if not isinstance(account, str) or not account \
+            or account == billing_workspace.personal_workspace_id({"id": row["owner_user_id"]}):
+        return False
+    barn = await db.barns.find_one({"id": account}, {"_id": 0, "id": 1, "billing_scope": 1, "account_type": 1})
+    return bool(barn) and not billing_workspace.is_personal_row(barn)
+
+
+async def living_managers_of(db, barn_id: Optional[str]) -> list:
+    """The current management accounts of a barn (home or by membership), by name: who support may make the buyer
+    of the barn's plan. A deleted, suspended or ended account is not current (core.barn_members.members)."""
+    from core.barn_members import members
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
+    here = await members(db, barn_id, BARN_MANAGEMENT_ROLES)
+    if not here:
+        return []
+    rows = await db.users.find({"id": {"$in": sorted(here)}},
+                               {"_id": 1, "id": 1, "full_name": 1, "email": 1}).to_list(None)
+    found = [{"_id": r["_id"], "id": r["id"], "full_name": r.get("full_name"), "email": r.get("email"),
+              "role": here[r["id"]]} for r in rows if r.get("id") in here]
+    return sorted(found, key=lambda m: (str(m.get("full_name") or ""), str(m["id"])))
+
+
 async def barn_plans_whose_buyer_is_deleted(db, *, limit: int = 500) -> list:
     """Barns whose Stripe-billed paid plan in force names, as its buyer, an account that has been deleted. The plan
     stays with the barn (founder, 14 Nov 2026: "21g Keep Barn Plan") and keeps billing the card that person entered;
