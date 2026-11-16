@@ -15,8 +15,8 @@ writes a run, and this job moves the records afterwards:
   read, journalled or shown. What 21k reads it only compares: the journal holds ids and changed fields, never text.
 - **An exact double ends, never moves** (21k, horse_merge_same_work): the merged profile's copy is cancelled or paused
   where it is, with ``duplicate_of``, journalled "ended" with the instances it cancelled, so ``restore_ended`` can
-  reopen them. The kept horse's copy gets one stamp, ``merge_double_checked_at`` (not journalled, as a keyed close's
-  holder isn't), so a change to it during the move is a write conflict. Anything short of exact moves as today, for
+  reopen them. The kept horse's copy gets a stamp, ``merge_double_checked_at`` with a fresh ``merge_lock`` (not journalled,
+  as a keyed close's holder isn't), so a change to it during the move is a write conflict. Anything short of exact moves as today, for
   the preview to list.
 - **A lesson is a booking on the kept horse.** It bumps that horse's fence like any other booking, so one made at the same
   moment conflicts and retries instead of landing beside it unseen.
@@ -339,7 +339,7 @@ async def _end_if_doubled(db, run: Dict[str, Any], collection: str, row: Dict[st
         # ending writes it): one paused since leaves this task where it is, for a person (CodeRabbit on #1531).
         held = await db.task_templates.update_one(
             {"id": kept_id, "barn_id": run["barn_id"], "active": {"$ne": False}},
-            {"$set": {"merge_double_checked_at": now.isoformat()}}, session=session)
+            {"$set": {"merge_double_checked_at": now.isoformat(), "merge_lock": uuid.uuid4().hex}}, session=session)
         if held.matched_count != 1:
             raise _Stays("the kept horse's own copy changed during the move")
         # Still the same work as the template this task was made from (a ration changed since makes it different work):
@@ -373,7 +373,7 @@ async def _end_if_doubled(db, run: Dict[str, Any], collection: str, row: Dict[st
     # finished) is a write conflict and the row is tried again, never ended against work that no longer runs (as a
     # keyed close writes its holder, registry "touch_held").
     live = {"active": {"$ne": False}} if collection == "task_templates" else {"status": "scheduled"}
-    held = await db[collection].update_one({"_id": kept["_id"], **live}, {"$set": {"merge_double_checked_at": now.isoformat()}},
+    held = await db[collection].update_one({"_id": kept["_id"], **live}, {"$set": {"merge_double_checked_at": now.isoformat(), "merge_lock": uuid.uuid4().hex}},
                                            session=session)
     if held.matched_count != 1:
         raise _Stays("the kept horse's own copy changed during the move")
@@ -454,10 +454,12 @@ async def restore_ended(db, merge_id: str) -> Dict[str, int]:
                     continue
                 if entry["collection"] == "tasks" and late_of:
                     # Written as read, just before the reopen, so a person pausing it meanwhile conflicts and this
-                    # tries again (as the ending writes the kept template; CodeRabbit on #1531).
+                    # tries again (as the ending writes the kept template; CodeRabbit on #1531). A fresh merge_lock on
+                    # each attempt: two late tasks of one template share `now`, and the same value twice is a no-op the
+                    # database lets pass without a conflict.
                     running = await db.task_templates.update_one(
                         {"id": late_of, "barn_id": entry["barn_id"], "active": {"$ne": False}, "duplicate_of": {"$exists": False}},
-                        {"$set": {"restore_checked_at": now.isoformat()}}, session=session)
+                        {"$set": {"restore_checked_at": now.isoformat(), "merge_lock": uuid.uuid4().hex}}, session=session)
                     if running.matched_count != 1:
                         counts[1] += 1
                         continue
