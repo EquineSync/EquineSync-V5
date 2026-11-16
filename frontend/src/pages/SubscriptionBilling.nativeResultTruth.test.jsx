@@ -75,7 +75,7 @@ test.each([{ outcome: "error" }, { outcome: "unknown" }, {}, null])("purchase un
   forbiddenCertainty();
   expect(presentStorePaywall).toHaveBeenCalledTimes(1);
   expect(waitForStoreSubscription).not.toHaveBeenCalled();
-  expect(screen.getByTestId('subscription-plan-tier')).toHaveTextContent('free');
+  expect(screen.getByTestId('subscription-plan-tier')).toHaveTextContent('Free');
 });
 
 test.each(["cancelled", "not_presented", "unavailable"])("preserves purchase %s behavior", async outcome => {
@@ -107,7 +107,7 @@ test.each(["purchased", "restored"])("store %s is not backend confirmation", asy
   presentStorePaywall.mockResolvedValue({ outcome }); const wait = deferred();
   waitForStoreSubscription.mockReturnValue(wait.promise); await start("purchase");
   expect(messages()).toMatch(/store reported/); expect(messages()).not.toMatch(/still pending/);
-  expect(screen.getByTestId('subscription-plan-tier')).toHaveTextContent('free');
+  expect(screen.getByTestId('subscription-plan-tier')).toHaveTextContent('Free');
   expect(waitForStoreSubscription).toHaveBeenCalledWith({ planCode: "starter_barn", isCurrent: expect.any(Function),
     requestConfig: { _expectedUser: "synthetic-adult", _expectedBarn: "synthetic-barn" } });
   await act(async () => wait.resolve(null));
@@ -119,17 +119,17 @@ test.each(["purchased", "restored"])("store %s is not backend confirmation", asy
 test.each([["synthetic-product"], "malformed-active-string", { length: 1 }].map(value => [value]))("restore truthy hint still needs backend: %j", async activeSubscriptions => {
   restoreStorePurchases.mockResolvedValue({ restored: true, activeSubscriptions });
   await start("restore"); expect(messages()).toMatch(/Restore requested/); expect(messages()).toMatch(/still pending/);
-  forbiddenCertainty(); expect(screen.getByTestId('subscription-plan-tier')).toHaveTextContent('free');
+  forbiddenCertainty(); expect(screen.getByTestId('subscription-plan-tier')).toHaveTextContent('Free');
   expect(waitForStoreSubscription).toHaveBeenCalledTimes(1);
 });
 
 test.each(["purchase", "restore"])("%s backend-confirmed reload governs displayed source", async kind => {
   presentStorePaywall.mockResolvedValue({ outcome: "purchased" }); restoreStorePurchases.mockResolvedValue({ restored: true });
   const wait = deferred(); waitForStoreSubscription.mockReturnValue(wait.promise); await start(kind);
-  expect(screen.getByTestId('subscription-plan-tier')).toHaveTextContent('free');
+  expect(screen.getByTestId('subscription-plan-tier')).toHaveTextContent('Free');
   mockSubscription = { plan_tier_code: "starter_barn", billing_provider: "apple", status: "active" };
   await act(async () => wait.resolve(mockSubscription));
-  expect(screen.getByTestId('subscription-plan-tier')).toHaveTextContent('starter_barn');
+  expect(screen.getByTestId('subscription-plan-tier')).toHaveTextContent('Starter');
   expect(screen.getByTestId('subscription-store-manage-btn')).toBeInTheDocument();
   expect(screen.queryByTestId('subscription-manage-stripe-btn')).not.toBeInTheDocument(); forbiddenCertainty();
 });
