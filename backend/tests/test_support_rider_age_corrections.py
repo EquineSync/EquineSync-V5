@@ -1208,3 +1208,46 @@ def test_the_steps_own_removal_of_the_mark_keeps_a_newer_one(monkeypatch, audit_
         assert [r.get("error") for r in rows] == [None], rows
         assert (await db.student_profiles.find_one({"id": "stu-1"}))[rider_ages.WAITS_FIELD] == newer
     run_db(check)
+
+
+
+def test_a_stricter_record_that_appears_before_the_step_makes_it_wait(monkeypatch, audit_rows):
+    """N1 (in round 5): the check before the write found nothing stricter, but a stricter record appears before the step
+    runs. The step reads again right before it, waits, and marks the profile, so the sweep waits too."""
+    real, calls = rider_ages.records_that_disagree, []
+
+    async def appears_later(db_, rider_after, new_status, **kw):
+        if kw.get("skip_profile_ids"):
+            calls.append(1)
+            if len(calls) == 1:
+                return []   # the check before the write
+            return [{"kind": "account", "id": "kid-1", "minor_status": "minor_13_to_17"}]
+        return await real(db_, rider_after, new_status, **kw)
+    monkeypatch.setattr(rider_ages, "records_that_disagree", appears_later)
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+        prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
+        assert prof[rider_ages.WAITS_FIELD]["for_birthdate"] == _born(30), prof
+    run_db(check)
+
+
+def test_with_adulthood_on_an_account_carrying_the_profile_id_is_read_by_the_wait_check(monkeypatch, audit_rows):
+    """N6 (in round 5): complete() lifts every account carrying the profile's id (adulthood.rider_user_ids), not only
+    those named on the row. The wait check reads them too: kid-2 carries stu-1, stores 13 to 17 with a date of 15, and
+    isn't named on the row, so the step waits rather than lift a 15-year-old's account to adult."""
+    monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
+
+    async def check(db):
+        await _seed(db)
+        await db.users.insert_one({"id": "kid-2", "role": "rider", "barn_id": "barn-1", "full_name": "Sam Rider",
+                                   "birthdate": _born(15), "minor_status": "minor_13_to_17", "account_status": "active",
+                                   "student_profile_id": "stu-1"})
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
+        assert (await db.users.find_one({"id": "kid-2"}))["minor_status"] == "minor_13_to_17"
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+    run_db(check)

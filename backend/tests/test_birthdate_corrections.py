@@ -623,3 +623,26 @@ def test_a_step_that_did_not_end_a_link_never_says_access_ends(on, monkeypatch, 
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
         assert "ends as it does at 18" not in n["summary"], n["summary"]
     run_db(check)
+
+
+
+def test_a_failed_second_guardian_read_on_the_account_route_still_tells_the_first(on, monkeypatch):
+    """N5 (in round 5): the account route's second guardian read (inside tell(), after the correction committed) fails.
+    That was a 500 after a committed correction; now the guardians read just after the write are told, as on the rider
+    route."""
+    from core import birthdate_corrections as core_corrections
+    real, reads = core_corrections.guardians_who_may_be_told, []
+
+    async def second_fails(db_, target):
+        reads.append(1)
+        if len(reads) > 1:
+            raise RuntimeError("synthetic second guardian read failure")
+        return await real(db_, target)
+    monkeypatch.setattr(core_corrections, "guardians_who_may_be_told", second_fails)
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
+        assert resp.status_code == 200, resp.text
+        assert {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)} == {"kid-1", "par-1"}
+    run_db(check)
