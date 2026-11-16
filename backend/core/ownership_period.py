@@ -9,8 +9,9 @@ ownership began with that change. Everything else reads as before; staff reads a
 The record: every owner-change path writes ``ownership_transfer_last_id`` and ``ownership_transfer_last_at`` on the
 horse in the same update as its owner fields (staged acceptance, core/horse_transfer_continuity.py; single-step
 acceptance, routes/horse_transfers.py; the management "completed" note, routes/horses.py). The transfer row it names
-says who owned the horse before: ``from_owner_people`` on a ``horse_transfer_requests`` row (both acceptances),
-``from_owner_id`` on a ``horse_transfers`` row (the management note; its people behind an owner record count too).
+says who owned the horse before: ``from_owner_people`` (and ``from_owner_user_id``) on a ``horse_transfer_requests``
+row (both acceptances); a ``horse_transfers`` row (the management note) carries only ``from_owner_id`` today, so it
+names nobody who continued (HLC is adding ``from_owner_people`` there; this reads it when present).
 
 - A reader named among those earlier owners did not begin owning with the change, so keeps their reads.
 - A horse with no stamp was never transferred: no fence.
@@ -21,7 +22,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -57,57 +58,92 @@ def written_before(row: Dict[str, Any], cut: Optional[str]) -> bool:
     return limit is None or written is None or written < limit
 
 
+TRANSFER_COLLECTIONS = ("horse_transfer_requests", "horse_transfers")
+
+
 async def _earlier_owners(db, transfer_id: Any) -> Optional[Set[str]]:
-    """Who owned the horse before the transfer that stamped it, or None when its row cannot be found."""
+    """The people the transfer that stamped the horse records as its owners before it (``from_owner_people``, and
+    ``from_owner_user_id`` where the row has one), or None when there is no such list. Every transfer ends with a sole
+    new owner, so this list is what tells a new owner who already owned the horse (a co-owner buying the other out)
+    from a buyer (lead with HLC, 16 Nov). A management "completed" row with only ``from_owner_id`` has no list, so it
+    proves nobody continued: fail closed (HLC is adding ``from_owner_people`` to that path)."""
     if not isinstance(transfer_id, str) or not transfer_id:
         return None
-    accepted = await db.horse_transfer_requests.find_one({"id": transfer_id}, {"_id": 0, "from_owner_people": 1})
-    if accepted is not None and isinstance(accepted.get("from_owner_people"), list):
-        return {p for p in accepted["from_owner_people"] if isinstance(p, str) and p}
-    note = await db.horse_transfers.find_one({"id": transfer_id}, {"_id": 0, "from_owner_id": 1})
-    if note is not None and isinstance(note.get("from_owner_id"), str) and note["from_owner_id"]:
-        from core.leasee_grants import people_behind
-        return {note["from_owner_id"], *(await people_behind(db, [note["from_owner_id"]]))}
+    for collection in TRANSFER_COLLECTIONS:
+        row = await db[collection].find_one({"id": transfer_id},
+                                            {"_id": 0, "from_owner_people": 1, "from_owner_user_id": 1})
+        if row is None:
+            continue
+        people = row.get("from_owner_people")
+        starter = row.get("from_owner_user_id")
+        if not isinstance(people, list) and not (isinstance(starter, str) and starter):
+            return None   # no list recorded at the transfer: nobody is shown to have continued
+        earlier = {p for p in (people if isinstance(people, list) else []) if isinstance(p, str) and p}
+        if isinstance(starter, str) and starter:
+            earlier.add(starter)
+        return earlier
     return None
 
 
-async def cut_for(db, reader_ids: Iterable[str], horse_id: Any,
-                  cache: Optional[Dict[str, Optional[str]]] = None) -> Optional[str]:
-    """The instant before which these readers (the reader, or the minor a guardian reads for) do not read the horse's
-    fenced-kind rows, or None for no fence."""
-    key = str(horse_id or "")
+OWNER_FIELDS = ("owner_id", "primary_owner_id", "secondary_owner_ids", "owner_user_id", "owner_user_ids")
+Cache = Dict[Tuple[str, FrozenSet[str]], Optional[str]]
+
+
+def _owners_now(horse: Dict[str, Any]) -> Set[str]:
+    out: Set[str] = set()
+    for field in OWNER_FIELDS:
+        value = horse.get(field)
+        out.update(v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str) and v)
+    return out
+
+
+async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[Cache] = None) -> Optional[str]:
+    """The instant before which these readers (a reader, or the minors a guardian's copy is for) do not read the
+    horse's fenced-kind rows, or None for no fence. Only an owner is fenced: a reader named on none of the horse's
+    owner fields (a lessee, FD-08) reads as before."""
+    readers = frozenset(r for r in reader_ids if isinstance(r, str) and r)
+    key = (str(horse_id or ""), readers)
     if cache is not None and key in cache:
         return cache[key]
-    readers = {r for r in reader_ids if isinstance(r, str) and r}
     try:
-        horse = await db.horses.find_one({"id": key},
-                                         {"_id": 0, "ownership_transfer_last_id": 1, "ownership_transfer_last_at": 1})
+        horse = await db.horses.find_one({"id": key[0]}, {"_id": 0, "ownership_transfer_last_id": 1,
+                                                          "ownership_transfer_last_at": 1, **{f: 1 for f in OWNER_FIELDS}})
         if horse is None:
             cut: Optional[str] = EVERY_ROW
-        elif not horse.get("ownership_transfer_last_at"):
+        elif not readers & _owners_now(horse) or not horse.get("ownership_transfer_last_at"):
             cut = None
         else:
             earlier = await _earlier_owners(db, horse.get("ownership_transfer_last_id"))
             cut = None if earlier is not None and readers & earlier else str(horse["ownership_transfer_last_at"])
     except Exception:  # noqa: BLE001 - fail closed (lead, 16 Nov): an unreadable record hides, never shows
-        logger.exception("ownership period unreadable for horse %s", key)
+        logger.exception("ownership period unreadable for horse %s", key[0])
         cut = EVERY_ROW
     if cache is not None:
         cache[key] = cut
     return cut
 
 
-async def owner_updates_readable(db, reader_ids: Iterable[str], rows: List[Dict[str, Any]],
-                                 cache: Optional[Dict[str, Optional[str]]] = None) -> List[Dict[str, Any]]:
-    """``rows`` (owner updates the reader may otherwise read) without the previous owner's fenced-kind rows."""
+async def owner_updates_readable(db, rows: List[Dict[str, Any]], *, reader_ids: Iterable[str],
+                                 guarded: Optional[Dict[str, List[Tuple[str, str]]]] = None,
+                                 cache: Optional[Cache] = None) -> List[Dict[str, Any]]:
+    """``rows`` (owner updates this reader may otherwise read) without the previous owner's fenced-kind rows. A row
+    on a horse in ``guarded`` (C47 row 13: horse id -> [(minor id, first name)]) is a guardian's copy, judged as the
+    minors it is for, never as the guardian."""
     readers = list(reader_ids)
     cache = {} if cache is None else cache
     out = []
     for row in rows:
-        if fenced_kind(row) and written_before(row, await cut_for(db, readers, row.get("horse_id"), cache)):
+        hid = row.get("horse_id")
+        who = [uid for uid, _name in guarded[hid]] if guarded and hid in guarded else readers
+        if fenced_kind(row) and written_before(row, await cut_for(db, who, hid, cache)):
             continue
         out.append(row)
     return out
+
+
+async def owner_update_readable(db, row: Dict[str, Any], *, reader_ids: Iterable[str],
+                                guarded: Optional[Dict[str, List[Tuple[str, str]]]] = None) -> bool:
+    return bool(await owner_updates_readable(db, [row], reader_ids=reader_ids, guarded=guarded))
 
 
 def _named_horses(row: Dict[str, Any]) -> List[str]:
@@ -121,10 +157,10 @@ def _named_horses(row: Dict[str, Any]) -> List[str]:
     return named
 
 
-async def legacy_media_readable(db, reader_ids: Iterable[str], rows: List[Dict[str, Any]],
-                                cache: Optional[Dict[str, Optional[str]]] = None) -> List[Dict[str, Any]]:
-    """Legacy owner media updates (every one is personal media) without those written before the reader's ownership
-    of any horse they name began. A row naming no horse is addressed to a person, and is not fenced here."""
+async def legacy_media_readable(db, rows: List[Dict[str, Any]], *, reader_ids: Iterable[str],
+                                cache: Optional[Cache] = None) -> List[Dict[str, Any]]:
+    """Legacy owner media updates (each one personal media) without those written before the reader's ownership of
+    any horse they name began. A row naming no horse is addressed to a person, and is not fenced here."""
     readers = list(reader_ids)
     cache = {} if cache is None else cache
     out = []
