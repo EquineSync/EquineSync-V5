@@ -48,6 +48,7 @@ def test_a_completed_management_transfer_records_the_people_behind_the_earlier_o
     assert done.status_code == 200, done.text
     row = db.horse_transfers.find_one({"id": done.json()["id"]}, {"_id": 0})
     assert row["from_owner_people"] == sorted([OWNER, CO_PERSON])   # an owner record is its people; no account, nobody
+    assert row["from_owner_id"] == OWNER   # the earlier owner, from the same read of the horse
     horse = db.horses.find_one({"id": "h_comet"}, {"_id": 0})
     assert horse["owner_id"] == "rec_new" and horse["ownership_transfer_last_id"] == row["id"]
 

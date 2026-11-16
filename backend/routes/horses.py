@@ -1260,7 +1260,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "id": new_id(),
             "horse_id": horse_id,
             "barn_id": user.get("barn_id") or "primary",
-            "from_owner_id": (await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0, "owner_id": 1}) or {}).get("owner_id"),
+            "from_owner_id": before.get("owner_id"),   # the same snapshot as from_owner_people below (CodeRabbit on #1548)
             "to_owner_id": to_owner_id,
             "reason": body.reason,
             "effective_date": body.effective_date,
