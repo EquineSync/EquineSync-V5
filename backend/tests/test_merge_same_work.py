@@ -13,6 +13,7 @@ The lead's rulings (15 Nov 2026), behind HLC_FEATURES=merge_moves_records:
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -734,10 +735,13 @@ def test_a_feed_horse_fenced_from_the_merger_hides_the_title(client, isolated_ap
     """The title names the horse it feeds: fenced from the person merging, it is not theirs to read (FD-27)."""
     db = isolated_app_database
     _seed(db)
-    db.task_templates.insert_many([_feed("kept", "h_main", "Comet"), {**_feed("dup", "h_dup", "comet"), "feed_horse_id": "h_other"}])
+    # Fed for Dasher (h_other), as feed_schedule names a feed template after the horse it feeds.
+    db.task_templates.insert_many([_feed("kept", "h_main", "Comet"),
+                                   {**_feed("dup", "h_dup", "Dasher"), "feed_horse_id": "h_other"}])
     db.horses.update_one({"id": "h_other"}, {"$set": {"removed_custodian_user_ids": ["k21_admin"]}})
-    shown = _preview(client)["same_work"]["check"]
-    assert [(p["why"], p["title"]) for p in shown] == [("shared", None)]
+    preview = _preview(client)
+    assert [(p["why"], p["title"]) for p in preview["same_work"]["check"]] == [("shared", None)]
+    assert "Dasher" not in json.dumps(preview)   # the fenced horse is named nowhere in the preview
 
 
 def test_a_late_task_stays_when_the_kept_template_changed_its_work_meanwhile(client, isolated_app_database, monkeypatch):
