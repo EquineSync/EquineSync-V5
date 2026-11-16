@@ -45,7 +45,7 @@ test("a manager whose barn's plan was set up by someone who has left is told so,
 test("without the server's mark nothing is said", async () => {
   api.get.mockImplementation(answers({ scope: "barn" }));
   render(view());
-  await screen.findByTestId("subscription-billing-page");
-  expect(await screen.findByText("Starter")).toBeInTheDocument();
+  // The barn's plan has been read (its plan-in-force sentence is on the page), and the other sentence is not.
+  expect(await screen.findByTestId("subscription-plan-in-force-note")).toBeInTheDocument();
   expect(screen.queryByTestId("subscription-plan-buyer-gone")).toBeNull();
 });
