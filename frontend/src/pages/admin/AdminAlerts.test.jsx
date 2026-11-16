@@ -68,6 +68,17 @@ test("two paid plans in force for one account are shown in words", async () => {
   expect(within(group).queryByText("two_paid_plans_in_force")).not.toBeInTheDocument();
 });
 
+// 21g-a: a barn's plan whose buyer's account is deleted keeps billing that person's card. Support reads the steps.
+test("a barn plan whose buyer has been deleted is shown in words, with the steps in order", async () => {
+  api.get.mockResolvedValue({ data: { items: [{ ...row("gone", "critical"), key: "barn_plan_buyer_deleted", count: 1 }] } });
+  render(<AdminAlerts />);
+  const group = await screen.findByTestId("admin-alerts-group-barn_plan_buyer_deleted");
+  expect(within(group).getByText(
+    "A barn's plan is still billing a card entered by a person whose account has been deleted. Nothing is cancelled automatically. In order: ask one of the barn's managers to replace the card through Manage in Stripe; change the barn customer's email at Stripe if it is the departed person's; then move the plan's buyer to a living manager. Critical means the barn has no manager left",
+  )).toBeInTheDocument();
+  expect(within(group).queryByText("barn_plan_buyer_deleted")).not.toBeInTheDocument();
+});
+
 // A Checkout that starts a trial charges nothing, so the alert never says the person "has paid" (#1477's review).
 test("a checkout with no plan confirmed is said to be completed, not paid", async () => {
   api.get.mockResolvedValue({ data: { items: [{ ...row("stuck", "critical"), key: "paid_checkout_not_confirmed" }] } });

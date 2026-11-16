@@ -236,10 +236,9 @@ def test_support_is_told_of_a_buyer_deleted_by_any_route_and_the_alert_ends_when
     # A plan that has ended is not listed, and nor is one that Stripe does not bill (a comp carries no Stripe id).
     db.subscriptions.update_one({"id": sid}, {"$set": {"status": "canceled"}})
     assert _support(client, db) == [] and "plan_buyer_gone" not in _me(client, headers)["account"]
-    db.subscriptions.update_one({"id": sid}, {"$set": {"status": "active", "billing_provider": "comped",
-                                                       "stripe_subscription_id": None}})
-    assert _support(client, db) == []
-    db.subscriptions.update_one({"id": sid}, {"$set": {"billing_provider": "stripe", "stripe_subscription_id": sid}})
+    db.subscriptions.update_one({"id": sid}, {"$set": {"status": "active", "billing_provider": "comped"}})
+    assert _support(client, db) == [] and "plan_buyer_gone" not in _me(client, headers)["account"]
+    db.subscriptions.update_one({"id": sid}, {"$set": {"billing_provider": "stripe"}})
     assert len(_support(client, db)) == 1
     # Once the plan's buyer is a living manager the alert ends by itself, and so does the page's sentence.
     db.subscriptions.update_one({"id": sid}, {"$set": {"owner_user_id": manager}})
@@ -259,5 +258,31 @@ def test_a_persons_own_plan_is_never_listed_as_a_barns(client, isolated_app_data
     db.subscriptions.insert_one({"id": sid, "stripe_subscription_id": sid, "barn_id": person["barn_id"],
                                  "owner_user_id": buyer, "status": "active", "billing_provider": "stripe",
                                  "plan_tier_code": "individual_owner"})
+    # The same person's plan on an older own-account row, whose id is not derived from theirs, and a plan whose
+    # account has no record at all: neither is a barn's.
+    db.barns.insert_one({"id": "acct_legacy_own", "account_type": "individual_owner", "owner_user_id": buyer})
+    for account in ("acct_legacy_own", "barn_with_no_record"):
+        other = f"sub_{uuid.uuid4().hex[:10]}"
+        db.subscriptions.insert_one({"id": other, "stripe_subscription_id": other, "barn_id": account,
+                                     "owner_user_id": buyer, "status": "active", "billing_provider": "stripe",
+                                     "plan_tier_code": "individual_owner"})
     _delete(db, buyer)
+    assert _support(client, db) == []
+
+
+def test_a_plan_on_a_persons_own_account_row_is_still_ended_whatever_its_id(client, isolated_app_database, stripe):  # noqa: F811
+    """An older own-account row carries an id that is not derived from the person's: the plan filed on it is still
+    theirs, not a barn's, and is ended with their account."""
+    db = isolated_app_database
+    _plan(db)
+    buyer = f"u_{uuid.uuid4().hex[:10]}"
+    db.users.insert_one({"id": buyer, "email": f"{buyer}@example.com", "full_name": "Owner", "role": "horse_owner",
+                         "workspace": "private", "minor_status": "adult", "barn_id": "acct_legacy_own"})
+    db.barns.insert_one({"id": "acct_legacy_own", "account_type": "individual_owner", "owner_user_id": buyer,
+                         "stripe_customer_id": "cus_barn"})
+    _delete(db, buyer)
+    sid = _sub(stripe)
+    assert client.post(WEBHOOK, json=_paid_checkout(buyer, "acct_legacy_own", sid)).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [sid]
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["status"] == "canceled"
     assert _support(client, db) == []
