@@ -838,7 +838,7 @@ async def _stored_on_a_barn(db, owner: dict, stripe_subscription_id: Optional[st
     from core import barn_plan
     if row is None:
         row = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0})
-    if not (row and (row.get("status") or "").strip().lower() != "canceled"
+    if not (row and (row.get("status") or "").strip().lower() not in barn_plan.STAYS
             and isinstance(row.get("barn_id"), str) and row["barn_id"]
             and row["barn_id"] != billing_workspace.personal_workspace_id(owner)
             and not row.get("owner_deleted_cancel_failed_at")
@@ -849,19 +849,25 @@ async def _stored_on_a_barn(db, owner: dict, stripe_subscription_id: Optional[st
 
 
 KEPT_AUDIT_ACTION = "billing.subscription_kept_owner_deleted"
-# In force for the question "may a kept plan take the barn's pointer": what the two-plans alert reads as in force.
-_IN_FORCE = frozenset({"active", "trialing", "past_due"})
+# In force for the question "may a kept plan take the barn's pointer": the statuses the plan alerts read as in force
+# (routes/subscriptions.TWO_PLANS_QUERY), a row with no status stored among them.
+_IN_FORCE = frozenset({"active", "trialing", "past_due", ""})
 
 
 async def _kept_plan_takes_pointer(db, owner: Optional[dict], barn_id: Optional[str],
                                    stripe_subscription_id: Optional[str]) -> bool:
     """Whether this plan may be made the plan its barn points at. A living buyer's plan (``owner`` is None: the
     handlers pass the DELETED owner or nothing): yes, as always. A KEPT plan, whose buyer's account is deleted,
-    takes the pointer only when the barn points at nothing, at this plan, at a plan that is not in force, or at a
-    plan whose own buyer is deleted too. It never takes it from a living buyer's plan in force: a manager who bought
-    the barn a plan while the departed buyer's Checkout was still open keeps the barn on their plan, with its limits.
-    The kept plan is still stored, so both are in force and the two-plans alert lists the barn (lead's review of
-    #1538, 16 Nov 2026)."""
+    never takes the pointer from a PAID plan the barn has in force:
+    - a Stripe plan in force whose own buyer is a living account (a manager who bought the barn a plan while the
+      departed buyer's Checkout was still open keeps the barn on their plan, with its limits);
+    - a comped, manual or store plan in force, whoever its row names: a comp's row names the barn's creator, not a
+      buyer, so it is judged by what it is (independent money review, 16 Nov 2026).
+    It does take it when the barn points at nothing, at this plan, at a plan that has ended, at a FREE row (the
+    free tier is no plan to protect: left pointed at, the barn would be billed for the kept plan and stay on free
+    limits), or at a Stripe plan whose own buyer is deleted too. The kept plan is stored either way and
+    ``barn_plan_buyer_deleted`` tells support; when both are Stripe plans the two-plans alert lists the barn too
+    (lead's review of #1538, 16 Nov 2026)."""
     if not owner:
         return True
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1}) or {}
@@ -869,9 +875,17 @@ async def _kept_plan_takes_pointer(db, owner: Optional[dict], barn_id: Optional[
     if not pointer or pointer == stripe_subscription_id:
         return True
     current = await db.subscriptions.find_one(
-        {"$or": [{"stripe_subscription_id": pointer}, {"id": pointer}]}, {"_id": 0, "status": 1, "owner_user_id": 1})
+        {"$or": [{"stripe_subscription_id": pointer}, {"id": pointer}]},
+        {"_id": 0, "status": 1, "owner_user_id": 1, "plan_tier_code": 1, "billing_provider": 1,
+         "stripe_subscription_id": 1, "stripe_customer_id": 1, "store": 1})
     if not current or (current.get("status") or "").strip().lower() not in _IN_FORCE:
         return True
+    from core import paywall_gate
+    from core.store_subscriptions import subscription_provider
+    if normalize_plan_code(current.get("plan_tier_code")) in paywall_gate.FREE_PLANS:
+        return True
+    if subscription_provider(current) != "stripe":
+        return False
     return bool(await _deleted_owner(db, current.get("owner_user_id")))
 
 
@@ -945,7 +959,8 @@ async def _keeps_barn_plan(db, owner: dict, barn_id: Optional[str],
             # limits, as the handlers store a plan they see whole (lead's review of #1538: S3).
             plan = await _resolve_plan_for_snapshot(db, tier)
             price = ((stripe_sub.get("items") or {}).get("data") or [{}])[0].get("price") or {}
-            whole = {"plan_id": (plan or {}).get("id") or tier, "stripe_price_id": price.get("id"),
+            whole = {"plan_id": (plan or {}).get("id") or tier, "plan_tier_code": tier,
+                     "stripe_price_id": price.get("id"),
                      "status": stripe_sub.get("status"),
                      "current_period_start": _period_bounds(stripe_sub)[0],
                      "current_period_end": _period_bounds(stripe_sub)[1],
@@ -961,6 +976,15 @@ async def _keeps_barn_plan(db, owner: dict, barn_id: Optional[str],
                 whole["pending_emails"] = []
             update["$set"] = whole
         await db.subscriptions.update_one({"stripe_subscription_id": stripe_subscription_id}, update)
+        if stripe_sub is not None and await _kept_plan_takes_pointer(db, owner, barn_id, stripe_subscription_id):
+            # And the barn is pointed at it here, with its limits: of the three handlers only two point a barn at a
+            # plan they find already stored, so a plan kept on a retried subscription.updated event would have left
+            # the barn billed and pointed at nothing (independent money review).
+            await db.barns.update_one(
+                {"id": barn_id},
+                {"$set": {"subscription_id": stripe_subscription_id,
+                          "subscription_entitlements": update["$set"]["entitlements_snapshot"],
+                          "subscription_updated_at": _now_iso()}})
     if keep:
         # Ending a deleted owner's plan is audited (billing.subscription_cancelled_owner_deleted); so is keeping one,
         # once, when it is first judged kept. A plan already stored on its barn returned above, so a renewal or a
