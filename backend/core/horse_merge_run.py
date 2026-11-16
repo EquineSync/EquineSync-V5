@@ -342,6 +342,16 @@ async def _end_if_doubled(db, run: Dict[str, Any], collection: str, row: Dict[st
             {"$set": {"merge_double_checked_at": now.isoformat()}}, session=session)
         if held.matched_count != 1:
             raise _Stays("the kept horse's own copy changed during the move")
+        # Still the same work as the template this task was made from (a ration changed since makes it different work):
+        # compared again here, as the template's own ending did (CodeRabbit on #1531).
+        templates = {t.get("id"): t for t in await db.task_templates.find(
+            {"id": {"$in": [row.get("template_id"), kept_id]}, "barn_id": run["barn_id"]},
+            same_work.projection("task_templates"), session=session).to_list(None)}
+        made_from, kept = templates.get(row.get("template_id")), templates.get(kept_id)
+        if not made_from or not kept or same_work.classify(
+                "task_templates", made_from, kept, zone=zone, barn_id=run["barn_id"],
+                source=run["source_horse_id"], target=run["target_horse_id"]) != "same":
+            raise _Stays("the kept horse's own copy changed during the move")
         written = await db.tasks.update_one(
             {"_id": row["_id"], "status": "scheduled"},
             {"$set": {"status": "cancelled", "cancel_reason": same_work.REASON, "duplicate_of": kept_id, "updated_at": now.isoformat()}},
@@ -434,12 +444,7 @@ async def restore_ended(db, merge_id: str) -> Dict[str, int]:
                 row = await db.tasks.find_one({"_id": entry["row_id"]}, {"_id": 0, "id": 1}, session=session)
                 before = next((c["before"] for c in entry["changes"] if c["path"] == "status"), "scheduled")
                 tasks = [((row or {}).get("id"), before)]
-                if entry.get("template_id"):   # a late task: only with its template there and running again
-                    template = await db.task_templates.find_one({"id": entry["template_id"], "barn_id": entry["barn_id"]},
-                                                                {"_id": 0, "active": 1, "duplicate_of": 1}, session=session)
-                    if not template or template.get("active") is False or "duplicate_of" in template:
-                        counts[1] += 1
-                        return
+                late_of = entry.get("template_id")   # a late task: reopened only with its template there and running
             for task_id, before in tasks:
                 row = await db.tasks.find_one({"id": task_id, "status": "cancelled", "cancel_reason": same_work.REASON, **as_left},
                                               {"_id": 1, "scheduled_at": 1}, session=session) if task_id else None
@@ -447,6 +452,15 @@ async def restore_ended(db, merge_id: str) -> Dict[str, int]:
                 if not row or (same_work._parse(row.get("scheduled_at")) or checked) <= checked:
                     counts[1] += 1
                     continue
+                if entry["collection"] == "tasks" and late_of:
+                    # Written as read, just before the reopen, so a person pausing it meanwhile conflicts and this
+                    # tries again (as the ending writes the kept template; CodeRabbit on #1531).
+                    running = await db.task_templates.update_one(
+                        {"id": late_of, "barn_id": entry["barn_id"], "active": {"$ne": False}, "duplicate_of": {"$exists": False}},
+                        {"$set": {"restore_checked_at": now.isoformat()}}, session=session)
+                    if running.matched_count != 1:
+                        counts[1] += 1
+                        continue
                 back = await db.tasks.update_one({"_id": row["_id"], "status": "cancelled", "cancel_reason": same_work.REASON},
                                                  {"$set": {"status": before, "updated_at": now.isoformat()},
                                                   "$unset": {"cancel_reason": "", "duplicate_of": ""}}, session=session)

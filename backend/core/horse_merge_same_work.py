@@ -210,7 +210,8 @@ def _visible(user: Optional[Dict[str, Any]], fenced: set, *rows: Dict[str, Any])
     from core import barn_scope
     if not user or not barn_scope.is_barn_staff(user):
         return False
-    return not any(set(row.get("linked_horse_ids") or []) & fenced for row in rows)
+    # Both references a row holds: a feed template's title names the horse it feeds (CodeRabbit on #1531).
+    return not any({*(row.get("linked_horse_ids") or []), row.get("feed_horse_id")} & fenced for row in rows)
 
 
 async def preview(db, *, barn_id: str, source: str, target: str, user: Optional[Dict[str, Any]], zone: Any) -> Dict[str, Any]:
