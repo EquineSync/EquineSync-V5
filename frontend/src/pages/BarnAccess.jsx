@@ -111,8 +111,12 @@ export default function BarnAccess() {
         </Card>
       )}
 
+      {access.cannot_create_barn_note && (
+        <Card className={access.can_request_to_join ? "mt-6" : ""} data-testid="barn-access-cannot-create"><p className="text-equine-inkMuted text-[14px]">{access.cannot_create_barn_note}</p></Card>
+      )}
+
       {!access.barn && !access.can_request_to_join && (
-        <Card className={access.can_create_barn ? "mt-6" : ""} data-testid="barn-access-invite-only"><p className="text-equine-inkMuted text-[14px]">{access.join_by_invitation_note || "This account joins a barn by the barn's own invitation. Ask the barn to invite you by email."}</p></Card>
+        <Card className={access.can_create_barn || access.cannot_create_barn_note ? "mt-6" : ""} data-testid="barn-access-invite-only"><p className="text-equine-inkMuted text-[14px]">{access.join_by_invitation_note || "This account joins a barn by the barn's own invitation. Ask the barn to invite you by email."}</p></Card>
       )}
 
       {access.requests.length > 0 && (

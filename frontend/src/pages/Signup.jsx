@@ -28,10 +28,6 @@ const ROLE_TO_PLAN = {
 };
 const LOCAL_FREE_TIERS = new Set(["free", "service_provider_free"]);
 
-// Lead's ruling, 10 Nov 2026: "free" is for owners a barn invites, never a self-serve horse owner's choice at sign-up.
-export const plansShownFor = (role, plans) => (role === "horse_owner"
-  ? (plans || []).filter((p) => p.contact_sales || !(LOCAL_FREE_TIERS.has(p.tier_code) || p.monthly_price_cents === 0))
-  : (plans || []));
 const PLAN_TIER_TO_ROLE = {
   free: "horse_owner",
   individual_owner: "horse_owner",
@@ -44,6 +40,18 @@ const PLAN_TIER_TO_ROLE = {
   trainer_no_lesson: "trainer",
   trainer_lesson_15: "trainer",
   trainer_lesson_50: "trainer",
+};
+
+// Lead's ruling, 10 Nov 2026: "free" is for owners a barn invites, never a self-serve horse owner's choice at sign-up.
+// Founder's 21m: an account the server asks to pay before access (payment_required on the account sign-up just made;
+// core/paywall_gate.py decides, the page keeps no list of gated roles) chooses among the paid plans of its own role,
+// which are the only ones the server lets it finalize. A custom contract is a barn's.
+export const plansShownFor = (role, plans, paymentRequired = false) => {
+  const paid = (plans || []).filter(
+    (p) => p.contact_sales || !(LOCAL_FREE_TIERS.has(p.tier_code) || p.monthly_price_cents === 0));
+  if (role === "horse_owner") return paid;
+  if (!paymentRequired) return plans || [];
+  return paid.filter((p) => (p.contact_sales ? role === "barn_owner" : PLAN_TIER_TO_ROLE[p.tier_code] === role));
 };
 
 const ROLE_OPTIONS = [
@@ -345,7 +353,9 @@ export default function Signup() {
   // created (the endpoint requires auth). Falls back to an empty array, which
   // hides the catalog UI and lets the user proceed on Free.
   const [plans, setPlans] = useState([]);
-  const shownPlans = plansShownFor(form.role, plans);
+  // What the server said of the account this page just created: it must pay before it reaches the product.
+  const [paymentRequired, setPaymentRequired] = useState(false);
+  const shownPlans = plansShownFor(form.role, plans, paymentRequired);
   const [err, setErr] = useState("");
   // Where someone else can act on a refusal, kept with the words it belongs to, so it never shows under another error.
   const [errNext, setErrNext] = useState(null);
@@ -447,6 +457,7 @@ export default function Signup() {
       }
       tokens.set({ token: data.token, refresh_token: data.refresh_token });
       setSession(data.user);
+      setPaymentRequired(data.user?.payment_required === true);
       return data;
     } catch (e) {
       setErr(describeSignupError(e?.response?.data?.detail));
@@ -1074,6 +1085,12 @@ export default function Signup() {
                 a provider who joined through an invite upgrades without one. Cancel from your account anytime — invited
                 owner portal access stays free.
               </p>
+              {paymentRequired && !nativeShell && !selectedPlanForTier?.contact_sales && (
+                <p className="text-white/80 text-[14px] -mt-5 mb-8" data-testid="signup-card-before-access">
+                  You will be asked for a card at checkout before you can use EquineSync. It is not charged until the
+                  14-day trial ends.
+                </p>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" data-testid="signup-plan-grid">
                 {plans.length === 0 && (
