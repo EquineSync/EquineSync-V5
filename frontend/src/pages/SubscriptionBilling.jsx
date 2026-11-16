@@ -51,13 +51,11 @@ import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
-  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, PLAN_BUYER_GONE_NOTE, SUPPORT_EMAIL,
+  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, PLAN_BUYER_GONE_NOTE, SUPPORT_EMAIL, NO_PLAN_NAME,
   SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
   isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
   CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
 } from "../lib/subscriptionBilling";
-// Its own line: backend tests read the import above as it is written.
-import { NO_PLAN_NAME } from "../lib/subscriptionBilling";
 
 // Gate 7: manual/free access tiers never go through Stripe. Mirrors the
 // backend's LOCAL_FREE_TIERS in routes/subscriptions.py.
