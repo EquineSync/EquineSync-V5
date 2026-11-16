@@ -490,9 +490,9 @@ def test_the_intent_keeps_the_old_age_and_whether_the_payer_was_unlinked(audit_r
 
 
 def test_a_guardian_withheld_or_whose_link_lapsed_during_the_correction_is_not_told(monkeypatch):
-    """CodeRabbit and the lead's review of #1512: the guardians are read just after the write, then checked again for
-    withholding before the notice. par-2's link lapses during the write, so the read leaves them out; a report about
-    par-1 opens after that read, so only the re-check leaves them out. Neither is told."""
+    """CodeRabbit and the lead's review of #1512: the guardians are read just after the write and again for the notice,
+    then checked once more for withholding before it is sent. par-2's link lapses during the write, so neither read
+    finds them; a report about par-1 opens after the second read, so only the re-check leaves them out. Neither is told."""
     real_apply, real_read = rider_ages.apply_support, rider_ages.guardians_for_rider
 
     async def lapses_meanwhile(db_, rider, change):
@@ -501,12 +501,12 @@ def test_a_guardian_withheld_or_whose_link_lapsed_during_the_correction_is_not_t
 
     reads = []
 
-    async def report_after_the_read(db_, after_row):   # the route's read just after the write (the notice reads again)
+    async def report_after_the_read(db_, after_row):   # the report opens after the notice's own (second) read
         read = await real_read(db_, after_row)
         reads.append(read)
-        if len(reads) > 1:
+        assert "par-1" in read   # par-1 was still told-able at both reads
+        if len(reads) == 1:
             return read
-        assert "par-1" in read   # par-1 was still told-able when read
         await db_.safeguarding_reports.insert_one({"id": "rep-1", "student_profile_id": "stu-1", "about_user_id": "par-1",
                                                    "guardian_notice_exception": True, "status": "open"})
         return read
@@ -520,7 +520,7 @@ def test_a_guardian_withheld_or_whose_link_lapsed_during_the_correction_is_not_t
         await db.guardian_links.insert_one(_link("gl-2", "par-2"))
         assert (await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})).status_code == 200
         assert await db.notifications.count_documents({}) == 0
-        assert len(reads) == 2 and reads[1] == []   # the notice's own read ran, and left par-1 out
+        assert len(reads) == 2   # both reads found par-1: the re-check alone left them out
     run_db(check)
 
 
@@ -694,6 +694,41 @@ def test_a_guardian_whose_link_ends_between_the_two_reads_is_not_told(monkeypatc
         await _seed(db)
         assert (await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})).status_code == 200
         assert len(reads) == 2 and await db.notifications.count_documents({"user_id": "par-1"}) == 0
+    run_db(check)
+
+
+def test_a_failed_step_for_an_ageless_profile_keeps_the_words_cautious(monkeypatch, audit_rows):
+    """The lead's reviewer (2): the row's profile holds no age, so the readers see no stricter record after the write.
+    If its coming-of-age step fails, nobody's access ended, so nobody is told it did; the outcome reads uncertain."""
+    from core import birthdate_corrections as core_corrections
+
+    async def fails(db_, profile_ids, **kw):
+        return [{"student_profile_id": pid, "error": "RuntimeError"} for pid in profile_ids]
+    monkeypatch.setattr(core_corrections, "come_of_age_profiles", fails)
+
+    async def check(db):
+        await _seed(db)
+        await db.riders.update_one({"id": "rider-1"}, {"$unset": {"birthdate": "", "minor_status": ""}})
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$unset": {"birthdate": ""}})
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and resp.json()["linked_records_disagree"] == [], resp.text
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+        [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
+        assert "ends as it does at 18" not in n["summary"] and "hasn't changed yet" in n["summary"], n["summary"]
+    run_db(check)
+
+
+def test_supports_first_recording_near_the_line_needs_the_note_when_a_linked_record_holds_a_date(audit_rows):
+    """The lead's review of #1512 (the blocker), on support's route: the row has no age and its profile stores 13 to 17
+    beside a date that says adult. That date sets no old boundary, but it is a date, so this is no undated first
+    recording: a first date a day from 18 is a change the barn may not make, and needs the written note."""
+    async def check(db):
+        await _seed(db)
+        await db.riders.update_one({"id": "rider-1"}, {"$unset": {"birthdate": "", "minor_status": ""}})
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"birthdate": _born(18, days=30),
+                                                                        "minor_status": "minor_13_to_17"}})
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(17, days=364), "reason": REASON})
+        assert (resp.status_code, resp.json()["detail"]) == (422, rider_ages.EVIDENCE_MISSING), resp.text
     run_db(check)
 
 

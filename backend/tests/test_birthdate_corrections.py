@@ -505,8 +505,8 @@ def test_an_unknown_age_moved_to_adult_needs_the_evidence_note(on):
 
 def test_a_guardian_withheld_or_whose_link_lapsed_during_the_correction_is_not_told(on, monkeypatch):
     """CodeRabbit and the lead's review of #1512, the account route: the guardians read just after the write, checked
-    again for withholding before the notice. par-3's link lapses during the write (the read leaves them out); a report
-    about par-1 opens after that read (only the re-check leaves them out). Neither is told."""
+    again for withholding before the notice. par-3's link lapses during the write (neither read finds them); a report
+    about par-1 opens after the second read (only the re-check leaves them out). Neither is told."""
     from core import birthdate_corrections as core_corrections
     real_apply, real_read = core_corrections.apply, core_corrections.guardians_who_may_be_told
 
@@ -516,12 +516,12 @@ def test_a_guardian_withheld_or_whose_link_lapsed_during_the_correction_is_not_t
 
     reads = []
 
-    async def report_after_the_read(db_, target):   # the route's read just after the write (tell() reads again later)
+    async def report_after_the_read(db_, target):   # the report opens after tell()'s own (second) read
         read = await real_read(db_, target)
         reads.append(read)
-        if len(reads) > 1:
+        assert "par-1" in read   # par-1 was still told-able at both reads
+        if len(reads) == 1:
             return read
-        assert "par-1" in read   # par-1 was still told-able when read
         await db_.safeguarding_reports.insert_one({"id": "rep-1", "student_profile_id": "stu-1", "about_user_id": "par-1",
                                                    "guardian_notice_exception": True, "status": "open"})
         return read
