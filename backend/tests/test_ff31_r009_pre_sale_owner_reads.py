@@ -210,3 +210,32 @@ def test_a_stamp_whose_transfer_row_is_missing_fences_the_current_owner(monkeypa
         assert await _ids(as_user, "sam") == {"u-pre-routine"}
         assert await _ids(as_user, "sam", "/api/owner-portal/media-updates") == set()
     _run(check, monkeypatch, staged=True)
+
+
+def test_a_co_owner_made_sole_owner_by_a_management_note_is_fenced(monkeypatch):
+    """Lead with HLC (16 Nov, rule c): a management "completed" row records only from_owner_id, no list of the owners
+    before it, so it proves nobody continued. Even a co-owner made sole owner through it is fenced (fail closed)."""
+    async def check(as_user, db):
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"secondary_owner_ids": ["sam"], "owner_user_ids": ["olive", "sam"]}})
+        assert await _ids(as_user, "sam") == {u["id"] for u in PRE_UPDATES}   # before: a co-owner reads it all
+        await _management_note(as_user, db, False)
+        note = await db.horse_transfers.find_one({}, {"_id": 0})
+        assert note["from_owner_id"] == "olive" and "from_owner_people" not in note
+        assert await _ids(as_user, "sam") == {"u-pre-routine"}
+    _run(check, monkeypatch, staged=False)
+
+
+def test_the_buyers_weekly_summary_leaves_out_the_sellers_notes(monkeypatch):
+    """core/ai_horse_week.sources reads the last seven days of owner-facing updates for the owner's summary."""
+    async def check(as_user, db):
+        from datetime import timedelta
+        from core import ai_horse_week
+        hours_ago = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        await db.owner_updates.insert_many([_update("u-week-billing", "billing", at=hours_ago),
+                                            _update("u-week-incident", "incident", at=hours_ago),
+                                            _update("u-week-routine", "routine", at=hours_ago)])
+        await _staged_or_single_step(as_user, db, True)
+        out = await ai_horse_week.sources(db, dict(USERS["sam"]), "h-1")
+        ids = {row["id"] for row in out["sources"] if row["kind"] == "owner_update"}
+        assert ids == {"update:u-week-routine"}
+    _run(check, monkeypatch, staged=True)
