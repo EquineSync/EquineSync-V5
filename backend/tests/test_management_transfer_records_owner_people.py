@@ -9,10 +9,20 @@ earlier owners' account ids reach nobody new. Real app and Mongo.
 """
 from __future__ import annotations
 
+import pytest
+
+from core import hlc_features
 from test_ff06_r002_identity_requests import BARN, OWNER, _admin, _seed
 
 URL = "/api/horses/h_comet/transfer"
 CO_PERSON = "fop_co_person"
+
+
+@pytest.fixture(autouse=True)
+def staged_transfers_off(monkeypatch):
+    """A "completed" management transfer is refused while staged_transfers is on (FF-07-R005), so these run with it off,
+    as production did until 16 Nov 2026 11:07:45Z and as earlier rows were written."""
+    monkeypatch.delenv(hlc_features.ENV_VAR, raising=False)
 
 
 def _world(db):
@@ -60,7 +70,7 @@ def test_a_transfer_that_changes_no_owner_records_none(client, isolated_app_data
     assert "from_owner_people" not in db.horse_transfers.find_one({"id": noted.json()["id"]}, {"_id": 0})
 
 
-def test_a_failed_lookup_never_stops_the_transfer_and_records_the_ids(client, isolated_app_database, monkeypatch):
+def test_a_failed_lookup_never_stops_the_transfer_and_records_the_ids(client, isolated_app_database, monkeypatch, caplog):
     """As the accept paths: the transfer completes, and the row keeps the owner ids as they stood."""
     db = isolated_app_database
     _world(db)
@@ -77,3 +87,4 @@ def test_a_failed_lookup_never_stops_the_transfer_and_records_the_ids(client, is
     assert done.status_code == 200, done.text
     row = db.horse_transfers.find_one({"id": done.json()["id"]}, {"_id": 0})
     assert row["from_owner_people"] == [OWNER, "rec_co", "rec_nobody"]
+    assert "management transfer owner lookup failed for h_comet" in caplog.text
