@@ -144,7 +144,10 @@ async def _no_sleep(*_a, **_k):
 
 def _buy(db, user=None, rider_id="rider-1", rail="card"):
     client, _ = _client(user or _owner(), db)
-    return client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": rider_id, "payment_rail": rail})
+    # What the shop sends: the expiry terms it showed for the package (none unless credit expiry is on).
+    seen = (db.trainer_packages.rows[0].get("credit_expiry") if db.trainer_packages.rows else None)
+    return client.post("/api/trainer-packages/tpkg-1/purchase",
+                       json={"rider_id": rider_id, "payment_rail": rail, "credit_expiry_seen": seen})
 
 
 def _rows(db):

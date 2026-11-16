@@ -33,8 +33,33 @@ test("buying for a rider starts the API checkout and follows its URL", async () 
   render(<TrainerPackagesShop />);
   await userEvent.selectOptions(await screen.findByTestId("trainer-package-rider"), "r1");
   await userEvent.click(screen.getByTestId("shop-package-buy-tpkg_1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/trainer-packages/tpkg_1/purchase", { rider_id: "r1", payment_rail: "card" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/trainer-packages/tpkg_1/purchase", { rider_id: "r1", payment_rail: "card", credit_expiry_seen: null }));
   await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("https://checkout.stripe.test/s/abc"));
+});
+
+test("the expiry terms the shop showed go with the purchase (FF-14-R006)", async () => {
+  const terms = { expires: true, expires_after_days: 90, at_expiry: "forfeit", refund_form: null, terms_version: 1 };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/trainer-packages" ? [{ ...pkg, credit_expiry: terms }]
+    : url === "/trainer-packages/buyable-riders" ? [{ id: "r1", full_name: "Riley Rider" }] : [] }));
+  api.post.mockResolvedValue({ data: { url: "https://checkout.stripe.test/s/abc" } });
+  render(<TrainerPackagesShop />);
+  expect(await screen.findByTestId("shop-package-terms-tpkg_1")).toHaveTextContent("Credits expire 90 days after they are issued.");
+  await userEvent.selectOptions(await screen.findByTestId("trainer-package-rider"), "r1");
+  await userEvent.click(screen.getByTestId("shop-package-buy-tpkg_1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/trainer-packages/tpkg_1/purchase", { rider_id: "r1", payment_rail: "card", credit_expiry_seen: terms }));
+});
+
+test("terms that changed since the shop loaded are refused and the packages load again", async () => {
+  const detail = "This package's terms changed since you opened it. Review them, then choose Buy again. Nothing was charged.";
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail } } });
+  render(<TrainerPackagesShop />);
+  await userEvent.selectOptions(await screen.findByTestId("trainer-package-rider"), "r1");
+  const loads = () => api.get.mock.calls.filter(([url]) => url === "/trainer-packages").length;
+  const before = loads();
+  await userEvent.click(screen.getByTestId("shop-package-buy-tpkg_1"));
+  expect(await screen.findByTestId("trainer-package-notice")).toHaveTextContent(detail);
+  await waitFor(() => expect(loads()).toBe(before + 1));
+  expect(window.location.assign).not.toHaveBeenCalled();
 });
 
 test("a refusal from the API is shown as returned and nothing navigates", async () => {

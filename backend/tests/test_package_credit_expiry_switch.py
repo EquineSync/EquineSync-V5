@@ -6,9 +6,13 @@ Design: package-credit-expiry-switch-design-2026-11-16.md (Training, shared note
 
 While the switch is off (``packages`` still on): no package takes or shows expiring terms, a
 purchase snapshots none, every credit is usable whatever its stored dates, and the sweep applies
-no expiry (owed notices for an expiry that already happened are still resent). A purchase made
-while the switch is on carries ``in_force`` in its terms; only such terms ever expire, so turning
-the switch on never reaches a purchase made while it was off (the lead's default; the founder rules).
+no expiry (owed notices for an expiry that already happened are still resent).
+
+Founder, 16 Nov 2026 (relayed by the lead at 22:03:06Z), on what switching it on reaches: "All
+expiring purchases". Every purchase whose snapshotted terms say its credits expire is in force
+while the switch is on, including credits whose date passed while it was off. That is fair
+because a purchase snapshots terms only while the switch is on, and checkout refuses expiring
+terms the buyer was not shown, so no buyer is held to terms they did not see.
 """
 from __future__ import annotations
 
@@ -26,7 +30,7 @@ from test_trainer_package_expiry import EXPIRED, NOW, _row, _scenario
 
 ON = "packages,credit_expiry"
 SHOWN = {**TERMS, "at_expiry": "forfeit", "refund_form": None, "terms_version": 1}
-MARKED = {**SHOWN, "in_force": True}
+CHANGED = "This package's terms changed since you opened it. Review them, then choose Buy again. Nothing was charged."
 
 
 def _switch(monkeypatch, value):
@@ -49,14 +53,14 @@ def test_without_both_tokens_packages_sell_but_expiring_terms_are_refused(monkey
     assert client.get("/api/trainer/packages/terms-options").json()["credit_expiry"]["available"] is False
 
 
-def test_with_both_tokens_expiring_terms_are_offered_and_stored_without_the_marker(monkeypatch):
+def test_with_both_tokens_expiring_terms_are_offered_and_stored(monkeypatch):
     _switch(monkeypatch, ON)
     client, db = _client(_trainer())
     assert client.get("/api/trainer/packages/terms-options").json()["credit_expiry"]["available"] is True
     made = create(client, credit_expiry=TERMS)
     assert made.status_code == 200, made.text
-    assert db.trainer_packages.rows[0]["credit_expiry"] == SHOWN  # the marker is a purchase's, never a package's
-    assert create(client, credit_expiry={**TERMS, "in_force": True}).status_code == 422  # nor can a client send it
+    assert db.trainer_packages.rows[0]["credit_expiry"] == SHOWN
+    assert create(client, credit_expiry={**TERMS, "in_force": True}).status_code == 422  # unknown keys are refused
 
 
 # ---------------------------------------------------------------- promising terms
@@ -72,7 +76,7 @@ def test_a_package_shows_its_stored_terms_only_while_expiry_is_on(monkeypatch, v
     assert db.trainer_packages.rows[0]["credit_expiry"] == SHOWN  # hidden, never rewritten
 
 
-def _buy(monkeypatch, db) -> Dict[str, Any]:
+def _checkout(monkeypatch, db, **body):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
     monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
     calls: List[Dict[str, Any]] = []
@@ -80,7 +84,12 @@ def _buy(monkeypatch, db) -> Dict[str, Any]:
     db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult",
                            "account_user_id": "owner-1"})
     db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
-    bought = _client(_owner(), db)[0].post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"})
+    response = _client(_owner(), db)[0].post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1", **body})
+    return response, calls
+
+
+def _buy(monkeypatch, db, **body) -> Dict[str, Any]:
+    bought, _calls = _checkout(monkeypatch, db, **body)
     assert bought.status_code == 200, bought.text
     purchase = db.trainer_package_purchases.rows[-1]
     event = {"type": "checkout.session.completed",
@@ -93,7 +102,7 @@ def test_a_purchase_made_while_off_never_expires_even_after_the_switch_goes_on(m
     _switch(monkeypatch, "packages")
     db = _FakeDB()
     db.trainer_packages.rows.append(_package_row(credit_expiry=SHOWN))
-    issued = _buy(monkeypatch, db)
+    issued = _buy(monkeypatch, db)  # the shop showed no terms, and none are kept
     assert issued["status"] == "active" and issued["lesson_credits_remaining"] == 10
     for absent in ("credit_expiry", "credit_expires_at", "credit_expiry_unreadable"):
         assert absent not in issued, absent
@@ -102,34 +111,60 @@ def test_a_purchase_made_while_off_never_expires_even_after_the_switch_goes_on(m
     assert not package_terms.in_force(issued) and package_terms.usable_for(issued, late.isoformat())
 
 
-def test_a_purchase_made_while_on_carries_the_marker_and_its_credits_expire_from_issue(monkeypatch):
+def test_a_purchase_made_while_on_keeps_the_terms_shown_and_its_credits_expire_from_issue(monkeypatch):
     _switch(monkeypatch, ON)
     db = _FakeDB()
     db.trainer_packages.rows.append(_package_row(credit_expiry=SHOWN))
-    issued = _buy(monkeypatch, db)
-    assert issued["credit_expiry"] == MARKED
+    issued = _buy(monkeypatch, db, credit_expiry_seen=SHOWN)
+    assert issued["credit_expiry"] == SHOWN  # as shown, nothing added
     issued_at = datetime.fromisoformat(issued["activated_at"])
     assert datetime.fromisoformat(issued["credit_expires_at"]) == issued_at + timedelta(days=90)
     assert package_terms.in_force(issued)
     assert not package_terms.usable_for(issued, (issued_at + timedelta(days=91)).isoformat())
 
 
-def test_activation_reads_the_marker_not_the_switch(monkeypatch):
+@pytest.mark.parametrize("seen", [None, {"expires": False}, {**SHOWN, "expires_after_days": 60},
+                                  {**SHOWN, "at_expiry": "refund", "refund_form": "cash"}, "90 days"])
+def test_checkout_refuses_expiring_terms_the_buyer_was_not_shown(monkeypatch, seen):
+    """Review finding (CodeRabbit, 16 Nov): a buyer whose shop loaded while expiry was off saw no terms; if expiry
+    came on before they paid, the purchase would hold them to terms they never saw."""
+    _switch(monkeypatch, ON)
+    db = _FakeDB()
+    db.trainer_packages.rows.append(_package_row(credit_expiry=SHOWN))
+    refused, calls = _checkout(monkeypatch, db, **({} if seen is None else {"credit_expiry_seen": seen}))
+    assert refused.status_code in (409, 422), refused.text
+    if refused.status_code == 409:
+        assert refused.json()["detail"] == CHANGED
+    assert not db.trainer_package_purchases.rows and not calls  # no purchase, no Checkout Session
+
+
+def test_terms_shown_from_an_older_listing_never_add_expiry_while_it_is_off(monkeypatch):
+    _switch(monkeypatch, "packages")
+    db = _FakeDB()
+    db.trainer_packages.rows.append(_package_row(credit_expiry=SHOWN))
+    issued = _buy(monkeypatch, db, credit_expiry_seen=SHOWN)  # an older listing showed them; none apply now
+    assert "credit_expiry" not in issued and "credit_expires_at" not in issued
+
+
+def test_activation_reads_the_terms_not_the_switch(monkeypatch):
     """Bought while on, paid (bank transfer, say) after it went off: the date is still set, and inert while off."""
     monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
     _switch(monkeypatch, "packages")
     db = _FakeDB()
-    for pid, terms in (("tpp-marked", MARKED), ("tpp-legacy", SHOWN), ("tpp-broken", {"expires": True, "in_force": True})):
+    for pid, terms in (("tpp-terms", SHOWN), ("tpp-broken", {"expires": True}), ("tpp-never", None)):
         db.trainer_package_purchases.rows.append({"id": pid, "status": "pending", "lesson_credits_total": 4,
                                                   "lesson_credits_remaining": 0, "trainer_user_id": "trainer-1",
-                                                  "rider_id": "rider-1", "credit_expiry": terms})
+                                                  "rider_id": "rider-1", **({"credit_expiry": terms} if terms else {})})
         event = {"type": "checkout.session.completed",
                  "data": {"object": {"metadata": {"trainer_package_purchase_id": pid}, "payment_intent": "pi_" + pid}}}
         assert _webhook_client(db).post("/api/webhook/stripe-trainer-packages", json={"id": "evt_" + pid, **event}).status_code == 200
-    marked, legacy, broken = db.trainer_package_purchases.rows
-    assert marked["credit_expires_at"] and package_terms.usable_for(marked, (NOW + timedelta(days=400)).isoformat())
-    assert "credit_expires_at" not in legacy and "credit_expiry_unreadable" not in legacy
+    dated, broken, never = db.trainer_package_purchases.rows
+    late = (datetime.fromisoformat(dated["credit_expires_at"]) + timedelta(days=1)).isoformat()
+    assert package_terms.usable_for(dated, late)  # off: the date does nothing
+    _switch(monkeypatch, ON)
+    assert not package_terms.usable_for(dated, late)  # on: it does
     assert broken["credit_expiry_unreadable"] is True
+    assert "credit_expires_at" not in never and "credit_expiry_unreadable" not in never
 
 
 # ---------------------------------------------------------------- spending
@@ -140,14 +175,14 @@ def _purchase(terms, *, ends=EXPIRED, **extra):
 
 
 @pytest.mark.parametrize("value,terms,extra,usable", [
-    (ON, MARKED, {}, False),                                   # in force and expired
-    ("packages", MARKED, {}, True),                            # switch off: nothing expires
-    ("credit_expiry", MARKED, {}, True),                       # needs packages too
-    (ON, SHOWN, {}, True),                                     # bought before the marker existed
-    (ON, {**SHOWN, "in_force": "yes"}, {}, True),              # only a true marker counts
-    (ON, {**MARKED, "expires": False}, {}, True),
-    (ON, SHOWN, {"credit_expiry_unreadable": True}, True),     # unreadable, but never in force
-    (ON, MARKED, {"credit_expiry_unreadable": True, "credit_expires_at": None}, False),  # in force: fail closed
+    (ON, SHOWN, {}, False),                                    # expiring terms, switch on: past its date
+    ("packages", SHOWN, {}, True),                             # switch off: nothing expires
+    ("credit_expiry", SHOWN, {}, True),                        # needs packages too
+    (ON, {**SHOWN, "expires": False}, {}, True),
+    (ON, {**SHOWN, "expires": "yes"}, {}, True),               # only expires true counts
+    (ON, None, {}, True),                                      # no terms at all
+    (ON, SHOWN, {"credit_expiry_unreadable": True, "credit_expires_at": None}, False),  # on: fail closed
+    ("packages", SHOWN, {"credit_expiry_unreadable": True, "credit_expires_at": None}, True),
 ])
 def test_only_terms_in_force_stop_a_credit_covering_a_lesson(monkeypatch, value, terms, extra, usable):
     _switch(monkeypatch, value)
@@ -155,28 +190,26 @@ def test_only_terms_in_force_stop_a_credit_covering_a_lesson(monkeypatch, value,
     assert package_terms.usable_for(purchase, NOW.isoformat()) is usable
 
 
-def test_the_credit_chosen_first_ignores_dates_that_are_not_in_force(monkeypatch):
-    _switch(monkeypatch, ON)
+def test_the_credit_chosen_first_reads_dates_only_while_expiry_is_on(monkeypatch):
     soon = (NOW + timedelta(days=1)).isoformat()
-    legacy, marked = _purchase(SHOWN, ends=soon), _purchase(MARKED, ends=soon)
+    dated = _purchase(SHOWN, ends=soon)
     never = {"id": "tpp-n", "status": "active", "activated_at": "2026-10-01T00:00:00+00:00"}
-    assert package_terms.selection_key(legacy) == package_terms.selection_key(never)
-    assert package_terms.selection_key(marked) < package_terms.selection_key(never)
+    _switch(monkeypatch, ON)
+    assert package_terms.selection_key(dated) < package_terms.selection_key(never)
     _switch(monkeypatch, "packages")
-    assert package_terms.selection_key(marked) == package_terms.selection_key(never)
+    assert package_terms.selection_key(dated) == package_terms.selection_key(never)
 
 
 # ---------------------------------------------------------------- showing purchases
 
 def _rows():
     return [
-        {**_purchase(SHOWN), "id": "tpp-legacy", "credit_expiry_unreadable": True},
-        {**_purchase(MARKED), "id": "tpp-marked"},
+        {**_purchase(SHOWN), "id": "tpp-dated", "credit_expiry_unreadable": True},
         {**_purchase(SHOWN), "id": "tpp-applied", "expiry_applied_key": "1:" + EXPIRED},  # an expiry already acted on
     ]
 
 
-@pytest.mark.parametrize("value,kept", [(ON, {"tpp-marked", "tpp-applied"}), ("packages", {"tpp-applied"})])
+@pytest.mark.parametrize("value,kept", [(ON, {"tpp-dated", "tpp-applied"}), ("packages", {"tpp-applied"})])
 def test_purchase_lists_show_only_expiry_that_is_in_force_or_already_applied(monkeypatch, value, kept):
     _switch(monkeypatch, value)
     db = _FakeDB()
@@ -185,7 +218,7 @@ def test_purchase_lists_show_only_expiry_that_is_in_force_or_already_applied(mon
                                                   "barn_id": "barn-1", "created_at": "2026-11-16T00:00:00+00:00"})
     for user, path in ((_trainer(), "/api/trainer/package-purchases"), (_owner(), "/api/trainer-package-purchases")):
         listed = {row["id"]: row for row in _client(user, db)[0].get(path).json()}
-        assert set(listed) == {"tpp-legacy", "tpp-marked", "tpp-applied"}, path
+        assert set(listed) == {"tpp-dated", "tpp-applied"}, path
         for pid, row in listed.items():
             fields = {"credit_expiry", "credit_expires_at", "credit_expiry_unreadable"} & set(row)
             assert bool(fields) is (pid in kept), (path, pid, fields)
@@ -194,14 +227,16 @@ def test_purchase_lists_show_only_expiry_that_is_in_force_or_already_applied(mon
 
 # ---------------------------------------------------------------- the sweep and apply_expiry (real Mongo)
 
-def _expired(pid, terms, **extra):
+def _expired(pid, *, no_terms=False, **extra):
+    """Finance's purchase fixture (expiring terms, past their date), or one whose credits never expire."""
     from test_trainer_package_expiry import _purchase as finance_purchase
     row = finance_purchase(pid, **extra)
-    row["credit_expiry"] = terms
+    if no_terms:
+        row["credit_expiry"] = None
     return row
 
 
-def test_the_sweep_applies_no_expiry_while_off_but_still_resends_owed_notices(_require_mongo, monkeypatch):
+def test_the_sweep_selects_expiries_only_while_on_but_always_resends_owed_notices(_require_mongo, monkeypatch):
     from core import package_expiry_sweep as S
     from core import trainer_package_expiry as X
     seen: List[str] = []
@@ -214,12 +249,13 @@ def test_the_sweep_applies_no_expiry_while_off_but_still_resends_owed_notices(_r
 
     async def run(db):
         await db.trainer_package_purchases.insert_many([
-            _expired("tpp_marked", MARKED),
-            _expired("tpp_legacy", SHOWN),
-            {**_expired("tpp_legacy_broken", SHOWN), "credit_expires_at": None, "credit_expiry_unreadable": True},
-            {**_expired("tpp_legacy_nodate", SHOWN), "credit_expires_at": None},
-            {**_expired("tpp_notice", MARKED), "status": "refunded", "expiry_notice_pending": True},
-            {**_expired("tpp_owed", SHOWN), "status": "refunded", "account_credit_notices_owed": ["ace_1"]},
+            _expired("tpp_expired"),
+            {**_expired("tpp_broken"), "credit_expires_at": None, "credit_expiry_unreadable": True},
+            {**_expired("tpp_nodate"), "credit_expires_at": None},
+            _expired("tpp_future", expires_at=(NOW + timedelta(days=1)).isoformat()),
+            _expired("tpp_never", no_terms=True, credit_expires_at=None),
+            {**_expired("tpp_notice"), "status": "refunded", "expiry_notice_pending": True},
+            {**_expired("tpp_owed"), "status": "refunded", "account_credit_notices_owed": ["ace_1"]},
         ])
         _switch(monkeypatch, "packages")
         await S.sweep(db, now=NOW)
@@ -227,40 +263,61 @@ def test_the_sweep_applies_no_expiry_while_off_but_still_resends_owed_notices(_r
         seen.clear()
         _switch(monkeypatch, ON)
         await S.sweep(db, now=NOW)
-        assert sorted(seen) == ["tpp_marked", "tpp_notice", "tpp_owed"]
+        assert sorted(seen) == ["tpp_broken", "tpp_expired", "tpp_nodate", "tpp_notice", "tpp_owed"]
         seen.clear()
         _switch(monkeypatch, "credit_expiry")  # not without packages
         assert await S.sweep(db, now=NOW) == {} and seen == []
     _scenario(run)
 
 
-def test_apply_expiry_moves_nothing_for_terms_not_in_force(_require_mongo, monkeypatch):
+def test_switching_on_takes_every_expiring_purchase_even_a_date_passed_while_off(_require_mongo, monkeypatch):
+    """Founder, 16 Nov: "All expiring purchases". Credits whose date passed while expiry was off are forfeit, or
+    held as refund due, by the first pass after it comes on, per each purchase's terms."""
+    from core import package_expiry_sweep as S
     from core import trainer_package_expiry as X
 
     async def run(db):
-        await db.trainer_package_purchases.insert_many([_expired("tpp_legacy", SHOWN), _expired("tpp_marked", MARKED)])
-        _switch(monkeypatch, ON)
-        assert (await X.apply_expiry(db, "tpp_legacy", now=NOW))["outcome"] == X.NOT_DUE
+        long_ago = (NOW - timedelta(days=40)).isoformat()
+        await db.trainer_package_purchases.insert_many([
+            _expired("tpp_forfeit", expires_at=long_ago),
+            _expired("tpp_cash", at_expiry="refund", refund_form="cash", expires_at=long_ago),
+            _expired("tpp_future", expires_at=(NOW + timedelta(days=1)).isoformat()),
+        ])
         _switch(monkeypatch, "packages")
-        assert (await X.apply_expiry(db, "tpp_marked", now=NOW))["outcome"] == X.NOT_DUE
-        for pid in ("tpp_legacy", "tpp_marked"):
-            row = await _row(db, pid)
-            assert row["lesson_credits_remaining"] == 3 and "expiry_applied_key" not in row, pid
+        assert await S.sweep(db, now=NOW) == {}
+        assert all((await _row(db, pid))["lesson_credits_remaining"] == 3 for pid in ("tpp_forfeit", "tpp_cash"))
         _switch(monkeypatch, ON)
-        assert (await X.apply_expiry(db, "tpp_marked", now=NOW))["outcome"] == X.FORFEITED
+        assert await S.sweep(db, now=NOW) == {X.FORFEITED: 1, X.REFUND_DUE: 1}
+        assert (await _row(db, "tpp_forfeit"))["forfeited_credits"] == 3
+        assert (await _row(db, "tpp_cash"))["refund_due_credits"] == 3
+        assert "expiry_applied_key" not in await _row(db, "tpp_future")
+    _scenario(run)
+
+
+def test_apply_expiry_moves_nothing_while_expiry_is_off(_require_mongo, monkeypatch):
+    from core import trainer_package_expiry as X
+
+    async def run(db):
+        await db.trainer_package_purchases.insert_many([_expired("tpp_1"), _expired("tpp_never", no_terms=True)])
+        _switch(monkeypatch, "packages")
+        assert (await X.apply_expiry(db, "tpp_1", now=NOW))["outcome"] == X.NOT_DUE
+        row = await _row(db, "tpp_1")
+        assert row["lesson_credits_remaining"] == 3 and "expiry_applied_key" not in row
+        _switch(monkeypatch, ON)
+        assert (await X.apply_expiry(db, "tpp_never", now=NOW))["outcome"] == X.NOT_DUE
+        assert (await X.apply_expiry(db, "tpp_1", now=NOW))["outcome"] == X.FORFEITED
         _switch(monkeypatch, "packages")  # switched off after it acted: the record stands, nothing reverses
-        assert (await X.apply_expiry(db, "tpp_marked", now=NOW))["outcome"] == X.ALREADY_APPLIED
-        assert (await _row(db, "tpp_marked"))["forfeited_credits"] == 3
+        assert (await X.apply_expiry(db, "tpp_1", now=NOW))["outcome"] == X.ALREADY_APPLIED
+        assert (await _row(db, "tpp_1"))["forfeited_credits"] == 3
     _scenario(run)
 
 
 # ---------------------------------------------------------------- a lesson and My lessons (real Mongo)
 
-@pytest.mark.parametrize("value,terms", [(ON, SHOWN), ("packages", MARKED)])
-def test_a_credit_whose_terms_are_not_in_force_covers_a_lesson_and_shows_no_expiry(ctx, monkeypatch, value, terms):
+def test_while_expiry_is_off_a_dated_credit_covers_a_lesson_and_shows_no_expiry(ctx, monkeypatch):
     c, now = ctx, datetime.now(timezone.utc)
-    _switch(monkeypatch, value)
-    past = expiring(c, "-past", expires_at=now - timedelta(minutes=1), credit_expiry=terms)
+    _switch(monkeypatch, "packages")
+    past = expiring(c, "-past", expires_at=now - timedelta(minutes=1))
     c["db"].trainer_package_purchases.update_one({"id": c["purchase"]},  # the only credit left is the dated one
                                                  {"$set": {"lesson_credits_remaining": 0, "status": "depleted"}})
     complete = c["call"]("POST", f"/lessons/{c['lesson']()['id']}/complete", {})
@@ -276,14 +333,14 @@ def test_a_credit_whose_terms_are_not_in_force_covers_a_lesson_and_shows_no_expi
 def test_a_refund_or_a_resync_returns_the_purchase_as_the_lists_show_it(monkeypatch):
     """Review finding (16 Nov): the trainer's refund and the operator's resync returned the raw row."""
     from test_trainer_billing_packages import _admin, _paid_purchase, _stuck_bank_purchase
-    _switch(monkeypatch, ON)
+    _switch(monkeypatch, "packages")
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
     calls: List[Dict[str, Any]] = []
-    legacy = {"credit_expiry": SHOWN, "credit_expires_at": EXPIRED}  # bought before the marker: never expires
+    dated = {"credit_expiry": SHOWN, "credit_expires_at": EXPIRED}  # expiry off: not in force, so not shown
 
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
     db = _FakeDB()
-    db.trainer_package_purchases.rows.append(_paid_purchase(**legacy))
+    db.trainer_package_purchases.rows.append(_paid_purchase(**dated))
     refunded = _client(_trainer(), db)[0].post("/api/trainer/package-purchases/tpp-r/refund", json={"reason": "Moved away"})
     assert refunded.status_code == 200, refunded.text
     assert not {"credit_expiry", "credit_expires_at"} & set(refunded.json()["purchase"])
@@ -291,7 +348,7 @@ def test_a_refund_or_a_resync_returns_the_purchase_as_the_lists_show_it(monkeypa
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client",
                         lambda api_key=None: _FakeStripeClient(calls, "paid", "succeeded"))
     db = _FakeDB()
-    db.trainer_package_purchases.rows.append(_stuck_bank_purchase(**legacy))
+    db.trainer_package_purchases.rows.append(_stuck_bank_purchase(**dated))
     db.riders.rows.append({"id": "rider-1", "full_name": "Sam Rider"})
     resynced = _client(_admin(), db)[0].post("/api/admin/billing/trainer-package-purchases/tpp-stuck/resync")
     assert resynced.status_code == 200, resynced.text
@@ -324,7 +381,7 @@ def test_hidden_terms_cannot_be_erased_because_a_package_is_never_rewritten(monk
     saved = create(client)  # what the panel sends: no credit_expiry
     assert saved.status_code == 200 and saved.json()["id"] != "tpkg-1"
     assert db.trainer_packages.rows[0]["credit_expiry"] == SHOWN and "credit_expiry" not in db.trainer_packages.rows[1]
-    assert create(client, credit_expiry={"expires": False, "in_force": True}).status_code == 422  # the marker is never accepted
+    assert create(client, credit_expiry={"expires": False, "in_force": True}).status_code == 422  # unknown keys are refused
     _switch(monkeypatch, ON)
     listed = {row["id"]: row for row in client.get("/api/trainer/packages").json()}
     assert listed["tpkg-1"]["credit_expiry"] == SHOWN  # back on: shown again, as stored

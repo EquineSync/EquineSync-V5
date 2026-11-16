@@ -1372,7 +1372,7 @@ def test_reopen_after_expiry_returns_the_credit_to_the_forfeit_not_the_balance(c
     assert ctx['call']('POST',path+'/complete',{}).status_code==200
     expired=(datetime.now(timezone.utc)-timedelta(minutes=1)).isoformat()
     db.trainer_package_purchases.update_one({'id':pid},{'$set':{'credit_expires_at':expired,'credit_expiry':{
-        'expires':True,'expires_after_days':30,'at_expiry':'forfeit','refund_form':None,'terms_version':1,'in_force':True}}})
+        'expires':True,'expires_after_days':30,'at_expiry':'forfeit','refund_form':None,'terms_version':1}}})
 
     async def sweep():
         client=motor.motor_asyncio.AsyncIOMotorClient(os.environ['MONGO_URL'])
@@ -1396,7 +1396,7 @@ def _expire_with_refund_terms_and_settle(ctx, form, settled_state):
     db.trainer_package_purchases.update_one({'id':pid},{'$set':{'lesson_credits_total':2,'lesson_credits_remaining':2,
         'amount_cents':2140,'trainer_proceeds_cents':2000,'platform_service_fee_cents':140,'stripe_payment_intent_id':'pi_settled',
         'credit_expires_at':(datetime.now(timezone.utc)+timedelta(days=30)).isoformat(),
-        'credit_expiry':{'expires':True,'expires_after_days':30,'at_expiry':'refund','refund_form':form,'terms_version':1,'in_force':True}}})
+        'credit_expiry':{'expires':True,'expires_after_days':30,'at_expiry':'refund','refund_form':form,'terms_version':1}}})
     lesson=ctx['lesson']();path=f"/lessons/{lesson['id']}"
     assert ctx['call']('POST',path+'/complete',{}).status_code==200
     db.trainer_package_purchases.update_one({'id':pid},{'$set':{'credit_expires_at':(datetime.now(timezone.utc)-timedelta(minutes=1)).isoformat()}})
@@ -1493,7 +1493,7 @@ def test_reopen_before_expiry_returns_the_credit_and_the_later_expiry_takes_it(c
     db=ctx['db'];pid=ctx['purchase']
     future=(datetime.now(timezone.utc)+timedelta(days=30)).isoformat()
     db.trainer_package_purchases.update_one({'id':pid},{'$set':{'lesson_credits_total':1,'lesson_credits_remaining':1,
-        'credit_expires_at':future,'credit_expiry':{'expires':True,'expires_after_days':30,'at_expiry':'forfeit','refund_form':None,'terms_version':1,'in_force':True}}})
+        'credit_expires_at':future,'credit_expiry':{'expires':True,'expires_after_days':30,'at_expiry':'forfeit','refund_form':None,'terms_version':1}}})
     lesson=ctx['lesson']();path=f"/lessons/{lesson['id']}"
     assert ctx['call']('POST',path+'/complete',{}).status_code==200
     assert db.trainer_package_purchases.find_one({'id':pid})['status']=='depleted'

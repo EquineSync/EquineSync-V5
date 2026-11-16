@@ -26,7 +26,7 @@ def _purchase(pid="tpp_1", *, remaining=3, at_expiry="forfeit", refund_form=None
            "status": "active", "lesson_credits_total": 4, "lesson_credits_remaining": remaining, "refunded_credits": 0,
            "amount_cents": 1200, "platform_service_fee_cents": 200, "trainer_proceeds_cents": 1000,
            "credit_expiry": {"expires": True, "expires_after_days": 30, "at_expiry": at_expiry,
-                             "refund_form": refund_form, "terms_version": 1, "in_force": True},
+                             "refund_form": refund_form, "terms_version": 1},
            "credit_expires_at": expires_at, "financial_effect": None}
     row.update(extra)
     return row
@@ -34,8 +34,7 @@ def _purchase(pid="tpp_1", *, remaining=3, at_expiry="forfeit", refund_form=None
 
 @pytest.fixture(autouse=True)
 def _expiry_on(monkeypatch):
-    """Credit expiry acts only while TRAINING_FEATURES names packages and credit_expiry, and only on
-    purchases marked in force (Training, 16 Nov 2026); every purchase here was bought while it was on."""
+    """Credit expiry acts only while TRAINING_FEATURES names packages and credit_expiry (16 Nov 2026)."""
     monkeypatch.setenv("TRAINING_FEATURES", "packages,credit_expiry")
 
 
@@ -125,7 +124,7 @@ def test_nothing_left_and_unreadable_are_recorded_once_so_the_sweep_stops(_requi
     async def check(db):
         await db.trainer_package_purchases.insert_many([
             _purchase("tpp_empty", remaining=0, status="depleted"),
-            # Terms marked in force (bought while expiry was on) that activation could not read.
+            # Expiring terms that activation could not read.
             _purchase("tpp_bad", credit_expiry_unreadable=True, credit_expires_at=None),
             _purchase("tpp_bad_form", at_expiry="refund", refund_form="gift_card")])
         assert (await X.apply_expiry(db, "tpp_empty", now=NOW))["outcome"] == X.NOTHING_LEFT
@@ -371,7 +370,7 @@ def test_an_owed_notice_is_never_overwritten_by_a_later_expiry(_require_mongo):
             "$unset": {"expiry_applied_key": ""},
             "$set": {"lesson_credits_remaining": 1, "status": "active", "credit_expires_at": EXPIRED,
                      "credit_expiry": {"expires": True, "expires_after_days": 60, "at_expiry": "forfeit",
-                                       "refund_form": None, "terms_version": 2, "in_force": True}}})
+                                       "refund_form": None, "terms_version": 2}}})
         blocked = await X.apply_expiry(broken, "tpp_a", now=NOW)  # A still can't be written
         assert (blocked["outcome"], blocked["notice_pending"]) == (X.CONFLICT, True)
         row = await _row(db, "tpp_a")

@@ -82,10 +82,10 @@ def test_the_purchase_keeps_the_terms_shown_and_credits_expire_from_issue(switch
     db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult", "account_user_id": "owner-1"})
     db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
     client, _ = _client(_owner(), db)
-    assert client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"}).status_code == 200
+    bought = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1", "credit_expiry_seen": shown})
+    assert bought.status_code == 200, bought.text  # the shop sends the terms it showed
     purchase = db.trainer_package_purchases.rows[0]
-    assert purchase["credit_expiry"] == {**shown, "in_force": True}  # bought while expiry was on
-    assert "credit_expires_at" not in purchase  # no credits issued yet
+    assert purchase["credit_expiry"] == shown and "credit_expires_at" not in purchase  # no credits issued yet
     db.trainer_packages.rows[0]["credit_expiry"] = {**shown, "expires_after_days": 7}  # a later edit changes nothing bought
 
     hook = _webhook_client(db)
@@ -106,7 +106,7 @@ def test_unreadable_terms_still_issue_credits_but_mark_them_and_cover_nothing(sw
     db = _FakeDB()
     db.trainer_package_purchases.rows.append({"id": "tpp-u", "status": "pending", "lesson_credits_total": 10,
                                               "lesson_credits_remaining": 0, "trainer_user_id": "trainer-1", "rider_id": "rider-1",
-                                              "credit_expiry": {"expires": True, "at_expiry": "forfeit", "in_force": True}})  # no period
+                                              "credit_expiry": {"expires": True, "at_expiry": "forfeit"}})  # no period
     assert _webhook_client(db).post("/api/webhook/stripe-trainer-packages", json={
         "id": "evt_u1", "type": "checkout.session.completed",
         "data": {"object": {"metadata": {"trainer_package_purchase_id": "tpp-u"}, "payment_intent": "pi_1"}}}).status_code == 200
@@ -136,7 +136,7 @@ def expiring(c, suffix, *, expires_at, activated=None, credits=4, **extra):
            "package_name": "Synthetic expiring fixture", "status": "active", "settlement_status": "settled",
            "activated_at": (activated or now - timedelta(hours=2)).isoformat(), "lesson_credits_total": credits,
            "lesson_credits_remaining": credits, "lesson_credit_events": [], "refunded_credits": 0, "financial_effect": None,
-           "amount_cents": 20000, "credit_expiry": {**TERMS, "at_expiry": "forfeit", "refund_form": None, "terms_version": 1, "in_force": True},
+           "amount_cents": 20000, "credit_expiry": {**TERMS, "at_expiry": "forfeit", "refund_form": None, "terms_version": 1},
            "credit_expires_at": expires_at.isoformat() if expires_at else None, **extra}
     c["db"].trainer_package_purchases.insert_one(row)
     return row["id"]
