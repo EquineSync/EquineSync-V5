@@ -416,8 +416,8 @@ def test_a_share_mark_that_lands_while_the_account_is_deleted_goes_too(monkeypat
 
 
 def test_a_failed_mark_removal_stops_nothing_else_and_the_sweep_finishes_it(monkeypatch):
-    """When removing a share's mark fails, the deletion still ends what follows (the provider_brought_in step is
-    recorded as not ended, the later steps run), and the hourly sweep removes the mark (independent review on #1536)."""
+    """When removing a share's mark fails, the deletion records the provider_brought_in step as not ended and every other
+    step ends (only that step is recorded), and the hourly sweep removes the mark (independent review on #1536)."""
     from motor.motor_asyncio import AsyncIOMotorCollection
 
     async def quiet(**kwargs):
@@ -444,7 +444,7 @@ def test_a_failed_mark_removal_stops_nothing_else_and_the_sweep_finishes_it(monk
         row = await db.users.find_one({"id": "dp-fail"})
         assert row["account_status"] == "deleted" and row["invited_via_grant_id"] == "hlg_fail"
         assert row["deletion_cleanup_incomplete"] == [al.PROVIDER_BROUGHT_IN_STEP]   # every other step ended
-        assert await db.owner_tack_items.count_documents({"owner_user_id": "dp-fail"}) == 0   # a later step ran
+        assert await db.owner_tack_items.count_documents({"owner_user_id": "dp-fail"}) == 0   # another step ended
         await al.finish_removals_of_deleted_accounts(db)
         row = await db.users.find_one({"id": "dp-fail"})
         assert "invited_by_id" not in row and "invited_via_grant_id" not in row
