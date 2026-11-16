@@ -13,7 +13,11 @@ import { useOperationalContext, operationError } from './useOperationalRecovery'
 // changed between the two checks these two codes can also arrive after a receipt was claimed. Nothing was made then
 // either: that refusal is raised before any write.
 const REFUSED_BEFORE_CLAIM=new Set(['editor_command_rejected','horse_owner_cannot_create_barn','trainer_cannot_create_barn']);
-export default function useBarnCreation({ form, setForm, enabled, onAccepted }) {
+// Of those, the two that say this KIND of account cannot create a barn. The form was offered from an answer that is
+// no longer true, so the page is told (onRefused) and can read again what the account may do. The general code says
+// nothing about the account.
+const ACCOUNT_CANNOT_CREATE=new Set(['horse_owner_cannot_create_barn','trainer_cannot_create_barn']);
+export default function useBarnCreation({ form, setForm, enabled, onAccepted, onRefused }) {
   const [baseVersion,setBaseVersion]=useState('');
   const [pending,setPending]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const gate=useRef(false);const baseline=useRef(JSON.stringify(form));
@@ -63,7 +67,7 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted }) 
     try{await recovery.preserve(value(attempt));if(!current())return false;setPending(attempt);
       const response=await api.post('/editor-commands/care_editor_barn_create/create',{request_id:attempt.request_id,base_version:baseVersion,context:{subject_id:scope.user.id,record_id:null,source_version:'everyday-editor:v1'},data:{name:form.name.trim(),facility_type:form.kind,timezone:browserZone()}},scope.requestConfig);
       return await finish(response.data,attempt,current);
-    }catch(e){if(current()){if(REFUSED_BEFORE_CLAIM.has(e?.response?.data?.detail?.code)){await recovery.preserve(value(null));if(current())setPending(null);}setError(operationError(e));}return false;}finally{gate.current=false;if(current())setBusy(false);}
+    }catch(e){if(current()){if(REFUSED_BEFORE_CLAIM.has(e?.response?.data?.detail?.code)){await recovery.preserve(value(null));if(current())setPending(null);}setError(operationError(e));if(ACCOUNT_CANNOT_CREATE.has(e?.response?.data?.detail?.code))await onRefused?.();}return false;}finally{gate.current=false;if(current())setBusy(false);}
   };
   return {...scope,recovery,busy,pending,error:error||notice,execute,check,reviewSource:loadSource,disabled:scope.locked||busy||!!pending||!recovery.ready||!baseVersion};
 }

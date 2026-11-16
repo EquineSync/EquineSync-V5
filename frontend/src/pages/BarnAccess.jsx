@@ -33,7 +33,7 @@ export default function BarnAccess() {
   const [creationReceipts, setCreationReceipts] = useState([]);
   const editor = useCareEditor({name:"barn_join",subjectId:user?.id,enabled:access?.can_request_to_join===true||(access?.requests||[]).some(r=>r.status==="pending"),form:{query,message},setForm:saved=>{setQuery(saved.query||"");setMessage(saved.message||"");},label:"Join a facility",onSuccess:()=>load(),onLock:()=>{setAccess(null);setResults(null);setCreationReceipts([]);}});
   const read=editor.read;
-  const creation = useBarnCreation({form:{name,kind},setForm:saved=>{setName(saved.name||"");setKind(saved.kind||"boarding");},enabled:access?.can_create_barn===true,onAccepted:async()=>{toast.success("Barn creation confirmed; original private input retained");if(typeof refreshMe==="function")await refreshMe();navigate(SETUP_ROUTE);}});
+  const creation = useBarnCreation({form:{name,kind},setForm:saved=>{setName(saved.name||"");setKind(saved.kind||"boarding");},enabled:access?.can_create_barn===true,onRefused:()=>load(),onAccepted:async()=>{toast.success("Barn creation confirmed; original private input retained");if(typeof refreshMe==="function")await refreshMe();navigate(SETUP_ROUTE);}});
 
   const load = useCallback(() => read("/barn-access").then((r) => setAccess(r.data)).catch(() => setAccess(null)), [read]);
   useEffect(() => { load(); read("/barn-access/creation-receipts").then(r=>setCreationReceipts(r.data.receipts||[])).catch(()=>{}); }, [load,read]);
