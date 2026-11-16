@@ -9,6 +9,9 @@ import { useOperationalContext, operationError } from './useOperationalRecovery'
 // The codes of a create the server refused before it claimed anything (backend core/editor_commands.py: the general
 // code, and the two barn-creation refusals that keep their own, KEPT_REFUSAL_CODES). Nothing was made, so the attempt is
 // let go: held as pending, the form would stay disabled and the next press would check a receipt that does not exist.
+// The server asks the same question once more after the claim (core/barn_joining.create_own_barn), so if the account
+// changed between the two checks these two codes can also arrive after a receipt was claimed. Nothing was made then
+// either: that refusal is raised before any write.
 const REFUSED_BEFORE_CLAIM=new Set(['editor_command_rejected','horse_owner_cannot_create_barn','trainer_cannot_create_barn']);
 export default function useBarnCreation({ form, setForm, enabled, onAccepted }) {
   const [baseVersion,setBaseVersion]=useState('');
