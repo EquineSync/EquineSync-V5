@@ -344,11 +344,14 @@ function SubscriptionBillingWorkspace() {
   const accountInForce = Boolean(me?.stripe_plan_in_force);
   // The words for the plan (R-1b, R-1c): its name in the catalog, never its code.
   // - "Free" is said only of what the page has READ: the account's billing was read, nothing paid is in force, and
-  //   it has no plan row or its row is the free tier's. Behind the paywall an account with no plan has no plan YET.
+  //   its row is the free tier's, or it has no row and its limits are not a paid plan's (the two can disagree for a
+  //   moment; the page then goes on naming the plan the limits are from). Behind the paywall an account with no
+  //   plan has no plan YET.
   // - Anything else with no name to show is "Your plan": a plan the catalog does not list, a plan list that was not
   //   read, or a paid plan in force that the page was given no row for. ``planTier`` falls back to "free" when
   //   nothing was read, so it is not what decides this.
-  const onFreeTier = me !== null && !accountInForce && (!sub || sub.plan_tier_code === "free");
+  const onFreeTier = me !== null && !accountInForce
+    && (sub ? sub.plan_tier_code === "free" : (usage?.plan_tier_code || "free") === "free");
   const planName = onFreeTier || planTier === "free" ? null : (currentPlan?.name || null);
   const planLabel = onFreeTier
     ? (!sub && user?.payment_required === true ? NO_PLAN_YET : FREE_PLAN_NAME)
@@ -438,7 +441,9 @@ function SubscriptionBillingWorkspace() {
       <div>Paid plan changes use Stripe Checkout when enabled.</div>
     </div>
   );
-  const status = sub?.status || (usage?.plan_tier_code === "free" ? "free" : null);
+  // The status pill is the plan row's status in words. With no row there is no status to show: the heading already
+  // says Free, No plan yet or Your plan, and a bare "free" beside any of them says nothing true (R-1c).
+  const status = sub?.status || null;
   const isResumable = sub && RESUMABLE_STATUSES.has(sub.status);
   const isTrialing = sub?.status === "trialing";
   const trialDays = isTrialing ? daysUntil(sub?.trial_end) : null;
