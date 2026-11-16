@@ -645,16 +645,19 @@ def test_a_plan_kept_after_an_unconfirmed_cancel_is_stored_whole(client, isolate
 @pytest.mark.parametrize("pointed, moves", [
     ("a living buyer's plan in force", False),
     ("a living buyer's plan with no status stored", False),        # read as in force, as the alerts read it
-    ("support's comp, whose row names the departed buyer", False),  # a comp is protected for what it is
-    ("the barn's free row", True),                                  # a free row is no plan to protect
+    ("a store plan in force, whoever its row names", False),       # only the store can end it: never displaced
+    ("support's comp", True),                                       # any paid source may replace a comp, as for a living buyer
+    ("the barn's free row", True),                                  # nor is a free row a plan to protect
     ("a plan that has ended", True),
     ("a plan whose own buyer is deleted too", True)])
 def test_a_kept_plan_does_not_take_the_pointer_from_a_living_buyers_plan(
         client, isolated_app_database, stripe, pointed, moves):  # noqa: F811
     """A living manager bought the barn a plan while the departed buyer's Checkout was still open. That session is
     then paid, and its plan is kept. It is stored and support is told; but the barn goes on pointing at the plan it
-    has, with that plan's limits. The same for a plan support comped, whoever its row names. A barn that is on the
-    free tier, or whose plan has ended or belongs to another departed buyer, takes the kept plan, as before."""
+    has, with that plan's limits. The same for a store plan in force. Everything else is replaced, as a living
+    buyer's paid plan would replace it (core.store_subscriptions.active_source_conflict: manual, comped and free
+    rows never conflict, any source may replace them): a comp, the free tier, a plan that has ended, and a Stripe
+    plan whose own buyer is deleted too."""
     db = isolated_app_database
     _plan(db)
     barn_id = _barn(db)
@@ -667,11 +670,16 @@ def test_a_kept_plan_does_not_take_the_pointer_from_a_living_buyers_plan(
         _delete(db, other)
     elif pointed == "a living buyer's plan with no status stored":
         db.subscriptions.update_one({"id": theirs}, {"$unset": {"status": ""}})
-    elif pointed == "support's comp, whose row names the departed buyer":
+    elif pointed == "support's comp":
         db.subscriptions.delete_one({"id": theirs})
         theirs = f"comp_{barn_id}"
-        db.subscriptions.insert_one({"id": theirs, "barn_id": barn_id, "owner_user_id": buyer, "status": "active",
+        db.subscriptions.insert_one({"id": theirs, "barn_id": barn_id, "owner_user_id": other, "status": "active",
                                      "billing_provider": "comped", "plan_tier_code": "starter_barn"})
+    elif pointed == "a store plan in force, whoever its row names":
+        db.subscriptions.delete_one({"id": theirs})
+        theirs = f"store_{barn_id}"                             # bought in the app by the person who has since left
+        db.subscriptions.insert_one({"id": theirs, "barn_id": barn_id, "owner_user_id": buyer, "status": "active",
+                                     "billing_provider": "apple", "plan_tier_code": "starter_barn"})
     elif pointed == "the barn's free row":
         db.subscriptions.delete_one({"id": theirs})
         theirs = f"free_{barn_id}"                              # as routes/subscriptions.py finalises the free tier
