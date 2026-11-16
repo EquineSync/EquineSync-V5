@@ -132,3 +132,9 @@ def test_a_migrated_media_update_is_not_emailed_to_a_buyer():
     assert asyncio.run(oue.care_update_audience(db, media_before)) == []
     assert asyncio.run(oue.care_update_audience(db, media_after)) == ["buyer"]
     assert asyncio.run(oue.care_update_audience(db, routine_before)) == ["buyer"]
+
+
+def test_a_horse_that_cannot_be_found_hides_every_fenced_row():
+    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"]}))
+    rows = [{**r, "horse_id": "gone"} for r in ROWS]
+    assert _shown(db, ["buyer"], rows=rows) == {"routine"}
