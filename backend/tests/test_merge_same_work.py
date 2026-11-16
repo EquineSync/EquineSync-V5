@@ -591,3 +591,51 @@ def test_a_feed_template_whose_feed_horse_is_another_horse_is_shared_never_ended
     _merged(client)
     row = db.task_templates.find_one({"id": "dup"})
     assert row["active"] is True and "duplicate_of" not in row
+
+
+# -- CodeRabbit on #1531, third round (16 Nov 2026) ---------------------------------------------------------------------
+
+def test_a_late_task_stays_when_the_kept_template_was_paused_meanwhile(client, isolated_app_database, monkeypatch):
+    """A task generated for an ended template is ended against the kept template only while that one still runs: if a
+    person paused the kept template in between, the late task stays where it is, for a person."""
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup")])
+    real, late = run_module._end_if_doubled, _soon(4)
+
+    async def generator_races(mdb, run, collection, row, *rest):
+        ended = await real(mdb, run, collection, row, *rest)
+        if ended and collection == "task_templates":
+            db.tasks.insert_one(_task("late", "h_dup", late, template_id="dup"))
+            db.task_templates.update_one({"id": "kept"}, {"$set": {"active": False}})   # paused by a person meanwhile
+        return ended
+
+    monkeypatch.setattr(run_module, "_end_if_doubled", generator_races)
+    _merged(client)
+    row = db.tasks.find_one({"id": "late"})
+    assert (row["status"], row["linked_horse_ids"]) == ("scheduled", ["h_dup"]) and "duplicate_of" not in row
+
+
+def test_a_late_task_reopens_only_with_its_template(client, isolated_app_database, monkeypatch):
+    """Restoring follows the template: a late task whose template stays ended (edited since) stays ended too, whatever
+    order the journal is read in."""
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_many([_tpl("kept", "h_main"), _tpl("dup", "h_dup")])
+    real, late = run_module._end_if_doubled, _soon(4)
+
+    async def generator_races(mdb, run, collection, row, *rest):
+        ended = await real(mdb, run, collection, row, *rest)
+        if ended and collection == "task_templates":
+            db.tasks.insert_one(_task("late", "h_dup", late, template_id="dup"))
+        return ended
+
+    monkeypatch.setattr(run_module, "_end_if_doubled", generator_races)
+    merge_id = _merge(client).json()["run"]["id"]
+    _finish(client, merge_id)
+    assert db.tasks.find_one({"id": "late"})["status"] == "cancelled"
+    db.task_templates.update_one({"id": "dup"}, {"$set": {"updated_at": "2099-01-01T00:00:00+00:00"}})   # edited since
+    # The task's entry first: the order Mongo returns is not promised.
+    db.horse_merge_move_items.update_many({"collection": "tasks", "state": "ended"}, {"$set": {"at_order": 0}})
+    assert _restore(db, merge_id)["restored"] == 0
+    assert db.tasks.find_one({"id": "late"})["status"] == "cancelled"
