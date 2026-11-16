@@ -1,7 +1,8 @@
 // R-1b (promotion 78 rehearsal; lead, 16 Nov 2026): the Subscription page showed the plan's stored code with CSS
 // capitalize ("Current plan: Starter_barn", "Your Starter_barn plan is ...", and as each plan card's title). It shows
-// the plan's name from the catalog. With no name to show it says "Your plan", or "Free" for an account with no plan;
-// the code is never on the page.
+// the plan's name from the catalog. With no name to show it says "Your plan". "Free" is said only of an account the
+// page has READ as having no plan and nothing in force (R-1c): behind the paywall that account reads "No plan yet",
+// and a plan in force that the page cannot name is "Your plan". The code is never on the page.
 import React from "react";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -22,10 +23,10 @@ const PLANS = [
 ];
 const sub = (extra = {}) => ({ plan_tier_code: "starter_barn", status: "active", billing_cycle: "monthly", billing_provider: "stripe",
   current_period_end: "2026-12-15T00:00:00+00:00", manage_through: "stripe", ...extra });
-const serve = ({ subscription, plans = PLANS }) => api.get.mockImplementation((path) => (
+const serve = ({ subscription, plans = PLANS, inForce = !!subscription }) => api.get.mockImplementation((path) => (
   path === "/billing/plans" ? (plans ? Promise.resolve({ data: plans }) : Promise.reject({ response: { status: 403 } }))
     : Promise.resolve({ data: path === "/subscriptions/me"
-      ? { barn_id: "barn-a", subscription, account: { scope: "barn" }, stripe_plan_in_force: !!subscription, plan_in_force_tiers: subscription ? ["starter_barn"] : [] }
+      ? { barn_id: "barn-a", subscription, account: { scope: "barn" }, stripe_plan_in_force: inForce, plan_in_force_tiers: inForce ? ["starter_barn"] : [] }
       : { plan_tier_code: subscription?.plan_tier_code || "free", usage: {}, limits: {} } })));
 const view = () => <MemoryRouter initialEntries={["/billing/subscription"]}><SubscriptionBilling /></MemoryRouter>;
 const CODES = ["starter_barn", "advanced_barn", "legacy_plan_x"];
@@ -76,8 +77,28 @@ test("when the plan list cannot be read the plan is still not shown by its code"
   noCodeOnThePage();
 });
 
-test("an account with no plan reads Free", async () => {
+test("an account read as having no plan, and nothing in force, reads Free", async () => {
   serve({ subscription: null });
   render(view());
   expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("Free");
+});
+
+test("an account on the free tier's own row reads Free", async () => {
+  serve({ subscription: sub({ plan_tier_code: "free", billing_provider: "manual", manage_through: null }), inForce: false,
+    plans: [...PLANS, { tier_code: "free", name: "Invited Horse Owner Portal" }] });
+  render(view());
+  expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("Free");
+});
+
+test("behind the paywall, an account with no plan reads No plan yet, not Free", async () => {
+  mockUser = { ...mockUser, payment_required: true, barn_plan_required: true };
+  serve({ subscription: null });
+  render(view());
+  expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("No plan yet");
+});
+
+test("a plan in force that the page was given no row for is Your plan, never Free", async () => {
+  serve({ subscription: null, inForce: true });
+  render(view());
+  expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("Your plan");
 });

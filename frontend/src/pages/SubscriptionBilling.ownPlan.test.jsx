@@ -25,9 +25,9 @@ jest.mock("../native/storeBilling", () => ({ STORE_PROVIDERS: new Set(["apple", 
 
 const PLANS = [
   { tier_code: "starter_barn", name: "Starter Barn", monthly_price_cents: 9900, has_monthly: true },
-  { tier_code: "trainer_no_lesson", name: "Trainer", monthly_price_cents: 2900, has_monthly: true },
-  { tier_code: "service_provider_premium", name: "Provider Premium", monthly_price_cents: 1900, has_monthly: true },
-  { tier_code: "individual_owner", name: "Individual Owner", monthly_price_cents: 1500, has_monthly: true },
+  { tier_code: "trainer_no_lesson", name: "Trainer - No Lesson Program", monthly_price_cents: 2900, has_monthly: true },
+  { tier_code: "service_provider_premium", name: "Provider", monthly_price_cents: 1900, has_monthly: true },
+  { tier_code: "individual_owner", name: "Individual Horse Owner", monthly_price_cents: 1500, has_monthly: true },
 ];
 const stripePlan = (tier, extra = {}) => ({ plan_tier_code: tier, status: "active", billing_provider: "stripe", billing_cycle: "monthly",
   current_period_end: "2026-12-13", ...extra });
@@ -74,11 +74,11 @@ beforeEach(() => {
 });
 
 test.each([
-  ["trainer", "trainer_no_lesson", "Trainer"],
-  ["service_provider", "service_provider_premium", "Provider Premium"],
-  ["farrier", "service_provider_premium", "Provider Premium"],
-  ["veterinarian", "service_provider_premium", "Provider Premium"],
-  ["rider", "individual_owner", "Individual Owner"],
+  ["trainer", "trainer_no_lesson", "Trainer - No Lesson Program"],
+  ["service_provider", "service_provider_premium", "Provider"],
+  ["farrier", "service_provider_premium", "Provider"],
+  ["veterinarian", "service_provider_premium", "Provider"],
+  ["rider", "individual_owner", "Individual Horse Owner"],
 ])("a %s with a plan of their own sees it and manages it in Stripe, with no barn usage and no plan grid", async (role, tier, shown) => {
   mockUser = person(role);
   serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan(tier), account: OWN } });
@@ -156,7 +156,7 @@ test("a manager with a plan of their own sees both, and each Manage button opens
   expect(screen.getByTestId("subscription-plan-tier")).toHaveTextContent("Starter Barn");
   expect(screen.getByTestId("subscription-usage-grid")).toBeInTheDocument();
   const own = screen.getByTestId("subscription-own-plan-card");
-  expect(screen.getByTestId("subscription-own-plan-tier")).toHaveTextContent("Trainer");
+  expect(screen.getByTestId("subscription-own-plan-tier").textContent).toBe("Trainer - No Lesson Program");
   expect(screen.getByTestId("subscription-own-plan-status")).toHaveTextContent("Free trial");
   expect(own).toHaveTextContent("Separate from the barn's plan above. It bills you, not the barn.");
   await act(async () => { fireEvent.click(screen.getByTestId("subscription-manage-stripe-btn")); });
@@ -341,6 +341,8 @@ test("a manager whose usage read is refused still gets their own plan read and i
   await show();
   expect(api.get).toHaveBeenCalledWith("/subscriptions/me", expect.objectContaining({ params: { scope: "own" } }));
   expect(screen.getByTestId("subscription-own-plan-card")).toBeInTheDocument();
+  // The plan list was refused, so the card has no name to show: it says so, and never the plan's code (R-1c).
+  expect(screen.getByTestId("subscription-own-plan-tier").textContent).toBe("Your plan");
   await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-plan-manage-btn")); });
   expect(api.post.mock.calls[0][1]).toEqual({ origin_url: "http://localhost", scope: "own" });
 });
@@ -415,7 +417,7 @@ test("a past-due Stripe plan is sent to its payment method, with no Checkout but
   const card = screen.getByTestId("subscription-resume-card");
   expect(card).toHaveTextContent("Your subscription payment is past due.");
   expect(screen.getByTestId("subscription-resume-words").textContent).toBe(
-    "Your Trainer plan is Payment past due. Update your payment method in Manage in Stripe on this page. "
+    "Your Trainer - No Lesson Program plan is Payment past due. Update your payment method in Manage in Stripe on this page. "
     + "A new checkout cannot be started while this plan is in force.");
   expect(screen.queryByTestId("subscription-resume-trainer_no_lesson-monthly")).not.toBeInTheDocument();
   expect(card).not.toHaveTextContent(/pick a cycle|change plans/i);
@@ -434,7 +436,7 @@ describe("a plan chosen at sign-up and never paid for", () => {
     api.post.mockResolvedValue({ data: { url: "https://stripe.test/checkout" } });
     serve({ mine: awaiting("trainer_no_lesson", 14) });
     await show();
-    expect(screen.getByTestId("subscription-own-awaiting-payment")).toHaveTextContent("Trainer is not active yet");
+    expect(screen.getByTestId("subscription-own-awaiting-payment")).toHaveTextContent("Trainer - No Lesson Program is not active yet");
     expect(screen.getByTestId("subscription-own-pay-words-monthly").textContent)
       .toBe("14-day free trial, then $29 / mo. You are not charged today.");
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Continue to monthly payment" })); });
@@ -526,7 +528,7 @@ describe("a plan chosen at sign-up and never paid for", () => {
   test("a plan sold on two cycles gets a button for each, with its own price", async () => {
     mockUser = person("trainer");
     api.get.mockImplementation((path) => Promise.resolve({ data: path === "/billing/plans"
-      ? [{ tier_code: "trainer_no_lesson", name: "Trainer", monthly_price_cents: 2900, annual_price_cents: 29000, has_monthly: true, has_annual: true }]
+      ? [{ tier_code: "trainer_no_lesson", name: "Trainer - No Lesson Program", monthly_price_cents: 2900, annual_price_cents: 29000, has_monthly: true, has_annual: true }]
       : path === "/subscriptions/me" ? awaiting("trainer_no_lesson", 14) : { plan_tier_code: "free", usage: {}, limits: {} } }));
     await show();
     expect(screen.getByTestId("subscription-own-pay-words-annual").textContent)
@@ -589,7 +591,7 @@ describe("a plan chosen at sign-up and never paid for", () => {
     mockUser = person("trainer");
     api.post.mockReturnValue(new Promise(() => {}));        // the first request is still in flight
     api.get.mockImplementation((path) => Promise.resolve({ data: path === "/billing/plans"
-      ? [{ tier_code: "trainer_no_lesson", name: "Trainer", monthly_price_cents: 2900, annual_price_cents: 29000, has_monthly: true, has_annual: true }]
+      ? [{ tier_code: "trainer_no_lesson", name: "Trainer - No Lesson Program", monthly_price_cents: 2900, annual_price_cents: 29000, has_monthly: true, has_annual: true }]
       : path === "/subscriptions/me" ? awaiting("trainer_no_lesson", 14) : { plan_tier_code: "free", usage: {}, limits: {} } }));
     await show();
     await act(async () => { fireEvent.click(screen.getByTestId("subscription-own-pay-btn-monthly")); });
@@ -603,7 +605,7 @@ describe("a plan chosen at sign-up and never paid for", () => {
   test("a plan that cannot be bought online yet has no button that would fail, and says who to ask", async () => {
     mockUser = person("trainer");
     api.get.mockImplementation((path) => Promise.resolve({ data: path === "/billing/plans"
-      ? [{ tier_code: "trainer_no_lesson", name: "Trainer", monthly_price_cents: 2900, has_monthly: false }]
+      ? [{ tier_code: "trainer_no_lesson", name: "Trainer - No Lesson Program", monthly_price_cents: 2900, has_monthly: false }]
       : path === "/subscriptions/me" ? awaiting("trainer_no_lesson", 14) : { plan_tier_code: "free", usage: {}, limits: {} } }));
     await show();
     expect(screen.getByTestId("subscription-own-pay-unavailable")).toHaveTextContent("Contact EquineSync support");
@@ -631,7 +633,7 @@ describe("a plan chosen at sign-up and never paid for", () => {
     const card = screen.getByTestId("subscription-own-no-plan");
     expect(card.textContent).not.toMatch(/\$|free trial|charged/i);
     expect(screen.queryByTestId("subscription-own-pay")).not.toBeInTheDocument();
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Choose Trainer" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Choose Trainer - No Lesson Program" })); });
     expect(presentStorePaywall).toHaveBeenCalledWith("trainer_no_lesson");
     expect(api.post).not.toHaveBeenCalled();
     expect(window.location.assign).not.toHaveBeenCalled();
@@ -809,7 +811,7 @@ describe("a paid Stripe plan in force", () => {
     expect(screen.queryByTestId("subscription-manage-stripe-btn")).not.toBeInTheDocument();
     expect(screen.getByTestId("subscription-resume-card")).toHaveTextContent("Your subscription payment is past due.");
     expect(screen.getByTestId("subscription-resume-words").textContent).toBe(
-      "Your Trainer plan is Payment past due. A new checkout cannot be started while this plan is in force.");
+      "Your Trainer - No Lesson Program plan is Payment past due. A new checkout cannot be started while this plan is in force.");
     expect(screen.queryByTestId("subscription-resume-trainer_no_lesson-monthly")).not.toBeInTheDocument();
   });
 
