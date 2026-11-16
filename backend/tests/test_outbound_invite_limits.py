@@ -116,6 +116,8 @@ def test_each_barn_has_its_own_budget_for_one_address(client, isolated_app_datab
     assert made.status_code in (200, 201), made.text
     assert client.post(f"/api/invites/{made.json()['id']}/revoke", headers=MANAGER).status_code == 200
     _refused(_invite(client, UNKNOWN), "address")
+    # The budget is the barn's, not the person's: a second manager of the same barn is refused for that address too.
+    _refused(_invite(client, UNKNOWN, headers=_headers("manager2", "barn_manager")), "address")
     other = {"Authorization": f"Bearer {create_token('manager-b', 'barn_manager', 'barn_c103_b')}"}
     theirs = client.post("/api/invites", headers=other, json={"email": UNKNOWN, "role": "horse_owner", "barn_id": "barn_c103_b"})
     assert theirs.status_code in (200, 201), theirs.text
@@ -123,17 +125,19 @@ def test_each_barn_has_its_own_budget_for_one_address(client, isolated_app_datab
 
 def test_a_paid_status_that_cannot_be_read_keeps_the_usual_limits(client, isolated_app_database, monkeypatch):
     """The owed mutant M7 (#1461): when the plan can't be read, the barn is treated as paid. A lookup failure never
-    lowers anyone's limit to the never-paid number."""
+    lowers anyone's limit to the never-paid number, and the usual limits still hold (it never lifts them either)."""
     from core import paywall_gate
     db = isolated_app_database
     _world(db, client)
     monkeypatch.setenv("OUTBOUND_INVITE_NEVER_PAID_CAP", "1")
+    monkeypatch.setenv("OUTBOUND_INVITE_PERSON_CAP", "2")
 
     async def unreadable(db_, workspace_id):
         raise RuntimeError("synthetic plan read failure")
     monkeypatch.setattr(paywall_gate, "workspace_has_paid", unreadable)
     assert _invite(client, "a@example.com").status_code in (200, 201)
     assert _invite(client, "b@example.com").status_code in (200, 201)   # the never-paid 1 would refuse this
+    _refused(_invite(client, "c@example.com"), "person")                 # the usual 2 still holds
 
 
 def test_a_guardian_invitation_counts_and_a_reused_one_does_not(client, isolated_app_database, monkeypatch):
