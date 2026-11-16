@@ -858,16 +858,18 @@ async def _kept_plan_takes_pointer(db, owner: Optional[dict], barn_id: Optional[
                                    stripe_subscription_id: Optional[str]) -> bool:
     """Whether this plan may be made the plan its barn points at. A living buyer's plan (``owner`` is None: the
     handlers pass the DELETED owner or nothing): yes, as always. A KEPT plan, whose buyer's account is deleted,
-    never takes the pointer from a PAID plan the barn has in force:
-    - a Stripe plan in force whose own buyer is a living account (a manager who bought the barn a plan while the
-      departed buyer's Checkout was still open keeps the barn on their plan, with its limits);
-    - a comped, manual or store plan in force, whoever its row names: a comp's row names the barn's creator, not a
-      buyer, so it is judged by what it is (independent money review, 16 Nov 2026).
-    It does take it when the barn points at nothing, at this plan, at a plan that has ended, at a FREE row (the
-    free tier is no plan to protect: left pointed at, the barn would be billed for the kept plan and stay on free
-    limits), or at a Stripe plan whose own buyer is deleted too. The kept plan is stored either way and
-    ``barn_plan_buyer_deleted`` tells support; when both are Stripe plans the two-plans alert lists the barn too
-    (lead's review of #1538, 16 Nov 2026)."""
+    replaces what a living buyer's paid plan would replace, by the product's one rule for that
+    (``core.store_subscriptions.active_source_conflict``: manual, comped and free rows never conflict, any source
+    may replace them; so does a plan that has ended). So it takes the pointer when the barn points at nothing, at
+    this plan, at a plan not in force, or at a comped, manual or free row: left pointed at one of those, the barn
+    would be billed for the kept plan and stay on the other's limits (independent money review, 16 Nov 2026).
+    It never takes it from a plan in force that someone is paying for:
+    - a Stripe plan whose own buyer is a living account (a manager who bought the barn a plan while the departed
+      buyer's Checkout was still open keeps the barn on their plan, with its limits; lead's review of #1538);
+    - a store plan, whoever its row names: only the store can end it.
+    A Stripe plan whose own buyer is deleted too is replaced: the later of two kept plans wins, as two living
+    buyers' would. The kept plan is stored either way and ``barn_plan_buyer_deleted`` tells support; when both are
+    Stripe plans the two-plans alert lists the barn too."""
     if not owner:
         return True
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1}) or {}
@@ -876,15 +878,15 @@ async def _kept_plan_takes_pointer(db, owner: Optional[dict], barn_id: Optional[
         return True
     current = await db.subscriptions.find_one(
         {"$or": [{"stripe_subscription_id": pointer}, {"id": pointer}]},
-        {"_id": 0, "status": 1, "owner_user_id": 1, "plan_tier_code": 1, "billing_provider": 1,
-         "stripe_subscription_id": 1, "stripe_customer_id": 1, "store": 1})
+        {"_id": 0, "status": 1, "owner_user_id": 1, "billing_provider": 1, "stripe_subscription_id": 1,
+         "stripe_customer_id": 1, "store": 1})
     if not current or (current.get("status") or "").strip().lower() not in _IN_FORCE:
         return True
-    from core import paywall_gate
-    from core.store_subscriptions import subscription_provider
-    if normalize_plan_code(current.get("plan_tier_code")) in paywall_gate.FREE_PLANS:
+    from core.store_subscriptions import MANAGED_PROVIDERS, subscription_provider
+    provider = subscription_provider(current)
+    if provider not in MANAGED_PROVIDERS:
         return True
-    if subscription_provider(current) != "stripe":
+    if provider != "stripe":
         return False
     return bool(await _deleted_owner(db, current.get("owner_user_id")))
 
