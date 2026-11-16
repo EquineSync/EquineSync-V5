@@ -17,7 +17,8 @@ session; every decision also needs a fresh step-up):
 """
 from __future__ import annotations
 
-from typing import List, Literal, Optional
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -69,20 +70,24 @@ def _instant(value: Optional[str], field: str) -> Optional[str]:
 
 
 # The string shapes the queue's database order reads, all of which pc.parse_instant reads the same way: a date alone, or
-# a time with its offset (Z or +hh:mm), as pc.iso writes. A string in any other shape is merged in by Python.
-_DATE_ONLY = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
-_TIME_WITH_OFFSET = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]{1,6})?)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+# a time with its offset (Z or +hh:mm), as pc.iso writes, each field in its range (a day past its month's end is left to
+# $dateFromString, which refuses it, and the check below). A string in any other shape, padded included, is merged in
+# by Python.
+_DATE = r"[1-9][0-9]{3}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
+_DATE_ONLY = rf"^{_DATE}$"
+_TIME_WITH_OFFSET = (rf"^{_DATE}T([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9]([.][0-9]{{1,6}})?)?"
+                     r"(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$")
 
 
 # The time each waiting claim waits from, as the database can read it exactly as pc.parse_instant does, or null:
 # waiting_since when it holds a value, else created_at (pc.waiting_instant's ``or``: a missing, null, empty, zero or
-# false waiting_since falls back); then a stored date as it is, or a string (trimmed) in a pc.iso shape the database
-# parses, a date alone being good through the end of that day, UTC.
+# false waiting_since falls back); then a stored date as it is, or a string in a pc.iso shape the database parses, a
+# date alone being good through the end of that day, UTC.
 _WAITING_AT = [
     {"$addFields": {"_waiting_from": {"$cond": [
         {"$in": [{"$ifNull": ["$waiting_since", None]}, [None, "", 0, False]]}, "$created_at", "$waiting_since"]}}},
     {"$addFields": {"_waiting_text": {"$cond": [{"$eq": [{"$type": "$_waiting_from"}, "string"]},
-                                                {"$trim": {"input": "$_waiting_from"}}, ""]}}},
+                                                "$_waiting_from", ""]}}},
     {"$addFields": {"_waiting_at": {"$switch": {"branches": [
         {"case": {"$eq": [{"$type": "$_waiting_from"}, "date"]}, "then": "$_waiting_from"},
         {"case": {"$regexMatch": {"input": "$_waiting_text", "regex": _DATE_ONLY}},
@@ -92,8 +97,18 @@ _WAITING_AT = [
          "then": {"$dateFromString": {"dateString": "$_waiting_text", "onError": None}}},
     ], "default": None}}}},
 ]
-_WAITING_PROJECT = {"$project": {"_id": 0, "_waiting_from": 0, "_waiting_text": 0, "_waiting_at": 0}}
-_WAITING_PROJECT_KEEP_AT = {"$project": {"_id": 0, "_waiting_from": 0, "_waiting_text": 0}}
+# Keeps the database's own _id (to merge the reads, whatever the rows' ids) and _waiting_at (to check it).
+_WAITING_PROJECT = {"$project": {"_waiting_from": 0, "_waiting_text": 0}}
+
+
+def _agrees(row: Dict[str, Any]) -> bool:
+    """Whether the database read this claim's waiting time as pc.waiting_instant does, to the millisecond (the
+    database's dates hold milliseconds and $dateFromString truncates)."""
+    at, stored = pc.waiting_instant(row), row.get("_waiting_at")
+    if at is None or not isinstance(stored, datetime):
+        return False
+    at = at.astimezone(timezone.utc)
+    return at.replace(tzinfo=None, microsecond=at.microsecond // 1000 * 1000) == stored.replace(tzinfo=None)
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -202,26 +217,34 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # it gives the 500 earliest of those; every other waiting claim (normally none: no writer stores another
             # shape) is fetched too, and the two are merged on the parsed instant, where a time parse_instant reads in
             # any other shape takes its place and an unreadable one sorts last. CodeRabbit and review on #1530.
-            # The database's dates hold milliseconds and $dateFromString truncates, so its order agrees with the
-            # parsed instant except that times within one millisecond tie; every claim tying with the 500th is
-            # fetched too, so such a tie is settled on the parsed instant as well.
-            readable = {"_waiting_at": {"$ne": None}}
-            fields = [{"$match": {"status": status}}, *_WAITING_AT, {"$match": readable}]
-            earliest = await db[pc.COLLECTION].aggregate(
-                fields + [{"$sort": {"_waiting_at": 1, "created_at": 1}}, {"$limit": 500}, _WAITING_PROJECT_KEEP_AT]
-            ).to_list(500)
+            # The database's dates hold milliseconds and $dateFromString truncates, so where it reads a time as
+            # parse_instant does its order agrees with the parsed instant, except that times within one millisecond
+            # tie. Its order is taken a page at a time until 500 claims it read as Python does are in hand (a value it
+            # reads that Python can't, or reads otherwise, takes no readable claim's place), and every claim tying
+            # with the 500th of those is fetched too, so such a tie is settled on the parsed instant as well.
+            fields = [{"$match": {"status": status}}, *_WAITING_AT]
+            readable = fields + [{"$match": {"_waiting_at": {"$ne": None}}}]
+            earliest, agreeing = [], []
+            while True:
+                page = await db[pc.COLLECTION].aggregate(readable + [
+                    {"$sort": {"_waiting_at": 1, "created_at": 1, "_id": 1}}, {"$skip": len(earliest)},
+                    {"$limit": 500}, _WAITING_PROJECT]).to_list(500)
+                earliest += page
+                agreeing += [r for r in page if _agrees(r)]
+                if len(page) < 500 or len(agreeing) >= 500:
+                    break
             ties = []
-            if len(earliest) == 500:
+            if len(agreeing) >= 500:
                 ties = await db[pc.COLLECTION].aggregate(
-                    fields + [{"$match": {"_waiting_at": earliest[-1]["_waiting_at"]}}, _WAITING_PROJECT]
+                    readable + [{"$match": {"_waiting_at": agreeing[499]["_waiting_at"]}}, _WAITING_PROJECT]
                 ).to_list(None)
             others = await db[pc.COLLECTION].aggregate(
-                [{"$match": {"status": status}}, *_WAITING_AT, {"$match": {"_waiting_at": None}}, _WAITING_PROJECT]
-            ).to_list(None)
+                fields + [{"$match": {"_waiting_at": None}}, _WAITING_PROJECT]).to_list(None)
             merged = {}
             for row in earliest + ties + others:
+                key = row.pop("_id", None)
                 row.pop("_waiting_at", None)
-                merged.setdefault(row.get("id"), row)
+                merged.setdefault(key, row)
             far = pc.now_utc()
             rows = sorted(merged.values(),
                           key=lambda r: (lambda at: (at is None, at or far))(pc.waiting_instant(r)))[:500]

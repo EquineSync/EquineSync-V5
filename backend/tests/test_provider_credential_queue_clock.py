@@ -306,7 +306,8 @@ def test_an_empty_waiting_since_falls_back_to_created_at_in_the_database_order(c
 
 
 @pytest.mark.parametrize("unreadable", ["!", "not a time", 12345, "2025-99-99", "2020-01-01xyz", "2020-01-01T10:00:00",
-                                        True, ["2020-01-01"]])
+                                        True, ["2020-01-01"], "0000-01-01", "2026-02-30",
+                                        "\x002026-01-01T10:00:00+00:00", "2026-01-01T24:00:00+00:00"])
 def test_unreadable_waiting_times_never_push_a_readable_wait_out_of_the_500(client, isolated_app_database,
                                                                             monkeypatch, step_ups, unreadable):
     """500 claims sent a month ago whose waiting time can't be read, and one that has waited a week: the week-old wait
@@ -382,8 +383,8 @@ def test_a_date_alone_waits_from_the_end_of_that_day(client, isolated_app_databa
 def test_a_time_python_reads_in_another_shape_still_takes_its_place(client, isolated_app_database, monkeypatch,
                                                                      step_ups, shape):
     """A claim that has waited a week, its time stored in a shape pc.parse_instant reads but the database order does
-    not (a space for the T, an offset without its colon, padding), and 500 that went back to waiting an hour ago: the
-    week-old wait is first and in the 500 (CodeRabbit on #1530)."""
+    not (a space for the T, an offset without its colon, padding: each is read by Python alone), and 500 that went
+    back to waiting an hour ago: the week-old wait is first and in the 500 (CodeRabbit on #1530)."""
     monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
     db = tpc.seed(isolated_app_database)
     now = datetime.now(timezone.utc)
@@ -434,3 +435,29 @@ def test_times_within_one_millisecond_are_ordered_on_the_parsed_instant(client, 
                                           "waiting_since": day.isoformat()} for n in range(500)])
     items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
     assert len(items) == 500 and items[0]["id"] == target
+
+
+def test_claims_the_database_reads_but_python_does_not_take_no_readable_claims_place(client, isolated_app_database,
+                                                                                     monkeypatch, step_ups):
+    """600 claims whose time the database reads, a month ago, but pc.waiting_instant reads as unreadable (stood in for
+    by a patch: no stored value is known to do this), and one that has waited a week: the database's order is taken a
+    page at a time until 500 it read as Python does are in hand, so the week-old wait is first, and no claim shows
+    twice (independent review on #1530)."""
+    from core import provider_credentials as pc
+    monkeypatch.setenv("PROVIDER_FEATURES", "credentials")
+    db = tpc.seed(isolated_app_database)
+    now = datetime.now(timezone.utc)
+    target = tpc.claim(client).json()["id"]
+    base = db.provider_credentials.find_one({"id": target}, {"_id": 0})
+    db.provider_credentials.update_one({"id": target}, {"$set": {"created_at": (now - timedelta(days=7)).isoformat()}})
+    db.provider_credentials.insert_many([{**base, "id": f"misread-{n}", "license_key": f"misread{n}",
+                                          "created_at": (now - timedelta(days=30)).isoformat()} for n in range(600)])
+    db.provider_credentials.insert_many([{**base, "id": f"later-{n}", "license_key": f"later{n}",
+                                          "created_at": (now - timedelta(hours=1)).isoformat()} for n in range(500)])
+    real = pc.waiting_instant
+    monkeypatch.setattr(pc, "waiting_instant", lambda row: None if str(row.get("id", "")).startswith("misread-")
+                        else real(row))
+    items = client.get("/api/admin/provider-credentials", headers=tpc.ADMIN_H()).json()["items"]
+    ids = [r["id"] for r in items]
+    assert len(ids) == 500 and len(set(ids)) == 500 and ids[0] == target
+    assert all(i.startswith("later-") for i in ids[1:])
