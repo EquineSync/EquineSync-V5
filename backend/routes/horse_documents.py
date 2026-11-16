@@ -152,12 +152,27 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if row.get("status") not in {hdocs.STATUS_UPLOADED,hdocs.STATUS_DECLINED}:
                 raise hdocs.HTTPException(409, "This document is not available for download")
             metadata,content=await raw_file(db,row["private_draft_id"],row["private_attachment_id"])
+            name=await hdocs.download_name(db,horse,row,metadata["name"])
             await audit.record(
                 action="horse.document.read", user=user, request=request, barn_id=row.get("barn_id"),
                 resource_type="horse_document", resource_id=document_id,
                 metadata={"horse_id": horse_id, "kind": row.get("kind"), "viewer": viewer},
             )
-            return Response(content,media_type=metadata["type"],headers={"Cache-Control":"no-store, private","Content-Disposition":"attachment; filename*=UTF-8''"+quote(metadata["name"])})
+            return Response(content,media_type=metadata["type"],headers={"Cache-Control":"no-store, private","Content-Disposition":"attachment; filename*=UTF-8''"+quote(name)})
+        if await hdocs.filename_withheld(db, horse, row):
+            # FD11: the filename is withheld from this horse's readers, and the storage key (so any signed link) ends
+            # in it, so the API serves the bytes itself under a neutral name.
+            from fastapi.responses import Response
+            from urllib.parse import quote
+            content = await hdocs.read_bytes(row)
+            await audit.record(
+                action="horse.document.read", user=user, request=request, barn_id=row.get("barn_id"),
+                resource_type="horse_document", resource_id=document_id,
+                metadata={"horse_id": horse_id, "kind": row.get("kind"), "viewer": viewer},
+            )
+            return Response(content, media_type=row.get("mime_type") or "application/octet-stream",
+                            headers={"Cache-Control": "no-store, private",
+                                     "Content-Disposition": "attachment; filename*=UTF-8''" + quote(hdocs.neutral_filename(row))})
         result = await hdocs.read_url_view(db, horse, row)
         await audit.record(
             action="horse.document.read", user=user, request=request, barn_id=row.get("barn_id"),
@@ -173,7 +188,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse,viewer=await hdocs.resolve_horse_for_reader(db,user,horse_id)
         hdocs.refuse_minor_owner(viewer)
         row=await hdocs.document_for_read(db,horse,document_id)
-        if row.get('storage_provider')!='protected_recovery':
+        # FD11: a withheld filename's row gets the API's own share link below, never a signed storage link.
+        if row.get('storage_provider')!='protected_recovery' and not await hdocs.filename_withheld(db, horse, row):
             # FF-31-R006: a storage-backed share hands out a signed link anyone holding it can use until it expires,
             # so it is audited like the protected share below.
             result=await hdocs.read_url_view(db, horse, row)
@@ -205,11 +221,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except hdocs.HTTPException:raise hdocs.HTTPException(404,'Shared document unavailable')
         row=await hdocs.document_for_read(db,horse,grant['document_id'])
         if row.get('status') not in {hdocs.STATUS_UPLOADED,hdocs.STATUS_DECLINED}:raise hdocs.HTTPException(404,'Shared document unavailable')
-        metadata,content=await raw_file(db,row['private_draft_id'],row['private_attachment_id'])
+        if row.get('storage_provider')=='protected_recovery':
+            metadata,content=await raw_file(db,row['private_draft_id'],row['private_attachment_id'])
+        else:   # FD11: a storage-backed row shared through this link (its filename is withheld)
+            content=await hdocs.read_bytes(row)
+            metadata={'type':row.get('mime_type') or 'application/octet-stream','name':row.get('filename') or hdocs.neutral_filename(row)}
+        name=await hdocs.download_name(db,horse,row,metadata['name'])
         # FF-31-R006: every use of a share link is audited. The reader has no account, so the row names the link (a
         # prefix of its stored hash, never the token), who shared it, and the request's address and user agent.
         await audit.record(action='horse.document.shared_read',user=None,request=request,barn_id=row.get('barn_id'),resource_type='horse_document',resource_id=row.get('id'),metadata={'horse_id':grant['horse_id'],'shared_by':grant['shared_by'],'link_id':link_id[:16]})
-        return Response(content,media_type=metadata['type'],headers={'Cache-Control':'no-store, private','Referrer-Policy':'no-referrer','Content-Disposition':"attachment; filename*=UTF-8''"+quote(metadata['name'])})
+        return Response(content,media_type=metadata['type'],headers={'Cache-Control':'no-store, private','Referrer-Policy':'no-referrer','Content-Disposition':"attachment; filename*=UTF-8''"+quote(name)})
 
     # ---- G1 WS-E documents (ES-FEAT-DOCUMENTS-006, -009, -010, -011) ----
 

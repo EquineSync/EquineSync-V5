@@ -1018,12 +1018,12 @@ function TrainerHome({ user }) {
     ? "Trainer review needs attention"
     : isPendingReview
     ? "Trainer profile under review"
-    : "Trainer profile reviewed";
+    : "Trainer profile active";
   const reviewBody = isRejected
     ? "Your trainer account is not approved for expanded workspace access yet. Contact support before adding new assignments."
     : isPendingReview
     ? "Complete your intake while EquineSync reviews your trainer profile. Assigned-work context appears here when approved and connected."
-    : "Your reviewed trainer profile can show approved assigned horses, lessons, plans, and training context without opening billing or broad facility access.";
+    : "Your trainer profile can show assigned horses, lessons, plans, and training context without opening billing or broad facility access.";
   const counts = operatingCenter?.counts || {};
   const assignedHorses = operatingCenter?.assigned_horses || [];
   const upcomingLessons = operatingCenter?.upcoming_lessons || [];
@@ -1039,7 +1039,7 @@ function TrainerHome({ user }) {
           Trainer Workspace{profile.preferred_name ? ` for ${profile.preferred_name}` : ""}
         </h1>
         <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
-          Start with reviewed trainer intake, then work from assigned horses, lessons, plans, and training context as each connection is approved.
+          Start with trainer intake, then work from assigned horses, lessons, plans, and training context as each connection is approved.
         </p>
       </header>
 
@@ -1047,12 +1047,12 @@ function TrainerHome({ user }) {
         <section className="lg:col-span-2 rounded-2xl bg-brand-slate border border-brand-lilac/25 p-5" data-testid="trainer-review-posture">
           <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
             <div>
-              <div className="label-eyebrow text-brand-lavender">Your application</div>
+              <div className="label-eyebrow text-brand-lavender">Your trainer account</div>
               <h2 className="font-display text-3xl text-white mt-1">{reviewTitle}</h2>
               <p className="mt-2 max-w-3xl text-[13.5px] leading-relaxed text-brand-mist/80">{reviewBody}</p>
             </div>
             <div className="rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 px-4 py-3 text-[11px] uppercase tracking-[0.22em] text-brand-lavender">
-              {roleStatus || "reviewed"}
+              {roleStatus || "active"}
             </div>
           </div>
         </section>

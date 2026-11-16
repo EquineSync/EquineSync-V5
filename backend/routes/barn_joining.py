@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import audit
 from core import barn_joining as bj
+from core import paywall_gate
 
 
 class CreateBarnIn(BaseModel):
@@ -38,7 +39,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/barn-access/create", status_code=201)
     async def create_barn(body: CreateBarnIn, request: Request, user=Depends(get_current_user)):
-        out = await bj.create_own_barn(db, user, name=body.name, facility_type=body.facility_type, timezone_name=body.timezone)
+        # Lead, 15 Nov 2026: while the gate covers barn owners a horse owner cannot create a barn (core/paywall_gate).
+        # First, so a horse owner is told this, which paying would not change, and not to add a payment method.
+        refusal = paywall_gate.barn_creation_refusal(user)
+        if refusal:
+            raise HTTPException(status_code=403, detail=refusal)
+        # Founder, 10 Nov 2026: an owner with no paid plan in force cannot leave the gate by creating a barn.
+        if await paywall_gate.payment_required(db, user):
+            raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
+        try:
+            out = await bj.create_own_barn(db, user, name=body.name, facility_type=body.facility_type, timezone_name=body.timezone)
+        except bj.BarnNotCreated as error:
+            if bj.te.CURRENT.get():
+                # Called by the registered command (this function is its callback): the command releases its own
+                # receipt as not applied (core.transition_editor_commands). A 503 here would leave it pending.
+                raise
+            # Known not to have happened: nothing was saved, and the same request may be sent again.
+            raise HTTPException(status_code=503, detail=bj.NOT_CREATED, headers={"Retry-After": "2"}) from error
         await audit.record(action="barn.created_by_signup", user=user, request=request, resource_type="barn", resource_id=out["barn"]["id"],
                            barn_id=out["barn"]["id"], outcome="success", status_code=201,
                            metadata={"from_role": user.get("role"), "to_role": out["role"]}, _db=db)

@@ -44,6 +44,8 @@ import OwnerDocuments from "./pages/OwnerDocuments";
 import Incidents from "./pages/Incidents";
 import Inventory from "./pages/Inventory";
 import Settings from "./pages/Settings";
+import YourData from "./pages/YourData";
+import RiderHealth from "./pages/RiderHealth";
 import MyProfile from "./pages/MyProfile";
 import Account from "./pages/Account";
 import PrivateDrafts from "./pages/PrivateDrafts";
@@ -162,6 +164,7 @@ import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents"
 import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
 import AddPeople from "./pages/AddPeople";
 import PurchaseOrders from "./pages/PurchaseOrders";
+import PaymentGate from "./components/PaymentGate";
 
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
@@ -269,6 +272,9 @@ const BN17D_DIRECT_ROUTE_ROLES = {
   barnOperations: ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"],
   horseDirectory: ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"],
   facilityDirectory: ["admin", "barn_owner"],
+  // The roles the server lets manage owner records (core/barn_scope.BARN_MANAGEMENT_ROLES; routes/care.py, the owner
+  // invitations): the lead, 15 Nov 2026, so a barn manager has the screen for what the server already lets them do.
+  ownerDirectory: ["admin", "barn_owner", "barn_manager"],
   trainingWorkflow: ["admin", "barn_owner", "barn_manager", "trainer"],
   careWorkflow: CARE_WORKFLOW_ROLES,
   inventoryWorkflow: ["admin", "barn_owner", "barn_manager"],
@@ -333,7 +339,7 @@ function App() {
               path="/owner/horses/:horseId"
               element={
                 <Protected>
-                  {permit(<OwnerCareLedger />, ["horse_owner", "parent", "rider", "admin", "barn_manager"])}
+                  <PaymentGate>{permit(<OwnerCareLedger />, ["horse_owner", "parent", "rider", "admin", "barn_manager"])}</PaymentGate>
                 </Protected>
               }
             />
@@ -342,7 +348,7 @@ function App() {
               element={
                 <Protected>
                   {/* FF-07-R009: whoever holds a ledger share, or previews one; the server decides what each sees. */}
-                  {permit(<GrantedLedgerView />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}
+                  <PaymentGate>{permit(<GrantedLedgerView />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}</PaymentGate>
                 </Protected>
               }
             />
@@ -351,7 +357,7 @@ function App() {
               element={
                 <Protected>
                   {/* A guardian's link can sit on anyone's account: the page shows each person only what's theirs. */}
-                  {permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}
+                  <PaymentGate>{permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}</PaymentGate>
                 </Protected>
               }
             />
@@ -393,7 +399,7 @@ function App() {
                 a loop. */}
             <Route path="/admin/portal/login" element={<AdminLogin />} />
 
-            <Route element={<Protected><AppShell /></Protected>}>
+            <Route element={<Protected><PaymentGate><AppShell /></PaymentGate></Protected>}>
               <Route path="/dashboard" element={<DashboardResolver />} />
               <Route path="/dashboard/facility" element={permit(<FacilityDashboard />, ROLE_DASHBOARD_ROLES.facility)} />
               <Route path="/dashboard/manager" element={permit(<ManagerDashboard />, ROLE_DASHBOARD_ROLES.manager)} />
@@ -447,7 +453,7 @@ function App() {
               <Route path="/rider-assessments" element={permit(<RiderAssessments />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />
               <Route path="/rider-practice" element={permit(<RiderPractice />, ["admin", "barn_manager", "trainer"])} />
               <Route path="/riders" element={permit(<Riders />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
-              <Route path="/owners" element={permit(<Owners />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
+              <Route path="/owners" element={permit(<Owners />, BN17D_DIRECT_ROUTE_ROLES.ownerDirectory)} />
               <Route path="/lessons" element={permit(<Lessons />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />
               <Route path="/training" element={permit(<Training />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />
               <Route path="/health" element={permit(<Health />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
@@ -541,6 +547,8 @@ function App() {
               <Route path="/account" element={permit(<Account />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/account/private-drafts" element={permit(<PrivateDrafts />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              <Route path="/settings/your-data" element={permit(<YourData />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              <Route path="/rider-health" element={permit(<RiderHealth />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/settings/inbox/gmail" element={permit(<InboxGmail />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />
               {/* Not role-gated: the page must always mount to clear the sign-in code from the address; the API checks the role. */}

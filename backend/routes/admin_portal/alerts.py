@@ -61,7 +61,15 @@ _ALERTS_TAB_ROLES = {
 }
 _BILLING_ADMIN_ALERT_KEYS = {
     "billing_webhook_retry", "payment_failure",
-    "pending_subscription_email_stale",
+    "pending_subscription_email_stale", "deleted_owner_payment",
+    "paid_checkout_not_confirmed",
+    # A plan a barn-plan move left on its buyer's own account, one kind for each reason (core/barn_plan.py).
+    "barn_plan_left_barn_has_plan", "barn_plan_left_account_holds_another",
+    "barn_plan_left_barn_has_store_plan", "barn_plan_left_barn_has_comp",
+    # Two Stripe-billed paid plans in force for one account (routes/subscriptions.accounts_with_two_plans_in_force).
+    "two_paid_plans_in_force",
+    # A barn's plan in force whose buyer's account is deleted (routes/subscriptions.barn_plans_whose_buyer_is_deleted).
+    "barn_plan_buyer_deleted",
 }
 
 
@@ -213,6 +221,138 @@ def register(router, ctx) -> None:
                     "drill_in": None,
                 })
 
+        # 5b) deleted_owner_payment: a Checkout session paid after its owner's account was deleted (lead, 12 Nov 2026).
+        # The plan is cancelled at once by the webhook; the payment taken stays for support (refunding is the founder's
+        # call), and the alert is critical while Stripe has not confirmed the cancellation.
+        if (not scoped) or "deleted_owner_payment" in _BILLING_ADMIN_ALERT_KEYS:
+            rows = await db.subscriptions.find(
+                {"$or": [{"owner_deleted_payment_at": {"$exists": True}},
+                         {"owner_deleted_cancel_failed_at": {"$exists": True}}]},
+                {"_id": 1, "barn_id": 1, "owner_deleted_payment_at": 1, "owner_deleted_cancel_failed_at": 1},
+            # Unconfirmed cancels first, so the cap never drops a plan Stripe may still bill (newest first).
+            ).sort([("owner_deleted_cancel_failed_at", -1), ("owner_deleted_payment_at", -1)]).to_list(length=500)
+            for r in rows:
+                alerts.append({
+                    "alert_ref": _alert_ref("deleted_owner_payment", [str(r["_id"])]),
+                    "key": "deleted_owner_payment",
+                    "severity": "critical" if r.get("owner_deleted_cancel_failed_at") else "warning",
+                    "facility_id": r.get("barn_id"), "facility_name": None,
+                    "count": 1,
+                    "oldest_at": r.get("owner_deleted_payment_at") or r.get("owner_deleted_cancel_failed_at"),
+                    "newest_at": r.get("owner_deleted_cancel_failed_at") or r.get("owner_deleted_payment_at"),
+                    "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
+                })
+
+        # 5e) paid_checkout_not_confirmed: a person completed Checkout and, ten minutes after this app first saw the
+        # session complete, no subscription is stored for it: its webhook has not been processed (lead, 13 Nov 2026;
+        # core/checkout_in_flight). They have paid, or started their trial, and cannot get in, and the checkout route
+        # refuses to sell them a second plan. The webhook clears the memory when it lands, so the alert ends by
+        # itself; until then it needs a person (resend the event from Stripe). The session id is in the error the
+        # checkout route logs, and is not shown here, as no Stripe id is.
+        if (not scoped) or "paid_checkout_not_confirmed" in _BILLING_ADMIN_ALERT_KEYS:
+            from core.checkout_in_flight import COLLECTION as _CHECKOUTS, STUCK_AFTER as _STUCK_AFTER
+            since = (now - _STUCK_AFTER).isoformat()
+            rows = await db[_CHECKOUTS].find(
+                {"holder": "person", "complete_seen_at": {"$ne": None, "$lte": since}}, {"_id": 0},
+            ).sort("complete_seen_at", 1).to_list(length=500)
+            for r in rows:
+                plan_id = r.get("subscription_id")
+                if plan_id and await db.subscriptions.find_one({"stripe_subscription_id": plan_id}, {"_id": 1}):
+                    continue      # its subscription is stored after all: only the clear of the memory was lost
+                alerts.append({
+                    "alert_ref": _alert_ref("paid_checkout_not_confirmed", [str(r.get("user_id"))]),
+                    "key": "paid_checkout_not_confirmed",
+                    "severity": "critical",
+                    "facility_id": r.get("account_id"), "facility_name": None,
+                    "count": 1,
+                    "oldest_at": r.get("complete_seen_at"), "newest_at": r.get("complete_seen_at"),
+                    "drill_in": {"kind": "user", "admin_ref": r.get("user_id")},
+                })
+
+        # 5f) barn_plan_left_*: a barn plan that can still be in force was NOT moved to the barn its buyer created,
+        # and stays on the buyer's own account (core/barn_plan.py, ``LEFT_FIELD``; the lead's review of #1466,
+        # 15 Nov 2026). The barn does not have the plan, and the buyer may be paying for it beside another. One kind
+        # for each reason. The mark goes when the plan moves or ends, so the alert ends by itself or needs a person.
+        from core.barn_plan import (LEFT_ALERT_KEYS as _LEFT_KEYS, LEFT_FIELD as _LEFT,
+                                    LEFT_NEVER_LISTED as _LEFT_ENDED, left_now as _left_now)
+        left_kinds = {reason: key for reason, key in _LEFT_KEYS.items() if (not scoped) or key in _BILLING_ADMIN_ALERT_KEYS}
+        if left_kinds:
+            cursor = db.subscriptions.find(
+                # Rows ended in the usual spellings are left out here, to read fewer. The rest are judged by
+                # ``_left_now`` as they are read, oldest first, and the first 500 that pass are listed: capped before
+                # judging, 500 stale marks (a plan changed to a tier that is not a barn's, an end spelt another way)
+                # hid every live one. The cursor is walked, never loaded whole, and no further than it takes to list
+                # 500 (CodeRabbit, 15 Nov 2026). Walked with ``async for``: the stand-in databases other features'
+                # tests put behind this route answer that, and not every cursor method.
+                {f"{_LEFT}.reason": {"$in": sorted(left_kinds)}, "status": {"$nin": list(_LEFT_ENDED)}},
+                {"_id": 1, _LEFT: 1, "status": 1, "plan_tier_code": 1},
+            ).sort(f"{_LEFT}.at", 1)
+            listed, read = 0, 0
+            async for r in cursor:
+                read += 1
+                # A bound on the walk itself: every plan a move could plausibly have left behind, many times over.
+                if listed >= 500 or read > 100_000:
+                    break
+                # The row as it is now, whatever its mark says: an ended plan, or one changed to a plan that is not a
+                # barn's, may still carry a mark nothing came to clear.
+                if not _left_now(r):
+                    continue
+                listed += 1
+                left = r[_LEFT]
+                alerts.append({
+                    "alert_ref": _alert_ref(left_kinds[left["reason"]], [str(r["_id"])]),
+                    "key": left_kinds[left["reason"]],
+                    "severity": "warning",
+                    # The barn the plan was not moved to: where support looks first. Text or nothing: it is used
+                    # as a key when the barns are named, and one odd mark must not take every alert away.
+                    "facility_id": left.get("barn_id") if isinstance(left.get("barn_id"), str) else None,
+                    "facility_name": None,
+                    "count": 1,
+                    "oldest_at": left.get("at"), "newest_at": left.get("at"),
+                    "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
+                })
+
+        # 5g) two_paid_plans_in_force: one account with two or more Stripe-billed paid plans in force. Both bill, and
+        # the app shows one. Two Checkout sessions of one account paid within seconds still store two plans (the
+        # lead's money review of #1514, 15 Nov 2026). Read from the rows as they are, so it also lists two plans
+        # stored in the same instant and plans stored before this alert existed, and it ends by itself when one plan
+        # ends. Nothing is cancelled automatically: support decides with the customer (founder's 21g). The read is
+        # of the Stripe plans in force only, through an index (TWO_PLANS_QUERY). The drill-in opens the newest plan.
+        if (not scoped) or "two_paid_plans_in_force" in _BILLING_ADMIN_ALERT_KEYS:
+            from routes.subscriptions import accounts_with_two_plans_in_force
+            for found in await accounts_with_two_plans_in_force(db):
+                alerts.append({
+                    # The plans it covers, as the other alerts name their rows: a third plan, or another pair
+                    # later, is a new alert.
+                    "alert_ref": _alert_ref("two_paid_plans_in_force", [str(row_id) for row_id in found["row_ids"]]),
+                    "key": "two_paid_plans_in_force",
+                    "severity": "critical",
+                    "facility_id": found["account_id"], "facility_name": None,
+                    "count": found["count"],
+                    "oldest_at": found["since"], "newest_at": found["latest"],
+                    "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", found["row_ids"][-1])},
+                })
+
+        # 5h) barn_plan_buyer_deleted: a barn's paid plan in force whose recorded buyer's account is deleted. The
+        # plan stays with the barn and keeps billing the card that person entered (founder's "21g Keep Barn Plan"
+        # and "21g Alert only", 14 Nov 2026): nothing is cancelled automatically. Read from the rows as they are
+        # (lead's ruling, 15 Nov 2026), so one plan is one alert whatever events arrived, and it ends when the
+        # buyer on the row is a living account or the plan ends. Critical when the barn has no manager left:
+        # nobody there can open its billing. deleted_owner_payment above stays for a person's own plan, which is
+        # still cancelled.
+        if (not scoped) or "barn_plan_buyer_deleted" in _BILLING_ADMIN_ALERT_KEYS:
+            from routes.subscriptions import barn_plans_whose_buyer_is_deleted
+            for found in await barn_plans_whose_buyer_is_deleted(db):
+                alerts.append({
+                    "alert_ref": _alert_ref("barn_plan_buyer_deleted", [str(found["row_id"])]),
+                    "key": "barn_plan_buyer_deleted",
+                    "severity": "warning" if found["has_manager"] else "critical",
+                    "facility_id": found["account_id"], "facility_name": None,
+                    "count": 1,
+                    "oldest_at": found["since"], "newest_at": found["since"],
+                    "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", found["row_id"])},
+                })
+
         # 6) rider_health_purge_failed (NOT in billing_admin scope): a deleted account whose rider-health readings
         # could not be removed and whose automatic retries stopped (FF-48-R005; consent draft 7.3). The sweep clears
         # the stamp once the rows are gone, so the alert ends when the deletion is finished by hand.
@@ -230,6 +370,26 @@ def register(router, ctx) -> None:
                     "count": 1,
                     "oldest_at": r.get("rider_health_purge_failed_at"),
                     "newest_at": r.get("rider_health_purge_failed_at"),
+                    "drill_in": {"kind": "user", "admin_ref": r["id"]},
+                })
+
+        # 7) gmail_held_revoke_failed (NOT in billing_admin scope; 21f): a deleted account under a legal hold whose Gmail
+        # grant could not be revoked at Google after core.account_lifecycle.GMAIL_HELD_REVOKE_ATTEMPTS tries. The
+        # access must be ended by hand (the hold keeps the rows, never the access).
+        if not scoped:
+            rows = await db.users.find(
+                {"account_status": "deleted", "gmail_held_revoke_failed_at": {"$exists": True}},
+                {"_id": 0, "id": 1, "gmail_held_revoke_failed_at": 1},
+            ).to_list(length=500)
+            for r in rows:
+                alerts.append({
+                    "alert_ref": _alert_ref("gmail_held_revoke_failed", [r["id"]]),
+                    "key": "gmail_held_revoke_failed",
+                    "severity": "critical",
+                    "facility_id": None, "facility_name": None,
+                    "count": 1,
+                    "oldest_at": r.get("gmail_held_revoke_failed_at"),
+                    "newest_at": r.get("gmail_held_revoke_failed_at"),
                     "drill_in": {"kind": "user", "admin_ref": r["id"]},
                 })
 

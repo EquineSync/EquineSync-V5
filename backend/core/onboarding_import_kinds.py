@@ -441,9 +441,7 @@ async def _staff_context(db, user, rows, settings) -> ImportContext:
     ctx = ImportContext(user=user, barn_id=resolve_barn_id(user), settings=settings)
     pending = await _rows(db.invites.find(barn_filter(user, {"status": "pending"}), {"_id": 0, "email": 1}))
     ctx.existing = {(i.get("email") or "").lower() for i in pending if i.get("email")}
-    emails = sorted({(r.get("email") or "").lower() for r in rows if r.get("email")})
-    users = await _rows(db.users.find({"email": {"$in": emails}}, {"_id": 0, "id": 1, "email": 1})) if emails else []
-    ctx.lookups["users"] = {(u.get("email") or "").lower(): u["id"] for u in users if u.get("id")}
+    # Whether an address already has an account is never looked up here: the preview would answer it (R1(b)).
     return ctx
 
 
@@ -460,9 +458,6 @@ def _build_staff(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     if role not in roles:
         return RowResult(STATUS_ERROR, [f"Role {role!r} is not one of: {', '.join(roles)}."])
     messages: List[str] = []
-    existing_user_id = ctx.lookups.get("users", {}).get(email)
-    if existing_user_id:
-        messages.append("An account with this email exists; the invite joins it to this barn.")
     ttl_days = int(ctx.settings.get("invite_ttl_days") or 7)
     now = datetime.now(timezone.utc)
     doc = {
@@ -476,7 +471,6 @@ def _build_staff(row: Dict[str, str], ctx: ImportContext) -> RowResult:
         "message": row.get("message") or None,
         "invited_by_id": ctx.user.get("id"),
         "invited_by_name": ctx.user.get("full_name"),
-        "existing_user_id": existing_user_id,
         "expires_at": (now + timedelta(days=ttl_days)).isoformat(),
         "created_at": now.isoformat(),
         "sends": [],
@@ -671,6 +665,17 @@ async def _training_context(db, user, rows, settings) -> ImportContext:
         {"_id": 0, "id": 1, "safety_stop_active": 1, "suitability_status": 1}))
     ctx.lookups["stopped_horses"] = {s.get("subject_id") for s in stopped if s.get("subject_id")} | {
         h["id"] for h in flagged if h.get("id") and _horse_safety_blocked(h)}
+    # Founder 19d: with the switch on, a row for a horse the importer may not log on that day is refused, as on the form.
+    from core import training_log_authority
+    pairs, seen = [], set()
+    for row in rows:
+        horse = ctx.lookups["horses"].get((_first(row, "horse", "horse_name") or "").lower())
+        day = (row.get("date") or "").strip()
+        if horse and horse.get("id") and _DATE_RE.match(day) and (horse["id"], day) not in seen:
+            seen.add((horse["id"], day))
+            pairs.append(({"id": horse["id"], "barn_id": ctx.barn_id}, day))
+    rules = await training_log_authority.import_rules(db, user, ctx.barn_id, pairs)
+    ctx.lookups["not_loggable"], ctx.lookups["may_name"] = rules["refusals"], rules["may_name"]
     return ctx
 
 
@@ -711,6 +716,9 @@ def _build_training(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     horse = ctx.lookups.get("horses", {}).get(horse_name.lower())
     if not horse:
         return RowResult(STATUS_ERROR, [f"Horse {horse_name!r} not found in this barn."])
+    refused = ctx.lookups.get("not_loggable", {}).get((horse.get("id"), date_value))
+    if refused:
+        return RowResult(STATUS_ERROR, [refused], display=f"{horse_name} {date_value}")
     if horse.get("id") in ctx.lookups.get("stopped_horses", set()):
         return RowResult(STATUS_ERROR, ["A Safety Stop blocks training for this horse, as on the training page."],
                          display=f"{horse_name} {date_value}")
@@ -731,6 +739,14 @@ def _build_training(row: Dict[str, str], ctx: ImportContext) -> RowResult:
         trainer = ctx.lookups.get("trainers", {}).get(trainer_col.lower())
         if not trainer:
             return RowResult(STATUS_ERROR, [f"Trainer {trainer_col!r} not found in this barn."])
+        may_name = ctx.lookups.get("may_name")   # founder 19d, switch on: as on the form, only a trainer they act for,
+        if may_name is not None:                 # and the horse judged on the grounds that trainer passes on
+            from core.training_log_authority import NOT_THEIRS
+            if trainer["id"] not in may_name:
+                return RowResult(STATUS_ERROR, [NOT_THEIRS], display=f"{horse_name} {date_value}")
+            if horse.get("id") not in may_name[trainer["id"]].on(date_value):
+                return RowResult(STATUS_ERROR, [f"Trainer {trainer_col!r} can't log sessions on this horse on {date_value}."],
+                                 display=f"{horse_name} {date_value}")
         trainer_id, trainer_name = trainer["id"], trainer.get("full_name") or trainer.get("email") or trainer["id"]
     else:
         trainer_id, trainer_name = None, user.get("full_name")

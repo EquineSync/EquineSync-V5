@@ -8,6 +8,7 @@ output to the real gate module.
 import importlib.util
 import json
 import re
+import statistics
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -30,11 +31,15 @@ cs = _load("ci_shards", "backend/scripts/ci_shards.py")
 gate = _load("ci_known_failure_gate", "backend/tests/ci_known_failure_gate.py")
 
 
+# The workflow runs this many shards (.github/workflows/ci.yml); a test below keeps the two in step.
+SHARDS = 6
+
+
 # ── the split ────────────────────────────────────────────────────────────
 
 def test_every_test_file_lands_in_exactly_one_shard():
     files = cs.test_files()
-    bins = cs.plan(files, cs.load_durations(), 4)
+    bins = cs.plan(files, cs.load_durations(), SHARDS)
     flat = [f for b in bins for f in b]
     assert len(flat) == len(set(flat)) == len(files)
     assert set(flat) == set(files)
@@ -42,12 +47,12 @@ def test_every_test_file_lands_in_exactly_one_shard():
 
 def test_the_split_is_deterministic():
     files, durations = cs.test_files(), cs.load_durations()
-    assert cs.plan(files, durations, 4) == cs.plan(list(reversed(files)), dict(reversed(list(durations.items()))), 4)
+    assert cs.plan(files, durations, SHARDS) == cs.plan(list(reversed(files)), dict(reversed(list(durations.items()))), SHARDS)
 
 
 def test_the_split_is_balanced_by_measured_time():
     files, durations = cs.test_files(), cs.load_durations()
-    loads = [cs.shard_weight(b, durations) for b in cs.plan(files, durations, 4)]
+    loads = [cs.shard_weight(b, durations) for b in cs.plan(files, durations, SHARDS)]
     assert max(loads) - min(loads) <= 0.05 * max(loads), loads
 
 
@@ -64,7 +69,7 @@ def test_an_unmeasured_file_weighs_the_median():
 
 
 def test_frontend_build_files_share_one_shard_and_only_that_one_builds():
-    bins = cs.plan(cs.test_files(), cs.load_durations(), 4)
+    bins = cs.plan(cs.test_files(), cs.load_durations(), SHARDS)
     holders = [i for i, b in enumerate(bins) if any(f in cs.FRONTEND_BUILD_FILES for f in b)]
     assert len(holders) == 1
     assert set(cs.FRONTEND_BUILD_FILES) <= set(bins[holders[0]])
@@ -98,17 +103,17 @@ def test_split_refuses_an_empty_shard(monkeypatch, tmp_path):
 
 def test_split_command_writes_the_files_and_the_build_flag(tmp_path):
     out, flags = tmp_path / "files.txt", tmp_path / "github-output"
-    holder = next(i for i, b in enumerate(cs.plan(cs.test_files(), cs.load_durations(), 4), 1)
+    holder = next(i for i, b in enumerate(cs.plan(cs.test_files(), cs.load_durations(), SHARDS), 1)
                   if cs.FRONTEND_BUILD_FILES[0] in b)
-    assert cs.main(["split", "--shards", "4", "--index", str(holder), "--out", str(out),
+    assert cs.main(["split", "--shards", str(SHARDS), "--index", str(holder), "--out", str(out),
                     "--github-output", str(flags)]) == 0
     assert cs.FRONTEND_BUILD_FILES[0] in out.read_text().splitlines()
     assert "needs_frontend_build=true" in flags.read_text()
     other = 1 if holder != 1 else 2
-    cs.main(["split", "--shards", "4", "--index", str(other), "--out", str(out), "--github-output", str(flags)])
+    cs.main(["split", "--shards", str(SHARDS), "--index", str(other), "--out", str(out), "--github-output", str(flags)])
     assert flags.read_text().splitlines()[-2] == "needs_frontend_build=false"
     with pytest.raises(SystemExit):
-        cs.main(["split", "--shards", "4", "--index", "5"])
+        cs.main(["split", "--shards", str(SHARDS), "--index", str(SHARDS + 1)])
 
 
 # ── the merge, checked by the real gate ──────────────────────────────────
@@ -299,6 +304,7 @@ def test_matrix_split_and_merge_agree_on_the_shard_count():
     counts = set(re.findall(r"--shards (\d+)", text))
     assert counts == {str(len(shards))}
     assert f"for index in {' '.join(str(i) for i in shards)}; do" in text
+    assert len(shards) == SHARDS   # the count these tests plan with is the count CI runs
 
 
 def test_the_gate_command_is_unchanged():
@@ -327,3 +333,27 @@ def test_collect_job_publishes_the_inventories_the_gate_reads():
     upload = next(s for s in jobs["steps"] if s.get("uses", "").startswith("actions/upload-artifact"))
     for name in ("/tmp/collect.log", "/tmp/live-collect.txt", "/tmp/not-live-collect.txt"):
         assert name in upload["with"]["path"]
+
+
+def test_the_shard_that_builds_the_frontend_carries_the_build_in_its_weight():
+    files, durations = cs.test_files(), cs.load_durations()
+    bins = cs.plan(files, durations, SHARDS)
+    holder = next(b for b in bins if cs.FRONTEND_BUILD_FILES[0] in b)
+    # Priced as the planner prices them: a file with no measured time weighs the median.
+    default = statistics.median(durations.values())
+    tests_only = sum(durations.get(f, default) for f in holder)
+    assert cs.shard_weight(holder, durations) == pytest.approx(tests_only + cs.FRONTEND_BUILD_SECONDS)
+    others = [sum(durations.get(f, default) for f in b) for b in bins if b is not holder]
+    assert tests_only < min(others)   # it is given less test time to make room for the build
+
+
+def test_an_unmeasured_file_on_the_build_shard_is_priced_as_the_planner_prices_it():
+    """A PR adding a test file does not refresh the times. Put such a file on the build shard directly (whatever
+    shard the plan would give it) and check the build shard's weight still counts it at the median."""
+    durations = cs.load_durations()
+    holder = next(b for b in cs.plan(cs.test_files(), durations, SHARDS) if cs.FRONTEND_BUILD_FILES[0] in b)
+    probe = holder + ["backend/tests/test_unmeasured_probe.py"]
+    assert "backend/tests/test_unmeasured_probe.py" not in durations
+    default = statistics.median(durations.values())
+    expected = sum(durations.get(f, default) for f in probe) + cs.FRONTEND_BUILD_SECONDS
+    assert cs.shard_weight(probe, durations) == pytest.approx(expected)

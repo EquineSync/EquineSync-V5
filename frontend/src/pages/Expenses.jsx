@@ -4,6 +4,8 @@ import { toast } from "sonner";
 import { activeBarn, api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import ExpenseCorrectionSheet from "../components/ExpenseCorrectionSheet";
+import ExpenseArchiveSheet from "../components/ExpenseArchiveSheet";
 import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
 import { ROLE_GROUPS } from "../lib/permissions";
@@ -25,6 +27,8 @@ const expenseMoney = (cents, currency) => {
   try { return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100); }
   catch { return "Unavailable"; }
 };
+// FF-36-R005: an expense that already carries correction state keeps its rules (and its Correct control) with the switch off.
+const carriesCorrectionState = (record) => ["original", "corrections", "review_status"].some((key) => key in (record || {}));
 
 export default function Expenses() {
   const { user } = useAuth() || {};
@@ -42,18 +46,26 @@ function ScopedExpenses() {
   const [query, setQuery] = useState("");
   const [exportingQuickBooks, setExportingQuickBooks] = useState(false);
   const [quickBooksManifest, setQuickBooksManifest] = useState(null);
+  const [correctionsEnabled, setCorrectionsEnabled] = useState(false);
+  const [archiving, setArchiving] = useState(null);
+  // Where focus goes when the Archive sheet closes: the row's own button, or Refresh once a reload has replaced the row.
+  const archiveOpener = useRef(null);
+  const refreshButton = useRef(null);
+  const [correcting, setCorrecting] = useState(null);
 
   const request = useRef(0);
   const exporting = useRef(false);
   const { user, barnId, requestConfig, capture, locked } = useOperationalContext(() => {
     setRecords([]); setExpenseReport(null); setQuickBooksManifest(null); setAddOpen(false); setLoading(false);
+    setCorrectionsEnabled(false); setCorrecting(null); setArchiving(null);
   });
   const permitted = Boolean(user?.id && barnId && !isMinorAccount(user) && ROLE_GROUPS.financial.includes(user?.role));
   const load = useCallback(async () => {
     if (!permitted || locked) return;
     const current = capture(); const sequence = ++request.current;
     const accepts = () => current() && sequence === request.current;
-    setRecords([]); setExpenseReport(null); setQuickBooksManifest(null);
+    setRecords([]); setExpenseReport(null); setQuickBooksManifest(null); setCorrectionsEnabled(false); setCorrecting(null);
+    setArchiving(null);
     setLoading(true);
     setError(null);
     try {
@@ -61,6 +73,7 @@ function ScopedExpenses() {
       if (!accepts()) return;
       setRecords(moduleRes.data.records || []);
       setExpenseReport(moduleRes.data.expense_report || null);
+      setCorrectionsEnabled(moduleRes.data.corrections_enabled === true);
     } catch {
       if (accepts()) setError("Could not load current expenses.");
     } finally {
@@ -129,6 +142,30 @@ function ScopedExpenses() {
     }
   };
 
+  const reviewRecord = async (record) => {
+    if (!permitted || locked) return;
+    const current = capture();
+    try {
+      await api.post(`/feature-modules/expenses/records/${record.id}/review`, { seen_updated_at: record.updated_at }, requestConfig);
+      if (!current()) return;
+      toast.success("Marked reviewed");
+      load();
+    } catch {
+      if (current()) toast.error("Could not mark this expense reviewed. It may have changed: refresh and review the current version.");
+    }
+  };
+
+  // Errors reach the sheet, which keeps the typed correction and says what happened.
+  const correctRecord = async (record, payload) => {
+    if (!permitted || locked) return;
+    const current = capture();
+    await api.patch(`/feature-modules/expenses/records/${record.id}`, payload, requestConfig);
+    if (!current()) return;
+    setCorrecting(null);
+    toast.success("Correction saved");
+    load();
+  };
+
   const archiveRecord = async (record) => {
     if (!permitted || locked) return;
     const current = capture();
@@ -142,6 +179,18 @@ function ScopedExpenses() {
     }
   };
 
+  // FF-36-R005 slice D (switch on): the Archive sheet sends the optional reason and the version it showed, so an
+  // expense someone has changed since is refused, not archived; its errors stay on the sheet.
+  const archiveWithReason = async (record, reason) => {
+    const current = capture();
+    await api.delete(`/feature-modules/expenses/records/${record.id}`,
+      { ...requestConfig, data: { seen_updated_at: record.updated_at, ...(reason ? { reason } : {}) } });
+    if (!current()) return;
+    setArchiving(null);
+    toast.success("Archived");
+    load();
+  };
+
   if (!permitted || locked) return <div data-testid="expenses-page"><PageHeader title="Expenses" /><Card hover={false}>Expenses are unavailable in this account or facility context.</Card></div>;
 
   return (
@@ -149,10 +198,10 @@ function ScopedExpenses() {
       <PageHeader
         eyebrow="Financial"
         title="Expenses"
-        subtitle="Track feed, bedding, labor, vet, farrier, maintenance, and show expenses for profit/loss reporting."
+        subtitle="Track feed, bedding, labor, vet, farrier, maintenance, and show expenses. Expense totals stay separate from invoices; no profit or loss is calculated."
         action={
           <div className="flex items-center gap-3">
-            <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="expenses-refresh">
+            <button ref={refreshButton} onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="expenses-refresh">
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="expenses-add">
@@ -205,6 +254,12 @@ function ScopedExpenses() {
                   {total.transaction_type} · {total.currency}: {expenseMoney(total.amount_cents, total.currency)}
                 </span>)}
                 <span className="block">Invoice and expense totals are separate; no combined profit or payment total.</span>
+                {Array.isArray(quickBooksManifest.unmapped_items) && quickBooksManifest.unmapped_items.length > 0 && (
+                  <span className="block text-equine-clay" data-testid="quickbooks-unmapped">
+                    {quickBooksManifest.unmapped_items.length} row(s) have no category, so no account: review them before importing.
+                  </span>
+                )}
+                {typeof quickBooksManifest.mapping_version === "string" && quickBooksManifest.mapping_version.trim() !== "" && <span className="block">Mapping version {quickBooksManifest.mapping_version}</span>}
               </div>
             </div>
             <StatusPill tone="success">CSV ready</StatusPill>
@@ -278,15 +333,32 @@ function ScopedExpenses() {
                         {fmtDate(data.spent_at)} · {(data.category || "other").replace(/_/g, " ")}
                       </div>
                       {data.notes && <div className="mt-2 text-[13px] text-equine-inkMuted">{data.notes}</div>}
+                      {Number.isSafeInteger(position?.correction_count) && (
+                        <div className="mt-2 text-[12.5px] text-equine-inkMuted" data-testid={`expense-original-${record.id}`}>
+                          Corrected {position.correction_count} time{position.correction_count === 1 ? "" : "s"}. {position.original_basis === "before_first_logged_correction" ? "Before the first logged correction" : "First recorded as"} {expenseMoney(position.original_amount_cents, position.original_currency)}.
+                        </div>
+                      )}
                     </div>
                     <div className="font-display text-3xl text-equine-ink lg:w-32 lg:text-right">{position?.collection_hold ? "Needs review" : expenseMoney(position?.amount_cents, position?.currency)}</div>
                     <StatusPill tone="neutral">{data.category || "other"}</StatusPill>
+                    {record.review_status === "reviewed" && <StatusPill tone="success">Reviewed</StatusPill>}
+                    {record.review_status === "unreviewed" && (
+                      <button type="button" onClick={() => reviewRecord(record)} className="text-[12px] text-equine-navy hover:text-equine-lilac" data-testid={`expense-review-${record.id}`}>
+                        Not reviewed yet · Mark reviewed
+                      </button>
+                    )}
                     {data.receipt_url ? (
                       <a href={data.receipt_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">
                         Receipt <ExternalLink className="w-3 h-3" />
                       </a>
                     ) : <span className="text-[12px] text-equine-inkMuted">No receipt</span>}
-                    <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink">
+                    {(correctionsEnabled || carriesCorrectionState(record)) && (
+                      <button type="button" onClick={() => setCorrecting(record)} className="text-[12px] text-equine-navy hover:underline" data-testid={`expense-correct-${record.id}`}>
+                        Correct
+                      </button>
+                    )}
+                    <button type="button" onClick={(e) => { if (!correctionsEnabled) { archiveRecord(record); return; } archiveOpener.current = e.currentTarget; setArchiving(record); }}
+                      className="text-[12px] text-equine-clay hover:text-equine-ink" data-testid={`expense-archive-${record.id}`}>
                       Archive
                     </button>
                   </div>
@@ -295,6 +367,29 @@ function ScopedExpenses() {
             })}
           </div>
         </Card>
+      )}
+
+      {correcting && (
+        <ExpenseCorrectionSheet
+          key={`${correcting.id}:${correcting.updated_at}`}
+          record={correcting}
+          fields={ADD_FIELDS}
+          onSubmit={(payload) => correctRecord(correcting, payload)}
+          onClose={() => setCorrecting(null)}
+          onReload={() => { setCorrecting(null); load(); }}
+        />
+      )}
+
+      {archiving && (
+        <ExpenseArchiveSheet
+          key={archiving.id}
+          record={archiving}
+          opener={archiveOpener.current}
+          fallbackFocus={refreshButton}
+          onSubmit={(reason) => archiveWithReason(archiving, reason)}
+          onClose={() => setArchiving(null)}
+          onReload={() => { setArchiving(null); load(); }}
+        />
       )}
 
       <QuickAddSheet

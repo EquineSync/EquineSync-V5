@@ -20,6 +20,7 @@ import test_ff07_r001_owner_authority as r001  # noqa: E402
 import test_ff07_r001_relationships as relt  # noqa: E402
 import test_horse_ledger_grants as fd27  # noqa: E402
 import test_leasee_grants as fd08t  # noqa: E402
+from core import horse_ledger_grants as hlg  # noqa: E402
 from core import horse_relationships as rel  # noqa: E402
 
 _quiet_audit = fd08t._quiet_audit
@@ -57,7 +58,7 @@ def test_the_access_list_shows_a_reader_who_does_not_act_the_access_but_not_who_
         (item,) = body["items"]
         assert item["category"] == "provider" and item["status"] == "active" and item["grantee_withheld"] is True
         assert not PEOPLE_KEYS & set(item), make.__name__
-        assert body["active_viewer_user_ids"] == [] and body["removed_custodian_user_ids"] == []
+        assert "active_viewer_user_ids" not in body and body["removed_custodian_user_ids"] == []
         (removal,) = body["custodian_removals"]
         assert set(removal) <= {"id", "horse_id", "status", "target_role", "created_at", "effective_at"}
         full = fd27._client(db, grantor).get(ACCESS).json()                  # a grantor role here sees the people
@@ -68,7 +69,9 @@ def test_the_owner_who_acts_sees_the_people():
     db = relt._world()
     fd27._grant(db, fd27.OWNER, category="provider", user_id="vet-1")
     body = fd27._client(db, fd27.OWNER).get(ACCESS).json()
-    assert body["people_shown"] is True and body["items"][0]["grantee_user_id"] == "vet-1"
+    # by name: the list carries no account ids (the lead, 11 Nov 2026)
+    assert body["people_shown"] is True and body["items"][0]["grantee"]["full_name"] == "Vic"
+    assert "grantee_user_id" not in body["items"][0]
 
 
 def test_relationships_give_a_reader_who_does_not_act_the_kind_of_record_only():
@@ -131,8 +134,16 @@ def test_the_access_list_gives_a_reader_who_does_not_act_no_listing_author_or_re
     body = fd27._client(db, reader).get(ACCESS).json()
     assert body["listing"]["state"] == "for_sale" and set(body["listing"]) <= {"state", "set_at"}
     assert body["removed_custodian_user_ids"] == []
+    # The move gap (the lead, 15 Nov 2026): a full reader who does not act as the owner is told who is fenced only
+    # by a removal written here; with none behind it, the fence reads as removed elsewhere, a count and no name.
+    full = fd27._client(db, fd27.MANAGER).get(ACCESS).json()
+    assert full["removed_custodian_user_ids"] == [] and full["removed_elsewhere"] == {"count": 1, "dates": []}
+    db[hlg.REMOVAL_COLLECTION].rows.append({"id": "cr-here", "horse_id": "h-bella", "barn_id": "barn-1",
+                                            "target_user_id": "trainer-2", "target_role": "trainer",
+                                            "status": "approved", "effective_at": "2026-10-02T00:00:00+00:00"})
     full = fd27._client(db, fd27.MANAGER).get(ACCESS).json()
     assert full["listing"]["set_by_user_id"] == "mgr-1" and full["removed_custodian_user_ids"] == ["trainer-2"]
+    assert full["removed_elsewhere"] == {"count": 0, "dates": []}
 
 
 def test_a_guardian_who_trains_the_horse_from_another_barn_gets_no_custodian_candidates():
@@ -155,4 +166,4 @@ def test_a_reader_in_the_horses_own_barn_who_does_not_act_still_sees_no_people()
     assert r001.KID["barn_id"] == "barn-1" and body["people_shown"] is False
     (item,) = body["items"]
     assert item["grantee_withheld"] is True and not PEOPLE_KEYS & set(item)
-    assert body["active_viewer_user_ids"] == [] and body["custodian_candidates"] is None
+    assert "active_viewer_user_ids" not in body and body["custodian_candidates"] is None

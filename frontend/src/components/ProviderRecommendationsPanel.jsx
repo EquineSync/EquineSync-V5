@@ -29,9 +29,10 @@ const decisionLine = (label, decision) => {
   return `${label}: ${decision.decision}${decision.by_name ? ` by ${decision.by_name}` : ""}${as ? ` as ${as}` : ""}`;
 };
 
-function Recommendation({ item, side, busy, saving, notice, onDecide, onClear }) {
+function Recommendation({ item, side, busy, saving, notice, onDecide, onOrder, onClear }) {
   const [declining, setDeclining] = useState(false);
   const [why, setWhy] = useState("");
+  const [route, setRoute] = useState("");
   useEffect(() => { if (!item.can_decide) setDeclining(false); }, [item.can_decide]);
   const [tone, label] = STATUS[item.status] || ["neutral", item.status];
   const by = [item.created_by_name, item.created_by_org].filter(Boolean).join(", ");
@@ -58,6 +59,7 @@ function Recommendation({ item, side, busy, saving, notice, onDecide, onClear })
         {sides.map((s) => <div key={s}>{decisionLine(SIDE_NAME[s], item[`${s}_decision`])}</div>)}
         {item.status === "declined" && item.decline_explanation && <div className="break-words">Their reason: {item.decline_explanation}</div>}
         {item.status === "open" && <div>Nothing changes until {item.barn_decides ? "both sides accept" : "it's accepted"}.</div>}
+        {item.order && <div data-testid={`recommendation-ordered-${item.id}`}>On the barn's medication list{item.order.at ? ` since ${new Date(item.order.at).toLocaleDateString()}` : ""}. No dose is recorded until someone gives one.</div>}
       </div>
       {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="recommendation-panel-notice">{notice}</p>}
       {item.can_decide && item.also_decided_other_side && (
@@ -67,6 +69,19 @@ function Recommendation({ item, side, busy, saving, notice, onDecide, onClear })
         <div className="mt-2 flex gap-2 flex-wrap">
           <button type="button" className="btn-secondary" disabled={busy} onClick={() => onDecide(item, "accept")} aria-label={saving ? "Saving" : `Accept the ${item.kind_label} recommendation${by ? ` from ${by}` : ""}`} data-testid={`recommendation-accept-${item.id}`}>{saving ? "Saving..." : "Accept"}</button>
           <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setDeclining(true); onClear(); }} aria-label={`Decline the ${item.kind_label} recommendation${by ? ` from ${by}` : ""}`} data-testid={`recommendation-decline-${item.id}`}>Decline</button>
+        </div>
+      )}
+      {item.can_order && (
+        // 4c: barn management's own action. Nothing reaches the medication list until someone presses this.
+        <div className="mt-2 space-y-2" data-testid={`recommendation-order-${item.id}`}>
+          {!item.medication?.route && (
+            <>
+              <label className="block text-[13px] text-equine-ivory" htmlFor={`recommendation-route-${item.id}`}>Route (optional)</label>
+              <p id={`recommendation-route-hint-${item.id}`} className="text-[12px] text-equine-inkMuted">The provider didn't name one. Leave it blank if you don't know it.</p>
+              <input id={`recommendation-route-${item.id}`} aria-describedby={`recommendation-route-hint-${item.id}`} className="input block w-full" maxLength={200} value={route} onChange={(e) => setRoute(e.target.value)} data-testid={`recommendation-route-${item.id}`} />
+            </>
+          )}
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => onOrder(item, route)} aria-label={saving ? "Saving" : `Add the ${item.medication?.name || "medication"} recommendation to the barn's medication list`} data-testid={`recommendation-order-yes-${item.id}`}>{saving ? "Saving..." : "Add to the medication list"}</button>
         </div>
       )}
       {item.can_decide && declining && (
@@ -135,6 +150,30 @@ export default function ProviderRecommendationsPanel({ horseId, side, className 
     }
   };
 
+  // 4c: an accepted medication becomes the barn's medication order, by barn management's own action.
+  const order = async (item, route) => {
+    if (acting) return false;
+    const current = capture();
+    setActing(item.id); setNotice(null);
+    try {
+      const body = route?.trim() ? { route: route.trim() } : {};
+      await api.post(`/provider-recommendations/${encodeURIComponent(item.id)}/order`, body, requestConfig);
+      if (!current()) return false;
+      toast.success("Added to the barn's medication list. The provider is told.");
+      window.dispatchEvent(new Event(CHANGED));
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      const status = error?.response?.status;
+      setNotice({ id: item.id, text: status === 503 ? "The medication list can't take it right now. Try again in a minute."
+        : refusal(error, "That could not be saved. Try again.") });
+      if ([404, 409].includes(status)) window.dispatchEvent(new Event(CHANGED));   // the page is out of date
+      return false;
+    } finally {
+      if (current()) setActing(null);
+    }
+  };
+
   if (!items?.length) return null;
   return (
     <section id={`provider-recommendations-${side}`} data-testid={`provider-recommendations-${side}`} className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20 ${className}`}>
@@ -147,7 +186,7 @@ export default function ProviderRecommendationsPanel({ horseId, side, className 
       <ul className="space-y-3">
         {items.map((item) => (
           <Recommendation key={item.id} item={item} side={side} busy={acting !== null} saving={acting === item.id}
-            notice={notice?.id === item.id ? notice.text : null} onDecide={decide} onClear={() => setNotice(null)} />
+            notice={notice?.id === item.id ? notice.text : null} onDecide={decide} onOrder={order} onClear={() => setNotice(null)} />
         ))}
       </ul>
     </section>

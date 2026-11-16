@@ -261,8 +261,9 @@ def test_staff_import_creates_unsent_pending_invites_and_needs_a_setup_role():
         assert invite["sends"] == []                # nothing mailed by import
         assert len(invite["token_hash"]) == 64      # sha256 of a token nobody saw
         assert invite["invited_by_id"] == "u_admin"
-    member = next(i for i in created if i["email"] == "member@example.test")
-    assert member["existing_user_id"] == "u9"
+    # R1(b), lead 12 Nov 2026: whether the address already has an account is neither shown nor stored.
+    assert preview["row_reviews"][2]["messages"] == []
+    assert all("existing_user_id" not in invite for invite in created)
 
     denied = _app(FakeDb(), role="trainer", user_id="u_t").post(
         "/onboarding/csv-preview", json={"kind": "staff", "csv_text": "email,role\nx@example.test,groom\n"})

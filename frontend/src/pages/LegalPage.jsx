@@ -31,7 +31,8 @@ const TERMS_SECTIONS = [
   ]],
   ["4. Payments", [
     "Subscriptions, provider invoices, and barn invoices are processed by Stripe. Payouts to service providers, trainers, and barns go to their own Stripe Connected Accounts; EquineSync collects the platform fee shown at the time of the charge and does not hold your funds.",
-    "Refunds, voids, and credits follow the policy shown on the invoice or plan and are recorded in an audit trail.",
+    "You can cancel an EquineSync subscription at any time. Cancelling stops it renewing: your plan keeps working until the end of the period already paid for, and the time left in that period is not refunded. Deleting your account cancels a card plan at once, and the time left is not refunded either. A subscription bought through the App Store or Google Play is cancelled in that store, under its rules.",
+    "Other refunds, voids, and credits follow the policy shown on the invoice or plan and are recorded in an audit trail.",
   ]],
   ["5. Acceptable use", [
     "Do not use EquineSync to harm others, to access records you have not been granted, to send unsolicited messages, or to interfere with the service. We may suspend an account that does.",
@@ -98,13 +99,13 @@ const PRIVACY_SECTIONS = [
     "If you believe a child's data was collected without a guardian's involvement, contact support@equine-sync.com and we will delete it.",
   ]],
   ["9. How long we keep it", [
-    "While your account is active, its records stay. When you ask to delete your account, identifying details are scrubbed at once, you can export your records for 30 days, soft-deleted records can be restored by an admin for 30 days, and irreversible deletion completes within 90 days unless a legal hold applies. Routine backups are kept for 30 days.",
+    "While your account is active, its records stay. You can download your records from Settings, Your data. Download them before you delete your account; afterwards, email support@equine-sync.com. When you ask to delete your account, unless a legal hold covers it, your name, email address, phone number and password, and the photo on your account, are removed from it at once and you can no longer sign in (the photo's stored image file is not yet deleted). Your account record keeps your date of birth, location and sign-up answers; removing them 90 days after deletion is being built and is not yet switched on. Soft-deleted records can be restored by an admin for 30 days. A legal hold stops an account being deleted, and stops the later clean-up of the records it covers, until it is lifted. Backups of our database are kept for up to a year: daily copies for 7 days, weekly copies for 4 weeks, monthly copies for 12 months and one yearly copy.",
     "Audit and billing records (the audit log, billing ledgers, consent and attestation records, signed forms) are kept for seven years as legal records, as are the tax records payouts require. Crash reports in Sentry are kept for 90 days.",
     "Records about a horse that belong to a facility or to another owner are not deleted when your account is; they stay with the facility or owner who holds them, with your identifying details removed.",
   ]],
   ["10. Deleting your account", [
-    "You can delete your account yourself, in the app and on the web, from Settings, Account, Delete account. Deletion is also available by emailing support@equine-sync.com from the address on the account; we acknowledge deletion requests within 5 business days. In-app subscriptions bought through the App Store or Google Play must be cancelled in that store as well, because the store manages them.",
-    "Deleting your account starts the retention windows in section 9: an immediate scrub of identifying details, a 30-day export window, and irreversible deletion within 90 days unless a legal hold applies. Legal and audit records are kept as described above.",
+    "You can delete your account yourself, in the app and on the web, from Settings, Your data, Delete account. Deletion is also available by emailing support@equine-sync.com from the address on the account; we acknowledge deletion requests within 5 business days. In-app subscriptions bought through the App Store or Google Play must be cancelled in that store as well, because the store manages them.",
+    "Deleting your account removes your identifying details at once and ends your sign-in. If a legal hold covers your account, it can't be deleted until the hold is lifted; ask again once it is lifted, or contact support@equine-sync.com with questions. Section 9 says what stays, for how long, and what a legal hold does. Download your records before you delete; afterwards, email support@equine-sync.com. Legal and audit records are kept as described above.",
   ]],
   ["11. Your choices and rights", [
     "From your account you can export your data, correct your profile, control notification channels, opt out of SMS by replying STOP, turn push notifications off, and delete your account.",

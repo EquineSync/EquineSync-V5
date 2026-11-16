@@ -50,7 +50,9 @@ test.each(["portal", "checkout"])("delayed %s response cannot navigate after the
   api.post.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
   api.get.mockImplementation((path) => Promise.resolve({ data: path === "/billing/plans"
     ? [{ tier_code: "starter_barn", name: "Starter", monthly_price_cents: 9900, has_monthly: true }, { tier_code: "advanced_barn", name: "Advanced", monthly_price_cents: 19900, has_monthly: true }]
-    : path === "/subscriptions/me" ? { subscription: { plan_tier_code: "starter_barn", status: "active", billing_provider: "stripe", billing_cycle: "monthly" } }
+    // The portal case needs a plan in force (Manage in Stripe). The checkout case needs the plan grid, which the
+    // page no longer offers beside a plan in force (14 Nov 2026), so there the plan has ended.
+    : path === "/subscriptions/me" ? { subscription: { plan_tier_code: "starter_barn", status: kind === "portal" ? "active" : "canceled", billing_provider: "stripe", billing_cycle: "monthly" } }
       : { plan_tier_code: "starter_barn", usage: {}, limits: {} } }));
   try {
     const { rerender } = render(view());

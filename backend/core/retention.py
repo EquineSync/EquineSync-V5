@@ -187,7 +187,10 @@ DELETED_ACCOUNT_COLLECTIONS: tuple = (
 
 # Row fields a legal hold's ``user_id`` scope is matched against. ``subject_user_id`` names the person a
 # rider-health consent ledger row is about; adding a field only ever holds more rows, never fewer.
-_USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id", "subject_user_id")
+_USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id", "subject_user_id",
+                # FF-31-R011: who filed a provider document, who uploaded a message attachment,
+                # and who archived a row, so a hold on that person covers them too.
+                "provider_user_id", "uploader_user_id", "archived_by")
 
 # Audit rows name their person differently: ``actor_user_id`` is who acted,
 # and a ``resource_type`` of "user" with ``resource_id`` is who was acted on.
@@ -230,6 +233,11 @@ def apply_mode_enabled() -> bool:
     return _flag("RETENTION_JOB_APPLY")
 
 
+def upload_sweep_enabled() -> bool:
+    """True when a run looks for abandoned uploads at all (``RETENTION_UPLOAD_SWEEP``, off by default)."""
+    return _flag("RETENTION_UPLOAD_SWEEP")
+
+
 def automation_enabled() -> bool:
     """True when the background loop runs at all (``DISABLE_RETENTION_JOB`` unset)."""
     return not _flag("DISABLE_RETENTION_JOB")
@@ -254,8 +262,12 @@ def policy() -> Dict[str, Any]:
         "legal_record_collections": dict(LEGAL_RECORD_COLLECTIONS),
         "clinical_record_collections": {name: field for name, (field, _) in CLINICAL_RECORD_COLLECTIONS.items()},
         "deleted_account_collections": list(DELETED_ACCOUNT_COLLECTIONS),
+        "rider_health_person_collections": dict(RIDER_HEALTH_PERSON_COLLECTIONS),
         "automation_enabled": automation_enabled(),
         "apply_mode_enabled": apply_mode_enabled(),
+        "upload_sweep_enabled": upload_sweep_enabled(),
+        "abandoned_upload_days": ABANDONED_UPLOAD_DAYS,
+        "abandoned_upload_collections": list(ABANDONED_UPLOAD_COLLECTIONS),
         "batch_size": batch_size(),
     }
 
@@ -343,7 +355,14 @@ async def list_legal_holds(db, *, status: Optional[str] = None) -> List[Dict[str
 
 
 async def active_legal_holds(db) -> List[Dict[str, Any]]:
+    """At most 500, newest first (list_legal_holds): for showing. Anything that decides what may be deleted reads
+    all_active_legal_holds, so an old hold is never cut off by a page size."""
     return await list_legal_holds(db, status=HOLD_ACTIVE)
+
+
+async def all_active_legal_holds(db) -> List[Dict[str, Any]]:
+    """Every active hold, uncapped (21f): what blocks an account deletion must never be cut off at a page size."""
+    return await db[LEGAL_HOLDS_COLLECTION].find({"status": HOLD_ACTIVE}, {"_id": 0}).to_list(None)
 
 
 def hold_for(row: Dict[str, Any], collection: str, holds: Iterable[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -430,10 +449,34 @@ def _row_ref(row: Dict[str, Any]) -> str:
     return str(row.get("id") or row.get("_id"))
 
 
-async def _delete_object(key: str) -> bool:
-    """Remove one object from the configured storage provider. Returns True on
-    success; a failure keeps the row so the object is retried next run."""
+_CONFIGURED_OBJECT_STORES = ("r2", "s3", "s3_compatible")
+
+
+def object_store_usable() -> bool:
+    """True when an object delete would reach the configured store.
+
+    ``storage.get_provider()`` falls back to the local development stub when the
+    configured R2/S3 store fails to initialise, and the stub's delete only logs
+    "pretending to delete". Counting that as a delete would purge the row and
+    orphan the real object (FF-31-R011). So when a real store is configured, or
+    the app runs as production or staging, the stub never counts as one.
+    """
     from storage import get_provider
+    if get_provider().name() != "local_dev_stub":
+        return True
+    configured = (os.environ.get("STORAGE_PROVIDER") or "").strip().lower()
+    deployed = (os.environ.get("APP_ENV") or "").strip().lower() in ("production", "prod", "staging")
+    return configured not in _CONFIGURED_OBJECT_STORES and not deployed
+
+
+async def _delete_object(key: str) -> bool:
+    """Ask the configured store to remove one object. True means the store accepted
+    the delete (S3/R2 also accept a key that is already gone); it is not proof the
+    provider purged its own copies. A failure, or no real store to ask, keeps the
+    row so the object is retried next run."""
+    from storage import get_provider
+    if not object_store_usable():
+        return False
     try:
         await get_provider().delete(key)
         return True
@@ -456,6 +499,7 @@ async def _purge_collection(
         "objects_deleted": 0, "object_failures": 0,
     }
     purged_refs: List[str] = []
+    store_usable = object_store_usable()
     for row in rows:
         if hold_for(row, collection, holds):
             # Second check: the query and hold_for state one rule, so this
@@ -463,6 +507,10 @@ async def _purge_collection(
             stats["held"] += 1
             continue
         if not apply:
+            # Report what apply would do: with no real store to ask, the row is kept.
+            if row.get("storage_key") and not store_usable:
+                stats["object_failures"] += 1
+                continue
             stats["purged"] += 1
             if row.get("storage_key"):
                 stats["objects_deleted"] += 1
@@ -535,6 +583,174 @@ async def _purge_deleted_accounts(
     return stats
 
 
+# FF-48-R005, founder answer 18 (15 Nov 2026): two small per-person rider-health records outlive the account's
+# deletion, because core/rider_health.purge_for_account records its revokes through them: which readings are switched
+# on (the consent state) and the person's event counter. They go 90 days after deletion with the other per-person
+# records, the state before the counter. The consent ledger stays (LEGAL_RECORD_COLLECTIONS, seven years). Collection
+# -> the field naming the person. Every person with a state row has a counter (a state is written only after the
+# counter is taken), so the counter's ids are the candidates.
+RIDER_HEALTH_PERSON_COLLECTIONS: Dict[str, str] = {
+    "rider_health_consent_state": "subject_user_id",
+    "rider_health_consent_seq": "_id",
+}
+_RIDER_HEALTH_COUNTER = "rider_health_consent_seq"
+_RIDER_HEALTH_READINGS = ("rider_health_sessions", "rider_health_samples")
+_LOOKUP_CHUNK = 500
+
+
+async def _purge_rider_health_person_records(
+    db, *, cutoff: str, holds: List[Dict[str, Any]], apply: bool, limit: int,
+    run_id: str, actor: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Remove a deleted person's rider-health consent state and counter once the 90 days have passed.
+
+    Not while the rider-health removal is unfinished (the step still marked on the account, the account given up for
+    support, or readings still stored). core/account_lifecycle.retry_rider_health_purges (hourly) purges a marked
+    account, or one still holding readings, again; a given-up account it leaves until support has removed its
+    readings, then finishes its ledger. Either way purge_for_account takes a counter value for each revoke it still
+    has to write, and a counter started over would put those revokes out of order. Those accounts are counted and
+    retried on a later run. Held accounts stay, as in _purge_deleted_accounts; ``holds`` is every active hold,
+    uncapped (all_active_legal_holds), so an old hold is never cut off by a page size. ``limit`` caps removals, not
+    accounts looked at, so held or unfinished accounts early in the order never keep a later eligible one waiting.
+    Unlike the other phases, every counter id is read each run (only people who used rider health have one).
+    """
+    stats: Dict[str, Any] = {
+        "candidates": 0, "held": 0, "unfinished": 0, "purged": 0,
+        "rows_removed": {name: 0 for name in RIDER_HEALTH_PERSON_COLLECTIONS},
+    }
+    ids = sorted(row["_id"] for row in await db[_RIDER_HEALTH_COUNTER].find({}, {"_id": 1}).to_list(None))
+    for start in range(0, len(ids), _LOOKUP_CHUNK):
+        if stats["purged"] >= limit:
+            break
+        users = await db.users.find(
+            {"id": {"$in": ids[start:start + _LOOKUP_CHUNK]}, "account_status": "deleted",
+             "deleted_at": {"$lte": cutoff}},
+            {"_id": 0, "id": 1, "barn_id": 1, "deleted_at": 1, "deletion_cleanup_incomplete": 1,
+             "rider_health_purge_failed_at": 1},
+        ).to_list(None)
+        for user in sorted(users, key=lambda u: u["id"]):
+            if stats["purged"] >= limit:
+                break
+            stats["candidates"] += 1
+            uid = user["id"]
+            # A hold on the account, its barn or the person, or one scoped to either collection, keeps both rows.
+            person = {"id": uid, "subject_user_id": uid, "barn_id": user.get("barn_id")}  # id: the counter's _id
+            if hold_for(user, "users", holds) or any(hold_for(person, name, holds)
+                                                     for name in RIDER_HEALTH_PERSON_COLLECTIONS):
+                stats["held"] += 1
+                continue
+            if ("rider_health" in (user.get("deletion_cleanup_incomplete") or [])
+                    or user.get("rider_health_purge_failed_at")
+                    or any([await db[name].find_one({"user_id": uid}, {"_id": 1}) for name in _RIDER_HEALTH_READINGS])):
+                stats["unfinished"] += 1
+                continue
+            removed: Dict[str, int] = {}
+            for name, field in RIDER_HEALTH_PERSON_COLLECTIONS.items():
+                if apply:
+                    res = await db[name].delete_many({field: uid})
+                    removed[name] = int(getattr(res, "deleted_count", 0) or 0)
+                else:
+                    removed[name] = await db[name].count_documents({field: uid})
+                stats["rows_removed"][name] += removed[name]
+            stats["purged"] += 1
+            if not apply:
+                continue
+            await audit.record(
+                action="retention.rider_health_person_records_purged", user=actor,
+                # Filed under no barn (lead, 9 Nov 2026, as routes/rider_health files its own rows): that a named rider
+                # used rider health is itself health data, and a barn's audit read must not show it. Seven-year rows.
+                actor_role=None if actor else "system", barn_id=audit.PLATFORM_AUDIT_BARN_ID,
+                resource_type="user", resource_id=uid,
+                metadata={"run_id": run_id, "policy_version": RETENTION_POLICY_VERSION,
+                          "deleted_at": user.get("deleted_at"), "rows_removed": removed},
+            )
+    return stats
+
+
+# FF-31-R011: an upload intent that was never confirmed leaves a row and maybe an object nobody can see. After a week
+# (the intent's link lives 15 minutes) the row and its object go. Only rows whose bytes went to the object store:
+# a protected (private recovery) row has no object here, and AI draft sources have their own workflow cleanup.
+ABANDONED_UPLOAD_DAYS = 7
+# A claimed row is retaken only once its claim is this old, so two overlapping runs (instances booting together, an
+# admin run during the loop) cannot both claim it: the first claim renews abandoned_at.
+ABANDONED_CLAIM_LEASE_MINUTES = 60
+STATUS_UPLOAD_PENDING = "upload_pending"
+STATUS_UPLOAD_ABANDONED = "upload_abandoned"
+ABANDONED_UPLOAD_COLLECTIONS: Dict[str, Dict[str, Any]] = {
+    "horse_documents": {},
+    "provider_documents": {},
+    "lease_agreement_copies": {},
+    "message_attachments": {"message_id": None},
+}
+
+
+def _abandoned_query(cutoff: str, extra: Dict[str, Any], lease_cutoff: str) -> Dict[str, Any]:
+    # An ``upload_abandoned`` row is one an earlier run claimed and then stopped on (a restart, a store or database
+    # error): no confirm route accepts it, so a run finishes it once that claim's lease has run out.
+    return {"$or": [{"status": STATUS_UPLOAD_PENDING},
+                    {"status": STATUS_UPLOAD_ABANDONED, "abandoned_at": {"$lte": lease_cutoff}}],
+            "created_at": {"$lte": cutoff},
+            "storage_key": {"$exists": True, "$nin": [None, ""]},
+            "storage_provider": {"$ne": "protected_recovery"}, **extra}
+
+
+async def _sweep_abandoned(
+    db, collection: str, query: Dict[str, Any], *, holds: List[Dict[str, Any]],
+    delete: bool, limit: int, run_id: str, actor: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Like ``_purge_collection``, but a row is first claimed (still unconfirmed, then marked abandoned), so a
+    confirmation that lands mid-run keeps its file: confirm only accepts an ``upload_pending`` row. The claim is
+    stamped when it is made (the lease runs from there), and every later write names this run, so a run that took
+    over a stale claim is never undone, nor its purge counted, by the run it took over from."""
+    open_query, held_query = _split_by_holds(query, hold_clauses(collection, holds))
+    rows = await db[collection].find(open_query, _CANDIDATE_PROJECTION).to_list(limit)
+    held = await db[collection].count_documents(held_query) if held_query else 0
+    stats = {"candidates": len(rows), "held": held, "purged": 0, "objects_deleted": 0, "object_failures": 0,
+             "confirmed_meanwhile": 0, "claim_lost": 0}
+    purged_refs: List[str] = []
+    store_usable = object_store_usable()
+    for row in rows:
+        if hold_for(row, collection, holds):
+            stats["held"] += 1
+            continue
+        if not store_usable:
+            stats["object_failures"] += 1          # no real store to ask: kept, in a dry run as in a delete
+            continue
+        if not delete:
+            stats["purged"] += 1
+            stats["objects_deleted"] += 1
+            continue
+        claimed = await db[collection].update_one(
+            {**_row_filter(row), **query},
+            {"$set": {"status": STATUS_UPLOAD_ABANDONED, "abandoned_at": iso(now_utc()), "retention_run_id": run_id}})
+        if getattr(claimed, "modified_count", 0) != 1:
+            stats["confirmed_meanwhile"] += 1      # confirmed (or changed) since it was read: left alone
+            continue
+        if not await _delete_object(row["storage_key"]):
+            await db[collection].update_one({**_row_filter(row), "status": STATUS_UPLOAD_ABANDONED,
+                                             "retention_run_id": run_id},
+                                            {"$set": {"status": STATUS_UPLOAD_PENDING},
+                                             "$unset": {"abandoned_at": "", "retention_run_id": ""}})
+            stats["object_failures"] += 1          # back to pending, so a later run tries again
+            continue
+        stats["objects_deleted"] += 1
+        removed = await db[collection].delete_many({**_row_filter(row), "status": STATUS_UPLOAD_ABANDONED,
+                                                    "retention_run_id": run_id})
+        if getattr(removed, "deleted_count", 0) != 1:
+            stats["claim_lost"] += 1              # another run took the claim over: its purge, not this run's
+            continue
+        stats["purged"] += 1
+        purged_refs.append(_row_ref(row))
+    if purged_refs:
+        await audit.record(
+            action="retention.abandoned_uploads_purged", user=actor, actor_role=None if actor else "system",
+            resource_type="collection", resource_id=collection,
+            metadata={"run_id": run_id, "policy_version": RETENTION_POLICY_VERSION, "count": len(purged_refs),
+                      "record_ids": purged_refs, "objects_deleted": stats["objects_deleted"]},
+        )
+    return stats
+
+
 async def run_retention_job(
     db, *, apply: bool = False, now: Optional[datetime] = None,
     trigger: str = "admin", actor: Optional[Dict[str, Any]] = None,
@@ -550,7 +766,10 @@ async def run_retention_job(
     run_id = new_id()
     mode = MODE_APPLY if apply else MODE_DRY_RUN
     per_collection = limit or batch_size()
-    holds = await active_legal_holds(db)
+    # Every active hold, uncapped, for every phase (lead, 15 Nov 2026, found reading #1507): list_legal_holds reads at
+    # most 500, newest first, so with more active holds an older one was ignored and the rows it holds went. The $nor
+    # each phase builds from these stays small at pilot scale.
+    holds = await all_active_legal_holds(db)
 
     soft_cutoff = iso(current - timedelta(days=SOFT_DELETE_RECOVERY_DAYS))
     account_cutoff = iso(current - timedelta(days=DELETED_ACCOUNT_PURGE_DAYS))
@@ -572,6 +791,10 @@ async def run_retention_job(
         db, cutoff=account_cutoff, holds=holds, apply=apply,
         limit=per_collection, run_id=run_id, actor=actor,
     )
+    rider_health_records = await _purge_rider_health_person_records(
+        db, cutoff=account_cutoff, holds=holds, apply=apply,
+        limit=per_collection, run_id=run_id, actor=actor,
+    )
 
     legal: Dict[str, Any] = {"cutoff": legal_cutoff, "collections": {}}
     for name, field in LEGAL_RECORD_COLLECTIONS.items():
@@ -587,13 +810,30 @@ async def run_retention_job(
             holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
         )
 
+    # Abandoned uploads (RETENTION_UPLOAD_SWEEP): deleted only when this run applies and RETENTION_JOB_APPLY is on,
+    # whoever started the run; otherwise counted as a dry run would.
+    upload_cutoff = iso(current - timedelta(days=ABANDONED_UPLOAD_DAYS))
+    sweep_deletes = apply and apply_mode_enabled()
+    uploads: Dict[str, Any] = {"enabled": upload_sweep_enabled(), "deletes": False, "cutoff": upload_cutoff,
+                               "counted_only": False, "collections": {}}
+    if uploads["enabled"]:
+        uploads["deletes"] = sweep_deletes
+        # An apply run with RETENTION_JOB_APPLY off only counts these: its totals and audit must not say they went.
+        uploads["counted_only"] = apply and not sweep_deletes
+        for name, extra in ABANDONED_UPLOAD_COLLECTIONS.items():
+            uploads["collections"][name] = await _sweep_abandoned(
+                db, name, _abandoned_query(upload_cutoff, extra, iso(current - timedelta(minutes=ABANDONED_CLAIM_LEASE_MINUTES))),
+                holds=holds, delete=sweep_deletes,
+                limit=per_collection, run_id=run_id, actor=actor,
+            )
+
     totals = {"candidates": 0, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 0}
-    for block in (soft, legal, clinical):
+    for block in (soft, legal, clinical) + (() if uploads["counted_only"] else (uploads,)):
         for stats in block["collections"].values():
             for key in totals:
                 totals[key] += stats.get(key, 0)
     for key in ("candidates", "held", "purged"):
-        totals[key] += accounts[key]
+        totals[key] += accounts[key] + rider_health_records[key]
 
     finished = now_utc()
     run = {
@@ -608,8 +848,10 @@ async def run_retention_job(
         "phases": {
             "soft_delete_recovery_expired": soft,
             "deleted_accounts": accounts,
+            "rider_health_person_records": rider_health_records,
             "legal_records_expired": legal,
             "clinical_records_expired": clinical,
+            "abandoned_uploads": uploads,
         },
         "totals": totals,
     }

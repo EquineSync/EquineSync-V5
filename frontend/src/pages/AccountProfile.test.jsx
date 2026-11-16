@@ -28,10 +28,29 @@ test("Account reuses security and the authorized subscription route", () => {
   expect(screen.getByTestId("mfa-card")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Manage EquineSync subscription" })).toHaveAttribute("href", "/billing/subscription");
 });
-test.each(["rider", "trainer", "parent", "service_provider"])("Account does not broaden %s subscription privileges", (role) => {
+// 13 Nov 2026: a role that can hold a plan of its own reaches its own Membership page; the server shows only that plan.
+test.each(["trainer", "service_provider", "veterinarian", "farrier"])("Account links %s to their own subscription", (role) => {
+  show(<Account />, { ...person, role });
+  expect(screen.getByRole("link", { name: "Manage EquineSync subscription" })).toHaveAttribute("href", "/billing/subscription");
+});
+test("Account links an adult rider to their own subscription", () => {
+  show(<Account />, { ...person, role: "rider", minor_status: "adult" });
+  expect(screen.getByRole("link", { name: "Manage EquineSync subscription" })).toHaveAttribute("href", "/billing/subscription");
+});
+test.each(["parent", "groom", "working_student"])("Account does not broaden %s subscription privileges", (role) => {
   show(<Account />, { ...person, role });
   expect(screen.queryByRole("link", { name: "Manage EquineSync subscription" })).not.toBeInTheDocument();
   expect(screen.getByText(/Subscription management is not available/)).toBeInTheDocument();
+});
+test.each([
+  ["with no age on record", {}],
+  ["who is a minor", { minor_status: "minor_13_to_17" }],
+  ["whose status is unknown", { minor_status: "unknown" }],
+])("a rider %s sees no subscription card at all", (_name, age) => {
+  const { minor_status: _dropped, birthdate: _also, ...ageless } = person;
+  show(<Account />, { ...ageless, role: "rider", ...age });
+  expect(screen.queryByTestId("account-subscription")).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Manage EquineSync subscription" })).not.toBeInTheDocument();
 });
 test.each(["minor_13_to_17", "under_13", "unknown"])("%s cannot see subscriptions even with an eligible role", (minor_status) => {
   show(<Account />, { ...person, role: "horse_owner", minor_status });

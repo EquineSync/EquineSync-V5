@@ -1,9 +1,10 @@
 import useCareEditor from "../hooks/useCareEditor";
 import useBarnCreation from "../hooks/useBarnCreation";
 import CareEditorStatus from "../components/CareEditorStatus";
-// FD-2026-10-02-44: a public signup creates its own barn or asks to join an
-// established one. Nothing about a barn is visible until its management
-// approves; the search shows names only.
+// FD-2026-10-02-44: a public signup creates its own barn or joins one. Founder, 15 Nov 2026 (21n): "No profile type may
+// ask to join a barn. Invites work one way and that is the originate from the barn". The server no longer offers
+// asking (can_request_to_join is false for every role), so the Ask to join card below never shows; an old request can
+// still be withdrawn here.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Building2, Search } from "lucide-react";
@@ -30,7 +31,7 @@ export default function BarnAccess() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [creationReceipts, setCreationReceipts] = useState([]);
-  const editor = useCareEditor({name:"barn_join",subjectId:user?.id,enabled:access?.can_request_to_join===true,form:{query,message},setForm:saved=>{setQuery(saved.query||"");setMessage(saved.message||"");},label:"Join a facility",onSuccess:()=>load(),onLock:()=>{setAccess(null);setResults(null);setCreationReceipts([]);}});
+  const editor = useCareEditor({name:"barn_join",subjectId:user?.id,enabled:access?.can_request_to_join===true||(access?.requests||[]).some(r=>r.status==="pending"),form:{query,message},setForm:saved=>{setQuery(saved.query||"");setMessage(saved.message||"");},label:"Join a facility",onSuccess:()=>load(),onLock:()=>{setAccess(null);setResults(null);setCreationReceipts([]);}});
   const read=editor.read;
   const creation = useBarnCreation({form:{name,kind},setForm:saved=>{setName(saved.name||"");setKind(saved.kind||"boarding");},enabled:access?.can_create_barn===true,onAccepted:async()=>{toast.success("Barn creation confirmed; original private input retained");if(typeof refreshMe==="function")await refreshMe();navigate(SETUP_ROUTE);}});
 
@@ -64,7 +65,7 @@ export default function BarnAccess() {
   return (
     <div data-testid="barn-access-page">
       <PageHeader eyebrow="Your barn" title={access.barn ? access.barn.name : "Create a barn or join one"}
-        subtitle={access.barn ? "This account belongs to this barn." : "Your account is on its own until you create a barn or a barn accepts your request to join. Nothing you enter is visible to anyone else in the meantime."} />
+        subtitle={access.barn ? "This account belongs to this barn." : "Your account is on its own until you create a barn or join one. Nothing you enter is visible to anyone else in the meantime."} />
 
       <CareEditorStatus editor={editor} />
       {creationReceipts.length>0 && <Card><h3>Facility creation activity</h3>{creationReceipts.map(receipt=><p key={receipt.request_id}>{receipt.state==="completed" ? "Creation confirmed. The original private input remains retained." : "Creation outcome is awaiting confirmation; do not create another facility."}</p>)}{access.barn&&creationReceipts.some(receipt=>receipt.state==="completed")&&<button type="button" className="btn-primary" onClick={()=>navigate(SETUP_ROUTE)}>Continue facility setup</button>}</Card>}
@@ -110,8 +111,12 @@ export default function BarnAccess() {
         </Card>
       )}
 
-      {!access.barn && !access.can_create_barn && !access.can_request_to_join && (
-        <Card data-testid="barn-access-invite-only"><p className="text-equine-inkMuted text-[14px]">This kind of account joins a barn by the barn's own invitation. Ask the barn to invite you by email.</p></Card>
+      {access.cannot_create_barn_note && (
+        <Card className={access.can_request_to_join ? "mt-6" : ""} data-testid="barn-access-cannot-create"><p className="text-equine-inkMuted text-[14px]">{access.cannot_create_barn_note}</p></Card>
+      )}
+
+      {!access.barn && !access.can_request_to_join && (
+        <Card className={access.can_create_barn || access.cannot_create_barn_note ? "mt-6" : ""} data-testid="barn-access-invite-only"><p className="text-equine-inkMuted text-[14px]">{access.join_by_invitation_note || "This account joins a barn by the barn's own invitation. Ask the barn to invite you by email."}</p></Card>
       )}
 
       {access.requests.length > 0 && (
@@ -119,7 +124,8 @@ export default function BarnAccess() {
           <h3 className="font-display text-2xl text-equine-ivory">My requests</h3>
           {access.requests.map((r) => (
             <div key={r.id} className="py-2.5 hairline flex items-center justify-between gap-3 flex-wrap" data-testid={`barn-access-request-${r.id}`}>
-              <div className="text-[13.5px] text-equine-ink">{r.barn_name}{r.decline_reason ? <span className="text-equine-inkMuted"> · {r.decline_reason}</span> : null}</div>
+              <div className="text-[13.5px] text-equine-ink">{r.barn_name}{r.decline_reason ? <span className="text-equine-inkMuted"> · {r.decline_reason}</span> : null}
+                {r.status === "pending" && r.approvable === false && <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`barn-access-request-note-${r.id}`}>{r.not_approvable_note}</div>}</div>
               <div className="flex items-center gap-2">
                 <StatusPill tone={TONE[r.status] || "neutral"}>{STATUS[r.status] || r.status}</StatusPill>
                 {r.status === "pending" && <button type="button" disabled={editor.disabled} onClick={() => withdraw(r)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`barn-access-withdraw-${r.id}`}>Withdraw</button>}

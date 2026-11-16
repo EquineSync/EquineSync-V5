@@ -52,7 +52,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from core import field_reliability as _fr
 
-from core.provider_access import service_provider_user_exists
+from core.provider_access import service_provider_user_exists, strip_account_ids
 from core.onboarding_import_kinds import PROVIDER_CATEGORIES
 from core.tenancy import barn_filter, resolve_barn_id
 from core import barn_scope
@@ -648,6 +648,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 here, {"_id": 0},
             ).sort("next_due_date", 1)
         ]
+        # The lead, 11 Nov 2026: a guardian's dormancy reason tells whoever reads it that the horse has a minor owner,
+        # so it reads "Removed" outside whoever ended it and the minor owner's guardians, and so does the adult owner's
+        # outside the owner side, or "Removed" alone would mark the minor's horse (core/provider_dormancy.shown_reasons).
+        # Before the account ids are stripped below: it reads who ended each one.
+        from core import provider_dormancy
+        provider_rows = await provider_dormancy.shown_reasons(db, user, horse, provider_rows, field="revoked_reason")
 
         # Existing care/health collections.
         from routes.care import without_author   # FF-06-R008: another barn's authors stay with that barn
@@ -697,7 +703,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "riding_training":  _build_riding_training(horse, profile, owner_filter, eff("riding_training")),
 
             "equipment":        _build_equipment_summary(equipment_rows, owner_filter),
-            "service_providers": list(provider_rows),
+            # The lead, 11 Nov 2026, under 4b's ruling that a decider never reads a provider's account id: the horse's
+            # owners and the barn's staff read this (a share reads compose_granted_view, which already leaves account
+            # ids out), so an assignment keeps what it shows (category, notes, dates, status, an ended one's reason)
+            # and the barn's own catalogue entry (provider_id, which the staff editor needs), never an account id:
+            # the provider's, or whoever ended it. At any depth: the assignment routes check names, not values.
+            "service_providers": strip_account_ids(provider_rows),
 
             "health":           _build_health(
                                     meds, med_logs, vet_records,
@@ -1002,6 +1013,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Horse not found")
         return horse
 
+    async def _refuse_merged(horse, user, *, then="make the change there"):
+        """FF-06-R005 (core.horse_scope.refuse_merged): nothing new is written to a merged profile."""
+        from core.horse_scope import refuse_merged
+        await refuse_merged(db, user, horse, then=then)
+
     def _owner_of(user, horse) -> bool:
         """FD-2026-09-09-28: the horse's owner reads everything about the
         horse, including history, daily checks, and alerts."""
@@ -1126,6 +1142,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse = await _load_horse_or_404(horse_id, user)
         if not barn_scope.is_barn_management(user):
             raise HTTPException(403, "Barn management dismisses a Care Ledger note.")
+        await _refuse_merged(horse, user)
         section, field = str((body or {}).get("section") or ""), str((body or {}).get("field") or "")
         dismissed = await care_ledger_turnout.dismiss_note(db, horse, section, field)
         if dismissed:
@@ -1142,6 +1159,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         history through GET; staff see the values, owners the fields."""
         horse = await _load_horse_or_404(horse_id, user)
         plan_only = await _require_profile_writer(user, horse)
+        await _refuse_merged(horse, user)
         reason = str((body or {}).get("reason") or "").strip()
         if not reason:
             raise HTTPException(422, "A care-plan change needs its reason.")
@@ -1271,6 +1289,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                  user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         plan_only = await _require_profile_writer(user, horse)
+        await _refuse_merged(horse, user)
         if not isinstance(body, dict) or not body:
             raise HTTPException(422, "Empty body.")
         unknown_sections = [s for s in body if s not in _SECTION_WRITABLE]
@@ -1432,6 +1451,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                     user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_mutator(user, horse)
+        await _refuse_merged(horse, user)
         sections = _validate_policy_sections((body or {}).get("sections"))
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
@@ -1525,10 +1545,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         sections = _validate_policy_sections(template.get("sections"))
         if not sections:
             raise HTTPException(422, "Owner visibility template is empty.")
-        horses = await db.horses.find(horse_filter, {"_id": 0, "id": 1}).to_list(500)
-        found_ids = [h["id"] for h in horses if h.get("id")]
-        if horse_ids is not None and len(found_ids) != len(set(horse_ids)):
+        horses = await db.horses.find(horse_filter, {"_id": 0, "id": 1, "lifecycle_state": 1}).to_list(500)
+        if horse_ids is not None and len(horses) != len(set(horse_ids)):
             raise HTTPException(404, "One or more horses were not found.")
+        if horse_ids is not None and any(h.get("lifecycle_state") == "merged" for h in horses):
+            raise HTTPException(409, {"code": "horse_merged", "message": "One of these profiles was merged into another "
+                                      "horse; apply the template there."})
+        # FF-06-R005: a merged profile keeps its record as it was, so the whole barn's apply passes it by.
+        found_ids = [h["id"] for h in horses if h.get("id") and h.get("lifecycle_state") != "merged"]
         now_iso = datetime.now(timezone.utc).isoformat()
         for horse_id in found_ids:
             await care_editor_commands.update_one(db, "horse_owner_visibility_policy",
@@ -1615,6 +1639,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_mutator(user, horse)
+        await _refuse_merged(horse, user)
         if not isinstance(body, dict) or not body.get("category"):
             raise HTTPException(422, "category is required.")
         bad = [k for k in body if k not in _EQUIPMENT_WRITABLE]
@@ -1641,6 +1666,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                               user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_mutator(user, horse)
+        await _refuse_merged(horse, user)
         bad = [k for k in (body or {}) if k not in _EQUIPMENT_WRITABLE]
         if bad:
             raise HTTPException(422, f"Field not editable: {bad[0]!r}")
@@ -1676,6 +1702,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_mutator(user, horse)
+        await _refuse_merged(horse, user, then="add the provider there")
         if (body or {}).get("category") not in _PROVIDER_CATS:
             raise HTTPException(422, "category must be a known provider type.")
         if not body.get("name"):
@@ -1712,6 +1739,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                              user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_mutator(user, horse)
+        await _refuse_merged(horse, user, then="add the provider there")
         if not (body or {}).get("provider_id"):
             raise HTTPException(422, "provider_id is required.")
         if body.get("category") and body["category"] not in _PROVIDER_CATS:
@@ -1753,6 +1781,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_mutator(user, horse)
+        if not care_editor_commands.merged_ending("assignment", "update", body or {}):   # ending a grant only takes access away
+            await _refuse_merged(horse, user, then="add the provider there")
         bad = [k for k in (body or {}) if k not in _ASSIGNMENT_WRITABLE]
         if bad:
             raise HTTPException(422, f"Field not editable: {bad[0]!r}")
@@ -2146,6 +2176,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # Phase 1-D: experience gate runs AFTER role+shape checks so a
         # malformed body still 422s instead of leaking gate behavior.
         await _enforce_experience_gate(user, horse, body["check_type"])
+        await _refuse_merged(horse, user)   # FF-06-R005, after the experience gate's refusal
         # Optional task linkage — must be a task in the same barn.
         # Real tasks (materialized by `task_engine.py`) carry
         # `tenant_id="default"` and `barn_id=<barn_id>`. We match on
@@ -2287,6 +2318,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not existing:
             raise HTTPException(404, "Daily check not found.")
         _require_check_amender(user, horse, existing)
+        await _refuse_merged(horse, user)
         _validate_check_body(body, is_patch=True)
         # PATCH cannot change check_type, so the existing row's type
         # determines which payload section is allowed.
@@ -2526,6 +2558,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 event_type = "escalation_scheduled"
         if not updates:
             raise HTTPException(422, "No editable changes.")
+        # FF-06-R005, after every permission refusal above: closing an alert is an ending, never refused (lead, 11 Nov 2026).
+        if not care_editor_commands.merged_ending("alert_close", "close", body):
+            await _refuse_merged(horse, user)
         await care_editor_commands.update_one(db, "horse_ledger_alerts",
             {"id": alert_id}, {"$set": updates},
         )
@@ -2647,16 +2682,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             "appointment_request", "other"}
     _OWNER_CONTACT       = {"app", "email", "phone"}
     _OWNER_MSG_MAX       = 1000
-    _STAFF_NOTE_MAX      = 500
+    _STAFF_NOTE_MAX      = care_editor_commands.STAFF_NOTE_MAX
     _OWNER_RATE_WINDOW_S = 3600
     _OWNER_RATE_CAP      = 5
     _NOT_A_LESSON        = {"care", "hauling", "show_prep"}
     _OWNER_STATUS        = {"new", "in_progress", "resolved"}
-    _OWNER_VALID_TRANS = {
-        ("new", "in_progress"), ("new", "resolved"),
-        ("in_progress", "resolved"), ("in_progress", "new"),
-        ("resolved", "in_progress"),  # reopen
-    }
+    _OWNER_VALID_TRANS = care_editor_commands.OWNER_REQUEST_TRANSITIONS   # resolved → in_progress reopens
 
     def _rider_owner(user, horse) -> bool:
         """A rider who owns this horse stands as its owner; riding or leasing it doesn't make them one."""
@@ -3083,6 +3114,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if rt == "appointment_request" and service_type not in _NOT_A_LESSON:
             from core import lesson_booking_requests
             await lesson_booking_requests.refuse_a_minor(db, user)
+        # FF-06-R005, after the minor refusals, in the order the owner portal's editor preflight keeps.
+        await _refuse_merged(horse, user)
         pc = body.get("preferred_contact")
         if pc is not None and pc not in _OWNER_CONTACT:
             raise HTTPException(422, "preferred_contact invalid.")
@@ -3186,6 +3219,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"id": rid, "horse_id": horse_id, "barn_id": horse["barn_id"],
              "source": "owner_care_ledger"}, {"_id": 0},
         )
+        # FF-06-R005: a merged profile takes one decision, an open request resolved (lead, 12 Nov 2026: with the move
+        # switch off a merge leaves it here, and nowhere else could decide it). Everything else, a request it doesn't
+        # hold included, is refused as merged: never a silent success.
+        if not care_editor_commands.merged_ending("owner_status", "update", body if isinstance(body, dict) else {},
+                                                  (existing or {}).get("status")):
+            await _refuse_merged(horse, user)
         if not existing:
             raise HTTPException(404, "Not found.")
         if not isinstance(body, dict) or not body:
@@ -3195,7 +3234,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if bad:
             raise HTTPException(422, f"Field not editable: {bad[0]!r}")
         new_status = body.get("status")
-        if new_status is not None and new_status not in _OWNER_STATUS:
+        # A list or an object can't be looked up in a set: refused as invalid, never a 500.
+        if new_status is not None and (not isinstance(new_status, str) or new_status not in _OWNER_STATUS):
             raise HTTPException(422, "status invalid.")
         if "staff_note" in body and body["staff_note"] is not None:
             sn = body["staff_note"]
@@ -3223,7 +3263,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not updates:
             raise HTTPException(422, "No editable changes.")
         updates["updated_at"] = datetime.now(timezone.utc).isoformat()
-        await care_editor_commands.update_one(db, "service_requests", {"id": rid}, {"$set": updates})
+        if horse.get("lifecycle_state") == "merged":
+            # Only an open request resolves here: two decisions at once can't make the second a note on a resolved one.
+            r = await care_editor_commands.update_one(db, "service_requests", {"id": rid, "status": existing.get("status")},
+                                                      {"$set": updates})
+            if not r.matched_count:
+                raise HTTPException(409, "This request changed while you were deciding it. Reload it and try again.")
+        else:
+            await care_editor_commands.update_one(db, "service_requests", {"id": rid}, {"$set": updates})
         return {"ok": True}
 
     # Registered raw editors invoke the same domain validation and writes.
@@ -3269,7 +3316,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     editors.bind(router, db, get_current_user, "visibility_template", "save", put_owner_visibility_template, validator=validate_policy_editor)
     editors.bind(router, db, get_current_user, "visibility_template", "apply", apply_owner_visibility_template, project_result=lambda row: {"ok": row["ok"], "applied_count": row["applied_count"]})
     editors.bind(router, db, get_current_user, "alert_close", "close", patch_alert, arguments={"horse_id": "subject_id", "alert_id": "record_id"})
-    editors.bind(router, db, get_current_user, "owner_status", "update", patch_owner_request, arguments={"horse_id": "subject_id", "rid": lambda body, ctx: body.get("request_id")}, body_transform=lambda body, ctx: {"status": body.get("status")})
+    editors.bind(router, db, get_current_user, "owner_status", "update", patch_owner_request, arguments={"horse_id": "subject_id", "rid": lambda body, ctx: body.get("request_id")}, body_transform=lambda body, ctx: {k: body[k] for k in ("status", "staff_note") if k in body})   # a note sent with the status is kept, as the route keeps it
 
     from core.service_editor_commands import register_owner as register_owner_portal_editor
     register_owner_portal_editor(router,db,get_current_user,create_owner_request,owner_request_receipt)

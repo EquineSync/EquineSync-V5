@@ -60,6 +60,12 @@ def test_a_member_acts_in_the_other_barn_with_that_memberships_role():
     assert (user["home_barn_id"], user["home_role"], user["active_membership_id"]) == ("barn-a", "horse_owner", "am-b")
 
 
+def test_a_switch_keeps_the_home_workspace_beside_the_home_barn_and_role():
+    user = {**_olive(), "workspace": "private"}
+    _run(ab.apply_active_barn(_db(), user, "barn-b"))
+    assert (user["workspace"], user["home_workspace"]) == ("barn", "private")
+
+
 @pytest.mark.parametrize("requested", ["barn-c", "barn-nowhere", "primary"])
 def test_the_header_grants_nothing_a_membership_does_not(requested):
     """A suspended membership, another person's membership and a barn that
@@ -125,6 +131,7 @@ def test_through_the_real_sign_in_path_the_header_moves_the_whole_request(client
     away = {**token, "X-Active-Barn": b}
     there = client.get("/api/auth/me", headers=away).json()
     assert (there["barn_id"], there["role"], there["barn_name"]) == (b, "trainer", "Birch Stables")
+    assert not {"home_role", "home_workspace", "active_membership_id"} & set(there)   # internal to the request
     assert [(x["barn_id"], x["active"]) for x in there["barns"]] == [(a, False), (b, True)]
     assert [h["name"] for h in client.get("/api/horses", headers=away).json()] == ["At Birch"]
     # the role is the membership's: a trainer in barn B cannot read barn B's staff invitations as a manager would

@@ -99,7 +99,11 @@ export const isRoleIntakeComplete = (user) =>
   user?.intake_completed === true ||
   user?.profile_completed === true;
 
+// Founder, 10 Nov 2026: payment info before access. The server works out payment_required from the workspace's
+// subscription (core/paywall_gate.py). The user row's "pending_payment" is never updated after checkout, so it no
+// longer routes here: a paying owner would be sent to billing at every sign-in.
 export const shouldRouteToSubscriptionBilling = (user) => {
+  if (user?.payment_required === true) return true;
   const role = String(user?.role || "").toLowerCase();
   const status = String(user?.subscription_status || "").toLowerCase();
   const plan = String(user?.subscription_plan_code || user?.membership_tier || "").toLowerCase();
@@ -107,7 +111,7 @@ export const shouldRouteToSubscriptionBilling = (user) => {
   return (
     role === "horse_owner" &&
     ["individual_owner", "private_owner_plus"].includes(plan) &&
-    ["pending_payment", "incomplete", "incomplete_expired", "past_due", "unpaid"].includes(status)
+    ["incomplete", "incomplete_expired", "past_due", "unpaid"].includes(status)
   );
 };
 

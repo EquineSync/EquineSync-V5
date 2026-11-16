@@ -34,6 +34,7 @@ Access:
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
@@ -272,9 +273,34 @@ async def view(db, horse: Dict[str, Any], row: Dict[str, Any], ctx: Optional[Dic
                                         and await _earlier(db, horse, row, ctx, "revoked", "revoked_by_user_id"))
     if out["filed_by_previous_owner"] and await _name_withheld(db, horse, row, "filed", "uploaded_by_user_id", ctx):
         out["uploaded_by_name"] = None
+        # The filename is typed text too ("Emma_coggins.pdf"): withheld with the name it may carry.
+        out["filename"] = None
     if out["revoked_by_previous_owner"] and await _name_withheld(db, horse, row, "revoked", "revoked_by_user_id", ctx):
         out["revoked_by_name"] = None
     return out
+
+
+_EXTENSIONS = {"application/pdf": ".pdf", "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
+               "image/heic": ".heic"}
+
+
+def neutral_filename(row: Dict[str, Any]) -> str:
+    """A download name that says what the document is and when it arrived, from nothing anyone typed."""
+    label = re.sub(r"[^A-Za-z0-9]+", "-", str(KIND_LABELS.get(row.get("kind")) or "document")).strip("-") or "document"
+    day = next((str(row[f])[:10] for f in ("uploaded_at", "created_at") if row.get(f)), "")
+    mime = str(row.get("mime_type") or "").split(";")[0].strip().lower()
+    return f"{label}{'-' + day if day else ''}{_EXTENSIONS.get(mime, '')}"
+
+
+async def filename_withheld(db, horse: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """True when the row has a filename that ``view`` withholds from this horse's readers."""
+    return bool(row.get("filename")) and not (await view(db, horse, row)).get("filename")
+
+
+async def download_name(db, horse: Dict[str, Any], row: Dict[str, Any], stored_name: str) -> str:
+    """The name a downloaded copy is saved under: the stored one, unless ``view`` withholds the filename from this
+    horse's readers (a previous owner who was, or acted for, a minor), when it is ``neutral_filename``."""
+    return stored_name if (await view(db, horse, row)).get("filename") else neutral_filename(row)
 
 
 async def read_url_view(db, horse: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
@@ -731,6 +757,26 @@ async def list_history_for_horse(db, horse: Dict[str, Any]) -> List[Dict[str, An
     rows = await _coll(db).find({"horse_id": horse.get("id"), "archived_at": {"$exists": False}, "status": {"$in": list(HISTORY_STATUSES)}}, {"_id": 0}).sort("created_at", -1).to_list(200)
     ctx = await view_context(db, horse)
     return [await view(db, horse, r, ctx) for r in rows]
+
+
+def _require_servable(row: Dict[str, Any]) -> None:
+    if row.get("status") == STATUS_REVOKED:
+        raise HTTPException(409, "This document was revoked and is no longer served")
+    if row.get("status") not in (STATUS_UPLOADED, STATUS_DECLINED, STATUS_SUPERSEDED):
+        raise HTTPException(409, "Document upload has not been confirmed")
+
+
+async def read_bytes(row: Dict[str, Any]) -> bytes:
+    """A storage-backed document's bytes, served by the API itself: for a row whose filename ``view`` withholds,
+    whose storage key (and so any signed link) ends in that filename. Same rules as ``read_url``."""
+    _require_servable(row)
+    try:
+        content = await get_provider().fetch(row["storage_key"])
+    except Exception:  # noqa: BLE001 - a store error is not a verdict on the document
+        content = None
+    if content is None:
+        raise HTTPException(503, "This document cannot be opened just now. Try again shortly.")
+    return content
 
 
 def read_url(row: Dict[str, Any]) -> Dict[str, Any]:

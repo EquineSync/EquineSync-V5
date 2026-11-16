@@ -1,7 +1,8 @@
 """Review of a changed care instruction (FF-08-R005). See core/care_instruction_reviews.py.
 
-Mounted only when ``CARE_INSTRUCTION_REVIEWS_ENABLED`` is true for the environment. A barn worker lists their open
-reviews and reviews the current version; barn management or a trainer reads a horse's review status. Reviews are
+Mounted only when ``CARE_INSTRUCTION_REVIEWS_ENABLED`` is true for the environment. A barn worker lists what they
+have to review (their open needs, and every horse an unread urgent change holds them on) and reviews the current
+version; barn management or a trainer reads a horse's review status. Reviews are
 audited.
 """
 from __future__ import annotations

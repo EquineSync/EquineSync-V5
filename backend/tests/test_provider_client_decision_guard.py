@@ -534,3 +534,21 @@ def test_on_the_legacy_path_a_minor_owner_with_someone_elses_request_id_gets_not
                            json={"horse_ids": ["pcl-h3"]})
     assert response.status_code == 404, response.text
     assert_untouched(db)
+
+
+# P2 (lead, 12 Nov 2026, option B): the provider reads the guarded paths the same way as the unguarded ones.
+
+def test_a_guarded_cancel_answers_the_provider_without_the_owner(client, isolated_app_database, guarded):
+    from core import provider_client_requests as pcr
+    seed(isolated_app_database)
+    response = cancel(client)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "cancelled" and set(body) <= set(pcr.PROVIDER_FIELDS), body
+
+
+def test_a_guarded_decline_tells_the_provider_the_address_not_the_name(client, isolated_app_database, guarded):
+    db = seed(isolated_app_database)
+    assert decline(client).status_code == 200
+    notice = db.notifications.find_one({"user_id": VET, "event_type": "provider_client_request.declined"})
+    assert OWNER + "@example.invalid" in notice["summary"] and "Pcl-Owner" not in notice["summary"], notice

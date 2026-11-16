@@ -97,6 +97,22 @@ BARN_BACKFILL_COLLECTIONS = [
 _PRESERVE_EXPLICIT_NULL_COLLECTIONS = frozenset({"users"})
 
 
+async def _ensure_index_on_keys(collection, keys) -> None:
+    """A plain index on exactly these keys, created only if no index on them exists under any name. MongoDB refuses a
+    second index on the same key pattern under a different name (IndexOptionsConflict), whichever name asks, and the
+    block this runs in stops a production start when a create fails. An index made by hand or by Atlas serves the
+    read just as well, so it is left as it is."""
+    wanted = [(field, int(direction)) for field, direction in keys]
+    for info in await collection.list_indexes().to_list(200):
+        try:
+            have = [(field, int(direction)) for field, direction in dict(info.get("key") or {}).items()]
+        except (TypeError, ValueError):   # a text, hashed or geo index: its direction is not a number
+            continue
+        if have == wanted:
+            return
+    await collection.create_index(wanted)
+
+
 async def _ensure_partial_unique_stripe_subscription_index(db) -> None:
     """Unique on ``subscriptions.stripe_subscription_id`` only when the field
     is a string. Replaces the earlier sparse unique index (same name) in
@@ -343,6 +359,10 @@ def register_lifecycle(app, *, send_nudges):
             await db.store_billing_events.create_index("event_id", unique=True)
             await db.subscription_invoices.create_index("stripe_invoice_id", unique=True)
             await db.payments.create_index("stripe_payment_intent_id", unique=True)
+            # core.paywall_gate._ever_paid reads an account's payments by barn_id and status on /auth/me and on each
+            # guarded horse write of an unconverted limited-trial account. Not unique; created only if no index on
+            # those keys exists under any name (_ensure_index_on_keys), so one made by hand cannot stop a start.
+            await _ensure_index_on_keys(db.payments, [("barn_id", 1), ("status", 1)])
             # FF-01-R010: one open pending purchase per buyer, package and rider, so
             # two clicks that race reuse one row and one Checkout Session.
             await db.trainer_package_purchases.create_index(
@@ -352,6 +372,14 @@ def register_lifecycle(app, *, send_nudges):
             # explicit null, so two manual/free rows (which have no Stripe
             # subscription) collided on it. Only real Stripe ids are unique.
             await _ensure_partial_unique_stripe_subscription_index(db)
+            # The admin alert for two paid plans on one account reads the Stripe plans in force on every load
+            # (routes/subscriptions.py, TWO_PLANS_QUERY). With this it reads those rows and no others. Its own step:
+            # a failure costs only speed, so it is logged by name and never stops a start or the indexes after it.
+            try:
+                await _ensure_index_on_keys(
+                    db.subscriptions, [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)])
+            except Exception:
+                logger.exception("two-plans alert index creation failed; the alert stays correct, only slower")
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt
@@ -404,6 +432,8 @@ def register_lifecycle(app, *, send_nudges):
             await db.horse_access_grants.create_index([("horse_id", 1), ("status", 1)])
             await db.horse_access_grants.create_index([("grantee_user_id", 1), ("status", 1)])
             await db.horse_access_grants.create_index([("grantee_email", 1), ("status", 1)])
+            # A barn reader's audit log serves a dormancy reason only for grants in their barn (core/audit_barn_view).
+            await db.horse_access_grants.create_index([("barn_id", 1), ("revoke_reason", 1)])
             # FD-27 — horse-ledger access grants and custodian removal (core/horse_ledger_grants.py).
             await horse_ledger_grants.ensure_horse_ledger_grant_indexes(db)
             # FF-02-R008 — duplicate-identity review cases (core/identity_duplicates.py).
@@ -791,6 +821,26 @@ def register_lifecycle(app, *, send_nudges):
 
         if os.environ.get("DISABLE_RIDER_HEALTH_PURGE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_rider_health_purge_retry_loop())
+
+        # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders, saved report settings or a Gmail
+        # connection that a deletion could not remove is finished on the next hourly pass.
+        async def _deletion_removal_retry_loop():
+            await asyncio.sleep(11 * 60)
+            while True:
+                try:
+                    from core.account_lifecycle import finish_removals_of_deleted_accounts
+                    removal_counts = await finish_removals_of_deleted_accounts(db)
+                    if removal_counts.get("removed") or removal_counts.get("gmail_revoked"):
+                        logger.info("Deletion removal retry sweep: %s", removal_counts)
+                    if removal_counts.get("failed"):
+                        runtime_state.mark_job_failure("deletion_removal_retry")
+                except Exception:
+                    logger.exception("Deletion removal retry sweep failed")
+                    runtime_state.mark_job_failure("deletion_removal_retry")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_DELETION_REMOVAL_RETRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_deletion_removal_retry_loop())
 
         # ---------- Notification dispatcher ----------
         async def _notification_dispatcher_supervisor(mailer_handle):
@@ -1260,5 +1310,17 @@ def register_lifecycle(app, *, send_nudges):
 
     @app.on_event("shutdown")
     async def shutdown_db_client():
+        # P2 (12 Nov 2026): a provider's client-request delivery runs after the answer; let the ones already
+        # started finish (bounded) before the database closes, so a restart rarely drops an inbox row or invite.
+        try:
+            from routes import provider_client_requests as client_requests
+            await asyncio.wait_for(client_requests.drain_deliveries(), timeout=10)
+        except Exception as exc:   # a slow or failed delivery never blocks shutdown
+            logger.warning("shutdown: client-request deliveries not drained", extra={"error_class": type(exc).__name__})
+        try:   # C47 silent hold: invitation sends started after their answers (core/invite_holds), the same bound
+            from core import invite_holds
+            await asyncio.wait_for(invite_holds.drain(), timeout=10)
+        except Exception as exc:
+            logger.warning("shutdown: invitation sends not drained", extra={"error_class": type(exc).__name__})
         logger.info("shutting down: closing database client")
         client.close()

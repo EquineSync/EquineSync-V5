@@ -65,8 +65,19 @@ def _parse_args(argv=None):
 
 async def run(db, *, apply: bool, reason: str | None = None, out=print) -> dict:
     from core import audit, leasee_grants
-    from core.account_lifecycle import (end_horse_grants_of_ended_accounts, end_staff_grants_of_ended_accounts,
-                                        end_trainer_grants_of_ended_accounts, revoke_gmail_of_deleted_accounts)
+    from core.account_lifecycle import (HoldsUnreadable, end_horse_grants_of_ended_accounts,
+                                        end_staff_grants_of_ended_accounts, end_trainer_grants_of_ended_accounts,
+                                        revoke_gmail_of_deleted_accounts)
+
+    async def gmail_step(*, apply: bool) -> dict:
+        """The Gmail step reads legal holds (21f). When they can't be read it revokes nothing (fail closed) and says
+        so, rather than stopping the script with a traceback (CodeRabbit on #1492)."""
+        try:
+            return await revoke_gmail_of_deleted_accounts(db, apply=apply)
+        except HoldsUnreadable:
+            out("Gmail connections of deleted accounts: NOT checked. The legal holds could not be read, so none was "
+                "revoked. Run the script again.")
+            return {"open_connections": None, "revoked": 0, "failed": 0, "holds_unreadable": True}
 
     stale = await leasee_grants.stale_lessee_entries(db)
     out(f"stale lessee entries: {sum(len(s['unsupported_lessee_user_ids']) for s in stale)} on {len(stale)} horse(s)")
@@ -78,8 +89,9 @@ async def run(db, *, apply: bool, reason: str | None = None, out=print) -> dict:
     out(f"open staff grants of ended accounts: {staff['open_grants']} ({staff['ended_accounts']} ended account(s))")
     trainer = await end_trainer_grants_of_ended_accounts(db, apply=False)
     out(f"open trainer grants of ended accounts: {trainer['open_grants']} ({trainer['ended_accounts']} ended account(s))")
-    gmail = await revoke_gmail_of_deleted_accounts(db, apply=False)
-    out(f"unrevoked Gmail connections of deleted accounts: {gmail['open_connections']}")
+    gmail = await gmail_step(apply=False)
+    if not gmail.get("holds_unreadable"):
+        out(f"unrevoked Gmail connections of deleted accounts: {gmail['open_connections']}")
     if not apply:
         out("DRY RUN: nothing written.")
         return {"stale": stale, "ended": sweep, "staff": staff, "trainer": trainer, "gmail": gmail, "repaired": 0, "revoked": 0}
@@ -93,12 +105,13 @@ async def run(db, *, apply: bool, reason: str | None = None, out=print) -> dict:
     revoked = (await end_horse_grants_of_ended_accounts(db, actor=actor, apply=True))["revoked"]
     revoked += (await end_staff_grants_of_ended_accounts(db, apply=True))["revoked"]
     revoked += (await end_trainer_grants_of_ended_accounts(db, apply=True))["revoked"]
-    gmail = await revoke_gmail_of_deleted_accounts(db, apply=True)
+    gmail = await gmail_step(apply=True)
     await audit.record(action="grant_access.reconciled", user=actor, resource_type="horse_access_grant",
                        resource_id="reconciliation", metadata={"reason": reason, "lessee_entries_removed": repaired,
                                                                "grants_revoked": revoked,
                                                                "gmail_connections_revoked": gmail["revoked"],
-                                                               "gmail_connections_failed": gmail["failed"]})
+                                                               "gmail_connections_failed": gmail["failed"],
+                                                               "gmail_holds_unreadable": bool(gmail.get("holds_unreadable"))})
     out(f"APPLIED: {repaired} lessee entr{'y' if repaired == 1 else 'ies'} removed, {revoked} grant(s) revoked, "
         f"{gmail['revoked']} Gmail connection(s) revoked"
         + (f", {gmail['failed']} Gmail connection(s) failed (see the log)." if gmail["failed"] else "."))
@@ -119,9 +132,11 @@ async def _main():
     db_name = _SHELL_DB_NAME or (url_db.name if url_db is not None else None) or os.environ.get("DB_NAME") or "equinesync"
     print(f"database: {db_name}")
     try:
-        await run(client[db_name], apply=args.apply, reason=args.reason)
+        result = await run(client[db_name], apply=args.apply, reason=args.reason)
     finally:
         client.close()
+    if result["gmail"].get("holds_unreadable"):
+        sys.exit(1)   # the Gmail step did not run: an operator must run it again
 
 
 if __name__ == "__main__":

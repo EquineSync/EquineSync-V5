@@ -171,24 +171,29 @@ def build_router(*, db, get_current_user) -> APIRouter:
                               "guardian_guard_workflow": workflow})
         except envelopes.SendRefused as refused:
             raise HTTPException(status_code=refused.status, detail=_refusal(refused))
-        if not outcome["sent"]:
+        # Sending the rest that reached none of the missing guardians sent nothing: it is not reported as a send
+        # (and fan_out wrote nothing to the request for it).
+        retry_sent_nothing = bool(outcome.get("sent_nothing_new"))
+        if not outcome["sent"] or retry_sent_nothing:
             errors = list(outcome.get("errors", {}).values())
             first = next((e for e in errors if e.provider_error), errors[0] if errors else None)
             code = first.code if first else next(iter(outcome["refused"].values()), "not_sent")
-            detail = {"code": code, "message": "No guardian's copy could be sent. Nothing was sent twice; try again."}
+            detail = {"code": code, "message": (first.message if first and code == "send_in_progress" else
+                                                "None of the missing copies could be sent. Nothing was sent twice.")
+                      if retry_sent_nothing else "No guardian's copy could be sent. Nothing was sent twice; try again."}
             if first and first.provider_error:
                 detail.update(message=first.message, docusign_error=first.provider_error)
             raise HTTPException(status_code=502 if code.startswith("docusign") else 409, detail=detail)
         doc = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": doc["id"], "barn_id": doc["barn_id"]}, {"_id": 0})
         await audit.record(action="document_request.docusign_sent_to_guardians", user=user, request=request,
                            resource_type="document_request", resource_id=doc["id"],
-                           metadata={**audit_safe_document_metadata(doc), "docusign_mode": send_mode,
+                           metadata={**audit_safe_document_metadata(doc), "docusign_mode": outcome.get("mode") or send_mode,
                                      "guardian_copies_sent": len(outcome["sent"]),
                                      "guardian_copies_not_sent": len(outcome["refused"]),
                                      "guardians_not_verified": len(set(candidates) - set(verified))},
                            _db=db)
         projected = project_document_record(doc, include_provider_refs=False)
-        projected["docusign_send"] = {"state": "sent_to_guardians", "mode": send_mode,
+        projected["docusign_send"] = {"state": "sent_to_guardians", "mode": outcome.get("mode") or send_mode,
                                       "guardian_copies_sent": len(outcome["sent"]),
                                       "guardian_copies_not_sent": len(outcome["refused"])}
         return projected

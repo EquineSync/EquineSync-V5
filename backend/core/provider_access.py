@@ -163,6 +163,28 @@ def grant_care_filter(grants: List[Dict[str, Any]], horse_id: Optional[str] = No
     return clauses[0] if len(clauses) == 1 else {"$or": clauses}
 
 
+async def grant_note_filter(db, grants: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """grant_care_filter for provider visit notes: each granted horse with its merged-away profiles, where their merge
+    run would have moved a note, still under the grant's own barn. A note stays on the profile merged away (founder
+    C93) and is read through the kept horse, so every reader of a provider's notes sees what it saw when notes moved
+    (the lead, 11 Nov 2026): the operating center and the provider's visit-notes export alike."""
+    from core.horse_merge_preview import merged_away
+    merged: Dict[str, List[Dict[str, Any]]] = {}
+    clauses = []
+    for grant in grants:
+        horse_id = grant.get("horse_id")
+        if horse_id and horse_id not in merged:
+            merged[horse_id] = await merged_away(db, horse_id)
+        away = merged.get(horse_id, []) if horse_id else []
+        clause: Dict[str, Any] = {"$or": [{"horse_id": horse_id}, *away]} if away else {"horse_id": horse_id}
+        if grant.get("barn_id"):
+            clause = {**clause, "barn_id": grant["barn_id"]}
+        clauses.append(clause)
+    if not clauses:
+        return grant_care_filter(grants)
+    return clauses[0] if len(clauses) == 1 else {"$or": clauses}
+
+
 def grant_redactions(grants: List[Dict[str, Any]], horse_id: Optional[str], barn_id: Optional[str] = None) -> List[str]:
     """The FD-27 identity redactions in force for this provider on this horse.
     An unredacted assignment or grant on the same horse lifts them; with the

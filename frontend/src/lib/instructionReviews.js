@@ -50,26 +50,32 @@ export function useInstructionReviewsAvailable(enabled = true) {
   return available;
 }
 
-// The worker's open reviews keyed by horse: { [horseId]: { version, urgent, horseName } }.
+// The worker's reviews to do (open needs, and horses an unread urgent change holds them on), keyed by horse:
+// { [horseId]: { version, urgent, horseName, taskIds } }. taskIds are the worker's tasks that a merge moved off that
+// profile (design B): they follow its change as its own tasks do.
 export function reviewsByHorse(items) {
   const out = {};
   for (const item of items || []) {
     if (!item?.horse_id) continue;
     const prior = out[item.horse_id];
     out[item.horse_id] = { version: item.version, urgent: Boolean(item.urgent) || Boolean(prior?.urgent),
-      horseName: item.horse_name || prior?.horseName || null };
+      horseName: item.horse_name || prior?.horseName || null,
+      taskIds: [...new Set([...(prior?.taskIds || []), ...(Array.isArray(item.task_ids) ? item.task_ids : [])])] };
   }
   return out;
 }
 
-// The horses on this task whose urgent change the worker has not reviewed: the server holds "done" on them (C65).
+// The horses whose urgent change the worker has not reviewed and that hold this task: its own horses, and a merged
+// profile it came from. The server holds "done" on them (C65).
 export function urgentHeldHorses(task, byHorse) {
-  return (task?.linked_horse_ids || []).filter((id) => byHorse?.[id]?.urgent);
+  const own = (task?.linked_horse_ids || []).filter((id) => byHorse?.[id]?.urgent);
+  const from = task?.id ? Object.keys(byHorse || {}).filter((id) => byHorse[id]?.urgent && byHorse[id].taskIds?.includes(task.id)) : [];
+  return [...new Set([...own, ...from])];
 }
 
 const NONE = { available: false, items: [], byHorse: {} };
 
-// A fresh read of the worker's open reviews, for pages that act on them (Today). Read again when the window regains
+// A fresh read of the worker's reviews to do, for pages that act on them (Today). Read again when the window regains
 // focus or the page asks (after a sync failure), so a change recorded or reviewed elsewhere shows here. Only the
 // newest read is applied; a "not here" (404) clears it, any other failure keeps what was last read.
 export function useMyInstructionReviews(enabled = true) {
@@ -106,12 +112,17 @@ export function useMyInstructionReviews(enabled = true) {
   return { ...state, reload: useCallback(() => load({ force: true }), [load]) };
 }
 
+// The hold, in the server's own words (core/care_instruction_reviews.HOLD_MESSAGE): one sentence true in every case,
+// for a task whose own instructions did not change and for work moved to the kept horse (the lead, 15 Nov 2026).
+export const HOLD_SENTENCE = "An urgent care change you have not reviewed yet covers this task. Review it before you mark the task done.";
+
 // Outcomes that say the care was done; an unreviewed urgent change holds only these (C65). Not done, refused and
 // an issue still record.
 export const HOLD_OUTCOMES = ["done", "partial"];
 
-// The worker's open reviews plus the client side of the C65 hold, shared by Today and the engine task pages so the
-// rule and its words are the same everywhere. The server enforces the hold whatever this says.
+// The worker's reviews to do plus the client side of the C65 hold, shared by Today and the engine task pages, so the
+// rule is the same on each. Their toast names the horse whose instructions changed (true in every case); Turnout's
+// held line prints HOLD_SENTENCE, the server's own refusal. The server enforces the hold whatever this says.
 export function useInstructionReviewHold(enabled = true) {
   const reviews = useMyInstructionReviews(enabled);
   const { byHorse } = reviews;

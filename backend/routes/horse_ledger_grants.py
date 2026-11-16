@@ -34,6 +34,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import horse_ledger_grants as hlg
+from core.provider_access import strip_account_ids
 from core import provider_kyc as kyc
 from core import transfer_grant_review as tgr
 
@@ -129,12 +130,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await db[hlg.REMOVAL_COLLECTION].find(
             {"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(200)
 
-    async def _named(user_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    def _shown(view: Dict[str, Any]) -> Dict[str, Any]:
+        """A ledger grant as it goes back to whoever acts on it: no account id at any depth (the lead, 11 Nov 2026,
+        under Providers 4b: a decider never reads a provider's account id). A lease grant is left as it is."""
+        return strip_account_ids(view) if view.get("grant_type") == hlg.GRANT_TYPE else view
+
+    async def _named(user_id: Optional[str], role: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """A person's name, with the role the row itself records for them here, or none. Never their home role or
+        home barn, which would tell this barn where an outside trainer, or a manager here by membership, belongs and
+        as what (the lead, 15 Nov 2026; custodian_candidates' entry leaves both out the same way)."""
         if not user_id:
             return None
-        who = await db.users.find_one({"id": user_id}, {"_id": 0, "full_name": 1, "role": 1, "barn_id": 1})
-        return {"full_name": (who or {}).get("full_name"), "role": (who or {}).get("role"),
-                "barn_id": (who or {}).get("barn_id")} if who else None
+        who = await db.users.find_one({"id": user_id}, {"_id": 0, "full_name": 1})
+        if not who:
+            return None
+        return {"full_name": who.get("full_name"), **({"role": role} if role else {})}
 
     # ---- read for grantors -------------------------------------------------------------------
 
@@ -157,14 +167,30 @@ def build_router(*, db, get_current_user) -> APIRouter:
         here = horse.get("barn_id") == user.get("barn_id")
         full = owner or bool(here and hlg.grantor_role(user, horse, owner=False))
         items = []
-        for row in await _grants_for_horse(horse_id):
+        # The lead, 11 Nov 2026: a dormancy reason (the guardian's or the adult owner's), on the grant and in its history,
+        # as this reader may see it (core/provider_dormancy.shown_reasons), before the account ids are stripped.
+        from core import provider_dormancy
+        for row in await provider_dormancy.shown_reasons(db, user, horse, await _grants_for_horse(horse_id),
+                                                         field="revoke_reason", history=True):
             item = hlg.view(row, now)
             # FF-07-R004: an active prospective grant the listing no longer admits gives nothing.
             item["in_effect"] = hlg.in_effect(row, horse, now)
             # Providers 5a: the owner side may move a provider's end date later, in place.
             item["can_extend"] = bool(owner and hlg.extend_enabled() and hlg.may_extend(row, now))
+            if full and not owner and hlg.written_elsewhere(row, horse):
+                # The lead, 15 Nov 2026 (the move gap): a grant another barn wrote reaches a reader here who does not
+                # act as the owner as a stub; one still in effect keeps its id (to end it) and the grantee's name.
+                item["granted_by_me"] = bool(user.get("id")) and row.get("granted_by_user_id") == user.get("id")
+                items.append(hlg.grant_stub(item, ((await _named(row.get("grantee_user_id"))) or {}).get("full_name")))
+                continue
             if full:
                 item["grantee"] = await _named(row.get("grantee_user_id"))
+                # The lead, 11 Nov 2026, under Providers 4b's ruling that a decider never reads a provider's account
+                # id: the list names people and keys its actions on the grant id, so no account id goes out in it
+                # (not the grantee's, nor who granted, revoked, activated or extended it). Whether this reader gave
+                # the grant is said instead (the panel's End for a trainer's own grants); revoking still checks.
+                item["granted_by_me"] = bool(user.get("id")) and row.get("granted_by_user_id") == user.get("id")
+                item = strip_account_ids(item)
             else:
                 item = {k: item.get(k) for k in LIMITED_GRANT_KEYS}
                 item["grantee_withheld"] = True
@@ -172,16 +198,27 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 item["held_waiting"] = (await tgr.new_owner_for(db, row.get("held_by_transfer_id")))["waiting"]
             items.append(item)
         removals = []
-        for row in await _removals_for_horse(horse_id):
+        removal_rows = await _removals_for_horse(horse_id)
+        for row in removal_rows:
+            if full and not owner and hlg.written_elsewhere(row, horse):
+                removals.append(hlg.removal_stub(row))   # the move gap: what it was and when, never who or why
+                continue
             item = hlg.removal_view(row)
             if full:
-                item["target"] = await _named(row.get("target_user_id"))
-                item["successor"] = await _named(row.get("successor_user_id"))
-                if item["successor"] and row.get("successor_role"):   # as they were named: the role held at this barn
-                    item["successor"]["role"] = row["successor_role"]
+                # Each with the role the request records for them at this barn, or none.
+                item["target"] = await _named(row.get("target_user_id"), row.get("target_role"))
+                item["successor"] = await _named(row.get("successor_user_id"), row.get("successor_role"))
             else:
                 item = {k: item.get(k) for k in LIMITED_REMOVAL_KEYS}
             removals.append(item)
+        # The fence: whole for the owner; for anyone else here, who a removal written here fenced, and of the rest
+        # only how many and when (the move gap). Those people are refused the horse either way (with_fence).
+        if owner:
+            fenced, fenced_elsewhere = list(horse.get(hlg.REMOVED_FIELD) or []), None
+        elif full:
+            fenced, fenced_elsewhere = hlg.fence_as_read(horse, removal_rows)
+        else:
+            fenced, fenced_elsewhere = [], None
         state = hlg.listing_state(horse)
         return {
             "horse_id": horse_id,
@@ -194,17 +231,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 {"key": c, "label": hlg.CATEGORY_LABELS[c], "requires": hlg.listing_requirement(c),
                  "allowed_now": hlg.listing_allows(c, state), "grantee_roles": sorted(hlg.GRANTEE_ROLES[c])}
                 for c in hlg.CATEGORIES],
-            "redactions": [{"key": k, "label": v["label"], "fields": list(v["fields"])}
+            "redactions": [{"key": k, "label": v["label"], "fields": list(v["fields"]),
+                            "hideable_from_providers": k in hlg.hideable(hlg.CATEGORY_PROVIDER)}
                            for k, v in hlg.REDACTIONS.items()],
+            "provider_identity_rule": None if hlg.hideable(hlg.CATEGORY_PROVIDER) == hlg.REDACTION_KEYS
+            else hlg.PROVIDER_IDENTITY_RULE,
             "material_records": list(hlg.MATERIAL_RECORDS),
             "no_hide_rule": hlg.NO_HIDE_RULE,
             "items": items,
             "count": len(items),
-            # FF-07-R004: only viewers whose grant is in effect now, not lapsed ones the horse still lists.
-            "active_viewer_user_ids": sorted({i["grantee_user_id"] for i in items
-                                              if i.get("in_effect") and i.get("grantee_user_id")}
-                                             & set(horse.get(hlg.HORSE_FIELD) or [])) if full else [],
-            "removed_custodian_user_ids": list(horse.get(hlg.REMOVED_FIELD) or []) if full else [],
+            "removed_custodian_user_ids": fenced,
+            **({"removed_elsewhere": fenced_elsewhere} if fenced_elsewhere is not None else {}),
             "people_shown": full,
             "custodian_removals": removals,
             "owner_controls": owner,
@@ -231,7 +268,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The whole roster for whoever acts as the owner and the grantor roles here; other owner-side readers
         # (a paying-account link, a guardian, a minor owner) see owners and custodians only (lead, under C27).
         full = owner or (here and hlg.may_view(user, horse, owner=False))
-        items = await rel.relationships(db, horse, now=now, full=full, viewer_id=user.get("id"))
+        items = await rel.relationships(db, horse, now=now, full=full, viewer_id=user.get("id"), acts_as_owner=owner)
         return {"horse_id": horse_id, "generated_at": now.isoformat(), "items": items, "count": len(items),
                 "notice": "Seeing a relationship gives no authority; every action is checked when it is taken."}
 
@@ -283,7 +320,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                          f"{horse.get('name') or 'a horse'}."),
                 resource_id=doc["id"], now=_now(),
             )
-        return {"ok": True, "grant": hlg.view(doc)}
+        return {"ok": True, "grant": _shown(hlg.view(doc))}
 
     @router.post("/horses/{horse_id}/ledger-access/{grant_id}/revoke")
     async def revoke_ledger_grant(horse_id: str, grant_id: str, body: RevokeIn, request: Request,
@@ -302,8 +339,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if uid and uid in (horse.get(hlg.HORSE_FIELD) or []) and not other:
                 raise HTTPException(409,"A previous revocation has an incomplete horse-access projection; keep the action held for review.")
             await acknowledge_noop(db, hlg.COLLECTION, row)
-            return {"ok": True, "noop": True, "grant": hlg.view(row)}
-        updated = await hlg.revoke(db, grant_row=row, actor=user, reason=body.reason, request=request)
+            from core import provider_dormancy
+            [shown] = await provider_dormancy.shown_reasons(db, user, horse, [row], field="revoke_reason", history=True)
+            # The move gap (the lead, 15 Nov 2026): a grant another barn wrote answers a reader who does not act as
+            # the owner as a stub, as the listing gives it.
+            if not owner and hlg.written_elsewhere(row, horse):
+                return {"ok": True, "noop": True, "grant": hlg.grant_stub(hlg.view(shown))}
+            return {"ok": True, "noop": True, "grant": _shown(hlg.view(shown))}
+        updated = await hlg.revoke(db, grant_row=row, actor=user, reason=body.reason, request=request,
+                                   audit_barn_id=horse.get("barn_id"))
         if row.get("grantee_user_id"):
             await hlc_notices.notify_grant(
                 db, horse=horse, collection=hlg.COLLECTION, user_ids=[row["grantee_user_id"]], result=updated, event_type="ledger_grant.revoked", category="ledger_access",
@@ -312,7 +356,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         "payments made or due stay with you.",
                 resource_id=grant_id, now=_now(),
             )
-        return {"ok": True, "grant": hlg.view(updated)}
+        if not owner and hlg.written_elsewhere(row, horse):
+            return {"ok": True, "grant": hlg.grant_stub(hlg.view(updated))}
+        return {"ok": True, "grant": _shown(hlg.view(updated))}
 
     async def _extendable(horse_id: str, grant_id: str, user):
         if not hlg.extend_enabled():
@@ -357,7 +403,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 summary=f"Your access to this horse's ledger was extended. It was set to end on {until} UTC.",
                 resource_id=grant_id, now=_now(),
             )
-        return {"ok": True, "grant": hlg.view(updated)}
+        return {"ok": True, "grant": _shown(hlg.view(updated))}
 
     # ---- listing -------------------------------------------------------------------------------
 
@@ -382,6 +428,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not row:
                 raise HTTPException(404, "Horse not found")
             is_grantee = row.get("grantee_user_id") == user.get("id")
+            owner = False
             if not is_grantee:
                 # A preview shows a grantor what the grantee sees: for whoever acts as the owner, or a
                 # grantor role in the horse's own barn. Never a reader only (a payer, a guardian, a minor
@@ -398,15 +445,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not is_grantee and not hlg.in_effect(row, horse, _now()):
                 status = hlg.effective_status(row, _now())
                 state = status if status != hlg.STATUS_ACTIVE else "not_listed"
-            return {**(await hlg.compose_granted_view(db, horse, row)), "preview": not is_grantee,
-                    **({"share_state": state} if state else {})}
+            # A preview carries provider notes only for the owner side, and only when the share itself does: a
+            # trainer or manager in the barn previewing an owner-issued share reads none (the lead, 15 Nov 2026).
+            # Their preview then says the recipient also sees notes, so it never claims to be the whole view.
+            share_has = await hlg.share_carries_provider_notes(db, horse, row)
+            carries = share_has if (is_grantee or owner) else False
+            withheld = (not is_grantee) and share_has and not carries
+            return {**(await hlg.compose_granted_view(db, horse, row, carries_notes=carries)), "preview": not is_grantee,
+                    **({"share_state": state} if state else {}),
+                    **({"preview_notes_withheld": True} if withheld else {})}
         rows = [r for r in await hlg.active_grants_for_user(db, user, _now(), horse_id=horse_id)
                 if hlg.in_effect(r, horse, _now())]  # FF-07-R004: a withdrawn listing ends prospective access
         if not rows:
             raise HTTPException(404, "Horse not found")
-        # Several active grants on one horse: the least-redacted view wins.
+        # Several active grants on one horse: the least-redacted view wins, and it carries the provider notes when any
+        # of the recipient's shares does (an owner-issued share's notes are not lost to a less-redacted barn-issued one).
         row = min(rows, key=lambda r: len(r.get("redactions") or []))
-        return {**(await hlg.compose_granted_view(db, horse, row)), "preview": False}
+        carries = False
+        for candidate in rows:
+            if await hlg.share_carries_provider_notes(db, horse, candidate):
+                carries = True
+                break
+        return {**(await hlg.compose_granted_view(db, horse, row, carries_notes=carries)), "preview": False}
 
     @router.get("/me/ledger-access")
     async def my_ledger_access(user=Depends(get_current_user)):
@@ -454,9 +514,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horses/{horse_id}/held-grants")
     async def list_held_grants(horse_id: str, user=Depends(get_current_user)):
         tgr, _horse, rows = await _held_for_owner(horse_id, None, user)
-        items = [tgr.view(r) for r in rows]
-        for item in items:
+        items = []
+        for r in rows:
+            item = tgr.view(r)
             item["grantee"] = await _named(item.get("grantee_user_id"))
+            items.append(_shown(item))
         return {"horse_id": horse_id, "items": items, "count": len(items)}
 
     @router.post("/horses/{horse_id}/held-grants/{grant_id}/keep")
@@ -468,13 +530,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, str(exc))
         if not kept:
             raise HTTPException(409, "This grant changed while you were reviewing it. Review it again.")
-        return {"ok": True, "grant": tgr.view(kept)}
+        return {"ok": True, "grant": _shown(tgr.view(kept))}
 
     @router.post("/horses/{horse_id}/held-grants/{grant_id}/end")
     async def end_held_grant(horse_id: str, grant_id: str, request: Request, user=Depends(get_current_user)):
         tgr, _horse, row = await _held_for_owner(horse_id, grant_id, user)
         ended = await tgr.end(db, row=row, actor=user, request=request)
-        return {"ok": True, "grant": tgr.view(ended)}
+        return {"ok": True, "grant": _shown(tgr.view(ended))}
 
     # ---- custodian removal -----------------------------------------------------------------------
 
@@ -629,8 +691,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not (owner or initiator):
             raise HTTPException(403, "Only the horse's owner or the person who opened this request may see its impact.")
         impact = await hlg.removal_impact(db, row=row, horse=horse)
+        shown = []
         for g in impact["issued_grants"]:
-            g["grantee"] = await _named(g.get("grantee_user_id"))
+            # Named, and never by account id (the lead, 11 Nov 2026): ending one keys on the grant id.
+            g["grantee"] = await _named(g.pop("grantee_user_id", None))
+            elsewhere = hlg.written_elsewhere(g, horse)
+            g.pop("barn_id", None)
+            if not owner:
+                # The lead, 15 Nov 2026 (the #1483 follow-up): no invitee address for anyone but the owner, and a
+                # grant another barn gave, by name alone, as the listing's stub.
+                g.pop("grantee_email", None)
+                if elsewhere:
+                    g = {"id": g.get("id"), "grant_type": g.get("grant_type"), "category": g.get("category"),
+                         "status": g.get("status"), "ends_at": g.get("ends_at"),
+                         "grantee": {"full_name": (g.get("grantee") or {}).get("full_name")}
+                         if (g.get("grantee") or {}).get("full_name") else None, "written_elsewhere": True}
+            shown.append(g)
+        impact["issued_grants"] = shown
         return impact
 
     @router.post("/horses/{horse_id}/custodian-removals/{removal_id}/cancel")
@@ -661,6 +738,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 summary=f"{user.get('full_name') or 'Someone'} cancelled the request. Nothing changes.",
                 resource_id=removal_id, now=_now(),
             )
+        if not owner and hlg.written_elsewhere(updated, horse):   # the move gap: as the revoke answers do
+            return {"ok": True, "removal": hlg.removal_stub(updated)}
         return {"ok": True, "removal": hlg.removal_view(updated)}
 
     @router.post("/horses/{horse_id}/custodian-removals/{removal_id}/undo")

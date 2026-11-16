@@ -272,7 +272,15 @@ def test_alerts_constants_at_module_scope():
     }, "alerts tab roles drift"
     assert _a._BILLING_ADMIN_ALERT_KEYS == {
         "billing_webhook_retry", "payment_failure",
-        "pending_subscription_email_stale",
+        "pending_subscription_email_stale", "deleted_owner_payment",
+        "paid_checkout_not_confirmed",
+        # A plan a barn-plan move left on its buyer's own account, one kind for each reason (core/barn_plan.py).
+        "barn_plan_left_barn_has_plan", "barn_plan_left_account_holds_another",
+        "barn_plan_left_barn_has_store_plan", "barn_plan_left_barn_has_comp",
+        # Two Stripe-billed paid plans in force for one account.
+        "two_paid_plans_in_force",
+        # A barn's plan in force whose buyer's account is deleted (21g-a).
+        "barn_plan_buyer_deleted",
     }, "billing_admin alert key scope drift"
 
 

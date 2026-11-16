@@ -8,8 +8,9 @@ writes a run, and this job moves the records afterwards:
   expired, so it finishes with nobody watching.
 - **Recorded.** Each moved row writes a journal row in its own small transaction: the exact place changed, down to the list
   position, and the id it replaced. That is what undo replays. Only the horse reference changes.
-- **Reference fields only.** Outside lessons, a move reads nothing but the fields the registry names, so the text of a
-  record (a staff note, a roster entry's need) is never read, journalled or shown.
+- **Reference fields only.** Outside lessons and training sessions (whose times and horse the checks read), a move reads
+  nothing but the fields the registry names, so the text of a record (a staff note, a roster entry's need) is never
+  read, journalled or shown.
 - **A lesson is a booking on the kept horse.** It bumps that horse's fence like any other booking, so one made at the same
   moment conflicts and retries instead of landing beside it unseen.
 - **Generators first.** Templates and schedules move before anything else, so no new rows land on the duplicate.
@@ -25,11 +26,12 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Hashable
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from pymongo import ReturnDocument
-from pymongo.errors import DuplicateKeyError, OperationFailure
+from pymongo.errors import BulkWriteError, ConnectionFailure, DuplicateKeyError, OperationFailure
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
@@ -41,7 +43,10 @@ COLLECTION, ITEMS = "horse_merge_runs", "horse_merge_move_items"
 RUNNING, COMPLETED, ITEMS_LEFT = "running", "completed", "completed_with_items_left"
 PASS_SIZE, CLAIM_SECONDS = 200, 120
 # Whatever makes new rows goes first.
-GENERATORS = ("task_templates", "provider_care_schedules", "recurring_orders", "planned_rides")
+GENERATORS = ("task_templates", "provider_care_schedules", "recurring_orders")   # planned rides generate nothing, and stay
+# A copy of the horse's name kept for display beside its reference: it names the kept horse once the row moves, and is
+# journalled with the reference as one more change (lead, 11 Nov 2026).
+NAMED_COPY = {"lesson_booking_requests": "horse_name"}
 
 
 def _now() -> datetime:
@@ -150,6 +155,21 @@ async def _commit(db, apply) -> None:
         await session.with_transaction(apply, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
 
 
+async def _kept_horse_flags(db, run: Dict[str, Any], session) -> Optional[str]:
+    """The kept horse record's own safety flags, as booking or substituting a lesson or training session reads them
+    (routes/operations._enforce_safety_stop): a malformed one can't establish "no stop"."""
+    horse = await db.horses.find_one({"id": run["target_horse_id"], "barn_id": run["barn_id"]},
+                                     {"_id": 0, "id": 1, "safety_stop_active": 1, "suitability_status": 1}, session=session)
+    if not horse:   # not where the run expects it: its safety can't be read, so nothing lands on it
+        return "the kept horse's safety status couldn't be read"
+    flag, suitability = horse.get("safety_stop_active"), horse.get("suitability_status")
+    if (flag is not None and type(flag) is not bool) or (suitability is not None and not isinstance(suitability, str)):
+        return "the kept horse's safety status couldn't be read"
+    if flag is True or (suitability or "").strip().lower() in {"blocked", "not_suitable", "safety_stop"}:
+        return "a safety stop is active on the kept horse"
+    return None
+
+
 async def _booking_clash(db, run: Dict[str, Any], after: Dict[str, Any], user: Dict[str, Any], session) -> Optional[str]:
     """Why this lesson can't land on the kept horse, as a booking's own checks would find. Only the horse: a rider's or a
     trainer's own clash was there before the merge and isn't this move's to settle."""
@@ -161,10 +181,28 @@ async def _booking_clash(db, run: Dict[str, Any], after: Dict[str, Any], user: D
     stops = {"barn_id": run["barn_id"], "subject_id": target, **registry.HOLDS["safety_stops"]["open"]}
     if await db.safety_stops.find_one(stops, {"_id": 1}, session=session):
         return "a safety stop is active on the kept horse"
+    flags = await _kept_horse_flags(db, run, session)   # as POST /lessons refuses (lead, 11 Nov 2026)
+    if flags:
+        return flags
     for entry in await schedule_fences.lesson_overlaps(db, user, after, session):
         if entry.get("subject") == "horse":
             return "overlaps a booking on the kept horse" if entry["state"] == availability.CONFLICT else "couldn't confirm the kept horse is free"
     return None
+
+
+async def _training_clash(db, run: Dict[str, Any], after: Dict[str, Any], user: Dict[str, Any], session) -> Optional[str]:
+    """Why this training session can't land on the kept horse: the kept horse's fenced safety-stop check, as
+    /training/{id}/substitute makes (lead, 11 Nov 2026). A session has a day, not a window, so there is no overlap to
+    read; only the horse, as for a lesson."""
+    from core import schedule_fences, schedule_participant_availability as availability
+    target = run["target_horse_id"]
+    if availability.effective_participants(after)["horse"] != target:
+        return None   # another horse is standing in, so the session uses nothing of the kept one
+    await schedule_fences.bump_subject_fences(db, user, [("horses", target)], session)
+    stops = {"barn_id": run["barn_id"], "subject_id": target, **registry.HOLDS["safety_stops"]["open"]}
+    if await db.safety_stops.find_one(stops, {"_id": 1}, session=session):
+        return "a safety stop is active on the kept horse"
+    return await _kept_horse_flags(db, run, session)
 
 
 def _passing(error: Exception) -> bool:
@@ -182,8 +220,14 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
     source, target = run["source_horse_id"], run["target_horse_id"]
     entry = {"merge_id": run["merge_id"], "barn_id": run["barn_id"], "collection": collection, "row_id": row_id}
     moved, closed = [False], [None]
-    reads = None if collection == "lessons" else {field.replace("[]", ""): 1 for field in fields}   # the overlap check reads a lesson's times
+    reads = None if collection in ("lessons", "training") else {field.replace("[]", ""): 1 for field in fields}   # the checks read the whole booking
+    ahead = registry.MOVE_SCOPES.get(collection, {}).get("ahead")
+    zone = None
+    if ahead:
+        zone = await preview.barn_zone_or_none(db, run["barn_id"])
     keyed = registry.KEYED_BY_HORSE.get(collection)
+    if collection in NAMED_COPY and reads is not None:
+        reads[NAMED_COPY[collection]] = 1
     if keyed and reads is not None:
         reads.update({"id": 1, keyed["key"]: 1, **{name: 1 for name in keyed["close"]}})
 
@@ -192,15 +236,32 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
         row = await db[collection].find_one({**query, "_id": row_id}, reads, session=session)
         if not row:
             return
+        if ahead:   # read again here: a session that has started since the pass chose it is evidence now (C93)
+            if zone is None:
+                raise _Stays("the barn's time zone couldn't be read")
+            start = preview.starts_at(row.get(ahead), zone)
+            if start is None:
+                raise _Stays("its date couldn't be read")
+            if start <= _now():
+                return
         changes = rewrite_row(row, fields, source, target)
         if not changes:
             raise _Stays("its reference to the horse couldn't be read")
+        named = NAMED_COPY.get(collection)
+        if named and isinstance(row.get(named), str):   # the display copy names the kept horse now (lead, 11 Nov 2026)
+            kept = await db.horses.find_one({"id": target}, {"_id": 0, "name": 1}, session=session) or {}
+            if isinstance(kept.get("name"), str) and kept["name"] and kept["name"] != row[named]:
+                changes = [*changes, {"path": named, "before": row[named], "after": kept["name"]}]
         if keyed:
             extra, closes = await _key_changes(db, collection, row, keyed, source, target, session)
             changes = [*changes, *extra]
             closed[0] = row.get("id") if closes else None
         if collection == "lessons":
             clash = await _booking_clash(db, run, {**row, **{c["path"]: c["after"] for c in changes}}, user, session)
+            if clash:
+                raise _Stays(clash)
+        if collection == "training":
+            clash = await _training_clash(db, run, {**row, **{c["path"]: c["after"] for c in changes}}, user, session)
             if clash:
                 raise _Stays(clash)
         # A place must still hold what was read: a list item that isn't an object shifts a projected position.
@@ -212,7 +273,7 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
         moved[0] = True
 
     try:
-        if collection == "lessons":
+        if collection in ("lessons", "training"):
             from core import schedule_fences
             await schedule_fences.prepare_subject_fences(db, user, [("horses", target)])   # seeded outside the transaction
         await _commit(db, apply)
@@ -235,9 +296,268 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
     return False
 
 
+async def _move_unit(db, run: Dict[str, Any], unit: Tuple[str, ...]) -> Tuple[int, int]:
+    """(rows moved, rows left) for the care plan and its instruction history, by ``preview.care_plan_decision``: the
+    plan moves when the kept horse has none; the head, with its changes and review needs, moves only when the kept horse
+    has neither. What moves, moves in one transaction that reads the kept horse again, so a plan or head it gains
+    meanwhile keeps everything in place (journalled "left" with why). Then, if the plan came across without its head,
+    the change is recorded on the kept horse (``_record_care_plan_brought_across``): on every pass until it is, so a run
+    stopped after the move and resumed still records it, and only once."""
+    source, target, barn_id = run["source_horse_id"], run["target_horse_id"], run["barn_id"]
+    decision = await preview.care_plan_decision(db, barn_id, source, target)
+    followers = registry.FOLLOWS_HEAD
+    done = {c: {*await _moved_ids(db, run, c), *await _left_ids(db, run, c)} for c in (*unit, *followers)}
+    rows: List[Tuple[str, Any]] = []
+    picked = [c for c, go in (("horse_care_profiles", decision["move_plan"]), ("care_instruction_heads", decision["move_head"])) if go]
+    for collection in picked:
+        for row in await db[collection].find(preview.unit_query(collection, barn_id, source), {"_id": 1}).to_list(None):
+            if row["_id"] not in done[collection]:
+                rows.append((collection, row["_id"]))
+    if any(c == "care_instruction_heads" for c, _ in rows):
+        for collection in followers:
+            for row in await db[collection].find({"horse_id": source, "barn_id": barn_id}, {"_id": 1}).to_list(None):
+                if row["_id"] not in done[collection]:
+                    rows.append((collection, row["_id"]))
+    if not rows:
+        await _settle_brought_across(db, run)
+        return 0, 0
+    entry = {"merge_id": run["merge_id"], "barn_id": barn_id}
+    if len(rows) > UNIT_MAX_ROWS:   # past what one transaction should carry: left whole, for a person
+        await _journal_left(db, entry, rows, "this care history is too long to move in one step; move it by hand")
+        return 0, len(rows)
+
+    async def apply(session):
+        def kept_has(collection):
+            return db[collection].find_one(preview.unit_query(collection, barn_id, target), {"_id": 1}, session=session)
+        if decision["move_plan"] and await kept_has("horse_care_profiles"):
+            raise _Stays("the kept horse gained its own care plan while this one moved")
+        if decision["move_head"] and (await kept_has("care_instruction_heads") or await kept_has("horse_care_profiles")):
+            raise _Stays("the kept horse gained its own care plan or instruction history while this one moved")
+        # One update per collection and one journal write, so even a long history is a handful of operations.
+        by_collection: Dict[str, List[Any]] = {}
+        for collection, row_id in rows:
+            by_collection.setdefault(collection, []).append(row_id)
+        for collection, ids in by_collection.items():
+            written = await db[collection].update_many({"_id": {"$in": ids}, "horse_id": source}, {"$set": {"horse_id": target}},
+                                                       session=session)
+            if written.matched_count != len(ids):
+                raise _Stays("part of it changed while it was moving")
+        at = _now().isoformat()
+        await db[ITEMS].insert_many([{**entry, "collection": collection, "row_id": row_id, "id": uuid.uuid4().hex,
+                                      "state": "moved", "at": at, "changes": [{"path": "horse_id", "before": source, "after": target}]}
+                                     for collection, row_id in rows], session=session)
+
+    try:
+        await _commit(db, apply)
+    except _Stays as stays:
+        reason = stays.reason
+    except DuplicateKeyError:
+        reason = "a record like it already exists on the kept horse, so this one stays whole"
+    except BulkWriteError as error:   # the journal's insert_many: another worker journalled these rows first
+        if not _only_duplicates(error):
+            logger.exception("horse merge run %s could not move a unit %s", run["id"], unit)
+            reason = "the move couldn't be completed on this record"
+        else:
+            reason = "another worker journalled these rows first"
+    except (OperationFailure, TypeError, ValueError) as error:
+        if _passing(error):
+            raise
+        logger.exception("horse merge run %s could not move a unit %s", run["id"], unit)
+        reason = "the move couldn't be completed on this record"
+    else:
+        await _settle_brought_across(db, run)
+        return len(rows), 0
+    await _journal_left(db, entry, rows, reason)
+    return 0, len(rows)
+
+
+def _only_duplicates(error: BulkWriteError) -> bool:
+    """A journal insert_many that failed only because another worker journalled the same rows first. A write-concern
+    error (the write not confirmed, a time-limited write among them) never counts, even with no write error."""
+    details = error.details or {}
+    return not details.get("writeConcernErrors") and all(e.get("code") == 11000 for e in details.get("writeErrors", []))
+
+
+async def _journal_left(db, entry: Dict[str, Any], rows: List[Tuple[str, Any]], reason: str) -> None:
+    """Every row of a unit that stays, in one write; a row another worker journalled first is skipped."""
+    at = _now().isoformat()
+    try:
+        await db[ITEMS].insert_many([{**entry, "collection": c, "row_id": r, "id": uuid.uuid4().hex, "state": "left",
+                                      "reason": reason, "changes": [], "at": at} for c, r in rows], ordered=False)
+    except BulkWriteError as error:
+        if not _only_duplicates(error):
+            raise
+
+
+UNIT_MAX_ROWS = 20_000   # a care plan with its history beyond this is left for a person, not moved in one transaction
+RECORD_TRIES = 3   # passes that may fail to record a brought-across change before the run gives it up as "left"
+
+
+async def _settle_brought_across(db, run: Dict[str, Any]) -> None:
+    """Record the brought-across change, retrying on later passes (raising leaves the run running); after
+    ``RECORD_TRIES`` failed passes it is journalled "left" with why, so a lasting fault can't keep the run from ending."""
+    row_id = f"brought_across:{run['merge_id']}"
+    if await db[ITEMS].find_one({"merge_id": run["merge_id"], "collection": "care_instruction_changes", "row_id": row_id}, {"_id": 1}):
+        return   # given up already
+    try:
+        await _record_care_plan_brought_across(db, run)
+    except Exception as error:
+        if isinstance(error, ConnectionFailure) or (isinstance(error, OperationFailure) and _passing(error)):
+            raise   # the database having a bad moment (a failover, a timeout): tried again, not counted as a failure
+        tries = await db[COLLECTION].find_one_and_update({"id": run["id"]}, {"$inc": {"record_tries": 1}},
+                                                         return_document=ReturnDocument.AFTER, projection={"record_tries": 1})
+        if (tries or {}).get("record_tries", 0) < RECORD_TRIES:
+            raise
+        logger.exception("horse merge run %s gave up recording the care plan brought across", run["id"])
+        try:
+            await db[ITEMS].insert_one({"merge_id": run["merge_id"], "barn_id": run["barn_id"], "collection": "care_instruction_changes",
+                                        "row_id": row_id, "id": uuid.uuid4().hex, "state": "left", "changes": [], "at": _now().isoformat(),
+                                        "reason": "the care plan came across, but its change for staff to review couldn't be recorded"})
+        except DuplicateKeyError:
+            pass
+
+
+async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
+    """When this run brought the other profile's care plan across without its head, or with a head whose history is all
+    from before the kept horse arrived in the barn (so not current there, preview.history_before_arrival), record that
+    once on the kept horse as a change for its staff to review. It is urgent, with a moved head, if the newest moved
+    change was urgent; otherwise if an urgent change is still in play on the other profile (urgent_change_held: its
+    current change is urgent, or someone is held for an earlier one, or held with none found). Only while care-instruction reviews are on. Exactly once: a change with this merge as its source is looked for first, and the
+    database refuses a second (care_instruction_reviews' cic_merge_once index) if two workers get here together.
+    Raising leaves the run running, so the next pass tries again."""
+    from core import care_instruction_reviews as cir
+    if not cir.enabled():
+        return
+    merge_id, source, target = run["merge_id"], run["source_horse_id"], run["target_horse_id"]
+    if not await db[ITEMS].find_one({"merge_id": merge_id, "collection": "horse_care_profiles", "state": "moved"}, {"_id": 1}):
+        return
+    head_moved = bool(await db[ITEMS].find_one({"merge_id": merge_id, "collection": "care_instruction_heads", "state": "moved"},
+                                               {"_id": 1}))
+    # The changes this run brought across, not the kept horse's own: staff may edit it between passes.
+    moved = await _moved_ids(db, run, cir.CHANGES) if head_moved else []
+    if head_moved and not await preview.history_before_arrival(db, run["barn_id"], target, target, moved):
+        return   # it came with its history, and the moved head's current version opens the kept horse's needs
+    kept = await db.horses.find_one({"id": target}, cir._HORSE_FIELDS)
+    # Looked for in any barn: the kept horse may have moved barns since an earlier pass recorded it. A fast path only:
+    # the unique indexes on a merge's own change (cic_merge_once, cic_merge_once_any_barn) decide, and a second record
+    # they refuse is taken as recorded (the DuplicateKeyError below).
+    if not kept or await db[cir.CHANGES].find_one({"horse_id": target, "source": "merge_care_plan", "source_id": merge_id},
+                                                  {"_id": 1}):
+        return
+    plan = await db.horse_care_profiles.find_one({"horse_id": target}, {"_id": 0}) or {}
+    paths = cir.material_paths({}, plan, [k for k, v in plan.items() if isinstance(v, dict) and not k.startswith("_")])
+    if not paths:
+        return   # only descriptive fields came across: nothing for anyone to carry out
+    other = await db.horses.find_one({"id": source}, cir._HORSE_FIELDS)
+    # With the head moved, the other profile's changes and their review needs are on the kept horse now, so its
+    # current one is read here by its own stay, and only its own flag counts. Not yet urgent_change_held's carried
+    # case (a need moved with its head): a condition on the switch (the lead, 13 Nov 2026).
+    if head_moved:
+        current = (await db[cir.CHANGES].find({"_id": {"$in": moved}, "horse_id": target, "barn_id": run["barn_id"],
+                                               **cir._this_stay(other or {})},
+                                              {"_id": 0, "urgent": 1}).sort("version", -1).limit(1).to_list(1) or [None])[0]
+        urgent = bool((current or {}).get("urgent"))
+    else:   # the tick's own definition (care_instruction_reviews.urgent_change_held): urgent, or still held for one.
+        # Any change it returns means the tick is asked, whatever that change's own flag (its fallback is the current,
+        # routine change, carried), so the brought-across change is urgent exactly when the tick would be asked.
+        urgent = bool(await cir.urgent_change_held(db, other)) if other else False
+    by = (run.get("started_by") or {}).get("id")
+    person = await db.users.find_one({"id": by}, {"_id": 0, "id": 1, "full_name": 1}) if by else None
+    try:
+        await cir.record_change(db, horse=kept, actor=person or {"id": by}, source="merge_care_plan", source_id=merge_id,
+                                paths=paths, reason=f"Care plan brought across from {(other or {}).get('name') or 'the merged profile'} in a merge",
+                                urgent=urgent)
+    except DuplicateKeyError:
+        return   # another worker recorded it first
+
+
 async def _left_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
     rows = await db[ITEMS].find({"merge_id": run["merge_id"], "collection": collection, "state": "left"}, {"_id": 0, "row_id": 1}).to_list(None)
     return [row["row_id"] for row in rows]
+
+
+async def _moved_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
+    rows = await db[ITEMS].find({"merge_id": run["merge_id"], "collection": collection, "state": "moved"},
+                                {"_id": 0, "row_id": 1}).to_list(None)
+    return [row["row_id"] for row in rows]
+
+
+async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: Optional[str]) -> Dict[Any, List[str]]:
+    """For Care's hold after a merge (design B): which profiles each of these rows was moved off, by any run, as
+    {row_id: [source_horse_id, ...]}, oldest run first, so a row moved twice (S into K, then K into L) gives [S, K].
+    A row no run moved is left out.
+
+    The answer is only ever about rows in ``barn_id``, the asking row's barn. Every key asked is first resolved to a
+    row of ``collection`` in that barn, by its ``_id`` or, for a string, by its ``id`` field (how a task names its
+    template); a key that names no row there is left out, so a row in another barn never answers for it, whichever
+    way it was asked. Nothing makes ``id`` unique across barns (tasks and task_templates have no index on it), and a
+    collection may hold string ``_id``s, so neither way of asking is safe without the barn. The answer is keyed by
+    each way a row was asked, so a row asked for the other way is never read as unmoved, and a row whose ``_id`` is
+    its own ``id`` is answered once; a profile is named once per key, at its oldest place. Pass an ``_id`` as it is
+    stored (an ObjectId, not its string); a key that can't be hashed (a list, a dict) names no row and is left out. For a collection whose rows carry no barn (horse_merge_registry's no-barn
+    collections), pass ``barn_id=None``, which matches rows with no ``barn_id``.
+
+    Run rows are never deleted (horse_merge_registry.STAYS; no code removes them), so a journal row whose run is
+    missing should not happen; it is logged and left out. Reads only; the index (collection, row_id, state) is made in
+    ensure_indexes."""
+    ids = list(dict.fromkeys(i for i in row_ids if isinstance(i, Hashable)))
+    if not ids:
+        return {}
+    wanted = set(ids)
+    named = [i for i in ids if isinstance(i, str)]
+    names = set(named)
+    ways: List[Dict[str, Any]] = [{"_id": {"$in": ids}}] + ([{"id": {"$in": named}}] if named else [])
+    asked: Dict[Any, List[Any]] = {}   # journal row_id (a row in the barn) -> every key it was asked by
+    for row in await db[collection].find({"barn_id": barn_id, "$or": ways}, {"_id": 1, "id": 1}).to_list(None):
+        keys = asked.setdefault(row["_id"], [])
+        own, field = row["_id"], row.get("id")
+        # By _id for any key; by the id field only for a string asked (a missing id is None, which names no row).
+        for key, was_asked in ((own, isinstance(own, Hashable) and own in wanted),
+                               (field, isinstance(field, str) and field in names)):
+            if was_asked and key not in keys:   # each way asked, once
+                keys.append(key)
+    if not asked:
+        return {}
+    items = await db[ITEMS].find({"collection": collection, "row_id": {"$in": list(asked)}, "state": "moved"},
+                                 {"_id": 0, "merge_id": 1, "row_id": 1}).to_list(None)
+    if not items:
+        return {}
+    runs = await db[COLLECTION].find({"id": {"$in": list({item["merge_id"] for item in items})}},
+                                     {"_id": 0, "id": 1, "source_horse_id": 1, "created_at": 1}).to_list(None)
+    by_merge = {run["id"]: run for run in runs}
+    orphans = sorted({i["merge_id"] for i in items if i["merge_id"] not in by_merge})
+    if orphans:
+        logger.warning("horse merge journal: moved rows whose run is missing, read as unmoved: %s", orphans)
+    out: Dict[Any, List[str]] = {}
+    for item in sorted((i for i in items if i["merge_id"] in by_merge),
+                       key=lambda i: (str(by_merge[i["merge_id"]].get("created_at") or ""), i["merge_id"])):
+        source = by_merge[item["merge_id"]]["source_horse_id"]
+        for key in asked[item["row_id"]]:
+            sources = out.setdefault(key, [])
+            if source not in sources:   # two rows answering one key, moved off one profile: named once
+                sources.append(source)
+    return out
+
+
+async def moved_out_of(db, source_horse_id: str, collections: Iterable[str]) -> Dict[str, List[Any]]:
+    """For Care's hold after a merge (design B): every row of these collections that any run moved off this profile,
+    as {collection: [row_id, ...]}, oldest run first; each collection asked for is present, empty if none moved. The
+    row ids are the rows' own ``_id``s, as the journal records them: read the rows by ``_id``, never by ``id``. Reads
+    only; the runs are found by source (index on source_horse_id), their rows by the journal's own (merge_id,
+    collection, row_id) index."""
+    wanted = list(dict.fromkeys(collections))
+    out: Dict[str, List[Any]] = {collection: [] for collection in wanted}
+    if not wanted:
+        return out
+    runs = await db[COLLECTION].find({"source_horse_id": source_horse_id}, {"_id": 0, "id": 1, "created_at": 1}).to_list(None)
+    order = {run["id"]: (str(run.get("created_at") or ""), run["id"]) for run in runs}
+    if not order:
+        return out
+    items = await db[ITEMS].find({"merge_id": {"$in": list(order)}, "collection": {"$in": wanted}, "state": "moved"},
+                                 {"_id": 0, "merge_id": 1, "collection": 1, "row_id": 1}).to_list(None)
+    for item in sorted(items, key=lambda i: order[i["merge_id"]]):
+        out[item["collection"]].append(item["row_id"])
+    return out
 
 
 async def _head_moved(db, run: Dict[str, Any]) -> bool:
@@ -250,11 +570,29 @@ async def _one_pass(db, run: Dict[str, Any], user: Dict[str, Any], budget: int, 
     moved = left = 0
     source, barn_id = run["source_horse_id"], run["barn_id"]
     work = [(c, registry.MOVES[c][1], registry.MOVE_SCOPES.get(c, {})) for c in _order()]
+    in_units = {c for unit in registry.ONE_PER_HORSE_UNITS for c in unit}
+    moved_here = {c: await _moved_ids(db, run, c) for c in registry.ONE_PER_HORSE if c not in in_units}
+    held = await preview.kept_horse_holds(db, barn_id, run["target_horse_id"], moved_here)
     for collection in registry.ONE_PER_HORSE:
-        if not await db[collection].find_one({"barn_id": barn_id, "horse_id": run["target_horse_id"]}, {"_id": 1}):
+        if collection not in in_units and collection not in held:
             work.append((collection, ("horse_id",), {}))
+    # A unit moves whole in one transaction, or stays whole (horse_merge_registry.ONE_PER_HORSE_UNITS).
+    work.extend(("", unit, {"unit": True}) for unit in registry.ONE_PER_HORSE_UNITS)
     work.extend((c, ("horse_id",), {"with_head": True}) for c in registry.FOLLOWS_HEAD)
     for collection, fields, scope in work:
+        if scope.get("unit"):
+            if budget <= 0:
+                return moved, left, 0
+            if not await _reclaim(db, run["id"], token):
+                return moved, left, 0
+            outcome = await _move_unit(db, run, fields)
+            # A unit moves whole even past the pass's budget (it is one transaction); the pass then ends.
+            if outcome == (0, 0):          # nothing of it left to do here: it costs the pass nothing
+                continue
+            moved, left, budget = moved + outcome[0], left + outcome[1], max(budget - (outcome[0] + outcome[1]), 0)
+            if budget <= 0:
+                return moved, left, 0
+            continue
         if scope.get("with_head") and not await _head_moved(db, run):
             continue
         query: Dict[str, Any] = {**preview.names_the_horse(fields, source), **scope.get("only", {})}
@@ -263,7 +601,12 @@ async def _one_pass(db, run: Dict[str, Any], user: Dict[str, Any], budget: int, 
         skip = await _left_ids(db, run, collection)
         if skip:
             query["_id"] = {"$nin": skip}
-        for row in await db[collection].find(query, {"_id": 1}).to_list(budget):
+        if scope.get("ahead"):   # only sessions still to come, and any whose time can't be read (left for a person)
+            later, unreadable = await preview.ahead(db, collection, barn_id, query, scope["ahead"], _now())
+            rows = [{"_id": row_id} for row_id in [*later, *unreadable][:budget]]
+        else:
+            rows = await db[collection].find(query, {"_id": 1}).to_list(budget)
+        for row in rows:
             if not await _reclaim(db, run["id"], token):
                 return moved, left, 0
             outcome = await _move_row(db, run, collection, row["_id"], query, fields, user)
@@ -320,6 +663,9 @@ async def ensure_indexes(db) -> None:
     await db[COLLECTION].create_index([("state", 1), ("claim_until", 1)], name="horse_merge_runs_open")
     await db[COLLECTION].create_index([("target_horse_id", 1), ("created_at", -1)], name="horse_merge_runs_target")
     await db[ITEMS].create_index([("merge_id", 1), ("collection", 1), ("row_id", 1)], unique=True, name="horse_merge_items_once")
+    # Care's hold after a merge (moved_from, moved_out_of): rows looked up in any run, and runs by their source.
+    await db[ITEMS].create_index([("collection", 1), ("row_id", 1), ("state", 1)], name="horse_merge_items_moved")
+    await db[COLLECTION].create_index([("source_horse_id", 1)], name="horse_merge_runs_source")
 
 
 async def advance(db, run_id: str) -> Optional[Dict[str, Any]]:

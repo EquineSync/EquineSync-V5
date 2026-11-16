@@ -33,7 +33,9 @@ from __future__ import annotations
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
+
+from fastapi import HTTPException
 
 from core.minor_safety import (
     GUARDIAN_LINK_ACTIVE,
@@ -44,7 +46,8 @@ from core.minor_safety import (
 )
 from core.account_memberships import MEMBERSHIP_COLLECTION, MEMBERSHIP_STATUS_ENDED
 from core.tenancy import resolve_barn_id
-from core.store_subscriptions import manage_through_for, subscription_provider
+from core.entitlements import normalize_subscription_status
+from core.store_subscriptions import STORE_PROVIDERS, manage_through_for, subscription_provider
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +172,92 @@ async def deletion_gate(db, user: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Plans that can still charge (lead, 12 Nov 2026: an account is never deleted while it can still be charged;
+# founder, 12 Nov 2026: "No refund to be issues for early cancelation, but they will not be billed for the next
+# subscription cycle.")
+# ---------------------------------------------------------------------------
+
+REASON_SUBSCRIPTION_IN_FORCE = "subscription_in_force"
+REASON_FACILITY_PLAN_PAYER = "facility_plan_payer"
+REASON_STORE_SUBSCRIPTION_IN_FORCE = "store_subscription_in_force"
+REASON_SUBSCRIPTION_CANCEL_FAILED = "subscription_cancel_failed"
+REASON_STORE_SUBSCRIPTION_ACK = "store_subscription_acknowledgement_required"
+_CHARGING_STATUSES = frozenset({"active", "trialing", "past_due"})
+
+
+def _parse_iso(value: Any) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def ends_without_another_charge(sub: Dict[str, Any]) -> bool:
+    """Set to end no later than the close of the period already paid for (or the trial), so Stripe bills it no more.
+    The webhook stores Stripe's intent as ``cancel_at_period_end`` true, set from either the boolean or a ``cancel_at``
+    date (routes/subscriptions_webhook_handlers._cancel_state); a ``cancel_at`` after the current period's end still
+    bills the periods before it, so it does not count. A past-due plan never counts: its unpaid invoice is retried."""
+    if not sub.get("cancel_at_period_end"):
+        return False
+    if normalize_subscription_status(sub.get("status")) == "past_due":
+        return False
+    cancel_at, period_end = _parse_iso(sub.get("cancel_at")), _parse_iso(sub.get("current_period_end"))
+    return cancel_at is None or period_end is None or cancel_at <= period_end
+
+
+def can_still_charge(sub: Dict[str, Any]) -> bool:
+    """A Stripe subscription that Stripe will bill again unless it is cancelled."""
+    return (subscription_provider(sub) == "stripe" and bool(sub.get("stripe_subscription_id"))
+            and normalize_subscription_status(sub.get("status")) in _CHARGING_STATUSES
+            and not ends_without_another_charge(sub))
+
+
+def store_keeps_charging(sub: Dict[str, Any]) -> bool:
+    """An App Store or Google Play subscription that renews: only the store can stop it."""
+    return (subscription_provider(sub) in STORE_PROVIDERS
+            and normalize_subscription_status(sub.get("status")) in _CHARGING_STATUSES
+            and not sub.get("cancel_at_period_end"))
+
+
+async def deletion_billing_state(db, user: Dict[str, Any]) -> Dict[str, Any]:
+    """The plans this person bought that bear on deleting the account:
+    - ``stripe``: card plans on their own personal workspace that can still charge (cancelled at Stripe as part of a
+      self-service deletion);
+    - ``facility``: a barn's own card plan that they paid for and that can still charge (a facility checkout records
+      the buyer as ``owner_user_id``). Deleting the account would leave the barn paying on their card, and cancelling
+      it would take the plan from the whole barn, so the deletion is refused until support moves or ends it;
+    - ``store``: App Store or Google Play subscriptions that keep renewing (a warning only)."""
+    from core.billing_workspace import personal_workspace_id
+    user_id = (user or {}).get("id")
+    rows = await db.subscriptions.find({"owner_user_id": user_id}, {"_id": 0}).to_list(200) if user_id else []
+    personal = personal_workspace_id(user) if user_id else None
+    charging = [r for r in rows if can_still_charge(r)]
+    stripe_rows = [r for r in charging if r.get("barn_id") == personal]
+    facility_rows = [r for r in charging if r.get("barn_id") != personal]
+    store_rows = [r for r in rows if store_keeps_charging(r)]
+    return {
+        "stripe": stripe_rows,
+        "facility": facility_rows,
+        "store": store_rows,
+        # For the route's read of Stripe itself (lead, 12 Nov 2026: decide from Stripe, not the local copy): every
+        # Stripe row the person bought, whatever its local status, and their personal workspace.
+        "stripe_rows": [r for r in rows if subscription_provider(r) == "stripe" and r.get("stripe_subscription_id")],
+        "personal_workspace": personal,
+        "summary": {
+            "plans_to_cancel": [{"plan_tier_code": r.get("plan_tier_code"), "status": r.get("status"),
+                                 "current_period_end": r.get("current_period_end")} for r in stripe_rows],
+            "facility_plans": [{"plan_tier_code": r.get("plan_tier_code"), "status": r.get("status")}
+                               for r in facility_rows],
+            "store_subscriptions": [{"plan_tier_code": r.get("plan_tier_code"), "manage_through": manage_through_for(r)}
+                                    for r in store_rows],
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
 # Export
 # ---------------------------------------------------------------------------
 
@@ -213,16 +302,51 @@ async def subscription_history_for_user(db, uid: Optional[str]) -> Dict[str, Any
     return {"subscriptions": rows, "store_billing_events": events}
 
 
-_EXPORT_COLLECTIONS: List[str] = [
-    "owners",
-    "riders",
-    "invoices",
-    "student_profiles",
-    "guardian_links",
-    "guardian_workflow_consents",
-    "messages",
-    "incidents",
-]
+# The export holds the person's own records, never rows they wrote about other people (lead, 12 Nov 2026, and FF-43-R001:
+# "export permission is not blanket data ownership"). Each section names the rows that are about the person and, where a
+# row also carries what staff wrote or other people's details, the fields that are theirs. A field added to one of these
+# collections is not exported until it is reviewed here.
+EXPORT_CAP = 2000   # rows per section; a section that reaches it says so in "cut_off"
+_STUDENT_PROFILE_FIELDS = ("id", "display_name", "birthdate", "minor_status", "status", "linked_user_id",
+                           "adult_since", "created_at", "updated_at")
+_GUARDIAN_LINK_FIELDS = ("id", "student_profile_id", "relationship", "is_primary", "status", "consent_status",
+                         "authority_scopes", "restricted_scopes", "restricted_workflows", "disputed", "created_at",
+                         "updated_at", "revoked_at", "revoked_reason", "continuation")
+_GUARDIAN_CONSENT_FIELDS = ("id", "student_profile_id", "workflow", "policy_version", "status", "effective_at",
+                            "expires_at", "revoked_at", "created_at", "updated_at")
+_INCIDENT_FIELDS = ("id", "type", "title", "description", "severity", "occurred_at", "follow_up", "medication_error",
+                    "loose_horse", "horse_id", "horse_name", "lesson_id", "lesson_id_unmatched", "status", "created_at",
+                    "updated_at")
+# A bill the person pays, as the app shows it to its payer (core/trainer_invoice_operations.py's owner view): what was
+# billed, by whom, and its state. Who raised, delivered, aged or proved it, Connect account ids, ledger evidence and
+# copies of earlier rows stay with the barn (export review, 12 Nov 2026).
+# The facility payer view (core.financial_evidence.public_invoice) adds the bill's own sums, payment and refund state,
+# what it was for, its public attachments and the issuer's note to the payer (export re-check, 12 Nov 2026).
+_INVOICE_FIELDS = ("id", "invoice_number", "issue_date", "owner_id", "currency", "total", "subtotal", "items", "status",
+                   "due_date", "created_at", "issued_at", "sent_at", "issuer_kind", "issuer_id", "issuer_name",
+                   "trainer_program_id", "service_from", "service_through", "discount", "tax_rate", "tax_amount",
+                   "paid_at", "settlement_status", "payment_returned_at", "refunded_amount", "refunded_amount_cents",
+                   "last_refunded_at", "horse_id", "rider_id", "student_profile_id", "attachments", "viewed_at",
+                   "notes",
+                   # What the person was charged (lead, 12 Nov 2026), including the service fee their own bill card
+                   # shows them (components/OwnerBillingCard.jsx).
+                   "amount_charged_cents", "platform_service_fee_cents", "returned_payment_fee_due_cents", "voided_at")
+# The client and rider records as their writers set them (routes/care.py OwnerIn, OnboardingOwnerIn, RiderIn; the
+# onboarding import; core/owner_record_links.py): allowlists, so a field added later is not exported until reviewed.
+_OWNER_FIELDS = ("id", "barn_id", "full_name", "email", "phone", "horses", "photo_url", "emergency_contact",
+                 "billing_preferences", "waiver_signed", "user_id", "linked_user_id", "created_at", "updated_at")
+_RIDER_FIELDS = ("id", "barn_id", "full_name", "age", "birthdate", "minor_status", "student_profile_id", "skill_level",
+                 "goals", "trainer_id", "emergency_contact", "photo_url", "adult_since", "created_at", "updated_at")
+# A saved report setting (routes/report_exports.py): its name and definition; not the store key or the lowered name.
+_REPORT_SETTING_FIELDS = ("id", "barn_id", "name", "definition", "created_at", "updated_at")
+# The person's own activity: what they did and when, not the details other people's records hold (metadata).
+_AUDIT_FIELDS = ("id", "ts", "action", "resource_type", "resource_id", "outcome", "status_code", "ip", "user_agent")
+
+
+def _only(row: Dict[str, Any], fields: tuple) -> Dict[str, Any]:
+    return {field: row[field] for field in fields if field in row}
+
+
 
 
 # This is an export contract, not a copy of the authenticated user document.
@@ -306,12 +430,12 @@ def _account_export_row(user: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
-    """Assemble a self-service, read-only export of this account's data.
+    """Assemble a self-service, read-only export of this account's own data.
 
-    Covers records that reference the account's id or email within its own
-    barn. Never mutates anything. Horses are listed only as a reference (an
-    owner's link to a horse, not the horse's full record) — the horse itself
-    is not this person's personal data.
+    Covers records about the person in their home barn, field by field where a row also holds what others wrote, and
+    never the records they created about other people (see the section rules above). Never mutates anything. Horses
+    are listed only as a reference (an owner's link to a horse, not the horse's full record) — the horse itself is not
+    this person's personal data. Messages are not included yet (lead, 12 Nov 2026: a later slice).
     """
     uid = user.get("id")
     email = (user.get("email") or "").strip().lower() or None
@@ -322,43 +446,81 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         "account": _account_export_row(user),
     }
 
-    id_or_email_clauses: List[Dict[str, Any]] = []
-    if uid:
-        id_or_email_clauses += [
-            {"user_id": uid},
-            {"linked_user_id": uid},
-            {"created_by_user_id": uid},
-            {"guardian_user_id": uid},
-            {"bill_to_user_id": uid},
-            {"owner_user_id": uid},
-            {"reported_by_user_id": uid},
-            {"actor_user_id": uid},
-        ]
-    if email:
-        id_or_email_clauses.append({"email": email})
+    cut_off: Dict[str, bool] = {}
+    out["cut_off"] = cut_off
 
-    for collection in _EXPORT_COLLECTIONS:
-        if not id_or_email_clauses:
-            out[collection] = []
-            continue
-        out[collection] = await db[collection].find(
-            {"barn_id": barn_id, "$or": id_or_email_clauses}, {"_id": 0}
-        ).to_list(2000)
+    async def section(name: str, collection: str, query: Dict[str, Any], shape=None, projection=None) -> None:
+        rows = await db[collection].find(query, projection or {"_id": 0}).to_list(EXPORT_CAP + 1) if uid else []
+        cut_off[name] = len(rows) > EXPORT_CAP
+        rows = rows[:EXPORT_CAP]
+        out[name] = [shape(r) for r in rows] if shape else rows
+
+    in_barn = {"barn_id": barn_id}
+    # The client record the barn keeps about the person: the one linked to their account (the same fields as their own
+    # owner read, routes/care.py). An email alone never links a record (core/owner_record_links.py).
+    await section("owners", "owners", {**in_barn, "$or": [{"user_id": uid}, {"owner_user_id": uid}, {"account_user_id": uid},
+                                                         {"linked_user_id": uid}, {"user_ids": uid}]},
+                  shape=lambda r: _only(r, _OWNER_FIELDS))
+    # The person's own rider record: through their own profile, or linked to their login. Not a rider whose account
+    # pays for them (account_user_id), who is another person (core/rider_access.py).
+    own_profiles = [r["id"] for r in await db.student_profiles.find({**in_barn, "linked_user_id": uid},
+                                                                    {"_id": 0, "id": 1}).to_list(50) if r.get("id")] if uid else []
+    if user.get("student_profile_id"):
+        own_profiles.append(user["student_profile_id"])
+    await section("riders", "riders", {**in_barn, "$or": [{"student_profile_id": {"$in": own_profiles}}, {"user_id": uid},
+                                                         {"rider_user_id": uid}]},
+                  shape=lambda r: _only(r, _RIDER_FIELDS))
+    # Bills the person pays, not the ones they raised for others, and only the ones the app shows them as payer: never a
+    # draft (the barn's unsent work), nor a bill whose payer assignment no longer resolves to them
+    # (core.billing_responsibility.can_read_personal). A trainer-program bill addressed to them and sent is exported as
+    # theirs: they were charged it. This is wider than its in-app owner view (core/trainer_invoice_operations.py), which
+    # also re-checks the agreement and, for a minor, the guardian link; only the payer's own fields are exported.
+    from core import billing_responsibility as br
+    from core.trainer_billing_authority import program_bound
+
+    async def payer_reads(row: Dict[str, Any]) -> bool:
+        if row.get("status") == "draft" or row.get("owner_id") != uid:
+            return False
+        if program_bound(row):
+            return True
+        try:
+            return await br.can_read_personal(db, user, row)
+        except HTTPException:   # a minor account pays no bills (billing_access.require_not_minor); any other error
+            return False        # fails the export rather than silently dropping a bill
+
+    # owner_id is the payer on every bill a writer makes (nothing writes a bill_to_user_id). The bills a person pays are
+    # theirs wherever they were issued, so this section is not limited to the current barn (lead, 12 Nov 2026).
+    bills = await db.invoices.find({"owner_id": uid}, {"_id": 0}).to_list(EXPORT_CAP + 1) if uid else []
+    cut_off["invoices"] = len(bills) > EXPORT_CAP
+    out["invoices"] = [_only(r, _INVOICE_FIELDS) for r in bills[:EXPORT_CAP] if await payer_reads(r)]
+    # The person's own rider profile, not the ones they created as staff; staff notes about it stay with the barn.
+    await section("student_profiles", "student_profiles", {**in_barn, "linked_user_id": uid},
+                  shape=lambda r: _only(r, _STUDENT_PROFILE_FIELDS))
+    # The person's guardian links and consents: the link, its state and dates, without staff names or what staff wrote.
+    await section("guardian_links", "guardian_links", {**in_barn, "guardian_user_id": uid},
+                  shape=lambda r: _only(r, _GUARDIAN_LINK_FIELDS))
+    await section("guardian_workflow_consents", "guardian_workflow_consents", {**in_barn, "guardian_user_id": uid},
+                  shape=lambda r: _only(r, _GUARDIAN_CONSENT_FIELDS))
+    # Incident reports the person filed, with only what they wrote; others' escalations and resolutions stay out.
+    await section("incidents", "incidents", {**in_barn, "reported_by_user_id": uid},
+                  shape=lambda r: _only(r, _INCIDENT_FIELDS))
 
     from core.leasee_grants import owner_clause  # every owner field, co-owners included (founder C91)
-    out["horses_owned_reference"] = (
-        await db.horses.find(
-            {"barn_id": barn_id, **owner_clause(uid)}, {"_id": 0, "id": 1, "name": 1}
-        ).to_list(2000)
-        if uid
-        else []
-    )
-    # The person's own actor rows. A safeguarding case's notice rows are system rows (no actor), so they are never
-    # here; filtering this further would only drop rows the person wrote themselves (C48 lead review).
-    out["audit_log_about_me"] = (
-        await db.audit_log.find({"actor_user_id": uid}, {"_id": 0}).to_list(2000) if uid else []
-    )
+    await section("horses_owned_reference", "horses", {**in_barn, **owner_clause(uid)} if uid else {},
+                  projection={"_id": 0, "id": 1, "name": 1})
+    # The person's own actor rows, without their metadata: those filed under their home barn, and those the platform
+    # files under its own audit barn to keep them away from the barn (a rider's health consents, FF-48-R005), never
+    # another barn's. These are rows the person wrote. A safeguarding case's notice and later rows are system or staff
+    # rows (no actor, or another actor), so they are never here; filtering further would only drop the person's own
+    # report (C48 lead review; tests/test_rider_assessment_family.py pins it).
+    from core.audit import PLATFORM_AUDIT_BARN_ID
+    audit_query: Dict[str, Any] = {"actor_user_id": uid, "barn_id": {"$in": [barn_id, PLATFORM_AUDIT_BARN_ID]}}
+    await section("audit_log_about_me", "audit_log", audit_query, shape=lambda r: _only(r, _AUDIT_FIELDS))
     out["subscription_history"] = await subscription_history_for_user(db, uid)
+    # subscription_history reads at most 2000 of each; reaching that is said, not hidden.
+    cut_off["subscription_history"] = any(len(out["subscription_history"].get(k) or []) >= 2000
+                                          for k in ("subscriptions", "store_billing_events"))
+    cut_off["owner_tack"] = cut_off["recurring_orders"] = cut_off["report_settings"] = False
     if uid:
         # FF-48-R005: present only when the person has rider-health records.
         from core.rider_health import export_for_account
@@ -371,18 +533,32 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
             out["rider_health"] = health
         # B7 phase 1: the person's own tack list (owner-scoped, not barn-scoped); present only when they keep one.
         tack = await db.owner_tack_items.find({"owner_user_id": uid}, {"_id": 0, "create_request_id": 0,
-                                                                       "create_fingerprint": 0}).to_list(2000)
+                                                                       "create_fingerprint": 0}).to_list(EXPORT_CAP + 1)
+        cut_off["owner_tack"] = len(tack) > EXPORT_CAP
         if tack:
-            out["owner_tack"] = tack
+            out["owner_tack"] = tack[:EXPORT_CAP]
         # B7 phase 4: the person's own Recurring orders (owner-scoped); present only when they keep any.
         orders = await db.recurring_orders.find({"owner_user_id": uid}, {"_id": 0, "create_request_id": 0,
-                                                                         "create_fingerprint": 0}).to_list(2000)
+                                                                         "create_fingerprint": 0}).to_list(EXPORT_CAP + 1)
+        cut_off["recurring_orders"] = len(orders) > EXPORT_CAP
         if orders:
-            out["recurring_orders"] = orders
+            out["recurring_orders"] = orders[:EXPORT_CAP]
+        # FF-37-R002: the report settings the person saved, in every barn (each holds a name they typed and a report
+        # definition, never rows); present only when they saved any. Read whether or not the switch is on today: a
+        # setting saved while it was on is still theirs.
+        saved = await db.report_settings.find({"owner_user_id": uid}, {"_id": 0}).to_list(EXPORT_CAP + 1)
+        cut_off["report_settings"] = len(saved) > EXPORT_CAP
+        if saved:
+            saved = sorted(saved[:EXPORT_CAP],
+                           key=lambda r: (str(r.get("barn_id") or ""), str(r.get("name_key") or "")))
+            out["report_settings"] = [_only(r, _REPORT_SETTING_FIELDS) for r in saved]
     out["note"] = (
-        "This export covers records referencing your account id or email within "
-        "your barn. Horses are listed by reference only, not exported in full — "
-        "a horse's record is not your personal data."
+        "This export holds your account details; the records about you in your current barn: your own rider profile and "
+        "records, your guardian links, the incidents you reported, and your own activity log (what you did and when); "
+        "and, wherever they are kept, the bills you pay, your subscription history, rider health records, tack, "
+        "recurring orders and saved report settings. Records you created about other people are not included, and "
+        "neither are messages. Horses are listed by reference only, not exported in full - a horse's record is not "
+        "your personal data. A section marked in cut_off reached the limit of 2000 records."
     )
     return out
 
@@ -532,7 +708,18 @@ async def end_staff_grants_of_ended_accounts(db, *, apply: bool = True) -> Dict[
 GMAIL_STEP = "gmail_connection"
 
 
-async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
+GMAIL_HELD_REVOKE_MARK = "gmail_revoked_while_held_at"
+# A held account's Google revoke that keeps failing is tried at most this many times (Google answers 400 for a token
+# that is already dead), then stamped for support (admin Alerts, gmail_held_revoke_failed), as rider health does.
+GMAIL_HELD_REVOKE_ATTEMPTS = 5
+GMAIL_HELD_REVOKE_FAILED = "gmail_held_revoke_failed_at"
+# Tries are spaced in time, not passes (the loop also runs after every boot): a held account whose last try failed
+# less than this long ago is not tried again yet (review of #1492; as RIDER_HEALTH_PURGE_GAP).
+GMAIL_HELD_REVOKE_GAP = timedelta(minutes=55)
+GMAIL_HELD_REVOKE_LAST_FAILED = "gmail_held_revoke_last_failed_at"
+
+
+async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True, now: Optional[datetime] = None) -> Dict[str, Any]:
     """FF-05-R009: finish the Gmail revoke for deleted accounts that still need it.
 
     Selected: a deleted account whose connection still holds a token or was
@@ -541,32 +728,72 @@ async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[st
     pending candidates were removed). Dry run with ``apply=False``. Only
     deleted accounts: a suspended or disabled login is left to the inbox job,
     which pauses it. Each account is finished on its own; one failure is
-    logged and counted, keeps its flag, and does not stop the rest."""
-    from core.inbox_gmail import CANDIDATES, CONNECTIONS, revoke_for_user
+    logged and counted, keeps its flag, and does not stop the rest.
+
+    21f (lead, 15 Nov 2026): a hold preserves records, it never keeps access open. For an account a legal hold
+    covers, the grant is revoked at Google once (inbox_gmail.revoke_grant_at_google, which writes no row); the
+    connection row, its sealed token (dead once revoked) and the import candidates stay, the step stays marked, and
+    the user row carries GMAIL_HELD_REVOKE_MARK so later passes do not call Google again. After the lift the usual
+    revoke_for_user tidies the rows and the mark is cleared."""
+    from core.inbox_gmail import CANDIDATES, CONNECTIONS, revoke_for_user, revoke_grant_at_google
     unfinished = {"$or": [{"status": {"$ne": "revoked"}},
                           {"refresh_token_envelope": {"$exists": True, "$nin": [None, "", {}]}}]}
-    due = set()
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    at, cutoff = now.isoformat(), (now - GMAIL_HELD_REVOKE_GAP).isoformat()
+    due, marked = set(), set()
     async for user in db.users.find({"account_status": "deleted"},
-                                    {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1}):
+                                    {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1, GMAIL_HELD_REVOKE_MARK: 1,
+                                     GMAIL_HELD_REVOKE_FAILED: 1, GMAIL_HELD_REVOKE_LAST_FAILED: 1}):
+        if user.get(GMAIL_HELD_REVOKE_MARK) or user.get(GMAIL_HELD_REVOKE_FAILED) or \
+                str(user.get(GMAIL_HELD_REVOKE_LAST_FAILED) or "") > cutoff:
+            marked.add(user["id"])   # done, given up on, or tried within the gap (a held account only: see below)
         if GMAIL_STEP in (user.get("deletion_cleanup_incomplete") or []):
             due.add(user["id"])
         elif await db[CONNECTIONS].find_one({"user_id": user["id"], **unfinished}, {"_id": 1}):
             due.add(user["id"])
+    held = await held_account_ids(db, due, collections=[CONNECTIONS, CANDIDATES])
+    extra = {"held": len(held)} if held else {}
     if not apply:
-        return {"open_connections": len(due), "revoked": 0, "failed": 0}
+        return {"open_connections": len(due), "revoked": 0, "failed": 0, **extra}
     revoked = failed = 0
-    for uid in sorted(due):
+    for uid in sorted(held - marked):
+        try:
+            outcome = await revoke_grant_at_google(db, uid)
+            if outcome is False:
+                # Not revoked (review of #1492): no mark, so the next pass tries again; counted as failed, so the loop
+                # records a job failure. After GMAIL_HELD_REVOKE_ATTEMPTS the account is stamped for support.
+                failed += 1
+                await db.users.update_one({"id": uid}, {"$inc": {"gmail_held_revoke_attempts": 1},
+                                                        "$set": {GMAIL_HELD_REVOKE_LAST_FAILED: at},
+                                                        "$addToSet": {"deletion_cleanup_incomplete": GMAIL_STEP}})
+                await db.users.update_one(
+                    {"id": uid, "gmail_held_revoke_attempts": {"$gte": GMAIL_HELD_REVOKE_ATTEMPTS},
+                     GMAIL_HELD_REVOKE_FAILED: {"$exists": False}},
+                    {"$set": {GMAIL_HELD_REVOKE_FAILED: at}})
+                continue
+            await db.users.update_one({"id": uid}, {
+                "$set": {GMAIL_HELD_REVOKE_MARK: _now_iso(), "gmail_held_revoke_confirmed": outcome is True},
+                "$addToSet": {"deletion_cleanup_incomplete": GMAIL_STEP}})
+            revoked += 1
+        except Exception:
+            logger.exception("Gmail revoke for held deleted account %s not finished", uid)
+            failed += 1
+    for uid in sorted(due - held):
         try:
             await revoke_for_user(db, uid)
             conn = await db[CONNECTIONS].find_one({"user_id": uid}, {"_id": 0, "id": 1})
             if conn:
                 await db[CANDIDATES].delete_many({"connection_id": conn["id"]})
-            await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": GMAIL_STEP}})
+            await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": GMAIL_STEP},
+                                                    "$unset": {GMAIL_HELD_REVOKE_MARK: "", "gmail_held_revoke_confirmed": "",
+                                                               "gmail_held_revoke_attempts": "",
+                                                               GMAIL_HELD_REVOKE_LAST_FAILED: "",
+                                                               GMAIL_HELD_REVOKE_FAILED: ""}})
             revoked += 1
         except Exception:
             logger.exception("Gmail revoke for deleted account %s not finished", uid)
             failed += 1
-    return {"open_connections": len(due), "revoked": revoked, "failed": failed}
+    return {"open_connections": len(due), "revoked": revoked, "failed": failed, **extra}
 
 
 RIDER_HEALTH_STEP = "rider_health"
@@ -618,8 +845,13 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
             continue  # tried within the gap, by an earlier boot's pass
         if RIDER_HEALTH_STEP in (user.get("deletion_cleanup_incomplete") or []) or await holds_rows(uid):
             due.append(uid)
-    due = sorted(due)[:RIDER_HEALTH_PURGE_BATCH]
-    counts = {"due": len(due), "purged": 0, "failed": 0, "stopped": 0, "resolved": len(resolved)}
+    # 21f: a deleted account a legal hold covers keeps its sessions and samples until the hold is lifted.
+    held = await held_account_ids(db, [*due, *resolved],
+                                  collections=[rh.SESSIONS, rh.SAMPLES, rh.CONSENT_STATE, rh.CONSENT_EVENTS])
+    due = sorted(uid for uid in due if uid not in held)[:RIDER_HEALTH_PURGE_BATCH]
+    resolved = [uid for uid in resolved if uid not in held]
+    counts = {"due": len(due), "purged": 0, "failed": 0, "stopped": 0, "resolved": len(resolved),
+              **({"held": len(held)} if held else {})}
     if not apply:
         return counts
     clear = {"$pull": {"deletion_cleanup_incomplete": RIDER_HEALTH_STEP},
@@ -656,6 +888,298 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
     return counts
 
 
+OWNER_TACK_STEP = "owner_tack"
+RECURRING_ORDERS_STEP = "recurring_orders"
+REPORT_SETTINGS_STEP = "report_settings"
+PROVIDER_BROUGHT_IN_STEP = "provider_brought_in"
+_PERSONAL_LIST_STEPS = {OWNER_TACK_STEP: "owner_tack_items", RECURRING_ORDERS_STEP: "recurring_orders",
+                        REPORT_SETTINGS_STEP: "report_settings",
+                        PROVIDER_BROUGHT_IN_STEP: "provider_brought_in_records"}   # core.provider_brought_in.RECORDS
+# The field each step's rows name the person by; owner_user_id unless listed.
+_PERSONAL_LIST_FIELDS = {PROVIDER_BROUGHT_IN_STEP: "provider_user_id"}
+
+
+def _list_field(step: str) -> str:
+    return _PERSONAL_LIST_FIELDS.get(step, "owner_user_id")
+
+
+async def _remove_share_mark(db, uid: str) -> None:
+    """Founder 21m: on the user row, invited_by_id set by a share that came before the account (invited_via_grant_id
+    marks it) is part of how the provider was brought in, so it goes with them; one an invitation set stays. Run after
+    the tombstone (in the provider_brought_in step, and by finish_removals_of_deleted_accounts): core/provider_brought_in
+    writes a mark only onto an account that isn't deleted, so a mark that lands while the account is being deleted is
+    removed here or never written."""
+    await db.users.update_many({"id": uid, "invited_via_grant_id": {"$exists": True}},
+                               {"$unset": {"invited_by_id": "", "invited_via_grant_id": ""}})
+
+
+async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
+    """Finish the removals a deletion could not complete: the tack list and recurring orders (B7 phases 1 and 4), saved
+    report settings (FF-37-R002), how owners and barns brought a provider in (founder 21m, by provider_user_id, and a
+    share's mark on the user row), all
+    personal data with no ledger role, and the Gmail connection
+    (revoke_gmail_of_deleted_accounts). Selected: any deleted account that still owns tack items, recurring orders or
+    report settings, whether or not its deletion recorded the step,
+    so rows written by a request racing the deletion go too. A success clears the step from
+    deletion_cleanup_incomplete; a failure is logged, counted and left for the next pass. Dry run with
+    ``apply=False``."""
+    deleted = [u["id"] async for u in db.users.find({"account_status": "deleted"}, {"_id": 0, "id": 1})]
+    counts = {"accounts": 0, "removed": 0, "failed": 0}
+    due = {}
+    for step, collection in _PERSONAL_LIST_STEPS.items():
+        field = _list_field(step)
+        for start in range(0, len(deleted), 500):
+            for uid in await db[collection].distinct(field, {field: {"$in": deleted[start:start + 500]}}):
+                due.setdefault(uid, set()).add(step)
+    async for user in db.users.find({"account_status": "deleted",
+                                     "deletion_cleanup_incomplete": {"$in": list(_PERSONAL_LIST_STEPS)}},
+                                    {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1}):
+        due.setdefault(user["id"], set()).update(set(user["deletion_cleanup_incomplete"]) & set(_PERSONAL_LIST_STEPS))
+    # A share's mark still on a deleted account's row (its step failed, or the deletion stopped short) is finished too.
+    async for user in db.users.find({"account_status": "deleted", "invited_via_grant_id": {"$exists": True}},
+                                    {"_id": 0, "id": 1}):
+        due.setdefault(user["id"], set()).add(PROVIDER_BROUGHT_IN_STEP)
+    # 21f: a deleted account a legal hold covers keeps these rows until the hold is lifted (HoldsUnreadable: none go).
+    held = await held_account_ids(db, due, collections=_PERSONAL_LIST_STEPS.values())
+    for uid in held:
+        due.pop(uid, None)
+    # The share's mark is on the user row, which the lists' holds don't reach: a hold covering that row (on the
+    # person's home barn, or on the row itself) keeps the mark, and the step stays recorded until the hold is lifted.
+    # Only the mark waits: the step's rows go unless a hold on them keeps them (above).
+    marks_held = await held_account_ids(db, [uid for uid, steps in due.items() if PROVIDER_BROUGHT_IN_STEP in steps],
+                                        collections=["users"])
+    counts["accounts"] = len(due)
+    if held:
+        counts["held"] = len(held)
+    if marks_held:
+        counts["marks_held"] = len(marks_held)
+    if apply:
+        for uid in sorted(due):
+            for step in sorted(due[uid]):
+                try:
+                    result = await db[_PERSONAL_LIST_STEPS[step]].delete_many({_list_field(step): uid})
+                    counts["removed"] += int(getattr(result, "deleted_count", 0) or 0)
+                    if step == PROVIDER_BROUGHT_IN_STEP:
+                        if uid in marks_held:
+                            continue
+                        await _remove_share_mark(db, uid)
+                    await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": step}})
+                except Exception:
+                    logger.exception("account deletion: %s for %s not finished", step, uid)
+                    counts["failed"] += 1
+    gmail = await revoke_gmail_of_deleted_accounts(db, apply=apply)
+    counts["gmail_open"], counts["gmail_revoked"] = gmail["open_connections"], gmail["revoked"]
+    counts["failed"] += gmail["failed"]
+    return counts
+
+
+# What deleting an account does, shown on /settings/your-data before the person types DELETE (FF-43-R002: preview
+# what is deleted, what is kept and what is held, with reasons; lead, 12 Nov 2026). Written from this module's
+# anonymize_and_deactivate_user and core/retention.py, not from the legal page; tests/test_deletion_preview.py pins
+# each line to the code it describes. Periods appear only where the code guarantees them: the retention job removes
+# nothing until it is switched to apply or a super_admin runs it with apply, so no line promises a removal date, and
+# "at least seven years" holds because no pass removes a legal record sooner (LEGAL_RECORD_RETENTION_DAYS). Since 21f
+# (founder, 14 Nov 2026) a legal hold covering what a deletion would change stops the deletion (deletion_holds below),
+# and the hourly retries skip a deleted account a hold covers; the held line says so, the same for everyone.
+DELETION_PREVIEW: List[Dict[str, Any]] = [
+    {"kind": "removed", "title": "Removed when you delete", "items": [
+        "Your name, email address, phone number and photo on your account, and your password: you can no longer "
+        "sign in.",
+        "Your rider health records, your tack list, your recurring orders and the report settings you saved.",
+        "Your Gmail connection, if you connected one.",
+        "If you are a provider, the record of how owners and barns brought you in.",
+        "If one of these steps fails, it is tried again automatically, and support finishes it if it keeps failing.",
+    ]},
+    {"kind": "ended", "title": "Ended now, kept as history", "items": [
+        "Horse sharing and leases, delegations, trainer access, trainer-client links and trainer-program billing "
+        "permissions, whether you gave them or were given them.",
+        "Staff access you were given, and lesson cover you gave. Invoice authority and invoice-draft preparation "
+        "you gave at a barn stay with the person you gave them to.",
+        "Guardian links where you are the guardian, and your barn memberships.",
+    ]},
+    {"kind": "kept", "title": "Kept", "items": [
+        "Horse records, including care you logged: a horse's history stays with the horse, including horses you "
+        "owned.",
+        "Your account record without the details removed above: your date of birth, location and sign-up profile "
+        "stay on it.",
+        "A barn's client and rider records about you, which belong to the barn.",
+        "Bills, payments and your plan's history: they are financial records.",
+        "Messages you sent and reports you filed: they stay with the people they were sent to, and where they name "
+        "you, your name stays as it was written.",
+        "The record of who did what and when (the audit trail), which shows your email address as it was, billing "
+        "set-up records and your rider health consent choices: kept for at least seven years.",
+    ]},
+    {"kind": "held", "title": "Held", "items": [
+        "A legal hold, which EquineSync places when records must be kept for a legal reason, stops an account "
+        "being deleted until it is lifted. It also stops the later clean-up of the records it covers.",
+    ]},
+]
+
+
+
+# ---------------------------------------------------------------------------
+# 21f: a legal hold blocks account deletion (founder, 14 Nov 2026: "21f hold blocks"; lead's rulings 15 Nov 00:18Z)
+# ---------------------------------------------------------------------------
+# A hold blocks a deletion by its effect: when the deletion would change or remove a row the hold covers (the rule
+# core.retention.hold_for applies, through retention.hold_clauses). A hold naming the person always does, and so does a
+# barn hold on the person's home barn; a barn hold covers every barn the deletion writes in (membership rows of any
+# status included), and a record hold the one record. A deletion's own filters also carry status conditions (only
+# active grants end, for example); the check leaves them out, so a hold on a row the deletion would skip still blocks.
+# When unsure, block. The words never mention the hold (routes/account.py, the same for a user or a barn hold);
+# support reads the platform-filed audit row and GET /admin/retention/legal-holds.
+
+REASON_DELETION_UNAVAILABLE = "account_deletion_unavailable"
+DELETION_HELD_AUDIT_ACTION = "account.delete_blocked"
+
+
+class AccountDeletionHeld(Exception):
+    """An active legal hold covers what this deletion would change: nothing is deleted."""
+
+    def __init__(self, holds: List[Dict[str, Any]]):
+        super().__init__("account deletion held")
+        self.hold_ids = sorted(str(h.get("id")) for h in holds)
+
+
+class HoldsUnreadable(Exception):
+    """The legal holds could not be read, so whether one covers this deletion is unknown: nothing is deleted."""
+
+
+def deletion_rows() -> Dict[str, tuple]:
+    """Each collection anonymize_and_deactivate_user changes or removes rows in by the person's id, with the fields its
+    filters name them by. deletion_targets adds what is found through the grants it revokes (their horses, planned
+    rides and show approvals) and the grants addressed to the person's email. The rider-health consent revoke events
+    the deletion inserts are new rows; the existing events it stamps and the state it rewrites are here."""
+    from core import (barn_grants, care_health_review_grant, care_review_delegation, delegation, inbox_gmail,
+                      leasee_grants, rider_health, trainer_authority, trainer_billing_authority, trainer_clients)
+    return {
+        "users": ("id",),
+        "guardian_links": ("guardian_user_id",),
+        "horses": ("guardian_user_ids", "guardian_user_id"),
+        "horse_provider_assignments": ("provider_user_id",),
+        "subscriptions": ("owner_user_id",),
+        MEMBERSHIP_COLLECTION: ("user_id",),
+        leasee_grants.COLLECTION: ("grantee_user_id", "granted_by_user_id"),   # horse_ledger_grants shares it
+        barn_grants.COLLECTION: ("grantee_user_id", "grantor_user_id"),
+        trainer_billing_authority.GRANTS: ("grantee_user_id", "grantor_user_id"),
+        delegation.COLLECTION: ("from_user_id", "to_user_id"),
+        care_health_review_grant.COLLECTION: ("set_by_user_id",),
+        care_review_delegation.COLLECTION: ("delegate_user_id", "set_by_user_id"),
+        trainer_authority.GRANTS: ("granted_by_user_id", "trainer_user_id"),
+        trainer_clients.LINKS: ("trainer_user_id", "client_user_id"),
+        rider_health.SESSIONS: ("user_id",),
+        rider_health.SAMPLES: ("user_id",),
+        rider_health.CONSENT_STATE: ("subject_user_id",),    # purge_for_account rewrites the state
+        rider_health.CONSENT_EVENTS: ("subject_user_id",),   # and stamps retention_from on existing events
+        "owner_tack_items": ("owner_user_id",),
+        "recurring_orders": ("owner_user_id",),
+        "report_settings": ("owner_user_id",),
+        "provider_brought_in_records": ("provider_user_id",),   # founder 21m: core.provider_brought_in.RECORDS
+        inbox_gmail.CONNECTIONS: ("user_id",),
+        inbox_gmail.CANDIDATES: ("user_id",),
+    }
+
+
+def _derived_collections() -> tuple:
+    from core import planned_rides, show_approvals
+    return (planned_rides.COLLECTION, show_approvals.COLLECTION)
+
+
+async def deletion_targets(db, user: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Collection -> a filter for the rows this account's deletion would change. Beyond deletion_rows: a lease or
+    ledger grant addressed to the person's email before they claimed it (the deletion's own email filter), and, for the
+    open grants the deletion revokes (each module's revoke, review of #1492), the horse rows it rewrites (the lessee
+    or ledger-viewer list, whichever side the person is on), the planned rides it ends and the show approvals it closes
+    (both by lease id)."""
+    from core import leasee_grants
+    uid = user["id"]
+    targets = {name: {"$or": [{field: uid} for field in fields]} for name, fields in deletion_rows().items()}
+    email = (user.get("email") or "").strip().lower()
+    grants = targets[leasee_grants.COLLECTION]
+    if email:
+        grants["$or"].append({"grantee_user_id": None, "grantee_email": email})
+    revoked = await db[leasee_grants.COLLECTION].find(
+        {**grants, "status": {"$in": [leasee_grants.STATUS_ACTIVE, leasee_grants.STATUS_PENDING]}},
+        {"_id": 0, "id": 1, "horse_id": 1}).to_list(None)
+    horse_ids = sorted({g["horse_id"] for g in revoked if g.get("horse_id")})
+    lease_ids = sorted({g["id"] for g in revoked if g.get("id")})
+    if horse_ids:
+        targets["horses"]["$or"].append({"id": {"$in": horse_ids}})
+    if lease_ids:
+        for name in _derived_collections():
+            targets[name] = {"lease_id": {"$in": lease_ids}}
+    return targets
+
+
+async def _all_active_holds(db) -> List[Dict[str, Any]]:
+    """Every active hold, with no cap: a capped read could miss one and let a deletion through (review of #1492)."""
+    from core import retention
+    try:
+        return await retention.all_active_legal_holds(db)
+    except Exception as exc:
+        raise HoldsUnreadable() from exc
+
+
+async def deletion_holds(db, user: Dict[str, Any], *, collections: Optional[Iterable[str]] = None
+                         ) -> List[Dict[str, Any]]:
+    """The active legal holds covering a row this account's deletion would change, oldest placed first; [] when none.
+
+    ``collections`` narrows the check to the rows a later step removes (the hourly retries); a name the deletion does
+    not know raises, so a mistake fails closed. Raises HoldsUnreadable when the holds or a row cannot be read: the
+    caller then deletes nothing."""
+    from core import retention
+    holds = await _all_active_holds(db)
+    if not holds:
+        return []
+    uid = user["id"]
+    covering = []
+    try:
+        targets = await deletion_targets(db, user)
+        if collections is not None:
+            known, narrowed = set(deletion_rows()) | set(_derived_collections()), {}
+            for name in collections:
+                if name not in known:
+                    raise KeyError(name)   # fails closed (HoldsUnreadable below)
+                if name in targets:        # rides and approvals only exist when a grant is revoked
+                    narrowed[name] = targets[name]
+            targets = narrowed
+        for hold in sorted(holds, key=lambda h: str(h.get("placed_at") or "")):
+            scope = hold.get("scope") or {}
+            only = scope.get("collection")
+            if scope.get("user_id") == uid and not scope.get("record_id"):
+                covering.append(hold)   # a hold naming the person: always, whatever collection it names
+                continue
+            if only and only not in targets:
+                continue   # this deletion changes nothing there
+            # Everything else by effect. The user row carries the home barn, so a hold on it is found here.
+            for name, rows in ({only: targets[only]} if only else targets).items():
+                clauses = retention.hold_clauses(name, [hold])
+                if clauses and name == "provider_brought_in_records" and scope.get("record_id"):
+                    # A record there written before core/provider_brought_in stored its key as ``id`` has only
+                    # ``_id`` (#1525's rows, staging only): a hold naming that key covers it too, with nothing written.
+                    clauses = [*clauses, {"_id": scope["record_id"]}]
+                if clauses and await db[name].find_one({"$and": [rows, {"$or": clauses}]}, {"_id": 1}):
+                    covering.append(hold)
+                    break
+    except HoldsUnreadable:
+        raise
+    except Exception as exc:
+        raise HoldsUnreadable() from exc
+    return covering
+
+
+async def held_account_ids(db, uids: Iterable[str], *, collections: Iterable[str]) -> set:
+    """Which of these deleted accounts a legal hold covers for the rows a later step removes. Raises HoldsUnreadable
+    when the holds cannot be read, so the pass removes nothing rather than something held."""
+    if not await _all_active_holds(db):
+        return set()
+    names, held = list(collections), set()
+    for uid in sorted(set(uids)):
+        row = await db.users.find_one({"id": uid}, {"_id": 0, "id": 1, "barn_id": 1, "email": 1})
+        if await deletion_holds(db, row or {"id": uid}, collections=names):
+            held.add(uid)
+    return held
+
+
 async def anonymize_and_deactivate_user(
     db,
     user: Dict[str, Any],
@@ -672,6 +1196,13 @@ async def anonymize_and_deactivate_user(
     guardian and any active provider-horse grants.
     """
     uid = user["id"]
+    # 21f: read again just before the first write, so a hold placed after the route's own check (while Stripe was read
+    # and plans cancelled) still stops it. A hold placed after this read, in the milliseconds before a later step (the
+    # grant revokes that rewrite horse rows, say), does not stop that step; the hourly retries then keep the rows it
+    # covers.
+    held = await deletion_holds(db, user)
+    if held:
+        raise AccountDeletionHeld(held)
     now = _now_iso()
     tombstone_email = f"deleted-{uid}@{_TOMBSTONE_DOMAIN}"
     unusable_hash = "!" + secrets.token_hex(32)  # never a valid bcrypt hash — login becomes impossible
@@ -687,7 +1218,9 @@ async def anonymize_and_deactivate_user(
                 "password_hash": unusable_hash,
                 "account_status": "deleted",
                 "deleted_at": now,
-            }
+            },
+            # Founder 21m (core/provider_brought_in): how owners and barns brought a provider in goes with them.
+            "$unset": {"provider_brought_in": ""},
         },
     )
     await db.guardian_links.update_many(
@@ -782,18 +1315,33 @@ async def anonymize_and_deactivate_user(
     async def _owner_tack():
         # B7 phase 1: a person's own tack list is their personal data, with no ledger role: it goes with them.
         await db.owner_tack_items.delete_many({"owner_user_id": uid})
-    await _step("owner_tack", _owner_tack)
+    await _step(OWNER_TACK_STEP, _owner_tack)  # finish_removals_of_deleted_accounts finishes it
 
     async def _recurring_orders():
         # B7 phase 4: a person's own Recurring orders are their personal data, with no ledger role: they go with them.
         await db.recurring_orders.delete_many({"owner_user_id": uid})
-    await _step("recurring_orders", _recurring_orders)
+    await _step(RECURRING_ORDERS_STEP, _recurring_orders)  # finish_removals_of_deleted_accounts finishes it
+
+    async def _report_settings():
+        # FF-37-R002: a saved report setting holds a name the person typed and a report definition, never rows: their
+        # personal data with no ledger role, in every barn, so it goes with them (whether or not the switch is on).
+        await db.report_settings.delete_many({"owner_user_id": uid})
+    await _step(REPORT_SETTINGS_STEP, _report_settings)  # finish_removals_of_deleted_accounts finishes it
+
+    async def _provider_brought_in():
+        # Founder 21m: the record of how owners and barns brought a provider in (core/provider_brought_in) is the
+        # provider's own and goes with them. Rows naming this person as the one who brought someone else in
+        # (by_user_id) stay with that provider, as history of the share, like the grants the person gave.
+        await db.provider_brought_in_records.delete_many({"provider_user_id": uid})
+        await _remove_share_mark(db, uid)   # after the tombstone (above), so a racing mark is removed or refused
+    await _step(PROVIDER_BROUGHT_IN_STEP, _provider_brought_in)  # finish_removals_of_deleted_accounts finishes it
 
     async def _gmail():
         # FF-05-R009: a Gmail grant given for inbox import is revoked at
         # Google and its sealed token deleted now, not at the 90-day purge.
         # Google failures are logged inside; a database error lands here and
-        # revoke_gmail_of_deleted_accounts finishes it.
+        # revoke_gmail_of_deleted_accounts finishes it (hourly, through
+        # finish_removals_of_deleted_accounts).
         from core.inbox_gmail import revoke_for_user
         await revoke_for_user(db, uid)
     await _step(GMAIL_STEP, _gmail)

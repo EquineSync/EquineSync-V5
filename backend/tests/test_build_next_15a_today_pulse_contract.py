@@ -5,6 +5,7 @@ stable, privacy-safe response shape without changing product workflows.
 """
 from __future__ import annotations
 
+import pytest
 import asyncio
 import json
 from datetime import datetime, timezone
@@ -249,15 +250,16 @@ def test_unknown_platform_role_does_not_grant_platform_pulse_counts():
     assert '"facilities": 1' not in serialized
 
 
-def test_unknown_requested_context_returns_safe_none_scope():
+def test_an_unknown_named_account_answers_the_generic_404():
     db = FakeDb(account_memberships=[_membership(account_id="barn_a", barn_id="barn_a")])
     user = {"id": "u_manager", "role": "barn_manager", "barn_id": "barn_a"}
 
-    body = asyncio.run(build_today_pulse(db, user, account_id="barn_missing"))
-
-    assert body["scope"]["kind"] == "none"
-    assert body["scope"]["requested_context_found"] is False
-    assert all(card["visible"] is False for card in body["cards"].values())
+    # Lead, 13 Nov 2026: a named account that is not the request's active barn answers the generic 404 a non-member
+    # gets, whether or not the person holds a row there (it used to answer a 200 "none" scope).
+    from starlette.exceptions import HTTPException as AnyHTTPException
+    with pytest.raises(AnyHTTPException) as exc:
+        asyncio.run(build_today_pulse(db, user, account_id="barn_missing"))
+    assert (exc.value.status_code, exc.value.detail) == (404, "Resource not found")
 
 
 def test_today_pulse_route_is_read_only_and_registered_under_api():

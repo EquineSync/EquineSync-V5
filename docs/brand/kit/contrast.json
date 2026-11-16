@@ -1,0 +1,353 @@
+{
+ "base": ".",
+ "rows": [
+  {
+   "file": "social/avatar-medallion.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "social/avatar-lilac.svg",
+   "background": "#B8AECF"
+  },
+  {
+   "file": "social/linkedin-cover-1584x396.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "social/linkedin-company-cover-1128x191.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "social/x-header-1500x500.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "social/facebook-cover-1640x624.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "email/signature-lockup.svg",
+   "background": "#FFFFFF"
+  },
+  {
+   "file": "logo-variations/ice-on-dark/mark.svg",
+   "background": "#2E3550"
+  },
+  {
+   "file": "logo-variations/ice-on-dark/mark.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "logo-variations/ice-on-dark/mark.svg",
+   "background": "#233C4D"
+  },
+  {
+   "file": "logo-variations/ice-on-dark/lockup-horizontal.svg",
+   "background": "#2E3550"
+  },
+  {
+   "file": "logo-variations/ice-on-dark/lockup-horizontal.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "logo-variations/ice-on-dark/lockup-horizontal.svg",
+   "background": "#233C4D"
+  },
+  {
+   "file": "logo-variations/ice-on-dark/lockup-stacked.svg",
+   "background": "#2E3550"
+  },
+  {
+   "file": "logo-variations/ice-on-dark/lockup-stacked.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "logo-variations/ice-on-dark/lockup-stacked.svg",
+   "background": "#233C4D"
+  },
+  {
+   "file": "logo-variations/ice-on-dark/wordmark.svg",
+   "background": "#2E3550"
+  },
+  {
+   "file": "logo-variations/ice-on-dark/wordmark.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "logo-variations/ice-on-dark/wordmark.svg",
+   "background": "#233C4D"
+  },
+  {
+   "file": "logo-variations/ice-lilac-on-dark/mark.svg",
+   "background": "#233C4D"
+  },
+  {
+   "file": "logo-variations/ice-lilac-on-dark/mark.svg",
+   "background": "#2E3550"
+  },
+  {
+   "file": "logo-variations/ice-lilac-on-dark/mark.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "logo-variations/ice-lilac-on-dark/lockup-horizontal.svg",
+   "background": "#233C4D"
+  },
+  {
+   "file": "logo-variations/ice-lilac-on-dark/lockup-horizontal.svg",
+   "background": "#2E3550"
+  },
+  {
+   "file": "logo-variations/ice-lilac-on-dark/lockup-horizontal.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "logo-variations/ice-lilac-on-dark/lockup-stacked.svg",
+   "background": "#233C4D"
+  },
+  {
+   "file": "logo-variations/ice-lilac-on-dark/lockup-stacked.svg",
+   "background": "#2E3550"
+  },
+  {
+   "file": "logo-variations/ice-lilac-on-dark/lockup-stacked.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "logo-variations/ice-lilac-on-dark/wordmark.svg",
+   "background": "#233C4D"
+  },
+  {
+   "file": "logo-variations/ice-lilac-on-dark/wordmark.svg",
+   "background": "#2E3550"
+  },
+  {
+   "file": "logo-variations/ice-lilac-on-dark/wordmark.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "logo-variations/lagoon-on-dark/mark.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "logo-variations/lagoon-on-dark/mark.svg",
+   "background": "#2E3550"
+  },
+  {
+   "file": "logo-variations/lagoon-on-dark/mark.svg",
+   "background": "#233C4D"
+  },
+  {
+   "file": "logo-variations/lagoon-on-dark/lockup-horizontal.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "logo-variations/lagoon-on-dark/lockup-horizontal.svg",
+   "background": "#2E3550"
+  },
+  {
+   "file": "logo-variations/lagoon-on-dark/lockup-horizontal.svg",
+   "background": "#233C4D"
+  },
+  {
+   "file": "logo-variations/lagoon-on-dark/lockup-stacked.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "logo-variations/lagoon-on-dark/lockup-stacked.svg",
+   "background": "#2E3550"
+  },
+  {
+   "file": "logo-variations/lagoon-on-dark/lockup-stacked.svg",
+   "background": "#233C4D"
+  },
+  {
+   "file": "logo-variations/lagoon-on-dark/wordmark.svg",
+   "background": "#232734"
+  },
+  {
+   "file": "logo-variations/lagoon-on-dark/wordmark.svg",
+   "background": "#2E3550"
+  },
+  {
+   "file": "logo-variations/lagoon-on-dark/wordmark.svg",
+   "background": "#233C4D"
+  },
+  {
+   "file": "logo-variations/lagoon-mist-on-deep-lagoon/mark.svg",
+   "background": "#3A6B6C"
+  },
+  {
+   "file": "logo-variations/lagoon-mist-on-deep-lagoon/lockup-horizontal.svg",
+   "background": "#3A6B6C"
+  },
+  {
+   "file": "logo-variations/lagoon-mist-on-deep-lagoon/lockup-stacked.svg",
+   "background": "#3A6B6C"
+  },
+  {
+   "file": "logo-variations/lagoon-mist-on-deep-lagoon/wordmark.svg",
+   "background": "#3A6B6C"
+  },
+  {
+   "file": "logo-variations/eucalyptus-mist-on-deep-eucalyptus/mark.svg",
+   "background": "#446B59"
+  },
+  {
+   "file": "logo-variations/eucalyptus-mist-on-deep-eucalyptus/lockup-horizontal.svg",
+   "background": "#446B59"
+  },
+  {
+   "file": "logo-variations/eucalyptus-mist-on-deep-eucalyptus/lockup-stacked.svg",
+   "background": "#446B59"
+  },
+  {
+   "file": "logo-variations/eucalyptus-mist-on-deep-eucalyptus/wordmark.svg",
+   "background": "#446B59"
+  },
+  {
+   "file": "logo-variations/deep-ice/mark.svg",
+   "background": "#FFFFFF"
+  },
+  {
+   "file": "logo-variations/deep-ice/mark.svg",
+   "background": "#EEF4F9"
+  },
+  {
+   "file": "logo-variations/deep-ice/mark.svg",
+   "background": "#F6F3F1"
+  },
+  {
+   "file": "logo-variations/deep-ice/lockup-horizontal.svg",
+   "background": "#FFFFFF"
+  },
+  {
+   "file": "logo-variations/deep-ice/lockup-horizontal.svg",
+   "background": "#EEF4F9"
+  },
+  {
+   "file": "logo-variations/deep-ice/lockup-horizontal.svg",
+   "background": "#F6F3F1"
+  },
+  {
+   "file": "logo-variations/deep-ice/lockup-stacked.svg",
+   "background": "#FFFFFF"
+  },
+  {
+   "file": "logo-variations/deep-ice/lockup-stacked.svg",
+   "background": "#EEF4F9"
+  },
+  {
+   "file": "logo-variations/deep-ice/lockup-stacked.svg",
+   "background": "#F6F3F1"
+  },
+  {
+   "file": "logo-variations/deep-ice/wordmark.svg",
+   "background": "#FFFFFF"
+  },
+  {
+   "file": "logo-variations/deep-ice/wordmark.svg",
+   "background": "#EEF4F9"
+  },
+  {
+   "file": "logo-variations/deep-ice/wordmark.svg",
+   "background": "#F6F3F1"
+  },
+  {
+   "file": "logo-variations/deep-lagoon/mark.svg",
+   "background": "#FFFFFF"
+  },
+  {
+   "file": "logo-variations/deep-lagoon/mark.svg",
+   "background": "#E9F6F7"
+  },
+  {
+   "file": "logo-variations/deep-lagoon/mark.svg",
+   "background": "#F6F3F1"
+  },
+  {
+   "file": "logo-variations/deep-lagoon/lockup-horizontal.svg",
+   "background": "#FFFFFF"
+  },
+  {
+   "file": "logo-variations/deep-lagoon/lockup-horizontal.svg",
+   "background": "#E9F6F7"
+  },
+  {
+   "file": "logo-variations/deep-lagoon/lockup-horizontal.svg",
+   "background": "#F6F3F1"
+  },
+  {
+   "file": "logo-variations/deep-lagoon/lockup-stacked.svg",
+   "background": "#FFFFFF"
+  },
+  {
+   "file": "logo-variations/deep-lagoon/lockup-stacked.svg",
+   "background": "#E9F6F7"
+  },
+  {
+   "file": "logo-variations/deep-lagoon/lockup-stacked.svg",
+   "background": "#F6F3F1"
+  },
+  {
+   "file": "logo-variations/deep-lagoon/wordmark.svg",
+   "background": "#FFFFFF"
+  },
+  {
+   "file": "logo-variations/deep-lagoon/wordmark.svg",
+   "background": "#E9F6F7"
+  },
+  {
+   "file": "logo-variations/deep-lagoon/wordmark.svg",
+   "background": "#F6F3F1"
+  },
+  {
+   "file": "logo-variations/deep-eucalyptus/mark.svg",
+   "background": "#FFFFFF"
+  },
+  {
+   "file": "logo-variations/deep-eucalyptus/mark.svg",
+   "background": "#EAF5F0"
+  },
+  {
+   "file": "logo-variations/deep-eucalyptus/mark.svg",
+   "background": "#F6F3F1"
+  },
+  {
+   "file": "logo-variations/deep-eucalyptus/lockup-horizontal.svg",
+   "background": "#FFFFFF"
+  },
+  {
+   "file": "logo-variations/deep-eucalyptus/lockup-horizontal.svg",
+   "background": "#EAF5F0"
+  },
+  {
+   "file": "logo-variations/deep-eucalyptus/lockup-horizontal.svg",
+   "background": "#F6F3F1"
+  },
+  {
+   "file": "logo-variations/deep-eucalyptus/lockup-stacked.svg",
+   "background": "#FFFFFF"
+  },
+  {
+   "file": "logo-variations/deep-eucalyptus/lockup-stacked.svg",
+   "background": "#EAF5F0"
+  },
+  {
+   "file": "logo-variations/deep-eucalyptus/lockup-stacked.svg",
+   "background": "#F6F3F1"
+  },
+  {
+   "file": "logo-variations/deep-eucalyptus/wordmark.svg",
+   "background": "#FFFFFF"
+  },
+  {
+   "file": "logo-variations/deep-eucalyptus/wordmark.svg",
+   "background": "#EAF5F0"
+  },
+  {
+   "file": "logo-variations/deep-eucalyptus/wordmark.svg",
+   "background": "#F6F3F1"
+  }
+ ]
+}

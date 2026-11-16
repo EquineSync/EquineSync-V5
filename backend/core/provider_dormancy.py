@@ -462,6 +462,61 @@ async def owner_view(db, user: Dict[str, Any], horse_id: Optional[str] = None) -
     return out
 
 
+DORMANCY_REASONS = (OWNER_REVOKE_REASON, GUARDIAN_REVOKE_REASON)
+
+
+def _dormancy_coded(row: Dict[str, Any], field: str, history: bool) -> bool:
+    return row.get(field) in DORMANCY_REASONS or (history and any(
+        isinstance(h, dict) and h.get("reason") in DORMANCY_REASONS for h in row.get("history") or []))
+
+
+async def shown_reasons(db, user: Dict[str, Any], horse: Dict[str, Any], rows: List[Dict[str, Any]], *,
+                        field: str, history: bool = False) -> List[Dict[str, Any]]:
+    """The reason a dormant provider's access was ended, as this reader may see it (the lead, 11 Nov 2026).
+
+    ``guardian_revoked_dormant_provider`` says a guardian ended it for a minor owner, so it tells whoever reads it that
+    the horse has a minor owner. It stays as written only for whoever ended it (``revoked_by_user_id``) and the
+    guardians deciding for a minor owner of this horse now (``_deciders``). ``owner_revoked_dormant_provider`` stays as
+    written for whoever ended it and the horse's owner side (everyone ``_deciders`` names). Every other reader (barn
+    staff, a share holder, a co-owner for the guardian's code) reads the neutral "Removed" the granted view shows, for
+    both codes alike: were only the guardian's masked, "Removed" itself would single out the horse a minor owns.
+    ``field`` is the row's reason (``revoked_reason`` on an assignment, ``revoke_reason`` on a grant); ``history`` also
+    masks the reason on each history step, judged by that step's own actor. If the owner side can't be read, every
+    reader but whoever ended it reads "Removed": it fails closed, never failing the read. Rows are copied, never changed in place; the stored records keep what was
+    written."""
+    if not any(_dormancy_coded(r, field, history) for r in rows):
+        return rows
+    uid = user.get("id")
+    try:
+        deciders = await _deciders(db, horse)
+    except Exception:  # noqa: BLE001 - never fail the read: shown to whoever ended it, "Removed" to everyone else
+        logging.getLogger(__name__).exception("Owner side not read for %s; dormancy reasons masked", horse.get("id"))
+        deciders = {}
+    sees = {GUARDIAN_REVOKE_REASON: {gid for gid, minor in deciders.items() if minor},
+            OWNER_REVOKE_REASON: set(deciders)}
+
+    def shown_as(reason: Any, ended_by: Any) -> Any:
+        if reason not in DORMANCY_REASONS or (uid and (uid == ended_by or uid in sees[reason])):
+            return reason
+        return hlg.REMOVED
+
+    out = []
+    for row in rows:
+        if not _dormancy_coded(row, field, history):
+            out.append(row)
+            continue
+        ended_by = row.get("revoked_by_user_id")
+        shown = dict(row)
+        if field in shown:
+            shown[field] = shown_as(shown.get(field), ended_by)
+        if history:
+            shown["history"] = [{**h, "reason": shown_as(h.get("reason"), h.get("actor_user_id"))}
+                                if isinstance(h, dict) and h.get("reason") in DORMANCY_REASONS else h
+                                for h in row.get("history") or []]
+        out.append(shown)
+    return out
+
+
 async def revoke_for_owner(db, user: Dict[str, Any], provider_user_id: str, request=None) -> Dict[str, Any]:
     """End a dormant provider's own grants on the horses this user decides for now (as their adult owner, or
     as a minor owner's verified guardian). Non-retroactive."""

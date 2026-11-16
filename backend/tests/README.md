@@ -7,8 +7,8 @@ different governance meanings.
 | --- | --- | --- |
 | Backend suite is collectable | Required check on `main` (branch protection, strict) | Every intended backend test module imports and collection completes. |
 | Frontend build | Required check on `main` (branch protection, strict) | The frontend dependency install and bundle build complete. |
-| Backend tests (shard K of 4) | Not required; the gate waits for all four | Each runs about a quarter of the non-live suite by measured time, as whole files, against its own MongoDB replica set and uploads its JUnit and pytest summary. |
-| Backend known-failure non-regression gate | Required check on `main` (branch protection, strict; with the baseline at zero since FD-2026-09-14-02 it fails on any failing test) | Merges the four shards' results into one run of the full non-live backend set, compares current failures/errors to the reviewed baseline, and fails on new regressions or inventory-control failures. |
+| Backend tests (shard K of 6) | Not required; the gate waits for all six | Each runs about a sixth of the non-live suite by measured time, as whole files, against its own MongoDB replica set and uploads its JUnit and pytest summary. |
+| Backend known-failure non-regression gate | Required check on `main` (branch protection, strict; with the baseline at zero since FD-2026-09-14-02 it fails on any failing test) | Merges the six shards' results into one run of the full non-live backend set, compares current failures/errors to the reviewed baseline, and fails on new regressions or inventory-control failures. |
 
 No job uses blanket skips, blanket `xfail`, weakened assertions, or
 fake-success wrappers to hide failures. The backend gate captures the raw pytest
@@ -17,15 +17,25 @@ the job result.
 
 ## Sharding in CI
 
-Since 31 Oct 2026 the non-live suite runs as four jobs, "Backend tests (shard K of
-4)", each on its own runner with its own MongoDB replica set. The single job took
-about 42 minutes of tests. `backend/scripts/ci_shards.py split` assigns whole test
+Since 31 Oct 2026 the non-live suite runs as separate jobs, "Backend tests (shard K of
+6)" (four until 12 Nov, when four ran 25–26 minutes against the 30-minute cap), each on its own runner with its own MongoDB replica set. The single job took
+about 42 minutes of tests then (about 76 by 12 Nov). `backend/scripts/ci_shards.py split` assigns whole test
 files to shards, longest first by the measured times in `ci_shard_durations.json`;
 a file it has no time for weighs the median. Every test file lands in exactly one
 shard. The files that grade the frontend build (`FRONTEND_BUILD_FILES`) stay
-together, so only one shard builds the bundle.
+together, so only one shard builds the bundle; the split counts that build
+(`FRONTEND_BUILD_SECONDS`, 3 minutes) so that shard gets less test time.
 
-The required job "Backend known-failure non-regression gate" waits for all four.
+**Refreshing the times.** The suite grows, so the times go stale and one shard
+drifts toward the 30-minute job cap (12 Nov 2026: shard 2 at 25–27 minutes,
+from times last measured on 9 Nov). To refresh, download every
+`backend-shard-K` artifact of one or two recent green `main` runs, add each
+file's time with `ci_shards.py durations --junit <junit-shard.xml>` (averaging
+across runs), give the live-only files 0 (they are deselected), and write
+`ci_shard_durations.json`. `ci_shards.py plan --shards 6` should then show six
+equal shards. On 12 Nov the measured total was about 77 minutes, about 13 per shard.
+
+The required job "Backend known-failure non-regression gate" waits for all six.
 It merges their reports with `ci_shards.py merge`, which refuses a missing shard
 or a file in two shards or in none, and runs `ci_known_failure_gate.py` unchanged
 on the merged JUnit and pytest summary. "Backend suite is collectable" now also
@@ -38,12 +48,10 @@ end to end, against 45–50 minutes for the single job. The four shards took
 11,379 nodes as the unsharded collection of the same tree, with no failures.
 Against the nearest full main run, it dropped no node.
 
-To refresh the timings from a green gate's `backend-test-report` artifact:
-
-```bash
-python backend/scripts/ci_shards.py durations --junit junit-backend.xml > backend/tests/ci_shard_durations.json
-python backend/scripts/ci_shards.py plan --shards 4
-```
+To refresh the timings, follow **Refreshing the times** above. A gate's merged
+`backend-test-report` (`junit-backend.xml`) can stand in for the shard
+reports, but `durations` leaves out the live-only files (they have no test
+cases there), so add them at 0 before writing the file.
 
 A test that only fails under sharding depends on another file's leftover
 state. Fix it with fixtures that seed what it needs, and never add it to the

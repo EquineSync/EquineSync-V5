@@ -31,7 +31,7 @@ Adding a provider to this list is a founder decision; adding an integration to t
 | Record class | Retained | Then |
 | --- | --- | --- |
 | Active customer records (accounts, horses, care, tasks, messages, documents, media) | while the account is active | the deletion path below when the account closes |
-| Deleted-user export window | 30 days after deletion is requested | the member may export their records (manifest, Excel, PDF; `docs/REPORT_EXPORTS.md`) during the window |
+| Deleted-user private-draft export | 30 days after closure, if the account closes within 30 days of preparing the export (otherwise 30 days after preparing it) | only the frozen private drafts the member prepared before closing, read with their recovery code (`core/recovery_custody_operations.py`), and only where input recovery is switched on (`INPUT_RECOVERY_ENABLED`). Account records are not exported after deletion: the member downloads them first from Settings, Your data, and afterwards emails support (founder 31-2, 14 Nov 2026, replacing FD-2026-09-09-20's 30-day export window) |
 | Soft-delete recovery | 30 days | a soft-deleted record (`archived_at`, `deleted_at`) can be restored by an admin during the window; after it, it enters irreversible deletion |
 | Routine backups | 30 days, unless the provider's default is longer (Atlas continuous backup and snapshots follow the cluster's policy) | rotated by the provider |
 | Legal and audit records (audit log, billing ledgers, `billing_actions`, `provider_billing_actions`, consent and attestation records, signed documents, KYC reviews) | 7 years | irreversible deletion, unless a legal hold applies |
@@ -43,7 +43,7 @@ Adding a provider to this list is a founder decision; adding an integration to t
 | Service level | Target | How it is met |
 | --- | --- | --- |
 | Account deletion request acknowledged | within 5 business days | support runbook; the request is logged in the audit trail |
-| Export available to the member | within the 30-day export window, on request | the export surfaces in `docs/REPORT_EXPORTS.md`; a full-account export is a support action until a self-serve surface ships |
+| Export available to the member | while the account is open, at once | Settings, Your data (`GET /account/export`) downloads the member's own records; after deletion, the member emails support (founder 31-2) |
 | Soft-delete recovery | any time within 30 days of deletion | admin restore |
 | Irreversible deletion complete | within 90 days of the request (legal hold excepted) | database rows removed; R2 objects deleted by key; the deletion recorded in the audit log without the deleted content |
 | Legal hold | applied on written notice; suspends deletion for the named records | recorded in the audit log with the hold reference; lifted only by the founder |

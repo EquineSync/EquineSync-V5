@@ -8,9 +8,11 @@ import {
 import { Field, Select } from "./FormPrimitives";
 import { UsageMeter } from "../UsageMeter";
 import PrivacyNudge from "../PrivacyNudge";
+import { inviteLimitWords, sendAgainNote, useRecheckAt } from "../../lib/sendAgainAfter";
 import { CsvImportPanel } from "./RecordsStep";
 import useOperationalRecovery from "../../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
+import { useReloadAfterSend } from "../../lib/inviteSends";
 
 const ROLE_OPTIONS = [
   { v: "barn_manager",    l: "Barn Manager" },
@@ -24,7 +26,9 @@ const ROLE_OPTIONS = [
   { v: "admin",           l: "Barn Admin" },
 ];
 
-const deliveryDescription = status => status === "sent" ? "Email provider accepted the send; recipient receipt is not confirmed."
+// "saved": with C47's minor sender policy on, every invitation that did not fail reads the same (core/invite_holds).
+const deliveryDescription = status => status === "saved" ? "Invitation saved."
+  : status === "sent" ? "Email provider accepted the send; recipient receipt is not confirmed."
   : status === "error" || status === "failed" ? "Email sending failed. Review the invitation before using Resend."
     : status === "dev_logged" || status === "sandbox" ? "Email was not sent. Use Resend to request delivery or obtain an available private link."
       : status === "queued" ? "Email sending is queued." : "Email delivery is not confirmed.";
@@ -45,19 +49,25 @@ const StaffStep = ({ onAnyChange }) => {
     onSuccess: async (result) => {
       setLastDevLink(null);
       const status = result.mail_status;
-      const message = `Invitation recorded. ${deliveryDescription(status)}`;
+      const message = status === "saved" ? "Invitation saved." : `Invitation recorded. ${deliveryDescription(status)}`;
       if (["failed", "error", "dev_logged", "sandbox"].includes(status)) editor.setError(message); else toast.success(message);
       await Promise.all([loadRef.current?.(), usageRef.current?.()]);
+      reloadAfterSend();   // a send settles after the answer (C47): the list then shows a real failure
     },
   });
   const { capture, requestConfig } = editor;
+  useRecheckAt(invites.map(iv => (iv.status === "pending" ? iv.mail_available_at : null)));
+  const listRead = useRef(0);   // only the newest read of the list is shown (a slower, older one never brings a row back)
   const load = useCallback(async () => {
     const current = capture();
-    try { const r = await api.get("/invites", requestConfig); if (current()) { setInvites(r.data); setLoaded(true); } }
-    catch { if (current()) { setLoaded(false); editor.setError("Invitations could not be loaded. Reopen this step to refresh the list."); } }
+    const read = ++listRead.current;
+    const newest = () => current() && read === listRead.current;
+    try { const r = await api.get("/invites", requestConfig); if (newest()) { setInvites(r.data); setLoaded(true); } }
+    catch { if (newest()) { setLoaded(false); editor.setError("Invitations could not be loaded. Reopen this step to refresh the list."); } }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [capture, requestConfig]);
   loadRef.current = load;
+  const reloadAfterSend = useReloadAfterSend(load);
   const loadUsage = useCallback(async () => {
     const current = capture();
     try { const r = await api.get("/billing/usage", requestConfig); if (current()) setUsage(r.data && !Array.isArray(r.data) ? r.data : null); }
@@ -79,7 +89,8 @@ const StaffStep = ({ onAnyChange }) => {
       toast.message(deliveryDescription(r.data.sends?.[r.data.sends.length - 1]?.status));
       setLastDevLink(r.data.dev_accept_url ? { url: r.data.dev_accept_url, email: r.data.email } : null);
       await load();
-    } catch { if (current()) editor.setError("Reminder delivery could not be confirmed. Check the recipient before manually trying again."); }
+      reloadAfterSend();
+    } catch (err) { if (current()) editor.setError(inviteLimitWords(err) || "Reminder delivery could not be confirmed. Check the recipient before manually trying again."); }
     finally { if (current()) actionGate.current = false; }
   };
   const revoke = async (id) => {
@@ -163,6 +174,7 @@ const StaffStep = ({ onAnyChange }) => {
       <div className="space-y-2">
         {loaded && invites.length === 0 && <div className="text-equine-inkMuted text-sm py-3">No invitations yet.</div>}
         {invites.map((iv) => {
+          const later = iv.status === "pending" ? sendAgainNote(iv.mail_available_at) : null;
           const tone = iv.status === "accepted" ? "success"
             : iv.status === "revoked" || iv.status === "expired" ? "neutral"
             : "info";
@@ -174,12 +186,13 @@ const StaffStep = ({ onAnyChange }) => {
                   {iv.role.replace("_", " ")} · {iv.email}
                 </div>
                 <div className="text-xs text-equine-inkMuted mt-1">{deliveryDescription(iv.sends?.[iv.sends.length - 1]?.status)}</div>
+                {later && <div className="text-xs text-equine-inkMuted mt-1" data-testid={`invite-send-again-after-${iv.id}`}>{later}</div>}
               </div>
               <StatusPill tone={tone}>{iv.status}</StatusPill>
               {iv.status === "pending" && (
                 <>
-                  <button disabled={editor.disabled} onClick={() => resend(iv.id)} data-testid={`invite-resend-${iv.id}`}
-                          className="text-equine-inkMuted hover:text-equine-ink p-1.5" title="Resend">
+                  <button disabled={editor.disabled || Boolean(later)} onClick={() => resend(iv.id)} data-testid={`invite-resend-${iv.id}`}
+                          className="text-equine-inkMuted hover:text-equine-ink p-1.5" title={later || "Resend"}>
                     <Send className="w-4 h-4" />
                   </button>
                   <button disabled={editor.disabled} onClick={() => revoke(iv.id)} data-testid={`invite-revoke-${iv.id}`}

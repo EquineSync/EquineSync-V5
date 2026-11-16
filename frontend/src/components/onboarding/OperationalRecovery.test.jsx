@@ -182,3 +182,20 @@ test("deleting a saved equipment item names the version the list showed", async 
   const [url, config] = api.delete.mock.calls[0]; expect(url).toBe("/feature-modules/equipment/records/eq1"); expect(config.headers["If-Match"]).toBe("v-eq1");
   window.confirm.mockRestore();
 });
+
+// Reliability R1 (13 Nov 2026, the limiter's review): the Team step's own resend words the daily invitation limit
+// with the time sending can start again, instead of "delivery could not be confirmed".
+test("a resend refused by the invitation mail limit says when sending can start again", async () => {
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation(path => path === "/invites"
+    ? Promise.resolve({ data: [{ id: "iv1", email: "a@example.com", role: "groom", status: "pending", sends: [] }] })
+    : base(path));
+  api.post.mockRejectedValue({ response: { status: 429, headers: { "retry-after": "3600" }, data: { detail: {
+    code: "invitation_mail_limit", scope: "barn", retry_after_seconds: 3600,
+    message: "Your barn has sent 100 invitation emails in the last 24 hours. You can send more later." } } } });
+  jest.spyOn(window, "confirm").mockReturnValue(true);
+  render(<MemoryRouter><StaffStep onAnyChange={jest.fn()} /></MemoryRouter>);
+  fireEvent.click(await screen.findByTestId("invite-resend-iv1"));
+  expect(await screen.findByText(/^Your barn has sent 100 invitation emails in the last 24 hours\. You can send more after .+\.$/)).toBeInTheDocument();
+  expect(screen.queryByText(/could not be confirmed/)).not.toBeInTheDocument();
+});

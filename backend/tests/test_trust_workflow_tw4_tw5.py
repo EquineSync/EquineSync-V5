@@ -53,6 +53,12 @@ def test_tw4_tw5_gate_doc_declares_scope_and_boundaries():
         "No SMS, push, email, or broad external messaging delivery expansion",
         "No AI live mutation",
         "No multi-facility switching",
+        # Switching between barns went live on 6 Oct 2026 (promotion 64). The gate document keeps its approved
+        # line and records, beside it and dated, that it has been built since.
+        'Built since: the founder approved one sign-in across several barns on 2026-10-05 (FD-2026-10-05-50: '
+        '"Build for sign across multiple barns approved"',
+        "it went live in promotion 64 on 2026-10-06",
+        "Note added 2026-11-15.",
     ]:
         assert phrase in text
 
@@ -100,7 +106,7 @@ def test_operational_proof_source_declares_boundaries_and_readiness_statuses():
         "export const FACILITY_READINESS_AREAS = [",
         "export const readinessStatusFor",
         "No Unsafe Impersonation",
-        "Provider access and data export are not available yet. Card payments start once your barn connects its payment provider; signing documents in EquineSync is not switched on yet.",
+        "Provider access is not available yet. Card payments start once your barn connects its payment provider; signing documents in EquineSync is not switched on yet.",
         "provider_required",
         "gated",
         "planned",

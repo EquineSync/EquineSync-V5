@@ -46,9 +46,9 @@ NOTICE = ("This summary only restates your horse's records. It does not interpre
 
 
 async def _owner_plan(db, user):
-    from core.entitlements import is_entitlement_active_status, normalize_plan_code
+    from core.entitlements import is_entitlement_active_status, is_user_row_status_active, normalize_plan_code
     plan = normalize_plan_code(user.get("subscription_plan_code") or user.get("membership_tier"))
-    if plan in OWNER_TIERS and is_entitlement_active_status(user.get("subscription_status")):
+    if plan in OWNER_TIERS and is_user_row_status_active(user.get("subscription_status")):
         return plan
     rows = await db.subscriptions.find({"owner_user_id": user.get("id"), "plan_tier_code": {"$in": sorted(OWNER_TIERS)}},
                                        {"_id": 0}).to_list(20)

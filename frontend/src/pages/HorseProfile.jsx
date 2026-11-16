@@ -5,7 +5,7 @@ import { TrainerTackCard } from "../components/TackRecommendationsCard";
 import { StaffSuppliesCard } from "../components/RecurringSuppliesCard";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { ArrivalEntryLink } from "./HorseStays";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useParams, useSearchParams, Link } from "react-router-dom";
 import { api, fmtDate, money, activeBarn } from "../lib/api";
 import { Card, StatusPill } from "../components/Primitives";
@@ -32,6 +32,7 @@ import HorseHelp from "../components/HorseHelp";
 import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
+import MedicationOrderEntry from "../components/MedicationOrderEntry";
 
 const TAB_SLUGS = { "Care Ledger": "care", "Leasee access": "leasee", "Ledger access": "ledger" };
 const tabSlug = (t) => TAB_SLUGS[t] || t.toLowerCase();
@@ -89,6 +90,20 @@ function HorseProfileBody({id,user}) {
   }, [query, user?.role]);
   // A link to the trainer's Identity tab can arrive before the server has said it's there; a tab already chosen stays.
   useEffect(() => { if (trainerAsks && query.get("tab") === "identity") setTab("Identity"); }, [trainerAsks, query]);
+  // The tab strip scrolls sideways when the tabs don't fit. Bring the chosen tab into it by moving the strip alone:
+  // scrollIntoView would also pull the page down to the strip whenever a link opens a tab.
+  // A layout effect, so the strip has already moved when the chosen tab is drawn.
+  const tabStrip = useRef(null);
+  const chosenTab = useRef(null);
+  const stripShown = Boolean(horse);
+  useLayoutEffect(() => {
+    const strip = tabStrip.current, chosen = chosenTab.current;
+    if (!strip || !chosen) return;
+    const s = strip.getBoundingClientRect(), c = chosen.getBoundingClientRect();
+    // 32px clears the edge fades a narrow screen draws over the ends of the strip.
+    if (c.left < s.left) strip.scrollLeft -= s.left - c.left + 32;
+    else if (c.right > s.right) strip.scrollLeft += c.right - s.right + 32;
+  }, [tab, stripShown, TABS.length]);
   // The two identity panels hold the profile version they read: a save in one re-reads the other.
   const [identityRead, setIdentityRead] = useState(0);
   const identityChanged = () => { setIdentityRead((n) => n + 1); return reloadHorse(); };
@@ -173,16 +188,19 @@ function HorseProfileBody({id,user}) {
 
       {horse.id === id && <div className="mb-6"><LifeEventsPanel horseId={id} /></div>}
 
-      {/* Tabs — horizontally scrollable on mobile; ≥44px hit targets */}
+      {/* Tabs — the strip scrolls sideways at any width where the tabs don't fit; ≥44px hit targets.
+          shrink-0 keeps each tab as wide as its label: tap-44 sets a min-width, which replaces the flex default
+          and would let a full strip squeeze the tabs to 44px and print their labels over each other. */}
       <div className="relative mb-6">
-        <Card hover={false} className="!p-2 overflow-x-auto scrollbar-luxe">
-          <div className="flex gap-1">
+        <Card ref={tabStrip} hover={false} className="!p-2 overflow-x-auto scrollbar-luxe" data-testid="horse-tab-strip">
+          <div className="flex gap-1 w-max">
             {TABS.map((t) => (
               <button
                 key={t}
+                ref={tab === t ? chosenTab : undefined}
                 onClick={() => chooseTab(t)}
                 data-testid={`tab-${t.toLowerCase()}`}
-                className={`px-4 py-3 rounded-lg text-[13px] tracking-wide transition-all tap-44 whitespace-nowrap ${tab === t ? "bg-equine-steel/30 text-equine-ivory border border-equine-steel/40" : "text-equine-inkMuted hover:bg-equine-soft hover:text-equine-ivory"}`}
+                className={`shrink-0 px-4 py-3 rounded-lg text-[13px] tracking-wide transition-all tap-44 whitespace-nowrap ${tab === t ? "bg-equine-steel/30 text-equine-ivory border border-equine-steel/40" : "text-equine-inkMuted hover:bg-equine-soft hover:text-equine-ivory"}`}
               >{t}</button>
             ))}
           </div>
@@ -214,6 +232,9 @@ function HorseProfileBody({id,user}) {
           </Card>
         </div>
       )}
+      {/* C54 quick entry: offered only where the server says this person may order for this horse. */}
+      {tab === "Medications" && <MedicationOrderEntry key={id} horseId={horse.id || id} requestConfig={requestConfig}
+        onCreated={(order) => setMeds((m) => [order, ...(m || [])])} />}
       {tab === "Medications" && <List items={meds} failed={failedLists.meds} onRetry={retry} render={(m) => <Row title={m.name} sub={[m.dosage, m.frequency, m.route].filter(Boolean).join(" · ")} right={m.prescribing_vet} />} />}
       {tab === "Care Ledger" && <Card><CareLedgerTab key={id} horseId={id} /></Card>}
       {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} /></Card>}

@@ -57,7 +57,8 @@ def test_register_carries_the_decided_retention_table_and_slas():
     text = _read(REGISTER)
     for needle in (
         "| Active customer records", "while the account is active",
-        "| Deleted-user export window | 30 days",
+        "| Deleted-user private-draft export | 30 days after closure",
+        "Account records are not exported after deletion",
         "| Soft-delete recovery | 30 days",
         "| Routine backups | 30 days, unless the provider's default is longer",
         "| Legal and audit records", "| 7 years |",
@@ -68,6 +69,8 @@ def test_register_carries_the_decided_retention_table_and_slas():
         "Provider offboarding |",
     ):
         assert needle in text, needle
+    # Founder 31-2 (14 Nov 2026): no export of account records after deletion; only frozen private drafts by code.
+    assert "Deleted-user export window" not in text and "within the 30-day export window" not in text
     # Honest about what is built: the retention job exists and is dry run
     # until the founder flips RETENTION_JOB_APPLY (docs/DATA_RETENTION_JOB.md).
     assert "No automated deletion or archival job exists yet" not in text

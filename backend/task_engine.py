@@ -860,7 +860,7 @@ class TaskEngine:
     async def complete_task(self, task_id: str, body: CompleteBody, user: dict,
                             tenant_id: str = DEFAULT_TENANT_ID, *, turnout_review=None,
                             server_minted_key: bool = False) -> dict:
-        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": resolve_barn_id(user)}, {"category": 1, "linked_horse_ids": 1, "window_start": 1, "scheduled_at": 1})
+        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": resolve_barn_id(user)}, {"category": 1, "linked_horse_ids": 1, "window_start": 1, "scheduled_at": 1, "id": 1, "template_id": 1})
         from core import care_instruction_reviews  # FF-08-R005 / C65: an unreviewed urgent change holds "done"
         if category_row and care_instruction_reviews.enabled() and not await self.db.task_completions.find_one(
                 {"task_id": task_id, "tenant_id": tenant_id, "client_completion_id": body.client_completion_id}, {"_id": 1}):
@@ -1313,6 +1313,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         items = await recovery_turnout.decorate(db, {**user, "barn_id": barn_id}, items)
         from core import care_rehab_limits  # FF-10-R007: the limits in force, read now
         items = await care_rehab_limits.decorate(db, user, barn_id, items)
+        from core import care_dose_outcomes  # C58: the word a recorded dose was given (switch on only)
+        items = await care_dose_outcomes.decorate_tasks(db, items)
         return {"items": items, "total": len(items)}
 
     @router.get("/tasks/{task_id}/completion-receipts/{completion_id}")
@@ -1346,6 +1348,15 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         for t in rows:
             t["status"] = engine._derive_status(t, now)
         return {"items": rows}
+
+    @router.get("/care/dose-outcomes")
+    async def dose_outcomes(user=Depends(get_current_user)):
+        """FF-10-R003 / C58: the dose words and what each asks for, where CARE_DOSE_OUTCOMES_ENABLED is on (404 off)."""
+        barn_scope.require_barn_staff(user)
+        from core import care_dose_outcomes
+        if not care_dose_outcomes.enabled():
+            raise HTTPException(404, "Not found")
+        return care_dose_outcomes.rules()
 
     @router.get("/tasks/today")
     async def today_view(user=Depends(get_current_user),
@@ -1703,6 +1714,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         reading = FILTERED_READ_LIMIT if span else cap
         items = await db.task_events.find(q, {"_id": 0}).sort([("occurred_at", -1), ("id", -1)]).to_list(reading)
         unread = bool(span) and len(items) == reading
+        from core import care_dose_outcomes  # C58: a dose's event says its word (switch on only)
+        care_dose_outcomes.decorate_events(items)
         # Founder C82: identity, passport and lifecycle events join the history, for staff and the owner side. Staff
         # get the reason; a lessee or a rider on the curated view does not get these (core/horse_history).
         from core import horse_history

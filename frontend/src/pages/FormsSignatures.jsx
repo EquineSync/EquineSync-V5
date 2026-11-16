@@ -5,6 +5,7 @@ import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import AgreementTextCard from "../components/AgreementTextCard";
+import DocuSignSendAction, { SENDABLE_MODES, canSend, copiesNotSent } from "../components/DocuSignSendAction";
 
 const STATUSES = ["draft", "sent", "signed", "expired"];
 const STATUS_TONE = { draft: "neutral", sent: "warning", signed: "success", expired: "critical" };
@@ -29,6 +30,8 @@ export default function FormsSignatures() {
   const shownTemplates = useRef(new Set());
   const [allRequests, setAllRequests] = useState(false);
   const [requests, setRequests] = useState([]);
+  // FF-30-R004 (COMMS_FEATURES=owner_document_contexts): a request can say why it's asked for and when it's due.
+  const [contextsOn, setContextsOn] = useState(false);
   const [listsFailed, setListsFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -37,20 +40,32 @@ export default function FormsSignatures() {
   const [requestOpen, setRequestOpen] = useState(false);
   const [savingId, setSavingId] = useState(null);
   const [providerReadiness, setProviderReadiness] = useState(null);
+  // FF-30-R006: null while sending for signature is switched off here (the route answers 404).
+  const [sendMode, setSendMode] = useState(null);
+  const sendingOn = Boolean(sendMode && SENDABLE_MODES.includes(sendMode.mode));
+  // Counts successful loads of the request list: a send action that just sent stays gone until the next one.
+  const [listVersion, setListVersion] = useState(0);
 
+  // Only the latest load is applied: an earlier one that finishes later (it started before a send) never puts older
+  // rows back, or moves listVersion on with them.
+  const latestLoad = useRef(0);
   const loadDocumentWorkflow = useCallback(async () => {
+    const mine = ++latestLoad.current;
     try {
       const [typesRes, templatesRes, requestsRes] = await Promise.all([
         api.get("/document-signatures/document-types"),
         api.get("/document-signatures/templates"),
         api.get("/document-signatures/requests"),
       ]);
+      if (mine !== latestLoad.current) return;
       setDocumentTypes(typesRes.data.document_types || {});
       setTemplates(templatesRes.data.templates || []);
       setRequests(requestsRes.data.requests || []);
+      setContextsOn(requestsRes.data.owner_contexts_enabled === true);
+      setListVersion((version) => version + 1);
       setListsFailed(false);
     } catch {
-      setListsFailed(true);
+      if (mine === latestLoad.current) setListsFailed(true);
     }
   }, []);
 
@@ -76,6 +91,9 @@ export default function FormsSignatures() {
     api.get("/document-signatures/providers")
       .then((r) => setProviderReadiness(r.data))
       .catch(() => setProviderReadiness(null));
+    api.get("/document-signatures/docusign-send/mode")
+      .then((r) => setSendMode(r.data))
+      .catch(() => setSendMode(null));
   }, []);
 
   const stats = useMemo(() => Object.fromEntries(STATUSES.map((status) => [
@@ -102,6 +120,15 @@ export default function FormsSignatures() {
     }
   };
 
+  const afterSend = async (requestId) => {
+    await loadDocumentWorkflow();
+    // The send's panel goes away, so focus is on the page, or still on (or inside) the request's row. Unless the
+    // person has moved somewhere else meanwhile, bring it to the row.
+    const row = document.getElementById(`document-request-${requestId}`);
+    const active = document.activeElement;
+    if (row && (!active || active === document.body || !active.isConnected || row.contains(active))) row.focus();
+  };
+
   const archiveRecord = async (record) => {
     try {
       await api.delete(`/feature-modules/forms-signatures/records/${record.id}`);
@@ -117,7 +144,9 @@ export default function FormsSignatures() {
       <PageHeader
         eyebrow="Communication"
         title="Forms & Signatures"
-        subtitle="Track local acknowledgement records, recipients, signature-provider readiness, and status without claiming live legal delivery."
+        subtitle={sendingOn
+          ? "Track local acknowledgement records, recipients, signature-provider readiness, and status, and send agreements for signature through DocuSign."
+          : "Track local acknowledgement records, recipients, signature-provider readiness, and status without claiming live legal delivery."}
         action={
           <div className="flex items-center gap-3">
             <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="forms-refresh">
@@ -155,7 +184,11 @@ export default function FormsSignatures() {
             <div>
               <div className="label-eyebrow-muted mb-1">Local template registry</div>
               <div className="font-display text-2xl text-equine-ink">Document templates</div>
-              <div className="text-[12.5px] text-equine-inkMuted mt-1">Local setup only. Provider template IDs may be stored, but no envelope is sent.</div>
+              <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                {sendingOn
+                  ? "A template's stored agreement text is what a request sends for signature. Provider template IDs are kept as a reference only."
+                  : "Local setup only. Provider template IDs may be stored, but no envelope is sent."}
+              </div>
             </div>
             <button onClick={() => setTemplateOpen(true)} className="btn-secondary inline-flex items-center gap-2" data-testid="document-template-add">
               <Plus className="w-4 h-4" /> Template
@@ -189,7 +222,14 @@ export default function FormsSignatures() {
             <div>
               <div className="label-eyebrow-muted mb-1">Soft-warning request tracking</div>
               <div className="font-display text-2xl text-equine-ink">Document requests</div>
-              <div className="text-[12.5px] text-equine-inkMuted mt-1">Creates local requests and signer-role requirements only. No signing link is generated.</div>
+              <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                {sendingOn
+                  ? "Creates requests and signer-role requirements. An agreement can then be sent for signature: DocuSign emails each signer their own link to sign, and EquineSync never creates one."
+                  : "Creates local requests and signer-role requirements only. No signing link is generated."}
+              </div>
+              {sendMode && !sendingOn && (
+                <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="docusign-send-unavailable">Sending for signature isn't set up here yet.</div>
+              )}
             </div>
             <button onClick={() => setRequestOpen(true)} disabled={templates.length === 0} className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" data-testid="document-request-add">
               <Plus className="w-4 h-4" /> Request
@@ -200,16 +240,27 @@ export default function FormsSignatures() {
           ) : (
             <div className="space-y-3">
               {(allRequests ? requests : requests.slice(0, 5)).map((request) => (
-                <div key={request.id} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-3">
+                <div key={request.id} id={`document-request-${request.id}`} tabIndex={-1} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="font-medium text-equine-ink truncate">{request.display_name}</div>
                       <div className="text-[12px] text-equine-inkMuted truncate">
                         {request.minor_status || "unknown"} · {request.required_signer_count || 0} required signer(s)
                       </div>
+                      {request.purpose && <div className="text-[12px] text-equine-ink break-words">Purpose: {request.purpose}</div>}
+                      {request.due_at && <div className="text-[12px] text-equine-inkMuted">Due {fmtDate(request.due_at)}</div>}
                     </div>
                     <StatusPill tone="warning">{request.status}</StatusPill>
                   </div>
+                  {canSend(request, sendMode) && (
+                    <DocuSignSendAction request={request} mode={sendMode.mode} onSent={afterSend} listVersion={listVersion} />
+                  )}
+                  {copiesNotSent(request) > 0 && (
+                    <div role="status" className="mt-2 text-[12.5px] text-equine-clay">
+                      {`Sent to ${request.guardian_copies.sent} guardian${request.guardian_copies.sent === 1 ? "" : "s"}. `
+                        + `${copiesNotSent(request)} guardian${copiesNotSent(request) === 1 ? "'s copy" : "s' copies"} couldn't be sent.`}
+                    </div>
+                  )}
                 </div>
               ))}
               {requests.length > 5 && !allRequests && (
@@ -325,12 +376,18 @@ export default function FormsSignatures() {
           { key: "guardian_user_ids", label: "Guardian user IDs", placeholder: "Comma-separated, if required", full: true },
           { key: "facility_countersigner_user_id", label: "Facility countersigner", placeholder: "Optional user ID", full: true },
           { key: "expires_at", label: "Expires at", type: "date" },
+          ...(contextsOn ? [
+            { key: "purpose", label: "Purpose (shown to the signer)", placeholder: "Why the barn needs this, 200 characters at most", full: true },
+            { key: "due_at", label: "Due by (not the expiry)", type: "date" },
+          ] : []),
           { key: "note", label: "Private note present", rows: 2, full: true },
         ]}
         endpoint="/document-signatures/requests"
         initialValues={{ minor_status: "unknown" }}
-        transform={(form) => ({
+        transform={({ purpose, due_at, ...form }) => ({
           ...form,
+          // A purpose or due date restored from a draft is sent only while the form shows those fields.
+          ...(contextsOn ? { purpose, due_at } : {}),
           guardian_user_ids: String(form.guardian_user_ids || "")
             .split(",")
             .map((item) => item.trim())

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone, timedelta
 import math
-from typing import Optional
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, Response
 
 from core import barn_scope, billing_access, invoice_aging
@@ -105,6 +105,24 @@ async def _billing_summary(db, barn_id, *, as_of=None, now=None):
     }
 
 
+_NOT_AUTHORIZED_BILLING = {"status": "not_authorized", "currency": "USD", "outstanding_cents": 0,
+                           "outstanding_invoice_count": 0, "overdue_cents": 0, "overdue_invoice_count": 0,
+                           "review_required_count": 0}
+
+
+async def _withheld_summary(db, barn_id: str, visibility: Dict[str, Any]) -> Dict[str, Any]:
+    """The summary for a role outside the barn's staff: every key kept, every barn-wide figure null except the horse
+    count when the policy shares it. Nothing else is read. Billing reads not authorized, as before."""
+    total = await db.horses.count_documents({"barn_id": barn_id}) if visibility.get("total_horses") else None
+    return {
+        "total_horses": total, "feed_pending": None, "feed_today_total": None, "meds_due": None, "meds_missed": None,
+        "stall_rest": None, "active_injuries": None, "billing_summary": dict(_NOT_AUTHORIZED_BILLING),
+        "overdue_invoices": 0, "overdue_amount": 0.0, "pending_service_requests": None, "open_incidents": None,
+        "lessons_today": None, "avg_wellness": None, "wellness_summary": None, "visibility": visibility,
+        "_source": "engine",
+    }
+
+
 def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
     router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -118,6 +136,16 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         today_start_iso = today_start.isoformat()
         today_end_iso = today_end.isoformat()
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
+        # The lead's ruling (14 Nov 2026): the summary follows the barn's visibility policy, decided by the pulse's own
+        # rule, by the person's role in this barn. The barn's staff read it as before; an owner-safe role (horse owner,
+        # parent, rider) reads the horse count only when the policy shares it, and any other role nothing barn-wide.
+        # There is no platform exception (the lead, on #1540): a platform account reads as its role here, and an assist
+        # read of a barn has its own route, with a stated reason and an audit entry (core/platform_assist).
+        # A withheld figure is null, not a zero; a screen whose role is out of date may still show it as 0.
+        from routes import pulse
+        visibility = await pulse.summary_visibility(db, barn_id, user.get("role"))
+        if visibility["scope"] != "staff":
+            return await _withheld_summary(db, barn_id, visibility)
 
         total_horses = await db.horses.count_documents({"barn_id": barn_id})
         from core.horse_scope import fence_clause   # FD-27: a horse whose owner removed the reader is not counted
@@ -133,11 +161,17 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         med_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "medication",
                  "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}}
         meds_due = await db.tasks.count_documents({**med_q, "status": {"$nin": ["completed", "skipped", "cancelled"]}})
-        meds_missed = await db.task_completions.count_documents({
+        # Doses refused or not given that were recorded today, whatever day they were scheduled (an evening dose may
+        # be recorded after midnight); only medication counts (it counted every category's refusals and skips).
+        missed_rows = await db.task_completions.find({
             "tenant_id": tenant_id, "barn_id": barn_id, "voided": {"$ne": True},
             "outcome": {"$in": ["refused", "skipped"]},
             "completed_at": {"$gte": today_start_iso, "$lt": today_end_iso},
-        })
+        }, {"_id": 0, "task_id": 1}).to_list(5000)
+        missed_ids = sorted({r["task_id"] for r in missed_rows if isinstance(r.get("task_id"), str)})
+        meds_missed = await db.tasks.count_documents({
+            "tenant_id": tenant_id, "barn_id": barn_id, "category": "medication", "id": {"$in": missed_ids},
+        }) if missed_ids else 0
 
         pending_sr = await db.service_requests.count_documents({"barn_id": barn_id, "status": "pending"})
         open_incidents = await db.incidents.count_documents({"barn_id": barn_id, "status": {"$ne": "closed"}})
@@ -176,6 +210,7 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
             "lessons_today": lessons_today,
             "avg_wellness": avg_wellness,
             "wellness_summary": wellness_summary,
+            "visibility": visibility,
             "_source": "engine",
         }
 

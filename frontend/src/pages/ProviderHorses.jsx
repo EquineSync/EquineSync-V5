@@ -5,6 +5,7 @@ import { Card, PageHeader } from "../components/Primitives";
 import { useAuth } from "../context/AuthContext";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import ProviderPredecessorRecords from "../components/ProviderPredecessorRecords";
+import { MyLedgerAccessCard } from "../components/HorseLedgerAccessPanel";
 
 // FF-46-R009 part C: where a handover's acceptance notice lands the successor (core/provider_succession.py links
 // here). It lists the horses shared with this provider and, on any an owner has handed over to them, offers the previous
@@ -84,6 +85,8 @@ function ProviderHorsesWorkspace() {
           ? "Horses shared with you. When an owner accepts a handover of their horse's care to you, you can open the previous provider's records on that horse here, labelled as theirs."
           : "Horses shared with you."}
       />
+      {/* Providers 5b: access an owner shared through the ledger, and asking for more time on it (nothing when none). */}
+      <MyLedgerAccessCard askForTime className="equine-card p-6 mb-6" />
       {error ? (
         <Card hover={false}>
           <div className="py-10 text-center">

@@ -205,3 +205,37 @@ test.each([["trainer", true], ["groom", true], ["trainer", false], ["groom", und
   expect(routes.includes("/purchase-orders")).toBe(held === true);
 });
 
+
+// 13 Nov 2026: whoever can hold a plan of their own reaches it from the menu (Membership). A minor never does, and a
+// rider whose age is not on record is not read as an adult for it (lib/billingAccess.riderAgeUnknown).
+const membership = (user) => getRoleNavigation(user).flatMap((g) => g.items).filter((i) => i.to === "/billing/subscription");
+
+test.each(["trainer", "service_provider", "veterinarian", "farrier"])("an adult %s reaches Membership from the menu", (role) => {
+  expect(membership({ role, minor_status: "adult" })).toEqual([expect.objectContaining({ label: "Membership" })]);
+  expect(membership({ role })).toHaveLength(1);   // no age fields on these roles reads as adult, as before
+});
+
+test("an adult rider reaches Membership; a minor rider or one with no age on record does not", () => {
+  expect(membership({ role: "rider", minor_status: "adult" })).toHaveLength(1);
+  expect(membership({ role: "rider", birthdate: "1990-05-01" })).toHaveLength(1);
+  expect(membership({ role: "rider" })).toHaveLength(0);
+  expect(membership({ role: "rider", minor_status: "minor_13_to_17" })).toHaveLength(0);
+  expect(membership({ role: "rider", minor_status: "unknown" })).toHaveLength(0);
+});
+
+test.each(["trainer", "service_provider", "horse_owner"])("a minor %s has no Membership link", (role) => {
+  expect(membership({ role, minor_status: "under_13" })).toHaveLength(0);
+});
+
+test.each(["groom", "working_student", "parent"])("%s, who cannot hold a plan of their own, has no Membership link", (role) => {
+  expect(membership({ role, minor_status: "adult" })).toHaveLength(0);
+});
+
+test("a rider with no age on record loses only the Membership link, not the menu entries added for them", () => {
+  const purchaser = { role: "rider", purchase_orders: true };            // named as a purchaser at this barn
+  const paths = (user) => getRoleNavigation(user).flatMap((g) => g.items).map((i) => i.to);
+  expect(paths(purchaser)).toContain("/purchase-orders");
+  expect(paths(purchaser)).not.toContain("/billing/subscription");
+  const withAge = paths({ ...purchaser, minor_status: "adult" });
+  expect(withAge.filter((to) => to !== "/billing/subscription")).toEqual(paths(purchaser));
+});

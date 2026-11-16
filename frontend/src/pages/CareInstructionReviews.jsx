@@ -84,6 +84,14 @@ function ChangeList({ changes }) {
   );
 }
 
+// The approved words for a review item on a merged profile; urgency is said in words, not by colour alone.
+export const MERGED_LINE = "This profile was merged into another horse, and its care instructions changed. That change still applies to the work you have from it.";
+export const MERGED_URGENT = "Review it before you mark that work done.";
+// A merged profile with an urgent change and no work of theirs from it (no moved tasks): held through the whole-stay
+// rule, or an open urgent need there while merge moves are off. Never "the work you have from it" (the lead's words,
+// 15 Nov 2026).
+export const MERGED_NO_WORK = "This horse has an urgent change you haven't reviewed. Review it before you mark any work on this horse done.";
+
 function ReviewCard({ item, lead, onDone }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState(null);
@@ -100,6 +108,9 @@ function ReviewCard({ item, lead, onDone }) {
         onDone(code === "instruction_version_superseded"
           ? `${item.horse_name || "This horse"}'s instructions changed again. Review the newest version.`
           : `There is no review waiting for you on ${item.horse_name || "this horse"} now.`);
+      } else if (code === "horse_merged") {
+        // FF-06-R005: the profile was merged and there is nothing left to review here; the server names where it went.
+        onDone(errorText(e, `${item.horse_name || "This horse"} was merged into another horse; there is nothing to review here.`));
       } else {
         setNote(errorText(e, "Your review could not be saved. Try again."));
       }
@@ -108,16 +119,29 @@ function ReviewCard({ item, lead, onDone }) {
     }
   };
   const horseLink = `/horses/${encodeURIComponent(item.horse_id)}?tab=care#care-plan`;
+  // Design B (the lead, 13 Nov 2026): a profile merged into another whose change still applies to work that moved.
+  const merged = Boolean(item.merged_into);
   return (
     <li className={card} data-testid={`instruction-review-${item.horse_id}`}>
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <div className="text-equine-silver font-serif text-lg">{item.horse_name || "Horse"}</div>
+        {merged ? (
+          <span className="text-[12.5px] text-equine-inkMuted" data-testid={`instruction-review-merged-into-${item.horse_id}`}>
+            {item.merged_into.name ? `merged into ${item.merged_into.name}` : "merged into another horse"}
+          </span>
+        ) : null}
         {item.urgent ? (
           <span className="text-[11px] uppercase tracking-[0.16em] text-equine-clay" data-testid={`instruction-review-urgent-${item.horse_id}`}>
-            Urgent: review before marking this horse's tasks done
+            {merged ? "Urgent" : "Urgent: review before marking this horse's tasks done"}
           </span>
         ) : null}
       </div>
+      {merged ? (
+        <p className="text-[13px] text-equine-ink mt-1" data-testid={`instruction-review-merged-${item.horse_id}`}>
+          {item.urgent && !(item.task_ids || []).length ? MERGED_NO_WORK
+            : item.urgent ? `${MERGED_LINE} ${MERGED_URGENT}` : MERGED_LINE}
+        </p>
+      ) : null}
       <p className="text-[12px] text-equine-inkMuted mt-1">
         {(item.changes || []).length > 1
           ? `${item.changes.length} changes since you last reviewed this horse. Version ${item.version} is current.`
