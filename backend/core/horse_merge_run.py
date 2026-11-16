@@ -335,6 +335,13 @@ async def _end_if_doubled(db, run: Dict[str, Any], collection: str, row: Dict[st
         if row.get("status") != "scheduled" or (same_work._parse(row.get("scheduled_at")) or now) <= now:
             return False
         kept_id = ended_templates[row.get("template_id")]
+        # The kept template must still run, written as read so a pause meanwhile conflicts (as the template's own
+        # ending writes it): one paused since leaves this task where it is, for a person (CodeRabbit on #1531).
+        held = await db.task_templates.update_one(
+            {"id": kept_id, "barn_id": run["barn_id"], "active": {"$ne": False}},
+            {"$set": {"merge_double_checked_at": now.isoformat()}}, session=session)
+        if held.matched_count != 1:
+            raise _Stays("the kept horse's own copy changed during the move")
         written = await db.tasks.update_one(
             {"_id": row["_id"], "status": "scheduled"},
             {"$set": {"status": "cancelled", "cancel_reason": same_work.REASON, "duplicate_of": kept_id, "updated_at": now.isoformat()}},
@@ -393,7 +400,11 @@ async def restore_ended(db, merge_id: str) -> Dict[str, int]:
     passed) is skipped, never overwritten. Each journal entry is restored once: a second call does nothing."""
     restored = skipped = 0
     now = _now()
-    for entry in await db[ITEMS].find({"merge_id": merge_id, "state": "ended", "restored_at": None}, {"_id": 0}).to_list(None):
+    # Templates first, and a task made for a template this merge ended reopens only once that template runs again
+    # (CodeRabbit on #1531): the journal's order is not promised.
+    ended_templates = set(await _ended_templates(db, {"merge_id": merge_id}))
+    entries = await db[ITEMS].find({"merge_id": merge_id, "state": "ended", "restored_at": None}, {"_id": 0}).to_list(None)
+    for entry in sorted(entries, key=lambda e: e["collection"] != "task_templates"):
         counts = [0, 0]
 
         async def apply(session, entry=entry, counts=counts):
@@ -419,9 +430,15 @@ async def restore_ended(db, merge_id: str) -> Dict[str, int]:
                     return
                 counts[0] += 1
             else:
-                row = await db.tasks.find_one({"_id": entry["row_id"]}, {"_id": 0, "id": 1}, session=session)
+                row = await db.tasks.find_one({"_id": entry["row_id"]}, {"_id": 0, "id": 1, "template_id": 1}, session=session)
                 before = next((c["before"] for c in entry["changes"] if c["path"] == "status"), "scheduled")
                 tasks = [((row or {}).get("id"), before)]
+                if (row or {}).get("template_id") in ended_templates:   # a late task: only with its template running again
+                    template = await db.task_templates.find_one({"id": row["template_id"], "barn_id": entry["barn_id"]},
+                                                                {"_id": 0, "active": 1, "duplicate_of": 1}, session=session)
+                    if not template or template.get("active") is False or "duplicate_of" in template:
+                        counts[1] += 1
+                        return
             for task_id, before in tasks:
                 row = await db.tasks.find_one({"id": task_id, "status": "cancelled", "cancel_reason": same_work.REASON, **as_left},
                                               {"_id": 1, "scheduled_at": 1}, session=session) if task_id else None
