@@ -506,7 +506,8 @@ def test_a_templates_task_is_never_cancelled_against_a_one_off_task_on_the_kept_
     ("2026-11-02T15:00:00+00:00", "2026-11-16T15:00:00+00:00", "FREQ=WEEKLY", "same"),           # both Mondays
     ("2026-11-02T15:00:00+00:00", "2026-11-03T15:00:00+00:00", "FREQ=DAILY;INTERVAL=2", "differs"),   # other days
     ("2026-11-02T15:00:00+00:00", "2026-11-09T15:00:00+00:00", "FREQ=DAILY", "same"),            # every day either way
-], ids=["weekly_other_weekday", "weekly_same_weekday", "every_other_day_out_of_step", "daily_any_start"])
+    ("2026-12-07T15:00:00+00:00", "2026-11-02T15:00:00+00:00", "FREQ=DAILY", "differs"),         # kept starts later: a gap
+], ids=["weekly_other_weekday", "weekly_same_weekday", "every_other_day_out_of_step", "daily_any_start", "kept_starts_later"])
 def test_a_rule_that_takes_its_day_from_the_start_compares_the_start(client, isolated_app_database, kept_start, dup_start, rrule, verdict):
     db = isolated_app_database
     _seed(db)
