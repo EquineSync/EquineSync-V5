@@ -297,17 +297,19 @@ def test_what_the_gate_covers_is_read_back_with_any_name_it_did_not_recognise(cl
     """A mistyped role name covers nobody and nothing else says so. The keyless readiness probe reports the roles
     covered and every name in the setting that has no plans, so the setting can be read back after a build."""
     _switch(monkeypatch, "barn_owner, trainers; Service-Provider horse_owner")
-    told = {"off": False, "roles": ["barn_owner", "horse_owner"], "unrecognised": ["service_provider", "trainers"]}
+    told = {"off": False, "roles": ["barn_owner", "horse_owner"], "unrecognised": ["service_provider", "trainers"],
+            "unrecognised_not_shown": 0}
     assert gate.snapshot() == told
     assert client.get("/api/health/ready").json()["payment_before_access"] == told
     assert "payment_before_access" not in client.get("/api/health").json()
     _switch(monkeypatch, BOTH)
-    assert gate.snapshot() == {"off": False, "roles": ["barn_owner", "horse_owner", "trainer"], "unrecognised": []}
+    assert gate.snapshot() == {"off": False, "roles": ["barn_owner", "horse_owner", "trainer"], "unrecognised": [],
+                               "unrecognised_not_shown": 0}
     _switch(monkeypatch, None)
-    assert gate.snapshot() == {"off": False, "roles": ["horse_owner"], "unrecognised": []}
+    assert gate.snapshot() == {"off": False, "roles": ["horse_owner"], "unrecognised": [], "unrecognised_not_shown": 0}
     monkeypatch.setenv(gate.ROLES_ENV, "trainer,nobody")
     monkeypatch.setenv(gate.DISABLE_ENV, "1")
-    assert gate.snapshot() == {"off": True, "roles": [], "unrecognised": ["nobody"]}
+    assert gate.snapshot() == {"off": True, "roles": [], "unrecognised": ["nobody"], "unrecognised_not_shown": 0}
 
 
 def test_checkout_still_finalizes_free_for_a_role_the_setting_does_not_name(client, isolated_app_database, monkeypatch):
@@ -520,8 +522,8 @@ def test_a_horse_owner_cannot_create_a_barn_while_barn_owners_are_named(client, 
                 "base_version": source.json()["source_version"], "data": barn}
         command = client.post("/api/editor-commands/care_editor_barn_create/create", json=body, headers=headers)
         assert command.status_code == 403, command.text
-        assert command.json()["detail"] == {"code": "editor_command_rejected",
-                                            "message": gate.HORSE_OWNER_BARN_DETAIL["message"]}
+        # The refusal's own code, as the route answers it, not the editor's general one (lead, 16 Nov 2026).
+        assert command.json()["detail"] == gate.HORSE_OWNER_BARN_DETAIL
         assert db.registered_editor_command_receipts.count_documents({"actor_id": user["id"]}) == 0
         assert db.barns.count_documents({"created_by": user["id"]}) == 0
         row = db.users.find_one({"id": user["id"]})
@@ -555,7 +557,7 @@ def test_a_trainer_cannot_create_a_barn_while_barn_owners_are_named(client, isol
                 "base_version": source.json()["source_version"], "data": barn}
         command = client.post("/api/editor-commands/care_editor_barn_create/create", json=body, headers=headers)
         assert command.status_code == 403, command.text
-        assert command.json()["detail"] == {"code": "editor_command_rejected", "message": gate.TRAINER_BARN_DETAIL["message"]}
+        assert command.json()["detail"] == gate.TRAINER_BARN_DETAIL
         assert db.registered_editor_command_receipts.count_documents({"actor_id": user["id"]}) == 0
         assert db.barns.count_documents({"created_by": user["id"]}) == 0
     assert gate.TRAINER_BARN_DETAIL == {
@@ -696,3 +698,20 @@ def test_a_barn_a_trainer_created_is_not_read(client, isolated_app_database, mon
     _, headers, barn_id = _created_barn(client, db, monkeypatch, role="trainer", tier="trainer_no_lesson", named="trainer")
     assert db.subscriptions.count_documents({"barn_id": barn_id}) == 0
     assert _let_in(client, headers) and _let_in(client, _joins(db, barn_id, "barn_manager"))
+
+
+def test_the_readiness_probe_lists_only_what_looks_like_a_role_name(monkeypatch):
+    """The lead's independent review of #1533. GET /api/health/ready needs no sign-in, and it reads back every name
+    in the setting the gate has no plans for. A secret pasted into the wrong setting would have been published.
+    Only a token shaped like a role name is listed, ten at most, with a count of everything not shown."""
+    names = [f"role_{chr(97 + i)}" for i in range(12)]
+    monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
+    monkeypatch.setenv(gate.ROLES_ENV, "barn_owner, sk_live_51Hx9AbCdEf, trainers, whsec_1234, https://example.com/x, "
+                       + "a" * 41 + ", " + ", ".join(names))
+    told = gate.snapshot()
+    assert told["roles"] == ["barn_owner", "horse_owner"]
+    assert told["unrecognised"] == sorted(names + ["trainers"])[:10]
+    # Not shown: the two keys, the address, the 41-letter token, and the three names beyond the ten.
+    assert told["unrecognised_not_shown"] == 7
+    for part in ("sk_live", "whsec", "example.com", "51hx9", "a" * 41):
+        assert part not in str(told).lower()
