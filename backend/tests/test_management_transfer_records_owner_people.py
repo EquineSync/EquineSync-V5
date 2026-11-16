@@ -65,9 +65,12 @@ def test_a_failed_lookup_never_stops_the_transfer_and_records_the_ids(client, is
     db = isolated_app_database
     _world(db)
     from core import leasee_grants
+    real = leasee_grants.people_behind
 
-    async def down(*args, **kwargs):
-        raise RuntimeError("owners lookup unavailable")
+    async def down(mdb, owner_ids):   # only the earlier owners' lookup fails; the new owner's minor check still reads
+        if OWNER in owner_ids:
+            raise RuntimeError("owners lookup unavailable")
+        return await real(mdb, owner_ids)
 
     monkeypatch.setattr(leasee_grants, "people_behind", down)
     done = _transfer(client, "completed")

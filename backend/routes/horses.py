@@ -1205,7 +1205,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         try:
             return await leasee_grants.people_behind(db, continuity.owner_ids(horse))
         except Exception:  # noqa: BLE001 - as the accept paths
-            logger.exception("management transfer owner lookup failed for %s", horse.get("id"))
+            import logging
+            logging.getLogger(__name__).exception("management transfer owner lookup failed for %s", horse.get("id"))
             return continuity.owner_ids(horse)
 
     async def _archive_and_hold(transfer: Dict[str, Any], before: Dict[str, Any], new_owner_id: str, now: str) -> None:
