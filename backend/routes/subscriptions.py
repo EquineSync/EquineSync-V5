@@ -241,7 +241,11 @@ def _kept_barn_plan_still_billing(row: Optional[dict]) -> bool:
     a BARN plan (``core.barn_plan.BARN_TIERS``, the only kind the webhook keeps: a manager's own plan that sits on a
     facility is theirs); not one set to end with no further charge (``ends_without_another_charge``, the rule
     account deletion itself lets a buyer through by: a past-due plan, and one whose end date is after the paid
-    period, are still billed); and not one whose cancel Stripe did not confirm (being ended, the other alert's)."""
+    period, are still billed); and not one whose cancel Stripe did not confirm (being ended, the other alert's).
+
+    Judged from the stored row, as Stripe's last event wrote it (deletion itself reads Stripe). Events can be stored
+    out of order, so a plan set to end and then renewed can read as ending until its next event, the renewal's
+    among them, rewrites the row; it is listed from then (independent review, 16 Nov 2026)."""
     from core import barn_plan
     from core.account_lifecycle import ends_without_another_charge
     return bool(stripe_plan_row_in_force(row)

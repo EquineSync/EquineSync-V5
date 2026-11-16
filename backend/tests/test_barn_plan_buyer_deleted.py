@@ -458,8 +458,8 @@ def _stored_barn_plan(db, barn_id, buyer, **over):
     return sid
 
 
-def _days_from_now(days):
-    return datetime.fromtimestamp(int(time.time()) + days * 86400, timezone.utc).isoformat()
+def _days_after(moment, days):
+    return datetime.fromtimestamp(moment + days * 86400, timezone.utc).isoformat()
 
 
 # What the webhook stores for a plan set to end (routes/subscriptions_webhook_handlers._cancel_state): the flag, and
@@ -483,9 +483,10 @@ def test_a_plan_set_to_end_with_no_further_charge_is_not_listed_as_still_billing
     barn_id = _barn(db)
     buyer, _ = _member(db, barn_id, "barn_manager")
     _, headers = _member(db, barn_id, "barn_manager")
-    ending = {"status": status, "cancel_at_period_end": True, "current_period_end": _days_from_now(20)}
+    now = int(time.time())      # read once: "at the period's end" must be the same second, whenever the test runs
+    ending = {"status": status, "cancel_at_period_end": True, "current_period_end": _days_after(now, 20)}
     if cancel_at is not None:
-        ending["cancel_at"] = _days_from_now(20 + cancel_at)
+        ending["cancel_at"] = _days_after(now, 20 + cancel_at)
     _stored_barn_plan(db, barn_id, buyer, **ending)
     _delete(db, buyer)
     listed, account = _support(client, db), _me(client, headers)["account"]

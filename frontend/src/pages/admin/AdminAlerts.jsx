@@ -34,7 +34,7 @@ const ALERT_LABEL = {
   // the card its buyer entered. The steps are in the order support takes them (lead's ruling, 15 Nov 2026). The
   // first is worded to be true whatever Stripe's portal allows (lead's review, 16 Nov 2026; lib/subscriptionBilling.js
   // says the same of the page's sentence): a plan set to end with no further charge is not listed at all.
-  barn_plan_buyer_deleted: "A barn's plan is still billing a card entered by a person whose account has been deleted. Nothing is cancelled automatically. In order: ask one of the barn's managers to open Manage in Stripe on the Subscription page and replace the card there, if Stripe's portal offers that (whether it does is a Stripe setting not yet confirmed, item 21x; if it does not, the card cannot be replaced from the app); then change the barn customer's email at Stripe if it is the departed person's. The plan's buyer on record stays the departed person. Critical means the barn has no manager left",
+  barn_plan_buyer_deleted: "A barn's plan is still billing a card entered by a person whose account has been deleted. Nothing is cancelled automatically. In order: ask one of the barn's managers to open Manage in Stripe on the Subscription page of the website and replace the card there, if Stripe's portal offers that (whether it does is a Stripe setting not yet confirmed, item 21x; if it does not, the card cannot be replaced from the app); then change the barn customer's email at Stripe if it is the departed person's. The plan's buyer on record stays the departed person. Critical means the barn has no manager left",
   gmail_held_revoke_failed: "Gmail access not ended (deleted account under a legal hold)",
 };
 
