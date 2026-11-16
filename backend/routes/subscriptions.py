@@ -227,12 +227,26 @@ TWO_PLANS_QUERY = {"status": {"$in": ["active", "trialing", "past_due", None, ""
 TWO_PLANS_INDEX = [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)]
 
 
+def _kept_barn_plan_still_billing(row: Optional[dict]) -> bool:
+    """One stored row is a barn's plan that Stripe will bill again: what "kept, and still billing a departed
+    person's card" needs before anyone is told so (lead's review, 16 Nov 2026). A Stripe-billed paid plan in force;
+    a BARN plan (``core.barn_plan.BARN_TIERS``, the only kind the webhook keeps: a manager's own plan that sits on a
+    facility is theirs); not one set to end with no further charge (``ends_without_another_charge``, the rule
+    account deletion itself lets a buyer through by: a past-due plan, and one whose end date is after the paid
+    period, are still billed); and not one whose cancel Stripe did not confirm (being ended, the other alert's)."""
+    from core import barn_plan
+    from core.account_lifecycle import ends_without_another_charge
+    return bool(stripe_plan_row_in_force(row)
+                and normalize_plan_code(row.get("plan_tier_code")) in barn_plan.BARN_TIERS
+                and not ends_without_another_charge(row)
+                and not row.get("owner_deleted_cancel_failed_at"))
+
+
 async def plan_buyer_is_deleted(db, row: Optional[dict]) -> bool:
-    """Whether a Stripe-billed paid plan in force names, as its buyer, an account that has been deleted."""
+    """Whether a barn plan in force that Stripe will bill again (``_kept_barn_plan_still_billing``) names, as its
+    buyer, an account that has been deleted."""
     owner = (row or {}).get("owner_user_id")
-    if not isinstance(owner, str) or not owner or not stripe_plan_row_in_force(row):
-        return False
-    if row.get("owner_deleted_cancel_failed_at"):      # being ended, not kept: the other alert's
+    if not isinstance(owner, str) or not owner or not _kept_barn_plan_still_billing(row):
         return False
     return bool(await db.users.find_one({"id": owner, "account_status": "deleted"}, {"_id": 1}))
 
@@ -250,7 +264,9 @@ async def barn_plans_whose_buyer_is_deleted(db, *, limit: int = 500) -> list:
     can open the barn's billing. Oldest deletion first; ``limit`` barns at most. A row of another shape is passed
     over, never raised on: the admin alerts read every row through this. A plan the handlers tried to end and
     Stripe did not confirm (``owner_deleted_cancel_failed_at``) is not listed: it is not kept, its cancel is
-    retried, and ``deleted_owner_payment`` already lists it as critical.
+    retried, and ``deleted_owner_payment`` already lists it as critical. Nor is a plan of another kind than a
+    barn's, or a plan set to end with no further charge: the alert says "still billing", and that one is not
+    (``_kept_barn_plan_still_billing``; the fields it reads are in the projection).
 
     The read is ``TWO_PLANS_QUERY`` over its index, as the two-plans alert's is, then one read of the buyers."""
     from core.barn_members import member_ids
@@ -259,7 +275,8 @@ async def barn_plans_whose_buyer_is_deleted(db, *, limit: int = 500) -> list:
     cursor = db.subscriptions.find(
         TWO_PLANS_QUERY,
         {"_id": 1, "barn_id": 1, "owner_user_id": 1, "status": 1, "plan_tier_code": 1, "billing_provider": 1,
-         "stripe_subscription_id": 1, "store": 1, "created_at": 1, "owner_deleted_cancel_failed_at": 1},
+         "stripe_subscription_id": 1, "store": 1, "created_at": 1, "owner_deleted_cancel_failed_at": 1,
+         "cancel_at_period_end": 1, "cancel_at": 1, "current_period_end": 1},
     ).sort("created_at", -1)
     async for row in cursor:
         read += 1
@@ -268,7 +285,7 @@ async def barn_plans_whose_buyer_is_deleted(db, *, limit: int = 500) -> list:
         try:
             counts = (isinstance(row.get("barn_id"), str) and bool(row["barn_id"])
                       and isinstance(row.get("owner_user_id"), str) and bool(row["owner_user_id"])
-                      and stripe_plan_row_in_force(row) and not row.get("owner_deleted_cancel_failed_at")
+                      and _kept_barn_plan_still_billing(row)
                       and row["barn_id"] != billing_workspace.personal_workspace_id({"id": row["owner_user_id"]}))
         except Exception:
             counts = False
