@@ -56,6 +56,7 @@ class Collection:
 class DB:
     def __init__(self, rows): self.rows=deepcopy(rows);self.reads=[]
     def __getattr__(self,name):return Collection(name,self)
+    def __getitem__(self,name):return Collection(name,self)   # the pulse's visibility-policy read
 
 
 def read(rows, *, as_of="2026-10-15", role="barn_owner", minor_status="adult"):
@@ -137,7 +138,9 @@ def test_existing_financial_authority_is_not_expanded(role,status):
     assert result["billing_summary"]["outstanding_cents"]==0
     assert result["overdue_amount"]==0
     assert not any(name=="invoices" for name,_ in db.reads)
-    assert result["total_horses"]==2
+    # The lead's ruling (14 Nov 2026): an owner-safe role reads the horse count only when the barn's visibility policy
+    # shares it (no policy here: siloed); staff read it as before.
+    assert result["total_horses"]==(None if role=="horse_owner" else 2)
 
 
 def test_absent_due_date_is_a_review_hold_not_a_route_error():

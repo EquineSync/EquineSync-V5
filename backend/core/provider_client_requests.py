@@ -202,7 +202,8 @@ async def approve(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse_ids: 
             continue
         doc = await hlg.grant(db, horse=horse, grantor=owner, grantor_kind="owner", category="provider",
                               grantee=provider, grantee_email=provider.get("email"), redactions=[],
-                              ends_at=None, note=f"Approved client request {row['id']}", request=request, now=current)
+                              ends_at=None, note=f"Approved client request {row['id']}", request=request, now=current,
+                              brought_in_via="client_request")
         grant_ids.append(doc["id"])
     ts = iso(current)
     await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {

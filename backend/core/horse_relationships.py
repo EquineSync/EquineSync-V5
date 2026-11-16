@@ -194,7 +194,9 @@ async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool 
         if prior and prior not in seen_owner_people:
             past[prior] = {"type": "owner", "person": _person(people, prior), "status": HISTORICAL,
                            "since": None, "until": t.get("accepted_at"), "scope": ["owner"],
-                           "source_record": f"transfer:{t.get('id')}", "authority": []}
+                           # No row id for a reader who does not act as the owner (the lead, 15 Nov 2026).
+                           "source_record": f"transfer:{t.get('id')}" if acts_as_owner else "transfer",
+                           "authority": []}
     if full:
         out.extend(past.values())
 
@@ -276,12 +278,19 @@ async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool 
         listed = catalog.get(a.get("provider_id")) or {}
         person = _as_provider(_person(people, a["_uid"])) if a["_uid"] else {
             "id": None, "name": listed.get("business_name") or listed.get("name"), "role": "service_provider"}
+        scope = [a.get("category")] if a.get("category") else []
+        source = f"provider_assignment:{a.get('id')}"
+        # The lead's ruling, 15 Nov 2026: the old barn's provider is not the new barn's to see. For a reader who does
+        # not act as the owner, an assignment another barn made names nobody and gives no row id, as an ended grant.
+        if not acts_as_owner and not current and hlg.written_elsewhere(a, horse):
+            person, scope, source = {"id": None, "name": None, "role": None, "withheld": "provided at another barn"}, [], \
+                "provider_assignment"
         out.append({
             "type": "provider", "person": person,
             "status": CURRENT if current else (SUSPENDED if active else HISTORICAL), "since": a.get("created_at"),
             "until": None if current else (a.get("ended_at") or a.get("updated_at")),
-            "scope": [a.get("category")] if a.get("category") else [],
-            "source_record": f"provider_assignment:{a.get('id')}",
+            "scope": scope,
+            "source_record": source,
             "authority": list(READ_AUTHORITY) if current else [],
         })
     return out if acts_as_owner else _as_recorded(out)

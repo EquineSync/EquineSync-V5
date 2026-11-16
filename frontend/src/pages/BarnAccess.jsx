@@ -1,9 +1,10 @@
 import useCareEditor from "../hooks/useCareEditor";
 import useBarnCreation from "../hooks/useBarnCreation";
 import CareEditorStatus from "../components/CareEditorStatus";
-// FD-2026-10-02-44: a public signup creates its own barn or asks to join an
-// established one. Nothing about a barn is visible until its management
-// approves; the search shows names only.
+// FD-2026-10-02-44: a public signup creates its own barn or joins one. Founder, 15 Nov 2026 (21n): "No profile type may
+// ask to join a barn. Invites work one way and that is the originate from the barn". The server no longer offers
+// asking (can_request_to_join is false for every role), so the Ask to join card below never shows; an old request can
+// still be withdrawn here.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Building2, Search } from "lucide-react";
@@ -110,12 +111,12 @@ export default function BarnAccess() {
         </Card>
       )}
 
-      {access.join_by_invitation_note && access.can_create_barn && (
-        <Card className="mt-6" data-testid="barn-access-join-by-invitation"><p className="text-equine-inkMuted text-[14px]">{access.join_by_invitation_note}</p></Card>
+      {access.cannot_create_barn_note && (
+        <Card className={access.can_request_to_join ? "mt-6" : ""} data-testid="barn-access-cannot-create"><p className="text-equine-inkMuted text-[14px]">{access.cannot_create_barn_note}</p></Card>
       )}
 
-      {!access.barn && !access.can_create_barn && !access.can_request_to_join && (
-        <Card data-testid="barn-access-invite-only"><p className="text-equine-inkMuted text-[14px]">This kind of account joins a barn by the barn's own invitation. Ask the barn to invite you by email.</p></Card>
+      {!access.barn && !access.can_request_to_join && (
+        <Card className={access.can_create_barn || access.cannot_create_barn_note ? "mt-6" : ""} data-testid="barn-access-invite-only"><p className="text-equine-inkMuted text-[14px]">{access.join_by_invitation_note || "This account joins a barn by the barn's own invitation. Ask the barn to invite you by email."}</p></Card>
       )}
 
       {access.requests.length > 0 && (

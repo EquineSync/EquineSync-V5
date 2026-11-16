@@ -63,7 +63,10 @@ REVIEWS_FEATURE = "directory_reviews"
 LISTINGS = "provider_listings"
 VERSIONS = "provider_listing_versions"
 REVIEWS = "provider_listing_reviews"
-REVIEWER_ROLES = ("super_admin", "platform_admin", "support_admin")
+# Who reviews (founder, Q24-1, 15 Nov 2026: "platform only"): platform and super admins decide; support admins see
+# the queue but don't decide. QUEUE_ROLES read the queue and a listing's reviews; DECIDER_ROLES make every decision.
+QUEUE_ROLES = ("super_admin", "platform_admin", "support_admin")
+DECIDER_ROLES = ("super_admin", "platform_admin")
 CATEGORY_BY_ROLE = {"veterinarian": "vet", "farrier": "farrier", "service_provider": "other"}
 CATEGORIES = ("vet", "farrier", "other")
 TEXT_FIELDS = {"display_name": 120, "bio": 1000, "phone": 40, "email": 200, "website": 300}

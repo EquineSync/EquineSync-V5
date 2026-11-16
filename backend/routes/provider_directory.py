@@ -75,7 +75,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     reviews_gated = [Depends(_reviews_enabled)]
 
     def _reviewer(user, *, step_up: bool) -> None:
-        require_platform_role(user, *pd.REVIEWER_ROLES)
+        # Q24-1: support admins read the queue and a listing's reviews; every step-up action (publish, reject,
+        # restrict, lift) is a decision, made only by platform and super admins.
+        require_platform_role(user, *(pd.DECIDER_ROLES if step_up else pd.QUEUE_ROLES))
         if step_up:
             privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): changes a provider's public standing
 

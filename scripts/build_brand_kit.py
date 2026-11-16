@@ -71,6 +71,9 @@ AVATAR_SIZES = (1080, 400)
 BACKGROUND_SIZES = ((1920, 1080), (1080, 1080), (1080, 1920))
 # On-dark logos need the horse 40px tall, on-light 28px (docs/brand/README.md).
 MIN_HORSE = {"on-dark": 40, "on-light": 28, "mono-dark": 20, "mono-white": 20, "email": 20}
+# Type floor for a tagline as shown, in px of type size (docs/brand/README.md, "Minimum sizes":
+# the stacked lockup's tagline at its 200px floor).
+TAGLINE_FLOOR = 14
 
 
 def load_tokens() -> dict:
@@ -185,37 +188,51 @@ class Kit:
             for px in AVATAR_SIZES:
                 self.save(f"social/avatar-{name}-{px}.png", logo.render(doc(px)))
 
+    def banner_logo(self, version, w, h, safe, shown, floor):
+        """The one-colour horizontal lockup with the tagline under its wordmark, as large as fits in
+        70% of the banner's uncovered width and 90% of its height, centred in it, with its clear
+        space inside the uncovered area. The tagline grows until it is at least TAGLINE_FLOOR px
+        as shown (docs/brand/README.md, "Minimum sizes"), and the lockup is refitted around it.
+        Refuses a horse under `floor` px as shown. Returns (markup, k, horse px, tagline px, lockup
+        px), the last three as shown."""
+        H = self.vb[3]
+        lpaths, lbox, _ = self.piece("lockup-horizontal", version)
+        word_left = self.vb[2] / self.vb[3] * H + 0.61 * H  # where the wordmark starts (compose)
+        sx0, sy0, sx1, sy1 = safe
+        inner = ((sx0 + sx1) / 2 - 0.35 * (sx1 - sx0), (sy0 + sy1) / 2 - 0.45 * (sy1 - sy0),
+                 (sx0 + sx1) / 2 + 0.35 * (sx1 - sx0), (sy0 + sy1) / 2 + 0.45 * (sy1 - sy0))
+        q, tsize = 0.25 * H, 0.36 * H
+        for _ in range(30):
+            tcap = self.tagline.cap * tsize / self.tagline.upem
+            baseline = lbox[3] + 0.42 * H + tcap
+            tpaths, tbox = self.text(self.tagline, " ".join(logo.TAGLINE), tsize, word_left, baseline, version["tagline"])
+            box = (min(lbox[0], tbox[0]), lbox[1], max(lbox[2], tbox[2]), tbox[3])
+            k, dx, dy = self.fit((box[0] - q, box[1] - q, box[2] + q, box[3] + q), inner)
+            tagline_px = tsize * k * shown / w
+            if tagline_px >= TAGLINE_FLOOR - 1e-6:
+                break
+            tsize *= TAGLINE_FLOOR / tagline_px * 1.002
+        else:
+            raise ValueError(f"{w}x{h}: the tagline cannot reach {TAGLINE_FLOOR}px as shown")
+        horse_px = k * H * shown / w
+        if horse_px < floor:
+            raise ValueError(f"{w}x{h}: horse {horse_px:.1f}px tall as shown, under its {floor}px minimum")
+        clear = 0.25 * k * H
+        placed = (k * box[0] + dx - clear, k * box[1] + dy - clear, k * box[2] + dx + clear, k * box[3] + dy + clear)
+        if placed[0] < sx0 or placed[1] < sy0 or placed[2] > sx1 or placed[3] > sy1:
+            raise ValueError(f"{w}x{h}: the logo and its clear space leave the uncovered area")
+        return (self.group(lpaths + tpaths, k, dx, dy), k, horse_px, tagline_px,
+                k * (lbox[2] - lbox[0]) * shown / w)
+
     def banners(self):
         # The horse is one colour, Frost White, as in the email header (logo.EMAIL): shown at
         # 40-50% of the file's width, the two-colour horse would be under its 40px minimum,
         # and the one-colour horse holds 3:1 from 20px. The wordmark keeps the on-dark colours.
         sidebar = self.tokens["gradients"]["sidebar"]
-        version = logo.EMAIL
-        H = self.vb[3]
-        lpaths, lbox, _ = self.piece("lockup-horizontal", version)
-        word_left = self.vb[2] / self.vb[3] * H + 0.61 * H  # where the wordmark starts (compose)
-        tsize = 0.36 * H
-        tcap = self.tagline.cap * tsize / self.tagline.upem
-        baseline = lbox[3] + 0.42 * H + tcap
-        tpaths, tbox = self.text(self.tagline, " ".join(logo.TAGLINE), tsize, word_left, baseline, version["tagline"])
-        paths = lpaths + tpaths
-        box = (min(lbox[0], tbox[0]), lbox[1], max(lbox[2], tbox[2]), tbox[3])
         for name, (w, h, safe, shown) in BANNERS.items():
-            # The logo with its clear space, as large as fits in 70% of the uncovered width
-            # and 90% of its height, centred in it.
-            sx0, sy0, sx1, sy1 = safe
-            inner = ((sx0 + sx1) / 2 - 0.35 * (sx1 - sx0), (sy0 + sy1) / 2 - 0.45 * (sy1 - sy0),
-                     (sx0 + sx1) / 2 + 0.35 * (sx1 - sx0), (sy0 + sy1) / 2 + 0.45 * (sy1 - sy0))
-            q = 0.25 * H
-            k, dx, dy = self.fit((box[0] - q, box[1] - q, box[2] + q, box[3] + q), inner)
-            if k * H * shown / w < MIN_HORSE["email"]:
-                raise ValueError(f"{name}: horse {k * H * shown / w:.1f}px tall as shown, under the one-colour minimum")
-            clear = 0.25 * k * H
-            placed = (k * box[0] + dx - clear, k * box[1] + dy - clear, k * box[2] + dx + clear, k * box[3] + dy + clear)
-            if placed[0] < sx0 or placed[1] < sy0 or placed[2] > sx1 or placed[3] > sy1:
-                raise ValueError(f"{name}: the logo and its clear space leave the uncovered area")
+            markup, *_ = self.banner_logo(logo.EMAIL, w, h, safe, shown, MIN_HORSE["email"])
             svg = logo.svg_doc([], (0, 0, w, h), background="url(#bg)", width=w, height=h,
-                               extra=f'<defs>{gradient_def("bg", sidebar)}</defs>' + self.group(paths, k, dx, dy))
+                               extra=f'<defs>{gradient_def("bg", sidebar)}</defs>' + markup)
             self.save(f"social/{name}.svg", svg)
             self.gate(f"social/{name}.svg", sidebar["from"])
             self.save(f"social/{name}.png", logo.render(svg).convert("RGB"))

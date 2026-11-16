@@ -6,6 +6,13 @@ import { useOperationalContext, operationError } from './useOperationalRecovery'
 
 // This one command intentionally changes facility. Its actor receipt survives
 // that change; the old private input is retained without a false clear claim.
+// The codes of a create the server refused before it claimed anything (backend core/editor_commands.py: the general
+// code, and the two barn-creation refusals that keep their own, KEPT_REFUSAL_CODES). Nothing was made, so the attempt is
+// let go: held as pending, the form would stay disabled and the next press would check a receipt that does not exist.
+// The server asks the same question once more after the claim (core/barn_joining.create_own_barn), so if the account
+// changed between the two checks these two codes can also arrive after a receipt was claimed. Nothing was made then
+// either: that refusal is raised before any write.
+const REFUSED_BEFORE_CLAIM=new Set(['editor_command_rejected','horse_owner_cannot_create_barn','trainer_cannot_create_barn']);
 export default function useBarnCreation({ form, setForm, enabled, onAccepted }) {
   const [baseVersion,setBaseVersion]=useState('');
   const [pending,setPending]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -56,7 +63,7 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted }) 
     try{await recovery.preserve(value(attempt));if(!current())return false;setPending(attempt);
       const response=await api.post('/editor-commands/care_editor_barn_create/create',{request_id:attempt.request_id,base_version:baseVersion,context:{subject_id:scope.user.id,record_id:null,source_version:'everyday-editor:v1'},data:{name:form.name.trim(),facility_type:form.kind,timezone:browserZone()}},scope.requestConfig);
       return await finish(response.data,attempt,current);
-    }catch(e){if(current()){if(e?.response?.data?.detail?.code==='editor_command_rejected'){await recovery.preserve(value(null));if(current())setPending(null);}setError(operationError(e));}return false;}finally{gate.current=false;if(current())setBusy(false);}
+    }catch(e){if(current()){if(REFUSED_BEFORE_CLAIM.has(e?.response?.data?.detail?.code)){await recovery.preserve(value(null));if(current())setPending(null);}setError(operationError(e));}return false;}finally{gate.current=false;if(current())setBusy(false);}
   };
   return {...scope,recovery,busy,pending,error:error||notice,execute,check,reviewSource:loadSource,disabled:scope.locked||busy||!!pending||!recovery.ready||!baseVersion};
 }

@@ -32,6 +32,8 @@ SECONDARY_TRAINERS = "secondary_trainers"
 # Founder item 19d (11 Nov 2026): a trainer logs sessions only on horses they're named on, lead, hold a grant for, or
 # cover (core/training_log_authority). Narrows live behaviour, so it starts off.
 SESSION_LOGGING_RESTRICTED = "session_logging_restricted"
+# Founder, 15 Nov 2026: calendar import of current lesson and training schedules (core/calendar_import); off until built.
+CALENDAR_IMPORT = "calendar_import"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

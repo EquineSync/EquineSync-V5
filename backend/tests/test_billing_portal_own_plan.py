@@ -351,6 +351,28 @@ def test_a_personal_workspace_that_shares_its_customer_with_another_account_is_r
     _scenario(check, monkeypatch)
 
 
+def test_a_customer_that_sits_only_on_another_accounts_row_is_refused(monkeypatch):
+    """The state the 27 Oct 2026 fix left behind: a non-manager's checkout stamped THEIR customer on the facility's
+    row. No plan billed to the facility carries it (the person's plan is filed on their own account), so the other
+    account's row is the only thing that says the customer is shared. That alone refuses the person's own portal.
+    (#1462's mutant S12: the test above also has a plan billed elsewhere carrying the customer, so it passed with the
+    check of the other account's row removed.)"""
+    person, tier = PEOPLE["facility trainer"]
+
+    async def check(w):
+        await w.buy(person, tier)
+        own_customer = await w.customer(w.workspace(person))
+        assert own_customer and own_customer != w.facility_customer
+        await w.db.barns.update_one({"id": FACILITY}, {"$set": {"stripe_customer_id": own_customer}})
+        # Only the row: no plan billed to another account carries this customer.
+        assert await w.db.subscriptions.find_one(
+            {"stripe_customer_id": own_customer, "barn_id": {"$ne": w.workspace(person)}}) is None
+        assert await billing_workspace.customer_on_another_account(w.db, own_customer, w.workspace(person))
+        refused, customer = await w.portal(person)
+        assert refused.status_code == 409 and refused.json()["detail"] == S.CUSTOMER_SHARED and customer is None
+    _scenario(check, monkeypatch)
+
+
 def test_another_persons_plan_is_never_reachable_through_a_pointer(monkeypatch):
     trainer, tier = PEOPLE["facility trainer"]
     other, other_tier = PEOPLE["solo trainer"]
@@ -673,6 +695,32 @@ def test_a_plan_on_their_own_account_with_no_owner_recorded_is_shown_but_not_ope
         # Someone else's name on it is never "no owner": hidden, as before.
         await w.db.subscriptions.update_one({"id": sub_id}, {"$set": {"owner_user_id": "u_someone_else"}})
         assert (await w.me(owner)).json()["subscription"] is None
+    _scenario(check, monkeypatch)
+
+
+def test_a_held_account_is_sold_nothing_whichever_barn_it_stands_in(monkeypatch):
+    """Review of #1463 (lead, 14 Nov 2026). Whether an account is held is judged from the role it signed up in.
+    core.active_barn puts a request in another barn with the role held THERE and keeps ``home_role``. A marketplace
+    sign-up in a reviewed role whose record carries no review status is held (a damaged record is never an
+    approval, core.auth.pending_account_blocked); standing in a facility as a horse owner it was read as a horse
+    owner, so it was not held, and it was sold a plan."""
+    from core.auth import PENDING_REFUSAL
+    provider, tier = PEOPLE["solo provider"]
+    damaged = {**_chose_at_sign_up(provider, tier), "signup_source": "marketplace"}
+    assert "role_status" not in damaged and damaged["role"] == "service_provider"
+
+    async def check(w):
+        at_home, asked = await _checkout_as(w, damaged, tier)
+        assert at_home.status_code == 403 and at_home.json()["detail"] == PENDING_REFUSAL and asked == []
+        await w.db.account_memberships.insert_one({
+            "id": f"am_{damaged['id']}", "user_id": damaged["id"], "barn_id": FACILITY, "role": "horse_owner",
+            "account_type": "facility", "membership_status": "active", "role_status": "active"})
+        standing = dict(damaged)
+        await active_barn.apply_active_barn(w.db, standing, FACILITY)
+        assert (standing["role"], standing["home_role"], standing["barn_id"]) == ("horse_owner", "service_provider", FACILITY)
+        refused, asked = await _checkout_as(w, standing, "individual_owner")   # a plan the role held there may buy
+        assert refused.status_code == 403 and refused.json()["detail"] == PENDING_REFUSAL and asked == [], refused.text
+        assert (await w.me(standing)).json()["account"].get("awaiting_review") is True
     _scenario(check, monkeypatch)
 
 

@@ -173,3 +173,22 @@ test("changedFields compares numbers as numbers and other fields as text", () =>
   expect(changedFields({ notes: "late" }, { notes: "" }, [notes])).toEqual({ notes: "" });
   expect(changedFields({ vendor: "25" }, { vendor: "25.0" }, [vendor])).toEqual({ vendor: "25.0" });
 });
+
+// The lead (15 Nov 2026): the stale-review refusal goes in the small server PR's checks. The server's refusal is tested
+// (test_expense_corrections.py, test_a_review_of_an_older_version_is_refused_and_writes_nothing); the page's side was not.
+test("a review names the version on screen, and a refused one says the expense may have changed", async () => {
+  const review = () => screen.findByTestId("expense-review-e1");
+  api.get.mockResolvedValue(listing([record({ review_status: "unreviewed" })], { corrections_enabled: true }));
+  api.post.mockResolvedValueOnce({ data: {} });
+  renderPage();
+  fireEvent.click(await review());
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0].slice(0, 2)).toEqual(["/feature-modules/expenses/records/e1/review", { seen_updated_at: SEEN }]);
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Marked reviewed"));
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "changed" } } });
+  fireEvent.click(await review());
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not mark this expense reviewed. It may have changed: refresh and review the current version."));
+  expect(toast.success).toHaveBeenCalledTimes(1);
+  expect(await review()).toBeInTheDocument();
+});

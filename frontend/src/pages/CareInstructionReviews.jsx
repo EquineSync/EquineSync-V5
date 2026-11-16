@@ -87,8 +87,9 @@ function ChangeList({ changes }) {
 // The approved words for a review item on a merged profile; urgency is said in words, not by colour alone.
 export const MERGED_LINE = "This profile was merged into another horse, and its care instructions changed. That change still applies to the work you have from it.";
 export const MERGED_URGENT = "Review it before you mark that work done.";
-// A merged profile listed only because its unread urgent change still holds the worker, with no work of theirs from it
-// (the lead's words, 15 Nov 2026): never "the work you have from it".
+// A merged profile with an urgent change and no work of theirs from it (no moved tasks): held through the whole-stay
+// rule, or an open urgent need there while merge moves are off. Never "the work you have from it" (the lead's words,
+// 15 Nov 2026).
 export const MERGED_NO_WORK = "This horse has an urgent change you haven't reviewed. Review it before you mark any work on this horse done.";
 
 function ReviewCard({ item, lead, onDone }) {

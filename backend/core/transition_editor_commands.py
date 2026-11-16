@@ -85,6 +85,8 @@ def register_barn(router,db,get_current_user,namespace):
             if action=='create' and (barn_scope_role(actual) not in bj.CREATOR_ROLES or bj._is_minor(actual)):raise HTTPException(403,'Only an eligible adult account can create a facility.')
             # Founder, 10 Nov 2026 (core/paywall_gate.py): the same refusal as /barn-access/create, here so no receipt is
             # left pending for a facility an owner with no paid plan in force cannot make.
+            # The same for a horse owner while the gate covers barn owners (lead, 15 Nov 2026): refused here, before a receipt.
+            if name=='barn_create' and action=='create' and paywall_gate.barn_creation_refusal(actual):raise HTTPException(403,paywall_gate.barn_creation_refusal(actual))
             if action=='create' and await paywall_gate.payment_required(db,actual):raise HTTPException(paywall_gate.STATUS_CODE,paywall_gate.DETAIL)
             payload={k:v for k,v in body.items() if k not in {'request_id','confirmed'}}
             if model:
@@ -93,7 +95,7 @@ def register_barn(router,db,get_current_user,namespace):
             if action=='withdraw' and not await db.barn_join_requests.find_one({'id':body.get('request_id'),'user_id':actual['id'],'status':'pending'}):raise HTTPException(404,'Pending request unavailable.')
             if name=='barn_join_review' and body.get('confirmed') is not True:raise HTTPException(422,'Confirm this current decision.')
             # 21n (lead, 15 Nov 2026): refused here, before the receipt is claimed, never inside the handler after it.
-            if name=='barn_join' and action=='request' and barn_scope_role(actual) not in bj.JOINABLE_ROLES:raise HTTPException(403,"This kind of account joins a barn by the barn's own invitation")
+            if name=='barn_join' and action=='request' and barn_scope_role(actual) not in bj.JOINABLE_ROLES:raise HTTPException(403,bj.JOIN_BY_INVITATION)
             if name=='barn_join_review' and action=='approve':
                 pending=await db.barn_join_requests.find_one({'id':context.get('subject_id'),'barn_id':user.get('barn_id'),'status':'pending'},{'_id':0,'role':1,'user_id':1})
                 asker=await db.users.find_one({'id':(pending or {}).get('user_id')},{'_id':0,'id':1,'role':1,'workspace':1}) if pending else None

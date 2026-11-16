@@ -17,6 +17,10 @@ ACCESS = {
  'horse_moves': {'horse_name','kind','status','source_barn_id','destination_barn_name','to_trainer_name'},
 }
 
+# The lead, 15 Nov 2026 (the #1483 follow-up): account id lists a horse move's review never shows.
+MOVE_HIDDEN = {'removed_custodian_user_ids', 'ledger_viewer_user_ids', 'leasee_user_ids'}
+
+
 def pick(row, allowed):
     return {k: row[k] for k in sorted(allowed | COMMON) if k in row} if isinstance(row, dict) else {}
 
@@ -30,6 +34,8 @@ def project(snapshot, context):
         stubs = snapshot.get('_review_stubs') or {}   # the move gap: rows another barn wrote, as this reader sees them
         for collection, rows in snapshot.get('_access_rows', {}).items():
             allowed = ACCESS.get(collection, set())
+            if collection == 'horses' and name in recovery.TRANSITION_FORMS:
+                allowed = allowed - MOVE_HIDDEN   # a move's review needs the horse, not who is fenced, viewing or leasing
             if not allowed: continue
             for row in rows:
                 stub = (stubs.get(collection) or {}).get(row.get('id')) if isinstance(row, dict) else None

@@ -103,7 +103,10 @@ def license_key(number: str) -> str:
     """The licence number as a match key: case and separators ignored."""
     return "".join(ch for ch in (number or "").casefold() if ch.isalnum())
 
-REVIEWER_ROLES = ("super_admin", "platform_admin", "support_admin")
+# Who reviews (founder, Q24-1, 15 Nov 2026: "platform only"): platform and super admins decide; support admins see
+# the queue but don't decide. QUEUE_ROLES read the queue and a credential's detail; DECIDER_ROLES make every decision.
+QUEUE_ROLES = ("super_admin", "platform_admin", "support_admin")
+DECIDER_ROLES = ("super_admin", "platform_admin")
 SUMMARY_FIELDS = ("id", "kind", "credential_label", "jurisdiction")
 
 

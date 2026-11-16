@@ -25,14 +25,18 @@ async def _receipt(client, name, action, key="transition-request"):
 
 
 @pytest.mark.requires_mongo
-def test_a_trainers_request_through_the_screen_is_refused_before_any_receipt(_require_mongo):
+@pytest.mark.parametrize("role", ["trainer", "horse_owner", "rider", "parent"])
+def test_every_roles_request_through_the_screen_is_refused_before_any_receipt(_require_mongo, role):
+    """Founder 15 Nov 2026 (21n, 11:20Z): "No profile type may ask to join a barn." The same words for every role."""
     async def check(db):
         await _seed(db)
+        await db.users.update_one({"id": "trainer_private"}, {"$set": {"role": role}})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app(db, "trainer_private")), base_url="http://test") as c:
             response, _ = await command(c, "barn_join", "request", "trainer_private", {"barn_id": "source", "message": None})
             # Refused before the claim: the editor's own rejection, never a held receipt.
             assert (response.status_code, response.json()["detail"]) == (403, {
-                "code": "editor_command_rejected", "message": "This kind of account joins a barn by the barn's own invitation"})
+                "code": "editor_command_rejected",
+                "message": "This account joins a barn by the barn's own invitation. Ask the barn to invite you by email."})
             status, body = await _receipt(c, "barn_join", "request")
             assert status == 404, (status, body)                     # no receipt at all: refused before the claim
         assert await db.barn_join_requests.count_documents({}) == 0
