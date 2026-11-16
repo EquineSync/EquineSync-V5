@@ -18,8 +18,9 @@ LESSONS = "lessons"  # FF-15 lesson scheduling additions
 RESULTS = "results"  # FF-17-R011 actual results; needs ``events`` too
 PROGRAMS = "programs"  # FF-13 training programs and enrollment
 PACKAGES = "packages"  # FF-14 lesson packages; expiring credits also need ``credit_expiry``
-# FF-14-R006 (lead, 16 Nov 2026): lesson credits expire only while this is on, and only for purchases made while it
-# was on (core/package_terms.in_force); needs ``packages`` too. Off until Finance's refund-due confirmation exists.
+# FF-14-R006 (lead, 16 Nov 2026): lesson credits expire only while this is on (core/package_terms.in_force), and then
+# for every purchase whose terms say they expire (founder, 16 Nov: "All expiring purchases"); needs ``packages`` too.
+# Off until Finance's refund-due confirmation exists.
 CREDIT_EXPIRY = "credit_expiry"
 ASSESSMENTS = "assessments"  # FF-16-R008 rider assessment rubric
 LESSON_NOTICES = "lesson_notices"  # FF-15-R010 slice 5: in-app lesson notices (C52)

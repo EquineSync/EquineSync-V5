@@ -258,6 +258,9 @@ class PurchaseIn(BaseModel):
     # state token it was issued; an adult rider needs neither.
     guardian_guard_scope_reference: Optional[str] = None
     guardian_state_token: Optional[str] = None
+    # FF-14-R006 (CodeRabbit, 16 Nov 2026): the expiry terms the shop showed for this package, or none. A purchase
+    # keeps expiring terms only if the buyer was shown them (core/package_terms.seen_matches).
+    credit_expiry_seen: Optional[Dict[str, Any]] = None
 
 
 class RefundDueCreditIn(BaseModel):
@@ -1026,6 +1029,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # outside their own family.
         if not rider or rider.get("id") not in {r.get("id") for r in await _buyable_riders(user)}:
             raise HTTPException(404, "Rider not found")
+        # FF-14-R006: the expiry terms this purchase would keep, and whether the buyer was shown them. A shop loaded
+        # while credit expiry was off showed none; if it has come on since, refuse before any write or Stripe call.
+        kept_terms = package_terms.snapshot(package.get("credit_expiry"))
+        if not package_terms.seen_matches(kept_terms, body.credit_expiry_seen):
+            raise HTTPException(409, "This package's terms changed since you opened it. Review them, then choose Buy "
+                                     "again. Nothing was charged.")
 
         # Guard BEFORE any Stripe call or any write: a blocked purchase must
         # leave no Checkout Session and no pending purchase row behind.
@@ -1087,9 +1096,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "settlement_status": "awaiting_authorization" if body.payment_rail == RAIL_BANK_TRANSFER else None,
             "lesson_credits_total": package["lesson_credits"],
             "lesson_credits_remaining": 0,
-            # The expiry terms the buyer was shown, kept as they were and marked in force (FF-14-R006); none
-            # while credit expiry is off, so a purchase made then never expires (core/package_terms.snapshot).
-            **({"credit_expiry": kept} if (kept := package_terms.snapshot(package.get("credit_expiry"))) else {}),
+            # The expiry terms the buyer was shown, kept as they were (FF-14-R006); none while credit expiry is
+            # off, so a purchase made then never expires (core/package_terms.snapshot).
+            **({"credit_expiry": kept_terms} if kept_terms else {}),
             "status": "pending",
             "created_at": _iso(now),
             "guardian_guard_scope_reference": gate.get("scope_reference"),
@@ -1296,9 +1305,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "activated_at": ts,
             "stripe_payment_intent_id": obj.get("payment_intent") or purchase.get("stripe_payment_intent_id"),
         }
-        if package_terms.marked(purchase):
+        if package_terms.expiring(purchase):
             # FF-14-R006: credits expire a set time after they are first issued; a replayed
-            # activation keeps the first expiry. Read from the purchase's marker, not the switch:
+            # activation keeps the first expiry. Read from the purchase's terms, not the switch:
             # a purchase made while expiry was on keeps its date even if it is paid after.
             try:
                 update["credit_expires_at"] = purchase.get("credit_expires_at") or package_terms.expires_at(

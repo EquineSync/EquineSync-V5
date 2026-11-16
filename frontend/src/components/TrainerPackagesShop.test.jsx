@@ -113,7 +113,7 @@ test("when bank transfer is offered, the rail is chosen here with both prices sh
 
   await userEvent.click(bank.querySelector("input"));
   await userEvent.click(screen.getByTestId("shop-rail-continue-tpkg_1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/trainer-packages/tpkg_1/purchase", { rider_id: "r1", payment_rail: "bank_transfer" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/trainer-packages/tpkg_1/purchase", { rider_id: "r1", payment_rail: "bank_transfer", credit_expiry_seen: null }));
   await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("https://checkout.stripe.test/s/ach"));
   expect(chooser).toBeInTheDocument();
 });

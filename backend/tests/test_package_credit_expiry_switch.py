@@ -285,7 +285,8 @@ def test_switching_on_takes_every_expiring_purchase_even_a_date_passed_while_off
         ])
         _switch(monkeypatch, "packages")
         assert await S.sweep(db, now=NOW) == {}
-        assert all((await _row(db, pid))["lesson_credits_remaining"] == 3 for pid in ("tpp_forfeit", "tpp_cash"))
+        for pid in ("tpp_forfeit", "tpp_cash"):
+            assert (await _row(db, pid))["lesson_credits_remaining"] == 3, pid
         _switch(monkeypatch, ON)
         assert await S.sweep(db, now=NOW) == {X.FORFEITED: 1, X.REFUND_DUE: 1}
         assert (await _row(db, "tpp_forfeit"))["forfeited_credits"] == 3

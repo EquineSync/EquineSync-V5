@@ -12,11 +12,14 @@ forfeit record, account credit or a cash refund) is a separate step with Finance
 not done here: nothing in this module moves money or credits.
 
 Expiry has its own switch (lead, 16 Nov 2026): ``TRAINING_FEATURES=credit_expiry``, which
-needs ``packages`` too. While it is off, no package takes expiring terms, a purchase
-snapshots none, and no credit expires. A purchase made while it is on carries
-``in_force: true`` in its snapshotted terms (``snapshot``), and only such terms ever expire
-(``in_force``), so turning the switch on never reaches a purchase made while it was off.
-Terms stored before the switch existed carry no marker and never expire.
+needs ``packages`` too. While it is off, no package takes or shows expiring terms, a
+purchase snapshots none (``snapshot``), and no credit expires (``in_force``).
+
+What switching it on reaches (founder, 16 Nov 2026, "All expiring purchases"): every
+purchase whose snapshotted terms say its credits expire, including credits whose date
+passed while the switch was off. That is fair because terms are snapshotted only while the
+switch is on, and checkout refuses expiring terms the buyer was not shown (``seen_matches``),
+so no buyer is held to terms they did not see.
 """
 from __future__ import annotations
 
@@ -38,23 +41,34 @@ def expiry_on() -> bool:
             and training_features.enabled(training_features.CREDIT_EXPIRY))
 
 
-def marked(purchase: Dict[str, Any]) -> bool:
-    """Whether a purchase was made under expiring terms while expiry was on."""
+def expiring(purchase: Dict[str, Any]) -> bool:
+    """Whether a purchase's snapshotted terms say its credits expire."""
     terms = purchase.get("credit_expiry")
-    return isinstance(terms, dict) and terms.get("expires") is True and terms.get("in_force") is True
+    return isinstance(terms, dict) and terms.get("expires") is True
 
 
 def in_force(purchase: Dict[str, Any]) -> bool:
-    """Whether a purchase's expiry acts now: it was made while expiry was on, and expiry is on."""
-    return marked(purchase) and expiry_on()
+    """Whether a purchase's expiry acts now: its terms say the credits expire, and expiry is on."""
+    return expiring(purchase) and expiry_on()
 
 
 def snapshot(terms: Any) -> Optional[Dict[str, Any]]:
-    """The terms a purchase made now keeps: the package's expiring terms, marked, while expiry
-    is on; otherwise none, so the purchase never expires, whatever the package stored."""
+    """The terms a purchase made now keeps: the package's expiring terms while expiry is on;
+    otherwise none, so the purchase never expires, whatever the package stored."""
     if not (isinstance(terms, dict) and terms.get("expires") is True and expiry_on()):
         return None
-    return {**terms, "in_force": True}
+    return dict(terms)
+
+
+_TERM_FIELDS = ("expires", "expires_after_days", "at_expiry", "refund_form", "terms_version")
+
+
+def seen_matches(kept: Optional[Dict[str, Any]], seen: Any) -> bool:
+    """Whether the buyer was shown the expiring terms a purchase would keep (CodeRabbit, 16 Nov 2026).
+    Terms that don't expire need no showing; expiring ones must match what the shop showed, field by field."""
+    if kept is None:
+        return True
+    return isinstance(seen, dict) and all(seen.get(field) == kept.get(field) for field in _TERM_FIELDS)
 
 
 def clean(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:

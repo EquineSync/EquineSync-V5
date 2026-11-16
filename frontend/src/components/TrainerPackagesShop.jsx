@@ -60,7 +60,8 @@ export default function TrainerPackagesShop({ className = "" }) {
     setBuying(pkg.id);
     setNotice(null);
     try {
-      const { data } = await api.post(`/trainer-packages/${pkg.id}/purchase`, { rider_id: riderId, payment_rail: chosenRail || "card" });
+      // FF-14-R006: the expiry terms this card showed go with the purchase; the API refuses expiring terms not shown.
+      const { data } = await api.post(`/trainer-packages/${pkg.id}/purchase`, { rider_id: riderId, payment_rail: chosenRail || "card", credit_expiry_seen: pkg.credit_expiry ?? null });
       if (data?.url) {
         window.location.assign(data.url);
         return;
@@ -68,6 +69,7 @@ export default function TrainerPackagesShop({ className = "" }) {
       setNotice("Checkout could not be started. Nothing was charged.");
     } catch (err) {
       setNotice(err?.response?.data?.detail || "The purchase could not be started. Nothing was charged.");
+      if (err?.response?.status === 409) load();  // e.g. the package's terms changed: show them as they are now
     } finally {
       setBuying(null);
     }

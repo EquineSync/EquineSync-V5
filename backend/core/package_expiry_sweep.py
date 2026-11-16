@@ -13,8 +13,7 @@ lost notice is resent, any purchase whose refund-due notice is still pending, wh
 a buyer's account-credit notice still owed (Finance, FU-FIN-01). apply_expiry writes the key on
 every terminal outcome, so a finished purchase is never selected again unless its refund-due
 notice is pending. Any writer that later changes a purchase's credit_expires_at or terms_version
-must unset expiry_applied_key, or this sweep will not reconsider it, and must keep the terms' in_force
-marker as it was (it records when the purchase was made, not the new terms). It must leave
+must unset expiry_applied_key, or this sweep will not reconsider it. It must leave
 expiry_notice_pending alone: clearing it would drop a notice that is still owed (Finance, 31 Oct).
 
 apply_expiry settles a pending notice before anything else, so its result alone says whether one
@@ -28,9 +27,9 @@ never keep newer expiries from being reached.
 
 Dormant: a no-op unless TRAINING_FEATURES names packages. Expiry itself has its own switch (lead,
 16 Nov 2026): the first branch above runs only while TRAINING_FEATURES also names credit_expiry, and
-only for purchases whose terms carry the in_force marker (made while expiry was on; see
-core/package_terms.py). With credit_expiry off, a pass only resends notices still owed for an expiry
-that already happened.
+then for every purchase whose terms say its credits expire, a date that passed while it was off
+included (founder, 16 Nov 2026: "All expiring purchases"; see core/package_terms.py). With
+credit_expiry off, a pass only resends notices still owed for an expiry that already happened.
 """
 from __future__ import annotations
 
@@ -67,7 +66,6 @@ async def sweep(db, *, now: Optional[datetime] = None, page: int = PAGE, limit: 
             "status": {"$in": list(expiry.APPLICABLE_STATUSES)},
             "expiry_applied_key": {"$exists": False},
             "credit_expiry.expires": True,
-            "credit_expiry.in_force": True,  # made while expiry was on: never one bought while it was off
             "$or": [{"credit_expires_at": {"$lte": now.isoformat()}},
                     {"credit_expires_at": {"$not": {"$type": "string"}}},
                     {"credit_expiry_unreadable": True}]})
