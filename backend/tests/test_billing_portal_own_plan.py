@@ -351,6 +351,28 @@ def test_a_personal_workspace_that_shares_its_customer_with_another_account_is_r
     _scenario(check, monkeypatch)
 
 
+def test_a_customer_that_sits_only_on_another_accounts_row_is_refused(monkeypatch):
+    """The state the 27 Oct 2026 fix left behind: a non-manager's checkout stamped THEIR customer on the facility's
+    row. No plan billed to the facility carries it (the person's plan is filed on their own account), so the other
+    account's row is the only thing that says the customer is shared. That alone refuses the person's own portal.
+    (#1462's mutant S12: the test above also has a plan billed elsewhere carrying the customer, so it passed with the
+    check of the other account's row removed.)"""
+    person, tier = PEOPLE["facility trainer"]
+
+    async def check(w):
+        await w.buy(person, tier)
+        own_customer = await w.customer(w.workspace(person))
+        assert own_customer and own_customer != w.facility_customer
+        await w.db.barns.update_one({"id": FACILITY}, {"$set": {"stripe_customer_id": own_customer}})
+        # Only the row: no plan billed to another account carries this customer.
+        assert await w.db.subscriptions.find_one(
+            {"stripe_customer_id": own_customer, "barn_id": {"$ne": w.workspace(person)}}) is None
+        assert await billing_workspace.customer_on_another_account(w.db, own_customer, w.workspace(person))
+        refused, customer = await w.portal(person)
+        assert refused.status_code == 409 and refused.json()["detail"] == S.CUSTOMER_SHARED and customer is None
+    _scenario(check, monkeypatch)
+
+
 def test_another_persons_plan_is_never_reachable_through_a_pointer(monkeypatch):
     trainer, tier = PEOPLE["facility trainer"]
     other, other_tier = PEOPLE["solo trainer"]
