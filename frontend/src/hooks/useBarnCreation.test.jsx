@@ -96,3 +96,20 @@ test.each([
   expect(screen.getByText('Create')).toBeDisabled();
   expect(preserve).not.toHaveBeenCalledWith(expect.objectContaining({pendingCreate:null}));
 });
+// 21m follow-up (independent review, 16 Nov 2026). A create the server refused before any claim is let go, whichever
+// code names the refusal: the editor's command now keeps the two barn-creation refusals' own codes. Held as pending,
+// the form would stay disabled and the next press would check a receipt that was never made.
+test.each(['editor_command_rejected','horse_owner_cannot_create_barn','trainer_cannot_create_barn'])('a create refused before any claim (%s) is let go, and Create works again',async(code)=>{
+  api.post.mockRejectedValueOnce({response:{status:403,data:{detail:{code,message:"This account can't create a barn."}}}});
+  render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'Oak Hill'}});
+  await act(async()=>fireEvent.click(screen.getByText('Create')));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
+  await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  const reads=api.get.mock.calls.length;
+  await act(async()=>fireEvent.click(screen.getByText('Create')));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));          // a new create, not a check of a receipt never made
+  expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
+  expect(api.get.mock.calls.slice(reads).some(([path])=>String(path).includes('editor-commands'))).toBe(false);
+  expect(accepted).toHaveBeenCalledWith({id:'new-barn'});
+});

@@ -261,6 +261,38 @@ def test_a_plan_stored_while_the_request_was_reading_stripe_is_not_sold_a_second
     _scenario(check, monkeypatch)
 
 
+@pytest.mark.parametrize("window", ["while_stripe_was_read", "while_the_session_was_made"])
+def test_a_plan_stored_and_moved_to_a_barn_meanwhile_is_not_sold_a_second_trial(monkeypatch, window):
+    """CodeRabbit on #1533, 16 Nov 2026. The trial is decided from the plans on the account plus the plans that moved
+    off it (a barn plan moves to the barn its buyer creates: core/barn_plan.py). The two re-checks compared only the
+    plans still on it. A plan stored for the account and moved to a barn inside one request's wait on Stripe put that
+    count back where it was, and the session carried a trial the account had already had."""
+    async def check(w):
+        moved = {"id": "sub_moved_to_the_barn", "stripe_subscription_id": "sub_moved_to_the_barn",
+                 "barn_id": "barn_just_created", "moved_from_account_id": TRAINER["barn_id"],
+                 "owner_user_id": TRAINER["id"], "plan_tier_code": "starter_barn", "status": "trialing",
+                 "billing_provider": "stripe"}
+        name = "in_flight" if window == "while_stripe_was_read" else "remember"
+        real = getattr(checkout_in_flight, name)
+
+        async def a_plan_lands_and_moves_away(*args, **kwargs):
+            await w.db.subscriptions.insert_one(dict(moved))
+            return await real(*args, **kwargs)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(checkout_in_flight, name, a_plan_lands_and_moves_away)
+            pressed = await w.press(TRAINER)
+        assert pressed.status_code == 409 and pressed.json()["detail"] == checkout_in_flight.JUST_CONFIRMED, pressed.text
+        if window == "while_stripe_was_read":
+            assert w.stripe.made == []                                         # nothing was made
+        else:
+            assert len(w.stripe.made) == 1 and w.stripe.open_ones() == []      # made, and withdrawn
+        assert await w.memory("person", TRAINER["id"]) is None and await w.memory("account", TRAINER["barn_id"]) is None
+        # The next press starts from the plan the account has had: a Checkout with no trial.
+        again = await w.press(TRAINER)
+        assert again.status_code == 200 and again.json()["trial_days"] is None, again.text
+    _scenario(check, monkeypatch)
+
+
 def test_another_manager_is_not_told_the_checkout_being_confirmed_was_theirs(monkeypatch, caplog):
     """One manager paid; the webhook has not landed. The other manager is refused too, in words that are true for
     someone who paid nothing, at once and after ten minutes."""

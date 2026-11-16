@@ -16,6 +16,11 @@ from pymongo.errors import DuplicateKeyError
 from core.tenancy import resolve_barn_id
 
 COLLECTION = "registered_editor_command_receipts"
+# A refusal raised before the claim answers the editor's general code, with the refusal's words. These two keep
+# their own code, as the route beside the editor answers them (routes/barn_joining.py; core/paywall_gate.py
+# HORSE_OWNER_BARN_DETAIL and TRAINER_BARN_DETAIL): a screen tells "this kind of account cannot create a barn" from
+# "check the form" by the code, not by reading the words (lead, 16 Nov 2026).
+KEPT_REFUSAL_CODES = frozenset({"horse_owner_cannot_create_barn", "trainer_cannot_create_barn"})
 NO_EFFECT_CODE = "invoice_claim_not_acquired"
 
 
@@ -1090,7 +1095,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             # commands' refusals do (core/onboarding_commands._rejected); nothing else from the detail is passed on.
             wait = detail.get("retry_after_seconds") if isinstance(detail, dict) else None
             extra = {"retry_after_seconds": wait} if status == 429 and isinstance(wait, int) and wait > 0 else {}
-            raise HTTPException(status, {"code": "editor_command_rejected", "message": message or "Review the current requirements before trying again.", **extra},
+            code = detail.get("code") if isinstance(detail, dict) and detail.get("code") in KEPT_REFUSAL_CODES else "editor_command_rejected"
+            raise HTTPException(status, {"code": code, "message": message or "Review the current requirements before trying again.", **extra},
                                 headers={"Retry-After": str(wait)} if extra else None) from error
         row = {**key, **({"execution_actor": {"id": user["id"], "role": user.get("role")}} if adapter in {"financial_reconciliation", "financial_disclosure"} else {}), "context": context, "fingerprint": fingerprint, "base_version": body.base_version, "state": "pending", "started_at": datetime.now(timezone.utc).isoformat()}
         try:

@@ -1527,9 +1527,11 @@ app.add_middleware(RequestContextMiddleware)
 # (core/client_ip.py: X-Forwarded-For's first entry is client-controlled).
 # C47 silent hold: an invitation's age check and send start only after the whole response has gone out, so they never
 # change when it finishes (core/invite_holds.py). Just inside the client address, which passes the body through.
-from core.invite_holds import SendsAfterResponse  # noqa: E402
+from core.invite_holds import SendsAfterResponse, hold_outside_error_handler  # noqa: E402
 app.add_middleware(SendsAfterResponse)
 app.add_middleware(ClientIpMiddleware)
+# ... and outside Starlette's ServerErrorMiddleware too, so an unhandled error's 500 goes out before any send starts.
+hold_outside_error_handler(app)
 
 # ---------------- Lifecycle (startup/shutdown + background loops) ----------------
 register_lifecycle(app, send_nudges=_send_nudges)

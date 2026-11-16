@@ -106,7 +106,8 @@ def test_a_trial_checkout_always_asks_for_a_card(monkeypatch, role, tier):
 # The barn rule (core/paywall_gate.py) refuses the management of a barn made by sign-up that has never paid. A
 # person refused must be able to pay, and must not be sold something that leaves them refused.
 
-BARN_PLAN_REQUIRED = {"code": "plan_required", "message": "Choose a barn plan to start using EquineSync."}
+# "keep using": said to a manager of a barn that exists. "start using" stays for an account with no barn yet.
+BARN_PLAN_REQUIRED = {"code": "plan_required", "message": "Choose a barn plan to keep using EquineSync."}
 
 
 def test_a_manager_the_barn_rule_refuses_buys_the_barn_its_plan_and_is_sold_no_plan_that_would_not_open_it(monkeypatch):
