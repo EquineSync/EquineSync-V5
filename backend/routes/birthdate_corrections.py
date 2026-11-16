@@ -118,7 +118,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if change["to_adult"] and step_profile_id:
             try:
                 stricter = await rider_ages.records_that_disagree(db, {**rider, **change["update"]}, change["minor_status"],
-                                                                  skip_profile_ids=(step_profile_id,))
+                                                                  skip_profile_ids=(step_profile_id,),
+                                                                  step=(step_profile_id, change["update"]["birthdate"]))
             except Exception:
                 stricter = None
             if stricter is None or stricter:

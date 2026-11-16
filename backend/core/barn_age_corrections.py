@@ -299,6 +299,11 @@ def _kept_band(profile: Dict[str, Any], before: Before, today: Optional[date]) -
     """The band a profile moved to adult keeps until its coming-of-age step: its own, when that is a minor band; else
     the band the correction read (a minor: to adult moves only a minor). An unreadable date with no stored band reads
     unknown, and unknown kept beside an adult date would read adult at once (the lead's reviewer on #1512: S1)."""
+    from core.minor_safety import minor_status_for_student
+    if normalize_minor_status(minor_status_for_student(profile, as_of=today)) == MINOR_STATUS_ADULT:
+        # Already adult (a completed adulthood case, say, with the row still dated 15): a completed case can't be
+        # claimed again, so a minor band written now would never lift (the lead's reviewer on 3b5a6179: BL-1).
+        return MINOR_STATUS_ADULT
     kept = record_band(profile, today=today)
     return kept if is_minor(kept) else before.band
 
@@ -439,22 +444,36 @@ async def still_waits(db, profile: Dict[str, Any]) -> bool:
         rider = await db.riders.find_one({"id": str(mark.get("rider_id") or "")}, {"_id": 0})
         if not rider:
             return False
-        stricter = await records_that_disagree(db, rider, MINOR_STATUS_ADULT, skip_profile_ids=(profile.get("id"),))
-        # An account whose own readable date already says adult agrees, whatever band it still stores (only the
-        # adulthood case lifts that band, and the case is what waits): the lead's reviewer, B2.
-        for record in [r for r in stricter if r["kind"] == "account"]:
-            account = await db.users.find_one({"id": record["id"]}, {"_id": 0, "birthdate": 1}) or {}
-            if _readable(account.get("birthdate")) and \
-                    minor_status_from_birthdate(account.get("birthdate")) == MINOR_STATUS_ADULT:
-                stricter.remove(record)
-        return bool(stricter)
+        if band_now(rider) != MINOR_STATUS_ADULT:
+            return True   # the row itself no longer says adult (a barn's back-correction): the reviewer, SF-4
+        return bool(await records_that_disagree(db, rider, MINOR_STATUS_ADULT, skip_profile_ids=(profile.get("id"),),
+                                                step=(profile.get("id"), mark.get("for_birthdate"))))
     except Exception:
         logger.exception("the records a waiting profile %s follows could not be read", profile.get("id"))
         return True
 
 
+async def account_agrees(db, account_id: str, step: Optional[tuple]) -> bool:
+    """One rule for the route's check before the step and the sweep's still_waits (the lead's reviewer on 3b5a6179,
+    SF-3): an account stored 13 to 17 agrees with a move to adult only when it is the step profile's own rider account
+    (adulthood.rider_user_ids, so the case lifts its band), its own readable date says adult, and that date is the one
+    the step is for. step: (the step profile's id, the date it is for)."""
+    if not step or not step[0]:
+        return False
+    from core import adulthood
+    from core.minor_safety import STUDENT_PROFILE_COLLECTION
+    profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(step[0])}, {"_id": 0})
+    if not profile or account_id not in await adulthood.rider_user_ids(db, profile):
+        return False
+    account = await db.users.find_one({"id": account_id}, {"_id": 0, "birthdate": 1, "minor_status": 1}) or {}
+    born = account.get("birthdate")
+    return (normalize_minor_status(account.get("minor_status")) == MINOR_STATUS_MINOR_13_TO_17 and bool(_readable(born))
+            and minor_status_from_birthdate(born) == MINOR_STATUS_ADULT
+            and str(born or "")[:10] == str(step[1] or "")[:10])
+
+
 async def records_that_disagree(db, rider_after: Dict[str, Any], new_status: str, *,
-                                skip_profile_ids: tuple = ()) -> List[Dict[str, Any]]:
+                                skip_profile_ids: tuple = (), step: Optional[tuple] = None) -> List[Dict[str, Any]]:
     """The linked records (profiles and accounts) that, read now, hold a STRICTER band than the new one: the age readers
     keep the stricter, so guardian access follows them, not this correction (a looser one changes nothing: the
     correction's band applies). Kinds and ids only. skip_profile_ids: profiles this correction itself is moving (the
@@ -470,6 +489,8 @@ async def records_that_disagree(db, rider_after: Dict[str, Any], new_status: str
             # standing guardian is a minor (13 to 17), so the step waits rather than tell its guardian access ended.
             band = MINOR_STATUS_MINOR_13_TO_17
         if band in _RANK and new in _RANK and _RANK[band] < _RANK[new]:
+            if kind == "account" and new == MINOR_STATUS_ADULT and await account_agrees(db, str(record.get("id")), step):
+                continue
             out.append({"kind": kind, "id": record.get("id"), "minor_status": band})
     return out
 
@@ -574,14 +595,15 @@ async def tell_guardians(db, rider: Dict[str, Any], guardian_ids: List[str], *, 
     cautious = (f"EquineSync support corrected the date of birth on {name}'s rider record at {barn_name}. Another "
                 f"record still holds a different age, so guardian access hasn't changed yet.")
     ends = None
+    if band and to_adult:
+        from core import adulthood
+        # As support's account route says it (lead's review of #1512), and only to a guardian whose link this
+        # correction's own step ended (the reviewer on #1512, B1), whatever the read after the step said (SF-1).
+        ends = summary + (f" {name} is now recorded as 18 or over, so your guardian access ends as it does at 18"
+                          + (", unless you chose to continue for billing or horse care." if adulthood.enabled() else "."))
     if by_support and disagree:
         summary = cautious
     elif band and to_adult:
-        from core import adulthood
-        # As support's account route says it (lead's review of #1512), and only to a guardian whose link this
-        # correction's own step ended (the reviewer on #1512, B1): any other guardian told gets the cautious words.
-        ends = summary + (f" {name} is now recorded as 18 or over, so your guardian access ends as it does at 18"
-                          + (", unless you chose to continue for billing or horse care." if adulthood.enabled() else "."))
         summary = cautious if by_support else summary + f" {name} is now recorded as {band}."
     elif band:
         summary += f" {name} is now recorded as {band}."

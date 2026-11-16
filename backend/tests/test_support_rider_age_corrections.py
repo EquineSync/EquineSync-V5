@@ -929,12 +929,14 @@ def test_with_adulthood_on_a_mark_for_another_date_is_dropped_and_the_case_opens
 
 
 def test_with_adulthood_on_an_account_whose_own_date_is_past_18_stops_the_wait(monkeypatch, audit_rows):
-    """B2(c): the account keeps its stored 13 to 17 band, but its own readable date now says adult: it agrees."""
+    """B2(c), narrowed by SF-3: the account is the profile's own rider account and keeps its stored 13 to 17 band, but
+    its own readable date is now the adult date the wait is for: it agrees, and the case (which lifts its band) runs."""
     from core import adulthood
 
     async def check(db):
         await _waiting(db)
-        await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(18, days=2)}})   # band left as stored
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"linked_user_id": "kid-1"}})
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(30)}})   # band left as stored
         monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
         await adulthood.sweep(db)
         assert await adulthood.case_for(db, "stu-1") is not None
@@ -958,4 +960,149 @@ def test_an_unreadable_profile_date_waits_at_the_rows_band(audit_rows):
         assert prof["minor_status"] == "minor_13_to_17", prof
         await _load_student_or_404(db, {"id": "own-1", "role": "barn_owner", "barn_id": "barn-1"}, "stu-1")
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+    run_db(check)
+
+
+# --- round 4: the lead's reviewer on 3b5a6179 -----------------------------------------------------------------------
+
+def test_a_profile_that_already_reads_adult_stays_adult(monkeypatch, audit_rows):
+    """BL-1: the profile's adulthood case completed (stored adult, an adult date) but the row still says 15, which the
+    case leaves for staff review. Support's correction to adult keeps the profile adult: a completed case can't be
+    claimed again, so a minor band written now would never lift."""
+    from core import adulthood
+    monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
+
+    async def check(db):
+        await _seed(db)
+        await db[adulthood.COLLECTION].insert_one({
+            "id": "adt_done", "student_profile_id": "stu-1", "barn_id": "barn-1", "status": adulthood.COMPLETED,
+            "adult_on": _born(0, days=10), "majority_age": 18, "threshold_version": "v1", "notices": {},
+            "continuations": {}, "created_at": "2026-11-01T00:00:00+00:00", "history": []})
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {
+            "birthdate": _born(18, days=10), "minor_status": "adult", "minor_status_source": "adulthood_transition"}})
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200, resp.text
+        prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
+        assert (prof["birthdate"], prof["minor_status"]) == (_born(30), "adult"), prof
+    run_db(check)
+
+
+def test_a_guardian_the_step_released_is_told_access_ended_even_when_the_last_read_fails(monkeypatch, audit_rows):
+    """SF-1: the step ran and ended par-1's link; the read after it failed, so the words are cautious for everyone
+    else, but par-1, whose link this correction ended, is told it did."""
+    real = rider_ages.records_that_disagree
+
+    async def last_read_fails(db_, rider_after, new_status, **kw):
+        if not kw.get("skip_profile_ids"):
+            raise RuntimeError("synthetic read failure after the step")
+        return await real(db_, rider_after, new_status, **kw)
+    monkeypatch.setattr(rider_ages, "records_that_disagree", last_read_fails)
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and resp.json()["linked_records_disagree"] is None, resp.text
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] != "active"
+        [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
+        assert "so your guardian access ends as it does at 18" in n["summary"], n["summary"]
+    run_db(check)
+
+
+async def _profiles_rider_account(db, *, linked):
+    """kid-1 stores 13 to 17 but its own date is the correction's adult date. linked: the profile's own rider account
+    (stu-1.linked_user_id), so the adulthood case lifts its band; else only named on the row."""
+    await _seed(db)
+    await db.users.insert_one({"id": "kid-1", "role": "rider", "barn_id": "barn-1", "full_name": "Sam Rider",
+                               "birthdate": _born(30), "minor_status": "minor_13_to_17", "account_status": "active"})
+    await db.riders.update_one({"id": "rider-1"}, {"$set": {"user_id": "kid-1"}})   # the row names the account either way
+    if linked:
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"linked_user_id": "kid-1"}})
+
+
+def test_the_profiles_own_account_whose_date_already_says_adult_agrees(audit_rows):
+    """SF-3: the account is the step profile's own rider account, stores 13 to 17, and its own date is the correction's
+    date (adult). The case lifts its band, so it agrees: the step runs and the guardian's link ends."""
+    async def check(db):
+        await _profiles_rider_account(db, linked=True)
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and len(resp.json()["adulthood"]) == 1, resp.text
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] != "active"
+    run_db(check)
+
+
+def test_an_account_only_named_on_the_row_still_holds_the_step(audit_rows):
+    """SF-3: the same account, but not the profile's own rider account: no case lifts its band, so it still disagrees
+    and the step waits."""
+    async def check(db):
+        await _profiles_rider_account(db, linked=False)
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+    run_db(check)
+
+
+def test_with_adulthood_on_a_barns_back_correction_of_the_row_keeps_the_wait(monkeypatch, audit_rows):
+    """SF-4: while the profile waits, the account comes to agree, but the barn corrects the row itself back to 15. The
+    row is a record the age readers consult, so the wait holds and no case opens."""
+    from core import adulthood
+
+    async def check(db):
+        await _waiting(db)
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(30), "minor_status": "adult"}})
+        await db.riders.update_one({"id": "rider-1"}, {"$set": {"birthdate": _born(15), "minor_status": "minor_13_to_17"}})
+        monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
+        await adulthood.sweep(db)
+        assert await adulthood.case_for(db, "stu-1") is None
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+    run_db(check)
+
+
+def test_with_adulthood_on_a_due_scheduled_case_waits_with_the_profile(monkeypatch, audit_rows):
+    """Notes: a case scheduled before the correction is due now; the sweep's due-case pass must not complete it while
+    the profile still waits."""
+    from core import adulthood
+
+    async def check(db):
+        await _waiting(db)
+        await db[adulthood.COLLECTION].insert_one({
+            "id": "adt_due", "student_profile_id": "stu-1", "barn_id": "barn-1", "status": adulthood.SCHEDULED,
+            "adult_on": _today().isoformat(), "majority_age": 18, "threshold_version": "v1", "notices": {},
+            "continuations": {}, "created_at": "2026-11-01T00:00:00+00:00", "history": []})
+        monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
+        await adulthood.sweep(db)
+        assert (await db[adulthood.COLLECTION].find_one({"id": "adt_due"}))["status"] == adulthood.SCHEDULED
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+    run_db(check)
+
+
+def test_with_adulthood_on_a_guardian_is_told_when_the_wait_ends(monkeypatch, audit_rows):
+    """Notes: par-1 was told "guardian access hasn't changed yet". When the records come to agree, the sweep runs the
+    case and ends their link; they are told so."""
+    from core import adulthood
+
+    async def check(db):
+        await _waiting(db)
+        await db.notifications.delete_many({})
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(30), "minor_status": "adult"}})
+        monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
+        await adulthood.sweep(db)
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] != "active"
+        notes = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(10)
+        assert any("guardian access has ended" in n.get("summary", "") for n in notes), notes
+    run_db(check)
+
+
+def test_the_sweep_drops_only_the_mark_it_read(audit_rows):
+    """Notes: the sweep's removal of a stale mark is guarded on the profile as read, so a mark a newer correction wrote
+    meanwhile stays."""
+    from core import adulthood
+
+    async def check(db):
+        prof = await _waiting(db)
+        newer = {**prof[rider_ages.WAITS_FIELD], "since": "2026-12-01T00:00:00+00:00"}
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {rider_ages.WAITS_FIELD: newer}})
+        await adulthood.drop_waiting_mark(db, prof)
+        assert (await db.student_profiles.find_one({"id": "stu-1"}))[rider_ages.WAITS_FIELD] == newer
+        await adulthood.drop_waiting_mark(db, await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0}))
+        assert rider_ages.WAITS_FIELD not in await db.student_profiles.find_one({"id": "stu-1"})
     run_db(check)
