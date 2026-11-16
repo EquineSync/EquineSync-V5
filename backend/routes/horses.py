@@ -1271,9 +1271,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # Who owned it before, as the accept paths record it (from_owner_people): everyone behind the owner fields now,
         # for the before-sale fence to exempt (the lead, 16 Nov 2026, F5a). On the row only: the answer and the history
         # event below never carry it, so these account ids reach nobody new (the event's payload is this transfer, and
-        # with the copy inserted it no longer picks up the row's Mongo _id either). A failed lookup records the raw owner
-        # ids, which may be owner-record ids: a reader (none yet) must resolve them through leasee_grants.people_behind,
-        # as routes/horse_transfers._owners_when_accepted does, never test a person's membership in the list directly.
+        # with the copy inserted it no longer picks up the row's Mongo _id either). Readers test plain membership only
+        # (the lead's F5a ruling, 16 Nov 2026; as routes/horse_transfers._on_the_owners_side_of_it): the list says who
+        # stood behind the owner at the sale. Never resolve it again at read time: that asks who stands behind an owner
+        # record today, so a record linked to the buyer later would exempt them. Raw owner-record ids, recorded after a
+        # failed lookup, are meant to match nobody (fail closed).
         row = dict(transfer)
         if status == "completed":
             row["from_owner_people"] = await _people_who_owned(before)

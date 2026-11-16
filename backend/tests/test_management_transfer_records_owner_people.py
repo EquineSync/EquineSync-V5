@@ -87,5 +87,6 @@ def test_a_failed_lookup_never_stops_the_transfer_and_records_the_ids(client, is
     done = _transfer(client, "completed")
     assert done.status_code == 200, done.text
     row = db.horse_transfers.find_one({"id": done.json()["id"]}, {"_id": 0})
-    assert row["from_owner_people"] == [OWNER, "rec_co", "rec_nobody"]
+    assert row["from_owner_people"] == [OWNER, "rec_co", "rec_nobody"]   # raw ids: a record id matches no person (fail closed)
     assert "management transfer owner lookup failed for h_comet" in caplog.text
+    assert db.horses.find_one({"id": "h_comet"}, {"_id": 0, "owner_id": 1})["owner_id"] == "rec_new"   # the sale went through
