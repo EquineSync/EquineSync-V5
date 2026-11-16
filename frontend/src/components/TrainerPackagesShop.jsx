@@ -37,7 +37,8 @@ export default function TrainerPackagesShop({ className = "" }) {
   const wallets = useCreditWallets("/trainer-credit-wallets");
 
   const load = useCallback(() => {
-    api.get("/trainer-packages").then((r) => setPackages(r.data)).catch(() => setPackages([]));
+    // A failed reload keeps the last list, so a refusal shown with it stays on screen (CodeRabbit, 16 Nov).
+    api.get("/trainer-packages").then((r) => setPackages(r.data)).catch(() => setPackages((current) => current ?? []));
     api.get("/trainer-package-purchases").then((r) => setPurchases(r.data)).catch(() => setPurchases([]));
     // F-25-6: the riders this account may buy for (its own, a guardian's
     // child, an adult rider the barn linked to it; barn management, anyone).

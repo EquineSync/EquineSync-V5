@@ -62,6 +62,21 @@ test("terms that changed since the shop loaded are refused and the packages load
   expect(window.location.assign).not.toHaveBeenCalled();
 });
 
+test("if the reload after a 409 fails, the refusal and the last packages stay on screen (CodeRabbit, 16 Nov)", async () => {
+  const detail = "This package's terms changed since you opened it. Review them, then choose Buy again. Nothing was charged.";
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail } } });
+  render(<TrainerPackagesShop />);
+  await userEvent.selectOptions(await screen.findByTestId("trainer-package-rider"), "r1");
+  api.get.mockImplementation((url) => (url === "/trainer-packages" ? Promise.reject(new Error("offline"))
+    : Promise.resolve({ data: url === "/trainer-packages/buyable-riders" ? [{ id: "r1", full_name: "Riley Rider" }] : [] })));
+  await userEvent.click(screen.getByTestId("shop-package-buy-tpkg_1"));
+  expect(await screen.findByTestId("trainer-package-notice")).toHaveTextContent(detail);
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/trainer-packages"));
+  await new Promise((resolve) => setTimeout(resolve, 0));  // let the failed reload settle
+  expect(screen.getByTestId("trainer-package-notice")).toHaveTextContent(detail);
+  expect(screen.getByTestId("shop-package-buy-tpkg_1")).toBeInTheDocument();
+});
+
 test("a refusal from the API is shown as returned and nothing navigates", async () => {
   api.post.mockRejectedValue({ response: { status: 409, data: { detail: "This trainer has not completed payout onboarding." } } });
   render(<TrainerPackagesShop />);
