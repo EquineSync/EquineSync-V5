@@ -385,7 +385,7 @@ function DashboardWorkspace({ actorId, barnId }) {
 // state (canceled / past_due / unpaid / incomplete_expired). The primary
 // action lives at /billing/subscription; this is the lightweight Dashboard
 // pointer.
-function SubscriptionResumeBanner({ user }) {
+export function SubscriptionResumeBanner({ user }) {
   const [sub, setSub] = useState(null);
   const [ready, setReady] = useState(false);
   useEffect(() => {
@@ -414,7 +414,9 @@ function SubscriptionResumeBanner({ user }) {
       </div>
       <div className="flex-1 min-w-[200px]">
         <div className="text-equine-ink text-[14px] font-medium leading-snug">
-          Your {sub.plan_tier_code} membership is {STATUS_LABEL[sub.status] || sub.status}.
+          {/* No plan is named: this read carries the plan's code, not its name, and a code is not for a customer
+              to read (R-1c). The Subscription page it points to names the plan. */}
+          Your membership is {STATUS_LABEL[sub.status] || sub.status}.
         </div>
         <div className="text-equine-inkMuted text-[12.5px] mt-0.5">
           Resume from the Subscription page to keep your facility features.

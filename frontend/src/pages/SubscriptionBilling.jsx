@@ -51,7 +51,7 @@ import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
-  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, PLAN_BUYER_GONE_NOTE, SUPPORT_EMAIL, NO_PLAN_NAME,
+  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, PLAN_BUYER_GONE_NOTE, SUPPORT_EMAIL, NO_PLAN_NAME, FREE_PLAN_NAME, NO_PLAN_YET,
   SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
   isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
   CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
@@ -298,10 +298,6 @@ function SubscriptionBillingWorkspace() {
     () => plans.find((p) => p.tier_code === planTier) || null,
     [plans, planTier],
   );
-  // The words for the plan (R-1b): its name in the catalog, never its code. An account with no plan reads "Free", as
-  // it always has; a plan with no name to show is "Your plan".
-  const planName = planTier === "free" ? null : (currentPlan?.name || null);
-  const planLabel = planTier === "free" ? "Free" : (planName || NO_PLAN_NAME);
 
   if (locked) return <p role="status">Billing is locked. Reopen after signing in.</p>;
 
@@ -346,6 +342,17 @@ function SubscriptionBillingWorkspace() {
   // no rule of its own. accountInForce: a paid Stripe plan is in force on the account shown. refusedTiers: the tiers a
   // press would be refused for, whichever account each bills (a manager's grid sells for the barn and for themselves).
   const accountInForce = Boolean(me?.stripe_plan_in_force);
+  // The words for the plan (R-1b, R-1c): its name in the catalog, never its code.
+  // - "Free" is said only of what the page has READ: the account's billing was read, nothing paid is in force, and
+  //   it has no plan row or its row is the free tier's. Behind the paywall an account with no plan has no plan YET.
+  // - Anything else with no name to show is "Your plan": a plan the catalog does not list, a plan list that was not
+  //   read, or a paid plan in force that the page was given no row for. ``planTier`` falls back to "free" when
+  //   nothing was read, so it is not what decides this.
+  const onFreeTier = me !== null && !accountInForce && (!sub || sub.plan_tier_code === "free");
+  const planName = onFreeTier || planTier === "free" ? null : (currentPlan?.name || null);
+  const planLabel = onFreeTier
+    ? (!sub && user?.payment_required === true ? NO_PLAN_YET : FREE_PLAN_NAME)
+    : (planName || NO_PLAN_NAME);
   const refusedTiers = new Set(me?.plan_in_force_tiers || []);
   // The one sentence (lib/subscriptionBilling.js), with its support address made a link.
   const inForceNote = PLAN_IN_FORCE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i

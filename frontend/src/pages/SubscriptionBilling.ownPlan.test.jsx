@@ -128,7 +128,7 @@ test.each([[true], [false]])("a plan chosen at sign-up and not paid for is calle
     account: { scope: "own", in_barn, plan_awaiting_payment: "service_provider_premium" } } });
   await show();
   const card = screen.getByTestId("subscription-own-no-plan");
-  expect(screen.getByTestId("subscription-own-awaiting-payment").textContent).toBe("Provider Premium is not active yet");
+  expect(screen.getByTestId("subscription-own-awaiting-payment").textContent).toBe("Provider is not active yet");
   expect(card).toHaveTextContent("You chose this plan when you signed up. It has not been paid for, so it is not active.");
   expect(card).not.toHaveTextContent("You don't have a plan of your own");
   expect(screen.queryByTestId("subscription-manage-stripe-btn")).not.toBeInTheDocument();
