@@ -1019,20 +1019,40 @@ async def _profiles_rider_account(db, *, linked):
         await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"linked_user_id": "kid-1"}})
 
 
-def test_the_profiles_own_account_whose_date_already_says_adult_agrees(audit_rows):
-    """SF-3: the account is the step profile's own rider account, stores 13 to 17, and its own date is the correction's
-    date (adult). The case lifts its band, so it agrees: the step runs and the guardian's link ends."""
+def test_with_adulthood_off_the_profiles_own_account_does_not_agree_and_the_step_waits(audit_rows):
+    """Round 5 (1): the account would agree only because the adulthood case lifts its band, and with the switch off no
+    case runs, so nothing lifts it. It doesn't agree: the step waits, the link stands, and the read after the step
+    lists the account too (the same rule)."""
+    async def check(db):
+        await _profiles_rider_account(db, linked=True)
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+        assert "kid-1" in [r["id"] for r in resp.json()["linked_records_disagree"]], resp.text
+    run_db(check)
+
+
+def test_with_adulthood_on_the_profiles_own_account_agrees_and_the_case_lifts_it(monkeypatch, audit_rows):
+    """SF-3 with the switch on: the account is the step profile's own rider account, stores 13 to 17, and its own date
+    is the correction's. The case lifts its band, so it agrees: the step runs, the link ends, and the account reads
+    adult afterwards."""
+    monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
+
     async def check(db):
         await _profiles_rider_account(db, linked=True)
         resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
         assert resp.status_code == 200 and len(resp.json()["adulthood"]) == 1, resp.text
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] != "active"
+        assert (await db.users.find_one({"id": "kid-1"}))["minor_status"] == "adult"
     run_db(check)
 
 
-def test_the_profiles_own_account_with_a_different_adult_date_still_holds_the_step(audit_rows):
+def test_the_profiles_own_account_with_a_different_adult_date_still_holds_the_step(monkeypatch, audit_rows):
     """SF-3: the profile's own rider account stores 13 to 17 and its own date says adult, but it isn't the date this
-    correction records. The two records still disagree on the person's age, so it doesn't agree: the step waits."""
+    correction records. The two records still disagree on the person's age, so it doesn't agree: the step waits (with
+    adulthood on, where only the date decides)."""
+    monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
+
     async def check(db):
         await _profiles_rider_account(db, linked=True)
         await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(25)}})
@@ -1117,4 +1137,74 @@ def test_the_sweep_drops_only_the_mark_it_read(audit_rows):
         assert (await db.student_profiles.find_one({"id": "stu-1"}))[rider_ages.WAITS_FIELD] == newer
         await adulthood.drop_waiting_mark(db, await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0}))
         assert rider_ages.WAITS_FIELD not in await db.student_profiles.find_one({"id": "stu-1"})
+    run_db(check)
+
+
+# --- round 5: the lead's reviewer on a7f8b6c4 -----------------------------------------------------------------------
+
+def test_a_completed_case_keeps_the_profile_adult_after_a_correction_down_and_back_up(monkeypatch, audit_rows):
+    """Round 5 (2): the adulthood case COMPLETED. Support corrects the date to 15 (the profile is written 13 to 17),
+    then back to 30. Nothing can claim a completed case again, so the profile is written adult, not left at 13 to 17
+    for good with every sweep getting nothing back from complete()."""
+    from core import adulthood
+    monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
+
+    async def check(db):
+        await _seed(db)
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {
+            "birthdate": _born(18, days=10), "minor_status": "adult", "minor_status_source": "adulthood_transition"}})
+        await db[adulthood.COLLECTION].insert_one({
+            "id": "adt_done", "student_profile_id": "stu-1", "barn_id": "barn-1", "status": adulthood.COMPLETED,
+            "adult_on": _born(0, days=10), "majority_age": 18, "threshold_version": "v1", "notices": {},
+            "continuations": {}, "created_at": "2026-11-01T00:00:00+00:00", "history": []})
+        down = await _call(db, PA, "rider-1", {"birthdate": _born(15, days=20), "reason": REASON})
+        assert down.status_code == 200, down.text
+        assert (await db.student_profiles.find_one({"id": "stu-1"}))["minor_status"] == "minor_13_to_17"
+        up = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
+        assert up.status_code == 200, up.text
+        assert (await db.student_profiles.find_one({"id": "stu-1"}))["minor_status"] == "adult"
+    run_db(check)
+
+
+def test_with_adulthood_on_a_continuing_guardian_is_not_told_their_access_ended(monkeypatch, audit_rows):
+    """Round 5 (3): par-1 chose to continue for billing. When the wait ends and the case completes, their link moves to
+    continuing, not ended: they get complete()'s own "continued access has started", never "access has ended"."""
+    from core import adulthood
+
+    async def check(db):
+        await _waiting(db)
+        await db[adulthood.COLLECTION].insert_one({
+            "id": "adt_cont", "student_profile_id": "stu-1", "barn_id": "barn-1", "status": adulthood.SCHEDULED,
+            "adult_on": _today().isoformat(), "majority_age": 18, "threshold_version": "v1", "notices": {},
+            "continuations": {"gl-1": {"billing": True, "horse_care": False}},
+            "created_at": "2026-11-01T00:00:00+00:00", "history": []})
+        await db.notifications.delete_many({})
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(30), "minor_status": "adult"}})
+        monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
+        await adulthood.sweep(db)
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == adulthood.LINK_CONTINUING
+        notes = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(10)
+        assert not any("guardian access has ended" in n.get("summary", "") for n in notes), notes
+    run_db(check)
+
+
+def test_the_steps_own_removal_of_the_mark_keeps_a_newer_one(monkeypatch, audit_rows):
+    """Round 5 (4): the coming-of-age step removes a waiting mark only as it read it; a mark a newer correction wrote
+    meanwhile stays."""
+    from core import birthdate_corrections as core_corrections
+
+    async def check(db):
+        prof = await _waiting(db)
+        newer = {**prof[rider_ages.WAITS_FIELD], "since": "2026-12-01T00:00:00+00:00"}
+        real, calls = core_corrections._active_guardian_ids, []
+
+        async def newer_mark_lands(db_, profile_id):   # once, after the step read the profile (it reads links twice)
+            calls.append(1)
+            if len(calls) == 1:
+                await db_.student_profiles.update_one({"id": profile_id}, {"$set": {rider_ages.WAITS_FIELD: newer}})
+            return await real(db_, profile_id)
+        monkeypatch.setattr(core_corrections, "_active_guardian_ids", newer_mark_lands)
+        rows = await core_corrections.come_of_age_profiles(db, ["stu-1"])
+        assert [r.get("error") for r in rows] == [None], rows
+        assert (await db.student_profiles.find_one({"id": "stu-1"}))[rider_ages.WAITS_FIELD] == newer
     run_db(check)
