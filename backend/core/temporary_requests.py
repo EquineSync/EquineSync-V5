@@ -175,7 +175,7 @@ async def create(db, user, horse: Dict[str, Any], body: Dict[str, Any]) -> Dict[
     }
     await ensure_indexes(db)
     await db[COLLECTION].insert_one(dict(row))
-    return await view(db, row)
+    return await view(db, row, reader=user)
 
 
 async def decide(db, user, horse: Dict[str, Any], request_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -216,7 +216,7 @@ async def decide(db, user, horse: Dict[str, Any], request_id: str, body: Dict[st
                                              {"$set": {"status": status, "decision": record}})
     if result.matched_count != 1:
         raise HTTPException(409, "This request has already been decided.")
-    return await view(db, await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))
+    return await view(db, await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}), reader=user)
 
 
 async def withdraw(db, user, horse: Dict[str, Any], request_id: str) -> Dict[str, Any]:
@@ -225,7 +225,7 @@ async def withdraw(db, user, horse: Dict[str, Any], request_id: str) -> Dict[str
         {"$set": {"status": "withdrawn", "withdrawn_at": _now()}})
     if result.matched_count != 1:
         raise HTTPException(409, "Only your own pending request can be withdrawn.")
-    return await view(db, await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))
+    return await view(db, await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}), reader=user)
 
 
 def phase(row: Dict[str, Any], today: str) -> Optional[str]:
@@ -245,20 +245,29 @@ async def _today(db, barn_id: Optional[str]) -> str:
     return datetime.now(await barn_zone(db, barn_id)).date().isoformat()
 
 
-async def view(db, row: Dict[str, Any], today: Optional[str] = None) -> Dict[str, Any]:
+async def view(db, row: Dict[str, Any], today: Optional[str] = None, *, reader: Dict[str, Any],
+               _may_list: Optional[Dict[str, bool]] = None) -> Dict[str, Any]:
+    """The request as ``reader`` sees it. FF-31-R006: each named document's title is the document's own, read now,
+    and only while it is still listed and the reader may list the horse's documents; otherwise the id stays with no
+    title (horse_documents ``document_refs_for_reader``)."""
+    from core import horse_documents as docs
     today = today or await _today(db, row.get("barn_id"))
     out = {k: v for k, v in row.items() if k != "_id"}
+    if out.get("documents"):
+        out["documents"] = await docs.document_refs_for_reader(db, reader, row.get("horse_id"), out["documents"],
+                                                               id_key="id", _may_list=_may_list)
     out["phase"] = phase(row, today)
     out["note"] = (ENDED_NOTE if out["phase"] == "ended"
                    else CARE_NOTE if row.get("status") == "care_approval_needed" else None)
     return out
 
 
-async def for_horse(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
+async def for_horse(db, horse: Dict[str, Any], reader: Dict[str, Any]) -> List[Dict[str, Any]]:
     rows = await db[COLLECTION].find({"horse_id": horse.get("id"), "barn_id": horse.get("barn_id")},
                                      {"_id": 0}).sort("created_at", -1).to_list(200)
     today = await _today(db, horse.get("barn_id"))
-    return [await view(db, r, today) for r in rows]
+    cache: Dict[str, bool] = {}
+    return [await view(db, r, today, reader=reader, _may_list=cache) for r in rows]
 
 
 async def for_provider(db, user) -> List[Dict[str, Any]]:
@@ -269,7 +278,7 @@ async def for_provider(db, user) -> List[Dict[str, Any]]:
                                       "horse_id": {"$in": granted}}, {"_id": 0}).sort("created_at", -1).to_list(200)
     out = []
     for r in rows:
-        v = await view(db, r)
+        v = await view(db, r, reader=user)
         decision = v.get("decision") or {}
         out.append({**{k: v.get(k) for k in ("id", "horse_id", "horse_name", "kind", "requested", "instructions",
                                              "phase", "note")},
