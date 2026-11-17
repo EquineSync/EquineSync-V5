@@ -89,7 +89,7 @@ export const DIFFERENCES = [
   {
     id: "history_travels",
     usual: "A sale or a move wipes the slate clean.",
-    here: "The horse's history travels with the horse, to the next barn and the next owner.", // FF-07, FF-12
+    here: "The horse's care history travels with the horse, to the next barn and the next owner.", // FF-07, FF-12; care only (3e-3: billing, incident notes and personal media stay with the earlier owner, F5a-1 #1551)
   },
   {
     id: "no_signal",
