@@ -13,7 +13,7 @@ const mockCreate=jest.fn();
 jest.mock("../hooks/useBarnCreation",()=>({__esModule:true,default:options=>({disabled:false,recovery:{status:"inactive"},execute:async()=>{const out=await mockCreate(options.form);if(out==="refused"){await options.onRefused?.();return false;}await options.onAccepted?.({id:"created"});return true;}})}));
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 jest.mock("../lib/api", () => {
   const actual = jest.requireActual("../lib/api");
@@ -25,7 +25,7 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, r
 import { api } from "../lib/api";
 import BarnAccess from "./BarnAccess";
 import BarnJoinRequestsCard from "../components/BarnJoinRequestsCard";
-import { resolvePostLoginPath } from "../lib/roleLanding";
+import { resolvePostLoginPath, SETUP_ROUTE } from "../lib/roleLanding";
 
 const access = (over = {}) => ({ workspace: "private", barn: null, can_create_barn: true, can_request_to_join: true,
   facility_types: ["boarding", "training"], requests: [], ...over });
@@ -254,7 +254,7 @@ test("after a refused creation the page reads the signed-in account again, even 
 // starts again for the account as it now is.
 test("an account that comes back changed after a refusal is shown its own page, not a blank one", async () => {
   api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access"
-    ? (mockUser.role === "trainer" ? access({ can_create_barn: false, cannot_create_reason: "trainer" }) : access())
+    ? (mockUser.role === "trainer" ? access({ can_create_barn: false }) : access())
     : [] }));
   mockCreate.mockImplementation(async () => "refused");
   mockRefresh.mockImplementation(async () => { mockUser = { ...mockUser, role: "trainer" }; return mockUser; });
@@ -270,6 +270,30 @@ test("an account that comes back changed after a refusal is shown its own page, 
     expect(await screen.findByTestId("barn-access-page")).toBeInTheDocument();
     expect(screen.queryByTestId("barn-access-create")).not.toBeInTheDocument();      // read for the trainer it now is
   } finally { mockCreate.mockReset(); }
+});
+
+// Independent review of that change. A barn that IS created moves the account into it, so every success changes
+// the identity too and the page starts again. The step after it, going to the barn's setup, is then taken from the
+// page that was just replaced. Here the account changes and the tree is rendered again before that step runs, the
+// harder order of the two.
+test("a created barn still goes to its setup when the page has started again for the account in its barn", async () => {
+  api.get.mockResolvedValue({ data: access({ can_request_to_join: false }) });
+  const tree = (
+    <MemoryRouter initialEntries={["/barn-access"]}><Routes>
+      <Route path="/barn-access" element={<BarnAccess />} />
+      <Route path={SETUP_ROUTE} element={<div data-testid="setup-page" />} />
+    </Routes></MemoryRouter>
+  );
+  const view = render(tree);
+  mockRefresh.mockImplementation(async () => {
+    mockUser = { ...mockUser, role: "barn_manager", barn_id: "b-new", workspace: "barn" };
+    await act(async () => { view.rerender(tree); });               // the sign-in context renders its readers again
+    return mockUser;
+  });
+  await userEvent.type(await screen.findByTestId("barn-access-name"), "Hollow Oak");
+  await userEvent.click(screen.getByTestId("barn-access-create-submit"));
+  expect(await screen.findByTestId("setup-page")).toBeInTheDocument();
+  expect(mockRefresh).toHaveBeenCalledTimes(1);
 });
 
 // The same review: the page's other re-reads, after a join request is sent or withdrawn, went through its first-load

@@ -24,7 +24,8 @@ const notReleased=receipt=>!(receipt.state==="rejected"&&receipt.rejection_code=
 // the role: hooks/useOperationalRecovery.js useOperationalContext), and clear what the page shows. That happens
 // here by design: a refused creation reads the account again, and a created barn moves the account into it. So the
 // page is keyed by that same identity and starts again for the account as it now is, as leaving and opening it
-// again would. Without this it stayed blank.
+// again would. Without this a refused creation left it blank, and a created barn left it blank until the
+// account was taken to the barn's setup.
 const identityOf = (user) => JSON.stringify([user?.id, activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null, user?.role, user?.platform_role]);
 export default function BarnAccess() {
   const { user } = useAuth();
