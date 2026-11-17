@@ -1070,3 +1070,29 @@ def test_a_plan_kept_on_a_retried_update_while_it_awaits_payment_is_pointed_at_l
     assert row["status"] == "incomplete" and "owner_deleted_cancel_failed_at" not in row
     barn = db.barns.find_one({"id": barn_id})
     assert (barn.get("subscription_id"), barn.get("subscription_entitlements")) == (sid, {"horses": 10})
+
+
+@pytest.mark.parametrize("switched_to, limits, takes", [
+    ("individual_owner", {"horses": 2}, False),      # a person's own plan now: never the barn's
+    ("advanced_barn", {"horses": 40}, True)])        # still a barn plan: the pointer, with the new plan's limits
+def test_a_kept_plan_whose_price_changes_in_the_same_update_is_judged_by_its_new_kind(
+        client, isolated_app_database, stripe, switched_to, limits, takes):  # noqa: F811
+    """CodeRabbit on #1557. The update that would hand a kept plan the free pointer can also carry a new price. The
+    pointer question was asked of the row as stored BEFORE the new plan kind was saved, so a kept barn plan switched
+    to a person's own price was pointed at as the barn's, and the barn then took that personal plan's limits. The
+    new kind is saved first, then the question is asked, then the limits are refreshed."""
+    db = isolated_app_database
+    barn_id, buyer, sid, theirs = _kept_beside_a_living_buyers_plan(client, db, stripe)
+    db.plans.update_one({"tier_code": switched_to},
+                        {"$set": {"tier_code": switched_to, "active": True, "stripe_price_id_monthly": "price_switched",
+                                  "feature_limits": limits}}, upsert=True)
+    _the_living_buyers_plan_ends(db, barn_id, theirs)
+    update = _subscription_event("customer.subscription.updated", buyer, barn_id, sid, created_ago=86400)
+    update["data"]["object"]["items"]["data"][0]["price"]["id"] = "price_switched"
+    assert client.post(WEBHOOK, json=update).status_code == 200
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["plan_tier_code"] == switched_to
+    barn = db.barns.find_one({"id": barn_id})
+    if takes:
+        assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, limits)
+    else:
+        assert (barn["subscription_id"], barn["subscription_entitlements"]) == (None, {"horses": 1})
