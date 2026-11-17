@@ -35,7 +35,7 @@ def test_a_touched_future_occurrence_is_never_ended_with_its_template(client, is
         _task("i_plain", "h_dup", later, template_id="dup", category="turnout", title="Turn out to the big field"),
         _task("i_touched", "h_dup", later + timedelta(hours=2), template_id="dup", category="turnout",
               title="Turn out to the big field", **touch)])
-    assert any(item.get("why") == "touched" for item in _preview(client)["same_work"]["check"])
+    assert any(item.get("why") == "touched" for item in _preview(client)["same_work"]["check"])   # no kept slot: it moves
     assert _merged(client)["state"] == "completed"
     assert db.task_templates.find_one({"id": "dup"})["active"] is False
     assert db.tasks.find_one({"id": "i_plain"})["status"] == "cancelled"
@@ -78,17 +78,72 @@ def test_a_due_occurrence_paired_with_a_finished_kept_one_still_ends(client, iso
     assert db.tasks.find_one({"id": "d_due"})["status"] == "cancelled"
 
 
-def test_a_touched_due_occurrence_moves_even_where_the_kept_template_has_its_slot(client, isolated_app_database):
+def test_a_touched_occurrence_whose_slot_the_kept_template_fills_ends_and_its_person_carries_over(client, isolated_app_database):
+    """The lead's review of #1567 (care safety): a reassigned occurrence keeps its time, so moving it would put two of
+    the same task at one time (a dose given twice). Where the kept template already has that slot, the merged one ends
+    and its assignee is carried onto the kept occurrence, as a template edit's re-make carries a reassignment."""
     db = isolated_app_database
     _seed(db)
     _pair(db)
     due = _soon(-1)
     db.tasks.insert_many([
-        _task("k_due", "h_main", due, template_id="kept"),
-        _task("d_due", "h_dup", due, template_id="dup", last_reassignment={"id": "re_2", "to": "someone"})])
+        _task("k_due", "h_main", due, template_id="kept", assignee_user_id=None),
+        _task("d_due", "h_dup", due, template_id="dup", assignee_user_id="k21_groom",
+              last_reassignment={"id": "re_2", "to": "k21_groom"})])
     assert _merged(client)["state"] == "completed"
-    moved = db.tasks.find_one({"id": "d_due"})
-    assert (moved["status"], moved["linked_horse_ids"]) == ("scheduled", ["h_main"])
+    ended = db.tasks.find_one({"id": "d_due"})
+    assert (ended["status"], ended["cancel_reason"], ended["linked_horse_ids"]) == ("cancelled", "merged_duplicate", ["h_dup"])
+    kept = db.tasks.find_one({"id": "k_due"})
+    assert (kept["status"], kept["assignee_user_id"]) == ("scheduled", "k21_groom")
+    entry = next(e for e in db.horse_merge_move_items.find({"state": "ended", "collection": "tasks"}))
+    assert entry["carried"] == {"task_id": "k_due", "assignee_user_id": {"before": None, "after": "k21_groom"}}
+
+
+def test_a_touched_occurrence_whose_kept_slot_is_done_ends_with_nothing_carried(client, isolated_app_database):
+    """Finished work never comes back overdue: the kept slot was done, so the merged copy ends and nothing changes."""
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    due = _soon(-1)
+    db.tasks.insert_many([
+        _task("k_done", "h_main", due, template_id="kept", status="completed"),
+        _task("d_due", "h_dup", due, template_id="dup", assignee_user_id="k21_groom",
+              last_reassignment={"id": "re_4", "to": "k21_groom"})])
+    assert _merged(client)["state"] == "completed"
+    assert db.tasks.find_one({"id": "d_due"})["status"] == "cancelled"
+    kept = db.tasks.find_one({"id": "k_done"})
+    assert (kept["status"], kept.get("assignee_user_id")) == ("completed", None)
+    entry = next(e for e in db.horse_merge_move_items.find({"state": "ended", "collection": "tasks"}))
+    assert "carried" not in entry
+
+
+def test_a_moved_on_its_own_future_occurrence_whose_slot_the_kept_template_fills_ends(client, isolated_app_database):
+    """Paired by where the series put it (occurrence_key), not where the person moved it."""
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    slot = _soon(3)
+    from test_merge_same_work import _iso
+    db.tasks.insert_many([
+        _task("k_slot", "h_main", slot, template_id="kept"),
+        _task("d_moved", "h_dup", slot + timedelta(hours=2), template_id="dup", occurrence_exception=True,
+              occurrence_key=_iso(slot))])
+    assert _merged(client)["state"] == "completed"
+    assert db.tasks.find_one({"id": "d_moved"})["status"] == "cancelled"
+    assert db.tasks.find_one({"id": "k_slot"})["status"] == "scheduled"
+
+
+def test_slots_pair_at_the_minute(client, isolated_app_database):
+    """The reviewer's minor: a template made with a seconds-precise start (create_template) makes occurrences seconds
+    off the other template's; compared as exact strings they never paired, so both stayed."""
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    due = _soon(-1)
+    db.tasks.insert_many([_task("k_due", "h_main", due, template_id="kept"),
+                          _task("d_due", "h_dup", due + timedelta(seconds=37), template_id="dup")])
+    assert _merged(client)["state"] == "completed"
+    assert db.tasks.find_one({"id": "d_due"})["status"] == "cancelled"
 
 
 # -- 7: a missing priority is "standard" -----------------------------------------------------------------------------
@@ -401,3 +456,126 @@ def test_the_sweep_looks_at_every_run_finished_in_the_window(client, isolated_ap
     db.tasks.insert_one(_task("i_late", "h_dup", _soon(4), template_id="dup"))
     _sweep(db)
     assert db.tasks.find_one({"id": "i_late"})["status"] == "cancelled"
+
+
+
+# -- the lead's review of #1567, round 1 -----------------------------------------------------------------------------
+
+def test_the_preview_says_a_touched_occurrence_on_a_kept_slot_ends(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    slot = _soon(3)
+    db.tasks.insert_many([_task("k_slot", "h_main", slot, template_id="kept"),
+                          _task("d_slot", "h_dup", slot, template_id="dup", last_reassignment={"id": "re_5"})])
+    whys = [item.get("why") for item in _preview(client)["same_work"]["check"]]
+    assert "touched_slot_kept" in whys and "touched" not in whys
+
+
+def test_an_undated_merged_stamp_is_carried_fail_closed():
+    """Blocking 1: a merged profile naming a change with no readable date is fenced from every row today; carrying
+    nothing would let its moved rows read under the kept horse's dated stamp."""
+    from core.horse_owner_needed import stamp_to_carry
+    kept = {"ownership_transfer_last_id": "t_k", "ownership_transfer_last_at": "2026-11-01T00:00:00+00:00"}
+    assert stamp_to_carry(kept, {"ownership_transfer_last_id": "t_d"}) == {
+        "ownership_transfer_last_id": "t_d", "ownership_transfer_last_at": None}
+    assert stamp_to_carry(kept, {"ownership_transfer_last_id": "t_d", "ownership_transfer_last_at": "not a date"}) == {
+        "ownership_transfer_last_id": "t_d", "ownership_transfer_last_at": "not a date"}
+
+
+def _cut(db, readers, horse_id):
+    import asyncio
+    import os
+
+    async def call():
+        from motor.motor_asyncio import AsyncIOMotorClient
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            from core import ownership_period
+            return await ownership_period.cut_for(motor[db.name], readers, horse_id)
+        finally:
+            motor.close()
+    return asyncio.run(call())
+
+
+KEPT_AT, MERGED_AT = "2026-11-01T12:00:00+00:00", "2026-10-01T12:00:00+00:00"
+
+
+def _stamped_pair(db, kept_at, merged_at):
+    """Both profiles stamped with different changes. The kept horse's own change is a buyout its owner continued
+    through (named on its before-list)."""
+    db.horses.update_one({"id": "h_main"}, {"$set": {"ownership_transfer_last_id": "t_k", "ownership_transfer_last_at": kept_at}})
+    db.horses.update_one({"id": "h_dup"}, {"$set": {"ownership_transfer_last_id": "t_d", "ownership_transfer_last_at": merged_at}})
+    db.horse_transfer_requests.insert_many([
+        {"id": "t_k", "horse_id": "h_main", "status": "accepted", "accepted_at": kept_at,
+         "from_owner_people": ["k21_owner", "k21_co"]},
+        {"id": "t_d", "horse_id": "h_dup", "status": "accepted", "accepted_at": merged_at, "from_owner_people": ["k21_prev"]}])
+
+
+def test_with_both_stamped_the_kept_horse_grants_no_continuing_exemption_kept_newer(client, isolated_app_database):
+    """Blocking 2: the kept stamp stands, and its owner continued through it, so today they read every fenced row,
+    including the merged profile's previous owner's billing moved across. With both stamped, the fence is the stamp."""
+    db = isolated_app_database
+    _seed(db)
+    _stamped_pair(db, KEPT_AT, MERGED_AT)
+    assert _cut(db, ["k21_owner"], "h_main") is None   # before the merge: they owned it throughout
+    assert _merged(client)["state"] == "completed"
+    kept = db.horses.find_one({"id": "h_main"})
+    assert kept["ownership_transfer_last_id"] == "t_k" and kept["ownership_fence_from_merge"] is True
+    assert _cut(db, ["k21_owner"], "h_main") == KEPT_AT
+
+
+def test_with_both_stamped_the_kept_horse_grants_no_continuing_exemption_merged_newer(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _stamped_pair(db, MERGED_AT, KEPT_AT)   # now the merged profile's change is the newer one, and it is carried
+    assert _merged(client)["state"] == "completed"
+    kept = db.horses.find_one({"id": "h_main"})
+    assert kept["ownership_transfer_last_id"] == "t_d" and kept["ownership_fence_from_merge"] is True
+    assert _cut(db, ["k21_owner"], "h_main") == KEPT_AT   # the carried stamp's date (the merged profile's change)
+
+
+def test_one_stamped_profile_sets_no_marker(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.update_one({"id": "h_dup"}, {"$set": {"ownership_transfer_last_id": "t_d", "ownership_transfer_last_at": MERGED_AT}})
+    assert _merged(client)["state"] == "completed"
+    assert "ownership_fence_from_merge" not in db.horses.find_one({"id": "h_main"})
+
+
+def test_the_feed_switch_never_switches_an_ended_double_back_on(client, isolated_app_database):
+    """Blocking 3: the meal switch set active True on the existing template and materialized it, with no check, so the
+    horse was fed twice. The merged profile is refused (horse_merged); set_horse_meal itself refuses an ended double."""
+    db = isolated_app_database
+    _seed(db)
+    from test_merge_same_work import _feed, _headers
+    db.task_templates.insert_many([_feed("kept", "h_main", "Comet"), _feed("dup", "h_dup", "comet")])
+    db.task_templates.update_many({}, {"$set": {"tenant_id": "default"}})
+    db.feed_templates.insert_many([{"id": "ft_dup", "barn_id": "barn_21k", "meal": "am", "name": "AM"},
+                                   {"id": "ft_kept", "barn_id": "barn_21k", "meal": "am", "name": "AM"}])
+    assert _merged(client)["state"] == "completed"
+    dup = db.task_templates.find_one({"id": "dup"})
+    assert (dup["active"], dup["duplicate_of"]) == (False, "kept")
+    refused = client.put("/api/horses/h_dup/feed/ft_dup", json={"on": True}, headers=_headers())
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_merged", refused.text
+    assert db.task_templates.find_one({"id": "dup"})["active"] is False
+
+    import asyncio
+    import os
+
+    async def call():
+        from motor.motor_asyncio import AsyncIOMotorClient
+        from core import feed_schedule
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            horse = await motor[db.name].horses.find_one({"id": "h_dup"}, {"_id": 0})
+            meal = await motor[db.name].feed_templates.find_one({"id": "ft_dup"}, {"_id": 0})
+            return await feed_schedule.set_horse_meal(motor[db.name], None, user={"id": "k21_admin"}, barn_id="barn_21k",
+                                                      horse=horse, feed_template=meal, on=True)
+        finally:
+            motor.close()
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(call())
+    assert caught.value.status_code == 409 and caught.value.detail["code"] == "template_ended_as_duplicate"
+    assert db.task_templates.find_one({"id": "dup"})["active"] is False
