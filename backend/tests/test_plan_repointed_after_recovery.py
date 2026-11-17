@@ -19,6 +19,8 @@ import uuid
 
 import pytest
 
+from core.auth import create_token, hash_pwd
+from core.billing_workspace import personal_workspace_id
 from test_barn_plan_buyer_deleted import (WEBHOOK, _barn, _me, _member, _paid_checkout, _plan, _stored_barn_plan, _sub,
                                           _subscription_event)
 from test_checkout_after_deletion import stripe  # noqa: F401  (the fixture)
@@ -43,9 +45,12 @@ def _goes(client, buyer, barn_id, sid, status):
     assert client.post(WEBHOOK, json=event).status_code == 200
 
 
-def test_a_plan_that_went_unpaid_and_is_paid_again_is_the_accounts_plan_again(client, isolated_app_database, stripe):  # noqa: F811
-    """Unpaid: the account is let go. Paid again: it is pointed back, with the plan's limits, and the billing read
-    shows the plan again. Before this the pointer stayed empty for good."""
+@pytest.mark.parametrize("back_as", ["active", "trialing", "past_due"])
+def test_a_plan_that_went_unpaid_and_is_paid_again_is_the_accounts_plan_again(
+        client, isolated_app_database, stripe, back_as):  # noqa: F811
+    """Unpaid: the account is let go. In force again (active; or on trial or past due, which are in force too): it
+    is pointed back, with the plan's limits, and the billing read shows the plan again. Before this the pointer
+    stayed empty for good."""
     db = isolated_app_database
     barn_id, buyer, headers, sid = _bought(client, db, stripe)
     _goes(client, buyer, barn_id, sid, "unpaid")
@@ -53,12 +58,12 @@ def test_a_plan_that_went_unpaid_and_is_paid_again_is_the_accounts_plan_again(cl
     assert (barn["subscription_id"], barn["last_inactive_subscription_id"]) == (None, sid)
     assert barn["subscription_entitlements"] != {"horses": 10}                 # let go: the free limits
     assert _me(client, headers)["subscription"] is None
-    _goes(client, buyer, barn_id, sid, "active")
+    _goes(client, buyer, barn_id, sid, back_as)
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, {"horses": 10})
     assert "last_inactive_subscription_id" not in barn                         # it is held again, not let go
     shown = _me(client, headers)["subscription"]
-    assert (shown["status"], shown["plan_tier_code"]) == ("active", "starter_barn")
+    assert (shown["status"], shown["plan_tier_code"]) == (back_as, "starter_barn")
 
 
 def test_a_plan_that_took_the_pointer_meanwhile_is_not_displaced(client, isolated_app_database, stripe):  # noqa: F811
@@ -76,16 +81,26 @@ def test_a_plan_that_took_the_pointer_meanwhile_is_not_displaced(client, isolate
     assert barn["last_inactive_subscription_id"] == sid
 
 
-def test_a_plan_that_ended_is_not_revived_by_a_later_event(client, isolated_app_database, stripe):  # noqa: F811
-    """A cancelled plan cannot become active again at Stripe, so an "active" event for it is an old one arriving
-    late. The account, which let that plan go when it ended, is not pointed back at it."""
+@pytest.mark.parametrize("ended_as", ["canceled", "incomplete_expired"])
+@pytest.mark.parametrize("late_events", [1, 2])
+def test_a_plan_that_ended_is_not_revived_by_later_events(client, isolated_app_database, stripe, ended_as, late_events):  # noqa: F811
+    """An ended plan (cancelled, or expired unpaid) cannot become active again at Stripe, so an "active" event for
+    it is an old one arriving late. It changes nothing: the row stays ended and the account, which let that plan go
+    when it ended, is not pointed back at it. Not at the first such event, and not at a second: the first one used
+    to rewrite the row as active (for a buyer whose account is not deleted), so by the second the plan no longer
+    read as ended (independent money review)."""
     db = isolated_app_database
     barn_id, buyer, headers, sid = _bought(client, db, stripe)
-    ended = _subscription_event("customer.subscription.deleted", buyer, barn_id, sid, status="canceled")
-    assert client.post(WEBHOOK, json=ended).status_code == 200
+    if ended_as == "canceled":
+        ended = _subscription_event("customer.subscription.deleted", buyer, barn_id, sid, status="canceled")
+        assert client.post(WEBHOOK, json=ended).status_code == 200
+    else:
+        _goes(client, buyer, barn_id, sid, ended_as)
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn["last_inactive_subscription_id"]) == (None, sid)
-    _goes(client, buyer, barn_id, sid, "active")                             # the stale event
+    for _ in range(late_events):
+        _goes(client, buyer, barn_id, sid, "active")                         # a stale event
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["status"] == ended_as
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn["last_inactive_subscription_id"]) == (None, sid)
     assert _me(client, headers)["subscription"] is None
@@ -130,3 +145,80 @@ def test_an_account_left_without_its_pointer_before_this_fix_is_put_right_at_the
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, {"horses": 10})
     assert _me(client, headers)["subscription"]["status"] == "active"
+
+
+
+def test_a_persons_own_plan_on_a_facility_never_takes_the_facilitys_pointer(client, isolated_app_database, stripe):  # noqa: F811
+    """Independent money review. The let-go records a plan as "the last this account let go" even when the account
+    was not pointing at it: a person's own plan filed on a facility from before personal plans were filed on a
+    person's own account, where the facility's own plan has ended (its pointer is empty). That record alone must
+    not give the facility to a person's plan when it is paid again: only a barn plan is a facility's (the rule the Checkout replay, the
+    first subscription event and the kept-plan code all keep)."""
+    db = isolated_app_database
+    _plan(db)
+    facility = _barn(db)
+    db.barns.update_one({"id": facility}, {"$set": {"subscription_id": None}})          # its own plan ended earlier
+    buyer, _ = _member(db, facility, "rider")
+    own = _sub(stripe)
+    db.subscriptions.insert_one({"id": own, "stripe_subscription_id": own, "barn_id": facility, "owner_user_id": buyer,
+                                 "status": "active", "billing_provider": "stripe", "plan_tier_code": "individual_owner",
+                                 "stripe_customer_id": "cus_barn", "stripe_price_id": "price_owner",
+                                 "entitlements_snapshot": {"horses": 2}})
+
+    def goes(status):
+        event = _subscription_event(UPDATED, buyer, facility, own, status=status, created_ago=86400, tier="individual_owner")
+        event["data"]["object"]["items"]["data"][0]["price"]["id"] = "price_owner"      # its own price: no change of plan
+        assert client.post(WEBHOOK, json=event).status_code == 200
+    goes("unpaid")
+    assert db.barns.find_one({"id": facility})["last_inactive_subscription_id"] == own   # recorded, though never pointed at
+    goes("active")
+    barn = db.barns.find_one({"id": facility})
+    assert barn.get("subscription_id") is None and barn.get("subscription_entitlements") != {"horses": 2}
+
+
+def test_a_persons_own_plan_on_their_own_account_is_theirs_again_when_paid(client, isolated_app_database, stripe):  # noqa: F811
+    """The same rule from the other side: on a person's own account their own plan (not a barn plan) is the
+    account's plan, and it comes back when it is paid again."""
+    db = isolated_app_database
+    _plan(db)
+    uid = f"u_{uuid.uuid4().hex[:10]}"
+    account = personal_workspace_id({"id": uid})
+    db.users.insert_one({"id": uid, "email": f"{uid}@example.com", "full_name": "Horse Owner", "role": "horse_owner",
+                         "barn_id": account, "workspace": "private", "minor_status": "adult",
+                         "password_hash": hash_pwd("securepass1")})
+    headers = {"Authorization": f"Bearer {create_token(uid, 'horse_owner', account)}"}
+    own = _sub(stripe)
+    db.barns.insert_one({"id": account, "billing_scope": "standalone_individual_owner", "stripe_customer_id": "cus_barn",
+                         "subscription_id": own, "subscription_entitlements": {"horses": 2}})
+    db.subscriptions.insert_one({"id": own, "stripe_subscription_id": own, "barn_id": account, "owner_user_id": uid,
+                                 "status": "active", "billing_provider": "stripe", "plan_tier_code": "individual_owner",
+                                 "stripe_customer_id": "cus_barn", "stripe_price_id": "price_owner",
+                                 "entitlements_snapshot": {"horses": 2}})
+
+    def goes(status):
+        event = _subscription_event(UPDATED, uid, account, own, status=status, created_ago=86400, tier="individual_owner")
+        event["data"]["object"]["items"]["data"][0]["price"]["id"] = "price_owner"
+        assert client.post(WEBHOOK, json=event).status_code == 200
+    goes("unpaid")
+    assert db.barns.find_one({"id": account})["subscription_id"] is None
+    goes("active")
+    barn = db.barns.find_one({"id": account})
+    assert (barn["subscription_id"], barn["subscription_entitlements"]) == (own, {"horses": 2})
+    assert _me(client, headers, scope="own")["subscription"]["status"] == "active"
+
+
+def test_a_plan_with_no_limits_stored_comes_back_and_leaves_the_accounts_limits(client, isolated_app_database, stripe):  # noqa: F811
+    """Every row the handlers write carries its limits. One that does not (an older shape) still comes back; the
+    account's stored limits are left as they are."""
+    db = isolated_app_database
+    _plan(db)
+    barn_id = _barn(db)
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    sid = _stored_barn_plan(db, barn_id, buyer, stripe_price_id="price_starter")        # no entitlements_snapshot
+    stripe.subs[sid] = {"id": sid, "customer": "cus_barn", "status": "active",
+                        "items": {"data": [{"price": {"id": "price_starter", "unit_amount": 6999}}]}}
+    db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": None, "last_inactive_subscription_id": sid,
+                                                   "subscription_entitlements": {"horses": 1}}})
+    _goes(client, buyer, barn_id, sid, "active")
+    barn = db.barns.find_one({"id": barn_id})
+    assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, {"horses": 1})
