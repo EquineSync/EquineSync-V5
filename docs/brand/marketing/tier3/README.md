@@ -29,11 +29,11 @@ kept out of git, on the brand drive and in the founder's Desktop brand kit folde
 | `stand/` | Backdrop (step-and-repeat): the mark and the wordmark | 96×96 in plus bleed | 100 dpi |
 | `rail/` | Arena rail banners | 3×6 ft and 3×8 ft, plus bleed | 100 dpi |
 | `rail/` | Sponsored-class banner, with a `[Class name]` placeholder, for a real sponsorship only | 3×8 ft plus bleed | 100 dpi |
-| `ads/` | Magazine and programme ads: full page (with bleed), half page, quarter page | 8.5×11 in; 7.5×4.875 in; 3.625×4.875 in | 300 dpi |
+| `ads/` | Magazine and programme ads: full page (with bleed), half page, quarter page | 8.5×11 in plus 0.125 in bleed; 7.5×4.875 in; 3.625×4.875 in | 300 dpi |
 | `stickers/` | Laptop sticker, cut at 3 in round; booth sticker | 3 in round; 4×4 in | 300 dpi |
 | `stickers/` | Window decals in one-colour vinyl, white and Midnight Graphite, transparent | 24×5 in | 100 dpi |
-| `apparel/` | Print art, transparent: left chest (3.5 in), back yoke (the tagline), cap front (the wordmark) | as named | 300 dpi |
-| `animation/` | The logo animation's end card (1080×1080). The animation itself is MP4 and GIF, 2.5 s at 30 fps: the outline wipes in, the circuits fade in, then the wordmark and tagline, then the web address. No soundtrack. | 1080×1080 px | screen |
+| `apparel/` | Print art, transparent, with a 0.06 in clear margin: left chest (3.5 in), back yoke (the tagline), cap front (the wordmark) | as named | 300 dpi |
+| `animation/` | The logo animation's end card (1080×1080). The animation itself is MP4 and GIF, 2.5 s at 30 fps: the outline wipes in, the circuit lines run along it, then the wordmark and tagline fade in, then the web address. No soundtrack. | 1080×1080 px | screen |
 
 Large-format pieces are rendered at the resolutions large-format printers work at, not at
 300 dpi. A printer may ask for another resolution, and the SVG masters can render at any size.

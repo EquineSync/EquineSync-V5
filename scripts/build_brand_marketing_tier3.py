@@ -43,6 +43,7 @@ TAGLINE = t2.TAGLINE
 QR = t2.QR
 INK, MUTED, LAVENDER = t2.INK, t2.MUTED, t2.LAVENDER
 BLEED_IN = 0.125
+APPAREL_PAD_IN = 0.06  # clear margin inside each clothing file, so a printer never trims the art
 
 # Every string drawn, word for word from the approved copy.
 COPY = {
@@ -134,6 +135,22 @@ class Tier3:
         self.gate_copy(name, W + 2 * p, H + 2 * p, behind, "", f'<g transform="translate({p:.1f} {p:.1f})">{art}</g>',
                        (behind,))
 
+    def bullets(self, lines, size, x, width, colour, ring, gap):
+        """Ring-bulleted lines laid out from y=0: (markup, height)."""
+        out, y, bottom = "", 0.0, 0.0
+        for line in lines:
+            out += self.t.ring_bullet(x + 0.3 * size, y + size * 0.36, 0.2 * size, ring)
+            text, bottom, _ = self.t.para(self.k.body, line, size, x + 1.3 * size, y, width - 1.3 * size, colour, 1.3)
+            out += text
+            y = bottom + gap
+        return out, bottom
+
+    def centred(self, markup, height, top, bottom):
+        """The block moved down so it sits in the middle of top..bottom; refuses if it does not fit."""
+        if height > bottom - top:
+            raise ValueError("a text block does not fit its space")
+        return f'<g transform="translate(0 {top + (bottom - top - height) / 2:.1f})">{markup}</g>'
+
     def doc(self, W, H, fill, defs, body):
         return logo.svg_doc([], (0, 0, W, H), background=fill, width=W, height=H, extra=defs + body)
 
@@ -151,22 +168,16 @@ class Tier3:
         M = B + 2.5 * D
         head, bottom, _ = self.t.para(self.k.wordmark, c["headline"], 3.0 * D, M, B + 5 * D, W - 2 * M, logo.FROST,
                                       1.1)
-        rule, _ = self.m.rule(M + 6 * D, bottom + 2.2 * D, 12 * D, logo.ICE, 1, 0.1 * D)  # the sync line
-        body, y = head + rule, bottom + 6.5 * D
-        for line in c["lines"]:
-            size = 1.5 * D
-            body += self.t.ring_bullet(M + 0.45 * D, y + size * 0.36, 0.3 * D, logo.ICE)
-            text, bottom, _ = self.t.para(self.k.body, line, size, M + 2.0 * D, y, W - 2 * M - 2.0 * D, logo.FROST, 1.3)
-            body += text
-            y = bottom + 2.2 * D
-        base = H - B - 6 * D  # the stand's base starts here
+        rule, rbox = self.m.rule(M + 6 * D, bottom + 2.2 * D, 12 * D, logo.ICE, 1, 0.1 * D)  # the sync line
+        # The foot first (above the stand's base), then the three lines centred between the sync line and it.
+        base = H - B - 6 * D
         q = 6 * D
-        body += self.t.qr_box(W - M - q, base - 1.5 * D - q, q, logo.ICE, 0.4 * D)
-        lock, box = self.m.put("lockup-stacked", "ice-on-dark", 8.5 * D, M + 0.2 * D, base - 1.5 * D, 0, 1, shown=1)
-        paths, ubox = self.k.text(self.k.label, URL, 1.1 * D, M, box[1] - 1.4 * D, logo.FROST)
-        if y > ubox[1] - 2 * D:
-            raise ValueError("pull-up: the lines run into the foot")
-        body += lock + logo.path_markup(paths)
+        qr = self.t.qr_box(W - M - q, base - 1.5 * D - q, q, logo.ICE, 0.45 * D)
+        lock, box = self.m.put("lockup-stacked", "ice-on-dark", 9.5 * D, M + 0.2 * D, base - 1.5 * D, 0, 1, shown=1)
+        paths, ubox = self.k.text(self.k.label, URL, 1.3 * D, M, box[1] - 1.6 * D, logo.FROST)
+        lines, height = self.bullets(c["lines"], 1.9 * D, M, W - 2 * M, logo.FROST, logo.ICE, 2.4 * D)
+        body = head + rule + self.centred(lines, height, rbox[3] + 3 * D, ubox[1] - 3 * D)
+        body += qr + lock + logo.path_markup(paths)
         for colour in (logo.FROST, logo.ICE):
             self.t.check(colour, ends, "pull-up")
         svg = self.doc(W, H, fill, defs, body)
@@ -219,12 +230,13 @@ class Tier3:
         for name, w_ft in (("rail-banner-3x6ft", 6), ("rail-banner-3x8ft", 8)):
             dpi, (w_in, h_in) = 100, (w_ft * 12 + 2 * BLEED_IN, 36 + 2 * BLEED_IN)
             W, H, D = round(w_in * dpi), round(h_in * dpi), dpi
-            lock, box = self.m.put("lockup-horizontal", "on-dark", 7.5 * D, W / 2, H * 0.4, 0.5, 0.5, shown=1)
-            paths, _ = self.k.text(self.k.tagline, TAGLINE, 2.2 * D, W / 2, box[3] + 4.0 * D, logo.SILVER, "middle")
-            upaths, _ = self.k.text(self.k.label, URL, 1.5 * D, W - 2.5 * D, H - 2.5 * D, LAVENDER, "end")
-            for colour in (logo.SILVER, LAVENDER):
+            lock, box = self.m.put("lockup-horizontal", "on-dark", 7.5 * D, W / 2, H * 0.34, 0.5, 0.5, shown=1)
+            rule, rbox = self.m.rule(W / 2, box[3] + 2.4 * D, 16 * D, logo.ICE, 1, 0.12 * D)  # the sync line
+            paths, _ = self.k.text(self.k.tagline, TAGLINE, 2.7 * D, W / 2, rbox[3] + 4.2 * D, logo.FROST, "middle")
+            upaths, _ = self.k.text(self.k.label, URL, 1.7 * D, W - 2.5 * D, H - 2.5 * D, LAVENDER, "end")
+            for colour in (logo.FROST, LAVENDER):
                 self.t.check(colour, ends, name)
-            svg = self.doc(W, H, fill, defs, lock + logo.path_markup(paths) + logo.path_markup(upaths))
+            svg = self.doc(W, H, fill, defs, lock + rule + logo.path_markup(paths) + logo.path_markup(upaths))
             self.save(f"rail/{name}.svg", svg, w_in, h_in, dpi, gate_on=ends)
             self.sheet("rail", f"rail banner, {name.split('-')[-1]}", svg)
         # sponsored class, 3x8 ft
@@ -232,12 +244,15 @@ class Tier3:
         W, H, D = round(w_in * dpi), round(h_in * dpi), dpi
         cls, rest = COPY["sponsored"].split(" sponsored by ")
         p1, b1 = self.k.text(self.k.wordmark, cls, 5.0 * D, W / 2, H * 0.36, logo.FROST, "middle")
-        p2, b2 = self.k.text(self.k.tagline, f"sponsored by {rest}", 2.0 * D, W / 2, b1[3] + 3.6 * D, LAVENDER, "middle")
-        lock, box = self.m.put("lockup-horizontal", "on-dark", 4.0 * D, W / 2, H - 4.5 * D, 0.5, 1, shown=1)
+        rule, rbox = self.m.rule(W / 2, b1[3] + 2.0 * D, 18 * D, logo.ICE, 1, 0.12 * D)  # the sync line
+        p2, b2 = self.k.text(self.k.tagline, f"sponsored by {rest}", 3.0 * D, W / 2, rbox[3] + 4.0 * D, LAVENDER, "middle")
+        lock, box = self.m.put("lockup-horizontal", "on-dark", 4.0 * D, W / 2, H - 4.0 * D, 0.5, 1, shown=1)
+        if b2[3] > box[1] - 2 * D:
+            raise ValueError("sponsored-class banner: the line runs into the logo")
         upaths, _ = self.k.text(self.k.label, URL, 1.3 * D, W - 2.5 * D, H - 2.5 * D, LAVENDER, "end")
         for colour in (logo.FROST, LAVENDER):
             self.t.check(colour, ends, "sponsored-class banner")
-        svg = self.doc(W, H, fill, defs, logo.path_markup(p1 + p2) + lock + logo.path_markup(upaths))
+        svg = self.doc(W, H, fill, defs, logo.path_markup(p1) + rule + logo.path_markup(p2) + lock + logo.path_markup(upaths))
         self.save("rail/sponsored-class-3x8ft.svg", svg, w_in, h_in, dpi, gate_on=ends)
         self.sheet("rail", "sponsored-class banner, 3x8 ft", svg)
 
@@ -254,25 +269,19 @@ class Tier3:
         sub, bottom, _ = self.t.para(self.k.body, f["subhead"], 0.2 * D, M, bottom + 0.3 * D, w - 2 * M, LAVENDER, 1.4)
         top_h = bottom + 0.5 * D
         band, band_ends, band_defs = self.t.band(w + 2 * B, top_h + B)
-        body, y = head + sub, top_h + 0.9 * D
-        rule, _ = self.m.rule(M + 1.1 * D, y, 2.2 * D, logo.DEEP_ICE, 1, 0.02 * D)  # the sync line
-        body += rule
-        y += 0.7 * D
-        for line in f["lines"]:
-            size = 0.28 * D
-            body += self.t.ring_bullet(M + 0.09 * D, y + size * 0.36, 0.06 * D, logo.DEEP_ICE)
-            text, bottom, _ = self.t.para(self.k.body, line, size, M + 0.5 * D, y, w - 2 * M - 0.5 * D, INK, 1.35)
-            body += text
-            y = bottom + 0.35 * D
-        cta, cbox = self.t.pill(M, y + 0.45 * D, f["cta"], 0.22 * D, logo.NAVY, logo.FROST)
-        body += cta
-        foot = h - 1.8 * D
-        if cbox[3] > foot - 0.2 * D:
-            raise ValueError("full-page ad: the content runs into the footer")
-        lock, _ = self.m.put("lockup-horizontal", "on-light", 0.42 * D, M, foot + 0.35 * D, 0, 0, shown=1)
-        tag, _ = self.k.text(self.k.tagline, TAGLINE, 0.15 * D, M, foot + 1.15 * D, MUTED)
-        q = 1.1 * D
-        body += lock + logo.path_markup(tag) + self.t.qr_box(w - M - q, foot + 0.2 * D, q, MUTED, 0.075 * D)
+        # The lines, laid out from y=0, then centred between the band and the footer.
+        rule, rbox = self.m.rule(M + 1.4 * D, 0.06 * D, 2.8 * D, logo.DEEP_ICE, 1, 0.025 * D)  # the sync line
+        lines, height = self.bullets(f["lines"], 0.33 * D, M, w - 2 * M, INK, logo.DEEP_ICE, 0.42 * D)
+        y0 = rbox[3] + 0.55 * D
+        cta, cbox = self.t.pill(M, y0 + height + 0.6 * D, f["cta"], 0.24 * D, logo.NAVY, logo.FROST)
+        block = rule + f'<g transform="translate(0 {y0:.1f})">{lines}</g>' + cta
+        foot = h - 2.05 * D
+        body = head + sub + self.centred(block, cbox[3], top_h + 0.45 * D, foot - 0.45 * D)
+        divider, _ = self.m.rule(w / 2, foot, w - 2 * M, logo.DEEP_ICE, 1, 0.012 * D)
+        lock, _ = self.m.put("lockup-horizontal", "on-light", 0.58 * D, M, foot + 0.35 * D, 0, 0, shown=1)
+        tag, _ = self.k.text(self.k.tagline, TAGLINE, 0.18 * D, M, foot + 1.35 * D, MUTED)
+        q = 1.15 * D
+        body += divider + lock + logo.path_markup(tag) + self.t.qr_box(w - M - q, foot + 0.3 * D, q, MUTED, 0.078 * D)
         for colour in (logo.FROST, LAVENDER):
             self.t.check(colour, band_ends, "full-page ad band")
         for colour in (INK, MUTED, logo.DEEP_ICE):
@@ -289,19 +298,20 @@ class Tier3:
         hf = a["half"]
         w_in, h_in = 7.5, 4.875
         W, H, M = round(w_in * D), round(h_in * D), 0.4 * D
-        head, bottom, _ = self.t.para(self.k.wordmark, hf["headline"], 0.42 * D, M, M + 0.1 * D, W * 0.62 - M,
-                                      logo.FROST, 1.1)
-        line, bottom, _ = self.t.para(self.k.body, hf["line"], 0.16 * D, M, bottom + 0.2 * D, W * 0.62 - M, LAVENDER, 1.4)
-        cta, cbox = self.t.pill(M, bottom + 0.25 * D, hf["cta"], 0.14 * D, logo.LILAC, INK)
-        lock, box = self.m.put("lockup-stacked", "on-dark", 0.95 * D, W - M - 0.9 * D, M + 0.1 * D, 0.5, 0, shown=1)
         q = 0.95 * D
-        qr = self.t.qr_box(W - M - 0.9 * D - q / 2, H - M - q, q, LAVENDER, 0.065 * D)
-        if cbox[3] > H - M or box[3] > H - M - q - 0.1 * D:
-            raise ValueError("half-page ad: the layout overflows")
+        qr = self.t.qr_box(W - M - q, H - M - q, q, LAVENDER, 0.065 * D)
+        lock, box = self.m.put("lockup-horizontal", "on-dark", 0.5 * D, M, H - M - q / 2, 0, 0.5, shown=1)
+        foot = H - M - q - 0.2 * D
+        divider, _ = self.m.rule(W / 2, foot, W - 2 * M, logo.ICE, 1, 0.012 * D)  # the sync line
+        tw = W - 2 * M
+        head, bottom, _ = self.t.para(self.k.wordmark, hf["headline"], 0.44 * D, M, 0, tw, logo.FROST, 1.1)
+        line, bottom, _ = self.t.para(self.k.body, hf["line"], 0.17 * D, M, bottom + 0.2 * D, tw * 0.86, LAVENDER, 1.4)
+        cta, cbox = self.t.pill(M, bottom + 0.28 * D, hf["cta"], 0.15 * D, logo.LILAC, INK)
+        text = self.centred(head + line + cta, cbox[3], M, foot - 0.25 * D)
         for colour in (logo.FROST, LAVENDER):
             self.t.check(colour, ends, "half-page ad")
         self.t.check(INK, (logo.LILAC,), "half-page ad button")
-        svg = self.doc(W, H, fill, defs, head + line + cta + lock + qr)
+        svg = self.doc(W, H, fill, defs, text + divider + lock + qr)
         self.save("ads/half-page-7.5x4.875in.svg", svg, w_in, h_in, D)
         self.gate_copy("ad-half-page", W, H, fill, defs, lock, ends)
         self.sheet("ads", "half page, 7.5x4.875 in", svg)
@@ -372,9 +382,10 @@ class Tier3:
         ]
         for name, kind, vname, w_in, _, behind in pieces:
             paths, box, unit = self.k.piece(kind, mk.version_of(vname))
-            h_in = w_in * (box[3] - box[1]) / (box[2] - box[0])
-            W, H = round(w_in * D), round(h_in * D)
-            g, _ = self.m.put(kind, vname, unit * W / (box[2] - box[0]), 0, 0, 0, 0, shown=1)
+            W, pad = round(w_in * D), round(APPAREL_PAD_IN * D)
+            art = W - 2 * pad
+            H = round(art * (box[3] - box[1]) / (box[2] - box[0])) + 2 * pad
+            g, _ = self.m.put(kind, vname, unit * art / (box[2] - box[0]), pad, pad, 0, 0, shown=1)
             svg = logo.svg_doc([], (0, 0, W, H), width=W, height=H, extra=g)
             self.save(f"apparel/{name}-{w_in:g}in.svg", svg, w_in, H / D, D, pdf=False, transparent=True)
             self.padded_gate_copy(f"apparel-{name}", W, H, g, behind)
@@ -395,9 +406,10 @@ class Tier3:
                                     ("cap-front-wordmark-on-dark", "on-dark", logo.NAVY)):
             paths, box, unit = self.k.piece("wordmark", mk.version_of(vname))
             w_in = 2.25
-            h_in = w_in * (box[3] - box[1]) / (box[2] - box[0])
-            W, H = round(w_in * D), round(h_in * D)
-            g, _ = self.m.put("wordmark", vname, unit * W / (box[2] - box[0]), 0, 0, 0, 0, shown=1)
+            W, pad = round(w_in * D), round(APPAREL_PAD_IN * D)
+            art = W - 2 * pad
+            H = round(art * (box[3] - box[1]) / (box[2] - box[0])) + 2 * pad
+            g, _ = self.m.put("wordmark", vname, unit * art / (box[2] - box[0]), pad, pad, 0, 0, shown=1)
             svg = logo.svg_doc([], (0, 0, W, H), width=W, height=H, extra=g)
             self.save(f"apparel/{name}-{w_in:g}in.svg", svg, w_in, H / D, D, pdf=False, transparent=True)
             self.padded_gate_copy(f"apparel-{name}", W, H, g, behind)
@@ -408,7 +420,8 @@ class Tier3:
 
     def end_card(self, progress):
         """The 1080x1080 frame at progress 0..1 (2.5 s): the horse's outline wipes in (0-0.45), its
-        circuits fade in (0.35-0.65), the wordmark and tagline (0.6-0.8), the address (0.75-0.9), hold."""
+        circuit lines run along it behind the outline (0.25-0.7), the wordmark and tagline fade in
+        (0.6-0.8), then the address (0.75-0.9), and it holds."""
         W = 1080
         fill, defs, ends = mk.fill_of("midnightIce")
         paths, box, unit = self.k.piece("lockup-stacked", mk.version_of("ice-on-dark"))
@@ -418,11 +431,16 @@ class Tier3:
             x = min(1, max(0, (progress - a) / (b - a)))
             return x * x * (3 - 2 * x)
         circuits, outline, words = paths[:1], paths[1:2], paths[2:]
-        wipe = ease(0, 0.45)
-        clip = (f'<defs><clipPath id="wipe"><rect x="0" y="0" width="{W * wipe:.1f}" height="{W}"/></clipPath></defs>')
+        # Both wipes run across the horse's own width, so each is visible for its whole span.
+        left, right = dx + k * box[0], dx + k * box[2]
+
+        def edge(a, b):
+            return left + (right - left) * ease(a, b)
+        clip = (f'<defs><clipPath id="wipe"><rect x="0" y="0" width="{edge(0, 0.45):.1f}" height="{W}"/></clipPath>'
+                f'<clipPath id="run"><rect x="0" y="0" width="{edge(0.25, 0.7):.1f}" height="{W}"/></clipPath></defs>')
         g = self.k.group
         body = clip + f'<g clip-path="url(#wipe)">{g(outline, k, dx, dy)}</g>'
-        body += f'<g opacity="{ease(0.35, 0.65):.3f}">{g(circuits, k, dx, dy)}</g>'
+        body += f'<g clip-path="url(#run)">{g(circuits, k, dx, dy)}</g>'
         body += f'<g opacity="{ease(0.6, 0.8):.3f}">{g(words, k, dx, dy)}</g>'
         upaths, _ = self.k.text(self.k.label, URL, 34, W / 2, W * 0.86, logo.FROST, "middle")
         body += f'<g opacity="{ease(0.75, 0.9):.3f}">{logo.path_markup(upaths)}</g>'
