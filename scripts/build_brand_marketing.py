@@ -16,8 +16,9 @@ Writes, from the repository root, under docs/brand/marketing/:
   social/avatar-<colourway>.svg, social/<banner>-<colourway>.svg
         Profile pictures and cover banners in the extended palette.
   print/business-card-<design>-{front,back}.svg, print/print-colours.json
-        Business cards (3.5 x 2 in with 0.125 in bleed, 300 dpi) with bracketed placeholders
-        for the contact details, and draft print values for every brand colour.
+        Business cards (3.5 x 2 in with 0.125 in bleed, 300 dpi) with the founder's details
+        (copy/business-card.md) and a placeholder for the QR code, and draft print values for
+        every brand colour.
   overview-<set>.png    One overview sheet per style and asset type, with sample text.
   contrast.json         Every SVG with a logo or icon on it, for brand_logo_contrast.py
                         (--manifest), like the logo set and the kit.
@@ -485,7 +486,7 @@ class Marketing:
             front = self.doc(w, h, fill, defs, body)
             self.save(f"print/business-card-{design}-front.svg", front, gate_on=gate_colours, size=(w, h), inches=CARD_INCHES)
             rows.append((design, "front", front, None, ()))
-            # Back: bracketed placeholders, never real details, and a box where the QR code goes.
+            # Back: the founder's details word for word (CARD_LINES), and a box where the QR code goes.
             bg, main, secondary = spec["back"]
             fill, defs, _ = fill_of(bg)
             x, top = SAFE + 0.05 * DPI, SAFE + 0.12 * DPI
@@ -511,7 +512,7 @@ class Marketing:
             self.save(rel, back, size=(w, h), inches=CARD_INCHES)
             # Measured on the background alone, where the text sits.
             self.record_text(rel, self.doc(w, h, fill, defs, ""), (SAFE, SAFE, w - SAFE, h - SAFE), (main, secondary),
-                             "placeholders only")
+                             "the founder's details")
             rows.append((design, "back", back, None, ()))
         self.sheets["business-cards"] = rows
 
