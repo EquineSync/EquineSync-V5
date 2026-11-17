@@ -1045,3 +1045,28 @@ def test_a_kept_row_with_no_limits_stored_takes_a_free_pointer_at_its_update_and
     assert client.post(WEBHOOK, json=update).status_code == 200
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, {"horses": 1})
+
+
+def test_a_plan_kept_on_a_retried_update_while_it_awaits_payment_is_pointed_at_like_on_the_other_events(
+        client, isolated_app_database, stripe):  # noqa: F811
+    """Where the keep's own pointing is the only one. A plan kept after an unconfirmed cancel is pointed at by the
+    keep itself. On a Checkout or a first subscription event the handler would point the barn anyway, and on an
+    update of a PAYING plan the free-pointer rule would. A plan still awaiting its first payment, kept on a retried
+    update, has only the keep: without it the barn would be pointed on two of the three events and not on the third.
+    (A mutant that removed the keep's pointing survived until this test: the paying case hid it.)"""
+    db = isolated_app_database
+    _plan(db)
+    barn_id = f"barn_{uuid.uuid4().hex[:8]}"
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    _delete(db, buyer)
+    sid = _sub(stripe, status="incomplete")
+    stripe.cancel_outcomes = ["raise"]                         # the barn has no record yet: ended, and Stripe fails
+    event = _subscription_event("customer.subscription.updated", buyer, barn_id, sid, status="incomplete")
+    assert client.post(WEBHOOK, json=event).status_code == 502
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["owner_deleted_cancel_failed_at"]
+    db.barns.update_one({"id": barn_id}, {"$set": {"name": "Late Barn", "stripe_customer_id": "cus_barn"}}, upsert=True)
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["status"] == "incomplete" and "owner_deleted_cancel_failed_at" not in row
+    barn = db.barns.find_one({"id": barn_id})
+    assert (barn.get("subscription_id"), barn.get("subscription_entitlements")) == (sid, {"horses": 10})
