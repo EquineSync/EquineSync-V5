@@ -172,3 +172,24 @@ def test_an_unknown_commit_whose_row_shows_up_late_is_named_by_its_own_id(client
     landed = db.horse_transfers.find_one({"horse_id": "h_comet"}, {"_id": 0})
     assert landed and unsure.json()["detail"]["transfer_id"] == landed["id"]
     assert db.horses.find_one({"id": "h_comet"}, {"_id": 0})["ownership_transfer_last_id"] == landed["id"]
+
+
+def test_an_unknown_commit_whose_check_also_fails_stays_unknown(client, isolated_app_database, monkeypatch):
+    """Delta review: the failover behind an unknown commit can fail the follow-up read too. That is still unknown,
+    with the transfer id, not a server error."""
+    db = isolated_app_database
+    _world(db)
+    _commit_outcome_unknown(monkeypatch, committed=False)
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import AutoReconnect
+    real_find = AsyncIOMotorCollection.find_one
+
+    async def unreachable(self, *args, **kwargs):
+        if self.name == "horse_transfers":
+            raise AutoReconnect("primary stepped down")
+        return await real_find(self, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", unreachable)
+    unsure = _transfer(client)
+    assert unsure.status_code == 409, unsure.text
+    assert unsure.json()["detail"]["code"] == "horse_transfer_outcome_unknown" and unsure.json()["detail"]["transfer_id"]

@@ -1236,8 +1236,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             # landed. One that reads after records a second, same-owner transfer, which #1343 allows and which holds
             # nothing. A late landing also skips the steps after this (list, archive, grant hold, history). Both are
             # named limits (the lead, 17 Nov 2026), and the log line below names the transfer.
-            landed = await db.horse_transfers.with_options(read_concern=ReadConcern("majority")).find_one(
-                {"id": row["id"]}, {"_id": 1})
+            try:
+                landed = await db.horse_transfers.with_options(read_concern=ReadConcern("majority")).find_one(
+                    {"id": row["id"]}, {"_id": 1})
+            except PyMongoError:   # the same failover can fail this read too: still unknown, never a 500
+                landed = None
             if not landed:
                 import logging
                 logging.getLogger(__name__).error(
