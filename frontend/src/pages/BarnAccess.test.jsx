@@ -204,3 +204,24 @@ test("a creation the server released is not listed as awaiting confirmation; a p
   render(<MemoryRouter><BarnAccess /></MemoryRouter>);
   expect(await screen.findAllByText("Creation outcome is awaiting confirmation; do not create another facility.")).toHaveLength(1);
 });
+
+// Independent review, second pass: the page is told of a release that says nothing about the account too (a creation
+// that did not commit: "try again"). If the read that follows fails, the page must keep what it was showing; the
+// page's ordinary load clears it, and an empty page would take the form and the notice with it.
+test("a re-read that fails after a refusal leaves the page as it was", async () => {
+  let fail = false;
+  api.get.mockImplementation((url) => (url === "/barn-access" && fail
+    ? Promise.reject({ response: { status: 503 } })
+    : Promise.resolve({ data: url === "/barn-access" ? access() : [] })));
+  mockCreate.mockImplementation(async () => { fail = true; return "refused"; });
+  try {
+    render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+    await userEvent.type(await screen.findByTestId("barn-access-name"), "Oak Hill");
+    const reads = api.get.mock.calls.filter(([url]) => url === "/barn-access").length;
+    await userEvent.click(screen.getByTestId("barn-access-create-submit"));
+    await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/barn-access").length).toBe(reads + 1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve)); });     // the failed read has been handled
+    expect(screen.getByTestId("barn-access-create")).toBeInTheDocument();
+    expect(screen.getByTestId("barn-access-name")).toHaveValue("Oak Hill");
+  } finally { mockCreate.mockReset(); }
+});
