@@ -1166,17 +1166,12 @@ async def _h_checkout_session_completed(db, event):
         if barn_id != existing.get("barn_id"):
             return barn_id, ("checkout_replay_not_repointed", stripe_subscription_id)
         if await _kept_plan_takes_pointer(db, owner, barn_id, stripe_subscription_id):
-            # A kept plan (its buyer's account is deleted) brings its limits with its pointer: the row may have
-            # been completed only now (a plan kept after an unconfirmed cancel), so the barn never had them.
-            kept_limits = ({"subscription_entitlements": existing["entitlements_snapshot"]}
-                           if owner and existing.get("entitlements_snapshot") is not None else {})
             await db.barns.update_one(
                 {"id": barn_id},
                 {
                     "$set": {
                         "subscription_id": stripe_subscription_id,
                         "subscription_updated_at": _now_iso(),
-                        **kept_limits,
                     },
                     "$setOnInsert": {"id": barn_id, "created_at": _now_iso()},
                 },
