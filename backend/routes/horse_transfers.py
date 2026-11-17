@@ -801,10 +801,19 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if not exc.has_error_label("UnknownTransactionCommitResult"):
                 raise retry from None
             # The outcome is unknown, but all three writes are one transaction: the request row says which (#1554).
+            # Accepted, it landed and the rest of the acceptance runs. Not yet is no proof it failed (a commit not yet
+            # majority-acknowledged can land after this read), so the answer stays unknown. Accepting again is safe:
+            # if this one lands, the request is no longer open and the claim above refuses the second.
             landed = await db[TRANSFER_REQUEST_COLLECTION].with_options(read_concern=ReadConcern("majority")).find_one(
                 {"id": transfer_id, "status": "accepted", "archive_id": accepted_row["$set"]["archive_id"]}, {"_id": 1})
             if not landed:
-                raise retry from None
+                import logging
+                logging.getLogger(__name__).error(
+                    "transfer %s acceptance: commit outcome unknown and the row not yet accepted; if it lands, the rest "
+                    "of the acceptance (list, notices, continuity) has not run", transfer_id)
+                raise HTTPException(409, {"code": "horse_transfer_outcome_unknown", "transfer_id": transfer_id,
+                                          "message": "We couldn't confirm whether this transfer was accepted. Check the "
+                                                     "transfer before accepting it again."}) from None
 
     @router.post("/{transfer_id}/accept")
     async def accept_transfer(

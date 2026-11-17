@@ -128,13 +128,44 @@ def test_an_unknown_commit_that_did_land_finishes_the_acceptance(client, isolate
     assert db.horse_transfer_archives.count_documents({"transfer_id": row["id"]}) == 1
 
 
-def test_an_unknown_commit_that_did_not_land_asks_to_try_again(client, isolated_app_database, monkeypatch):
+def test_an_unknown_commit_with_no_accepted_row_yet_stays_unknown(client, isolated_app_database, monkeypatch):
+    """As #1554 (CodeRabbit): an unaccepted row is no proof the commit failed, so the answer never says it wasn't."""
     db = isolated_app_database
     _seed(db, client)
     assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
     row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
     _commit_outcome_unknown(monkeypatch, committed=False)
-    refused = _accept(client, row["id"])
-    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_transfer_retry", refused.text
+    unsure = _accept(client, row["id"])
+    assert unsure.status_code == 409, unsure.text
+    assert unsure.json()["detail"] == {**unsure.json()["detail"], "code": "horse_transfer_outcome_unknown", "transfer_id": row["id"]}
     assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["status"] == row["status"]
     assert db.horse_transfer_archives.count_documents({"transfer_id": row["id"]}) == 0
+
+
+def test_accepting_again_after_a_late_landing_is_refused(client, isolated_app_database, monkeypatch):
+    """The commit lands but the check reads first: unknown. Accepting again then finds the request no longer open, so
+    the owner is not written twice."""
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    from motor.motor_asyncio import AsyncIOMotorClientSession, AsyncIOMotorCollection
+    real_tx, real_find, late = AsyncIOMotorClientSession.with_transaction, AsyncIOMotorCollection.find_one, []
+    _commit_outcome_unknown(monkeypatch, committed=True)
+
+    async def not_yet(self, query=None, *args, **kwargs):
+        if self.name == "horse_transfer_requests" and isinstance(query, dict) and query.get("status") == "accepted" and not late:
+            late.append(True)
+            return None   # the majority read predates the commit
+        return await real_find(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", not_yet)
+    unsure = _accept(client, row["id"])
+    assert late and unsure.json()["detail"]["code"] == "horse_transfer_outcome_unknown", unsure.text
+    assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["status"] == "accepted"
+    monkeypatch.setattr(AsyncIOMotorClientSession, "with_transaction", real_tx)   # the network is back
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", real_find)
+    again = client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("buyer"),
+                        json={"request_id": f"guard-again-{row['id']}"[:60]})
+    assert again.status_code == 409, again.text
+    assert db.horse_transfer_archives.count_documents({"transfer_id": row["id"]}) == 1
