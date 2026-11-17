@@ -1,0 +1,85 @@
+"""The lead, 16 Nov 2026 (from CodeRabbit on #1548): two management "completed" transfers of one horse at once
+(POST /horses/{id}/transfer). Each reads the horse as it was, then writes the new owner. Without a guard, the second
+replaces the first's owner and records the owner both read as the earlier one, so its from_owner_id and
+from_owner_people name someone it never replaced.
+
+Now the owner write holds only while the horse's owner fields are still as read, and it lands in one transaction with
+the transfer's row. The second is refused (409 horse_ownership_changed) and leaves nothing behind. A "pending" or
+"approved" note changes no owner, so it is not guarded. Real app and Mongo.
+"""
+from __future__ import annotations
+
+import pytest
+
+from core import hlc_features
+from test_ff06_r002_identity_requests import BARN, OWNER, _admin, _seed
+
+URL = "/api/horses/h_comet/transfer"
+
+
+@pytest.fixture(autouse=True)
+def staged_transfers_off(monkeypatch):
+    """A "completed" management transfer is refused while staged_transfers is on (FF-07-R005)."""
+    monkeypatch.delenv(hlc_features.ENV_VAR, raising=False)
+
+
+def _world(db):
+    _seed(db)
+    db.owners.insert_many([{"id": "rec_new", "barn_id": BARN, "full_name": "Nell New"},
+                           {"id": "rec_other", "barn_id": BARN, "full_name": "Otto Other"}])
+
+
+def _transfer(client, status="completed", to="rec_new"):
+    return client.post(URL, json={"to_owner_id": to, "transfer_status": status, "reason": "Sold"}, headers=_admin())
+
+
+def _another_transfer_lands_after_the_read(db, monkeypatch):
+    """Between this transfer's read of the horse and its write, another one completes: the horse now has rec_other."""
+    from core import leasee_grants
+    real, raced = leasee_grants.people_behind, []
+
+    async def lookup(mdb, owner_ids):
+        if OWNER in owner_ids and not raced:   # the route's read of the earlier owners: the other transfer commits now
+            raced.append(True)
+            db.horses.update_one({"id": "h_comet"}, {"$set": {
+                "owner_id": "rec_other", "primary_owner_id": "rec_other", "secondary_owner_ids": [],
+                "ownership_transfer_last_id": "other_transfer"}, "$unset": {"owner_user_id": "", "owner_user_ids": ""}})
+        return await real(mdb, owner_ids)
+
+    monkeypatch.setattr(leasee_grants, "people_behind", lookup)
+    return raced
+
+
+def test_a_completed_transfer_refuses_when_the_owner_changed_since_it_read_the_horse(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _world(db)
+    raced = _another_transfer_lands_after_the_read(db, monkeypatch)
+    refused = _transfer(client)
+    assert raced and refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "horse_ownership_changed"
+    horse = db.horses.find_one({"id": "h_comet"}, {"_id": 0})
+    assert (horse["owner_id"], horse["ownership_transfer_last_id"]) == ("rec_other", "other_transfer")   # the other stands
+    assert db.horse_transfers.count_documents({"horse_id": "h_comet"}) == 0   # no row naming an owner it never replaced
+    assert db.horse_transfer_archives.count_documents({"horse_id": "h_comet"}) == 0
+    assert db.horse_lifecycle_events.count_documents({"horse_id": "h_comet", "event_type": "horse.transfer_completed"}) == 0
+
+
+def test_a_completed_transfer_with_no_race_writes_the_owner_and_its_row_together(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    done = _transfer(client)
+    assert done.status_code == 200, done.text
+    row = db.horse_transfers.find_one({"id": done.json()["id"]}, {"_id": 0})
+    horse = db.horses.find_one({"id": "h_comet"}, {"_id": 0})
+    assert (horse["owner_id"], horse["ownership_transfer_last_id"]) == ("rec_new", row["id"])
+    assert (row["from_owner_id"], row["status"]) == (OWNER, "completed")
+
+
+def test_a_pending_note_is_not_guarded(client, isolated_app_database, monkeypatch):
+    """A note changes no owner, so an owner change meanwhile doesn't stop it."""
+    db = isolated_app_database
+    _world(db)
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"owner_id": "rec_other"}})
+    noted = _transfer(client, status="pending")
+    assert noted.status_code == 200, noted.text
+    assert db.horses.find_one({"id": "h_comet"}, {"_id": 0})["pending_owner_id"] == "rec_new"
