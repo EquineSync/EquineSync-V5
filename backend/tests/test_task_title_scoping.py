@@ -357,21 +357,32 @@ def test_the_horse_timeline_keeps_a_shared_tasks_own_title_from_another_owner():
     import task_engine
 
     async def check(db):
-        shared = _event(occurred_at=_iso(hours=2))
+        # The engine copies the task's own payload into the snapshot (emit_event); an ad hoc payload can repeat the
+        # title or name the other horse (CodeRabbit on #1562).
+        shared = _event(occurred_at=_iso(hours=2), payload_snapshot={
+            "title": "Bute for Comet and Willow", "outcome": "done",
+            "payload": {"title": "Bute for Comet and Willow", "instructions": "Comet 2 g, Willow 1 g"}})
         solo = _event(subject_horse_ids=["willow"], payload_snapshot={"title": "Bute", "outcome": "done"}, occurred_at=_iso(hours=1))
         await db.task_events.insert_many([dict(shared), dict(solo)])
         timeline = lambda u: task_engine.build_router(db, u)
 
+        seen = {}
+
         async def titles(uid, horse):
             r = await _as(db, uid, timeline, f"/api/horses/{horse}/timeline")
             assert r.status_code == 200, r.text
-            return {e["id"]: (e.get("payload_snapshot") or {}).get("title") for e in r.json()["items"] if e.get("id") in (shared["id"], solo["id"])}
+            mine = [e for e in r.json()["items"] if e.get("id") in (shared["id"], solo["id"])]
+            seen[uid] = {e["id"]: e for e in mine}
+            return {e["id"]: (e.get("payload_snapshot") or {}).get("title") for e in mine}
         wren = await titles("wren", "willow")
         assert wren == {shared["id"]: None, solo["id"]: "Bute"}
+        assert "payload" not in seen["wren"][shared["id"]]["payload_snapshot"]   # nor the task's own payload
+        assert "Comet" not in str(seen["wren"][shared["id"]]) and "Bute" not in str(seen["wren"][shared["id"]])
         olive = await titles("olive", "comet")
         assert olive == {shared["id"]: None}
         cora = await titles("cora", "willow")
         assert cora[shared["id"]] == "Bute for Comet and Willow"
+        assert seen["cora"][shared["id"]]["payload_snapshot"]["payload"]["instructions"] == "Comet 2 g, Willow 1 g"
     _world(check)
 
 
