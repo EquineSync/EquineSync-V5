@@ -26,8 +26,17 @@ test.each([["past_due", "Your membership is Payment past due."], ["canceled", "Y
     const banner = await screen.findByTestId("dashboard-resume-banner");
     expect(banner).toHaveTextContent(sentence);
     expect(banner.textContent.toLowerCase()).not.toContain("starter_barn");
-    if (status === "incomplete_expired") expect(banner.textContent).not.toContain("membership is");
-    expect(screen.getByTestId("dashboard-resume-cta")).toHaveAttribute("href", "/billing/subscription");
+    const cta = screen.getByTestId("dashboard-resume-cta");
+    expect(cta).toHaveAttribute("href", "/billing/subscription");
+    if (status === "incomplete_expired") {
+      // Nothing of an expired checkout is a membership, or is there to resume or to keep (the lead, 17 Nov 2026).
+      expect(banner).toHaveTextContent("No plan started. Start a new checkout on the Subscription page.");
+      expect(cta).toHaveTextContent("Choose a plan");
+      expect(banner.textContent).not.toMatch(/membership|resume|keep your/i);
+    } else {
+      expect(banner).toHaveTextContent("Resume from the Subscription page to keep your facility features.");
+      expect(cta).toHaveTextContent("Resume membership");
+    }
   });
 
 test("a plan in good standing shows no banner", async () => {

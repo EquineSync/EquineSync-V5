@@ -422,6 +422,26 @@ test.each(["canceled", "unpaid", "incomplete_expired"])("with the plan list read
   expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
 });
 
+test("an expired checkout on a person's own account offers a new checkout for the same plan, and no other plan", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "incomplete_expired" }), account: OWN } });
+  await show();
+  const card = screen.getByTestId("subscription-resume-card");
+  expect(card).toHaveTextContent("Your checkout expired");
+  expect(card).toHaveTextContent("Pick a cycle to start a new checkout for the same plan.");
+  expect(card.textContent).not.toMatch(/another plan|resume|membership/i);
+});
+
+test("when the plan list cannot be read, an expired checkout's card says the options could not be loaded", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "incomplete_expired" }), account: OWN },
+    billingReads: "refused" });
+  await show();
+  const card = screen.getByTestId("subscription-resume-card");
+  expect(card).toHaveTextContent("The options to start a new checkout could not be loaded. Refresh to try again.");
+  expect(card.textContent).not.toMatch(/Pick a cycle|restart it/);
+});
+
 // Independent review, 14 Nov 2026. Past due is still in force, and checkout now refuses a second plan beside a plan in
 // force. This card offered "Resume" Checkout buttons for it all the same: every press was refused, under words that
 // said to pick a cycle. (Until this change the test above pinned that button, for past due.)
