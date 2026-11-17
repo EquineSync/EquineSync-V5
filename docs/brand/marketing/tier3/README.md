@@ -18,7 +18,10 @@ horse: the clothing art here is for printing only.
 
 This folder holds the SVG masters and one overview sheet per kind (`overview-*.png`). The
 renders (PNGs and PDFs at each piece's print resolution, and the animation as MP4 and GIF) are
-kept out of git, on the brand drive and in the founder's Desktop brand kit folder.
+kept out of git, on the brand drive and in the founder's Desktop brand kit folder. Transparent
+pieces (the laptop sticker, the window decals and the clothing art) have no PDF, because a raster
+PDF would print their clear areas as an opaque background: their SVG master and transparent PNG
+are their print files.
 
 ## The pieces
 

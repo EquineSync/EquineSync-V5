@@ -94,7 +94,10 @@ class Tier3:
 
     def save(self, rel, svg, w_in, h_in, dpi, *, gate_on=(), pdf=True, transparent=False, screen=False):
         """The SVG master with its root in inches (a screen piece keeps its pixels); with out_dir,
-        a PNG and (for print) a PDF at dpi."""
+        a PNG and (for print) a PDF at dpi. A transparent piece gets no PDF: a raster PDF cannot keep
+        its clear areas, so its SVG master and transparent PNG are its print files."""
+        if pdf and transparent:
+            raise ValueError(f"{rel}: a transparent piece cannot have a PDF (it would print an opaque background)")
         W, H = round(w_in * dpi), round(h_in * dpi)
         pixels = f'width="{W}" height="{H}"'
         if svg.count(pixels) != 1:
@@ -344,7 +347,7 @@ class Tier3:
         mark, box = self.m.put("mark", "on-dark", 1.05 * D, r, r - 0.05 * D, 0.5, 0.5, shown=1)
         word, _ = self.m.put("wordmark", "on-dark", 0.42 * D, r, box[3] + 0.32 * D, 0.5, 0.5, shown=1)
         svg = logo.svg_doc([], (0, 0, W, W), width=W, height=W, extra=disc + mark + word)
-        self.save("stickers/laptop-sticker-3in-round.svg", svg, w_in, w_in, D, transparent=True)
+        self.save("stickers/laptop-sticker-3in-round.svg", svg, w_in, w_in, D, pdf=False, transparent=True)
         self.gate_copy("laptop-sticker", W, W, logo.NAVY, "", mark + word, (logo.NAVY,))
         self.sheet("stickers", "laptop sticker, 3 in round (cut at 3 in)", svg)
         # booth sticker: 4x4 in, the stacked lockup on Frost
@@ -367,7 +370,7 @@ class Tier3:
             if self.k.text(self.k.label, URL, 0.75 * D, W - 0.6 * D, 0, colour, "end")[1][0] < box[2] + 0.8 * D:
                 raise ValueError("window decal: the address runs into the logo")
             svg = logo.svg_doc([], (0, 0, W, H), width=W, height=H, extra=lock + logo.path_markup(paths))
-            self.save(f"stickers/window-decal-{name}-24x5in.svg", svg, w_in, h_in, D, transparent=True)
+            self.save(f"stickers/window-decal-{name}-24x5in.svg", svg, w_in, h_in, D, pdf=False, transparent=True)
             self.gate_copy(f"window-decal-{name}", W, H, behind, "", lock + logo.path_markup(paths), (behind,))
             self.sheet("stickers", f"window decal, {name} vinyl, 24x5 in (shown on {behind})",
                        logo.svg_doc([], (0, 0, W, H), background=behind, width=W, height=H,
