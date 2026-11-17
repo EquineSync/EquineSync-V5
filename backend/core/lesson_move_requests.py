@@ -195,12 +195,13 @@ async def approve(db, user, row: Dict[str, Any], body: Dict[str, Any], request_i
         raise _refused("moves_unavailable", "Moving a lesson on request is turned off. Decline it with a reason.")
     if body.get("lesson"):
         raise HTTPException(422, "Approving a move keeps the lesson as it is: send no lesson details.")
-    # The open time is read again (traced 17 Nov): another rider's standing hold, made since the family asked, or a
-    # day off, takes it; the opening may also have been archived or changed so it no longer runs then.
+    # The open time is read again (traced 17 Nov): a day off takes it, and the opening may have been archived or changed
+    # so it no longer runs then. Another rider's standing hold is read inside the move's transaction (settle below), the
+    # one check of holds, where a hold made at any point before the write is seen.
     from core import lesson_openings as lo
     opening = await db[lo.OPENINGS].find_one({"barn_id": row["barn_id"], "id": row.get("opening_id")}, {"_id": 0})
     at = await lo.occurrence(db, opening, row["date"]) if opening and opening.get("status") == "active" else None
-    if (not at or not at["runs"] or at["blackout"] or at["holders"]
+    if (not at or not at["runs"] or at["blackout"]
             or at["start"] != datetime.fromisoformat(row["start_time"])):  # the opening's time changed since the ask
         raise _refused("time_taken", "That time is no longer open. Decline the request with a reason.")
     writer = getattr(operations_router, ATTRIBUTE, None) if operations_router is not None else None

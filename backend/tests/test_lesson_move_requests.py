@@ -528,6 +528,18 @@ def test_approval_refuses_a_move_when_the_rider_or_horse_has_a_safety_stop(clien
     assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
 
 
+@pytest.mark.parametrize("record,flag", [("horse", {"safety_stop_active": True}), ("rider", {"suitability_status": "blocked"})])
+def test_approval_refuses_a_move_when_the_rider_or_horse_record_carries_a_stop(client, db, opening, record, flag):
+    """The booking path's check also reads the rider's and horse's own stop and suitability flags; a move's does too."""
+    db.horses.insert_one({"id": "h_mv", "barn_id": BARN, "name": "Hal", "status": "active"})
+    before = lesson(db, horse_id="h_mv")
+    req = ok(ask_move(client, opening))
+    (db.horses if record == "horse" else db.riders).update_one({"id": "h_mv" if record == "horse" else "r_a"}, {"$set": flag})
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and "Safety Stop" in refused.text, refused.text
+    unchanged(db, before)
+
+
 def test_approval_refuses_a_move_into_a_week_another_rider_now_holds(client, db, opening):
     """Traced 17 Nov: a standing hold made after the ask wasn't read at approval."""
     before = lesson(db)
