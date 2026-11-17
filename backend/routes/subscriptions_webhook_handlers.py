@@ -754,7 +754,7 @@ async def _mirror_inactive_subscription_to_barn(db, *, barn_id: Optional[str], s
     )
 
 
-async def _point_back_at_recovered_plan(db, before: Optional[dict], stripe_subscription_id: Optional[str]) -> bool:
+async def _point_back_at_recovered_plan(db, stripe_subscription_id: Optional[str]) -> bool:
     """Lead's ruling, 17 Nov 2026. A plan that goes unpaid lets its account go (above): the pointer is cleared and
     the plan is remembered as the last one the account let go. Stripe makes an unpaid subscription active again when
     its open invoice is paid, and nothing pointed the account back: the update handler, the paid invoice and the
@@ -763,19 +763,29 @@ async def _point_back_at_recovered_plan(db, before: Optional[dict], stripe_subsc
     reads the pointed plan) did not see it.
 
     So at the plan's own update the account is pointed back at it, with the plan's limits, when all of this holds:
-    - the plan is in force after this event (``_PAYING``);
-    - it had not ENDED before this event (``before`` is the row as the handler found it): an ended Stripe
-      subscription cannot become active again, so an "active" event for one is an old event arriving late;
+    - the plan is in force after this event (``_PAYING``). A plan that had ENDED never gets here: the update
+      handler answers a later event for an ended plan before it rewrites anything (an ended Stripe subscription
+      cannot become active again, so such an event is an old one arriving late);
+    - the plan is this account's KIND of plan: any plan on a person's own account, a barn plan on a facility. The
+      let-go records a plan as "the last this account let go" whenever the account's pointer was empty, so that
+      record alone does not show the account ever pointed at it: a person's own plan filed on a facility (from
+      before personal plans were filed on a person's own account) must not take the facility (the rule of
+      ``_stored_on_a_barn``; independent money review);
     - the account has no pointer and last let go THIS plan. That is the write's own condition (compare and set), so
-      a plan that took the pointer meanwhile is never displaced and an account that never let this plan go is never
-      pointed at it.
+      a plan that took the pointer meanwhile is never displaced.
     For any buyer. An account in this state from before this change is put right at the plan's next update (Stripe
     sends one at each renewal). Returns whether the account was pointed."""
     from core import barn_plan
-    if not stripe_subscription_id or ((before or {}).get("status") or "").strip().lower() in barn_plan.STAYS:
+    if not stripe_subscription_id:
         return False
     row = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0})
     if not row or not row.get("barn_id") or (row.get("status") or "").strip().lower() not in _PAYING:
+        return False
+    account = await db.barns.find_one({"id": row["barn_id"]}, {"_id": 0, "id": 1, "billing_scope": 1, "account_type": 1})
+    if not account:
+        return False
+    if (not billing_workspace.is_personal_row(account)
+            and normalize_plan_code(row.get("plan_tier_code")) not in barn_plan.BARN_TIERS):
         return False
     limits = ({"subscription_entitlements": row["entitlements_snapshot"]}
               if row.get("entitlements_snapshot") is not None else {})
@@ -1456,8 +1466,15 @@ async def _h_subscription_updated(db, event):
     # (Stripe does not order events) and must never rewrite the row or repoint a barn (review, 12 Nov 2026). Both of
     # Stripe's ended states are read (core.barn_plan.STAYS).
     from core import barn_plan
-    if owner and ((local or {}).get("status") or "").strip().lower() in barn_plan.STAYS:
+    ended_here = ((local or {}).get("status") or "").strip().lower() in barn_plan.STAYS
+    if owner and ended_here:
         return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
+    # The same for a buyer whose account is not deleted, for an event that is not itself an end: it used to rewrite
+    # the ended row as in force (its account mirrors with it), and a second such event then found a plan that no
+    # longer read as ended. An event that reports the end again is still processed, as before (independent money
+    # review of the re-point change, 17 Nov 2026).
+    if ended_here and (obj.get("status") or "").strip().lower() not in barn_plan.STAYS:
+        return barn_id, ("plan_already_ended", stripe_subscription_id)
     # Only a plan that began after the deletion (a checkout paid after it): an older plan of a deleted owner, such as
     # a facility's plan bought before 12 Nov by a manager since deleted, is never ended by a renewal event (money
     # review, 12 Nov 2026: another person never changes someone's billing).
@@ -1612,7 +1629,7 @@ async def _h_subscription_updated(db, event):
     # An account that let this plan go when it went unpaid is pointed back at it once it is in force again
     # (``_point_back_at_recovered_plan``). After the price step, so the limits are the plan's as it now is; before
     # the account sync, which follows the pointer.
-    if await _point_back_at_recovered_plan(db, local, stripe_subscription_id):
+    if await _point_back_at_recovered_plan(db, stripe_subscription_id):
         summary_parts.append("plan_pointed_back")
     await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
     if (obj.get("status") or "").strip().lower() in {"canceled", "cancelled", "unpaid", "incomplete_expired"}:
