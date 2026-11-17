@@ -11,13 +11,17 @@ test("a time with its zone is exact, and one with none may have begun 14 hours b
   expect(eligibleAt("2026-11-20T10:00:00-07:00")).toBe(Date.UTC(2026, 10, 20, 17, 0));
   expect(eligibleAt("2026-11-20T10:00:00")).toBe(Date.UTC(2026, 10, 20, 10, 0) - 14 * HOUR);
   expect(eligibleAt("2026-11-20T10:00")).toBe(Date.UTC(2026, 10, 20, 10, 0) - 14 * HOUR);
+  // The lesson API also accepts a space between date and time (operations._lesson_start), stored as sent.
+  expect(eligibleAt("2026-11-20 10:00:00")).toBe(Date.UTC(2026, 10, 20, 10, 0) - 14 * HOUR);
   expect(eligibleAt("2026-11-20")).toBeNull();  // a date alone is not a lesson time
   expect(eligibleAt("not a time")).toBeNull();
   expect(eligibleAt(undefined)).toBeNull();
 });
 
 test("a stored time with no zone is shown with its own digits and the barn's zone name", () => {
-  const text = lessonTime("2026-11-20T00:30:00", "America/Denver");
-  expect(text).toContain("Nov 20");
-  expect(text).toContain("12:30");
+  for (const stored of ["2026-11-20T00:30:00", "2026-11-20 00:30:00"]) {
+    const text = lessonTime(stored, "America/Denver");
+    expect(text).toContain("Nov 20");
+    expect(text).toContain("12:30");
+  }
 });

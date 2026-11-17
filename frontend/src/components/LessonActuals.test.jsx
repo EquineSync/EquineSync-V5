@@ -144,6 +144,35 @@ test("a lesson that starts while the page is open is offered when its time comes
   }
 });
 
+test("a lesson further off than one timer can wait (about 24.8 days) is still offered when its time comes", () => {
+  jest.useFakeTimers();
+  try {
+    const day = 24 * 3600 * 1000;
+    jest.setSystemTime(new Date("2026-11-20T10:00:00Z"));
+    const { container } = render(<LessonActuals lesson={{ ...lesson, start_time: "2026-12-20T10:00:00Z" }} horses={horses} staff={staff} onRecorded={() => {}} />);
+    expect(container).toBeEmptyDOMElement();
+    act(() => { jest.advanceTimersByTime(25 * day); });  // past one timer's limit: still five days to go
+    expect(container).toBeEmptyDOMElement();
+    act(() => { jest.advanceTimersByTime(5 * day + 62 * 1000); });
+    expect(screen.getByTestId("lesson-actuals-l1")).toHaveTextContent("Not recorded yet.");
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("a reschedule during a save closes the form, and it can't be reopened until the save ends", async () => {
+  let finish;
+  api.post.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  const { rerender } = render(<LessonActuals lesson={lesson} horses={horses} staff={staff} onRecorded={() => {}} />);
+  await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
+  await userEvent.click(screen.getByTestId("lesson-actuals-save-l1"));
+  rerender(<LessonActuals lesson={{ ...lesson, start_time: "2026-11-11T15:00:00Z" }} horses={horses} staff={staff} onRecorded={() => {}} />);
+  expect(screen.queryByTestId("lesson-actuals-save-l1")).toBeNull();
+  expect(screen.getByTestId("lesson-actuals-open-l1")).toBeDisabled();  // the earlier save's end would close a new form
+  await act(async () => { finish({ data: {} }); });
+  expect(screen.getByTestId("lesson-actuals-open-l1")).toBeEnabled();
+});
+
 test("while a save is in flight the form can't be changed or closed", async () => {
   let finish;
   api.post.mockReturnValue(new Promise((resolve) => { finish = resolve; }));

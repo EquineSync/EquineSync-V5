@@ -3,7 +3,7 @@ import { api } from "./api";
 import { barnTime, LESSON_TIME } from "./barnTime";
 
 const ZONED = /(Z|[+-]\d{2}:?\d{2})$/i;
-const NAIVE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
+const NAIVE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/;  // the lesson API accepts either separator
 
 // The widest gap between any barn's clock and UTC (UTC+14, Kiribati).
 const WIDEST_ZONE_GAP_MS = 14 * 3600 * 1000;

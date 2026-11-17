@@ -20,7 +20,7 @@ const started = (lesson) => {
   const at = eligibleAt(lesson.start_time);
   return at !== null && at <= Date.now();
 };
-const LONGEST_TIMER_MS = 2147483000;  // setTimeout's limit (about 24.8 days); a later lesson is re-read on a later render
+const LONGEST_TIMER_MS = 2147483000;  // setTimeout's limit (about 24.8 days); a longer wait is chained (see below)
 
 // Before its start only a late cancellation, or clearing one to "not recorded", can be recorded, with no horse.
 const BEFORE_START = ["late_cancel", "not_recorded"];
@@ -35,16 +35,17 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
-  const [, setTick] = useState(0);
+  const [tick, setTick] = useState(0);
 
-  // A lesson that starts while the page is open is offered when its time comes (CodeRabbit, 17 Nov).
+  // A lesson that starts while the page is open is offered when its time comes (CodeRabbit, 17 Nov). One timer can
+  // wait about 24.8 days, so a longer wait is a chain of them: each one re-renders, and this re-checks and sets the next.
   useEffect(() => {
     const at = eligibleAt(lesson.start_time);
     const wait = at === null ? 0 : at - Date.now();
-    if (wait <= 0 || wait > LONGEST_TIMER_MS) return undefined;
-    const timer = setTimeout(() => setTick((n) => n + 1), wait + 1000);
+    if (wait <= 0) return undefined;
+    const timer = setTimeout(() => setTick((n) => n + 1), Math.min(wait + 1000, LONGEST_TIMER_MS));
     return () => clearTimeout(timer);
-  }, [lesson.start_time]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [lesson.start_time, tick]);
 
   // A reschedule closes an open form: the record belongs to the new time and is begun afresh (CodeRabbit, 17 Nov).
   useEffect(() => { setForm(null); setError(null); }, [lesson.start_time]);
@@ -102,7 +103,9 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
         </span>
         <span className="text-equine-ink">{recorded ? `Recorded: ${describe(lesson.attendance, lesson.actual_horse_id)}` : "Not recorded yet."}</span>
         {!form && (
-          <button type="button" onClick={open} className="btn-secondary text-[12px] !py-1.5 !px-3" data-testid={`lesson-actuals-open-${lesson.id}`}>
+          // Not while a save is in flight: its end would close a new form (CodeRabbit, 17 Nov).
+          <button type="button" onClick={open} disabled={saving} className="btn-secondary text-[12px] !py-1.5 !px-3 disabled:opacity-40"
+                  data-testid={`lesson-actuals-open-${lesson.id}`}>
             {recorded ? "Correct" : "Record what happened"}
           </button>
         )}
