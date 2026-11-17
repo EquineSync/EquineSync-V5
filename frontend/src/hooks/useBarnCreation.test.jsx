@@ -152,3 +152,23 @@ test('the page is told when a create is refused for payment, and the attempt is 
   expect(screen.getByText('Add a payment method to start using EquineSync.')).toBeInTheDocument();
   expect(accepted).not.toHaveBeenCalled();
 });
+
+// Independent review of this change. After a release the page now reads the signed-in account again (onRefused), and
+// that read moves the session's identity version: a request already in flight is then rejected by the api layer. The
+// hook's reload of the source, started when the release cleared the version, could be that request. It failed with
+// "Current account could not be checked", which took the release sentence's place, and Create stayed disabled. The
+// source is read again once the page has finished.
+test('a source reload lost while the page reads the account again is made again, and Create comes back',async()=>{
+  api.post.mockImplementationOnce((path,body)=>Promise.resolve({data:notCreated(body.request_id)}));
+  api.get.mockReset();
+  api.get.mockResolvedValueOnce({data:{source_version:'initial'}})
+    .mockRejectedValueOnce(new Error('The signed-in account changed.'))      // the reload started during onRefused
+    .mockResolvedValue({data:{source_version:'after-release'}});
+  refused.mockImplementation(()=>new Promise(resolve=>setTimeout(resolve,20)));   // the page's reads take a moment
+  render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'Oak Hill'}});fireEvent.click(screen.getByText('Create'));
+  await waitFor(()=>expect(refused).toHaveBeenCalledTimes(1));
+  await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  expect(screen.getByText('Your barn was not created, and nothing was saved. Please try again.')).toBeInTheDocument();
+  expect(screen.queryByText(/could not be checked/)).toBeNull();
+});
