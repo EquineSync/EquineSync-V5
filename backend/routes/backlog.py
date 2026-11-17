@@ -3178,6 +3178,18 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         elif role not in ("admin", "barn_manager", "trainer"):
             raise HTTPException(403, "Permission denied")
         rows = await db.owner_media_updates.find(q, {"_id": 0}).sort("created_at", -1).to_list(100)
+        if role in ("horse_owner", "parent"):
+            # FF-31-R009 (F5a-1, founder 3e-3): the previous owner's media stay theirs after a sale.
+            # Owner records linked to the reader say who owns now and never exempt (lead, 16 Nov 22:03Z); a horse a
+            # parent reaches only as a verified guardian is judged as their wards.
+            from core import ownership_period
+            guarded, wards = [], []
+            if role == "parent":
+                from core import care_item_instructions as cii
+                guarded = await cii.guardian_horse_ids(db, user, q["barn_id"])
+                wards = sorted(await cii.guardian_ward_ids(db, user)) if guarded else []
+            rows = await ownership_period.legacy_media_readable(db, rows, reader_ids=[user.get("id")], owner_links=owner_ids,
+                                                                guarded_horses=guarded, wards=wards)
         return rows
 
     @router.get("/owner-portal/forms")
