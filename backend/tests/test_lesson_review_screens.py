@@ -34,6 +34,20 @@ def test_with_both_tokens_barn_staff_are_offered_the_screens_and_no_one_else(cli
     assert client.get(URL).status_code in (401, 403)
 
 
+def test_the_screens_follow_the_apis_capability_so_a_barn_owner_is_not_offered_them(client, db, monkeypatch):
+    """Lead's reviewer, 17 Nov: both APIs require training:write, which a barn owner lacks, so offering the screens to
+    every barn staff role showed a barn owner screens that answered 403. The gate is now the APIs' own check."""
+    from core.auth import create_token
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,lesson_review_screens")
+    db.users.insert_one({"id": "owner_br", "email": "owner_br@example.test", "full_name": "Owner", "role": "barn_owner",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "adult"})
+    owner = {"Authorization": f"Bearer {create_token('owner_br', 'barn_owner', BARN)}", "Content-Type": "application/json"}
+    assert client.get(URL, headers=owner).status_code == 403
+    assert client.get("/api/horses/h_any/lesson-impact", headers=owner, params={"start": "2026-11-20"}).status_code == 403  # as the API
+    assert client.get(URL, headers=h("trainer_br")).json() == {"enabled": True}
+
+
 def test_both_apis_the_screens_use_answer_under_lessons_alone_and_the_switch_changes_neither(client, db, monkeypatch):
     db.horses.insert_one({"id": "h_review", "barn_id": BARN, "name": "Comet"})
     answers = []

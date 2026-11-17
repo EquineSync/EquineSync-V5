@@ -5,11 +5,12 @@
  * and every earlier record stays in the history. A record belongs to the lesson's start time, so a rescheduled
  * lesson starts a fresh record. Recording never completes the lesson or uses a credit.
  */
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import { ATTENDANCE, attendanceLabel, eligibleAt, latestStartAt, newRequestId, refusal } from "../lib/lessonReview";
 import { staffNameById } from "../lib/staffDirectory";
+import { barnTime } from "../lib/barnTime";
 
 const field = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-[13.5px] min-h-[40px]";
 
@@ -25,6 +26,8 @@ const LONGEST_TIMER_MS = 2147483000;  // setTimeout's limit (about 24.8 days); a
 // Before its start only a late cancellation, or clearing one to "not recorded", can be recorded, with no horse.
 const BEFORE_START = ["late_cancel", "not_recorded"];
 const NO_HORSE_WORDS = new Set(["late_cancel", "not_recorded"]);
+// A save with no clear answer may have landed; a retry replays the same request, so it never records twice.
+const UNCONFIRMED = "We couldn't confirm this was saved. Check the lesson, then try again if needed.";
 
 export default function LessonActuals({ lesson, horses = [], staff = [], onRecorded }) {
   const history = Array.isArray(lesson.actuals_history) ? lesson.actuals_history : [];
@@ -50,8 +53,15 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
     return () => clearTimeout(timer);
   }, [lesson.start_time, tick]);
 
-  // A reschedule closes an open form: the record belongs to the new time and is begun afresh (CodeRabbit, 17 Nov).
-  useEffect(() => { setForm(null); setError(null); }, [lesson.start_time]);
+  // A reschedule keeps an open form and what was typed in it (lead's reviewer, 17 Nov), but the record belongs to the
+  // time it's saved for (CodeRabbit, 17 Nov): the form says the lesson moved, and only a new Save, a new request with
+  // the new time, records anything.
+  const shownStart = useRef(lesson.start_time);
+  useEffect(() => {
+    if (shownStart.current === lesson.start_time) return;
+    shownStart.current = lesson.start_time;
+    setForm((open) => (open ? { ...open, requestId: newRequestId(), moved: true } : open));
+  }, [lesson.start_time]);
 
   const hasStarted = started(lesson);
   if (!(hasStarted || lesson.cancel_late === true) || (cancelled && !recorded)) return null;
@@ -79,7 +89,9 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
       requestId: newRequestId(),
     });
   };
-  const noHorse = form?.attendance === "late_cancel" || !hasStarted;
+  // What a list can't show isn't sent: after a move, a choice no longer offered falls back to the first one offered.
+  const attendance = form && (choices.some(([value]) => value === form.attendance) ? form.attendance : choices[0][0]);
+  const noHorse = attendance === "late_cancel" || !hasStarted;
   const needsReason = recorded && !(form?.reason || "").trim();
 
   const save = async () => {
@@ -89,7 +101,7 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
     try {
       await api.post(`/lessons/${lesson.id}/actuals`, {
         request_id: form.requestId,
-        attendance: form.attendance,
+        attendance,
         actual_horse_id: noHorse ? null : form.horse || null,
         reason: form.reason.trim() || null,
         lesson_start_time: lesson.start_time,  // the time this form shows; the API refuses a lesson moved since
@@ -98,7 +110,14 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
       setForm(null);
       onRecorded?.();
     } catch (err) {
-      setError(refusal(err, "Nothing was recorded. Try again."));
+      const status = err?.response?.status;
+      if (status === 409 && err.response.data?.detail?.code === "start_changed") {
+        // The lesson moved: read it again, keep what was typed, and ask for a look at the new time (lead's reviewer).
+        setForm((open) => (open ? { ...open, moved: true } : open));
+        onRecorded?.();
+      } else {
+        setError(status && status < 500 ? refusal(err, "Nothing was recorded. Try again.") : UNCONFIRMED);
+      }
     } finally {
       setSaving(false);
     }
@@ -124,7 +143,7 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
         // While a save is in flight nothing can change or close: the request carries these values (CodeRabbit, 17 Nov).
         <fieldset disabled={saving} className="mt-2 flex flex-wrap items-end gap-2 border-0 p-0 m-0 min-w-0">
           <label className="flex flex-col gap-1 text-equine-inkMuted">Attendance
-            <select className={field} value={form.attendance} data-testid={`lesson-actuals-attendance-${lesson.id}`}
+            <select className={field} value={attendance} data-testid={`lesson-actuals-attendance-${lesson.id}`}
                     onChange={(e) => setForm({ ...form, attendance: e.target.value })}>
               {choices.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
@@ -146,6 +165,8 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
                   data-testid={`lesson-actuals-cancel-${lesson.id}`}>Cancel</button>
         </fieldset>
       )}
+      {form?.moved && <p className="mt-1 text-equine-ink font-medium" role="status">
+        This lesson's time changed since you opened this. Check the new time, then save again.</p>}
       {error && <p className="mt-1 text-equine-clay" role="alert" data-testid={`lesson-actuals-error-${lesson.id}`}>{error}</p>}
       <p className="mt-1 text-equine-inkMuted">Recording what happened never completes the lesson or uses a credit.</p>
       {history.length > 0 && (
@@ -154,9 +175,11 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
           <ul className="mt-1 space-y-0.5">
             {[...history].reverse().map((h, i) => (
               <li key={`${h.at}-${i}`} className="text-equine-inkMuted">
-                {new Date(h.at).toLocaleString()} · {staffNameById(staff, h.by_user_id) || "A staff member"}: {describe(h.attendance, h.actual_horse_id)}
+                {/* Named only from the staff list; a family's late cancel or an unlisted person reads neutrally. The time
+                    names its zone (the viewer's: this screen has no barn zone). */}
+                {barnTime(h.at)} · {staffNameById(staff, h.by_user_id) || "Someone at the barn"}: {describe(h.attendance, h.actual_horse_id)}
                 {h.reason ? ` (${h.reason})` : ""}
-                {h.lesson_start_time !== lesson.start_time ? ", for an earlier time" : ""}
+                {h.lesson_start_time !== lesson.start_time ? ", for its time before it moved" : ""}
               </li>
             ))}
           </ul>

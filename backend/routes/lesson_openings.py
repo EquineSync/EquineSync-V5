@@ -100,11 +100,13 @@ def build_router(*, db, get_current_user, operations_router=None) -> APIRouter:
     # are unchanged and still answer under ``lessons`` alone.
     @router.get("/lesson-review-screens")
     async def lesson_review_screens(user=Depends(get_current_user)):
-        from core import barn_scope
+        from core.permissions import require_permission
         _on()
         if not training_features.enabled(training_features.LESSON_REVIEW_SCREENS):
             raise HTTPException(404, "Not found")
-        barn_scope.require_barn_staff(user, "Permission denied")  # as the two APIs require; a family never sees them
+        # Offered to exactly whom the two APIs answer: both require training:write (require_capability), so this is the
+        # same check. A barn owner or a family lacks it (lead's reviewer, 17 Nov).
+        require_permission(user, "training:write")
         return {"enabled": True}
 
     # FF-15-R004: Select a lesson horse (QR-115/117), behind TRAINING_FEATURES naming lesson_horse_choice as well.

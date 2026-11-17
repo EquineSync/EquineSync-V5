@@ -57,7 +57,11 @@ test("a trainer is told the list holds only their own and covered sessions (revi
   api.get.mockResolvedValue({ data: { horse: { id: "h1", name: "Comet" }, period: { start: "2026-11-20", end: "2026-11-20" }, lessons: [], training: [], limits: [] } });
   render(<LessonImpactReview horses={horses} isTrainer />);
   await ask("2026-11-20");
-  expect(await screen.findByTestId("lesson-impact-result")).toHaveTextContent("Only your own lessons and training, and those you cover, are listed.");
+  const result = await screen.findByTestId("lesson-impact-result");
+  expect(result).toHaveTextContent("Only your own lessons and training, and those you cover, are listed.");
+  // The empty state doesn't read as barn-wide for a trainer (lead's reviewer, 17 Nov).
+  expect(result).toHaveTextContent("None of your open lessons or training, or those you cover, are recorded with Comet on 2026-11-20.");
+  expect(result).not.toHaveTextContent("No open lessons or training are recorded");
 });
 
 test("a stored time with no zone is the barn's wall clock, not re-read on the viewer's (CodeRabbit, 17 Nov)", async () => {

@@ -234,6 +234,11 @@ def test_a_save_from_a_form_opened_before_a_reschedule_is_refused(client, db):
     assert record(client, lesson="l_nohorse", rid="la-rec-st4", lesson_start_time=5).status_code == 422
     # An exact replay still answers as before, even with the start time sent.
     assert ok(record(client, rid="la-rec-st2", lesson_start_time=moved))["attendance"] == "attended"
+    # And even after the lesson moves again: the replay is answered before the start is compared (lead's reviewer,
+    # 17 Nov), so a retry of a save that landed never reads as refused.
+    again = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    db.lessons.update_one({"id": "l_past"}, {"$set": {"start_time": again}})
+    assert ok(record(client, rid="la-rec-st2", lesson_start_time=moved))["attendance"] == "attended"
 
 
 def test_completion_still_works_after_actuals_are_recorded(client, db):

@@ -56,7 +56,9 @@ test("a record from before a reschedule is history, not the current record", () 
     actuals_history: [{ attendance: "attended", actual_horse_id: "h1", lesson_start_time: past, by_user_id: "u1", at: "2026-11-10T16:00:00Z" }] };
   render(<LessonActuals lesson={moved} horses={horses} staff={staff} onRecorded={() => {}} />);
   expect(screen.getByTestId("lesson-actuals-l1")).toHaveTextContent("Not recorded yet.");
-  expect(screen.getByTestId("lesson-actuals-history-l1")).toHaveTextContent("for an earlier time");
+  // Not "an earlier time": a lesson can move earlier too (lead's reviewer, 17 Nov).
+  expect(screen.getByTestId("lesson-actuals-history-l1")).toHaveTextContent("for its time before it moved");
+  expect(screen.getByTestId("lesson-actuals-history-l1")).not.toHaveTextContent("earlier");
 });
 
 test("a late cancellation records no horse", async () => {
@@ -138,7 +140,7 @@ test("late cancellation is offered only once the lesson has surely begun everywh
   await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
   expect([...screen.getByTestId("lesson-actuals-attendance-l1").options].map((o) => o.value)).toEqual(["attended", "no_show", "not_recorded"]);
   rerender(<LessonActuals lesson={{ ...lesson, start_time: naiveIn(-13 * 3600 * 1000) }} horses={horses} staff={staff} onRecorded={() => {}} />);
-  await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
+  // The form stays open over the move (lead's reviewer, 17 Nov), and its choices follow the new time.
   expect([...screen.getByTestId("lesson-actuals-attendance-l1").options].map((o) => o.value))
     .toEqual(["attended", "no_show", "late_cancel", "not_recorded"]);  // begun everywhere
 });
@@ -219,17 +221,47 @@ test("a lesson further off than one timer can wait (about 24.8 days) is still of
   }
 });
 
-test("a reschedule during a save closes the form, and it can't be reopened until the save ends", async () => {
-  let finish;
-  api.post.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
-  const { rerender } = render(<LessonActuals lesson={lesson} horses={horses} staff={staff} onRecorded={() => {}} />);
+const MOVED = "This lesson's time changed since you opened this. Check the new time, then save again.";
+const startChanged = { response: { status: 409, data: { detail: { code: "start_changed",
+  message: "This lesson's time changed since you opened it. Review it, then record again." } } } };
+
+test("a save refused because the lesson moved reloads it, keeps what was typed, and asks to check the new time", async () => {
+  // Lead's reviewer, 17 Nov: re-sending the start the form showed made every retry refuse until a full page reload.
+  api.post.mockRejectedValueOnce(startChanged).mockResolvedValueOnce({ data: {} });
+  const onRecorded = jest.fn();
+  const { rerender } = render(<LessonActuals lesson={lesson} horses={horses} staff={staff} onRecorded={onRecorded} />);
+  await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
+  await userEvent.selectOptions(screen.getByTestId("lesson-actuals-horse-l1"), "h2");
+  await userEvent.type(screen.getByTestId("lesson-actuals-reason-l1"), "Comet was lame");
+  await userEvent.click(screen.getByTestId("lesson-actuals-save-l1"));
+  await waitFor(() => expect(onRecorded).toHaveBeenCalledTimes(1));  // the lessons are read again
+  expect(screen.getByText(MOVED)).toBeInTheDocument();
+  const moved = "2026-11-10T16:00:00Z";
+  rerender(<LessonActuals lesson={{ ...lesson, start_time: moved }} horses={horses} staff={staff} onRecorded={onRecorded} />);
+  expect(screen.getByTestId("lesson-actuals-reason-l1")).toHaveValue("Comet was lame");  // nothing typed is lost
+  expect(screen.getByTestId("lesson-actuals-horse-l1")).toHaveValue("h2");
+  expect(screen.getByText(MOVED)).toBeInTheDocument();
+  await userEvent.click(screen.getByTestId("lesson-actuals-save-l1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  const [first, second] = api.post.mock.calls.map(([, body]) => body);
+  expect(first.lesson_start_time).toBe(past);
+  expect(second.lesson_start_time).toBe(moved);  // saved against the time now shown
+  expect(second.request_id).not.toBe(first.request_id);  // a new time is a new record
+  expect(second.actual_horse_id).toBe("h2");
+});
+
+test("a reschedule during a save keeps the form shut to edits until the save ends", async () => {
+  let fail;
+  api.post.mockReturnValue(new Promise((resolve, reject) => { fail = reject; }));
+  const onRecorded = jest.fn();
+  const { rerender } = render(<LessonActuals lesson={lesson} horses={horses} staff={staff} onRecorded={onRecorded} />);
   await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
   await userEvent.click(screen.getByTestId("lesson-actuals-save-l1"));
-  rerender(<LessonActuals lesson={{ ...lesson, start_time: "2026-11-11T15:00:00Z" }} horses={horses} staff={staff} onRecorded={() => {}} />);
-  expect(screen.queryByTestId("lesson-actuals-save-l1")).toBeNull();
-  expect(screen.getByTestId("lesson-actuals-open-l1")).toBeDisabled();  // the earlier save's end would close a new form
-  await act(async () => { finish({ data: {} }); });
-  expect(screen.getByTestId("lesson-actuals-open-l1")).toBeEnabled();
+  rerender(<LessonActuals lesson={{ ...lesson, start_time: "2026-11-11T15:00:00Z" }} horses={horses} staff={staff} onRecorded={onRecorded} />);
+  expect(screen.getByTestId("lesson-actuals-reason-l1")).toBeDisabled();  // the request in flight carries these values
+  await act(async () => { fail(startChanged); });
+  expect(screen.getByTestId("lesson-actuals-reason-l1")).toBeEnabled();
+  expect(screen.getByText(MOVED)).toBeInTheDocument();
 });
 
 test("while a save is in flight the form can't be changed or closed", async () => {
@@ -244,13 +276,36 @@ test("while a save is in flight the form can't be changed or closed", async () =
   await act(async () => { finish({ data: {} }); });
 });
 
-test("a reschedule while the form is open closes it, so nothing is saved against the new time", async () => {
+test("a reschedule while the form is open keeps it, says so, and nothing is saved until Save is chosen again", async () => {
   const { rerender } = render(<LessonActuals lesson={lesson} horses={horses} staff={staff} onRecorded={() => {}} />);
   await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
-  expect(screen.getByTestId("lesson-actuals-save-l1")).toBeInTheDocument();
+  expect(screen.queryByText(MOVED)).toBeNull();
   rerender(<LessonActuals lesson={{ ...lesson, start_time: "2026-11-11T15:00:00Z" }} horses={horses} staff={staff} onRecorded={() => {}} />);
-  expect(screen.queryByTestId("lesson-actuals-save-l1")).toBeNull();
-  expect(screen.getByTestId("lesson-actuals-open-l1")).toBeInTheDocument();
+  expect(screen.getByTestId("lesson-actuals-save-l1")).toBeInTheDocument();
+  expect(screen.getByText(MOVED)).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("a save with no clear answer doesn't say nothing was recorded, since it may have landed", async () => {
+  api.post.mockRejectedValueOnce(new Error("network")).mockRejectedValueOnce({ response: { status: 502, data: {} } });
+  render(<LessonActuals lesson={lesson} horses={horses} staff={staff} onRecorded={() => {}} />);
+  await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
+  for (let i = 0; i < 2; i += 1) {
+    await userEvent.click(screen.getByTestId("lesson-actuals-save-l1"));
+    expect(await screen.findByTestId("lesson-actuals-error-l1")).toHaveTextContent(
+      "We couldn't confirm this was saved. Check the lesson, then try again if needed.");
+  }
+  const [first, second] = api.post.mock.calls.map(([, body]) => body);
+  expect(second.request_id).toBe(first.request_id);  // a retry replays, so it can't record twice
+});
+
+test("a history entry by someone not in the staff list never says staff", () => {
+  const history = [{ at: "2026-11-10T16:00:00Z", by_user_id: "family-1", attendance: "late_cancel", actual_horse_id: null,
+    lesson_start_time: past }];
+  render(<LessonActuals lesson={{ ...lesson, actuals_history: history, attendance: "late_cancel" }} horses={horses} staff={[]} onRecorded={() => {}} />);
+  const shown = screen.getByTestId("lesson-actuals-history-l1");
+  expect(shown).toHaveTextContent("Someone at the barn");
+  expect(shown.textContent).not.toMatch(/staff/i);
 });
 
 test("the server's refusal is shown as returned", async () => {

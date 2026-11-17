@@ -64,7 +64,8 @@ export default function LessonImpactReview({ horses = [], isTrainer = false }) {
       {result && (
         <div className="mt-3 text-[13px]" data-testid="lesson-impact-result">
           {lessons.length === 0 && training.length === 0 ? (
-            <p className="text-equine-ink">No open lessons or training are recorded with {result.horse?.name || "this horse"} {when}.</p>
+            <p className="text-equine-ink">{isTrainer ? "None of your open lessons or training, or those you cover, are recorded with"
+              : "No open lessons or training are recorded with"} {result.horse?.name || "this horse"} {when}.</p>
           ) : (
             <>
               <p className="text-equine-ink mb-1">{result.horse?.name || "This horse"}, {when}:</p>
