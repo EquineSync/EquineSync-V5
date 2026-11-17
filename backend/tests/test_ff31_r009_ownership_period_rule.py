@@ -321,3 +321,18 @@ def test_a_copy_for_several_wards_is_unfenced_when_one_ward_owned_throughout():
     out = asyncio.run(period.owner_updates_readable(db, rows, reader_ids=["guardian"],
                                                     guarded={"h": [("ann", "Ann"), ("ben", "Ben")]}))
     assert {r["id"] for r in out} == {r["id"] for r in SALES_ROWS}
+
+
+def test_a_guardian_reaching_a_horse_a_ward_owns_through_a_record_is_fenced_at_the_last_sale():
+    """Follow-up review of #1551: guardian_horse_ids also admits a horse a ward owns through an owner record. No ward
+    is then named on the owner fields, which must fence at the last change, not open everything."""
+    rows = [{"id": "m-before", "data": {"horse_id": "h"}, "created_at": BEFORE},
+            {"id": "m-after", "data": {"horse_id": "h"}, "created_at": AFTER}]
+    db = _db(owner="rec-k", transfer=("horse_transfers", {"from_owner_id": "olive"}))
+    out = asyncio.run(period.legacy_media_readable(db, rows, reader_ids=["parent"], guarded_horses=["h"], wards=["kid"]))
+    assert [r["id"] for r in out] == ["m-after"]
+
+
+def test_the_walk_still_runs_with_exactly_the_cap_of_changes(monkeypatch):
+    monkeypatch.setattr(period, "HISTORY_CAP", 2)   # _two_sales records exactly two changes
+    assert _shown(_two_sales(), ["sam"], rows=SALES_ROWS) == {"billing-between", "routine-before-t1", "billing-after"}
