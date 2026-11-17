@@ -175,12 +175,14 @@ async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[
             owners = _owners_now(horse)
             judged = readers if (readers | links) & owners else minors & owners
             stamp = horse.get("ownership_transfer_last_at")
-            if not judged:
+            if not judged and not minors:
                 cut = None   # not an owner now (a lessee, FD-08)
             elif not stamp:
                 # Never transferred, unless the change is named but undated: then fail closed.
                 cut = EVERY_ROW if horse.get("ownership_transfer_last_id") else None
             else:
+                # A horse reached only as a guardian, with no ward named on its owner fields (a ward owning it
+                # through an owner record): nobody is shown to have continued, so the fence stays at the last change.
                 earlier = await _earlier_owners(db, horse.get("ownership_transfer_last_id"))
                 continuing = sorted(judged & earlier) if earlier is not None else []
                 history = await _history(db, key[0], str(stamp)) if continuing else None
