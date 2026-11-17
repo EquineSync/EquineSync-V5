@@ -79,6 +79,8 @@ def merge_fence_marker(target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
     the other profile's earlier owner's rows. The kept horse then grants no continuing-owner exemption: its fence is
     the stamp (core/ownership_period.cut_for reads this). Over-fences, never under-fences."""
     from core.ownership_period import MERGE_FENCE
+    if source.get(MERGE_FENCE):   # a profile itself made by such a merge passes it on (chained merges)
+        return {MERGE_FENCE: True}
     if _stamped(target) and _stamped(source) and \
             target.get("ownership_transfer_last_id") != source.get("ownership_transfer_last_id"):
         return {MERGE_FENCE: True}
