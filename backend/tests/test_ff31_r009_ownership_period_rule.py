@@ -293,3 +293,19 @@ def test_each_identity_continues_through_the_history_on_its_own():
     out = asyncio.run(period.owner_updates_readable(db, rows, reader_ids=["guardian"],
                                                     guarded={"h": [("ann", "Ann"), ("ben", "Ben")]}))
     assert {r["id"] for r in out} == {"billing-between", "routine-before-t1", "billing-after"}
+
+
+def test_a_copy_for_several_wards_reads_what_one_ward_may_read_on_their_own():
+    """Ann owned through T1 and T2 (named on both lists), Ben only through T2. Ann may read what was written between
+    T0 and T1 on her own, so the copy for both shows it; it shows nothing from before T0."""
+    db = _two_sales()
+    db.horses.rows[0].update({"owner_user_ids": ["ann", "ben"], "owner_user_id": "ann", "owner_id": "ann"})
+    db["horse_transfer_requests"].rows[0]["from_owner_people"] = ["ann", "ben"]
+    db["horse_transfers"].rows[0]["from_owner_people"] = ["ann"]
+    db.seed("horse_transfers", [{"id": "t-0", "horse_id": "h", "status": "completed",
+                                 "created_at": "2026-01-01T00:00:00+00:00", "from_owner_id": "someone"}])
+    rows = [_row("billing-before-t0", "billing", at="2025-12-01T09:00:00+00:00"),
+            _row("billing-t0-t1", "billing", at="2026-03-01T09:00:00+00:00"), _row("billing-after", "billing", at=AFTER)]
+    out = asyncio.run(period.owner_updates_readable(db, rows, reader_ids=["guardian"],
+                                                    guarded={"h": [("ann", "Ann"), ("ben", "Ben")]}))
+    assert {r["id"] for r in out} == {"billing-t0-t1", "billing-after"}
