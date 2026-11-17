@@ -31,6 +31,10 @@ from test_trainer_package_expiry import EXPIRED, NOW, _row, _scenario
 ON = "packages,credit_expiry"
 SHOWN = {**TERMS, "at_expiry": "forfeit", "refund_form": None, "terms_version": 1}
 CHANGED = "This package's terms changed since you opened it. Review them, then choose Buy again. Nothing was charged."
+# Lead's reviewer (17 Nov): a client built before #1547 (an old web bundle, or a native app with bundled assets) never
+# sends credit_expiry_seen, so "Buy again" can't help it: it is told to reload the page or update the app.
+STALE = ("This screen is out of date for this package's terms. Reload the page, or update the app, then choose Buy "
+         "again. Nothing was charged.")
 
 
 def _switch(monkeypatch, value):
@@ -123,18 +127,24 @@ def test_a_purchase_made_while_on_keeps_the_terms_shown_and_its_credits_expire_f
     assert not package_terms.usable_for(issued, (issued_at + timedelta(days=91)).isoformat())
 
 
-@pytest.mark.parametrize("seen", [None, {"expires": False}, {**SHOWN, "expires_after_days": 60},
-                                  {**SHOWN, "at_expiry": "refund", "refund_form": "cash"}, "90 days"])
-def test_checkout_refuses_expiring_terms_the_buyer_was_not_shown(monkeypatch, seen):
+@pytest.mark.parametrize("body,status,detail", [
+    ({}, 409, STALE),                                                            # a client that never sends what it showed
+    ({"credit_expiry_seen": None}, 409, CHANGED),                                 # it showed no terms
+    ({"credit_expiry_seen": {"expires": False}}, 409, CHANGED),
+    ({"credit_expiry_seen": {**SHOWN, "expires_after_days": 60}}, 409, CHANGED),
+    ({"credit_expiry_seen": {**SHOWN, "at_expiry": "refund", "refund_form": "cash"}}, 409, CHANGED),
+    ({"credit_expiry_seen": "90 days"}, 422, None),                             # not terms at all: the request is malformed
+], ids=["not-sent", "none-shown", "not-expiring", "other-period", "other-action", "malformed"])
+def test_checkout_refuses_expiring_terms_the_buyer_was_not_shown(monkeypatch, body, status, detail):
     """Review finding (CodeRabbit, 16 Nov): a buyer whose shop loaded while expiry was off saw no terms; if expiry
     came on before they paid, the purchase would hold them to terms they never saw."""
     _switch(monkeypatch, ON)
     db = _FakeDB()
     db.trainer_packages.rows.append(_package_row(credit_expiry=SHOWN))
-    refused, calls = _checkout(monkeypatch, db, **({} if seen is None else {"credit_expiry_seen": seen}))
-    assert refused.status_code in (409, 422), refused.text
-    if refused.status_code == 409:
-        assert refused.json()["detail"] == CHANGED
+    refused, calls = _checkout(monkeypatch, db, **body)
+    assert refused.status_code == status, refused.text
+    if detail is not None:
+        assert refused.json()["detail"] == detail
     assert not db.trainer_package_purchases.rows and not calls  # no purchase, no Checkout Session
 
 
@@ -205,7 +215,8 @@ def test_the_credit_chosen_first_reads_dates_only_while_expiry_is_on(monkeypatch
 def _rows():
     return [
         {**_purchase(SHOWN), "id": "tpp-dated", "credit_expiry_unreadable": True},
-        {**_purchase(SHOWN), "id": "tpp-applied", "expiry_applied_key": "1:" + EXPIRED},  # an expiry already acted on
+        {**_purchase(SHOWN), "id": "tpp-applied", "expiry_applied_key": "1:" + EXPIRED,  # an expiry already acted on
+         "expiry_outcome": "forfeited"},
     ]
 
 
@@ -225,7 +236,45 @@ def test_purchase_lists_show_only_expiry_that_is_in_force_or_already_applied(mon
     assert db.trainer_package_purchases.rows[0]["credit_expiry"] == SHOWN  # hidden, never rewritten
 
 
+@pytest.mark.parametrize("outcome,kept", [("forfeited", True), ("refund_due", True), ("unreadable", False), ("nothing_left", False)])
+def test_with_expiry_off_only_an_applied_forfeit_or_refund_due_keeps_its_expiry_shown(monkeypatch, outcome, kept):
+    """Lead's reviewer (17 Nov): an outcome that moved nothing (unreadable terms, nothing left) must not tell the
+    buyer their credits "cover no lessons" or "Expired" while usable_for lets them cover lessons."""
+    _switch(monkeypatch, "packages")
+    db = _FakeDB()
+    db.trainer_package_purchases.rows.append({**_purchase(SHOWN), "id": "tpp-o", "expiry_applied_key": "1:" + EXPIRED,
+                                              "expiry_outcome": outcome, "trainer_user_id": "trainer-1",
+                                              "purchased_by_user_id": "owner-1", "barn_id": "barn-1",
+                                              "created_at": "2026-11-16T00:00:00+00:00"})
+    for user, path in ((_trainer(), "/api/trainer/package-purchases"), (_owner(), "/api/trainer-package-purchases")):
+        row = _client(user, db)[0].get(path).json()[0]
+        assert ("credit_expiry" in row and "credit_expires_at" in row) is kept, (path, outcome)
+
+
 # ---------------------------------------------------------------- the sweep and apply_expiry (real Mongo)
+
+def test_an_owed_refund_due_notice_is_still_written_while_expiry_is_off(_require_mongo, monkeypatch):
+    """Lead's reviewer (17 Nov): with credit_expiry off the sweep applies no expiry, but a trainer's refund-due notice
+    owed for an expiry that already happened is still written, once, and nothing moves again."""
+    from core import package_expiry_sweep as S
+    from core import trainer_package_expiry as X
+    from test_trainer_package_expiry import _NoticeWriteFails
+
+    async def run(db):
+        await db.trainer_package_purchases.insert_one(_expired("tpp_cash", remaining=2, at_expiry="refund", refund_form="cash"))
+        _switch(monkeypatch, ON)
+        first = await X.apply_expiry(_NoticeWriteFails(db), "tpp_cash", now=NOW)  # recorded; its notice write lost
+        assert (first["outcome"], first["notice_pending"]) == (X.REFUND_DUE, True)
+        assert await db.notifications.count_documents({}) == 0
+        _switch(monkeypatch, "packages")  # expiry off: nothing new expires, but the owed notice goes
+        counts = await S.sweep(db, now=NOW)
+        assert not S.failed(counts), counts
+        notes = await db.notifications.find({}, {"_id": 0}).to_list(10)
+        assert [(n["user_id"], n["event_id"]) for n in notes] == [("u_trainer", first["entry_id"])]
+        row = await _row(db, "tpp_cash")
+        assert row["expiry_notice_pending"] is False and row["refund_due_credits"] == 2 and len(row["refund_due"]) == 1
+        assert await S.sweep(db, now=NOW) == {}  # written once
+    _scenario(run)
 
 def _expired(pid, *, no_terms=False, **extra):
     """Finance's purchase fixture (expiring terms, past their date), or one whose credits never expire."""
