@@ -16,7 +16,7 @@ from core.auth import create_token
 
 BARN = "barn_mv"
 ROLES = {"trainer_mv": "trainer", "trainer_2": "trainer", "manager_mv": "barn_manager", "rider_mv": "rider", "rider_b": "rider",
-         "minor_mv": "rider"}
+         "minor_mv": "rider", "payer_mv": "parent"}
 ON = "lessons,lesson_notices,client_cancel,lesson_series_scope"
 TODAY = DAY3 = WEEKDAY = None
 
@@ -117,6 +117,23 @@ def test_replacements_are_the_lessons_own_trainers_open_times_for_its_rider(clie
     assert [(r["opening_id"], r["date"], r["start_time"], r["duration_min"]) for r in got["replacements"]] == [
         (opening["id"], DAY3.isoformat(), at(DAY3), 45), (opening["id"], (DAY3 + timedelta(weeks=1)).isoformat(), at(DAY3 + timedelta(weeks=1)), 45)]
     assert client.get("/api/my-lessons/l_mv/replacements", headers=h("rider_b")).status_code in (403, 404)  # not their rider
+
+
+def test_a_riders_own_standing_time_is_not_offered_as_a_replacement(client, db, opening):
+    lesson(db)
+    ok(client.post(f"/api/lesson-openings/{opening['id']}/commitments", headers=h("trainer_mv"), json={
+        "request_id": "mv-commit-1", "rider_id": "r_a", "starts_on": (DAY3 + timedelta(weeks=1)).isoformat()}))
+    got = ok(client.get("/api/my-lessons/l_mv/replacements", headers=h()))
+    assert [r["date"] for r in got["replacements"]] == [DAY3.isoformat()]  # the held week is already theirs
+
+
+def test_a_move_names_the_lessons_own_rider_even_for_someone_who_acts_for_both(client, db, opening):
+    db.riders.update_many({"id": {"$in": ["r_a", "r_b"]}}, {"$set": {"account_user_id": "payer_mv"}})
+    before = lesson(db)
+    refused = ask_move(client, opening, rider="r_b", user="payer_mv")
+    assert refused.status_code == 422, refused.text
+    unchanged(db, before)
+    assert ok(ask_move(client, opening, user="payer_mv", rid="mv-ask-2"))["move_lesson_id"] == "l_mv"
 
 
 def test_a_family_asks_to_move_a_lesson_and_it_stays_booked_even_under_24_hours(client, db, opening):
