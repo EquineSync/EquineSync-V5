@@ -1605,9 +1605,18 @@ async def _h_subscription_updated(db, event):
     if new_raw_amount is not None:
         set_doc["amount_cents"] = new_raw_amount
     set_doc.update(_recurring_money_fields(obj))  # P01-F
-    await db.subscriptions.update_one(
-        {"stripe_subscription_id": stripe_subscription_id}, {"$set": set_doc},
+    # The check above read the row before this write. An end stored in between
+    # (Stripe's deleted event on another worker) must not be written over, so
+    # an event that is not itself an end only writes to a row that has not ended.
+    still_open = (
+        {} if (obj.get("status") or "").strip().lower() in barn_plan.STAYS
+        else {"status": {"$nin": sorted(barn_plan.STAYS)}}
     )
+    stored = await db.subscriptions.update_one(
+        {"stripe_subscription_id": stripe_subscription_id, **still_open}, {"$set": set_doc},
+    )
+    if still_open and not getattr(stored, "matched_count", 1):
+        return barn_id, ("plan_already_ended", stripe_subscription_id)
     summary_parts = ["subscription_updated", stripe_subscription_id]
     # Entitlements refresh on price change.
     if local and new_price_id and new_price_id != local.get("stripe_price_id"):
