@@ -146,3 +146,20 @@ test("No plan yet is said only of an account with no row: behind the paywall the
   render(view());
   expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("Free");
 });
+
+
+// The same review: "Available after your first subscription checkout." sits where Manage in Stripe would be. It is
+// true of an account read as having no plan and nothing in force, and of no other.
+test("an account with no plan and nothing in force is told Manage in Stripe comes after its first checkout", async () => {
+  serve({ subscription: null });
+  render(view());
+  await screen.findByTestId("subscription-plan-tier");
+  expect(screen.getByText("Available after your first subscription checkout.")).toBeInTheDocument();
+});
+
+test("a plan in force that the page was given no row for is not told to check out first", async () => {
+  serve({ subscription: null, inForce: true });
+  render(view());
+  await screen.findByTestId("subscription-plan-tier");
+  expect(screen.queryByText("Available after your first subscription checkout.")).toBeNull();
+});

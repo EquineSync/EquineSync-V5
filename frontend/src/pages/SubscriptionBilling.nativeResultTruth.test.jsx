@@ -168,3 +168,39 @@ test('unavailable native billing offers no purchase action', async () => {
   mockAvailable = false; render(view()); expect(await screen.findByTestId('subscription-store-unavailable-note')).toHaveTextContent('Store unavailable');
   expect(screen.queryByTestId('plan-cta-starter_barn')).not.toBeInTheDocument(); expect(presentStorePaywall).not.toHaveBeenCalled();
 });
+
+// R-1c follow-up, independent review (17 Nov 2026): inside the app the page offers no Checkout, so the words for an
+// expired web checkout, and for an account the page could not read, may not point at one.
+const EXPIRED = { plan_tier_code: "starter_barn", status: "incomplete_expired", billing_provider: "stripe", billing_cycle: "monthly" };
+
+test("in the app, an expired web checkout's card says what happened and promises nothing the app does not offer", async () => {
+  mockSubscription = EXPIRED;
+  render(view());
+  expect((await screen.findByTestId("subscription-resume-words")).textContent)
+    .toBe("Your checkout for the Starter Barn plan expired before it was paid, so no plan started.");
+  expect(screen.getByTestId("subscription-resume-card").textContent).not.toMatch(/pick a cycle|below|refresh|resume/i);
+  expect(screen.queryByTestId("subscription-plan-grid")).toBeNull();
+});
+
+test("in the app, with the plan list unread, that card does not promise options a refresh cannot bring", async () => {
+  mockSubscription = EXPIRED;
+  api.get.mockImplementation(path => (path === '/billing/plans' ? Promise.reject({ response: { status: 403 } })
+    : Promise.resolve({ data: path === '/subscriptions/me' ? { subscription: mockSubscription } : { plan_tier_code: 'starter_barn', usage: {} } })));
+  render(view());
+  expect((await screen.findByTestId("subscription-resume-words")).textContent)
+    .toBe("Your checkout expired before it was paid, so no plan started.");
+});
+
+test.each([
+  ["whose billing could not be read", () => Promise.reject({ response: { status: 503, data: { detail: "Service unavailable" } } }), false],
+  ["with a plan in force that the page has no row for", () => Promise.resolve({ data: { subscription: null, stripe_plan_in_force: true, plan_in_force_tiers: ["starter_barn"] } }), false],
+  ["read as having no plan and nothing in force", () => Promise.resolve({ data: { subscription: null } }), true],
+])("in the app, an account %s is told to choose a plan below only when one is there to choose", async (_name, me, told) => {
+  api.get.mockImplementation(path => (path === '/subscriptions/me' ? me()
+    : Promise.resolve({ data: path === '/billing/plans' ? plans : { plan_tier_code: 'free', usage: {} } })));
+  render(view());
+  await screen.findByTestId("subscription-plan-tier");
+  await flush();
+  expect(screen.queryByText("Choose a plan below to subscribe in the app.") !== null).toBe(told);
+  expect(screen.queryByTestId("plan-cta-starter_barn") !== null).toBe(told);       // a plan to choose is below exactly then
+});

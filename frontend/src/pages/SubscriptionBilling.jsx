@@ -364,6 +364,10 @@ function SubscriptionBillingWorkspace() {
   // no rule of its own. accountInForce: a paid Stripe plan is in force on the account shown. refusedTiers: the tiers a
   // press would be refused for, whichever account each bills (a manager's grid sells for the barn and for themselves).
   const accountInForce = Boolean(me?.stripe_plan_in_force);
+  // The account's billing was not read (its read failed, on the page a manager or a horse owner sees): nothing below may be
+  // shown as if it had been. The page said three things of such an account: usage at zero, an empty Change plan
+  // section, and that Manage in Stripe comes after a first checkout (the lead's review of R-1c, 17 Nov 2026).
+  const nothingRead = me === null;
   // The words for the plan (R-1b, R-1c): its name in the catalog, never its code.
   // - "Free" is said only of what the page has READ: the account's billing was read, nothing paid is in force, and
   //   its row is the free tier's, or it has no row and its limits were read and are not a paid plan's (the two can
@@ -499,6 +503,12 @@ function SubscriptionBillingWorkspace() {
   const resumePending = isResumable && !plansUnread && SUBSCRIBABLE_TIERS.has(planTier)
     && !resumeCycles.some((c) => isPlanCheckoutable(currentPlan, c));
   const resumeUnread = Boolean(isResumable && plansUnread);
+  // A checkout that expired unpaid never became a plan (the lead, 17 Nov 2026): the card it shares with plans that
+  // ended says so, and offers a new checkout. Nothing of it is a membership, or is there to resume.
+  const expiredCheckout = sub?.status === "incomplete_expired";
+  // The per-cycle Checkout buttons, as the card shows them: the sentence promises a cycle to pick only when they are.
+  const cycleButtons = !nativeShell && !storeSourced && !resumeRefused && SUBSCRIBABLE_TIERS.has(planTier)
+    && !resumePending && !resumeUnread;
 
   return (
     <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
@@ -588,8 +598,26 @@ function SubscriptionBillingWorkspace() {
             </div>
             <div className="flex-1 min-w-[220px]">
               <div className="font-display text-xl text-equine-ink mb-1">
-                {pastDueInForce ? "Your subscription payment is past due." : "Resume your membership"}
+                {pastDueInForce ? "Your subscription payment is past due."
+                  : expiredCheckout ? "Your checkout expired" : "Resume your membership"}
               </div>
+              {expiredCheckout ? (
+                <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-resume-words">
+                  {planName
+                    ? <>Your checkout for the <span className="font-medium">{planName}</span> plan expired</>
+                    : <>Your checkout expired</>}
+                  {" "}before it was paid, so no plan started.
+                  {/* Inside the app this page starts no Checkout, so nothing is promised there (the note beside
+                      the sentence is the app's own). */}
+                  {nativeShell ? ""
+                    : resumeUnread
+                    ? " The options to start a new checkout could not be loaded. Refresh to try again."
+                    : !cycleButtons ? ""
+                    : ownOnly
+                      ? " Pick a cycle to start a new checkout for the same plan."
+                      : " Pick a cycle to start a new checkout for the same plan, or choose another plan below."}
+                </p>
+              ) : (
               <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-resume-words">
                 {planName ? <>Your <span className="font-medium">{planName}</span> plan is{" "}</> : <>Your plan is{" "}</>}
                 <span className="font-medium">{STATUS_LABEL[sub.status] || sub.status}</span>.
@@ -606,6 +634,7 @@ function SubscriptionBillingWorkspace() {
                     ? " Pick a cycle to restart the same plan."
                     : " Pick a cycle below to restart with the same tier — or change plans anytime."}
               </p>
+              )}
             </div>
             <div className="flex flex-wrap gap-2">
               {nativeShell && webSourcedInShell && (
@@ -628,7 +657,7 @@ function SubscriptionBillingWorkspace() {
                   {storeManagedNote(sub?.manage_through)}
                 </div>
               )}
-              {!nativeShell && !storeSourced && !resumeRefused && SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && !resumeUnread && (
+              {cycleButtons && (
                 <>
                   {resumeCycles.map((c, i) => {
                     const ok = isPlanCheckoutable(currentPlan, c);
@@ -643,9 +672,10 @@ function SubscriptionBillingWorkspace() {
                             ? "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
                             : "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-ink hover:bg-equine-lavenderSoft/15 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
                         }
-                        title={ok ? `Resume on the ${CYCLE_SENTENCE[c]} cycle` : `${CYCLE_TITLE[c]} cycle is unavailable for this plan`}
+                        title={!ok ? `${CYCLE_TITLE[c]} cycle is unavailable for this plan`
+                          : expiredCheckout ? `Start a new checkout on the ${CYCLE_SENTENCE[c]} cycle` : `Resume on the ${CYCLE_SENTENCE[c]} cycle`}
                       >
-                        Resume {CYCLE_SENTENCE[c]} {i === 0 && <ArrowRight className="w-3.5 h-3.5" />}
+                        {expiredCheckout ? "Start" : "Resume"} {CYCLE_SENTENCE[c]} {i === 0 && <ArrowRight className="w-3.5 h-3.5" />}
                       </button>
                     );
                   })}
@@ -656,7 +686,7 @@ function SubscriptionBillingWorkspace() {
                   data-testid="subscription-resume-billing-setup-pending"
                   className="text-[12px] text-equine-ink bg-equine-amber/10 border border-equine-amber/30 rounded-full px-4 py-2 inline-flex items-center gap-1.5"
                 >
-                  <AlertTriangle className="w-3.5 h-3.5" /> Billing setup pending — contact support to resume
+                  <AlertTriangle className="w-3.5 h-3.5" /> Billing setup pending — contact support to {expiredCheckout ? "start your plan" : "resume"}
                 </div>
               )}
             </div>
@@ -708,7 +738,10 @@ function SubscriptionBillingWorkspace() {
                   </div>
                 ) : manualOrFreeSubscription ? (
                   manualAccessNote
-                ) : (
+                ) : nothingRead || accountInForce ? null : (
+                  // Left out where it is known that no plan is below to choose: an account whose billing was not read
+                  // (the section is left out), and beside a plan in force (the section shows the app's note). It is
+                  // still shown, older, where the plan list was not read or this build sells no plan in the app.
                   <div className="text-[11px] text-equine-inkMuted text-right max-w-[180px]">
                     Choose a plan below to subscribe in the app.
                   </div>
@@ -733,7 +766,10 @@ function SubscriptionBillingWorkspace() {
                 </div>
               ) : manualOrFreeSubscription ? (
                 manualAccessNote
-              ) : (
+              ) : nothingRead || accountInForce ? null : (
+                // Shown only to an account read as having no plan row and nothing in force: not to one whose billing
+                // was not read, nor beside a plan in force the page was given no row for. (An account whose plan has
+                // ended reads the same way, so "first" is loose for it.)
                 <div className="text-[11px] text-equine-inkMuted text-right max-w-[180px]">
                   Available after your first subscription checkout.
                 </div>
@@ -814,7 +850,7 @@ function SubscriptionBillingWorkspace() {
 
       {!ownOnly && (<>
       {/* USAGE METERS: left out when usage could not be read, so no meter shows a zero that was never counted. */}
-      {!usageUnread && (<>
+      {!usageUnread && !nothingRead && (<>
       <SectionEyebrow>Usage · Soft limits</SectionEyebrow>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-12" data-testid="subscription-usage-grid">
         <UsageMeter
@@ -844,8 +880,9 @@ function SubscriptionBillingWorkspace() {
       {/* CHANGE PLAN — inside the native shell the priced tiers are bought
           through store billing; a web-bought subscription shows a neutral
           note there, and a store-bought one shows the store note on the web.
-          Left out when the plan list could not be read: there is nothing to choose from. */}
-      {plansUnread ? null : nativeShell ? (
+          Left out when the plan list could not be read: there is nothing to choose from. Left out too when the
+          account's billing was not read: what it may choose is not known. */}
+      {plansUnread || nothingRead ? null : nativeShell ? (
         // A Stripe plan in force on the account shown is a web-bought plan even when the account has lost its pointer
         // to it: the app's note, never a store purchase beside it (CodeRabbit, 15 Nov 2026).
         webSourcedInShell || accountInForce ? (

@@ -158,9 +158,25 @@ def shown_package(package: Dict[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in package.items() if key != "credit_expiry"}
 
 
+# The applied outcomes that moved credits (core/trainer_package_expiry FORFEITED, REFUND_DUE): only these stay
+# explained while expiry is off. An unreadable or nothing-left outcome moved nothing, and usable_for lets those
+# credits cover lessons, so the screens must not say they expired (the lead's reviewer, 17 Nov 2026).
+_MOVED_OUTCOMES = frozenset({"forfeited", "refund_due"})
+
+
+def _credits_moved_at_expiry(purchase: Dict[str, Any]) -> bool:
+    """Whether credits sit in the forfeit or the refund due. A lesson reopened after a nothing-left expiry sends its
+    credit there (trainer_package_expiry.returned_credit) while the outcome still reads nothing_left."""
+    try:
+        return int(purchase.get("forfeited_credits") or 0) + int(purchase.get("refund_due_credits") or 0) > 0
+    except (TypeError, ValueError):
+        return True  # a count that can't be read is shown, not hidden
+
+
 def shown_purchase(purchase: Dict[str, Any]) -> Dict[str, Any]:
-    """A purchase as screens see it: its expiry only while in force, or once an expiry was
-    applied to it (a forfeit or refund due already on record stays explained)."""
-    if in_force(purchase) or purchase.get("expiry_applied_key"):
+    """A purchase as screens see it: its expiry only while in force, or once an expiry applied to it
+    moved its credits (a forfeit or refund due already on record stays explained)."""
+    if in_force(purchase) or (purchase.get("expiry_applied_key") and (
+            purchase.get("expiry_outcome") in _MOVED_OUTCOMES or _credits_moved_at_expiry(purchase))):
         return purchase
     return {key: value for key, value in purchase.items() if key not in _PURCHASE_EXPIRY_FIELDS}

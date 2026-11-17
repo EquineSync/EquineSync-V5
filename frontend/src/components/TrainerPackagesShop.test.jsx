@@ -65,8 +65,12 @@ test("terms that changed since the shop loaded are refused and the packages load
 test("if the reload after a 409 fails, the refusal and the last packages stay on screen (CodeRabbit, 16 Nov)", async () => {
   const detail = "This package's terms changed since you opened it. Review them, then choose Buy again. Nothing was charged.";
   api.post.mockRejectedValue({ response: { status: 409, data: { detail } } });
+  const bought = { id: "tpp_kept", package_name: "Ten lessons", price: 481.5, status: "active", lesson_credits_total: 10, lesson_credits_remaining: 4 };
+  const first = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url === "/trainer-package-purchases" ? Promise.resolve({ data: [bought] }) : first(url)));
   render(<TrainerPackagesShop />);
   await userEvent.selectOptions(await screen.findByTestId("trainer-package-rider"), "r1");
+  expect(await screen.findByTestId("shop-purchase-tpp_kept")).toBeInTheDocument();
   api.get.mockImplementation(() => Promise.reject(new Error("offline")));  // every read of the reload fails
   await userEvent.click(screen.getByTestId("shop-package-buy-tpkg_1"));
   expect(await screen.findByTestId("trainer-package-notice")).toHaveTextContent(detail);
@@ -75,6 +79,7 @@ test("if the reload after a 409 fails, the refusal and the last packages stay on
   expect(screen.getByTestId("trainer-package-notice")).toHaveTextContent(detail);
   const again = screen.getByTestId("shop-package-buy-tpkg_1");
   expect(again).toBeEnabled();  // the riders were kept too, so the buyer can try again
+  expect(screen.getByTestId("shop-purchase-tpp_kept")).toBeInTheDocument();  // and the purchases (lead's reviewer, 17 Nov)
   await userEvent.click(again);
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
 });
