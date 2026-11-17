@@ -104,6 +104,23 @@ test("an unclear failure tries again with the same request id; a refusal starts 
   expect(ids[2]).not.toBe(ids[1]);
 });
 
+test("choosing another time after an unclear failure is a new request, not a resend of the first", async () => {
+  // Independent review, 17 Nov: the same id with another time is refused as a reused request id.
+  api.post.mockRejectedValueOnce(new Error("network")).mockResolvedValueOnce({ data: { id: "req-2" } });
+  show();
+  await open();
+  await screen.findAllByRole("radio");
+  await choose(0);
+  await send();
+  expect(await screen.findByRole("alert")).toHaveTextContent("This may not have gone through. Try again.");
+  await choose(1);
+  await send();
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  const [first, second] = api.post.mock.calls.map(([, body]) => body);
+  expect(second.date).toBe("2026-11-27");
+  expect(second.request_id).not.toBe(first.request_id);
+});
+
 test("open times that can't be read say so, and can be read again", async () => {
   api.get.mockRejectedValueOnce(new Error("network"));
   show();

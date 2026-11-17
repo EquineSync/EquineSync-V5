@@ -36,8 +36,9 @@ NOTE_LIMIT = 500
 # What the approver adds to the lesson an approval books; the rider, trainer, time and length are the request's.
 LESSON_FIELDS = ("horse_id", "focus", "notes", "student_profile_id", "guardian_guard_scope_reference", "guardian_state_token")
 AHEAD_MAX = timedelta(days=365)
-ONE_LESSON_INDEX = "lesson_booking_requests_one_lesson"
+ONE_LESSON_INDEX = "lesson_booking_requests_one_booked_lesson"
 ONE_LESSON_FILTER = {"status": APPROVED, "lesson_id": {"$type": "string"}}
+OLD_ONE_LESSON_INDEX = "lesson_booking_requests_one_lesson"  # before A2a: status alone, which approved moves would meet
 
 
 def _te():
@@ -68,19 +69,19 @@ async def _indexes(db) -> None:
     await db[REQUESTS].create_index([("barn_id", 1), ("dedupe_key", 1)], unique=True, name="lesson_booking_requests_one_pending",
                                     partialFilterExpression={"status": PENDING})
     # One approved request per booked lesson. An approved move (FF-15-R008 A2a) books nothing and has no lesson_id, so
-    # only a string lesson_id counts: two moves would otherwise meet here as two nulls. An index made before A2a, with
-    # status alone, is replaced once (Mongo can't change a partial filter in place).
-    info = await db[REQUESTS].index_information()
-    old = info.get(ONE_LESSON_INDEX)
-    if old and old.get("partialFilterExpression") != ONE_LESSON_FILTER:
-        from pymongo.errors import OperationFailure
-        try:
-            await db[REQUESTS].drop_index(ONE_LESSON_INDEX)
-        except OperationFailure as error:
-            if error.code != 27:  # IndexNotFound: another process replaced it first
-                raise
+    # only a string lesson_id counts: two moves would otherwise meet here as two nulls. Under a new name, so code from
+    # before A2a (another process mid-deploy, or a rollback) creates its own index without an options conflict
+    # (independent review, 17 Nov). The new one is made first, so a booked lesson is never unguarded; then the old one,
+    # which moves would meet, is dropped, here and again whenever old code has made it again.
     await db[REQUESTS].create_index([("barn_id", 1), ("lesson_id", 1)], unique=True, name=ONE_LESSON_INDEX,
                                     partialFilterExpression=ONE_LESSON_FILTER)
+    if OLD_ONE_LESSON_INDEX in await db[REQUESTS].index_information():
+        from pymongo.errors import OperationFailure
+        try:
+            await db[REQUESTS].drop_index(OLD_ONE_LESSON_INDEX)
+        except OperationFailure as error:
+            if error.code != 27:  # IndexNotFound: another process dropped it first
+                raise
 
 
 GUARDIAN_ACTS = ("A guardian acts for a minor, or for someone whose age is not recorded, so this login can't do this. "

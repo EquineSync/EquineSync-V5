@@ -75,7 +75,12 @@ export default function LessonMove({ lesson, riderId, zone, requestConfig, onCha
           : <fieldset className="mt-2 border-0 p-0" disabled={busy}>
             <legend className="font-medium">Choose a new time</legend>
             {times.map((time, index) => <label key={`${time.opening_id}-${time.date}`} className="flex items-center gap-2 mt-1">
-              <input type="radio" name={`move-${lesson.id}`} checked={chosen === index} onChange={() => setChosen(index)} />
+              <input type="radio" name={`move-${lesson.id}`} checked={chosen === index} onChange={() => {
+                // Another time is another request: an unanswered attempt's id stays with the time it was sent for. If
+                // that one landed, the server holds one waiting move per lesson and says so.
+                if (index !== chosen) attempt.current = null;
+                setChosen(index);
+              }} />
               <span>{barnTime(time.start_time, zone)} · {time.duration_min} minutes{time.trainer_name ? ` with ${time.trainer_name}` : ""}</span>
             </label>)}
           </fieldset>}

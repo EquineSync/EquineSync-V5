@@ -1613,9 +1613,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         )
         return clean(await db.lessons.find_one(scope, {"_id": 0}))
 
-    async def _move_on_request(lesson_id, seen_start, start_time, duration_min, reason, request, user, also):
+    async def _move_on_request(lesson_id, seen, start_time, duration_min, reason, request, user, also):
         """FF-15-R008 A2a: an approved family request moves the same lesson by the staff move, with the request settling
-        in its transaction (core/lesson_move_requests.py). The lesson must still start when the family saw it."""
+        in its transaction (core/lesson_move_requests.py). The lesson must still be as the family saw it (``seen``: its
+        start, rider and trainer), with no other rider in it, and not yet begun."""
         scope = await _session_scope(user, lesson_id)
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
@@ -1626,9 +1627,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(409, {"code": "lesson_cancelled", "message": "This lesson is cancelled. Decline the request with a reason."})
         if existing.get("completed"):
             raise HTTPException(409, {"code": "lesson_completed", "message": "This lesson is completed. Decline the request with a reason."})
-        if existing.get("start_time") != seen_start:
+        if existing.get("start_time") != seen["start_time"]:
             raise HTTPException(409, {"code": "lesson_moved",
                                       "message": "This lesson's time changed since the request was made. Decline it with a reason."})
+        if (existing.get("rider_id") != seen["rider_id"]
+                or (existing.get("trainer_id") or existing.get("trainer_user_id")) != seen["trainer_id"]
+                or existing.get("substitute_rider_id") not in (None, "", existing.get("rider_id"))):
+            raise HTTPException(409, {"code": "lesson_changed",
+                                      "message": "This lesson changed since the request was made. Decline it with a reason."})
+        from core import lesson_leases
+        begins = await lesson_leases.start_at(db, existing.get("start_time"), existing.get("barn_id"))
+        if begins is None or begins <= datetime.now(timezone.utc):
+            raise HTTPException(409, {"code": "lesson_started",
+                                      "message": "This lesson has already started. Decline the request with a reason."})
         checked = await _reschedule_conflicts(user, existing, start_time, duration_min)
         moved = await _move_lesson(scope, existing, start_time=checked["start_time"], duration_min=duration_min, reason=reason,
                                    user=user, request=request, also=also)

@@ -45,6 +45,11 @@ def _refused(code: str, message: str) -> HTTPException:
     return HTTPException(409, {"code": code, "message": message})
 
 
+def trainer_of(lesson: Dict[str, Any]) -> Any:
+    """The lesson's trainer as the staff scope reads it (routes/operations._session_scope): trainer_id, else trainer_user_id."""
+    return lesson.get("trainer_id") or lesson.get("trainer_user_id")
+
+
 async def movable(db, user, lesson_id: Any) -> Dict[str, Any]:
     """The family's lesson, if it may move now. Its own state decides, as for a cancel."""
     from core import lesson_client_cancel as lcc
@@ -75,7 +80,7 @@ async def replacements(db, user, lesson_id: str) -> Dict[str, Any]:
     times = [{key: t[key] for key in ("opening_id", "trainer_name", "date", "start_time", "duration_min")}
              for t in found["times"]
              if t["standing_for_rider_id"] is None and row["rider_id"] in t["for_rider_ids"]
-             and trainers.get(t["opening_id"]) == row.get("trainer_id")]
+             and trainers.get(t["opening_id"]) == trainer_of(row)]
     return {"lesson_id": row["id"], "replacements": times, "barn_timezone": found["barn_timezone"]}
 
 
@@ -84,8 +89,10 @@ async def request_fields(db, user, rider: Dict[str, Any], body: Dict[str, Any], 
     lesson = await movable(db, user, body.get("lesson_id"))
     if lesson["rider_id"] != rider["id"]:
         raise HTTPException(422, "rider_id must be this lesson's rider.")
-    if opening_fields["trainer_user_id"] != lesson.get("trainer_id"):
+    if opening_fields["trainer_user_id"] != trainer_of(lesson):
         raise HTTPException(422, "Choose one of this lesson's trainer's open times.")
+    if body.get("horse_id") is not None:  # a move keeps the lesson's own horse; one named here would never be used
+        raise HTTPException(422, "A move keeps the lesson's own horse, so a request to move one names no horse.")
     from core import barn_clock
     from core.own_lessons import with_offset
     zone = await barn_clock.barn_zone(db, lesson["barn_id"])
@@ -103,6 +110,10 @@ async def approve(db, user, row: Dict[str, Any], body: Dict[str, Any], request_i
         raise _refused("moves_unavailable", "Moving a lesson on request is turned off. Decline it with a reason.")
     if body.get("lesson"):
         raise HTTPException(422, "Approving a move keeps the lesson as it is: send no lesson details.")
+    # A time already past would be a correction to the staff move, which skips its conflict checks (independent
+    # review, 17 Nov): a family's move is only ever to a time still ahead. The request's start carries its offset.
+    if datetime.fromisoformat(row["start_time"]) <= datetime.now(timezone.utc):
+        raise _refused("time_passed", "That time has passed. Decline the request with a reason.")
     writer = getattr(operations_router, ATTRIBUTE, None) if operations_router is not None else None
     if writer is None:  # fail closed: never a move that skipped the lesson checks
         raise HTTPException(503, "Moving lessons is unavailable. Try again shortly.")
@@ -112,6 +123,7 @@ async def approve(db, user, row: Dict[str, Any], body: Dict[str, Any], request_i
         settled["view"] = await lbr._settle(db, user, row, body, request_id, body_hash, {"status": lbr.APPROVED},
                                             staff=True, session=session)
 
-    _moved, warnings = await writer(row["move_lesson_id"], row.get("lesson_start_time"), row["start_time"], row["duration_min"],
-                                    REASON, request, user, settle)
+    # The lesson as the family asked about it: its start, rider and trainer, checked again on the row the move reads.
+    seen = {"start_time": row.get("lesson_start_time"), "rider_id": row["rider_id"], "trainer_id": row["trainer_user_id"]}
+    _moved, warnings = await writer(row["move_lesson_id"], seen, row["start_time"], row["duration_min"], REASON, request, user, settle)
     return {**settled["view"], "conflict_warnings": warnings} if warnings else settled["view"]
