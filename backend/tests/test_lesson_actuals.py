@@ -221,6 +221,21 @@ def test_a_naive_start_is_read_in_the_barns_zone(client, db):
     assert ok(record(client, lesson="l_nohorse", rid="la-rec-kir"))["attendance"] == "attended"
 
 
+def test_a_save_from_a_form_opened_before_a_reschedule_is_refused(client, db):
+    """CodeRabbit (17 Nov, #1559): the screen sends the start time it showed; a lesson moved since is refused, so
+    nothing is recorded against a time the person did not see. Optional: a caller that sends none is as before."""
+    moved = (datetime.now(timezone.utc) - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    db.lessons.update_one({"id": "l_past"}, {"$set": {"start_time": moved}})
+    refused = record(client, lesson_start_time=PAST)  # the start the form was opened for
+    assert refused.status_code == 409 and code(refused) == "start_changed", refused.text
+    assert "actuals_history" not in db.lessons.find_one({"id": "l_past"})  # nothing recorded
+    assert ok(record(client, rid="la-rec-st2", lesson_start_time=moved))["attendance"] == "attended"
+    assert ok(record(client, lesson="l_nohorse", rid="la-rec-st3"))["attendance"] == "attended"  # none sent: as before
+    assert record(client, lesson="l_nohorse", rid="la-rec-st4", lesson_start_time=5).status_code == 422
+    # An exact replay still answers as before, even with the start time sent.
+    assert ok(record(client, rid="la-rec-st2", lesson_start_time=moved))["attendance"] == "attended"
+
+
 def test_completion_still_works_after_actuals_are_recorded(client, db):
     ok(record(client, actual_horse_id="h2"))
     done = client.post("/api/lessons/l_past/complete", headers=h(), json={})

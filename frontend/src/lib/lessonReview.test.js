@@ -1,0 +1,23 @@
+// The lesson review screens' time helpers (CodeRabbit, 17 Nov 2026). A stored lesson time with no zone is the barn's
+// wall clock: it is read from its digits, never on the viewer's clock. Jest gives each test file a copy of
+// process.env, so a test can't move the runner's own zone; these assert exact values instead, which differ from a
+// viewer-clock reading wherever the runner isn't on UTC (and from the barn's own zone in the second test).
+import { eligibleAt, lessonTime } from "./lessonReview";
+
+const HOUR = 3600 * 1000;
+
+test("a time with its zone is exact, and one with none may have begun 14 hours before its digits read as UTC", () => {
+  expect(eligibleAt("2026-11-20T10:00:00Z")).toBe(Date.UTC(2026, 10, 20, 10, 0));
+  expect(eligibleAt("2026-11-20T10:00:00-07:00")).toBe(Date.UTC(2026, 10, 20, 17, 0));
+  expect(eligibleAt("2026-11-20T10:00:00")).toBe(Date.UTC(2026, 10, 20, 10, 0) - 14 * HOUR);
+  expect(eligibleAt("2026-11-20T10:00")).toBe(Date.UTC(2026, 10, 20, 10, 0) - 14 * HOUR);
+  expect(eligibleAt("2026-11-20")).toBeNull();  // a date alone is not a lesson time
+  expect(eligibleAt("not a time")).toBeNull();
+  expect(eligibleAt(undefined)).toBeNull();
+});
+
+test("a stored time with no zone is shown with its own digits and the barn's zone name", () => {
+  const text = lessonTime("2026-11-20T00:30:00", "America/Denver");
+  expect(text).toContain("Nov 20");
+  expect(text).toContain("12:30");
+});

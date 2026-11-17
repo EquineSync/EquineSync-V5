@@ -60,22 +60,18 @@ test("a trainer is told the list holds only their own and covered sessions (revi
   expect(await screen.findByTestId("lesson-impact-result")).toHaveTextContent("Only your own lessons and training, and those you cover, are listed.");
 });
 
-test("a stored time with no zone is the barn's wall clock, whatever the viewer's zone (CodeRabbit, 17 Nov)", async () => {
-  const viewer = process.env.TZ;
-  process.env.TZ = "America/New_York";  // two hours ahead of the barn
-  try {
-    api.get.mockResolvedValue({ data: { horse: { id: "h1", name: "Comet" }, period: { start: "2026-11-20", end: "2026-11-20" },
-      barn_timezone: "America/Denver", limits: [], training: [],
-      lessons: [{ id: "l1", start_time: "2026-11-20T00:30:00", rider_name: "Riley", horse_role: "planned", local_day: "2026-11-20" }] } });
-    render(<LessonImpactReview horses={horses} />);
-    await ask("2026-11-20");
-    const row = await screen.findByTestId("lesson-impact-lesson-l1");
-    expect(row).toHaveTextContent("Nov 20");
-    expect(row).toHaveTextContent("12:30");
-    expect(row).not.toHaveTextContent("Nov 19");
-  } finally {
-    process.env.TZ = viewer;
-  }
+test("a stored time with no zone is the barn's wall clock, not re-read on the viewer's (CodeRabbit, 17 Nov)", async () => {
+  // Read on the runner's clock and shown in Denver, 00:30 would land on Nov 19 wherever the runner is east of Denver
+  // (as on this project's machines and CI). Jest can't move the runner's zone: process.env is a copy per test file.
+  api.get.mockResolvedValue({ data: { horse: { id: "h1", name: "Comet" }, period: { start: "2026-11-20", end: "2026-11-20" },
+    barn_timezone: "America/Denver", limits: [], training: [],
+    lessons: [{ id: "l1", start_time: "2026-11-20T00:30:00", rider_name: "Riley", horse_role: "planned", local_day: "2026-11-20" }] } });
+  render(<LessonImpactReview horses={horses} />);
+  await ask("2026-11-20");
+  const row = await screen.findByTestId("lesson-impact-lesson-l1");
+  expect(row).toHaveTextContent("Nov 20");
+  expect(row).toHaveTextContent("12:30");
+  expect(row).not.toHaveTextContent("Nov 19");
 });
 
 test("the server's refusal is shown as returned", async () => {

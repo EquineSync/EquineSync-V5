@@ -28,7 +28,8 @@ test("a lesson that has started with nothing recorded offers to record it, the p
   expect(screen.getByTestId("lesson-actuals-horse-l1")).toHaveValue("h1");
   await userEvent.click(screen.getByTestId("lesson-actuals-save-l1"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/lessons/l1/actuals",
-    { request_id: expect.stringMatching(/^[A-Za-z0-9_-]{6,128}$/), attendance: "attended", actual_horse_id: "h1", reason: null }));
+    { request_id: expect.stringMatching(/^[A-Za-z0-9_-]{6,128}$/), attendance: "attended", actual_horse_id: "h1", reason: null,
+      lesson_start_time: past }));  // the start the form was opened for; a lesson moved since is refused (CodeRabbit, 17 Nov)
   await waitFor(() => expect(onRecorded).toHaveBeenCalled());
   expect(screen.getByTestId("lesson-actuals-l1")).toHaveTextContent("Recording what happened never completes the lesson or uses a credit.");
 });

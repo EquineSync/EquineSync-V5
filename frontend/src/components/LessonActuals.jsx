@@ -8,25 +8,16 @@
 import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
-import { ATTENDANCE, attendanceLabel, newRequestId, refusal } from "../lib/lessonReview";
+import { ATTENDANCE, attendanceLabel, eligibleAt, newRequestId, refusal } from "../lib/lessonReview";
 import { staffNameById } from "../lib/staffDirectory";
 
 const field = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-[13.5px] min-h-[40px]";
 
-const ZONED = /(Z|[+-]\d{2}:?\d{2})$/i;
-const WIDEST_ZONE_GAP_MS = 14 * 3600 * 1000;
-
-// Whether the lesson may have started. A stored time with no zone is the barn's wall clock (the API reads it so),
-// which this browser may not share: allow the widest zone gap and let the API decide (its refusal is shown).
-// When the lesson may have started (ms), or null when its time can't be read.
-const eligibleAt = (lesson) => {
-  const raw = typeof lesson.start_time === "string" ? lesson.start_time.trim() : "";
-  const at = new Date(raw);
-  if (!raw || Number.isNaN(at.valueOf())) return null;
-  return at.getTime() - (ZONED.test(raw) ? 0 : WIDEST_ZONE_GAP_MS);
-};
+// Whether the lesson may have started. A stored time with no zone is the barn's wall clock (the API reads it so):
+// lib/lessonReview.eligibleAt reads its digits on no viewer's clock and allows the widest zone gap; the API decides
+// (its refusal is shown).
 const started = (lesson) => {
-  const at = eligibleAt(lesson);
+  const at = eligibleAt(lesson.start_time);
   return at !== null && at <= Date.now();
 };
 const LONGEST_TIMER_MS = 2147483000;  // setTimeout's limit (about 24.8 days); a later lesson is re-read on a later render
@@ -48,7 +39,7 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
 
   // A lesson that starts while the page is open is offered when its time comes (CodeRabbit, 17 Nov).
   useEffect(() => {
-    const at = eligibleAt(lesson);
+    const at = eligibleAt(lesson.start_time);
     const wait = at === null ? 0 : at - Date.now();
     if (wait <= 0 || wait > LONGEST_TIMER_MS) return undefined;
     const timer = setTimeout(() => setTick((n) => n + 1), wait + 1000);
@@ -90,6 +81,7 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
         attendance: form.attendance,
         actual_horse_id: noHorse ? null : form.horse || null,
         reason: form.reason.trim() || null,
+        lesson_start_time: lesson.start_time,  // the time this form shows; the API refuses a lesson moved since
       });
       toast.success(recorded ? "Correction recorded." : "Recorded.");
       setForm(null);

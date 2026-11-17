@@ -759,6 +759,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if {k: prior.get(k) for k in entry_key} != entry_key or prior.get("by_user_id") != user.get("id"):
                 raise te._changed("request_id_reused", "This request id was already used for different actuals.")
             return _lesson_actuals_view(lesson)
+        # Optional (CodeRabbit, 17 Nov, #1559): the start time the caller's form showed. A lesson moved since is refused,
+        # so nothing is recorded against a time the person did not see. A caller that sends none is as before.
+        seen_start = body.get("lesson_start_time")
+        if seen_start is not None:
+            if not isinstance(seen_start, str) or len(seen_start) > 64:
+                raise HTTPException(422, "lesson_start_time must be the lesson's start time as shown.")
+            if seen_start != lesson.get("start_time"):
+                raise te._changed("start_changed", "This lesson's time changed since you opened it. Review it, then record again.")
         if actual_horse_id is not None:
             if not isinstance(actual_horse_id, str) or not actual_horse_id or len(actual_horse_id) > 100:
                 raise HTTPException(422, "actual_horse_id must be a horse id, or null when not known.")

@@ -5,6 +5,24 @@ import { barnTime, LESSON_TIME } from "./barnTime";
 const ZONED = /(Z|[+-]\d{2}:?\d{2})$/i;
 const NAIVE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
 
+// The widest gap between any barn's clock and UTC (UTC+14, Kiribati).
+const WIDEST_ZONE_GAP_MS = 14 * 3600 * 1000;
+
+// When a lesson may have started anywhere (ms), or null when its time can't be read (CodeRabbit, 17 Nov 2026).
+// A time with its zone is exact. A stored time with no zone is the barn's wall clock: its digits are read as they
+// are, never on this viewer's clock, and the earliest any barn could reach them (UTC+14) is when it may have begun.
+export function eligibleAt(value) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (ZONED.test(raw)) {
+    const at = new Date(raw).getTime();
+    return Number.isNaN(at) ? null : at;
+  }
+  const parts = NAIVE.exec(raw);
+  if (!parts) return null;
+  const [, y, mo, d, h, mi] = parts.map(Number);
+  return Date.UTC(y, mo - 1, d, h, mi) - WIDEST_ZONE_GAP_MS;
+}
+
 // A lesson time on the barn's clock (CodeRabbit, 17 Nov 2026). A stored time with no zone is already the barn's wall
 // clock (the API reads it so): show its own digits named with the barn's zone, never re-read on the viewer's clock.
 export function lessonTime(value, zone) {
