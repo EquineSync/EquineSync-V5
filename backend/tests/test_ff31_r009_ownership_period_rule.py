@@ -309,3 +309,15 @@ def test_a_copy_for_several_wards_reads_what_one_ward_may_read_on_their_own():
     out = asyncio.run(period.owner_updates_readable(db, rows, reader_ids=["guardian"],
                                                     guarded={"h": [("ann", "Ann"), ("ben", "Ben")]}))
     assert {r["id"] for r in out} == {"billing-t0-t1", "billing-after"}
+
+
+def test_a_copy_for_several_wards_is_unfenced_when_one_ward_owned_throughout():
+    """Ann is on every recorded list (an owner before every change); Ben joined at T2's list only. Ann may read it all
+    on her own, so the copy for both shows it all."""
+    db = _two_sales(t1_people=["olive", "ann"])
+    db.horses.rows[0].update({"owner_user_ids": ["ann", "ben"], "owner_user_id": "ann", "owner_id": "ann"})
+    db["horse_transfer_requests"].rows[0]["from_owner_people"] = ["ann", "ben"]
+    rows = [{**r} for r in SALES_ROWS]
+    out = asyncio.run(period.owner_updates_readable(db, rows, reader_ids=["guardian"],
+                                                    guarded={"h": [("ann", "Ann"), ("ben", "Ben")]}))
+    assert {r["id"] for r in out} == {r["id"] for r in SALES_ROWS}
