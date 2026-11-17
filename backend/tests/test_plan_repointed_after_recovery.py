@@ -233,3 +233,32 @@ def test_an_event_that_reports_the_end_again_is_still_processed(client, isolated
     _goes(client, buyer, barn_id, sid, "incomplete_expired")
     _goes(client, buyer, barn_id, sid, "canceled")
     assert db.subscriptions.find_one({"stripe_subscription_id": sid})["status"] == "canceled"
+
+
+def test_a_plan_that_ends_while_it_is_being_pointed_back_is_let_go_again(client, isolated_app_database, stripe, monkeypatch):  # noqa: F811
+    """CodeRabbit on #1566. Events for one plan are not processed one at a time. The plan's end can land after the
+    helper has read the plan as in force and before it writes the pointer: the account was then pointed at an ended
+    plan, with its limits, and no later event would put that right. The helper reads the plan again after its
+    write and lets the account go again if the plan is no longer in force."""
+    from routes import subscriptions_webhook_handlers as handlers
+    db = isolated_app_database
+    barn_id, buyer, headers, sid = _bought(client, db, stripe)
+    _goes(client, buyer, barn_id, sid, "unpaid")
+    real = handlers.normalize_plan_code
+    ended = []
+
+    def ends_meanwhile(code):
+        """The helper asks the plan's kind after reading its status and before its write: the end lands here."""
+        import inspect
+        if not ended and any(frame.function == "_point_back_at_recovered_plan" for frame in inspect.stack()):
+            ended.append(1)
+            db.subscriptions.update_one({"stripe_subscription_id": sid}, {"$set": {"status": "canceled"}})
+        return real(code)
+    monkeypatch.setattr(handlers, "normalize_plan_code", ends_meanwhile)
+    event = _subscription_event(UPDATED, buyer, barn_id, sid, status="active", created_ago=86400)
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    assert ended == [1]                                                       # the end did land inside the helper
+    barn = db.barns.find_one({"id": barn_id})
+    assert (barn["subscription_id"], barn["last_inactive_subscription_id"]) == (None, sid)
+    assert barn["subscription_entitlements"] != {"horses": 10}
+    assert _me(client, headers)["subscription"] is None
