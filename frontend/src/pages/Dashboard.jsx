@@ -415,8 +415,11 @@ export function SubscriptionResumeBanner({ user }) {
       <div className="flex-1 min-w-[200px]">
         <div className="text-equine-ink text-[14px] font-medium leading-snug">
           {/* No plan is named: this read carries the plan's code, not its name, and a code is not for a customer
-              to read (R-1c). The Subscription page it points to names the plan. */}
-          Your membership is {STATUS_LABEL[sub.status] || sub.status}.
+              to read (R-1c). The Subscription page it points to names the plan. A checkout that expired never
+              became a membership, so it is not called one. */}
+          {sub.status === "incomplete_expired"
+            ? "Your checkout expired."
+            : <>Your membership is {STATUS_LABEL[sub.status] || sub.status}.</>}
         </div>
         <div className="text-equine-inkMuted text-[12.5px] mt-0.5">
           Resume from the Subscription page to keep your facility features.

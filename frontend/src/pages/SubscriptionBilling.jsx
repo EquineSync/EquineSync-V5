@@ -344,18 +344,20 @@ function SubscriptionBillingWorkspace() {
   const accountInForce = Boolean(me?.stripe_plan_in_force);
   // The words for the plan (R-1b, R-1c): its name in the catalog, never its code.
   // - "Free" is said only of what the page has READ: the account's billing was read, nothing paid is in force, and
-  //   its row is the free tier's, or it has no row and its limits are not a paid plan's (the two can disagree for a
-  //   moment; the page then goes on naming the plan the limits are from). Behind the paywall an account with no
-  //   plan has no plan YET.
+  //   its row is the free tier's, or it has no row and its limits were read and are not a paid plan's (the two can
+  //   disagree for a moment; the page then goes on naming the plan the limits are from).
+  // - Behind the paywall an account with no row has no plan YET, unless its limits were read as a paid plan's.
   // - Anything else with no name to show is "Your plan": a plan the catalog does not list, a plan list that was not
-  //   read, or a paid plan in force that the page was given no row for. ``planTier`` falls back to "free" when
-  //   nothing was read, so it is not what decides this.
-  const onFreeTier = me !== null && !accountInForce
-    && (sub ? sub.plan_tier_code === "free" : (usage?.plan_tier_code || "free") === "free");
-  const planName = onFreeTier || planTier === "free" ? null : (currentPlan?.name || null);
-  const planLabel = onFreeTier
-    ? (!sub && user?.payment_required === true ? NO_PLAN_YET : FREE_PLAN_NAME)
-    : (planName || NO_PLAN_NAME);
+  //   read, limits that were not read, or a paid plan in force that the page was given no row for. ``planTier``
+  //   falls back to "free" when nothing was read, so it is not what decides this: limits that were not read
+  //   (``usage`` is null) say nothing about the account.
+  const nothingInForce = me !== null && !accountInForce;
+  const limitsRead = usage !== null;
+  const limitsFree = limitsRead && (usage.plan_tier_code || "free") === "free";
+  const planName = planTier === "free" ? null : (currentPlan?.name || null);
+  let planLabel = planName || NO_PLAN_NAME;
+  if (nothingInForce && !sub && user?.payment_required === true && (limitsFree || !limitsRead)) planLabel = NO_PLAN_YET;
+  else if (nothingInForce && (sub ? sub.plan_tier_code === "free" : limitsFree)) planLabel = FREE_PLAN_NAME;
   const refusedTiers = new Set(me?.plan_in_force_tiers || []);
   // The one sentence (lib/subscriptionBilling.js), with its support address made a link.
   const inForceNote = PLAN_IN_FORCE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
