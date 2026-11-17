@@ -1,0 +1,56 @@
+// FF-15-R006 screen (lead, 16 Nov 2026, behind TRAINING_FEATURES=lesson_review_screens): when a horse can't
+// work, staff list the lessons and training recorded with it for a day or a period of up to 32 days, with the
+// limits the API states. Read only: choosing another horse is a person's judgement.
+import React from "react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+jest.mock("../lib/api", () => ({ api: { get: jest.fn() } }));
+
+import { api } from "../lib/api";
+import LessonImpactReview from "./LessonImpactReview";
+
+const horses = [{ id: "h1", name: "Comet" }, { id: "h2", name: "Apple" }];
+const limits = ["Only sessions with this horse recorded are listed; a session with no horse yet cannot be found."];
+
+beforeEach(() => { api.get.mockReset(); });
+
+async function ask(start, end) {
+  await userEvent.selectOptions(screen.getByTestId("lesson-impact-horse"), "h1");
+  await userEvent.clear(screen.getByTestId("lesson-impact-start"));
+  await userEvent.type(screen.getByTestId("lesson-impact-start"), start);
+  if (end) await userEvent.type(screen.getByTestId("lesson-impact-end"), end);
+  await userEvent.click(screen.getByTestId("lesson-impact-show"));
+}
+
+test("a horse's recorded lessons and training for a period are listed, with what the list can't show", async () => {
+  api.get.mockResolvedValue({ data: {
+    horse: { id: "h1", name: "Comet" }, period: { start: "2026-11-20", end: "2026-11-22" }, barn_timezone: "America/Denver", limits,
+    lessons: [{ id: "l1", start_time: "2026-11-20T17:00:00Z", rider_name: "Riley", trainer_name: "Taylor", horse_role: "planned", local_day: "2026-11-20" },
+              { id: "l2", start_time: "2026-11-21T17:00:00Z", rider_name: "Sam", trainer_name: "Taylor", horse_role: "replaced_by_substitute", local_day: "2026-11-21" }],
+    training: [{ id: "t1", date: "2026-11-22", discipline: "Flatwork", trainer_name: "Taylor", horse_role: "planned" }] } });
+  render(<LessonImpactReview horses={horses} />);
+  await ask("2026-11-20", "2026-11-22");
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/horses/h1/lesson-impact", { params: { start: "2026-11-20", end: "2026-11-22" } }));
+  const result = await screen.findByTestId("lesson-impact-result");
+  expect(result).toHaveTextContent("Riley");
+  expect(screen.getByTestId("lesson-impact-lesson-l2")).toHaveTextContent("planned, but another horse substitutes");
+  expect(screen.getByTestId("lesson-impact-training-t1")).toHaveTextContent("Flatwork");
+  expect(result).toHaveTextContent(limits[0]);
+  expect(result).toHaveTextContent("Choosing another horse is a person's judgement");
+});
+
+test("a single day needs no end date, and an empty period says so", async () => {
+  api.get.mockResolvedValue({ data: { horse: { id: "h1", name: "Comet" }, period: { start: "2026-11-20", end: "2026-11-20" }, lessons: [], training: [], limits: [] } });
+  render(<LessonImpactReview horses={horses} />);
+  await ask("2026-11-20");
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/horses/h1/lesson-impact", { params: { start: "2026-11-20" } }));
+  expect(await screen.findByTestId("lesson-impact-result")).toHaveTextContent("Nothing is recorded with Comet on 2026-11-20.");
+});
+
+test("the server's refusal is shown as returned", async () => {
+  api.get.mockRejectedValue({ response: { status: 422, data: { detail: "Choose a period of one day up to 32 days." } } });
+  render(<LessonImpactReview horses={horses} />);
+  await ask("2026-11-01", "2026-12-31");
+  expect(await screen.findByTestId("lesson-impact-error")).toHaveTextContent("Choose a period of one day up to 32 days.");
+});
