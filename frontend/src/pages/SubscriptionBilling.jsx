@@ -342,6 +342,10 @@ function SubscriptionBillingWorkspace() {
   // no rule of its own. accountInForce: a paid Stripe plan is in force on the account shown. refusedTiers: the tiers a
   // press would be refused for, whichever account each bills (a manager's grid sells for the barn and for themselves).
   const accountInForce = Boolean(me?.stripe_plan_in_force);
+  // The account's billing was not read (its read failed, for someone who manages billing): nothing below may be
+  // shown as if it had been. The page said three things of such an account: usage at zero, an empty Change plan
+  // section, and that Manage in Stripe comes after a first checkout (the lead's review of R-1c, 17 Nov 2026).
+  const nothingRead = me === null;
   // The words for the plan (R-1b, R-1c): its name in the catalog, never its code.
   // - "Free" is said only of what the page has READ: the account's billing was read, nothing paid is in force, and
   //   its row is the free tier's, or it has no row and its limits were read and are not a paid plan's (the two can
@@ -687,7 +691,9 @@ function SubscriptionBillingWorkspace() {
                 </div>
               ) : manualOrFreeSubscription ? (
                 manualAccessNote
-              ) : (
+              ) : nothingRead || accountInForce ? null : (
+                // True only of an account read as having no plan and nothing in force: not of one whose billing was
+                // not read, nor of a plan in force the page was given no row for.
                 <div className="text-[11px] text-equine-inkMuted text-right max-w-[180px]">
                   Available after your first subscription checkout.
                 </div>
@@ -768,7 +774,7 @@ function SubscriptionBillingWorkspace() {
 
       {!ownOnly && (<>
       {/* USAGE METERS: left out when usage could not be read, so no meter shows a zero that was never counted. */}
-      {!usageUnread && (<>
+      {!usageUnread && !nothingRead && (<>
       <SectionEyebrow>Usage · Soft limits</SectionEyebrow>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5 mb-12" data-testid="subscription-usage-grid">
         <UsageMeter
@@ -798,8 +804,9 @@ function SubscriptionBillingWorkspace() {
       {/* CHANGE PLAN — inside the native shell the priced tiers are bought
           through store billing; a web-bought subscription shows a neutral
           note there, and a store-bought one shows the store note on the web.
-          Left out when the plan list could not be read: there is nothing to choose from. */}
-      {plansUnread ? null : nativeShell ? (
+          Left out when the plan list could not be read: there is nothing to choose from. Left out too when the
+          account's billing was not read: what it may choose is not known. */}
+      {plansUnread || nothingRead ? null : nativeShell ? (
         // A Stripe plan in force on the account shown is a web-bought plan even when the account has lost its pointer
         // to it: the app's note, never a store purchase beside it (CodeRabbit, 15 Nov 2026).
         webSourcedInShell || accountInForce ? (
