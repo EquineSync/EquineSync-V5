@@ -908,6 +908,43 @@ async def _reclaim(db, run_id: str, token: str) -> bool:
     return result.matched_count == 1
 
 
+AFTER_FINISH_HOURS = 24   # how long after a run finishes the sweep still looks for its ended templates' late occurrences
+
+
+async def _after_finish(db) -> int:
+    """The materializer can read a template before this merge paused it and insert after the run's last pass: such an
+    occurrence would sit on the merged profile, open, under a paused template (the lead's review of #1531, 17 Nov
+    2026). For runs finished in the last day, each open occurrence of a template the run ended, still on the merged
+    profile, goes through the move's own row step: it ends with its template (journalled, so restore reopens it), or,
+    touched by a person, moves with the horse. The run's counts are taken again from the journal."""
+    since = (_now() - timedelta(hours=AFTER_FINISH_HOURS)).isoformat()
+    caught = 0
+    fields = registry.MOVES["tasks"][1]
+    for run in await db[COLLECTION].find({"state": {"$in": [COMPLETED, ITEMS_LEFT]}, "finished_at": {"$gte": since}},
+                                         {"_id": 0}).to_list(50):
+        ended = await _ended_templates(db, run)
+        if not ended:
+            continue
+        query = {**preview.names_the_horse(fields, run["source_horse_id"]), "barn_id": run["barn_id"],
+                 "template_id": {"$in": list(ended)}, "status": "scheduled"}
+        skip = [*await _left_ids(db, run, "tasks"), *await _ended_ids(db, run, "tasks")]
+        if skip:
+            query["_id"] = {"$nin": skip}
+        actor = {**(run.get("started_by") or {}), "barn_id": run["barn_id"]}
+        rows = await db.tasks.find(query, {"_id": 1}).to_list(PASS_SIZE)
+        for row in rows:
+            try:
+                if await _move_row(db, run, "tasks", row["_id"], query, fields, actor) is not None:
+                    caught += 1
+            except Exception:  # noqa: BLE001 - the next sweep tries again
+                logger.exception("horse merge run %s: a late occurrence could not be settled", run["id"])
+        if rows:
+            counts = {state: await db[ITEMS].count_documents({"merge_id": run["merge_id"], "state": state})
+                      for state in ("moved", "left", "ended")}
+            await db[COLLECTION].update_one({"id": run["id"]}, {"$set": counts})
+    return caught
+
+
 async def sweep(db) -> Dict[str, int]:
     """Runs left running with no live claim, so a move finishes with nobody watching, and notices that didn't go."""
     failed = 0
@@ -926,4 +963,10 @@ async def sweep(db) -> Dict[str, int]:
     for collection, keyed in registry.KEYED_BY_HORSE.items():   # a keyed close whose notice was lost (or held while off)
         for row in await db[collection].find({keyed["untold"]: False}, {"_id": 0, "id": 1}).to_list(20):
             await _tell_closed(db, keyed, row.get("id"))
+    try:
+        if await _after_finish(db):
+            logger.info("horse merge sweep settled late occurrences of ended templates")
+    except Exception:  # noqa: BLE001 - tried again on the next sweep
+        logger.exception("horse merge sweep: late occurrences of ended templates could not be read")
+        failed += 1
     return {"runs": len(rows), "failed": failed}
