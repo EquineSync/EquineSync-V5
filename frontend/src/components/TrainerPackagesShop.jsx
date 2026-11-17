@@ -37,12 +37,13 @@ export default function TrainerPackagesShop({ className = "" }) {
   const wallets = useCreditWallets("/trainer-credit-wallets");
 
   const load = useCallback(() => {
-    // A failed reload keeps the last list, so a refusal shown with it stays on screen (CodeRabbit, 16 Nov).
+    // A failed reload keeps what was last loaded, so a refusal shown with it stays on screen and Buy can be
+    // tried again (CodeRabbit, 16 Nov). The first load still falls back to empty lists.
     api.get("/trainer-packages").then((r) => setPackages(r.data)).catch(() => setPackages((current) => current ?? []));
-    api.get("/trainer-package-purchases").then((r) => setPurchases(r.data)).catch(() => setPurchases([]));
+    api.get("/trainer-package-purchases").then((r) => setPurchases(r.data)).catch(() => {});
     // F-25-6: the riders this account may buy for (its own, a guardian's
     // child, an adult rider the barn linked to it; barn management, anyone).
-    api.get("/trainer-packages/buyable-riders").then((r) => setRiders(Array.isArray(r.data) ? r.data : [])).catch(() => setRiders([]));
+    api.get("/trainer-packages/buyable-riders").then((r) => setRiders(Array.isArray(r.data) ? r.data : [])).catch(() => {});
     api.get("/trainer-packages/payment-options").then((r) => { if (r.data?.rails?.length) setRails(r.data.rails); }).catch(() => {});
   }, []);
   useEffect(() => { load(); }, [load]);

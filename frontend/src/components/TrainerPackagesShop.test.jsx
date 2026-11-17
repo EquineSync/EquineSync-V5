@@ -67,14 +67,16 @@ test("if the reload after a 409 fails, the refusal and the last packages stay on
   api.post.mockRejectedValue({ response: { status: 409, data: { detail } } });
   render(<TrainerPackagesShop />);
   await userEvent.selectOptions(await screen.findByTestId("trainer-package-rider"), "r1");
-  api.get.mockImplementation((url) => (url === "/trainer-packages" ? Promise.reject(new Error("offline"))
-    : Promise.resolve({ data: url === "/trainer-packages/buyable-riders" ? [{ id: "r1", full_name: "Riley Rider" }] : [] })));
+  api.get.mockImplementation(() => Promise.reject(new Error("offline")));  // every read of the reload fails
   await userEvent.click(screen.getByTestId("shop-package-buy-tpkg_1"));
   expect(await screen.findByTestId("trainer-package-notice")).toHaveTextContent(detail);
-  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/trainer-packages"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/trainer-packages/buyable-riders"));
   await new Promise((resolve) => setTimeout(resolve, 0));  // let the failed reload settle
   expect(screen.getByTestId("trainer-package-notice")).toHaveTextContent(detail);
-  expect(screen.getByTestId("shop-package-buy-tpkg_1")).toBeInTheDocument();
+  const again = screen.getByTestId("shop-package-buy-tpkg_1");
+  expect(again).toBeEnabled();  // the riders were kept too, so the buyer can try again
+  await userEvent.click(again);
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
 });
 
 test("a refusal from the API is shown as returned and nothing navigates", async () => {
