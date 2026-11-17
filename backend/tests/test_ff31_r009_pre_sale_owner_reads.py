@@ -239,3 +239,21 @@ def test_the_buyers_weekly_summary_leaves_out_the_sellers_notes(monkeypatch):
         ids = {row["id"] for row in out["sources"] if row["kind"] == "owner_update"}
         assert ids == {"update:u-week-routine"}
     _run(check, monkeypatch, staged=True)
+
+
+def test_an_owner_record_linked_to_the_buyer_on_the_list_does_not_open_the_sellers_media(monkeypatch):
+    """CodeRabbit on #1551, and the lead's 22:03Z rule: the owner portal reads a horse through the reader's owner
+    records too. Those links say who is an owner now; they never exempt. A management row (HLC's after a failed
+    lookup) whose list holds the raw record id must not let the buyer who stands behind that record now read the
+    seller's media."""
+    async def check(as_user, db):
+        stamp = datetime.now(timezone.utc).isoformat()
+        await db.owners.insert_one({"id": "rec-sam", "barn_id": BARN, "user_id": "sam", "name": "Sam's record"})
+        await db.horse_transfers.insert_one({"id": "tr-mgmt", "horse_id": "h-1", "from_owner_id": "olive",
+                                             "from_owner_people": ["rec-sam"], "transfer_status": "completed"})
+        await db.horses.update_one({"id": "h-1"}, {"$set": {
+            "owner_id": "rec-sam", "primary_owner_id": "rec-sam", "secondary_owner_ids": [],
+            "ownership_transfer_last_id": "tr-mgmt", "ownership_transfer_last_at": stamp},
+            "$unset": {"owner_user_id": "", "owner_user_ids": ""}})
+        assert await _ids(as_user, "sam", "/api/owner-portal/media-updates") == set()
+    _run(check, monkeypatch, staged=False)

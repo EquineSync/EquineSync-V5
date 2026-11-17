@@ -147,3 +147,22 @@ def test_an_owner_record_on_the_list_never_exempts_whoever_stands_behind_it_now(
     db = _db(transfer=("horse_transfers", {"from_owner_id": "rec-1", "from_owner_people": ["rec-1"]}))
     db.seed("owners", [{"id": "rec-1", "user_ids": ["buyer"], "user_id": "buyer", "linked_user_id": "buyer"}])
     assert _shown(db, ["buyer"]) == FENCED
+
+
+def test_owner_record_links_say_who_owns_now_but_never_exempt():
+    db = _db(owner="rec-1", transfer=("horse_transfers", {"from_owner_id": "seller", "from_owner_people": ["rec-1"]}))
+    rows = [{"id": "m-before", "data": {"horse_id": "h"}, "created_at": BEFORE}]
+    out = asyncio.run(period.legacy_media_readable(db, rows, reader_ids=["buyer"], owner_links=["rec-1"]))
+    assert out == []
+
+
+def test_a_guardian_reaching_a_wards_horse_is_judged_as_the_ward():
+    """A parent reaches a minor owner's horse as a verified guardian (care_item_instructions.guardian_horse_ids).
+    The parent is no owner, but reads for the ward: the fence is the ward's."""
+    rows = [{"id": "m-before", "data": {"horse_id": "h"}, "created_at": BEFORE}]
+    db = _db(owner="kid", transfer=("horse_transfer_requests", {"from_owner_people": ["parent"]}))
+    out = asyncio.run(period.legacy_media_readable(db, rows, reader_ids=["parent"], guarded_horses=["h"], wards=["kid"]))
+    assert out == []   # the parent's own place on the list does not count; the ward's does
+    db = _db(owner="kid", transfer=("horse_transfer_requests", {"from_owner_people": ["kid"]}))
+    out = asyncio.run(period.legacy_media_readable(db, rows, reader_ids=["parent"], guarded_horses=["h"], wards=["kid"]))
+    assert [r["id"] for r in out] == ["m-before"]
