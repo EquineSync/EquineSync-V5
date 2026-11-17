@@ -200,7 +200,7 @@ function LessonsWorkspace() {
 
       <LessonOpeningsEditor riders={riders} staff={staff} user={user} />
 
-      {reviewOn && <LessonImpactReview horses={horses} />}
+      {reviewOn && <LessonImpactReview horses={horses} isTrainer={isTrainer} />}
 
       {isTrainer && <TrainerPackagesPanel className="mb-6" purchaseRefreshVersion={purchaseRefreshVersion} />}
 

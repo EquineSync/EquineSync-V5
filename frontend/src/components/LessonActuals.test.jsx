@@ -76,6 +76,54 @@ test("a lesson that has not started offers nothing, and nor does a cancelled one
   expect(container).toBeEmptyDOMElement();
 });
 
+// Review findings (16 Nov): a family's late cancel before the start, a cancelled lesson with a record, a stored
+// time with no zone (the barn's wall clock, which this browser may not share), and history words.
+const later = "2999-01-01T10:00:00Z";
+const lateCancelled = { ...lesson, start_time: later, cancelled: true, cancel_late: true, attendance: "late_cancel", actual_horse_id: null,
+  actuals_history: [{ attendance: "late_cancel", actual_horse_id: null, lesson_start_time: later, by_user_id: "u1", at: "2026-11-10T16:00:00Z" }] };
+
+test("before its start, a late-cancelled lesson offers only what can be recorded then, with no horse", async () => {
+  api.post.mockResolvedValue({ data: {} });
+  render(<LessonActuals lesson={lateCancelled} horses={horses} staff={staff} onRecorded={() => {}} />);
+  expect(screen.getByTestId("lesson-actuals-l1")).toHaveTextContent("Recorded: Late cancellation");
+  expect(screen.getByTestId("lesson-actuals-l1")).not.toHaveTextContent("horse not known");
+  await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
+  const attendance = screen.getByTestId("lesson-actuals-attendance-l1");
+  expect([...attendance.options].map((o) => o.value)).toEqual(["late_cancel", "not_recorded"]);
+  expect(attendance).toHaveValue("late_cancel");
+  expect(screen.getByTestId("lesson-actuals-horse-l1")).toBeDisabled();
+  await userEvent.selectOptions(attendance, "not_recorded");
+  expect(screen.getByTestId("lesson-actuals-horse-l1")).toBeDisabled();  // before the start, no horse either way
+  await userEvent.type(screen.getByTestId("lesson-actuals-reason-l1"), "Cancelled in time after all");
+  await userEvent.click(screen.getByTestId("lesson-actuals-save-l1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/lessons/l1/actuals",
+    expect.objectContaining({ attendance: "not_recorded", actual_horse_id: null, reason: "Cancelled in time after all" })));
+});
+
+test("before its start, a late cancel with nothing recorded yet starts on Late cancellation, not Attended", async () => {
+  render(<LessonActuals lesson={{ ...lesson, start_time: later, cancel_late: true }} horses={horses} staff={staff} onRecorded={() => {}} />);
+  await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
+  expect(screen.getByTestId("lesson-actuals-attendance-l1")).toHaveValue("late_cancel");
+  expect(screen.getByTestId("lesson-actuals-horse-l1")).toHaveValue("");
+});
+
+test("a cancelled lesson that already has a record still shows it, so it can be corrected", () => {
+  const recorded = { ...lesson, cancelled: true, attendance: "no_show", actual_horse_id: null,
+    actuals_history: [{ attendance: "no_show", actual_horse_id: null, lesson_start_time: past, by_user_id: "u1", at: "2026-11-10T16:00:00Z" }] };
+  render(<LessonActuals lesson={recorded} horses={horses} staff={staff} onRecorded={() => {}} />);
+  expect(screen.getByTestId("lesson-actuals-l1")).toHaveTextContent("Recorded: No-show, horse not known");
+});
+
+test("a stored time with no zone is offered once it may have started anywhere, and the API decides", () => {
+  const pad = (n) => String(n).padStart(2, "0");
+  const soon = new Date(Date.now() + 2 * 3600 * 1000);
+  const naive = `${soon.getFullYear()}-${pad(soon.getMonth() + 1)}-${pad(soon.getDate())}T${pad(soon.getHours())}:${pad(soon.getMinutes())}:00`;
+  const { container, rerender } = render(<LessonActuals lesson={{ ...lesson, start_time: naive }} horses={horses} staff={staff} onRecorded={() => {}} />);
+  expect(screen.getByTestId("lesson-actuals-l1")).toBeInTheDocument();  // two hours ahead here may already be past at the barn
+  rerender(<LessonActuals lesson={{ ...lesson, start_time: soon.toISOString() }} horses={horses} staff={staff} onRecorded={() => {}} />);
+  expect(container).toBeEmptyDOMElement();  // a time with its zone is judged exactly
+});
+
 test("the server's refusal is shown as returned", async () => {
   api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "not_yet", message: "This lesson has not started yet, so nothing actual is known." } } } });
   render(<LessonActuals lesson={lesson} horses={horses} staff={staff} onRecorded={() => {}} />);

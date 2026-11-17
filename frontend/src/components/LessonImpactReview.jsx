@@ -12,7 +12,7 @@ import { Card } from "./Primitives";
 
 const field = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-[13.5px] min-h-[40px]";
 
-export default function LessonImpactReview({ horses = [] }) {
+export default function LessonImpactReview({ horses = [], isTrainer = false }) {
   const [horseId, setHorseId] = useState("");
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
@@ -65,7 +65,7 @@ export default function LessonImpactReview({ horses = [] }) {
       {result && (
         <div className="mt-3 text-[13px]" data-testid="lesson-impact-result">
           {lessons.length === 0 && training.length === 0 ? (
-            <p className="text-equine-ink">Nothing is recorded with {result.horse?.name || "this horse"} {when}.</p>
+            <p className="text-equine-ink">No open lessons or training are recorded with {result.horse?.name || "this horse"} {when}.</p>
           ) : (
             <>
               <p className="text-equine-ink mb-1">{result.horse?.name || "This horse"}, {when}:</p>
@@ -85,7 +85,9 @@ export default function LessonImpactReview({ horses = [] }) {
             </>
           )}
           <div className="mt-2 text-[12.5px] text-equine-inkMuted">
-            <p>This changes no booking. Choosing another horse is a person's judgement of suitability, and any approvals still apply.</p>
+            {/* What GET /horses/{id}/lesson-impact leaves out (review finding, 16 Nov); its own limits follow. */}
+            <p>This changes no booking. Completed and cancelled sessions aren't listed.
+              {isTrainer ? " Only your own lessons and training, and those you cover, are listed." : ""}</p>
             {(result.limits || []).length > 0 && (
               <ul className="list-disc ml-5 mt-1">{result.limits.map((text) => <li key={text}>{text}</li>)}</ul>
             )}

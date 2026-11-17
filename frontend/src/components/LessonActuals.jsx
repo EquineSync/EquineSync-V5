@@ -13,10 +13,21 @@ import { staffNameById } from "../lib/staffDirectory";
 
 const field = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-[13.5px] min-h-[40px]";
 
+const ZONED = /(Z|[+-]\d{2}:?\d{2})$/i;
+const WIDEST_ZONE_GAP_MS = 14 * 3600 * 1000;
+
+// Whether the lesson may have started. A stored time with no zone is the barn's wall clock (the API reads it so),
+// which this browser may not share: allow the widest zone gap and let the API decide (its refusal is shown).
 const started = (lesson) => {
-  const at = new Date(lesson.start_time);
-  return !Number.isNaN(at.valueOf()) && at.getTime() <= Date.now();
+  const raw = typeof lesson.start_time === "string" ? lesson.start_time.trim() : "";
+  const at = new Date(raw);
+  if (!raw || Number.isNaN(at.valueOf())) return false;
+  return at.getTime() - (ZONED.test(raw) ? 0 : WIDEST_ZONE_GAP_MS) <= Date.now();
 };
+
+// Before its start only a late cancellation, or clearing one to "not recorded", can be recorded, with no horse.
+const BEFORE_START = ["late_cancel", "not_recorded"];
+const NO_HORSE_WORDS = new Set(["late_cancel", "not_recorded"]);
 
 export default function LessonActuals({ lesson, horses = [], staff = [], onRecorded }) {
   const history = Array.isArray(lesson.actuals_history) ? lesson.actuals_history : [];
@@ -28,20 +39,26 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
 
-  if (!(started(lesson) || lesson.cancel_late === true) || (cancelled && !recorded)) return null;
+  const hasStarted = started(lesson);
+  if (!(hasStarted || lesson.cancel_late === true) || (cancelled && !recorded)) return null;
 
+  const choices = hasStarted ? ATTENDANCE : ATTENDANCE.filter(([value]) => BEFORE_START.includes(value));
   const horseName = (id) => horses.find((h) => h.id === id)?.name || "a horse no longer listed";
-  const describe = (attendance, horseId) => `${attendanceLabel(attendance)}${horseId ? ` on ${horseName(horseId)}` : ", horse not known"}`;
+  const describe = (attendance, horseId) => {
+    if (horseId) return `${attendanceLabel(attendance)} on ${horseName(horseId)}`;
+    return NO_HORSE_WORDS.has(attendance) ? attendanceLabel(attendance) : `${attendanceLabel(attendance)}, horse not known`;
+  };
   const open = () => {
     setError(null);
+    const wanted = recorded ? lesson.attendance || "attended" : "attended";
     setForm({
-      attendance: recorded ? lesson.attendance || "attended" : "attended",
-      horse: recorded ? lesson.actual_horse_id || "" : plannedId,
+      attendance: choices.some(([value]) => value === wanted) ? wanted : choices[0][0],
+      horse: !hasStarted ? "" : recorded ? lesson.actual_horse_id || "" : plannedId,
       reason: "",
       requestId: newRequestId(),
     });
   };
-  const noHorse = form?.attendance === "late_cancel";
+  const noHorse = form?.attendance === "late_cancel" || !hasStarted;
   const needsReason = recorded && !(form?.reason || "").trim();
 
   const save = async () => {
@@ -84,7 +101,7 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
           <label className="flex flex-col gap-1 text-equine-inkMuted">Attendance
             <select className={field} value={form.attendance} data-testid={`lesson-actuals-attendance-${lesson.id}`}
                     onChange={(e) => setForm({ ...form, attendance: e.target.value })}>
-              {ATTENDANCE.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              {choices.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </label>
           <label className="flex flex-col gap-1 text-equine-inkMuted">Horse used

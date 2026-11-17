@@ -34,10 +34,16 @@ def test_with_both_tokens_barn_staff_are_offered_the_screens_and_no_one_else(cli
     assert client.get(URL).status_code in (401, 403)
 
 
-def test_the_apis_the_screens_use_answer_as_before_whatever_the_switch(client, db, monkeypatch):
+def test_both_apis_the_screens_use_answer_under_lessons_alone_and_the_switch_changes_neither(client, db, monkeypatch):
     db.horses.insert_one({"id": "h_review", "barn_id": BARN, "name": "Comet"})
+    answers = []
     for value in ("lessons", "lessons,lesson_review_screens"):
         monkeypatch.setenv("TRAINING_FEATURES", value)
         impact = client.get("/api/horses/h_review/lesson-impact", headers=h("manager_br"), params={"start": "2026-11-16"})
         assert impact.status_code == 200, (value, impact.text)
-        assert impact.json()["horse"] == {"id": "h_review", "name": "Comet"}
+        # The actuals route is live: an unknown lesson is "Lesson not found", not the switch's "Not found".
+        actuals = client.post("/api/lessons/no_such_lesson/actuals", headers=h("manager_br"),
+                              json={"request_id": "req_review_1", "attendance": "attended"})
+        answers.append((impact.json(), actuals.status_code, actuals.json().get("detail")))
+    assert answers[0] == answers[1]  # the same answers with the screens' switch on as without it
+    assert answers[0][0]["horse"] == {"id": "h_review", "name": "Comet"} and answers[0][1:] == (404, "Lesson not found")

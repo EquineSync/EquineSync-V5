@@ -30,8 +30,8 @@ function mockLoads(offered) {
   });
 }
 
-test("while the API offers them, the horse impact panel and a started lesson's record appear", async () => {
-  useAuth.mockReturnValue({ user: { role: "trainer" } });
+test.each([["trainer"], ["barn_manager"]])("while the API offers them, the horse impact panel and a started lesson's record appear (%s)", async (role) => {
+  useAuth.mockReturnValue({ user: { role } });
   mockLoads(true);
   render(<MemoryRouter><Lessons /></MemoryRouter>);
   expect(await screen.findByTestId("lesson-impact-review")).toBeInTheDocument();

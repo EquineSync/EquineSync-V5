@@ -11,7 +11,8 @@ import { api } from "../lib/api";
 import LessonImpactReview from "./LessonImpactReview";
 
 const horses = [{ id: "h1", name: "Comet" }, { id: "h2", name: "Apple" }];
-const limits = ["Only sessions with this horse recorded are listed; a session with no horse yet cannot be found."];
+const suitability = "Choosing another horse is a person's judgement of suitability, and any approvals still apply.";
+const limits = ["Only sessions with this horse recorded are listed; a session with no horse yet cannot be found.", suitability];
 
 beforeEach(() => { api.get.mockReset(); });
 
@@ -37,15 +38,26 @@ test("a horse's recorded lessons and training for a period are listed, with what
   expect(screen.getByTestId("lesson-impact-lesson-l2")).toHaveTextContent("planned, but another horse substitutes");
   expect(screen.getByTestId("lesson-impact-training-t1")).toHaveTextContent("Flatwork");
   expect(result).toHaveTextContent(limits[0]);
-  expect(result).toHaveTextContent("Choosing another horse is a person's judgement");
+  expect(result.textContent.split("person's judgement").length - 1).toBe(1);  // the API's own words, said once
+  expect(result).toHaveTextContent("Completed and cancelled sessions aren't listed.");
+  expect(result).not.toHaveTextContent("Only your own");
 });
 
-test("a single day needs no end date, and an empty period says so", async () => {
+test("a single day needs no end date, and an empty period says what was looked for", async () => {
   api.get.mockResolvedValue({ data: { horse: { id: "h1", name: "Comet" }, period: { start: "2026-11-20", end: "2026-11-20" }, lessons: [], training: [], limits: [] } });
   render(<LessonImpactReview horses={horses} />);
   await ask("2026-11-20");
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/horses/h1/lesson-impact", { params: { start: "2026-11-20" } }));
-  expect(await screen.findByTestId("lesson-impact-result")).toHaveTextContent("Nothing is recorded with Comet on 2026-11-20.");
+  const result = await screen.findByTestId("lesson-impact-result");
+  expect(result).toHaveTextContent("No open lessons or training are recorded with Comet on 2026-11-20.");
+  expect(result).toHaveTextContent("Completed and cancelled sessions aren't listed.");
+});
+
+test("a trainer is told the list holds only their own and covered sessions (review finding, 16 Nov)", async () => {
+  api.get.mockResolvedValue({ data: { horse: { id: "h1", name: "Comet" }, period: { start: "2026-11-20", end: "2026-11-20" }, lessons: [], training: [], limits: [] } });
+  render(<LessonImpactReview horses={horses} isTrainer />);
+  await ask("2026-11-20");
+  expect(await screen.findByTestId("lesson-impact-result")).toHaveTextContent("Only your own lessons and training, and those you cover, are listed.");
 });
 
 test("the server's refusal is shown as returned", async () => {
