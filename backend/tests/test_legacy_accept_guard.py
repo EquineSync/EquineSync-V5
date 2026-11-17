@@ -74,3 +74,67 @@ def test_a_raw_owner_record_id_in_the_list_matches_nobody(client, isolated_app_d
         "from_owner_people": ["adult", "rec_co"]})   # what a failed lookup records: the ids as they stood
     assert client.get("/api/horse-transfers/t_raw", headers=_headers("adult")).status_code == 200
     assert client.get("/api/horse-transfers/t_raw", headers=_headers("co")).status_code == 404
+
+
+def test_an_archive_that_cannot_be_written_leaves_the_request_and_horse_unchanged(client, isolated_app_database, monkeypatch):
+    """One transaction: the request row is claimed first, so a failure after it must roll the claim back too."""
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import OperationFailure
+    real = AsyncIOMotorCollection.insert_one
+
+    async def refusing(self, document, *args, **kwargs):
+        if self.name == "horse_transfer_archives":
+            raise OperationFailure("the archive could not be written", code=2)
+        return await real(self, document, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", refusing)
+    refused = _accept(client, row["id"])
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_transfer_retry", refused.text
+    after = db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})
+    assert after["status"] == row["status"] and "archive_id" not in after
+    assert db.horses.find_one({"id": "h_adult"}, {"_id": 0})["owner_id"] != "buyer"
+
+
+def _commit_outcome_unknown(monkeypatch, *, committed):
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+    from pymongo.errors import OperationFailure
+    real = AsyncIOMotorClientSession.with_transaction
+
+    async def unknown(self, callback, *args, **kwargs):
+        if committed:
+            await real(self, callback, *args, **kwargs)
+        error = OperationFailure("commit outcome unknown", code=50)
+        error._add_error_label("UnknownTransactionCommitResult")
+        raise error
+
+    monkeypatch.setattr(AsyncIOMotorClientSession, "with_transaction", unknown)
+
+
+def test_an_unknown_commit_that_did_land_finishes_the_acceptance(client, isolated_app_database, monkeypatch):
+    """The request row, archive and owner write are one transaction, so the row says whether it landed."""
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    _commit_outcome_unknown(monkeypatch, committed=True)
+    done = _accept(client, row["id"])
+    assert done.status_code == 200, done.text
+    horse = db.horses.find_one({"id": "h_adult"}, {"_id": 0})
+    assert (horse["owner_id"], horse["ownership_transfer_last_id"]) == ("buyer", row["id"])
+    assert db.horse_transfer_archives.count_documents({"transfer_id": row["id"]}) == 1
+
+
+def test_an_unknown_commit_that_did_not_land_asks_to_try_again(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    _commit_outcome_unknown(monkeypatch, committed=False)
+    refused = _accept(client, row["id"])
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_transfer_retry", refused.text
+    assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["status"] == row["status"]
+    assert db.horse_transfer_archives.count_documents({"transfer_id": row["id"]}) == 0

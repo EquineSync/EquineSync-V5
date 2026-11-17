@@ -292,6 +292,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         uid = user.get("id")
         if transfer.get("status") in ACTIVE_TRANSFER_STATUSES:
             return uid in {transfer.get("from_owner_user_id"), transfer.get("created_by_user_id")} and await _owns_the_horse(user, transfer)
+        # Plain membership, never re-resolved (the lead's (a), 17 Nov 2026): the list holds the people behind the owner
+        # records when it was written. An entry left as a raw owner-record id, after a failed lookup, matches nobody, so
+        # it fails closed rather than reaching whoever is behind that record today.
         recorded = transfer.get("from_owner_people")
         return uid == transfer.get("from_owner_user_id") if recorded is None else uid in recorded
 
@@ -763,6 +766,46 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                       leave_out=[transfer.get("to_owner_user_id")])
         return _transfer_projection(updated)
 
+    async def _accept_as_read(transfer: Dict[str, Any], horse: Dict[str, Any], accepted_row: Dict[str, Any],
+                              archive: Dict[str, Any], horse_updates: Dict[str, Any]) -> None:
+        """The legacy acceptance's request row, archive and owner write in one transaction, the owner write holding only
+        while the horse's barn and owner fields are as read (the staged path's continuity._horse_guard) and so is the
+        last transfer that set them (the lead, 17 Nov 2026; the reverse of #1554). A management "completed" transfer
+        landing since leaves this one refused and the request open: otherwise the row would name as the earlier owner
+        (from_owner_people) someone this acceptance never replaced."""
+        from pymongo.errors import PyMongoError
+        from pymongo.read_concern import ReadConcern
+        transfer_id = transfer["id"]
+        ready = HTTPException(409, "Transfer must be ready for new-owner acceptance.")
+        changed = HTTPException(409, {"code": "horse_ownership_changed",
+                                      "message": "The horse's owner changed while this transfer was being accepted. "
+                                                 "Check the horse's owner with the barn before accepting again."})
+        as_read = {**continuity._horse_guard(horse), "ownership_transfer_last_id": horse.get("ownership_transfer_last_id")}
+
+        async def apply(session):
+            claimed = await db[TRANSFER_REQUEST_COLLECTION].update_one(
+                {"id": transfer_id, "to_owner_user_id": transfer.get("to_owner_user_id"),
+                 "status": {"$in": ["pending_acceptance", "barn_approved"]}}, accepted_row, session=session)
+            if claimed.matched_count == 0:
+                raise ready
+            await db[TRANSFER_ARCHIVE_COLLECTION].insert_one(archive, session=session)
+            moved = await db.horses.update_one(as_read, {"$set": horse_updates}, session=session)
+            if moved.matched_count != 1:
+                raise changed
+
+        try:
+            await continuity._in_transaction(db, apply)
+        except PyMongoError as exc:
+            retry = HTTPException(409, {"code": "horse_transfer_retry",
+                                        "message": "The transfer was not accepted. Check the transfer, then try again."})
+            if not exc.has_error_label("UnknownTransactionCommitResult"):
+                raise retry from None
+            # The outcome is unknown, but all three writes are one transaction: the request row says which (#1554).
+            landed = await db[TRANSFER_REQUEST_COLLECTION].with_options(read_concern=ReadConcern("majority")).find_one(
+                {"id": transfer_id, "status": "accepted", "archive_id": accepted_row["$set"]["archive_id"]}, {"_id": 1})
+            if not landed:
+                raise retry from None
+
     @router.post("/{transfer_id}/accept")
     async def accept_transfer(
         transfer_id: str,
@@ -804,13 +847,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
         archive = archive_document(archive_id=archive_id, transfer_id=transfer_id, horse_id=transfer["horse_id"],
                                    created_at=now, snapshot=snapshot)
-        result = await db[TRANSFER_REQUEST_COLLECTION].update_one(
-            {
-                "id": transfer_id,
-                "to_owner_user_id": transfer.get("to_owner_user_id"),
-                "status": {"$in": ["pending_acceptance", "barn_approved"]},
-            },
-            {"$set": {
+        accepted_row = {"$set": {
                 "status": "accepted",
                 "accepted_at": now,
                 "updated_at": now,
@@ -820,12 +857,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "arrived_from_barn_id": arrived_from,   # a retry finishes carrying the horse's history from here
                 "arrival": "due" if arrived_from else "none",   # "none": no barn change, nothing to carry
                 "acceptance_notices": "due",  # FF-07-R008: cleared once they are sent
-            }},
-        )
-        if result.matched_count == 0:
-            raise HTTPException(409, "Transfer must be ready for new-owner acceptance.")
-        await db[TRANSFER_ARCHIVE_COLLECTION].insert_one(archive)
-        await db.horses.update_one({"id": transfer["horse_id"]}, {"$set": horse_updates})
+            }}
+        await _accept_as_read(transfer, horse, accepted_row, archive, horse_updates)
         from core.horse_scope import take_off_the_list
         await take_off_the_list(db, transfer["horse_id"], transfer.get("to_owner_user_id"))
         if arrived_from:
