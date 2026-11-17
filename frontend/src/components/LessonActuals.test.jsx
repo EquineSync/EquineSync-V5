@@ -250,6 +250,19 @@ test("a save refused because the lesson moved reloads it, keeps what was typed, 
   expect(second.actual_horse_id).toBe("h2");
 });
 
+test("after a move, a choice the list no longer offers isn't sent; the first offered one is", async () => {
+  api.post.mockResolvedValue({ data: {} });
+  const { rerender } = render(<LessonActuals lesson={{ ...lesson, start_time: naiveIn(-13 * 3600 * 1000) }} horses={horses} staff={staff} onRecorded={() => {}} />);
+  await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
+  await userEvent.selectOptions(screen.getByTestId("lesson-actuals-attendance-l1"), "late_cancel");
+  // Moved to two hours ahead (UTC): it may have begun somewhere, but not everywhere, so Late cancellation goes.
+  rerender(<LessonActuals lesson={{ ...lesson, start_time: naiveIn(2 * 3600 * 1000) }} horses={horses} staff={staff} onRecorded={() => {}} />);
+  expect(screen.getByTestId("lesson-actuals-attendance-l1")).toHaveValue("attended");
+  await userEvent.click(screen.getByTestId("lesson-actuals-save-l1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(api.post.mock.calls[0][1].attendance).toBe("attended");
+});
+
 test("a reschedule during a save keeps the form shut to edits until the save ends", async () => {
   let fail;
   api.post.mockReturnValue(new Promise((resolve, reject) => { fail = reject; }));
