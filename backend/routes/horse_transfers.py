@@ -827,7 +827,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         transfer = await _load_transfer(transfer_id)
         if hlc_features.enabled(hlc_features.STAGED_TRANSFERS):
             return await _accept_staged(transfer, body, user)
-        await _finish_grant_hold(transfer, user)  # a retry after an accepted transfer finishes its hold
+        await _finish_acceptance_effects(transfer, user)  # a retry after an accepted transfer finishes its steps,
+        await _finish_grant_hold(transfer, user)  # its hold
         await _finish_arrival(transfer, user)     # and its arrival, so a failing copy never holds back the hold
         if transfer.get("requires_barn_approval") and transfer.get("status") != "barn_approved":
             raise HTTPException(409, "Barn approval is required before new-owner acceptance.")
@@ -869,27 +870,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "arrived_from_barn_id": arrived_from,   # a retry finishes carrying the horse's history from here
                 "arrival": "due" if arrived_from else "none",   # "none": no barn change, nothing to carry
                 "acceptance_notices": "due",  # FF-07-R008: cleared once they are sent
+                "acceptance_effects": "due",  # the list, Care Ledger and audit steps below; a retry finishes them
             }}
         await _accept_as_read(transfer, horse, accepted_row, archive, horse_updates)
-        from core.horse_scope import take_off_the_list
-        await take_off_the_list(db, transfer["horse_id"], transfer.get("to_owner_user_id"))
-        if arrived_from:
-            from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
-            await care_ledger_turnout.horse_moved(db, transfer["horse_id"])
-        await audit.record(
-            action="horse_transfer.accepted",
-            user=user,
-            barn_id=transfer.get("destination_barn_id") or transfer.get("source_barn_id"),
-            resource_type="horse_transfer",
-            resource_id=transfer_id,
-            metadata={
-                "horse_id": transfer["horse_id"],
-                "categories": transfer.get("categories") or [],
-                "policy_version": TRANSFER_POLICY_VERSION,
-                "archive_id": archive_id,
-            },
-            _db=db,
-        )
+        await _acceptance_effects({**transfer, **accepted_row["$set"]}, user)
         # FF-07-R004 gap 3: the previous owner's grants wait for the new owner (switch-gated).
         # Last, after the equipment and the audit row; a retry finishes it if it fails.
         await transfer_grant_review.hold_prior_owner_grants(
@@ -937,6 +921,45 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     async def _arrive(transfer_id: str, horse_id: str, source: str, destination: str, now: str) -> None:
         from core.horse_moves import arrive_after_sale
         await arrive_after_sale(db, transfer_id, horse_id, source, destination, now)
+
+    async def _acceptance_effects(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
+        """What follows the legacy acceptance's commit: the new owner off the horse's removed list, the old barn's Care
+        Ledger notes left behind, and the audit row. Claimed first (due -> done), so the acceptance and a retry never
+        both run them. A retry runs them when an unknown commit landed after the route answered (CodeRabbit on #1560)."""
+        claimed = await db[TRANSFER_REQUEST_COLLECTION].update_one(
+            {"id": transfer["id"], "status": "accepted", "acceptance_effects": "due"},
+            {"$set": {"acceptance_effects": "done"}})
+        if claimed.matched_count != 1:
+            return
+        from core.horse_scope import take_off_the_list
+        await take_off_the_list(db, transfer["horse_id"], transfer.get("to_owner_user_id"))
+        if transfer.get("arrived_from_barn_id"):
+            from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
+            await care_ledger_turnout.horse_moved(db, transfer["horse_id"])
+        await audit.record(
+            action="horse_transfer.accepted",
+            user=user,
+            barn_id=transfer.get("destination_barn_id") or transfer.get("source_barn_id"),
+            resource_type="horse_transfer",
+            resource_id=transfer["id"],
+            metadata={
+                "horse_id": transfer["horse_id"],
+                "categories": transfer.get("categories") or [],
+                "policy_version": TRANSFER_POLICY_VERSION,
+                "archive_id": transfer.get("archive_id"),
+            },
+            _db=db,
+        )
+
+    async def _finish_acceptance_effects(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
+        """A retry by the new owner runs the steps an acceptance left due, while this transfer is the horse's latest
+        (as _finish_grant_hold): a later transfer's steps are its own."""
+        if transfer.get("status") != "accepted" or transfer.get("acceptance_effects") != "due" or not (
+                user.get("id") == transfer.get("to_owner_user_id") or await _accepts(user, transfer)):
+            return
+        horse = await db.horses.find_one({"id": transfer["horse_id"]}, {"_id": 0, "ownership_transfer_last_id": 1})
+        if horse and horse.get("ownership_transfer_last_id") == transfer["id"]:
+            await _acceptance_effects(transfer, user)
 
     async def _finish_arrival(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
         """A retry by the new owner finishes an arrival a failure cut short, while this transfer is the horse's latest."""

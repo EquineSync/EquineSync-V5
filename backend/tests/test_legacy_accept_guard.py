@@ -60,6 +60,8 @@ def test_an_acceptance_with_no_race_still_writes_the_owner_and_its_row(client, i
     after = db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})
     horse = db.horses.find_one({"id": "h_adult"}, {"_id": 0})
     assert (after["status"], horse["owner_id"], horse["ownership_transfer_last_id"]) == ("accepted", "buyer", row["id"])
+    assert after["acceptance_effects"] == "done"
+    assert db.audit_log.count_documents({"action": "horse_transfer.accepted", "resource_id": row["id"]}) == 1
     assert db.horse_transfer_archives.count_documents({"transfer_id": row["id"]}) == 1
 
 
@@ -146,11 +148,13 @@ def test_an_unknown_commit_with_no_accepted_row_yet_stays_unknown(client, isolat
 
 def test_accepting_again_after_a_late_landing_is_refused(client, isolated_app_database, monkeypatch):
     """The commit lands but the check reads first: unknown. Accepting again then finds the request no longer open, so
-    the owner is not written twice."""
+    the owner is not written twice, and it runs the steps the first answer skipped: the list, the audit row (CodeRabbit
+    on #1560), as it already finished the hold and the notices."""
     db = isolated_app_database
     _seed(db, client)
     assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
     row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"removed_custodian_user_ids": ["buyer"]}})
     from motor.motor_asyncio import AsyncIOMotorClientSession, AsyncIOMotorCollection
     real_tx, real_find, late = AsyncIOMotorClientSession.with_transaction, AsyncIOMotorCollection.find_one, []
     _commit_outcome_unknown(monkeypatch, committed=True)
@@ -164,13 +168,23 @@ def test_accepting_again_after_a_late_landing_is_refused(client, isolated_app_da
     monkeypatch.setattr(AsyncIOMotorCollection, "find_one", not_yet)
     unsure = _accept(client, row["id"])
     assert late and unsure.json()["detail"]["code"] == "horse_transfer_outcome_unknown", unsure.text
-    assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["status"] == "accepted"
+    landed = db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})
+    assert (landed["status"], landed["acceptance_effects"]) == ("accepted", "due")
+    assert db.audit_log.count_documents({"action": "horse_transfer.accepted", "resource_id": row["id"]}) == 0
+    assert "buyer" in db.horses.find_one({"id": "h_adult"}, {"_id": 0})["removed_custodian_user_ids"]
     monkeypatch.setattr(AsyncIOMotorClientSession, "with_transaction", real_tx)   # the network is back
     monkeypatch.setattr(AsyncIOMotorCollection, "find_one", real_find)
     again = client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("buyer"),
                         json={"request_id": f"guard-again-{row['id']}"[:60]})
     assert again.status_code == 409, again.text
     assert db.horse_transfer_archives.count_documents({"transfer_id": row["id"]}) == 1
+    assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["acceptance_effects"] == "done"
+    assert db.audit_log.count_documents({"action": "horse_transfer.accepted", "resource_id": row["id"]}) == 1
+    assert "buyer" not in (db.horses.find_one({"id": "h_adult"}, {"_id": 0}).get("removed_custodian_user_ids") or [])
+    third = client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("buyer"),
+                        json={"request_id": f"guard-third-{row['id']}"[:60]})
+    assert third.status_code == 409   # once done, a further retry runs nothing again
+    assert db.audit_log.count_documents({"action": "horse_transfer.accepted", "resource_id": row["id"]}) == 1
 
 
 def test_an_unknown_commit_whose_check_also_fails_stays_unknown(client, isolated_app_database, monkeypatch):
