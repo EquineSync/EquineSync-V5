@@ -166,8 +166,8 @@ async def lesson_states(db, rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, A
     out = {}
     for r in waiting:
         lesson = lessons.get((r["barn_id"], r["move_lesson_id"]))
-        out[r["id"]] = {"lesson_state": _lesson_state(lesson, r),
-                        "lesson_duration_min": (lesson or {}).get("duration_min", r.get("lesson_duration_min"))}
+        # The length now, or none: the length when asked is never shown as today's (CodeRabbit, 17 Nov).
+        out[r["id"]] = {"lesson_state": _lesson_state(lesson, r), "lesson_duration_min": (lesson or {}).get("duration_min")}
     return out
 
 
