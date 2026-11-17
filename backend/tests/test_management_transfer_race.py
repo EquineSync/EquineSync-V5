@@ -83,3 +83,25 @@ def test_a_pending_note_is_not_guarded(client, isolated_app_database, monkeypatc
     noted = _transfer(client, status="pending")
     assert noted.status_code == 200, noted.text
     assert db.horses.find_one({"id": "h_comet"}, {"_id": 0})["pending_owner_id"] == "rec_new"
+
+
+def test_a_row_that_cannot_be_written_leaves_the_owner_unchanged(client, isolated_app_database, monkeypatch):
+    """One transaction: when the row can't be written after the owner write, neither lands, and the caller is asked to
+    try again."""
+    db = isolated_app_database
+    _world(db)
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import OperationFailure
+    real = AsyncIOMotorCollection.insert_one
+
+    async def refusing(self, document, *args, **kwargs):
+        if self.name == "horse_transfers":
+            raise OperationFailure("the row could not be written", code=2)
+        return await real(self, document, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", refusing)
+    refused = _transfer(client)
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "horse_transfer_retry"
+    horse = db.horses.find_one({"id": "h_comet"}, {"_id": 0})
+    assert horse["owner_id"] == OWNER and "ownership_transfer_last_id" not in horse   # the owner write rolled back
