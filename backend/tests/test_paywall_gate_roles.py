@@ -600,6 +600,46 @@ def test_any_other_refusal_after_the_claim_is_left_for_the_receipt_check(client,
     assert db.barns.count_documents({"created_by": user["id"]}) == 0
 
 
+def test_a_plan_that_lapses_after_the_claim_releases_the_receipt_too(client, isolated_app_database, monkeypatch):
+    """The lead's review of #1553. The route asks a second thing after the claim: whether the account has paid
+    (routes/barn_joining.create_barn; 402 ``payment_required``, core/paywall_gate.DETAIL), before any write. A plan
+    that lapsed between the check before the claim and that one was refused as it should be, but the refusal was
+    passed on as it was and the receipt stayed pending for good: the page went on saying a creation was awaiting
+    confirmation and not to create another facility. It is a witness that nothing was made, like the two
+    cannot-create refusals: the receipt is released as not applied, with the refusal's words. (The test above uses a
+    refusal no route raises; this is the server's own 402.)"""
+    db = isolated_app_database
+    _switch(monkeypatch)
+    user, headers = _signup(client, role="barn_owner", tier="starter_barn")      # an account that may create a barn
+    _paid(db, user, status="trialing", plan="starter_barn")
+    source = client.get("/api/editor-sources/care_editor_barn_create", params={"subject_id": user["id"]}, headers=headers)
+    assert source.status_code == 200, source.text
+    body = {"request_id": "create-plan-lapsed", "context": {"subject_id": user["id"], "record_id": None,
+                                                            "source_version": "everyday-editor:v1"},
+            "base_version": source.json()["source_version"], "data": {"name": "Owner's Stables", "facility_type": "boarding"}}
+    asked = []
+
+    async def paid_until_the_claim(_db, _user):
+        """Paid at every check before the claim; lapsed from the moment the receipt exists."""
+        lapsed = db.registered_editor_command_receipts.count_documents({"actor_id": user["id"]}) > 0
+        asked.append(lapsed)
+        return lapsed
+    monkeypatch.setattr(gate, "payment_required", paid_until_the_claim)
+    command = client.post("/api/editor-commands/care_editor_barn_create/create", json=body, headers=headers)
+    assert asked and asked[0] is False and asked[-1] is True       # asked before the claim, and again after it
+    assert command.status_code == 200, command.text
+    told = command.json()
+    assert (told["state"], told["rejection_code"], told["requires_source_review"]) == (
+        "rejected", "module_action_not_applied", True), told
+    assert told["message"] == gate.DETAIL["message"]
+    [receipt] = list(db.registered_editor_command_receipts.find({"actor_id": user["id"]}))
+    assert receipt["state"] == "rejected"                    # not pending: nothing waits for a confirmation
+    assert db.barns.count_documents({"created_by": user["id"]}) == 0
+    row = db.users.find_one({"id": user["id"]})
+    assert (row["workspace"], row["barn_id"], row.get("pending_barn_create_id")) == (
+        "private", personal_workspace_id(user), None)
+
+
 def test_a_trainer_cannot_create_a_barn_while_barn_owners_are_named(client, isolated_app_database, monkeypatch):
     """Until the founder answers the trainer-fee questions: the trainer plan is the trainer's and never moves to a
     barn, and creating a barn moves their home to it for good. The route and the editor command refuse, in words of
