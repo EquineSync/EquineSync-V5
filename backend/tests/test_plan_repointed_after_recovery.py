@@ -123,13 +123,19 @@ def test_an_account_that_did_not_let_this_plan_go_is_not_pointed_at_it(client, i
 @pytest.mark.parametrize("still", ["unpaid", "paused", "incomplete"])
 def test_a_plan_that_is_not_in_force_is_not_pointed_at(client, isolated_app_database, stripe, still):  # noqa: F811
     """Only a plan in force comes back: another event for a plan that is still unpaid, or paused, or awaiting
-    payment, changes nothing. (Unpaid alone would not show it: an unpaid event lets the account go again.)"""
+    payment, changes nothing. The end state alone would not show it: the helper reads the plan again after
+    pointing and lets the account go if it is not in force, and an unpaid event lets the account go itself. So
+    for a paused plan and one awaiting payment the account's record must not have been written at all: no moment
+    pointed at a plan that is not in force, and no reset of its stored limits."""
     db = isolated_app_database
     barn_id, buyer, _headers, sid = _bought(client, db, stripe)
     _goes(client, buyer, barn_id, sid, "unpaid")
+    let_go_at = db.barns.find_one({"id": barn_id})["subscription_updated_at"]
     _goes(client, buyer, barn_id, sid, still)
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn["last_inactive_subscription_id"]) == (None, sid)
+    if still != "unpaid":
+        assert barn["subscription_updated_at"] == let_go_at
 
 
 def test_an_account_left_without_its_pointer_before_this_fix_is_put_right_at_the_plans_next_update(
