@@ -216,7 +216,7 @@ URL. `scripts/build_brand_kit.py` draws them all from the same master, fonts and
 | Colour tokens | `docs/brand/brand-colors.json` | Every approved colour and gradient: the guide's palette, gradients and status labels, the logo colours, and the app's text colours (inkMuted on light, lavender on navy, clay for warnings). `scripts/tests/test_brand_colors.py` checks it against the guide, the logo build and `frontend/tailwind.config.js` |
 | Gradient backgrounds | `backgrounds/sidebar-gradient.svg`, `frost-gradient.svg`, `lilac-atmosphere-gradient.svg`, each also as PNG at 1920×1080, 1080×1080 and 1080×1920 | The guide's colours, first colour at the top (the guide gives no direction; the tokens record it as `angle` 180). Which logo goes on each: under "Colour versions" above (Sidebar: on dark or mono white; Frost: on light or mono dark; Lilac Atmosphere: mono dark only). In code, use CSS gradients from the tokens rather than these images |
 | Profile pictures | `social/avatar-medallion.svg` and `-1080.png`, `-400.png`; `social/avatar-lilac.svg` and `-1080.png`, `-400.png` | Square, for LinkedIn, Instagram, Facebook and X. Both stay whole inside a circular crop: the medallion's ring reaches 42% of the side from the centre, and the corners of the lilac picture's horse reach 38%. The medallion's horse is 0.41 of the side, so shown smaller than about 100px (19.8px at 48px) its two-colour horse is under its 40px minimum, as with the app icon; the lilac picture's horse is one colour |
-| Cover banners | `social/linkedin-cover-1584x396`, `social/linkedin-company-cover-1128x191`, `social/x-header-1500x500`, `social/facebook-cover-1640x624`, each `.svg` and `.png` | The horizontal lockup and the tagline on the Sidebar gradient, with clear space, inside the part of the banner each platform leaves uncovered. The horse is one colour, Frost White, as in the email header: the platforms show a banner at about 40–50% of the file's width, where the two-colour horse would be under its 40px minimum, and the one-colour horse holds 3:1 from 20px. The build refuses a banner whose horse, at the width the platform shows it, is under 20px. The covered parts (the profile picture over the lower left; sides or top and bottom cropped on phones) and the shown widths are approximate, as the platforms showed them in November 2026: check before uploading |
+| Cover banners | `social/linkedin-cover-1584x396`, `social/linkedin-company-cover-1128x191`, `social/x-header-1500x500`, `social/facebook-cover-1640x624`, each `.svg` and `.png` | The horizontal lockup and the tagline on the Sidebar gradient, with clear space, inside the part of the banner each platform leaves uncovered. The horse is one colour, Frost White, as in the email header: the platforms show a banner at about 40–50% of the file's width, where the two-colour horse would be under its 40px minimum, and the one-colour horse holds 3:1 from 20px. The build refuses a banner whose horse, at the width the platform shows it, is under 20px, and enlarges the tagline until it is at least 14px there (the guide's tagline floor), refitting the lockup around it. The covered parts (the profile picture over the lower left; sides or top and bottom cropped on phones) and the shown widths are approximate, as the platforms showed them in November 2026: check before uploading |
 | Email signature | `email/signature.html`; its logo `frontend/public/brand/email/signature-lockup-512.png` (2× of 256px wide), source `email/signature-lockup.svg` | Copy the table in the HTML into a mail app's signature settings and replace the bracketed text. The logo is the on-light lockup on a white tile with a quarter-height margin, so it stays readable when a mail app paints the message dark; with images off, its alt text "EquineSync" shows. It loads from `https://www.equine-sync.com/brand/email/…`, so it works once a production deploy includes this file. The horse is 29.87px tall at 256px wide, above the on-light minimum of 28px. The table carries its own white background, so the text stays readable too; the link is inkMuted, underlined |
 | Colour cards | `brand-colour-card.svg` and `brand-colour-card-extended.svg` (vector), each also `.png` (300 dpi) and `.pdf` | One US Letter page each, landscape. The first has every core colour, gradient, status label and app text colour; the second has the extended palette (Ice, Lagoon, Eucalyptus, Pearl) and its two gradients. Both are drawn from `docs/brand/brand-colors.json` with each colour's contrast on white and on Graphite. Status labels show their token names (navy category, lilac category), not the guide's older Brass and Saddle. Every word on them is checked at 4.5:1 by the build |
 | Logo variations | `logo-variations/<name>/` and `logo-variations/overview.png` | The extended-palette logo variations, described under "Variations with the extended palette" |
@@ -240,7 +240,7 @@ python scripts/brand_logo_contrast.py file --manifest docs/brand/kit/contrast.js
 | `social/avatar-medallion.svg` | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88), #C5BDD6 (8.23), #9286B3 (4.45), #C4BCD5 (8.14), #9387B4 (4.51), #C3BBD5 (8.07), #9488B4 (4.56), #C2BAD4 (7.98), #9589B5 (4.62), 126 more under 1% each (lowest 4.49) | **3.88:1** |
 | `social/avatar-lilac.svg` | `#B8AECF` | #232734 (7.08) | **7.08:1** |
 | `social/linkedin-cover-1584x396.svg` | `#232734`, its gradient tile `#272B3D`–`#2A3147` under the ink | #F7F8FA (12.49), #B8AECF (6.31), #BCC9D6 (7.65) | **6.31:1** |
-| `social/linkedin-company-cover-1128x191.svg` | `#232734`, its gradient tile `#252A3A`–`#2C324A` under the ink | #F7F8FA (12.47), #B8AECF (6.30), #BCC9D6 (7.49) | **6.30:1** |
+| `social/linkedin-company-cover-1128x191.svg` | `#232734`, its gradient tile `#252A3A`–`#2C324A` under the ink | #F7F8FA (12.61), #BCC9D6 (7.49), #B8AECF (6.31) | **6.31:1** |
 | `social/x-header-1500x500.svg` | `#232734`, its gradient tile `#272C3E`–`#2A3046` under the ink | #F7F8FA (12.61), #B8AECF (6.38), #BCC9D6 (7.74) | **6.38:1** |
 | `social/facebook-cover-1640x624.svg` | `#232734`, its gradient tile `#262B3D`–`#292F43` under the ink | #F7F8FA (12.81), #B8AECF (6.48), #BCC9D6 (7.87) | **6.48:1** |
 | `email/signature-lockup.svg` | `#FFFFFF` | #2A2A32 (14.23), #6E5A99 (5.85), #232734 (14.88) | **5.85:1** |
@@ -329,6 +329,19 @@ The banners carry a gradient tile, so their inks are judged against the gradient
 beneath them (the range under the ink is in the Background column). The medallion picture's
 ring is a gradient of many inks, as in the logo folder's medallion.
 
+## Marketing backgrounds and print pieces
+
+`docs/brand/marketing/` holds carousel post backgrounds in three styles (a corner logo, a
+bottom-centre logo with a line above it, and a faded horse behind the text), story
+backgrounds, story highlight covers, avatars and banners in the extended palette, and draft
+business cards with draft print colour values. They are built by
+`scripts/build_brand_marketing.py`; `docs/brand/marketing/README.md` describes each piece,
+how style c's opacity is measured, and what is still a placeholder. CI gates
+`docs/brand/marketing/contrast.json` with the same tool and command as the kit. Tier 2 (post
+templates, sell sheets, the deck, letterhead and proposal, flyer and poster, and ads) is built by
+`scripts/build_brand_marketing_tier2.py` into `docs/brand/marketing/tier2/`, from the copy the lead
+approved in `docs/brand/marketing/copy/tier-2-copy.md`; CI gates its `contrast.json` too.
+
 ## Source
 
 Every logo file is generated from one vector master, `docs/brand/source/mark-layers.svg`, by
@@ -387,6 +400,7 @@ python scripts/build_brand_logo_set.py check-trace  # prints the match figures a
 python scripts/build_brand_logo_set.py build        # every logo file and docs/brand/contrast.json
 python scripts/build_brand_logo_set.py check-sizes  # the minimum sizes above
 python scripts/build_brand_kit.py build              # the brand kit and docs/brand/kit/contrast.json
+python scripts/build_brand_marketing.py build --png-dir <a folder outside the repo>  # docs/brand/marketing/
 ```
 
 ## Contrast

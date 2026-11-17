@@ -10,8 +10,9 @@ account id the owner-billing code already derives from the user id), where
 barn scope isolates it from everyone. From there it can:
 
 * **create a barn**: a new ``barns`` row, with the creator as its manager;
-* **ask to join a barn**: a request the barn's management approves or
-  declines. Nothing about the barn is visible until they approve.
+* **join a barn by its invitation**: founder, 15 Nov 2026 (21n): "No profile type may ask to join a barn. Invites
+  work one way and that is the originate from the barn". So nobody asks to join any more. A request made before that
+  stays as it was written: the barn may decline it and the person may withdraw it, but it can no longer be approved.
 
 Accounts that already exist are not moved.
 """
@@ -34,15 +35,16 @@ from core import transition_editor_commands as te
 COLLECTION = "barn_join_requests"
 WORKSPACE_PRIVATE = "private"
 WORKSPACE_BARN = "barn"
-# Staff roles (groom, working student, manager) come by the barn's own invite.
-# Who may ASK to join a barn (the one place this rule lives). Founder 15 Nov 2026 (21n): "only invites go from Barn ->
-# Trainer", so a trainer joins a barn only by that barn's invitation, never by asking.
-JOINABLE_ROLES = frozenset({"horse_owner", "rider", "parent"})
+# Who may ASK to join a barn (the one place this rule lives): nobody. Founder 15 Nov 2026 (21n), first for trainers
+# ("only invites go from Barn -> Trainer"), then for every role (11:20Z): "No profile type may ask to join a barn.
+# Invites work one way and that is the originate from the barn".
+JOINABLE_ROLES: frozenset = frozenset()
 # The roles 21n took off JOINABLE_ROLES. Only the WORDS below follow this set (who may ask is JOINABLE_ROLES alone):
 # a barn owner, who never could ask (20b-1 is unanswered), is not told "barns add trainers by invitation".
 INVITED_SINCE_21N = frozenset({"trainer"})
-# The words for a person who joins only by invitation, and for a barn shown an old request it can no longer approve.
-JOIN_BY_INVITATION = "Barns add trainers by invitation. Ask the barn to invite you by email."
+# The words for every account asking (refused) or reading where it stands, whatever its role (lead, 15 Nov 2026), and
+# for a barn shown an old request it can no longer approve.
+JOIN_BY_INVITATION = "This account joins a barn by the barn's own invitation. Ask the barn to invite you by email."
 APPROVE_REFUSED = "Barns add trainers by invitation. Invite this trainer by email instead."
 # Lead, 15 Nov 2026 (after review of #1479): for anyone else the words name nothing about the person's account, so the
 # barn never learns how they stand elsewhere.
@@ -166,6 +168,10 @@ async def create_own_barn(db, user: Dict[str, Any], *, name: str, facility_type:
     role = barn_scope.role_of(user)
     if role not in CREATOR_ROLES:
         raise HTTPException(403, "This kind of account joins a barn; it does not create one")
+    from core import paywall_gate
+    refusal = paywall_gate.barn_creation_refusal(user)      # the route and the editor command ask first; this is the last word
+    if refusal:
+        raise HTTPException(403, refusal)
     if _is_minor(user):
         raise HTTPException(403, "A barn is created by an adult account")
     name = (name or "").strip()
@@ -230,7 +236,7 @@ async def request_to_join(db, user: Dict[str, Any], *, barn_id: str, message: Op
     _require_private(user)
     role = barn_scope.role_of(user)
     if role not in JOINABLE_ROLES:
-        raise HTTPException(403, "This kind of account joins a barn by the barn's own invitation")
+        raise HTTPException(403, JOIN_BY_INVITATION)
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0})
     if not _is_real_barn(barn):
         raise HTTPException(404, "Barn not found")
@@ -266,15 +272,19 @@ async def my_access(db, user: Dict[str, Any]) -> Dict[str, Any]:
     role = barn_scope.role_of(user)
     barn = None if private else await db.barns.find_one({"id": user.get("barn_id")}, {"_id": 0})
     mine = [_with_approvable(r, own_request_note(r, user), user) for r in await db[COLLECTION].find({"user_id": user["id"]}, {"_id": 0, "requester_email": 0}).sort("created_at", -1).to_list(50)]
+    from core import paywall_gate
+    cannot_create = paywall_gate.barn_creation_refusal(user) if private else None
     return {
         "workspace": WORKSPACE_PRIVATE if private else WORKSPACE_BARN,
         "barn": _barn_card(barn) if barn else None,
-        "can_create_barn": private and role in CREATOR_ROLES and not _is_minor(user),
+        "can_create_barn": private and role in CREATOR_ROLES and not _is_minor(user) and not cannot_create,
+        # Why a horse owner is offered no barn to create, in the server's words (the screen shows these, never its own).
+        "cannot_create_barn_note": cannot_create["message"] if cannot_create else None,
         "can_request_to_join": private and role in JOINABLE_ROLES,
         # A person in their private workspace who may not ask: the screen says a barn must invite them.
         "joins_by_invitation": private and role not in JOINABLE_ROLES,
-        # The words for it, only for the roles 21n took off (the screen shows these, never its own).
-        "join_by_invitation_note": JOIN_BY_INVITATION if private and role in INVITED_SINCE_21N else None,
+        # The words for it, for every account on its own (the screen shows these, never its own).
+        "join_by_invitation_note": JOIN_BY_INVITATION if private and role not in JOINABLE_ROLES else None,
         "facility_types": list(FACILITY_TYPES),
         "requests": mine,
     }

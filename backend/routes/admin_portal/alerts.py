@@ -67,6 +67,10 @@ _BILLING_ADMIN_ALERT_KEYS = {
     # A plan a barn-plan move left on its buyer's own account, one kind for each reason (core/barn_plan.py).
     "barn_plan_left_barn_has_plan", "barn_plan_left_account_holds_another",
     "barn_plan_left_barn_has_store_plan", "barn_plan_left_barn_has_comp",
+    # Two Stripe-billed paid plans in force for one account (routes/subscriptions.accounts_with_two_plans_in_force).
+    "two_paid_plans_in_force",
+    # A barn's plan in force whose buyer's account is deleted (routes/subscriptions.barn_plans_whose_buyer_is_deleted).
+    "barn_plan_buyer_deleted",
 }
 
 
@@ -348,6 +352,47 @@ def register(router, ctx) -> None:
                     "count": 1,
                     "oldest_at": left.get("at"), "newest_at": left.get("at"),
                     "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
+                })
+
+        # 5g) two_paid_plans_in_force: one account with two or more Stripe-billed paid plans in force. Both bill, and
+        # the app shows one. Two Checkout sessions of one account paid within seconds still store two plans (the
+        # lead's money review of #1514, 15 Nov 2026). Read from the rows as they are, so it also lists two plans
+        # stored in the same instant and plans stored before this alert existed, and it ends by itself when one plan
+        # ends. Nothing is cancelled automatically: support decides with the customer (founder's 21g). The read is
+        # of the Stripe plans in force only, through an index (TWO_PLANS_QUERY). The drill-in opens the newest plan.
+        if (not scoped) or "two_paid_plans_in_force" in _BILLING_ADMIN_ALERT_KEYS:
+            from routes.subscriptions import accounts_with_two_plans_in_force
+            for found in await accounts_with_two_plans_in_force(db):
+                alerts.append({
+                    # The plans it covers, as the other alerts name their rows: a third plan, or another pair
+                    # later, is a new alert.
+                    "alert_ref": _alert_ref("two_paid_plans_in_force", [str(row_id) for row_id in found["row_ids"]]),
+                    "key": "two_paid_plans_in_force",
+                    "severity": "critical",
+                    "facility_id": found["account_id"], "facility_name": None,
+                    "count": found["count"],
+                    "oldest_at": found["since"], "newest_at": found["latest"],
+                    "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", found["row_ids"][-1])},
+                })
+
+        # 5h) barn_plan_buyer_deleted: a barn's paid plan in force whose recorded buyer's account is deleted. The
+        # plan stays with the barn and keeps billing the card that person entered (founder's "21g Keep Barn Plan"
+        # and "21g Alert only", 14 Nov 2026): nothing is cancelled automatically. Read from the rows as they are
+        # (lead's ruling, 15 Nov 2026), so one plan is one alert whatever events arrived, and it ends when the
+        # buyer on the row is a living account or the plan ends. Critical when the barn has no manager left:
+        # nobody there can open its billing. deleted_owner_payment above stays for a person's own plan, which is
+        # still cancelled.
+        if (not scoped) or "barn_plan_buyer_deleted" in _BILLING_ADMIN_ALERT_KEYS:
+            from routes.subscriptions import barn_plans_whose_buyer_is_deleted
+            for found in await barn_plans_whose_buyer_is_deleted(db):
+                alerts.append({
+                    "alert_ref": _alert_ref("barn_plan_buyer_deleted", [str(found["row_id"])]),
+                    "key": "barn_plan_buyer_deleted",
+                    "severity": "warning" if found["has_manager"] else "critical",
+                    "facility_id": found["account_id"], "facility_name": None,
+                    "count": 1,
+                    "oldest_at": found["since"], "newest_at": found["since"],
+                    "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", found["row_id"])},
                 })
 
         # 6) rider_health_purge_failed (NOT in billing_admin scope): a deleted account whose rider-health readings

@@ -47,4 +47,6 @@ async def invitation_source(db, user):
     from core.invitation_operations import RESPONSE_PROJECTION
     rows = await db.invites.find(query, RESPONSE_PROJECTION).sort('id', 1).to_list(10001)
     if len(rows) > 10000: raise HTTPException(409, 'The invitation review exceeds its safe bound. Ask support to review this facility.')
-    return rows
+    # C47 silent hold: the hash covers each row as its sender reads it (core/invite_holds), never a held send.
+    from core import invite_holds
+    return [invite_holds.public_invite(row) for row in rows]

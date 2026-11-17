@@ -278,6 +278,10 @@ def test_alerts_constants_at_module_scope():
         # A plan a barn-plan move left on its buyer's own account, one kind for each reason (core/barn_plan.py).
         "barn_plan_left_barn_has_plan", "barn_plan_left_account_holds_another",
         "barn_plan_left_barn_has_store_plan", "barn_plan_left_barn_has_comp",
+        # Two Stripe-billed paid plans in force for one account.
+        "two_paid_plans_in_force",
+        # A barn's plan in force whose buyer's account is deleted (21g-a).
+        "barn_plan_buyer_deleted",
     }, "billing_admin alert key scope drift"
 
 

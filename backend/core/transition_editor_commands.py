@@ -85,6 +85,8 @@ def register_barn(router,db,get_current_user,namespace):
             if action=='create' and (barn_scope_role(actual) not in bj.CREATOR_ROLES or bj._is_minor(actual)):raise HTTPException(403,'Only an eligible adult account can create a facility.')
             # Founder, 10 Nov 2026 (core/paywall_gate.py): the same refusal as /barn-access/create, here so no receipt is
             # left pending for a facility an owner with no paid plan in force cannot make.
+            # The same for a horse owner while the gate covers barn owners (lead, 15 Nov 2026): refused here, before a receipt.
+            if name=='barn_create' and action=='create' and paywall_gate.barn_creation_refusal(actual):raise HTTPException(403,paywall_gate.barn_creation_refusal(actual))
             if action=='create' and await paywall_gate.payment_required(db,actual):raise HTTPException(paywall_gate.STATUS_CODE,paywall_gate.DETAIL)
             payload={k:v for k,v in body.items() if k not in {'request_id','confirmed'}}
             if model:
@@ -93,7 +95,7 @@ def register_barn(router,db,get_current_user,namespace):
             if action=='withdraw' and not await db.barn_join_requests.find_one({'id':body.get('request_id'),'user_id':actual['id'],'status':'pending'}):raise HTTPException(404,'Pending request unavailable.')
             if name=='barn_join_review' and body.get('confirmed') is not True:raise HTTPException(422,'Confirm this current decision.')
             # 21n (lead, 15 Nov 2026): refused here, before the receipt is claimed, never inside the handler after it.
-            if name=='barn_join' and action=='request' and barn_scope_role(actual) not in bj.JOINABLE_ROLES:raise HTTPException(403,"This kind of account joins a barn by the barn's own invitation")
+            if name=='barn_join' and action=='request' and barn_scope_role(actual) not in bj.JOINABLE_ROLES:raise HTTPException(403,bj.JOIN_BY_INVITATION)
             if name=='barn_join_review' and action=='approve':
                 pending=await db.barn_join_requests.find_one({'id':context.get('subject_id'),'barn_id':user.get('barn_id'),'status':'pending'},{'_id':0,'role':1,'user_id':1})
                 asker=await db.users.find_one({'id':(pending or {}).get('user_id')},{'_id':0,'id':1,'role':1,'workspace':1}) if pending else None
@@ -117,6 +119,20 @@ def register_barn(router,db,get_current_user,namespace):
                     raise ModuleActionNotApplied({'actor_id':user['id'],'barn_id':user.get('barn_id'),'request_id':request_id,'action':action,
                                                   'subject_id':context.get('subject_id'),'target_id':(body or {}).get('target_id'),
                                                   'effect':'not_recorded'},bj.NOT_CREATED) from error
+                except HTTPException as error:
+                    # The callback asks who may create a barn twice more: the route first (routes/barn_joining.py
+                    # create_barn), then create_own_barn as its last word (core/barn_joining.py), each BEFORE any
+                    # write. The check before the claim already passed, so either refusal is the answer having changed
+                    # since. Raised as it is, it left the receipt pending for good. It is a witness that nothing was
+                    # made: the receipt is released with the refusal's own words, exactly as a creation known not to
+                    # have committed is (the lead's reviewer on #1539).
+                    from core.editor_commands import KEPT_REFUSAL_CODES, ModuleActionNotApplied
+                    detail=error.detail
+                    if not (name=='barn_create' and action=='create' and error.status_code==403
+                            and isinstance(detail,dict) and detail.get('code') in KEPT_REFUSAL_CODES):raise
+                    raise ModuleActionNotApplied({'actor_id':user['id'],'barn_id':user.get('barn_id'),'request_id':request_id,'action':action,
+                                                  'subject_id':context.get('subject_id'),'target_id':(body or {}).get('target_id'),
+                                                  'effect':'not_recorded'},detail) from error
                 if name=='barn_create':return {'id':result['barn']['id'],'role':result['role'],'status':'created'}
                 return {'id':result['id'],'status':result['status']}
             finally:CURRENT.reset(token);COMMAND_CONTEXT.reset(context_token)

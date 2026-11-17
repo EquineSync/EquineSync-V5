@@ -96,6 +96,18 @@ def deleted(client, isolated_app_database, monkeypatch):
     db.incidents.insert_one({"id": "inc_1", "barn_id": barn, "reported_by_user_id": uid, "reported_by": "Pat Preview"})
     db.audit_log.insert_one({"id": "a_1", "actor_user_id": uid, "actor_email": email, "action": "horse.updated",
                              "barn_id": barn})
+    # Founder 21m (core/provider_brought_in): how owners and barns brought this person in as a provider, and a record
+    # naming them as the one who brought another provider in.
+    db.users.update_one({"id": uid}, {"$set": {"provider_brought_in": [{"via": "ledger_share", "grant_id": "g_1",
+                                                                        "by_user_id": "owner_f", "at": "2026-11-01"}],
+                                               "invited_via_grant_id": "g_0", "invited_by_id": "owner_f"}})
+    # Another provider's own list names this person as the one who brought them in: it stays with them.
+    db.users.insert_one({"id": "provider_g", "role": "veterinarian", "account_status": "active",
+                         "provider_brought_in": [{"via": "ledger_share", "grant_id": "g_2", "by_user_id": uid}]})
+    db.provider_brought_in_records.insert_many([
+        {"_id": f"{uid}:g_1", "provider_user_id": uid, "grant_id": "g_1", "by_user_id": "owner_f", "via": "ledger_share"},
+        {"_id": "provider_g:g_2", "provider_user_id": "provider_g", "grant_id": "g_2", "by_user_id": uid,
+         "via": "ledger_share"}])
     assert client.post("/api/account/delete", headers=headers, json={"confirm": True}).status_code == 200
     return db, uid, email, calls
 
@@ -119,6 +131,14 @@ def test_removed_is_what_deletion_removes(client, deleted):
     # "Your Gmail connection, if you connected one."
     _line("removed", "Your Gmail connection")
     assert calls["gmail"] == uid
+    # "If you are a provider, the record of how owners and barns brought you in."
+    _line("removed", "If you are a provider, the record of how owners and barns brought you in")
+    assert db.provider_brought_in_records.count_documents({"provider_user_id": uid}) == 0
+    assert "provider_brought_in" not in row and "invited_via_grant_id" not in row
+    assert "invited_by_id" not in row                     # set by the share's mark, so it goes with it
+    # Where this person brought another provider in, that provider's record stays, as history of the share.
+    assert db.provider_brought_in_records.count_documents({"provider_user_id": "provider_g", "by_user_id": uid}) == 1
+    assert db.users.find_one({"id": "provider_g"})["provider_brought_in"][0]["by_user_id"] == uid
     assert not row.get("deletion_cleanup_incomplete"), "every step finished, so nothing is left to retry"
 
 
@@ -272,6 +292,23 @@ def test_a_failed_step_is_tried_again_until_it_is_done(monkeypatch):
     run_db(check)
 
 
+def test_the_sweep_finishes_a_providers_brought_in_records_by_their_own_field(monkeypatch):
+    """Founder 21m: the record of how a provider was brought in names them as provider_user_id, not owner_user_id; a
+    deleted account's rows left behind (a failed step, or a racing write) go on the next pass, and a live provider's
+    rows stay."""
+    async def check(db):
+        await db.users.insert_one({"id": "dp-pbi", "account_status": "deleted"})
+        await db.users.insert_one({"id": "dp-pbi-live", "account_status": "active"})
+        await db.provider_brought_in_records.insert_many([
+            {"_id": "dp-pbi:g1", "provider_user_id": "dp-pbi", "grant_id": "g1"},
+            {"_id": "dp-pbi-live:g2", "provider_user_id": "dp-pbi-live", "grant_id": "g2"}])
+        done = await al.finish_removals_of_deleted_accounts(db)
+        assert done["removed"] == 1 and done["failed"] == 0
+        assert await db.provider_brought_in_records.count_documents({"provider_user_id": "dp-pbi"}) == 0
+        assert await db.provider_brought_in_records.count_documents({"provider_user_id": "dp-pbi-live"}) == 1
+    run_db(check)
+
+
 def test_the_sweep_also_finishes_a_gmail_revoke(monkeypatch):
     seen = []
 
@@ -324,4 +361,108 @@ def test_a_legal_hold_stops_the_deletion_and_the_later_clean_up(monkeypatch):
         await retention.lift_legal_hold(db, hold["id"], lifted_by=support)
         await al.anonymize_and_deactivate_user(db, user, performed_by=user)
         assert await db.owner_tack_items.count_documents({"owner_user_id": "dp-held"}) == 0
+    run_db(check)
+
+
+
+def test_an_invited_by_id_from_an_invitation_stays(monkeypatch):
+    """invited_by_id with no invited_via_grant_id beside it was not set by a share's mark (founder 21m), so deletion
+    leaves it as it leaves every other field it does not name."""
+    async def quiet(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", quiet)
+
+    async def no_purge(db_, user_id, *, at):
+        return {}
+    monkeypatch.setattr("core.rider_health.purge_for_account", no_purge)
+
+    async def check(db):
+        user = await _deleted_person(db, "dp-inv")
+        await db.users.update_one({"id": "dp-inv"}, {"$set": {"invited_by_id": "manager_x"}})
+        await al.anonymize_and_deactivate_user(db, {**user, "invited_by_id": "manager_x"}, performed_by=user)
+        assert (await db.users.find_one({"id": "dp-inv"}))["invited_by_id"] == "manager_x"
+    run_db(check)
+
+
+def test_a_share_mark_that_lands_while_the_account_is_deleted_goes_too(monkeypatch):
+    """A share's mark (invited_by_id with invited_via_grant_id) written just before the tombstone, after deletion
+    began, is still removed: the removal runs after the tombstone, not from an earlier read (#1536)."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+
+    async def quiet(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", quiet)
+
+    async def no_purge(db_, user_id, *, at):
+        return {}
+    monkeypatch.setattr("core.rider_health.purge_for_account", no_purge)
+    real = AsyncIOMotorCollection.update_one
+
+    async def mark_lands_first(self, filt, update, *a, **k):
+        if self.name == "users" and (update.get("$set") or {}).get("account_status") == "deleted":
+            await real(self, {"id": filt.get("id")},
+                       {"$set": {"invited_by_id": "owner_x", "invited_via_grant_id": "hlg_race"}})
+        return await real(self, filt, update, *a, **k)
+
+    async def check(db):
+        user = await _deleted_person(db, "dp-race")
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", mark_lands_first)
+        await al.anonymize_and_deactivate_user(db, user, performed_by=user)
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", real)
+        row = await db.users.find_one({"id": "dp-race"})
+        assert row["account_status"] == "deleted"
+        assert "invited_by_id" not in row and "invited_via_grant_id" not in row
+    run_db(check)
+
+
+def test_a_failed_mark_removal_stops_nothing_else_and_the_sweep_finishes_it(monkeypatch):
+    """When removing a share's mark fails, the deletion records the provider_brought_in step as not ended and every other
+    step ends (only that step is recorded), and the hourly sweep removes the mark (independent review on #1536)."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+
+    async def quiet(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", quiet)
+
+    async def no_purge(db_, user_id, *, at):
+        return {}
+    monkeypatch.setattr("core.rider_health.purge_for_account", no_purge)
+    real = AsyncIOMotorCollection.update_many
+
+    async def mark_removal_fails(self, filt, update, *a, **k):
+        if self.name == "users" and "invited_via_grant_id" in filt:
+            raise RuntimeError("synthetic database failure")
+        return await real(self, filt, update, *a, **k)
+
+    async def check(db):
+        user = await _deleted_person(db, "dp-fail")
+        await db.users.update_one({"id": "dp-fail"}, {"$set": {"invited_by_id": "owner_x",
+                                                              "invited_via_grant_id": "hlg_fail"}})
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_many", mark_removal_fails)
+        await al.anonymize_and_deactivate_user(db, user, performed_by=user)
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_many", real)
+        row = await db.users.find_one({"id": "dp-fail"})
+        assert row["account_status"] == "deleted" and row["invited_via_grant_id"] == "hlg_fail"
+        assert row["deletion_cleanup_incomplete"] == [al.PROVIDER_BROUGHT_IN_STEP]   # every other step ended
+        assert await db.owner_tack_items.count_documents({"owner_user_id": "dp-fail"}) == 0   # another step ended
+        await al.finish_removals_of_deleted_accounts(db)
+        row = await db.users.find_one({"id": "dp-fail"})
+        assert "invited_by_id" not in row and "invited_via_grant_id" not in row
+        assert al.PROVIDER_BROUGHT_IN_STEP not in (row.get("deletion_cleanup_incomplete") or [])
+    run_db(check)
+
+
+def test_the_sweep_removes_a_share_mark_left_on_a_deleted_account(monkeypatch):
+    """A deleted account whose row still carries a share's mark, with no step recorded as not ended, is still found
+    and finished by the hourly sweep; a live account's mark and an invitation's invited_by_id stay."""
+    async def check(db):
+        await db.users.insert_many([
+            {"id": "dp-left", "account_status": "deleted", "invited_by_id": "owner_x", "invited_via_grant_id": "g1"},
+            {"id": "dp-live", "account_status": "active", "invited_by_id": "owner_y", "invited_via_grant_id": "g2"},
+            {"id": "dp-invite", "account_status": "deleted", "invited_by_id": "manager_z"}])
+        await al.finish_removals_of_deleted_accounts(db)
+        left, live, invite = [await db.users.find_one({"id": i}) for i in ("dp-left", "dp-live", "dp-invite")]
+        assert "invited_by_id" not in left and "invited_via_grant_id" not in left
+        assert live["invited_by_id"] == "owner_y" and live["invited_via_grant_id"] == "g2"
+        assert invite["invited_by_id"] == "manager_z"
     run_db(check)

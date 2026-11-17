@@ -283,7 +283,10 @@ async def other_urgent_change(db, own_plan_stays: bool, source: Dict[str, Any], 
         day = None
     return {"change_id": change.get("id"), "change_version": change.get("version"),
             "what": cir._paths_label(change.get("paths") or []), "reason": change.get("reason"), "changed_at": day,
-            "followed_by_later_change": bool(change.get("carried"))}
+            "followed_by_later_change": bool(change.get("carried")),
+            # False only in urgent_change_held's fallback: someone is held, no urgent change is found, and the change
+            # shown is the current routine one, so the screen must not call it urgent (#1469's follow-up).
+            "urgent": bool(change.get("urgent"))}
 
 
 async def own_plan_stays_now(db, barn_id: str, source_id: str, target_id: str, session=None) -> bool:
@@ -347,7 +350,9 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
         # Only while care-instruction reviews are on, and only if the plan holds anything someone carries out.
         "staff_asked_to_review": plan["record"] and care_instruction_reviews.enabled()
         and bool(await _instructions_in(db, care_instruction_reviews, source_id)),
-        # The other plan stays and its current change is urgent: the merge waits for the tick (urgent_change_read).
+        # The other plan stays and an urgent change is still in play there (urgent_change_held: the current change is
+        # urgent, or someone is held for an earlier one, carried, or with none found, the fallback): the merge waits
+        # for the tick (urgent_change_read).
         "other_urgent_change": await other_urgent_change(db, plan["dup_plan"] and plan["kept_plan"], source),
     }
     stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}

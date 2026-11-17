@@ -6,7 +6,19 @@ import { useOperationalContext, operationError } from './useOperationalRecovery'
 
 // This one command intentionally changes facility. Its actor receipt survives
 // that change; the old private input is retained without a false clear claim.
-export default function useBarnCreation({ form, setForm, enabled, onAccepted }) {
+// The codes of a create the server refused before it claimed anything (backend core/editor_commands.py: the general
+// code, and the two barn-creation refusals that keep their own, KEPT_REFUSAL_CODES). Nothing was made, so the attempt is
+// let go: held as pending, the form would stay disabled and the next press would check a receipt that does not exist.
+// The server asks the same question again after the claim (the route, then core/barn_joining.create_own_barn), each
+// time before any write. If the answer changed, it releases the receipt it claimed and answers with that receipt, not
+// an error: `released` below lets the attempt go, with the refusal's words.
+const REFUSED_BEFORE_CLAIM=new Set(['editor_command_rejected','horse_owner_cannot_create_barn','trainer_cannot_create_barn']);
+// Of those, the two that say this KIND of account cannot create a barn. The form was offered from an answer that is
+// no longer true, so the page is told (onRefused) and can read again what the account may do. The general code is
+// about the form, not the account, so the page is not told. The page is also told of every creation the server
+// RELEASED (below): the refusal after a claim arrives that way, and a re-read is harmless for the other kind.
+const ACCOUNT_CANNOT_CREATE=new Set(['horse_owner_cannot_create_barn','trainer_cannot_create_barn']);
+export default function useBarnCreation({ form, setForm, enabled, onAccepted, onRefused }) {
   const [baseVersion,setBaseVersion]=useState('');
   const [pending,setPending]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const gate=useRef(false);const baseline=useRef(JSON.stringify(form));
@@ -39,6 +51,7 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted }) 
       loads.current++;
       setPending(null);setBaseVersion('');
       setNotice(receipt.message||'Your barn was not created, and nothing was saved. Please try again.');
+      await onRefused?.();      // the page reads again what the account may do
       return false;
     }
     if(receipt?.adapter!=='care_editor_barn_create'||receipt?.action!=='create'||receipt?.request_id!==attempt.request_id||receipt?.state!=='completed'||!receipt.result?.id)throw new Error('The creation outcome is still awaiting confirmation.');
@@ -56,7 +69,7 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted }) 
     try{await recovery.preserve(value(attempt));if(!current())return false;setPending(attempt);
       const response=await api.post('/editor-commands/care_editor_barn_create/create',{request_id:attempt.request_id,base_version:baseVersion,context:{subject_id:scope.user.id,record_id:null,source_version:'everyday-editor:v1'},data:{name:form.name.trim(),facility_type:form.kind,timezone:browserZone()}},scope.requestConfig);
       return await finish(response.data,attempt,current);
-    }catch(e){if(current()){if(e?.response?.data?.detail?.code==='editor_command_rejected'){await recovery.preserve(value(null));if(current())setPending(null);}setError(operationError(e));}return false;}finally{gate.current=false;if(current())setBusy(false);}
+    }catch(e){if(current()){if(REFUSED_BEFORE_CLAIM.has(e?.response?.data?.detail?.code)){await recovery.preserve(value(null));if(current())setPending(null);}setError(operationError(e));if(ACCOUNT_CANNOT_CREATE.has(e?.response?.data?.detail?.code))await onRefused?.();}return false;}finally{gate.current=false;if(current())setBusy(false);}
   };
   return {...scope,recovery,busy,pending,error:error||notice,execute,check,reviewSource:loadSource,disabled:scope.locked||busy||!!pending||!recovery.ready||!baseVersion};
 }

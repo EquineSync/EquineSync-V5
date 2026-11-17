@@ -41,7 +41,7 @@ from pymongo.errors import DuplicateKeyError
 from core import audit
 from core import connect_webhook_ledger as ledger
 from core import provider_kyc as kyc
-from core import barn_clock, billing_access, rider_access
+from core import barn_clock, billing_access, package_terms, rider_access
 from core import provider_payouts as payouts
 from core import platform_service_fee as psf
 from core import privileged_session
@@ -258,6 +258,9 @@ class PurchaseIn(BaseModel):
     # state token it was issued; an adult rider needs neither.
     guardian_guard_scope_reference: Optional[str] = None
     guardian_state_token: Optional[str] = None
+    # FF-14-R006 (CodeRabbit, 16 Nov 2026): the expiry terms the shop showed for this package, or none. A purchase
+    # keeps expiring terms only if the buyer was shown them (core/package_terms.seen_matches).
+    credit_expiry_seen: Optional[Dict[str, Any]] = None
 
 
 class RefundDueCreditIn(BaseModel):
@@ -461,11 +464,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/trainer/packages/terms-options")
     async def package_terms_options(user=Depends(get_current_user)):
-        """What the package form may offer (FF-14-R006): expiring credits only while the
-        TRAINING_FEATURES switch allows them, so the form never offers terms the API refuses."""
+        """What the package form may offer (FF-14-R006): expiring credits only while
+        TRAINING_FEATURES names packages and credit_expiry, so the form never offers terms the API refuses."""
         _require_trainer(user)
-        from core import package_terms, training_features
-        return {"credit_expiry": {"available": training_features.enabled(training_features.PACKAGES),
+        return {"credit_expiry": {"available": package_terms.expiry_on(),
                                   "max_days": package_terms.MAX_DAYS, "at_expiry": list(package_terms.AT_EXPIRY),
                                   "refund_forms": list(package_terms.REFUND_FORMS)}}
 
@@ -475,7 +477,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.trainer_packages.find(
             {"trainer_user_id": user["id"]}, {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=200)
-        return [with_pricing(r) for r in rows]
+        return [package_terms.shown_package(with_pricing(r)) for r in rows]
 
     # ---- who a buyer may buy for (F-25-6, 2 Oct 2026) ----
     # Barn management buys for any rider in the barn (a family paying at the
@@ -503,7 +505,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.trainer_packages.find(
             barn_filter(user, {"active": True}), {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=200)
-        return [with_pricing(r) for r in rows]
+        return [package_terms.shown_package(with_pricing(r)) for r in rows]
 
     @router.get("/trainer/package-purchases")
     async def list_purchases_for_trainer(user=Depends(get_current_user)):
@@ -512,7 +514,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"trainer_user_id": user["id"]}, {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=500)
         from core.billing_projection import project_package_purchase
-        return [{**row, "financial_projection": project_package_purchase(row)} for row in rows]
+        return [{**package_terms.shown_purchase(row), "financial_projection": project_package_purchase(row)} for row in rows]
 
     @router.get("/trainer-package-purchases")
     async def list_own_purchases(user=Depends(get_current_user)):
@@ -524,7 +526,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core.billing_projection import project_package_purchase
         # A package's expiry is a cutoff against lesson times, so a family reads it on the barn's clock.
         zone = getattr(await barn_clock.barn_zone(db, resolve_barn_id(user)), "key", None)
-        return [{**row, "financial_projection": project_package_purchase(row), "barn_timezone": zone} for row in rows]
+        return [{**package_terms.shown_purchase(row), "financial_projection": project_package_purchase(row),
+                 "barn_timezone": zone} for row in rows]
 
     # ---------------- Guardian/minor payment guard ----------------
     # Faithful copy of routes/billing.py's subject-resolution + gate closures,
@@ -855,7 +858,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             _db=db,
         )
         row = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
-        return {"purchase": _safe_row(row or {}), "refund": entry, "disclosure": disclosure}
+        return {"purchase": package_terms.shown_purchase(_safe_row(row or {})), "refund": entry, "disclosure": disclosure}
 
     # ---------------- account credit (FF-14-R006, FINANCE_FEATURES=account_credit) ----------------
 
@@ -1026,6 +1029,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # outside their own family.
         if not rider or rider.get("id") not in {r.get("id") for r in await _buyable_riders(user)}:
             raise HTTPException(404, "Rider not found")
+        # FF-14-R006: the expiry terms this purchase would keep, and whether the buyer was shown them. A shop loaded
+        # while credit expiry was off showed none; if it has come on since, refuse before any write or Stripe call.
+        kept_terms = package_terms.snapshot(package.get("credit_expiry"))
+        if not package_terms.seen_matches(kept_terms, body.credit_expiry_seen):
+            raise HTTPException(409, "This package's terms changed since you opened it. Review them, then choose Buy "
+                                     "again. Nothing was charged.")
 
         # Guard BEFORE any Stripe call or any write: a blocked purchase must
         # leave no Checkout Session and no pending purchase row behind.
@@ -1087,8 +1096,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "settlement_status": "awaiting_authorization" if body.payment_rail == RAIL_BANK_TRANSFER else None,
             "lesson_credits_total": package["lesson_credits"],
             "lesson_credits_remaining": 0,
-            # The expiry terms the buyer was shown, kept as they were (FF-14-R006).
-            **({"credit_expiry": package["credit_expiry"]} if package.get("credit_expiry") else {}),
+            # The expiry terms the buyer was shown, kept as they were (FF-14-R006); none while credit expiry is
+            # off, so a purchase made then never expires (core/package_terms.snapshot).
+            **({"credit_expiry": kept_terms} if kept_terms else {}),
             "status": "pending",
             "created_at": _iso(now),
             "guardian_guard_scope_reference": gate.get("scope_reference"),
@@ -1295,10 +1305,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "activated_at": ts,
             "stripe_payment_intent_id": obj.get("payment_intent") or purchase.get("stripe_payment_intent_id"),
         }
-        if purchase.get("credit_expiry"):
-            # FF-14-R006: credits expire a set time after they are first issued; a
-            # replayed activation keeps the first expiry.
-            from core import package_terms
+        if package_terms.expiring(purchase):
+            # FF-14-R006: credits expire a set time after they are first issued; a replayed
+            # activation keeps the first expiry. Read from the purchase's terms, not the switch:
+            # a purchase made while expiry was on keeps its date even if it is paid after.
             try:
                 update["credit_expires_at"] = purchase.get("credit_expires_at") or package_terms.expires_at(
                     purchase["credit_expiry"], purchase.get("activated_at") or ts)
@@ -1447,7 +1457,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         row = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
         return {"applied": applied, "session_payment_status": payment_status, "intent_status": intent_status,
-                "purchase": _safe_row(row or {})}
+                "purchase": package_terms.shown_purchase(_safe_row(row or {}))}
 
     @router.post("/webhook/stripe-trainer-packages")
     async def trainer_packages_webhook(request: Request):

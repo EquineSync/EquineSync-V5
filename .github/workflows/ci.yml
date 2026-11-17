@@ -428,12 +428,14 @@ jobs:
         run: python -m unittest discover -s scripts/tests -p 'test_brand_*.py' -v
 
       # Every committed logo SVG on every background it is meant for must reach 3:1, and so
-      # must every brand kit file with a logo on it (docs/brand/kit/).
+      # must every brand kit and marketing file with a logo on it (docs/brand/kit/, docs/brand/marketing/ and its tier2/).
       - name: Measure the logo files' contrast
         working-directory: .
         run: |
           python scripts/brand_logo_contrast.py file --manifest docs/brand/contrast.json
           python scripts/brand_logo_contrast.py file --manifest docs/brand/kit/contrast.json
+          python scripts/brand_logo_contrast.py file --manifest docs/brand/marketing/contrast.json
+          python scripts/brand_logo_contrast.py file --manifest docs/brand/marketing/tier2/contrast.json
 
       - name: Verify rendered logo naming and capitalization
         run: CI=true npm test -- --watchAll=false --ci --runInBand --runTestsByPath src/components/Logo.test.jsx

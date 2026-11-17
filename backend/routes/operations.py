@@ -1705,6 +1705,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             outcome="success",status_code=200,metadata={"reason":(body.reason or "")[:500] or None,**restore})
         return clean(result)
 
+    # Founder, 15 Nov 2026: calendar import, step C1 (core/calendar_import): what each event of a calendar file would
+    # become. Writes nothing. 404 unless TRAINING_FEATURES names calendar_import.
+    @router.post("/calendar-import/preview")
+    async def calendar_import_preview(body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        from core import calendar_import
+        if not calendar_import.enabled():
+            raise HTTPException(404, "Not found")
+        if not isinstance(body, dict):
+            raise HTTPException(422, "Send the calendar file's text as ics.")
+        return await calendar_import.preview(db, user, body.get("ics"), trainer_user_id=body.get("trainer_user_id"))
+
     @router.get("/training/loggable-horses", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def loggable_training_horses(date: Optional[str] = None, user=Depends(get_current_user)):
         """Founder 19d: the horses the caller may log a session on for ``date`` (the barn's today when not given).
