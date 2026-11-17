@@ -36,6 +36,36 @@ def owners_to_copy(target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, 
     return {f: source[f] for f in OWNER_FIELDS + OWNER_LIST_FIELDS if source.get(f)}
 
 
+STAMP_FIELDS = ("ownership_transfer_last_id", "ownership_transfer_last_at")
+
+
+def _stamp_moment(value: Any):
+    from datetime import datetime, timezone
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def stamp_to_carry(target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, Any]:
+    """F5a-1 (the lead, 17 Nov 2026): the merged profile's ownership stamp, when it is newer than the kept horse's.
+
+    Rows dated before a sale must not reach the new owner through a merge, so the kept horse takes the later of the two
+    stamps (core/ownership_period reads it). The kept horse's own stamp stands when it is as new or newer, or when it
+    names a change with no readable date (already fenced: fail closed). A merged profile with no stamp carries nothing.
+    The cost, fail closed: fenced-kind rows on the kept profile from before the merged profile's sale are fenced too."""
+    if not source.get("ownership_transfer_last_id") and not source.get("ownership_transfer_last_at"):
+        return {}
+    carry = {f: source[f] for f in STAMP_FIELDS if source.get(f)}
+    if not target.get("ownership_transfer_last_id") and not target.get("ownership_transfer_last_at"):
+        return carry
+    kept_at, merged_at = _stamp_moment(target.get("ownership_transfer_last_at")), _stamp_moment(source.get("ownership_transfer_last_at"))
+    if kept_at is None or merged_at is None or merged_at <= kept_at:
+        return {}
+    return carry
+
+
 async def _owner_people(db, horse: Dict[str, Any]) -> Set[str]:
     """Who the owner fields mean: an owner record counts as the people linked to it, so one person entered once as a record
     and once by their account is one owner. A record with nobody linked yet stands for itself."""
