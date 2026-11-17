@@ -78,10 +78,11 @@ def test_a_due_occurrence_paired_with_a_finished_kept_one_still_ends(client, iso
     assert db.tasks.find_one({"id": "d_due"})["status"] == "cancelled"
 
 
-def test_a_touched_occurrence_whose_slot_the_kept_template_fills_ends_and_its_person_carries_over(client, isolated_app_database):
+def test_a_touched_occurrence_whose_slot_the_kept_template_fills_ends_and_nothing_is_carried(client, isolated_app_database):
     """The lead's review of #1567 (care safety): a reassigned occurrence keeps its time, so moving it would put two of
-    the same task at one time (a dose given twice). Where the kept template already has that slot, the merged one ends
-    and its assignee is carried onto the kept occurrence, as a template edit's re-make carries a reassignment."""
+    the same task at one time (a dose given twice). Where the kept template already has that slot, the merged one ends.
+    Its person is not carried (the lead's round-2 ruling): the kept occurrence keeps its own, and the journal and the
+    owners' notice say a reassignment was not carried, so someone checks the kept task's person."""
     db = isolated_app_database
     _seed(db)
     _pair(db)
@@ -94,9 +95,11 @@ def test_a_touched_occurrence_whose_slot_the_kept_template_fills_ends_and_its_pe
     ended = db.tasks.find_one({"id": "d_due"})
     assert (ended["status"], ended["cancel_reason"], ended["linked_horse_ids"]) == ("cancelled", "merged_duplicate", ["h_dup"])
     kept = db.tasks.find_one({"id": "k_due"})
-    assert (kept["status"], kept["assignee_user_id"]) == ("scheduled", "k21_groom")
+    assert (kept["status"], kept["assignee_user_id"]) == ("scheduled", None)   # its own person, untouched
     entry = next(e for e in db.horse_merge_move_items.find({"state": "ended", "collection": "tasks"}))
-    assert entry["carried"] == {"task_id": "k_due", "assignee_user_id": {"before": None, "after": "k21_groom"}}
+    assert "carried" not in entry and entry["reassignment_not_carried"] is True
+    notice = db.notifications.find_one({"event_type": "horse_merge.completed"})
+    assert "check who the kept task is assigned to" in notice["summary"]
 
 
 def test_a_touched_occurrence_whose_kept_slot_is_done_ends_with_nothing_carried(client, isolated_app_database):
@@ -114,7 +117,7 @@ def test_a_touched_occurrence_whose_kept_slot_is_done_ends_with_nothing_carried(
     kept = db.tasks.find_one({"id": "k_done"})
     assert (kept["status"], kept.get("assignee_user_id")) == ("completed", None)
     entry = next(e for e in db.horse_merge_move_items.find({"state": "ended", "collection": "tasks"}))
-    assert "carried" not in entry
+    assert "carried" not in entry and entry["reassignment_not_carried"] is True
 
 
 def test_a_moved_on_its_own_future_occurrence_whose_slot_the_kept_template_fills_ends(client, isolated_app_database):
@@ -468,8 +471,9 @@ def test_the_preview_says_a_touched_occurrence_on_a_kept_slot_ends(client, isola
     slot = _soon(3)
     db.tasks.insert_many([_task("k_slot", "h_main", slot, template_id="kept"),
                           _task("d_slot", "h_dup", slot, template_id="dup", last_reassignment={"id": "re_5"})])
-    whys = [item.get("why") for item in _preview(client)["same_work"]["check"]]
-    assert "touched_slot_kept" in whys and "touched" not in whys
+    items = _preview(client)["same_work"]["check"]
+    assert [i.get("why") for i in items] == ["touched_slot_kept"]
+    assert items[0]["person_not_carried"] is True   # a reassignment on the merged profile: check the kept task's person
 
 
 def test_an_undated_merged_stamp_is_carried_fail_closed():
@@ -589,3 +593,53 @@ def test_the_merge_fence_marker_follows_a_chained_merge():
     assert merge_fence_marker({}, marked_b) == {"ownership_fence_from_merge": True}
     assert merge_fence_marker({"ownership_transfer_last_id": "t_b", "ownership_transfer_last_at": KEPT_AT},
                               {"ownership_transfer_last_id": "t_b", "ownership_transfer_last_at": KEPT_AT}) == {}
+
+
+
+# -- the lead's review of #1567, round 2 -----------------------------------------------------------------------------
+
+def test_a_retry_of_a_refused_dose_moves_rather_than_ending_against_the_refused_slot(client, isolated_app_database):
+    """Blocking (round 2): the kept horse's 07:00 dose was refused (skipped); on the merged profile someone moved the
+    same dose to 19:00 to retry. A refused slot was never given, so it doesn't fill the slot: the retry moves, and the
+    dose can still be given that day."""
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    slot = _soon(-1)
+    from test_merge_same_work import _iso
+    db.tasks.insert_many([
+        _task("k_refused", "h_main", slot, template_id="kept", status="skipped"),
+        _task("d_retry", "h_dup", slot + timedelta(hours=12), template_id="dup", occurrence_exception=True,
+              occurrence_key=_iso(slot))])
+    assert _merged(client)["state"] == "completed"
+    retry = db.tasks.find_one({"id": "d_retry"})
+    assert (retry["status"], retry["linked_horse_ids"]) == ("scheduled", ["h_main"])
+
+
+def test_an_untouched_due_copy_beside_a_refused_kept_slot_moves(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    due = _soon(-1)
+    db.tasks.insert_many([_task("k_refused", "h_main", due, template_id="kept", status="skipped"),
+                          _task("d_due", "h_dup", due, template_id="dup")])
+    assert _merged(client)["state"] == "completed"
+    moved = db.tasks.find_one({"id": "d_due"})
+    assert (moved["status"], moved["linked_horse_ids"]) == ("scheduled", ["h_main"])
+
+
+def test_a_kept_occurrence_moved_from_its_slot_is_paired_by_its_series_place(client, isolated_app_database):
+    """CodeRabbit on #1567 (round 2): the kept occurrence was moved 10:00 -> 08:00 (key 10:00). A merged copy at the
+    08:00 slot is a different slot, so it moves; the kept one stands for 10:00."""
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    ten = _soon(-1, hour=10)
+    eight = ten - timedelta(hours=2)
+    from test_merge_same_work import _iso
+    db.tasks.insert_many([
+        _task("k_moved", "h_main", eight, template_id="kept", occurrence_exception=True, occurrence_key=_iso(ten)),
+        _task("d_eight", "h_dup", eight, template_id="dup")])
+    assert _merged(client)["state"] == "completed"
+    moved = db.tasks.find_one({"id": "d_eight"})
+    assert (moved["status"], moved["linked_horse_ids"]) == ("scheduled", ["h_main"])
