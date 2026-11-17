@@ -100,35 +100,42 @@ async def _earlier_owners(db, transfer_id: Any) -> Optional[Set[str]]:
     return None
 
 
-async def _ownership_began(db, horse_id: str, judged: FrozenSet[str], stamp: str) -> Optional[str]:
-    """For a reader on the last change's list: the newest recorded change of hands whose list does not name them,
-    which is where their ownership began, or None when every recorded list names them. An earlier sale they were no
-    part of stays fenced (independent review of #1551). Fail closed to the last change if the history cannot be read
-    or a change in it is undated."""
+async def _history(db, horse_id: str, stamp: str) -> Optional[List[Tuple[datetime, Optional[Set[str]]]]]:
+    """The horse's recorded changes of hands up to the last one, newest first, each with its recorded before-list;
+    or None when the history cannot be used: the last change's date is unreadable, a change is undated, there are
+    more than HISTORY_CAP of them, or the read fails. None means fail closed to the last change."""
     try:
         limit = _instant(stamp)
+        if limit is None:
+            return None
         changes, read = [], 0
         for collection, status, at_field in HISTORY:
             fields = {"_id": 0, "id": 1, at_field: 1, "from_owner_people": 1, "from_owner_user_id": 1}
             rows = await db[collection].find({"horse_id": horse_id, "status": status}, fields).to_list(HISTORY_CAP + 1)
             read += len(rows)
             if read > HISTORY_CAP:
-                return stamp
+                return None
             for row in rows:
                 at = _instant(row.get(at_field))
                 if at is None:
-                    return stamp
-                if limit is None or at <= limit:
-                    changes.append((at, row))
-        for at, row in sorted(changes, key=lambda change: change[0], reverse=True):
-            before = _before_list(row)
-            if before is not None and judged & before:
-                continue   # an owner before this change too
-            return at.isoformat()
-        return None
+                    return None
+                if at <= limit:
+                    changes.append((at, _before_list(row)))
+        return sorted(changes, key=lambda change: change[0], reverse=True)
     except Exception:  # noqa: BLE001 - fail closed to the last change of hands
         logger.exception("transfer history unreadable for horse %s", horse_id)
-        return stamp
+        return None
+
+
+def _ownership_began(history: List[Tuple[datetime, Optional[Set[str]]]], who: str) -> Optional[str]:
+    """For one identity: the newest recorded change whose list does not name them, which is where their ownership
+    began, or None when every recorded list names them. Each identity walks alone, so one cannot carry another past
+    a change it was no part of (CodeRabbit on #1551)."""
+    for at, before in history:
+        if before is not None and who in before:
+            continue   # an owner before this change too
+        return at.isoformat()
+    return None
 
 
 OWNER_FIELDS = ("owner_id", "primary_owner_id", "secondary_owner_ids", "owner_user_id", "owner_user_ids")
@@ -175,10 +182,15 @@ async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[
                 cut = EVERY_ROW if horse.get("ownership_transfer_last_id") else None
             else:
                 earlier = await _earlier_owners(db, horse.get("ownership_transfer_last_id"))
-                if earlier is not None and judged & earlier:
-                    cut = await _ownership_began(db, key[0], judged, str(stamp))
+                continuing = sorted(judged & earlier) if earlier is not None else []
+                history = await _history(db, key[0], str(stamp)) if continuing else None
+                if history is None:
+                    cut = str(stamp)   # nobody continued through the last change, or the history cannot be used
                 else:
-                    cut = str(stamp)
+                    # Judged as any of these identities (a guardian's wards), the reader reads what at least one of
+                    # them may read on their own: the earliest start among them, or none if one owned it throughout.
+                    starts = [_ownership_began(history, who) for who in continuing]
+                    cut = None if None in starts else min(starts, key=lambda at: _instant(at))
     except Exception:  # noqa: BLE001 - fail closed (lead, 16 Nov): an unreadable record hides, never shows
         logger.exception("ownership period unreadable for horse %s", key[0])
         cut = EVERY_ROW
