@@ -265,3 +265,26 @@ def test_with_no_stamp_on_either_nothing_is_written(client, isolated_app_databas
     _seed(db)
     assert _merged(client)["state"] == "completed"
     assert "ownership_transfer_last_id" not in db.horses.find_one({"id": "h_main"})
+
+
+def test_a_due_occurrence_whose_kept_slot_was_cancelled_moves(client, isolated_app_database):
+    """The kept template's occurrence at that slot was cancelled: the kept horse no longer has that work, so the merged
+    copy is not a double. It moves as open work (the hlc-mutate-mfu F5 survivor)."""
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    due = _soon(-1)
+    db.tasks.insert_many([
+        _task("k_cancelled", "h_main", due, template_id="kept", status="cancelled"),
+        _task("d_due", "h_dup", due, template_id="dup")])
+    assert _merged(client)["state"] == "completed"
+    moved = db.tasks.find_one({"id": "d_due"})
+    assert (moved["status"], moved["linked_horse_ids"]) == ("scheduled", ["h_main"])
+
+
+def test_a_dated_stamp_with_no_transfer_id_carries_both_fields():
+    """Delta review: the two stamp fields move together, so the kept horse never pairs a new date with an old id."""
+    from core.horse_owner_needed import stamp_to_carry
+    kept = {"ownership_transfer_last_id": "t_old", "ownership_transfer_last_at": "2026-09-01T00:00:00+00:00"}
+    merged = {"ownership_transfer_last_at": SALE_AT}
+    assert stamp_to_carry(kept, merged) == {"ownership_transfer_last_id": None, "ownership_transfer_last_at": SALE_AT}
