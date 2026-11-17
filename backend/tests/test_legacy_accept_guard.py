@@ -169,3 +169,26 @@ def test_accepting_again_after_a_late_landing_is_refused(client, isolated_app_da
                         json={"request_id": f"guard-again-{row['id']}"[:60]})
     assert again.status_code == 409, again.text
     assert db.horse_transfer_archives.count_documents({"transfer_id": row["id"]}) == 1
+
+
+def test_an_unknown_commit_whose_check_also_fails_stays_unknown(client, isolated_app_database, monkeypatch):
+    """As #1554: a failing follow-up read is still unknown, with the transfer id, not a server error."""
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    _commit_outcome_unknown(monkeypatch, committed=False)
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import AutoReconnect
+    real_find = AsyncIOMotorCollection.find_one
+
+    async def unreachable(self, query=None, *args, **kwargs):
+        if self.name == "horse_transfer_requests" and isinstance(query, dict) and query.get("status") == "accepted":
+            raise AutoReconnect("primary stepped down")
+        return await real_find(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", unreachable)
+    unsure = _accept(client, row["id"])
+    assert unsure.status_code == 409, unsure.text
+    assert unsure.json()["detail"]["code"] == "horse_transfer_outcome_unknown"
+    assert unsure.json()["detail"]["transfer_id"] == row["id"]

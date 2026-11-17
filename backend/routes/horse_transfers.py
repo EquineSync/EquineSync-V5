@@ -804,8 +804,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             # Accepted, it landed and the rest of the acceptance runs. Not yet is no proof it failed (a commit not yet
             # majority-acknowledged can land after this read), so the answer stays unknown. Accepting again is safe:
             # if this one lands, the request is no longer open and the claim above refuses the second.
-            landed = await db[TRANSFER_REQUEST_COLLECTION].with_options(read_concern=ReadConcern("majority")).find_one(
-                {"id": transfer_id, "status": "accepted", "archive_id": accepted_row["$set"]["archive_id"]}, {"_id": 1})
+            try:
+                landed = await db[TRANSFER_REQUEST_COLLECTION].with_options(read_concern=ReadConcern("majority")).find_one(
+                    {"id": transfer_id, "status": "accepted", "archive_id": accepted_row["$set"]["archive_id"]}, {"_id": 1})
+            except PyMongoError:   # the same failover can fail this read too: still unknown, never a 500
+                landed = None
             if not landed:
                 import logging
                 logging.getLogger(__name__).error(
