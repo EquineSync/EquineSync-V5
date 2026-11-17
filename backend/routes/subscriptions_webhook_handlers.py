@@ -793,7 +793,18 @@ async def _point_back_at_recovered_plan(db, stripe_subscription_id: Optional[str
         {"id": row["barn_id"], "subscription_id": None, "last_inactive_subscription_id": stripe_subscription_id},
         {"$set": {"subscription_id": stripe_subscription_id, "subscription_updated_at": _now_iso(), **limits},
          "$unset": {"last_inactive_subscription_id": ""}})
-    return bool(getattr(written, "modified_count", 0))
+    if not getattr(written, "modified_count", 0):
+        return False
+    # Events for one plan are not processed one at a time: the plan's end can land after the status was read above
+    # and before that write. The update and the deleted handlers store the plan's status first and let the account
+    # go after, so the plan is read again here, after the write: if it is no longer in force the account is let go
+    # again (a compare-and-set on the pointer just written). An end those handlers store after this read lets the
+    # account go itself (CodeRabbit on #1566).
+    again = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0, "status": 1})
+    if ((again or {}).get("status") or "").strip().lower() not in _PAYING:
+        await _mirror_inactive_subscription_to_barn(db, barn_id=row["barn_id"], stripe_subscription_id=stripe_subscription_id)
+        return False
+    return True
 
 
 def _safe_stripe_retrieve(retriever_fn):
