@@ -659,8 +659,8 @@ def register_lifecycle(app, *, send_nudges):
             asyncio.create_task(_break_glass_loop())
 
         # FF-14-R006: expired lesson package credits are forfeit or held as refund due,
-        # per each purchase's terms (Finance's apply_expiry); a no-op unless
-        # TRAINING_FEATURES names packages.
+        # per each purchase's terms (Finance's apply_expiry), only while TRAINING_FEATURES
+        # names packages and credit_expiry; with packages alone it only resends owed notices.
         async def _package_credit_expiry_loop():
             await asyncio.sleep(10 * 60)
             while True:
