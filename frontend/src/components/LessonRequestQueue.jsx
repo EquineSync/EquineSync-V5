@@ -93,6 +93,8 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
     if ((draft(row.id).focus || "").trim()) lesson.focus = draft(row.id).focus.trim();
     return send(`approve:${row.id}`, { decision: "approve", lesson }, row, "Booked. It's on the schedule.");
   };
+  // FF-15-R008 A2a: a family's move moves the same lesson, which keeps its own horse and focus, so nothing more is sent.
+  const approveMove = (row) => send(`approve:${row.id}`, { decision: "approve" }, row, "Moved. The lesson is at the new time.");
   const decline = (row) => send(`decline:${row.id}`, { decision: "decline", reason: (draft(row.id).reason || "").trim() }, row, "Declined.");
 
   if (locked || hidden) return null;
@@ -105,11 +107,15 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
         : rows.length === 0 ? <p>No requests are waiting.</p>
           : <ul className="space-y-3">
             {rows.map((row) => <li key={row.id} className="border border-equine-hairline rounded-xl p-4" data-testid={`lesson-request-${row.id}`}>
+              {row.kind === "reschedule" && <p>Move {riderName(row.rider_id)}'s lesson from {when(row.moving_from)} to:</p>}
               <p className="font-medium">{when(row.start_time)}</p>
               <p>{riderName(row.rider_id)} · {row.duration_min} minutes{row.trainer_name ? ` with ${row.trainer_name}` : ""}</p>
               {row.kind === "extra" && <p className="text-sm text-equine-inkMuted">An extra lesson, outside a published time.</p>}
               {row.outside_limits && <p className="text-sm text-equine-inkMuted">This is outside the usual booking window, so it's yours to decide.</p>}
               {row.note && <p className="text-sm mt-1">“{row.note}”</p>}
+              {row.kind === "reschedule"
+                ? <button className="btn-primary mt-3" type="button" disabled={busy} onClick={() => approveMove(row)}>Approve the move</button>
+                : <>
               <div className="mt-3 grid gap-2 sm:grid-cols-2">
                 <label className="block">
                   <span className="text-sm text-equine-inkMuted">Horse</span>
@@ -125,6 +131,7 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
                 </label>
               </div>
               <button className="btn-primary mt-3" type="button" disabled={busy} onClick={() => approve(row)}>Approve and book</button>
+              </>}
               <label className="block mt-4">
                 <span className="text-sm text-equine-inkMuted">Reason, if you decline (the family sees it)</span>
                 <textarea className="block mt-1 w-full" rows={2} maxLength={500} value={draft(row.id).reason || ""} onChange={(event) => edit(row.id, { reason: event.target.value })} />

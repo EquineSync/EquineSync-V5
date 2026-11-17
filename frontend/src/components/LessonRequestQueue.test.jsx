@@ -190,6 +190,23 @@ test("a refusal is in the readable colour, not amber", async () => {
   expect(alert).not.toHaveClass("text-equine-amber");
 });
 
+test("a move request names the lesson's time it moves from, and approving moves it with no lesson details (FF-15-R008 A2a)", async () => {
+  waiting = [{ ...row, kind: "reschedule", move_lesson_id: "l1", lesson_start_time: "2026-11-08T15:00:00", moving_from: "2026-11-08T15:00:00-07:00" }];
+  api.post.mockResolvedValue({ data: {} });
+  const onBooked = await showQueue();
+  const item = await screen.findByTestId("lesson-request-q1");
+  expect(item).toHaveTextContent(`Move Ada's lesson from ${barnTime("2026-11-08T15:00:00-07:00", undefined, REQUEST_TIME)} to:`);
+  expect(within(item).queryByLabelText("Horse")).not.toBeInTheDocument();  // the lesson keeps its own horse and focus
+  expect(within(item).queryByLabelText("Focus (optional)")).not.toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "Approve and book" })).not.toBeInTheDocument();
+  waiting = [];
+  await userEvent.click(within(item).getByRole("button", { name: "Approve the move" }));
+  await waitFor(() => expect(onBooked).toHaveBeenCalledTimes(1));
+  const [, body] = api.post.mock.calls[0];
+  expect(body).toEqual({ request_id: expect.any(String), version: 3, decision: "approve" });
+  expect(await screen.findByRole("status")).toHaveTextContent("Moved. The lesson is at the new time.");
+});
+
 test("the time names its zone, wherever the screen is", async () => {
   await showQueue();
   const item = await screen.findByTestId("lesson-request-q1");

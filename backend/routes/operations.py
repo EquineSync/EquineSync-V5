@@ -1558,10 +1558,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     from core import lesson_substitution_guard
     lesson_substitution_guard.attach(router, _substitution_plan, _reschedule_in_scope)
 
-    async def _move_lesson(scope, existing, *, start_time, duration_min, reason, user, request, provenance=None):
+    async def _move_lesson(scope, existing, *, start_time, duration_min, reason, user, request, provenance=None, also=None):
         """The one lesson move: compare-and-set on the lesson as read, the time kept in
         reschedule_history, the lesson event and the audit row. ``provenance`` (the
-        AI-proposed, trainer-applied path, FF-38-R007) is recorded on all three."""
+        AI-proposed, trainer-applied path, FF-38-R007) is recorded on all three. ``also(session)``
+        (an approved family move request, FF-15-R008 A2a) commits in the move's own transaction."""
         lesson_id = existing["id"]
         now = _iso(_now_utc())
         entry = {
@@ -1602,6 +1603,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}), session=session)
             if changed.matched_count != 1:
                 raise HTTPException(409, "This session changed. Review the current record before another action.")
+            if also is not None:
+                await also(session)
 
         await _lesson_transaction(user, subjects, apply,
                                   unconfirmed="Move not confirmed. Refresh the lesson before trying again.")
@@ -1617,6 +1620,41 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                       **({"basis": provenance.get("basis")} if provenance else {})},
         )
         return clean(await db.lessons.find_one(scope, {"_id": 0}))
+
+    async def _move_on_request(lesson_id, seen, start_time, duration_min, reason, request, user, also):
+        """FF-15-R008 A2a: an approved family request moves the same lesson by the staff move, with the request settling
+        in its transaction (core/lesson_move_requests.py). The lesson must still be as the family saw it (``seen``: its
+        start, rider and trainer), with no other rider in it, and not yet begun."""
+        scope = await _session_scope(user, lesson_id)
+        existing = await db.lessons.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Lesson not found")
+        from core.finance_editor_commands import assert_source_record
+        assert_source_record("lessons", existing)
+        if existing.get("cancelled") or existing.get("status") == "cancelled":
+            raise HTTPException(409, {"code": "lesson_cancelled", "message": "This lesson is cancelled. Decline the request with a reason."})
+        if existing.get("completed"):
+            raise HTTPException(409, {"code": "lesson_completed", "message": "This lesson is completed. Decline the request with a reason."})
+        if existing.get("start_time") != seen["start_time"]:
+            raise HTTPException(409, {"code": "lesson_moved",
+                                      "message": "This lesson's time changed since the request was made. Decline it with a reason."})
+        if (existing.get("rider_id") != seen["rider_id"]
+                or (existing.get("trainer_id") or existing.get("trainer_user_id")) != seen["trainer_id"]
+                or existing.get("substitute_rider_id") not in (None, "", existing.get("rider_id"))):
+            raise HTTPException(409, {"code": "lesson_changed",
+                                      "message": "This lesson changed since the request was made. Decline it with a reason."})
+        from core import lesson_leases
+        begins = await lesson_leases.start_at(db, existing.get("start_time"), existing.get("barn_id"))
+        if begins is None or begins <= datetime.now(timezone.utc):
+            raise HTTPException(409, {"code": "lesson_started",
+                                      "message": "This lesson has already started. Decline the request with a reason."})
+        checked = await _reschedule_conflicts(user, existing, start_time, duration_min)
+        moved = await _move_lesson(scope, existing, start_time=checked["start_time"], duration_min=duration_min, reason=reason,
+                                   user=user, request=request, also=also)
+        return moved, checked["warnings"]
+
+    from core import lesson_move_requests
+    lesson_move_requests.attach(router, _move_on_request)
 
     @router.post("/lessons/{lesson_id}/reopen", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def reopen_lesson(lesson_id: str, body: LessonReopenIn, request: Request, user=Depends(get_current_user)):

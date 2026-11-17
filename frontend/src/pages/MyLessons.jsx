@@ -7,6 +7,7 @@ import LessonPreparation from "../components/LessonPreparation";
 import PracticeList from "../components/PracticeList";
 import LessonRequestsPanel from "../components/LessonRequestsPanel";
 import LessonCancel from "../components/LessonCancel";
+import LessonMove from "../components/LessonMove";
 import { barnTime } from "../lib/barnTime";
 import { purchaseExpiry } from "../lib/packageExpiry";
 
@@ -64,6 +65,8 @@ function MyLessonsWorkspace() {
                   {lesson.location_name && <p>Location: {lesson.location_name}</p>}
                   {data.cancellable_rider_ids && lesson.outcome?.attendance === "late_cancel" && <p>Late cancel</p>}
                   {data.cancellable_rider_ids?.includes(rider.id) && <LessonCancel lesson={lesson} requestConfig={requestConfig} onChanged={() => setAttempt((value) => value + 1)} />}
+                  {data.movable_rider_ids?.includes(rider.id) && <LessonMove lesson={lesson} riderId={rider.id} zone={data.barn_timezone}
+                    requestConfig={requestConfig} onChanged={() => setAttempt((value) => value + 1)} />}
                   <LessonPreparation lessonId={lesson.id} zone={data.barn_timezone} />
                 </li>)}
               </ul>}
