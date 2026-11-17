@@ -262,7 +262,8 @@ def test_an_owner_record_linked_to_the_buyer_on_the_list_does_not_open_the_selle
         stamp = datetime.now(timezone.utc).isoformat()
         await db.owners.insert_one({"id": "rec-sam", "barn_id": BARN, "user_id": "sam", "name": "Sam's record"})
         await db.horse_transfers.insert_one({"id": "tr-mgmt", "horse_id": "h-1", "from_owner_id": "olive",
-                                             "from_owner_people": ["rec-sam"], "transfer_status": "completed"})
+                                             "from_owner_people": ["rec-sam"], "status": "completed",
+                                             "created_at": stamp})
         await db.horses.update_one({"id": "h-1"}, {"$set": {
             "owner_id": "rec-sam", "primary_owner_id": "rec-sam", "secondary_owner_ids": [],
             "ownership_transfer_last_id": "tr-mgmt", "ownership_transfer_last_at": stamp},

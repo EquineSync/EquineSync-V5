@@ -28,8 +28,10 @@ def _db(*, owner="buyer", transfer=None, stamp=STAMP, **horse):
         row.update({"ownership_transfer_last_id": "t-1", "ownership_transfer_last_at": stamp})
     db.seed("horses", [row])
     if transfer:
+        # As the writers record a finished change (lead, 17 Nov): the horse, the status and the date that dates it.
         collection, fields = transfer
-        db.seed(collection, [{"id": "t-1", **fields}])
+        status, at = ("accepted", "accepted_at") if collection == "horse_transfer_requests" else ("completed", "created_at")
+        db.seed(collection, [{"id": "t-1", "horse_id": "h", "status": status, at: stamp, **fields}])
     return db
 
 
@@ -336,3 +338,55 @@ def test_a_guardian_reaching_a_horse_a_ward_owns_through_a_record_is_fenced_at_t
 def test_the_walk_still_runs_with_exactly_the_cap_of_changes(monkeypatch):
     monkeypatch.setattr(period, "HISTORY_CAP", 2)   # _two_sales records exactly two changes
     assert _shown(_two_sales(), ["sam"], rows=SALES_ROWS) == {"billing-between", "routine-before-t1", "billing-after"}
+
+
+
+# --- the lead's full read of #1551 (17 Nov) ---------------------------------------------------------------------------
+
+def test_a_stamped_change_the_walk_cannot_find_fences_at_the_last_sale():
+    """A: the stamped row carries another horse id (a merge) or no status: the walk must not read "every list names
+    the reader" from an empty history."""
+    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller", "buyer"], "horse_id": "h-old"}))
+    assert _shown(db, ["buyer"]) == FENCED
+    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller", "buyer"], "status": None}))
+    assert _shown(db, ["buyer"]) == FENCED
+
+
+def test_a_horse_with_a_transfer_row_the_walk_cannot_date_fences_at_the_last_sale():
+    """CHECK: a row with no status (an older row) may be a sale the walk would miss; fail closed."""
+    db = _two_sales()
+    db.seed("horse_transfers", [{"id": "t-old", "horse_id": "h", "created_at": "2026-02-01T00:00:00+00:00",
+                                 "from_owner_id": "someone"}])
+    assert _shown(db, ["sam"], rows=SALES_ROWS) == {"routine-before-t1", "billing-after"}
+
+
+def test_a_reader_id_that_is_not_a_string_fails_closed():
+    """B: user.get("id") can be None; that reader is never taken for a non-owner."""
+    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"]}))
+    assert _shown(db, [None]) == {"routine"}
+    assert _shown(db, ["buyer", ""]) == {"routine"}
+    out = asyncio.run(period.legacy_media_readable(db, [{"id": "m", "data": {"horse_id": "h"}, "created_at": AFTER}],
+                                                   reader_ids=[None], owner_links=["buyer"]))
+    assert out == []
+
+
+def test_an_unreadable_created_at_is_undated_whatever_published_at_says():
+    """C: rule 2 dates a row by its creation; an unreadable one is undated, so fenced."""
+    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"]}))
+    rows = [{"id": "garbled", "horse_id": "h", "kind": "billing", "created_at": "garbled", "published_at": AFTER}]
+    assert _shown(db, ["buyer"], rows=rows) == set()
+
+
+def test_a_legacy_row_migrated_without_its_date_stays_undated():
+    """D: the migration gave an undated legacy row the run's time as created_at, so a pre-sale row migrated after a
+    sale read as post-sale. The migrated row keeps the legacy date (or none) and the fence reads that."""
+    from datetime import datetime, timezone
+    from core import launch_migrations as lm
+    after_sale = datetime(2026, 11, 17, 6, 0, tzinfo=timezone.utc)
+    undated = lm.owner_update_from_legacy({"id": "omu-x", "barn_id": "b", "data": {"caption": "Bath"}}, "h", after_sale)
+    dated = lm.owner_update_from_legacy({"id": "omu-y", "barn_id": "b", "created_at": AFTER, "data": {"caption": "Ride"}},
+                                        "h", after_sale)
+    assert undated["legacy_created_at"] is None and dated["legacy_created_at"] == AFTER
+    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"]}))
+    rows = [{**undated, "id": "undated"}, {**dated, "id": "dated-after"}]
+    assert _shown(db, ["buyer"], rows=rows) == {"dated-after"}
