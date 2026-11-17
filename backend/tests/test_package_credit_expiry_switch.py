@@ -236,14 +236,22 @@ def test_purchase_lists_show_only_expiry_that_is_in_force_or_already_applied(mon
     assert db.trainer_package_purchases.rows[0]["credit_expiry"] == SHOWN  # hidden, never rewritten
 
 
-@pytest.mark.parametrize("outcome,kept", [("forfeited", True), ("refund_due", True), ("unreadable", False), ("nothing_left", False)])
-def test_with_expiry_off_only_an_applied_forfeit_or_refund_due_keeps_its_expiry_shown(monkeypatch, outcome, kept):
+@pytest.mark.parametrize("outcome,extra,kept", [
+    ("forfeited", {}, True), ("refund_due", {}, True), ("unreadable", {}, False), ("nothing_left", {}, False),
+    # A lesson reopened after a nothing-left expiry: its credit follows the terms (trainer_package_expiry.returned_credit,
+    # called from the reopen in operations.py) into the forfeit or refund due, while the outcome still reads nothing_left.
+    ("nothing_left", {"forfeited_credits": 1}, True), ("nothing_left", {"refund_due_credits": 1}, True),
+    ("nothing_left", {"forfeited_credits": "1 credit"}, True),  # a count that can't be read is shown, never hidden
+], ids=["forfeited", "refund-due", "unreadable", "nothing-left", "nothing-left-then-forfeit", "nothing-left-then-refund-due",
+        "unreadable-count"])
+def test_with_expiry_off_only_an_applied_forfeit_or_refund_due_keeps_its_expiry_shown(monkeypatch, outcome, extra, kept):
     """Lead's reviewer (17 Nov): an outcome that moved nothing (unreadable terms, nothing left) must not tell the
-    buyer their credits "cover no lessons" or "Expired" while usable_for lets them cover lessons."""
+    buyer their credits "cover no lessons" or "Expired" while usable_for lets them cover lessons. Credits that did
+    move (my reviewer, 17 Nov: a returned credit after nothing left) stay explained."""
     _switch(monkeypatch, "packages")
     db = _FakeDB()
     db.trainer_package_purchases.rows.append({**_purchase(SHOWN), "id": "tpp-o", "expiry_applied_key": "1:" + EXPIRED,
-                                              "expiry_outcome": outcome, "trainer_user_id": "trainer-1",
+                                              "expiry_outcome": outcome, **extra, "trainer_user_id": "trainer-1",
                                               "purchased_by_user_id": "owner-1", "barn_id": "barn-1",
                                               "created_at": "2026-11-16T00:00:00+00:00"})
     for user, path in ((_trainer(), "/api/trainer/package-purchases"), (_owner(), "/api/trainer-package-purchases")):
