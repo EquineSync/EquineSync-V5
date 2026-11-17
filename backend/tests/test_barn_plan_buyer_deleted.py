@@ -1099,3 +1099,33 @@ def test_a_kept_plan_whose_price_changes_in_the_same_update_is_judged_by_its_new
         assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, limits)
     else:
         assert (barn["subscription_id"], barn["subscription_entitlements"]) == (None, {"horses": 1})
+
+
+def test_a_failure_as_the_pointer_is_taken_does_not_lose_a_price_changes_limits(
+        client, isolated_app_database, stripe, monkeypatch):  # noqa: F811
+    """CodeRabbit on #1557. The pointer question sat between storing a price change's new plan kind and refreshing
+    its limits. A failure there left the new kind stored with the old limits; the retried event saw no price change
+    (the price is stored first), refreshed nothing, and pointed the barn with the old plan's limits. The limits are
+    refreshed first, as they always were, and the pointer question comes after: a retry points with what is stored."""
+    from routes import subscriptions_webhook_handlers as handlers
+    db = isolated_app_database
+    barn_id, buyer, sid, theirs = _kept_beside_a_living_buyers_plan(client, db, stripe)
+    db.plans.update_one({"tier_code": "advanced_barn"},
+                        {"$set": {"tier_code": "advanced_barn", "active": True, "stripe_price_id_monthly": "price_switched",
+                                  "feature_limits": {"horses": 40}}}, upsert=True)
+    _the_living_buyers_plan_ends(db, barn_id, theirs)
+    update = _subscription_event("customer.subscription.updated", buyer, barn_id, sid, created_ago=86400)
+    update["data"]["object"]["items"]["data"][0]["price"]["id"] = "price_switched"
+    real = handlers._kept_plan_takes_a_free_pointer
+
+    async def fails_once(*args, **kwargs):
+        monkeypatch.setattr(handlers, "_kept_plan_takes_a_free_pointer", real)
+        raise RuntimeError("the database blinked")
+    monkeypatch.setattr(handlers, "_kept_plan_takes_a_free_pointer", fails_once)
+    assert client.post(WEBHOOK, json=update).status_code >= 500
+    assert db.barns.find_one({"id": barn_id}).get("subscription_id") is None
+    assert client.post(WEBHOOK, json=update).status_code == 200           # Stripe's redelivery
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert (row["plan_tier_code"], row["entitlements_snapshot"]) == ("advanced_barn", {"horses": 40})
+    barn = db.barns.find_one({"id": barn_id})
+    assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, {"horses": 40})
