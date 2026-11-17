@@ -361,6 +361,22 @@ test("when the plan itself cannot be read, a manager sees the error and nothing 
   expect(screen.queryByTestId("subscription-status-pill")).toBeNull();
 });
 
+test("when the plan itself cannot be read, nothing unread is shown as if it had been read", async () => {
+  // The lead's review of R-1c (17 Nov 2026). With the account's billing not read, the page showed usage meters at
+  // zero, an empty "Change plan" section, and "Available after your first subscription checkout.": three statements
+  // about an account it knew nothing of. It shows the error, and none of them.
+  mockUser = person("barn_manager");
+  api.get.mockImplementation((path) => (path === "/subscriptions/me"
+    ? Promise.reject({ response: { status: 503, data: { detail: "Service unavailable" } } })
+    : Promise.resolve({ data: path === "/billing/plans" ? PLANS : { plan_tier_code: "free", usage: {}, limits: {} } })));
+  render(<MemoryRouter><SubscriptionBilling /></MemoryRouter>);
+  expect(await screen.findByTestId("subscription-load-error")).toHaveTextContent("Service unavailable");
+  expect(screen.queryByTestId("subscription-usage-grid")).toBeNull();
+  expect(screen.queryByTestId("subscription-plan-grid")).toBeNull();
+  expect(screen.queryByText("Change plan")).toBeNull();
+  expect(screen.queryByText("Available after your first subscription checkout.")).toBeNull();
+});
+
 test("behind the paywall, a manager whose plan cannot be read is not told No plan yet", async () => {
   // Nothing was read, so nothing is said of the account: not "Free" (above) and not "No plan yet" either. This is
   // the test that fails if the page stops requiring the read (independent review of 41ccb03a).
@@ -420,6 +436,26 @@ test.each(["canceled", "unpaid", "incomplete_expired"])("with the plan list read
   expect(screen.getByTestId("subscription-resume-card")).not.toHaveTextContent("could not be loaded");
   expect(screen.getByTestId("subscription-resume-trainer_no_lesson-monthly")).toBeEnabled();
   expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
+});
+
+test("an expired checkout on a person's own account offers a new checkout for the same plan, and no other plan", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "incomplete_expired" }), account: OWN } });
+  await show();
+  const card = screen.getByTestId("subscription-resume-card");
+  expect(card).toHaveTextContent("Your checkout expired");
+  expect(card).toHaveTextContent("Pick a cycle to start a new checkout for the same plan.");
+  expect(card.textContent).not.toMatch(/another plan|resume|membership/i);
+});
+
+test("when the plan list cannot be read, an expired checkout's card says the options could not be loaded", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: stripePlan("trainer_no_lesson", { status: "incomplete_expired" }), account: OWN },
+    billingReads: "refused" });
+  await show();
+  const card = screen.getByTestId("subscription-resume-card");
+  expect(card).toHaveTextContent("The options to start a new checkout could not be loaded. Refresh to try again.");
+  expect(card.textContent).not.toMatch(/Pick a cycle|restart it/);
 });
 
 // Independent review, 14 Nov 2026. Past due is still in force, and checkout now refuses a second plan beside a plan in
