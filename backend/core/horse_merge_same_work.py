@@ -242,19 +242,27 @@ def slot_minute(row: Dict[str, Any]) -> Optional[str]:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M") if moment else None
 
 
+# A kept slot is filled only by work that is to be done or was done. Refused or skipped (task_engine: a refusal is
+# "skipped"), missed or cancelled leaves it open: the merged copy moves, so a dose can still be given that day (the
+# lead's review of #1567, round 2).
+FILLS_SLOT = ("scheduled", "in_progress", "completed")
+
+
 async def kept_slot(db, barn_id: Any, kept_template_id: Any, row: Dict[str, Any], session=None) -> Optional[Dict[str, Any]]:
-    """The kept template's own occurrence at this row's slot (by its series place, else its time, at the minute), in
-    any state but cancelled: a done one was still this work. None when the kept template doesn't have the slot."""
+    """The kept template's own occurrence at this row's slot, at the minute, while it fills it (FILLS_SLOT). A kept
+    occurrence is placed by its series key first (where the series put it), and by its time only when it has no key:
+    one moved 10:00 -> 08:00 stands for 10:00 (CodeRabbit on #1567). None when the kept template doesn't fill it."""
     import re
     from core import care_recurrence
     minute = slot_minute(row)
     if not minute:
         return None
     prefix = {"$regex": "^" + re.escape(minute)}
+    key = care_recurrence.KEY_FIELD
     return await db.tasks.find_one(
-        {"barn_id": barn_id, "template_id": kept_template_id, "status": {"$ne": "cancelled"},
-         "$or": [{"scheduled_at": prefix}, {care_recurrence.KEY_FIELD: prefix}]},
-        {"_id": 1, "id": 1, "status": 1, "assignee_user_id": 1}, session=session)
+        {"barn_id": barn_id, "template_id": kept_template_id, "status": {"$in": list(FILLS_SLOT)},
+         "$or": [{key: prefix}, {key: {"$in": [None, ""]}, "scheduled_at": prefix}]},
+        {"_id": 1, "id": 1, "status": 1}, session=session)
 
 
 async def future_instances(db, template: Dict[str, Any], now: datetime, session=None) -> List[Dict[str, Any]]:
@@ -275,7 +283,7 @@ async def touched_instances(db, template: Dict[str, Any], session=None) -> List[
     return await db.tasks.find({"barn_id": template.get("barn_id"), "template_id": template.get("id"), "status": "scheduled",
                                 "$or": [{_exception_field(): True}, {REASSIGNED_FIELD: {"$exists": True}}]},
                                {"_id": 0, "id": 1, "title": 1, "scheduled_at": 1, "linked_horse_ids": 1,
-                                care_recurrence.KEY_FIELD: 1}, session=session).to_list(INSTANCES_MAX)
+                                care_recurrence.KEY_FIELD: 1, REASSIGNED_FIELD + ".id": 1}, session=session).to_list(INSTANCES_MAX)
 
 
 def ending_changes(collection: str, row: Dict[str, Any], kept_id: Any) -> List[Dict[str, Any]]:
@@ -321,10 +329,12 @@ async def preview(db, *, barn_id: str, source: str, target: str, user: Optional[
                 will_end.append(item)
                 if collection == "task_templates":   # a touched occurrence: listed to check
                     for task in await touched_instances(db, dup):
-                        # Where the kept template fills its slot it ends, its person carried over; otherwise it moves.
+                        # Where the kept template fills its slot it ends; otherwise it moves. A reassignment on it is
+                        # not carried to the kept task (the lead's round-2 ruling): the reader checks that task's person.
                         fills = await kept_slot(db, barn_id, kept.get("id"), task)
                         check.append({"kind": "task", "at": task.get("scheduled_at"),
                                       "why": "touched_slot_kept" if fills else "touched",
+                                      **({"person_not_carried": True} if fills and REASSIGNED_FIELD in task else {}),
                                       "title": task.get("title") if _visible(user, fenced, task, kept) else None})
             else:
                 check.append({**item, "why": verdict})

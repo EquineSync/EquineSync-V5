@@ -332,9 +332,10 @@ async def _end_if_doubled(db, run: Dict[str, Any], collection: str, row: Dict[st
         # An occurrence of a template this merge ended. A started or finished one moves as today (evidence, or work
         # under way). Paired by slot with the kept template's own, at the minute (same_work.kept_slot):
         # - one a person touched (moved on its own, reassigned), or one due or overdue: where the kept template fills
-        #   its slot it is a double and ends (a reassigned person is carried onto the kept occurrence while it is still
-        #   to do); otherwise it is open work the kept horse lacks, and it moves (the lead's review of #1567: a dose is
-        #   never given twice, and finished work never comes back overdue);
+        #   its slot (same_work.kept_slot: to do, under way or done) it is a double and ends; otherwise it is open work
+        #   the kept horse lacks (or a retry of a refused dose), and it moves (the lead's review of #1567: a dose is
+        #   never given twice, never lost, and finished work never comes back overdue). A reassignment is not carried
+        #   to the kept task: the journal and the owners' notice say so (the lead's round-2 ruling);
         # - one ahead and untouched: made after its template ended (the generator read it before the pause), it ends
         #   with it (CodeRabbit on #1531).
         if row.get("status") != "scheduled":
@@ -380,20 +381,11 @@ async def _end_if_doubled(db, run: Dict[str, Any], collection: str, row: Dict[st
             session=session)
         if written.matched_count != 1:
             raise _Stays("it changed while it was ending")
-        carried: Dict[str, Any] = {}
-        if (pair and pair.get("status") == "scheduled" and same_work.REASSIGNED_FIELD in row
-                and row.get("assignee_user_id") != pair.get("assignee_user_id")):
-            # A reassignment changes who does a task, not what it is: the kept occurrence takes the person, as a
-            # template edit's re-make keeps a reassigned person (care_task_reassignment.replace_occurrences).
-            await db.tasks.update_one({"_id": pair["_id"], "status": "scheduled"},
-                                      {"$set": {"assignee_user_id": row.get("assignee_user_id"), "updated_at": now.isoformat()}},
-                                      session=session)
-            carried = {"carried": {"task_id": pair.get("id"),
-                                   "assignee_user_id": {"before": pair.get("assignee_user_id"), "after": row.get("assignee_user_id")}}}
+        not_carried = {"reassignment_not_carried": True} if pair and same_work.REASSIGNED_FIELD in row else {}
         # The template it was made for, by id: restore reads it from here, so a template deleted since still holds it.
         await db[ITEMS].insert_one({**entry, "id": uuid.uuid4().hex, "state": "ended", "at": now.isoformat(),
                                     "changes": same_work.ending_changes("tasks", row, kept_id), "cancelled": [],
-                                    "template_id": row.get("template_id"), **carried}, session=session)
+                                    "template_id": row.get("template_id"), **not_carried}, session=session)
         return True
     candidates = await same_work.kept_work(db, collection, run["target_horse_id"], session=session, not_ids=taken)
     verdict, kept = same_work.best(collection, row, candidates, zone=zone, barn_id=run["barn_id"],
@@ -879,7 +871,11 @@ async def _tell_people(db, run: Dict[str, Any]) -> Dict[str, Any]:
         await requests.tell(db, barn_id=run["barn_id"], user_ids=sorted(people), exclude=[(run.get("started_by") or {}).get("id")],
                             key=f"horse_merge:{run['id']}", event="horse_merge.completed", title=f"Records were combined for {horse.get('name') or 'your horse'}",
                             summary="A duplicate profile was merged into this horse, and its records now show here."
-                                    + (" Work this horse already had was kept once, not doubled." if run.get("ended") else ""),
+                                    + (" Work this horse already had was kept once, not doubled." if run.get("ended") else "")
+                                    + (" A task reassigned on the merged profile was not carried over: check who the kept "
+                                       "task is assigned to." if await db[ITEMS].find_one(
+                                           {"merge_id": run.get("merge_id"), "state": "ended",
+                                            "reassignment_not_carried": True}, {"_id": 1}) else ""),
                             horse_id=run["target_horse_id"], now=now)
     except Exception:  # noqa: BLE001 - the move stands, and the sweep tries the notice again
         logger.exception("horse merge notice failed for %s", run["id"])
