@@ -128,6 +128,12 @@ class Tier3:
         for colour in ends:
             self.manifest.append({"file": f"gate/{name}.svg", "background": colour})
 
+    def padded_gate_copy(self, name, W, H, art, behind):
+        """A gate copy of tight-cropped art (clothing), with a margin so no ink meets the canvas edge."""
+        p = 0.1 * max(W, H)
+        self.gate_copy(name, W + 2 * p, H + 2 * p, behind, "", f'<g transform="translate({p:.1f} {p:.1f})">{art}</g>',
+                       (behind,))
+
     def doc(self, W, H, fill, defs, body):
         return logo.svg_doc([], (0, 0, W, H), background=fill, width=W, height=H, extra=defs + body)
 
@@ -143,21 +149,21 @@ class Tier3:
         fill, defs, ends = mk.fill_of("midnightIce")
         c = COPY["pullup"]
         M = B + 2.5 * D
-        head, bottom, _ = self.t.para(self.k.wordmark, c["headline"], 2.3 * D, M, B + 5 * D, W - 2 * M, logo.FROST,
-                                      1.12)
-        rule, _ = self.m.rule(M + 4.5 * D, bottom + 1.6 * D, 9 * D, logo.ICE, 1, 0.08 * D)  # the sync line
-        body, y = head + rule, bottom + 3.2 * D
+        head, bottom, _ = self.t.para(self.k.wordmark, c["headline"], 3.0 * D, M, B + 5 * D, W - 2 * M, logo.FROST,
+                                      1.1)
+        rule, _ = self.m.rule(M + 6 * D, bottom + 2.2 * D, 12 * D, logo.ICE, 1, 0.1 * D)  # the sync line
+        body, y = head + rule, bottom + 6.5 * D
         for line in c["lines"]:
-            size = 1.05 * D
-            body += self.t.ring_bullet(M + 0.35 * D, y + size * 0.36, 0.22 * D, logo.ICE)
-            text, bottom, _ = self.t.para(self.k.body, line, size, M + 1.6 * D, y, W - 2 * M - 1.6 * D, logo.FROST, 1.3)
+            size = 1.5 * D
+            body += self.t.ring_bullet(M + 0.45 * D, y + size * 0.36, 0.3 * D, logo.ICE)
+            text, bottom, _ = self.t.para(self.k.body, line, size, M + 2.0 * D, y, W - 2 * M - 2.0 * D, logo.FROST, 1.3)
             body += text
-            y = bottom + 1.0 * D
+            y = bottom + 2.2 * D
         base = H - B - 6 * D  # the stand's base starts here
         q = 6 * D
         body += self.t.qr_box(W - M - q, base - 1.5 * D - q, q, logo.ICE, 0.4 * D)
-        lock, box = self.m.put("lockup-stacked", "ice-on-dark", 6.5 * D, M + 0.2 * D, base - 1.5 * D, 0, 1, shown=1)
-        paths, ubox = self.k.text(self.k.label, URL, 0.9 * D, M, box[1] - 1.0 * D, logo.FROST)
+        lock, box = self.m.put("lockup-stacked", "ice-on-dark", 8.5 * D, M + 0.2 * D, base - 1.5 * D, 0, 1, shown=1)
+        paths, ubox = self.k.text(self.k.label, URL, 1.1 * D, M, box[1] - 1.4 * D, logo.FROST)
         if y > ubox[1] - 2 * D:
             raise ValueError("pull-up: the lines run into the foot")
         body += lock + logo.path_markup(paths)
@@ -165,7 +171,7 @@ class Tier3:
             self.t.check(colour, ends, "pull-up")
         svg = self.doc(W, H, fill, defs, body)
         self.save("stand/pull-up-33x80in.svg", svg, w_in, h_in, dpi, gate_on=ends)
-        self.sheet("stand", "pull-up banner, 33×80 in", svg)
+        self.sheet("stand", "pull-up banner, 33x80 in", svg)
 
     def table_cover(self):
         dpi, (w_in, h_in) = 100, (72 + 2 * BLEED_IN, 29 + 2 * BLEED_IN)
@@ -178,7 +184,7 @@ class Tier3:
         self.t.check(LAVENDER, ends, "table cover address")
         svg = self.doc(W, H, fill, defs, lock + logo.path_markup(paths) + logo.path_markup(upaths))
         self.save("stand/table-cover-front-72x29in.svg", svg, w_in, h_in, dpi, gate_on=ends)
-        self.sheet("stand", "table cover front, 72×29 in", svg)
+        self.sheet("stand", "table cover front, 72x29 in", svg)
 
     def backdrop(self):
         """96x96 in step-and-repeat: the mark and the wordmark in an offset grid, 100 dpi."""
@@ -204,7 +210,7 @@ class Tier3:
         inner, _ = self.m.put("mark", "on-dark", 4.2 * D, W / 2, H / 2, 0.5, 0.5, shown=1)
         word, _ = self.m.put("wordmark", "on-dark", 3.0 * D, W / 2, H / 2 + cell, 0.5, 0.5, shown=1)
         self.gate_copy("backdrop", W, H, logo.NAVY, "", inner + word, (logo.NAVY,))
-        self.sheet("stand", "backdrop, 96×96 in", svg)
+        self.sheet("stand", "backdrop, 96x96 in", svg)
 
     # ------------------------------------------------------------------ rail banners
 
@@ -233,7 +239,7 @@ class Tier3:
             self.t.check(colour, ends, "sponsored-class banner")
         svg = self.doc(W, H, fill, defs, logo.path_markup(p1 + p2) + lock + logo.path_markup(upaths))
         self.save("rail/sponsored-class-3x8ft.svg", svg, w_in, h_in, dpi, gate_on=ends)
-        self.sheet("rail", "sponsored-class banner, 3×8 ft", svg)
+        self.sheet("rail", "sponsored-class banner, 3x8 ft", svg)
 
     # ------------------------------------------------------------------ magazine and programme ads
 
@@ -248,17 +254,17 @@ class Tier3:
         sub, bottom, _ = self.t.para(self.k.body, f["subhead"], 0.2 * D, M, bottom + 0.3 * D, w - 2 * M, LAVENDER, 1.4)
         top_h = bottom + 0.5 * D
         band, band_ends, band_defs = self.t.band(w + 2 * B, top_h + B)
-        body, y = head + sub, top_h + 0.6 * D
-        rule, _ = self.m.rule(M + 0.9 * D, y, 1.8 * D, logo.DEEP_ICE, 1, 0.018 * D)  # the sync line
+        body, y = head + sub, top_h + 0.9 * D
+        rule, _ = self.m.rule(M + 1.1 * D, y, 2.2 * D, logo.DEEP_ICE, 1, 0.02 * D)  # the sync line
         body += rule
-        y += 0.4 * D
+        y += 0.7 * D
         for line in f["lines"]:
-            size = 0.21 * D
-            body += self.t.ring_bullet(M + 0.07 * D, y + size * 0.36, 0.045 * D, logo.DEEP_ICE)
-            text, bottom, _ = self.t.para(self.k.body, line, size, M + 0.4 * D, y, w - 2 * M - 0.4 * D, INK, 1.35)
+            size = 0.28 * D
+            body += self.t.ring_bullet(M + 0.09 * D, y + size * 0.36, 0.06 * D, logo.DEEP_ICE)
+            text, bottom, _ = self.t.para(self.k.body, line, size, M + 0.5 * D, y, w - 2 * M - 0.5 * D, INK, 1.35)
             body += text
-            y = bottom + 0.2 * D
-        cta, cbox = self.t.pill(M, y + 0.25 * D, f["cta"], 0.18 * D, logo.NAVY, logo.FROST)
+            y = bottom + 0.35 * D
+        cta, cbox = self.t.pill(M, y + 0.45 * D, f["cta"], 0.22 * D, logo.NAVY, logo.FROST)
         body += cta
         foot = h - 1.8 * D
         if cbox[3] > foot - 0.2 * D:
@@ -277,7 +283,7 @@ class Tier3:
         self.save("ads/full-page-8.5x11in.svg", svg, W / D, H / D, D)
         self.gate_copy("ad-full-page-footer", W, H, logo.WHITE, "", f'<g transform="translate({B} {B})">{lock}</g>',
                        (logo.WHITE,))
-        self.sheet("ads", "full page, 8.5×11 in", svg)
+        self.sheet("ads", "full page, 8.5x11 in", svg)
         # half page (horizontal, 7.5x4.875 in) and quarter page (3.625x4.875 in), no bleed
         fill, defs, ends = mk.fill_of("sidebar")
         hf = a["half"]
@@ -298,7 +304,7 @@ class Tier3:
         svg = self.doc(W, H, fill, defs, head + line + cta + lock + qr)
         self.save("ads/half-page-7.5x4.875in.svg", svg, w_in, h_in, D)
         self.gate_copy("ad-half-page", W, H, fill, defs, lock, ends)
-        self.sheet("ads", "half page, 7.5×4.875 in", svg)
+        self.sheet("ads", "half page, 7.5x4.875 in", svg)
         qf = a["quarter"]
         w_in, h_in = 3.625, 4.875
         W, H, M = round(w_in * D), round(h_in * D), 0.3 * D
@@ -312,7 +318,7 @@ class Tier3:
             self.t.check(colour, ends, "quarter-page ad")
         svg = self.doc(W, H, fill, defs, head + logo.path_markup(upaths) + lock)
         self.save("ads/quarter-page-3.625x4.875in.svg", svg, w_in, h_in, D, gate_on=ends)
-        self.sheet("ads", "quarter page, 3.625×4.875 in", svg)
+        self.sheet("ads", "quarter page, 3.625x4.875 in", svg)
 
     # ------------------------------------------------------------------ stickers and decals
 
@@ -336,7 +342,7 @@ class Tier3:
         lock, _ = self.m.put("lockup-stacked", "on-light", 1.45 * D, W / 2, W / 2, 0.5, 0.5, shown=1)
         svg = self.doc(W, W, fill, defs, lock)
         self.save("stickers/booth-sticker-4x4in.svg", svg, w_in, w_in, D, gate_on=ends)
-        self.sheet("stickers", "booth sticker, 4×4 in", svg)
+        self.sheet("stickers", "booth sticker, 4x4 in", svg)
         # window decals: one-colour vinyl, 24x5 in, transparent; white for dark glass, Graphite for light
         w_in, h_in = 24, 5
         D = 100
@@ -344,14 +350,14 @@ class Tier3:
         for name, version, colour, behind in (("white", logo.VERSIONS["mono-white"], logo.WHITE, logo.GRAPHITE),
                                               ("graphite", logo.VERSIONS["mono-dark"], logo.GRAPHITE, logo.WHITE)):
             vname = "mono-white" if name == "white" else "mono-dark"
-            lock, box = self.m.put("lockup-horizontal", vname, 2.3 * D, 0.5 * D, H / 2, 0, 0.5, shown=1, version=version)
-            paths, _ = self.k.text(self.k.label, URL, 1.0 * D, W - 0.5 * D, H / 2 + 0.36 * D, colour, "end")
-            if self.k.text(self.k.label, URL, 1.0 * D, W - 0.5 * D, 0, colour, "end")[1][0] < box[2] + 0.8 * D:
+            lock, box = self.m.put("lockup-horizontal", vname, 1.5 * D, 0.6 * D, H / 2, 0, 0.5, shown=1, version=version)
+            paths, _ = self.k.text(self.k.label, URL, 0.75 * D, W - 0.6 * D, H / 2 + 0.27 * D, colour, "end")
+            if self.k.text(self.k.label, URL, 0.75 * D, W - 0.6 * D, 0, colour, "end")[1][0] < box[2] + 0.8 * D:
                 raise ValueError("window decal: the address runs into the logo")
             svg = logo.svg_doc([], (0, 0, W, H), width=W, height=H, extra=lock + logo.path_markup(paths))
             self.save(f"stickers/window-decal-{name}-24x5in.svg", svg, w_in, h_in, D, transparent=True)
             self.gate_copy(f"window-decal-{name}", W, H, behind, "", lock + logo.path_markup(paths), (behind,))
-            self.sheet("stickers", f"window decal, {name} vinyl, 24×5 in (shown on {behind})",
+            self.sheet("stickers", f"window decal, {name} vinyl, 24x5 in (shown on {behind})",
                        logo.svg_doc([], (0, 0, W, H), background=behind, width=W, height=H,
                                     extra=lock + logo.path_markup(paths)))
 
@@ -371,7 +377,7 @@ class Tier3:
             g, _ = self.m.put(kind, vname, unit * W / (box[2] - box[0]), 0, 0, 0, 0, shown=1)
             svg = logo.svg_doc([], (0, 0, W, H), width=W, height=H, extra=g)
             self.save(f"apparel/{name}-{w_in:g}in.svg", svg, w_in, H / D, D, pdf=False, transparent=True)
-            self.gate_copy(f"apparel-{name}", W, H, behind, "", g, (behind,))
+            self.padded_gate_copy(f"apparel-{name}", W, H, g, behind)
             self.sheet("apparel", f"{name.replace('-', ' ')}, {w_in:g} in wide (shown on {behind})",
                        logo.svg_doc([], (0, 0, W, H), background=behind, width=W, height=H, extra=g))
         for name, colour, behind in (("back-yoke-ink", INK, logo.WHITE), ("back-yoke-frost", logo.FROST, logo.NAVY)):
@@ -394,7 +400,7 @@ class Tier3:
             g, _ = self.m.put("wordmark", vname, unit * W / (box[2] - box[0]), 0, 0, 0, 0, shown=1)
             svg = logo.svg_doc([], (0, 0, W, H), width=W, height=H, extra=g)
             self.save(f"apparel/{name}-{w_in:g}in.svg", svg, w_in, H / D, D, pdf=False, transparent=True)
-            self.gate_copy(f"apparel-{name}", W, H, behind, "", g, (behind,))
+            self.padded_gate_copy(f"apparel-{name}", W, H, g, behind)
             self.sheet("apparel", f"cap front, wordmark, {w_in:g} in (shown on {behind})",
                        logo.svg_doc([], (0, 0, W, H), background=behind, width=W, height=H, extra=g))
 
@@ -458,7 +464,10 @@ class Tier3:
                 s = long_side / max(vw, vh)
                 small_svg = head.replace(f'width="{round(vw)}" height="{round(vh)}"',
                                          f'width="{max(1, round(vw * s))}" height="{max(1, round(vh * s))}"', 1) + ">" + tail
-                thumbs.append((label, logo.render(small_svg).convert("RGB")))
+                image = logo.render(small_svg)
+                flat = Image.new("RGB", image.size, "#F7F8FA")
+                flat.paste(image, mask=image.getchannel("A"))
+                thumbs.append((label, flat))
             cols = min(3, len(thumbs))
             cell_w = round(max(max(t[1].width for t in thumbs), max(probe.textlength(t[0], font=small) for t in thumbs))) + 24
             n_rows = -(-len(thumbs) // cols)
