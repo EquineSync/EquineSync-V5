@@ -342,7 +342,7 @@ function SubscriptionBillingWorkspace() {
   // no rule of its own. accountInForce: a paid Stripe plan is in force on the account shown. refusedTiers: the tiers a
   // press would be refused for, whichever account each bills (a manager's grid sells for the barn and for themselves).
   const accountInForce = Boolean(me?.stripe_plan_in_force);
-  // The account's billing was not read (its read failed, for someone who manages billing): nothing below may be
+  // The account's billing was not read (its read failed, on the page a manager or a horse owner sees): nothing below may be
   // shown as if it had been. The page said three things of such an account: usage at zero, an empty Change plan
   // section, and that Manage in Stripe comes after a first checkout (the lead's review of R-1c, 17 Nov 2026).
   const nothingRead = me === null;
@@ -538,7 +538,10 @@ function SubscriptionBillingWorkspace() {
                     ? <>Your checkout for the <span className="font-medium">{planName}</span> plan expired</>
                     : <>Your checkout expired</>}
                   {" "}before it was paid, so no plan started.
-                  {resumeUnread
+                  {/* Inside the app this page starts no Checkout, so nothing is promised there (the note beside
+                      the sentence is the app's own). */}
+                  {nativeShell ? ""
+                    : resumeUnread
                     ? " The options to start a new checkout could not be loaded. Refresh to try again."
                     : !cycleButtons ? ""
                     : ownOnly
@@ -666,7 +669,9 @@ function SubscriptionBillingWorkspace() {
                   </div>
                 ) : manualOrFreeSubscription ? (
                   manualAccessNote
-                ) : (
+                ) : nothingRead || accountInForce ? null : (
+                  // True only where a plan is below to choose: not of an account whose billing was not read (the
+                  // section is left out), nor beside a plan in force (the section shows the app's note instead).
                   <div className="text-[11px] text-equine-inkMuted text-right max-w-[180px]">
                     Choose a plan below to subscribe in the app.
                   </div>
@@ -692,8 +697,9 @@ function SubscriptionBillingWorkspace() {
               ) : manualOrFreeSubscription ? (
                 manualAccessNote
               ) : nothingRead || accountInForce ? null : (
-                // True only of an account read as having no plan and nothing in force: not of one whose billing was
-                // not read, nor of a plan in force the page was given no row for.
+                // Shown only to an account read as having no plan row and nothing in force: not to one whose billing
+                // was not read, nor beside a plan in force the page was given no row for. (An account whose plan has
+                // ended reads the same way, so "first" is loose for it.)
                 <div className="text-[11px] text-equine-inkMuted text-right max-w-[180px]">
                   Available after your first subscription checkout.
                 </div>

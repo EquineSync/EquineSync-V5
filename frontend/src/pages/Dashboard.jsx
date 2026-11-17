@@ -23,6 +23,7 @@ import { BrandLoader } from "../components/BrandLoader";
 import EmptyBarnCard from "../components/dashboard/EmptyBarnCard";
 import { canManageBilling } from "../lib/permissions";
 import { RESUMABLE_STATUSES, STATUS_LABEL } from "../lib/subscriptionBilling";
+import { isNativeShell } from "../lib/nativeShell";
 import { UsageMeter } from "../components/UsageMeter";
 import { useSubscriptionUsage } from "../lib/useSubscriptionUsage";
 
@@ -405,6 +406,8 @@ export function SubscriptionResumeBanner({ user }) {
   if (!sub || !RESUMABLE_STATUSES.has(sub.status)) return null;
   // A checkout that expired unpaid never became a membership: nothing of it is there to resume or to keep.
   const expiredCheckout = sub.status === "incomplete_expired";
+  // Inside the app the Subscription page starts no Checkout: the banner says what happened and opens the page.
+  const inApp = isNativeShell();
 
   return (
     <div
@@ -425,7 +428,7 @@ export function SubscriptionResumeBanner({ user }) {
         </div>
         <div className="text-equine-inkMuted text-[12.5px] mt-0.5">
           {expiredCheckout
-            ? "No plan started. Start a new checkout on the Subscription page."
+            ? (inApp ? "No plan started." : "No plan started. Start a new checkout on the Subscription page.")
             : "Resume from the Subscription page to keep your facility features."}
         </div>
       </div>
@@ -434,7 +437,7 @@ export function SubscriptionResumeBanner({ user }) {
         data-testid="dashboard-resume-cta"
         className="inline-flex items-center gap-1.5 text-[12px] tracking-wide font-medium px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift transition-colors"
       >
-        {expiredCheckout ? "Choose a plan" : "Resume membership"} <ArrowRight className="w-3.5 h-3.5" />
+        {expiredCheckout ? (inApp ? "Open Subscription" : "Choose a plan") : "Resume membership"} <ArrowRight className="w-3.5 h-3.5" />
       </Link>
     </div>
   );
