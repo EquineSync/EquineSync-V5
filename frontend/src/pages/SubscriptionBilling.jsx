@@ -51,7 +51,7 @@ import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
-  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, PLAN_BUYER_GONE_NOTE, SUPPORT_EMAIL, NO_PLAN_NAME,
+  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, PLAN_BUYER_GONE_NOTE, SUPPORT_EMAIL, NO_PLAN_NAME, FREE_PLAN_NAME, NO_PLAN_YET,
   SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
   isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
   CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
@@ -298,10 +298,6 @@ function SubscriptionBillingWorkspace() {
     () => plans.find((p) => p.tier_code === planTier) || null,
     [plans, planTier],
   );
-  // The words for the plan (R-1b): its name in the catalog, never its code. An account with no plan reads "Free", as
-  // it always has; a plan with no name to show is "Your plan".
-  const planName = planTier === "free" ? null : (currentPlan?.name || null);
-  const planLabel = planTier === "free" ? "Free" : (planName || NO_PLAN_NAME);
 
   if (locked) return <p role="status">Billing is locked. Reopen after signing in.</p>;
 
@@ -346,6 +342,23 @@ function SubscriptionBillingWorkspace() {
   // no rule of its own. accountInForce: a paid Stripe plan is in force on the account shown. refusedTiers: the tiers a
   // press would be refused for, whichever account each bills (a manager's grid sells for the barn and for themselves).
   const accountInForce = Boolean(me?.stripe_plan_in_force);
+  // The words for the plan (R-1b, R-1c): its name in the catalog, never its code.
+  // - "Free" is said only of what the page has READ: the account's billing was read, nothing paid is in force, and
+  //   its row is the free tier's, or it has no row and its limits were read and are not a paid plan's (the two can
+  //   disagree for a moment; the page then goes on naming the plan the limits are from).
+  // - Behind the paywall an account read with nothing in force and no row has no plan YET, unless its limits were
+  //   read as a paid plan's.
+  // - Anything else with no name to show is "Your plan": a plan the catalog does not list, a plan list that was not
+  //   read, limits that were not read, or a paid plan in force that the page was given no row for. ``planTier``
+  //   falls back to "free" when nothing was read, so it is not what decides this: limits that were not read
+  //   (``usage`` is null) say nothing about the account.
+  const nothingInForce = me !== null && !accountInForce;
+  const limitsRead = usage != null;
+  const limitsFree = limitsRead && (usage.plan_tier_code || "free") === "free";
+  const planName = planTier === "free" ? null : (currentPlan?.name || null);
+  let planLabel = planName || NO_PLAN_NAME;
+  if (nothingInForce && !sub && user?.payment_required === true && (limitsFree || !limitsRead)) planLabel = NO_PLAN_YET;
+  else if (nothingInForce && (sub ? sub.plan_tier_code === "free" : limitsFree)) planLabel = FREE_PLAN_NAME;
   const refusedTiers = new Set(me?.plan_in_force_tiers || []);
   // The one sentence (lib/subscriptionBilling.js), with its support address made a link.
   const inForceNote = PLAN_IN_FORCE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
@@ -431,7 +444,9 @@ function SubscriptionBillingWorkspace() {
       <div>Paid plan changes use Stripe Checkout when enabled.</div>
     </div>
   );
-  const status = sub?.status || (usage?.plan_tier_code === "free" ? "free" : null);
+  // The status pill is the plan row's status in words. With no row there is no status to show: the heading already
+  // says Free, No plan yet or Your plan, and a bare "free" beside any of them says nothing true (R-1c).
+  const status = sub?.status || null;
   const isResumable = sub && RESUMABLE_STATUSES.has(sub.status);
   const isTrialing = sub?.status === "trialing";
   const trialDays = isTrialing ? daysUntil(sub?.trial_end) : null;
