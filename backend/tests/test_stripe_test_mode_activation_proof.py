@@ -56,7 +56,8 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
         elif isinstance(expected, dict) and "$in" in expected:
             if actual not in expected["$in"]:
                 return False
-        elif isinstance(expected, dict) and "$nin" in expected:   # as MongoDB: a missing field matches
+        elif isinstance(expected, dict) and "$nin" in expected:
+            # As MongoDB: a missing field is not in the list, so it matches.
             if actual in expected["$nin"]:
                 return False
         elif isinstance(actual, list):

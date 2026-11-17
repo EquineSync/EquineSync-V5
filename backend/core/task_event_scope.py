@@ -152,9 +152,13 @@ async def words_for(db, event: Dict[str, Any], user_ids: Iterable[str], memo: Op
 
 
 def without_title(event: Dict[str, Any]) -> Dict[str, Any]:
-    """The event as a reader without the task's own words sees it: no title in its snapshot."""
+    """The event as a reader without the task's own words sees it: no title in its snapshot, and none of the task's
+    own payload either. ``task_engine.emit_event`` copies the task's whole ``payload`` (any dict an ad hoc task was
+    given) into the snapshot, where it can repeat the title or name the other horses (CodeRabbit on #1562). No owner
+    screen or digest line reads that nested payload."""
     snap = dict(event.get("payload_snapshot") or {})
     snap.pop("title", None)
+    snap.pop("payload", None)
     return {**event, "payload_snapshot": snap}
 
 

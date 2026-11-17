@@ -339,3 +339,69 @@ def test_an_access_read_that_fails_gives_the_generic_words(monkeypatch):
         row = await _bell(db, "olive", _event(subject_horse_ids=["comet"], payload_snapshot={"title": "Bute", "outcome": "done"}))
         assert (row["title"], row["subject_horse_ids"]) == ("Medication task", [])
     _world(check)
+
+
+async def _as(db, uid, router_of, path):
+    import httpx
+    from fastapi import FastAPI
+    user = await db.users.find_one({"id": uid}, {"_id": 0})
+    app = FastAPI()
+    app.include_router(router_of(lambda: user), prefix="/api")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
+        return await api.get(path)
+
+
+def test_the_horse_timeline_keeps_a_shared_tasks_own_title_from_another_owner():
+    """The lead's follow-up to #1543: Willow's owner opening Willow's timeline does not read "Bute for Comet and
+    Willow"; the category's label stands in (CuratedTimeline.jsx). A co-owner of both, and a single-horse task, keep it."""
+    import task_engine
+
+    async def check(db):
+        # The engine copies the task's own payload into the snapshot (emit_event); an ad hoc payload can repeat the
+        # title or name the other horse (CodeRabbit on #1562).
+        shared = _event(occurred_at=_iso(hours=2), payload_snapshot={
+            "title": "Bute for Comet and Willow", "outcome": "done",
+            "payload": {"title": "Bute for Comet and Willow", "instructions": "Comet 2 g, Willow 1 g"}})
+        solo = _event(subject_horse_ids=["willow"], payload_snapshot={"title": "Bute", "outcome": "done"}, occurred_at=_iso(hours=1))
+        await db.task_events.insert_many([dict(shared), dict(solo)])
+        timeline = lambda u: task_engine.build_router(db, u)
+
+        seen = {}
+
+        async def titles(uid, horse):
+            r = await _as(db, uid, timeline, f"/api/horses/{horse}/timeline")
+            assert r.status_code == 200, r.text
+            mine = [e for e in r.json()["items"] if e.get("id") in (shared["id"], solo["id"])]
+            seen[uid] = {e["id"]: e for e in mine}
+            return {e["id"]: (e.get("payload_snapshot") or {}).get("title") for e in mine}
+        wren = await titles("wren", "willow")
+        assert wren == {shared["id"]: None, solo["id"]: "Bute"}
+        assert "payload" not in seen["wren"][shared["id"]]["payload_snapshot"]   # nor the task's own payload
+        assert "Comet" not in str(seen["wren"][shared["id"]]) and "Bute" not in str(seen["wren"][shared["id"]])
+        olive = await titles("olive", "comet")
+        assert olive == {shared["id"]: None}
+        cora = await titles("cora", "willow")
+        assert cora[shared["id"]] == "Bute for Comet and Willow"
+        assert seen["cora"][shared["id"]]["payload_snapshot"]["payload"]["instructions"] == "Comet 2 g, Willow 1 g"
+    _world(check)
+
+
+def test_upcoming_keeps_a_shared_tasks_own_title_from_another_owner():
+    from routes import owner as owner_routes
+
+    async def check(db):
+        soon = (NOW + timedelta(days=2)).isoformat()
+        await db.tasks.insert_many([
+            {"id": "t_shared", "barn_id": BARN, "linked_horse_ids": ["comet", "willow"], "category": "vet",
+             "status": "scheduled", "scheduled_at": soon, "title": "Spring jabs, call Mrs Smith"},
+            {"id": "t_solo", "barn_id": BARN, "linked_horse_ids": ["willow"], "category": "farrier",
+             "status": "scheduled", "scheduled_at": soon, "title": "Willow's new shoes"}])
+        upcoming = lambda u: owner_routes.build_router(db=db, get_current_user=u)
+
+        async def titles(uid):
+            r = await _as(db, uid, upcoming, "/api/owner/upcoming")
+            assert r.status_code == 200, r.text
+            return {t["id"]: t["title"] for t in r.json()}
+        assert await titles("wren") == {"t_shared": "Vet visit", "t_solo": "Willow's new shoes"}
+        assert (await titles("cora"))["t_shared"] == "Spring jabs, call Mrs Smith"
+    _world(check)

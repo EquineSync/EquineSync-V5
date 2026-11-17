@@ -200,8 +200,10 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
             </>}
             <h3 className="font-semibold mt-6 mb-3">Your requests</h3>
             {view.requests.length === 0 ? <p>No lesson requests yet.</p> : <ul className="space-y-3">
-              {view.requests.map((request) => <li key={request.id} className="border border-equine-hairline rounded-xl p-4">
+              {view.requests.map((request) => <li key={request.id} className="border border-equine-hairline rounded-xl p-4" data-testid={`lesson-request-${request.id}`}>
+                {request.kind === "reschedule" && <p>Move your lesson from {when(request.moving_from, view.zone)} to:</p>}
                 <p className="font-medium">{when(request.start_time, view.zone)}</p>
+                {request.kind === "reschedule" && request.status === "pending" && <p className="text-sm text-equine-inkMuted">It stays booked until your trainer confirms.</p>}
                 <p>{riderName(request.rider_id)}{request.trainer_name ? ` with ${request.trainer_name}` : ""}</p>
                 <p>{STATUS[request.status] || request.status}</p>
                 {request.horse_name && <p className="text-sm text-equine-inkMuted">Horse asked for: {request.horse_name}</p>}
