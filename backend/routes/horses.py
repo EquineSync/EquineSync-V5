@@ -1196,6 +1196,40 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 return owner_id
         raise refused
 
+    async def _write_owner_as_read(scope: Dict[str, Any], before: Dict[str, Any], horse_write: Dict[str, Any],
+                                   row: Dict[str, Any]) -> None:
+        """A completed management transfer's owner write and its row, in one transaction, and only while the horse's
+        owner fields are still as this transfer read them (CodeRabbit on #1548, the lead 16 Nov 2026). Another transfer
+        that completed since leaves this one refused, with nothing written: otherwise its row would name as the earlier
+        owner (from_owner_id, from_owner_people) someone it never replaced."""
+        from pymongo.errors import PyMongoError
+        from pymongo.read_concern import ReadConcern
+        from pymongo.write_concern import WriteConcern
+        from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
+        # Each owner field as read (a missing one matches only a missing one), and the last transfer that set them.
+        as_read = {field: before.get(field) for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS, "ownership_transfer_last_id")}
+        changed = HTTPException(409, {"code": "horse_ownership_changed",
+                                      "message": "The horse's owner changed while this transfer was being recorded. "
+                                                 "Check the horse's owner, then record the transfer again if it still applies."})
+
+        async def apply(session):
+            written = await db.horses.update_one({"$and": [scope, as_read]}, horse_write, session=session)
+            if written.matched_count != 1:
+                raise changed
+            await db.horse_transfers.insert_one(row, session=session)
+
+        try:
+            async with await db.client.start_session() as session:
+                await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                               write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+        except PyMongoError as exc:
+            if exc.has_error_label("UnknownTransactionCommitResult"):
+                raise HTTPException(409, {"code": "horse_transfer_unknown",
+                                          "message": "The transfer may or may not have been recorded. Check the horse's "
+                                                     "owner and history before trying again."}) from None
+            raise HTTPException(409, {"code": "horse_transfer_retry",
+                                      "message": "The transfer was not recorded. Check the horse, then try again."}) from None
+
     async def _people_who_owned(horse: Dict[str, Any]) -> List[str]:
         """Each person behind the horse's owner fields, as routes/horse_transfers._people_who_own reads them for the accept
         paths: an owner record is its own people, an id with no account behind it is nobody. A failed lookup never
@@ -1279,7 +1313,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         row = dict(transfer)
         if status == "completed":
             row["from_owner_people"] = await _people_who_owned(before)
-        await db.horse_transfers.insert_one(row)
         horse_updates = {"transfer_state": status, "pending_owner_id": to_owner_id, "updated_at": now}
         horse_write: Dict[str, Any] = {"$set": horse_updates}
         if status == "completed":
@@ -1292,7 +1325,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 horse_updates.update({"owner_user_id": to_owner_id, "owner_user_ids": [to_owner_id]})
             else:
                 horse_write["$unset"] = {"owner_user_id": "", "owner_user_ids": ""}
-        await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), horse_write)
+        if status == "completed":
+            await _write_owner_as_read(horse_read_filter(user, {"id": horse_id}), before, horse_write, row)
+        else:   # a note changes no owner: written as before
+            await db.horse_transfers.insert_one(row)
+            await db.horses.update_one(horse_read_filter(user, {"id": horse_id}), horse_write)
         if status == "completed":
             from core.horse_scope import take_off_the_list
             await take_off_the_list(db, horse_id, to_owner_id)
