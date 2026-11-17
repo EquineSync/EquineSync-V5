@@ -391,13 +391,13 @@ def test_the_sweep_looks_at_every_run_finished_in_the_window(client, isolated_ap
     finished = db.horse_merge_runs.find_one({"id": run["id"]})
     filler = [{**{k: v for k, v in finished.items() if k != "_id"}, "id": f"filler_{n}", "merge_id": f"m_filler_{n}",
                "finished_at": "2000-01-01T00:00:00+00:00"} for n in range(60)]
-    from datetime import datetime, timezone
-    recent = datetime.now(timezone.utc).isoformat()
-    for row in filler:
-        row["finished_at"] = recent
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    for n, row in enumerate(filler):   # inside the window, all earlier than the real run: read first, oldest first
+        row["finished_at"] = (now - timedelta(hours=2) + timedelta(seconds=n)).isoformat()
     db.horse_merge_runs.delete_one({"id": run["id"]})
-    db.horse_merge_runs.insert_many(filler)   # sixty runs needing nothing, finished at the same moment, read first
-    db.horse_merge_runs.insert_one({**{k: v for k, v in finished.items() if k != "_id"}, "finished_at": recent})
+    db.horse_merge_runs.insert_many(filler)   # sixty runs needing nothing
+    db.horse_merge_runs.insert_one({**{k: v for k, v in finished.items() if k != "_id"}, "finished_at": now.isoformat()})
     db.tasks.insert_one(_task("i_late", "h_dup", _soon(4), template_id="dup"))
     _sweep(db)
     assert db.tasks.find_one({"id": "i_late"})["status"] == "cancelled"
