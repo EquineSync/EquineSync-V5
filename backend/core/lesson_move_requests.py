@@ -127,18 +127,17 @@ async def approve(db, user, row: Dict[str, Any], body: Dict[str, Any], request_i
         raise _refused("moves_unavailable", "Moving a lesson on request is turned off. Decline it with a reason.")
     if body.get("lesson"):
         raise HTTPException(422, "Approving a move keeps the lesson as it is: send no lesson details.")
-    # A time already past would be a correction to the staff move, which skips its conflict checks (independent
-    # review, 17 Nov): a family's move is only ever to a time still ahead. The request's start carries its offset.
-    if datetime.fromisoformat(row["start_time"]) <= _now():
-        raise _refused("time_passed", "That time has passed. Decline the request with a reason.")
     writer = getattr(operations_router, ATTRIBUTE, None) if operations_router is not None else None
     if writer is None:  # fail closed: never a move that skipped the lesson checks
         raise HTTPException(503, "Moving lessons is unavailable. Try again shortly.")
     settled: Dict[str, Any] = {}
 
     async def settle(session):
-        # Inside the move's transaction, after its last read: the clock again, so a start that passed since the checks
-        # above refuses the move rather than writing it (CodeRabbit, 17 Nov).
+        # Inside the move's transaction, after its last read, the one check of the clock: a family's move is only ever
+        # to a time still ahead, of a lesson not yet begun. A past time would be a correction to the staff move, which
+        # skips its conflict checks (independent review, 17 Nov); refusing here aborts the move, so a start that passes
+        # at any point before the write leaves the lesson unmoved (CodeRabbit, 17 Nov). The request's start carries
+        # its offset.
         # The lookup first, then the clock, so nothing is awaited between reading the time and both comparisons
         # (CodeRabbit, 17 Nov: a start could pass during the lookup).
         begins = await _lesson_begins(db, row)
