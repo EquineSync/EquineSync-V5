@@ -273,3 +273,23 @@ def test_the_cut_is_at_the_newest_sale_that_does_not_name_the_reader():
                                  "from_owner_id": "someone"}])
     rows = SALES_ROWS + [_row("billing-t0-t1", "billing", at="2026-03-01T09:00:00+00:00")]
     assert _shown(db, ["sam"], rows=rows) == {"billing-between", "routine-before-t1", "billing-after"}
+
+
+def test_an_unreadable_last_sale_date_fences_even_a_reader_on_every_list():
+    """CodeRabbit on #1551: an unreadable latest stamp must not let the walk read every change and open the rows."""
+    db = _two_sales(t1_people=["olive", "sam"])
+    db.horses.rows[0]["ownership_transfer_last_at"] = "not a date"
+    assert _shown(db, ["sam"], rows=SALES_ROWS) == {"routine-before-t1"}
+
+
+def test_each_identity_continues_through_the_history_on_its_own():
+    """CodeRabbit on #1551: a guardian's copy for two wards. Ann is on the last sale's list only and Ben on the older
+    one only. Neither owned the horse across both sales, so one must not carry the other back past T1."""
+    db = _two_sales()
+    db.horses.rows[0].update({"owner_user_ids": ["ann", "ben"], "owner_user_id": "ann", "owner_id": "ann"})
+    db["horse_transfer_requests"].rows[0]["from_owner_people"] = ["ann"]
+    db["horse_transfers"].rows[0]["from_owner_people"] = ["ben"]
+    rows = [{**r} for r in SALES_ROWS]
+    out = asyncio.run(period.owner_updates_readable(db, rows, reader_ids=["guardian"],
+                                                    guarded={"h": [("ann", "Ann"), ("ben", "Ben")]}))
+    assert {r["id"] for r in out} == {"billing-between", "routine-before-t1", "billing-after"}
