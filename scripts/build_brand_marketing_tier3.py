@@ -301,6 +301,8 @@ class Tier3:
         q = 0.95 * D
         qr = self.t.qr_box(W - M - q, H - M - q, q, LAVENDER, 0.065 * D)
         lock, box = self.m.put("lockup-horizontal", "on-dark", 0.5 * D, M, H - M - q / 2, 0, 0.5, shown=1)
+        if box[2] > W - M - q - 0.3 * D:
+            raise ValueError("half-page ad: the logo runs into the QR code")
         foot = H - M - q - 0.2 * D
         divider, _ = self.m.rule(W / 2, foot, W - 2 * M, logo.ICE, 1, 0.012 * D)  # the sync line
         tw = W - 2 * M
