@@ -212,15 +212,27 @@ def test_a_stamp_whose_transfer_row_is_missing_fences_the_current_owner(monkeypa
     _run(check, monkeypatch, staged=True)
 
 
-def test_a_co_owner_made_sole_owner_by_a_management_note_is_fenced(monkeypatch):
-    """Lead with HLC (16 Nov, rule c): a management "completed" row records only from_owner_id, no list of the owners
-    before it, so it proves nobody continued. Even a co-owner made sole owner through it is fenced (fail closed)."""
+def test_a_co_owner_made_sole_owner_by_a_management_note_keeps_their_reads(monkeypatch):
+    """Since HLC's #1548 a management "completed" row records who owned the horse before it (from_owner_people), as
+    the acceptances do. A co-owner made sole owner through one is on that list, so keeps their reads (rule b)."""
     async def check(as_user, db):
         await db.horses.update_one({"id": "h-1"}, {"$set": {"secondary_owner_ids": ["sam"], "owner_user_ids": ["olive", "sam"]}})
         assert await _ids(as_user, "sam") == {u["id"] for u in PRE_UPDATES}   # before: a co-owner reads it all
         await _management_note(as_user, db, False)
         note = await db.horse_transfers.find_one({}, {"_id": 0})
-        assert note["from_owner_id"] == "olive" and "from_owner_people" not in note
+        assert note["from_owner_id"] == "olive" and "sam" in note["from_owner_people"]
+        assert await _ids(as_user, "sam") == {u["id"] for u in PRE_UPDATES}
+    _run(check, monkeypatch, staged=False)
+
+
+def test_an_older_management_row_with_no_list_fences_even_a_co_owner(monkeypatch):
+    """Lead with HLC (16 Nov, rule c): a management row from before #1548 records only from_owner_id, so it proves
+    nobody continued, and even a co-owner made sole owner through it is fenced (fail closed). Such rows are in the
+    data already; the list is taken off the new row to stand for one."""
+    async def check(as_user, db):
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"secondary_owner_ids": ["sam"], "owner_user_ids": ["olive", "sam"]}})
+        await _management_note(as_user, db, False)
+        await db.horse_transfers.update_many({}, {"$unset": {"from_owner_people": ""}})
         assert await _ids(as_user, "sam") == {"u-pre-routine"}
     _run(check, monkeypatch, staged=False)
 
