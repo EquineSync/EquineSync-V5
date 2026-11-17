@@ -255,15 +255,17 @@ def test_a_later_transfer_landing_before_the_list_pull_keeps_its_fence(client, i
     real, raced = leasee_grants.people_behind, []
 
     async def lookup(mdb, ids):
-        if list(ids) == ["rec_new"] and not raced:   # inside take_off_the_list, after this transfer committed
-            raced.append(True)
+        committed = (db.horses.find_one({"id": "h_comet"}, {"_id": 0}) or {}).get("ownership_transfer_last_id")
+        if list(ids) == ["rec_new"] and committed and not raced:   # inside take_off_the_list: this transfer committed
+            raced.append(committed)
             db.horses.update_one({"id": "h_comet"}, {"$set": {"ownership_transfer_last_id": "later_transfer"}})
         return await real(mdb, ids)
 
     monkeypatch.setattr(leasee_grants, "people_behind", lookup)
     done = _transfer(client)
     assert done.status_code == 200, done.text
-    assert raced and "rec_new" in db.horses.find_one({"id": "h_comet"}, {"_id": 0})["removed_custodian_user_ids"]
+    assert raced == [done.json()["id"]]   # the later transfer landed after this one's commit, before its pull
+    assert "rec_new" in db.horses.find_one({"id": "h_comet"}, {"_id": 0})["removed_custodian_user_ids"]
 
 
 def test_with_no_race_the_new_owner_comes_off_the_list(client, isolated_app_database):
