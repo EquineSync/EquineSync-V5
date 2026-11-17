@@ -227,3 +227,41 @@ def test_with_nothing_ended_the_history_and_the_notice_read_as_before(client, is
     from core import horse_history
     assert "ended" not in horse_history._lifecycle_item(event, "h_main", True, True)["payload_snapshot"]["title"]
     assert "doubled" not in db.notifications.find_one({"event_type": "horse_merge.completed"})["summary"]
+
+
+# -- the merge carries the ownership stamp ---------------------------------------------------------------------------
+
+SALE_AT = "2026-10-01T12:00:00+00:00"
+
+
+def test_the_kept_horse_takes_the_merged_profiles_newer_ownership_stamp(client, isolated_app_database):
+    """F5a-1 (the lead, 17 Nov 2026): rows dated before a sale must not reach the new owner through a merge. The merged
+    profile was sold (stamped), the kept one never was: without the stamp, its pre-sale billing and incident updates
+    would read on the kept horse as if no sale had happened. The kept horse takes the newer stamp."""
+    db = isolated_app_database
+    _seed(db)
+    db.horses.update_one({"id": "h_dup"}, {"$set": {"ownership_transfer_last_id": "t_sale", "ownership_transfer_last_at": SALE_AT}})
+    assert _merged(client)["state"] == "completed"
+    kept = db.horses.find_one({"id": "h_main"})
+    assert (kept["ownership_transfer_last_id"], kept["ownership_transfer_last_at"]) == ("t_sale", SALE_AT)
+    merge = db.horse_merges.find_one({"target_horse_id": "h_main"})
+    assert merge["ownership_stamp_carried"] == {"ownership_transfer_last_id": "t_sale", "ownership_transfer_last_at": SALE_AT}
+    assert "owner_copied" not in merge   # not an owner coming across
+
+
+def test_the_kept_horses_own_newer_stamp_stands(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.update_one({"id": "h_dup"}, {"$set": {"ownership_transfer_last_id": "t_old", "ownership_transfer_last_at": SALE_AT}})
+    db.horses.update_one({"id": "h_main"}, {"$set": {"ownership_transfer_last_id": "t_new",
+                                                     "ownership_transfer_last_at": "2026-11-01T12:00:00+00:00"}})
+    assert _merged(client)["state"] == "completed"
+    assert db.horses.find_one({"id": "h_main"})["ownership_transfer_last_id"] == "t_new"
+    assert "ownership_stamp_carried" not in db.horse_merges.find_one({"target_horse_id": "h_main"})
+
+
+def test_with_no_stamp_on_either_nothing_is_written(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    assert _merged(client)["state"] == "completed"
+    assert "ownership_transfer_last_id" not in db.horses.find_one({"id": "h_main"})
