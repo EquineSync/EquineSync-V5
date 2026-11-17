@@ -346,13 +346,14 @@ function SubscriptionBillingWorkspace() {
   // - "Free" is said only of what the page has READ: the account's billing was read, nothing paid is in force, and
   //   its row is the free tier's, or it has no row and its limits were read and are not a paid plan's (the two can
   //   disagree for a moment; the page then goes on naming the plan the limits are from).
-  // - Behind the paywall an account with no row has no plan YET, unless its limits were read as a paid plan's.
+  // - Behind the paywall an account read with nothing in force and no row has no plan YET, unless its limits were
+  //   read as a paid plan's.
   // - Anything else with no name to show is "Your plan": a plan the catalog does not list, a plan list that was not
   //   read, limits that were not read, or a paid plan in force that the page was given no row for. ``planTier``
   //   falls back to "free" when nothing was read, so it is not what decides this: limits that were not read
   //   (``usage`` is null) say nothing about the account.
   const nothingInForce = me !== null && !accountInForce;
-  const limitsRead = usage !== null;
+  const limitsRead = usage != null;
   const limitsFree = limitsRead && (usage.plan_tier_code || "free") === "free";
   const planName = planTier === "free" ? null : (currentPlan?.name || null);
   let planLabel = planName || NO_PLAN_NAME;

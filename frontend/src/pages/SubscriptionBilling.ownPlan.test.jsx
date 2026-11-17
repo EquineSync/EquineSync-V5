@@ -361,6 +361,18 @@ test("when the plan itself cannot be read, a manager sees the error and nothing 
   expect(screen.queryByTestId("subscription-status-pill")).toBeNull();
 });
 
+test("behind the paywall, a manager whose plan cannot be read is not told No plan yet", async () => {
+  // Nothing was read, so nothing is said of the account: not "Free" (above) and not "No plan yet" either. This is
+  // the test that fails if the page stops requiring the read (independent review of 41ccb03a).
+  mockUser = { ...person("barn_manager"), payment_required: true, barn_plan_required: true };
+  api.get.mockImplementation((path) => (path === "/subscriptions/me"
+    ? Promise.reject({ response: { status: 503, data: { detail: "Service unavailable" } } })
+    : Promise.resolve({ data: path === "/billing/plans" ? PLANS : { plan_tier_code: "free", usage: {}, limits: {} } })));
+  render(<MemoryRouter><SubscriptionBilling /></MemoryRouter>);
+  expect(await screen.findByTestId("subscription-load-error")).toHaveTextContent("Service unavailable");
+  expect(screen.getByTestId("subscription-plan-tier").textContent).toBe("Your plan");
+});
+
 test("with everything read, a manager sees usage and the plan grid and no error", async () => {
   mockUser = person("barn_manager");
   serve({ mine: { ...IN_FORCE, barn_id: "barn-a", subscription: stripePlan("starter_barn"), account: { scope: "barn" } } });

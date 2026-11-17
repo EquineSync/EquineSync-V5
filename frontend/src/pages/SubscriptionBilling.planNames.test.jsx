@@ -21,6 +21,8 @@ const PLANS = [
   { tier_code: "starter_barn", name: "Starter Barn", monthly_price_cents: 6999, has_monthly: true },
   { tier_code: "advanced_barn", name: "Advanced Barn", monthly_price_cents: 12999, has_monthly: true },
 ];
+// The live catalog lists the free tier too, under a name that is not for this heading.
+const WITH_FREE = [...PLANS, { tier_code: "free", name: "Invited Horse Owner Portal" }];
 const sub = (extra = {}) => ({ plan_tier_code: "starter_barn", status: "active", billing_cycle: "monthly", billing_provider: "stripe",
   current_period_end: "2026-12-15T00:00:00+00:00", manage_through: "stripe", ...extra });
 const serve = ({ subscription, plans = PLANS, inForce = !!subscription, usageTier, usageRead = true }) => api.get.mockImplementation((path) => (
@@ -87,7 +89,7 @@ test("an account read as having no plan, and nothing in force, reads Free", asyn
 
 test("an account on the free tier's own row reads Free", async () => {
   serve({ subscription: sub({ plan_tier_code: "free", billing_provider: "manual", manage_through: null }), inForce: false,
-    plans: [...PLANS, { tier_code: "free", name: "Invited Horse Owner Portal" }] });
+    plans: WITH_FREE });
   render(view());
   expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("Free");
 });
@@ -101,7 +103,7 @@ test("behind the paywall, an account with no plan reads No plan yet, not Free", 
 });
 
 test("a plan in force that the page was given no row for is Your plan, never Free", async () => {
-  serve({ subscription: null, inForce: true });
+  serve({ subscription: null, inForce: true, plans: WITH_FREE });     // never the free tier's catalog name either
   render(view());
   expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("Your plan");
   expect(screen.queryByTestId("subscription-status-pill")).toBeNull();        // nor beside "Your plan"
@@ -118,7 +120,7 @@ test("with no row and nothing in force, an account whose limits are a paid plan'
 // The lead's review of 4172fc93 (17 Nov): the page's limits read can be refused or fail (an account held for review
 // reads /subscriptions but not /billing). Limits that were not read say nothing, so they are not read as "free".
 test("with no row and the limits not read, the account is not called Free", async () => {
-  serve({ subscription: null, usageRead: false });
+  serve({ subscription: null, usageRead: false, plans: WITH_FREE });  // nor by the free tier's catalog name
   render(view());
   expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("Your plan");
   expect(screen.queryByText("Free")).toBeNull();
