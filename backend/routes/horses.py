@@ -172,13 +172,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if refused:
                 raise HTTPException(409, {"code": "horse_merge_refused", "message": refused[0]["message"], "refused": refused})
 
-    async def _refuse_a_stale_preview(target: Dict[str, Any], source: Dict[str, Any], version: Optional[str]) -> Optional[Dict[str, Any]]:
+    async def _refuse_a_stale_preview(target: Dict[str, Any], source: Dict[str, Any], version: Optional[str],
+                                      user: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
         """The person agreed to what the preview showed, so a change since then goes back to them. Returns the preview
         they agreed to (None with the switch off)."""
         from core import horse_merge_preview as preview
         if not preview.enabled():
             return None
-        current = await preview.build(db, target=target, source=source)
+        current = await preview.build(db, target=target, source=source, user=user)   # titles are the person's own read
         if version != current["version"]:
             raise HTTPException(409, {"code": "horse_merge_preview_stale", "message": "Something changed on these profiles. Check the preview again."})
         return current
@@ -959,7 +960,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(409, "That horse was already merged")
         await _refuse_different_owners(target, source)
         await _refuse_what_a_preview_refuses(target, source)
-        agreed = await _refuse_a_stale_preview(target, source, body.preview_version)
+        agreed = await _refuse_a_stale_preview(target, source, body.preview_version, user)
         urgent = _refuse_an_unread_urgent_change(agreed, body)
         from core import horse_merge_preview, horse_merge_run
         from core.horse_owner_needed import a_minor_would_come_across, owners_to_copy
@@ -1085,7 +1086,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(404, "Horse not found")
         if "merged" in (source.get("lifecycle_state"), target.get("lifecycle_state")):
             raise HTTPException(409, "One of these profiles was already merged")
-        return await preview.build(db, target=target, source=source)
+        return await preview.build(db, target=target, source=source, user=user)
 
     async def _ensure_merge_index() -> None:
         """One applied merge per source profile, so two merges at once cannot both land."""
@@ -1340,7 +1341,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             await _refuse_different_owners(target, source)
             await _refuse_what_a_preview_refuses(target, source)
             # The tick too, before the receipt is held, so the form is left free (founder C91's rule for this check).
-            _refuse_an_unread_urgent_change(await _refuse_a_stale_preview(target, source, parsed.preview_version), parsed)
+            _refuse_an_unread_urgent_change(await _refuse_a_stale_preview(target, source, parsed.preview_version, user), parsed)
 
     editors.bind(router, db, get_current_user, "reconcile", "merge", merge_horse, model=HorseMergeIn, arguments={"horse_id": "subject_id"},
                  validator=merge_preflight, dependencies=[Depends(enforce_active_facility)])
