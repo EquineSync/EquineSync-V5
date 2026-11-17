@@ -137,3 +137,18 @@ test('the page is told when the server releases a create it claimed',async()=>{
   expect(refused).toHaveBeenCalledTimes(1);
   expect(accepted).not.toHaveBeenCalled();
 });
+
+// The lead's review of #1553. A plan that lapsed since the page loaded is refused 402 before the claim, under the
+// editor's general code (core/editor_commands.py rewrites it). The code says "check the form"; the status says the
+// account must pay. The attempt is let go as before, and the page is told, so it can read the account again.
+test('the page is told when a create is refused for payment, and the attempt is let go',async()=>{
+  api.post.mockRejectedValueOnce({response:{status:402,data:{detail:{code:'editor_command_rejected',message:'Add a payment method to start using EquineSync.'}}}});
+  render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'Oak Hill'}});
+  await act(async()=>fireEvent.click(screen.getByText('Create')));
+  await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  expect(refused).toHaveBeenCalledTimes(1);
+  expect(preserve).toHaveBeenLastCalledWith(expect.objectContaining({pendingCreate:null}));
+  expect(screen.getByText('Add a payment method to start using EquineSync.')).toBeInTheDocument();
+  expect(accepted).not.toHaveBeenCalled();
+});

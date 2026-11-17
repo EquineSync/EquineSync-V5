@@ -225,3 +225,43 @@ test("a re-read that fails after a refusal leaves the page as it was", async () 
     expect(screen.getByTestId("barn-access-name")).toHaveValue("Oak Hill");
   } finally { mockCreate.mockReset(); }
 });
+
+// The lead's review of #1553. A create can be refused because the account's plan lapsed after the page loaded (the
+// server's 402, before or after the editor's claim). The page showed the refusal's words and nothing else: no way to
+// the Subscription page. After any refusal it reads the signed-in account again, as well as what the account may do;
+// the app's payment gate then takes an account that must pay to its Subscription page.
+test("after a refused creation the page reads the signed-in account again, even when that read fails", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access" ? access() : [] }));
+  mockCreate.mockImplementation(async () => "refused");
+  mockRefresh.mockRejectedValue(new Error("offline"));
+  try {
+    render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+    await userEvent.type(await screen.findByTestId("barn-access-name"), "Oak Hill");
+    const reads = api.get.mock.calls.filter(([url]) => url === "/barn-access").length;
+    await userEvent.click(screen.getByTestId("barn-access-create-submit"));
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1));
+    // What the account may do is read again all the same, and the page stays.
+    await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/barn-access").length).toBe(reads + 1));
+    expect(screen.getByTestId("barn-access-create")).toBeInTheDocument();
+  } finally { mockCreate.mockReset(); }
+});
+
+// The same review: the page's other re-reads, after a join request is sent or withdrawn, went through its first-load
+// read, which shows nothing when it fails. The request was sent or withdrawn; a failed re-read keeps the page.
+test("a re-read that fails after a withdrawal leaves the page as it was", async () => {
+  let fail = false;
+  api.get.mockImplementation((url) => (url === "/barn-access" && fail
+    ? Promise.reject({ response: { status: 503 } })
+    : Promise.resolve({ data: url === "/barn-access"
+      ? access({ requests: [{ id: "r1", barn_name: "Willow Creek", status: "pending" }] }) : [] })));
+  mockTransitionExecute.mockImplementation(async () => { fail = true; return { data: { ok: true } }; });
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  const reads = () => api.get.mock.calls.filter(([url]) => url === "/barn-access").length;
+  await screen.findByTestId("barn-access-withdraw-r1");
+  const before = reads();
+  await userEvent.click(screen.getByTestId("barn-access-withdraw-r1"));
+  await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve)); });     // the failed reads have been handled
+  expect(screen.getByTestId("barn-access-page")).toBeInTheDocument();
+  expect(screen.getByTestId("barn-access-requests")).toBeInTheDocument();
+});
