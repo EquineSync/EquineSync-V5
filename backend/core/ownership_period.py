@@ -52,13 +52,23 @@ def _instant(value: Any) -> Optional[datetime]:
     return out if out.tzinfo else out.replace(tzinfo=timezone.utc)
 
 
+def _written(row: Dict[str, Any]) -> Optional[datetime]:
+    """When a row was written: a migrated legacy media row by the legacy row's own date, kept as
+    ``legacy_created_at`` (None when it had none: undated); otherwise its creation, and only with no creation date at
+    all its publication. A creation date that is there but unreadable is undated (lead, 17 Nov: rule 2)."""
+    if row.get("legacy_source") == LEGACY_MEDIA and "legacy_created_at" in row:
+        return _instant(row.get("legacy_created_at"))
+    if row.get("created_at") not in (None, ""):
+        return _instant(row.get("created_at"))
+    return _instant(row.get("published_at"))
+
+
 def written_before(row: Dict[str, Any], cut: Optional[str]) -> bool:
-    """Whether ``row`` was written before ``cut`` (its creation, else its publication). No cut: never. A row with no
-    readable date: always (fail closed)."""
+    """Whether ``row`` was written before ``cut``. No cut: never. A row with no readable date: always (fail closed)."""
     if not cut:
         return False
     limit = _instant(cut)
-    written = _instant(row.get("created_at")) or _instant(row.get("published_at"))
+    written = _written(row)
     return limit is None or written is None or written < limit
 
 
@@ -100,27 +110,39 @@ async def _earlier_owners(db, transfer_id: Any) -> Optional[Set[str]]:
     return None
 
 
-async def _history(db, horse_id: str, stamp: str) -> Optional[List[Tuple[datetime, Optional[Set[str]]]]]:
+async def _history(db, horse_id: str, stamp: str, stamp_id: Any) -> Optional[List[Tuple[datetime, Optional[Set[str]]]]]:
     """The horse's recorded changes of hands up to the last one, newest first, each with its recorded before-list;
-    or None when the history cannot be used: the last change's date is unreadable, a change is undated, there are
-    more than HISTORY_CAP of them, or the read fails. None means fail closed to the last change."""
+    or None when the history cannot be used, which fails closed to the last change:
+    - the last change's date is unreadable;
+    - a row for the horse has no status the walk can classify (an older row could be a sale it would miss), or a
+      finished change (accepted / completed) is undated;
+    - the stamped change itself (``ownership_transfer_last_id``) is not among the finished changes read: moved off
+      the horse by a merge, or unreadable (lead, 17 Nov: an empty history must never read as "on every list");
+    - more than HISTORY_CAP rows, or the read fails."""
     try:
         limit = _instant(stamp)
         if limit is None:
             return None
-        changes, read = [], 0
+        changes, read, stamped = [], 0, False
         for collection, status, at_field in HISTORY:
-            fields = {"_id": 0, "id": 1, at_field: 1, "from_owner_people": 1, "from_owner_user_id": 1}
-            rows = await db[collection].find({"horse_id": horse_id, "status": status}, fields).to_list(HISTORY_CAP + 1)
+            fields = {"_id": 0, "id": 1, "status": 1, at_field: 1, "from_owner_people": 1, "from_owner_user_id": 1}
+            rows = await db[collection].find({"horse_id": horse_id}, fields).to_list(HISTORY_CAP + 1)
             read += len(rows)
             if read > HISTORY_CAP:
                 return None
             for row in rows:
+                if not isinstance(row.get("status"), str) or not row["status"]:
+                    return None
+                if row["status"] != status:
+                    continue   # pending, approved, declined, cancelled: not a change of hands
                 at = _instant(row.get(at_field))
                 if at is None:
                     return None
+                stamped = stamped or (isinstance(stamp_id, str) and row.get("id") == stamp_id)
                 if at <= limit:
                     changes.append((at, _before_list(row)))
+        if not stamped:
+            return None
         return sorted(changes, key=lambda change: change[0], reverse=True)
     except Exception:  # noqa: BLE001 - fail closed to the last change of hands
         logger.exception("transfer history unreadable for horse %s", horse_id)
@@ -160,7 +182,10 @@ async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[
       reads for) who own it now are judged in their place; the ward list is candidates, so only owning wards count.
     - Exemption is plain membership of ``reader_ids`` in the list recorded on the transfer row, never through a
       link: who stands behind a record now is not who owned the horse at the sale (lead, 16 Nov 22:03Z)."""
-    readers = frozenset(r for r in reader_ids if isinstance(r, str) and r)
+    given = list(reader_ids)
+    if not given or any(not isinstance(r, str) or not r for r in given):
+        return EVERY_ROW   # a reader with no usable id is never taken for a non-owner (lead, 17 Nov)
+    readers = frozenset(given)
     links = frozenset(r for r in owner_links if isinstance(r, str) and r)
     minors = frozenset(r for r in wards if isinstance(r, str) and r)
     key = (str(horse_id or ""), readers, links, minors)
@@ -185,7 +210,7 @@ async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[
                 # through an owner record): nobody is shown to have continued, so the fence stays at the last change.
                 earlier = await _earlier_owners(db, horse.get("ownership_transfer_last_id"))
                 continuing = sorted(judged & earlier) if earlier is not None else []
-                history = await _history(db, key[0], str(stamp)) if continuing else None
+                history = await _history(db, key[0], str(stamp), horse.get("ownership_transfer_last_id")) if continuing else None
                 if history is None:
                     cut = str(stamp)   # nobody continued through the last change, or the history cannot be used
                 else:
@@ -220,8 +245,9 @@ async def owner_updates_readable(db, rows: List[Dict[str, Any]], *, reader_ids: 
 
 
 async def owner_update_readable(db, row: Dict[str, Any], *, reader_ids: Iterable[str],
-                                guarded: Optional[Dict[str, List[Tuple[str, str]]]] = None) -> bool:
-    return bool(await owner_updates_readable(db, [row], reader_ids=reader_ids, guarded=guarded))
+                                guarded: Optional[Dict[str, List[Tuple[str, str]]]] = None,
+                                cache: Optional[Cache] = None) -> bool:
+    return bool(await owner_updates_readable(db, [row], reader_ids=reader_ids, guarded=guarded, cache=cache))
 
 
 def _named_horses(row: Dict[str, Any]) -> List[str]:

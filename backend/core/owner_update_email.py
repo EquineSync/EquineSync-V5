@@ -196,7 +196,9 @@ async def care_update_audience(db, doc: Dict[str, Any]) -> List[str]:
         u["id"] in members or (u.get("role") == "horse_owner" and (u.get("barn_id") or "primary") == barn))]
     from core import ownership_period   # FF-31-R009 (F5a-1): the previous owner's media stay theirs after a sale
     if ownership_period.fenced_kind(doc):
-        readers = [u for u in readers if await ownership_period.owner_update_readable(db, doc, reader_ids=[u["id"]])]
+        shared: ownership_period.Cache = {}   # one horse read per reader, not per check
+        readers = [u for u in readers
+                   if await ownership_period.owner_update_readable(db, doc, reader_ids=[u["id"]], cache=shared)]
     from core import owner_update_readers  # C47 row 13: a hidden update reaches the minor's guardians instead
     return await owner_update_readers.email_audience(db, doc, sorted(u["id"] for u in readers), author_field="author_user_id", care=True)
 
