@@ -23,6 +23,9 @@ from core import hlc_features, horse_merge_run as run_module
 from core.auth import create_token
 
 BARN = "barn_21k"
+# Not the materializer's tenant: the app's loop (core/lifespan._materialize_loop, 60 s after boot, then every 15 min)
+# sweeps tenant "default" only, so it never adds instances under a test's exact counts (the lead's review, 17 Nov 2026).
+TENANT = "k21_tenant"
 TEXT = "k21-private-instructions"
 
 
@@ -57,7 +60,7 @@ def _soon(days=2, hour=15):
 
 
 def _tpl(tid, horse, **extra):
-    row = {"id": tid, "tenant_id": "default", "barn_id": BARN, "category": "turnout", "title": "Turn out to the big field",
+    row = {"id": tid, "tenant_id": TENANT, "barn_id": BARN, "category": "turnout", "title": "Turn out to the big field",
            "description": None, "linked_horse_ids": [horse], "rrule": "FREQ=DAILY", "dtstart": "2026-11-02T15:00:00+00:00",
            "window_minutes_before": 30, "window_minutes_after": 120, "default_assignee_user_id": None,
            "default_assignee_role": None, "payload_defaults": {"notes": TEXT}, "active": True}
@@ -74,7 +77,7 @@ def _feed(tid, horse, name, **ration):
 
 
 def _task(tid, horse, at, **extra):
-    row = {"id": tid, "tenant_id": "default", "barn_id": BARN, "category": "health", "title": "Check the left fore",
+    row = {"id": tid, "tenant_id": TENANT, "barn_id": BARN, "category": "health", "title": "Check the left fore",
            "linked_horse_ids": [horse], "scheduled_at": _iso(at), "window_start": _iso(at - timedelta(minutes=30)),
            "window_end": _iso(at + timedelta(minutes=120)), "assignee_user_id": None, "assignee_role": None,
            "status": "scheduled", "payload": {"notes": TEXT}, "notes": None}
@@ -164,8 +167,11 @@ def test_titles_with_other_words_both_move(client, isolated_app_database):
 
 @pytest.mark.parametrize("difference", [
     {"rrule": "FREQ=WEEKLY"}, {"dtstart": "2026-11-02T16:00:00+00:00"}, {"window_minutes_after": 60},
-    {"payload_defaults": {"notes": "something else"}}, {"default_assignee_user_id": "groom_1"}, {"description": "Bring in at 4"}],
-    ids=["rrule", "time", "window", "payload", "assignee", "notes"])
+    {"payload_defaults": {"notes": "something else"}}, {"default_assignee_user_id": "groom_1"}, {"description": "Bring in at 4"},
+    {"window_minutes_before": 10}, {"default_assignee_role": "groom"}, {"priority": "critical"},
+    {"linked_location_id": "loc_far_paddock"}],
+    ids=["rrule", "time", "window", "payload", "assignee", "notes", "window_before", "assignee_role", "priority",
+         "location"])
 def test_a_recurring_near_double_moves_and_is_listed_to_check(client, isolated_app_database, difference):
     db = isolated_app_database
     _seed(db)
@@ -827,3 +833,22 @@ def test_two_late_tasks_of_one_template_each_conflict_with_a_pause_during_their_
     assert paused
     assert db.tasks.find_one({"id": "late_1"})["status"] == "scheduled"
     assert db.tasks.find_one({"id": "late_2"})["status"] == "cancelled"
+
+
+
+# -- the lead's review of #1531 (17 Nov 2026): a one-off pair that differs is never ended ---------------------------------
+
+@pytest.mark.parametrize("difference", [{"payload": {"dose": "Bute 2g"}}, {"priority": "critical"},
+                                        {"linked_location_id": "loc_wash_rack"}, {"assignee_role": "groom"}],
+                         ids=["payload", "priority", "location", "assignee_role"])
+def test_a_one_off_pair_that_differs_moves_and_is_listed_never_ended(client, isolated_app_database, difference):
+    db = isolated_app_database
+    _seed(db)
+    at = _soon(3)
+    db.tasks.insert_many([_task("kept", "h_main", at, payload={"dose": "Bute 1g"}),
+                          _task("dup", "h_dup", at, **{"payload": {"dose": "Bute 1g"}, **difference})])
+    shown = _preview(client)["same_work"]
+    assert shown["will_end"] == [] and [p["why"] for p in shown["check"]] == ["differs"]
+    _merged(client)
+    dup = db.tasks.find_one({"id": "dup"})
+    assert (dup["status"], dup["linked_horse_ids"]) == ("scheduled", ["h_main"]) and "duplicate_of" not in dup
