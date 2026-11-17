@@ -1029,12 +1029,14 @@ def test_a_kept_row_with_no_limits_stored_takes_the_pointer_at_a_replay_and_writ
 
 def test_a_kept_row_with_no_limits_stored_takes_a_free_pointer_at_its_update_and_writes_none(
         client, isolated_app_database, stripe):  # noqa: F811
-    """The same row at its own update: the pointer, and the barn's limits left as they are."""
+    """The same row at its own update: the pointer, and the barn's limits left as they are. (The row carries the
+    price the event reports: an update that reports another price refreshes the limits from the plan, as it does
+    for any plan the barn points at, and the pointing comes before that refresh so that it can.)"""
     db = isolated_app_database
     _plan(db)
     barn_id = _barn(db)
     buyer, _ = _member(db, barn_id, "barn_manager")
-    sid = _stored_barn_plan(db, barn_id, buyer)                         # no entitlements_snapshot on this row
+    sid = _stored_barn_plan(db, barn_id, buyer, stripe_price_id="price_starter")    # no entitlements_snapshot on it
     stripe.subs[sid] = {"id": sid, "customer": "cus_barn", "status": "active",
                         "items": {"data": [{"price": {"id": "price_starter", "unit_amount": 6999}}]}}
     db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": None, "subscription_entitlements": {"horses": 1}}})
