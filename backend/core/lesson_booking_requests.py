@@ -376,7 +376,7 @@ async def _with_lesson_states(db, rows: List[Dict[str, Any]], *, staff: bool) ->
     """The views, each waiting move with its lesson's state (FF-15-R008 A2a follow-up)."""
     from core import lesson_move_requests
     states = await lesson_move_requests.lesson_states(db, rows)
-    return [{**_view(r, staff=staff), **({"lesson_state": states[r["id"]]} if r["id"] in states else {})} for r in rows]
+    return [{**_view(r, staff=staff), **states.get(r["id"], {})} for r in rows]
 
 
 async def decide(db, user, booking_request_id: str, body: Dict[str, Any], *, request=None, operations_router=None) -> Dict[str, Any]:

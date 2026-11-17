@@ -5,7 +5,7 @@
  * cancellation, so it's never a late cancel (lead Q3, a default the founder may change). The words say nothing about
  * credits (lead, 7 Nov).
  */
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { barnTime } from "../lib/barnTime";
 
@@ -28,6 +28,16 @@ export default function LessonMove({ lesson, riderId, zone, requestConfig, onCha
   // Only the newest read may fill the picker, and none once it closes (CodeRabbit, 17 Nov): a late reply would reopen
   // it, or put an older list under the chosen index.
   const reads = useRef(0);
+  // "Sent" stands only until the page shows the waiting move; once that move ends (declined, withdrawn), the lesson
+  // offers a move again (CodeRabbit, 17 Nov).
+  const waitingNow = Boolean(lesson.move_waiting);
+  useEffect(() => {
+    if (!waitingNow) return;
+    // The move is now the page's to show: this dialog starts afresh if it ends.
+    setSent(false); setTimes(null); setChosen(null); setProblem("");
+    attempt.current = null;
+    reads.current += 1;  // a read still in flight is set aside
+  }, [waitingNow]);
   const start = startOf(lesson);
   if (lesson.status !== "scheduled" || !start || start.getTime() <= Date.now()) return null;
   // A move already waiting is named, not offered again (lead's reviewer, 17 Nov): the server keeps one per lesson.

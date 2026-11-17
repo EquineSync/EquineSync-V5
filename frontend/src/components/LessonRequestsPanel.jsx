@@ -207,7 +207,8 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
                 {request.kind === "reschedule" && request.status === "pending" && <p className="text-sm text-equine-inkMuted">
                   {!request.lesson_state || request.lesson_state === "scheduled" ? "It stays booked until your trainer confirms."
                     : request.lesson_state === "cancelled" ? "Your lesson was cancelled, so this move won't go ahead."
-                      : "Your lesson's time changed since you asked, so this move won't go ahead as it is."}</p>}
+                      : request.lesson_state === "moved" ? "Your lesson's time changed since you asked, so this move won't go ahead as it is."
+                        : "Your lesson changed since you asked, so this move won't go ahead."}</p>}
                 <p>{riderName(request.rider_id)}{request.trainer_name ? ` with ${request.trainer_name}` : ""}</p>
                 <p>{STATUS[request.status] || request.status}</p>
                 {request.horse_name && <p className="text-sm text-equine-inkMuted">Horse asked for: {request.horse_name}</p>}

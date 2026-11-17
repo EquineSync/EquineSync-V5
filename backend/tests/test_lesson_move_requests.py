@@ -422,7 +422,10 @@ def test_my_lessons_shows_a_waiting_move_on_its_lesson_and_only_while_it_waits(c
 
 
 @pytest.mark.parametrize("change,state", [(None, "scheduled"), ({"cancelled": True, "status": "cancelled"}, "cancelled"),
-                                          ({"completed": True}, "completed"), ({"start_time": "MOVED"}, "moved")])
+                                          ({"completed": True}, "completed"), ({"start_time": "MOVED"}, "moved"),
+                                          # CodeRabbit, 17 Nov: approval refuses these as lesson_changed, so the lists say so
+                                          ({"rider_id": "r_b"}, "changed"), ({"trainer_id": "trainer_2"}, "changed"),
+                                          ({"substitute_rider_id": "r_b"}, "changed")])
 def test_a_waiting_move_says_whether_its_lesson_is_still_as_asked(client, db, opening, change, state):
     """A waiting move's lesson can be cancelled, completed or moved by staff; both lists say so, so neither screen says
     "it stays booked" of a lesson that doesn't, nor offers an approval that would be refused."""
@@ -433,6 +436,53 @@ def test_a_waiting_move_says_whether_its_lesson_is_still_as_asked(client, db, op
     family = ok(client.get("/api/my-lessons/booking-requests", headers=h()))["requests"][0]
     staff = ok(client.get("/api/lesson-booking-requests", headers=h("trainer_mv")))["requests"][0]
     assert family["lesson_state"] == staff["lesson_state"] == state
+
+
+def test_the_lists_give_the_lessons_length_now_not_when_asked(client, db, opening):
+    """CodeRabbit, 17 Nov: a staff reschedule can change the length while a move waits; the screens say "it's N now"."""
+    lesson(db)
+    ok(ask_move(client, opening))
+    db.lessons.update_one({"id": "l_mv"}, {"$set": {"duration_min": 30}})
+    assert ok(client.get("/api/lesson-booking-requests", headers=h("trainer_mv")))["requests"][0]["lesson_duration_min"] == 30
+
+
+def _after_the_checks(monkeypatch, write):
+    """Run `write` once, after approval's checks and before the move's transaction (lesson_leases.check_lesson is
+    called between them), as if another request committed in that gap."""
+    from core import lesson_leases
+    real, done = lesson_leases.check_lesson, {"once": False}
+
+    async def check_then_write(*args, **kwargs):
+        if not done["once"]:
+            done["once"] = True
+            write()
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(lesson_leases, "check_lesson", check_then_write)
+
+
+def test_a_hold_made_after_the_checks_still_refuses_the_move(client, db, opening, monkeypatch):
+    """CodeRabbit, 17 Nov: the opening's holders are read again inside the move's transaction."""
+    before = lesson(db)
+    req = ok(ask_move(client, opening))
+    _after_the_checks(monkeypatch, lambda: db.lesson_standing_commitments.insert_one({
+        "id": "lsc_late", "barn_id": BARN, "opening_id": opening["id"], "rider_id": "r_b", "version": 1, "status": "active",
+        "starts_on": DAY3.isoformat(), "ends_on": None}))
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and code(refused) == "time_taken", refused.text
+    unchanged(db, before)
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
+
+
+def test_a_safety_stop_made_after_the_checks_still_refuses_the_move(client, db, opening, monkeypatch):
+    """CodeRabbit, 17 Nov: active safety stops are read again inside the move's transaction."""
+    before = lesson(db)
+    req = ok(ask_move(client, opening))
+    _after_the_checks(monkeypatch, lambda: db.safety_stops.insert_one(
+        {"id": "ss_late", "barn_id": BARN, "subject_id": "r_a", "status": "active", "reason": "x"}))
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and "Safety Stop" in refused.text, refused.text
+    unchanged(db, before)
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
 
 
 def test_cancelling_a_lesson_closes_its_waiting_move(client, db, opening):

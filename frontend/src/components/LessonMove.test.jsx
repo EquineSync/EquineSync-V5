@@ -166,6 +166,22 @@ test("sending says it went, before the page reads the lessons again", async () =
   expect(onChanged).toHaveBeenCalled();
 });
 
+test("once the waiting move ends, the lesson offers a move again (CodeRabbit, 17 Nov)", async () => {
+  api.post.mockResolvedValue({ data: { id: "req-1", status: "pending" } });
+  const row = lesson(72);
+  const { rerender } = render(<LessonMove lesson={row} riderId="r1" zone="America/Denver" requestConfig={config} onChanged={jest.fn()} />);
+  await open();
+  await screen.findAllByRole("radio");
+  await choose(0);
+  await send();
+  expect(await screen.findByRole("status")).toHaveTextContent("Sent to your trainer.");
+  const waiting = { request_id: "req-1", start_time: "2026-11-20T10:00:00-07:00", trainer_name: "Kim" };
+  rerender(<LessonMove lesson={{ ...row, move_waiting: waiting }} riderId="r1" zone="America/Denver" requestConfig={config} onChanged={jest.fn()} />);
+  expect(screen.getByTestId("lesson-move-waiting-lesson-1")).toBeInTheDocument();
+  rerender(<LessonMove lesson={{ ...row, move_waiting: null }} riderId="r1" zone="America/Denver" requestConfig={config} onChanged={jest.fn()} />);
+  expect(screen.getByRole("button", { name: "Ask to move it" })).toBeInTheDocument();  // declined: no stale "Sent"
+});
+
 test("a refusal to list open times says why, and offers no retry that can't succeed", async () => {
   api.get.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "lesson_started", message: "This lesson has already started, so ask your trainer about it." } } } });
   show();

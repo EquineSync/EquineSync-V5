@@ -203,7 +203,8 @@ test("a move request reads as a move from the lesson's time, which stays booked 
 test.each([
   ["cancelled", "Your lesson was cancelled, so this move won't go ahead."],
   ["moved", "Your lesson's time changed since you asked, so this move won't go ahead as it is."],
-  ["completed", "Your lesson's time changed since you asked, so this move won't go ahead as it is."],
+  ["completed", "Your lesson changed since you asked, so this move won't go ahead."],
+  ["changed", "Your lesson changed since you asked, so this move won't go ahead."],
 ])("a waiting move whose lesson is now %s doesn't say it stays booked (lead's reviewer, 17 Nov)", async (state, words) => {
   requests = [{ ...pending, kind: "reschedule", outside_limits: false, move_lesson_id: "l1", lesson_start_time: "2026-11-08T15:00:00",
                 moving_from: "2026-11-08T15:00:00-07:00", lesson_state: state }];

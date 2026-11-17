@@ -49,6 +49,16 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+async def _held_by_anyone(db, row: Dict[str, Any], session) -> bool:
+    """Whether a standing commitment holds the request's opening date, read in the given transaction."""
+    from core import lesson_openings as lo
+    day = row["date"]
+    found = await db[lo.COMMITMENTS].find(
+        {"barn_id": row["barn_id"], "opening_id": row.get("opening_id"), "$or": [{"ends_on": None}, {"ends_on": {"$gte": day}}]},
+        {"_id": 0}, session=session).to_list(100)
+    return any(lo._holds(c, day) for c in found)
+
+
 async def _lesson_begins(db, row: Dict[str, Any]):
     """When the lesson begins, as the family saw it (a start with no offset is read on the barn's clock), or None."""
     from core import lesson_leases
@@ -130,19 +140,33 @@ def _lesson_state(lesson: Optional[Dict[str, Any]], row: Dict[str, Any]) -> str:
         return "cancelled"
     if lesson.get("completed"):
         return "completed"
-    return "scheduled" if lesson.get("start_time") == row.get("lesson_start_time") else "moved"
+    if lesson.get("start_time") != row.get("lesson_start_time"):
+        return "moved"
+    # Approval also refuses these (lesson_changed), so the lists say so too (CodeRabbit, 17 Nov).
+    if (lesson.get("rider_id") != row.get("rider_id")
+            or trainer_of(lesson) != row.get("trainer_user_id")
+            or lesson.get("substitute_rider_id") not in (None, "", lesson.get("rider_id"))):
+        return "changed"
+    return "scheduled"
 
 
-async def lesson_states(db, rows: List[Dict[str, Any]]) -> Dict[str, str]:
-    """For each waiting move among these requests (by request id), its lesson's state."""
+async def lesson_states(db, rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """For each waiting move among these requests (by request id), its lesson's state and length now: a staff reschedule
+    can change the length while a move waits (CodeRabbit, 17 Nov)."""
     waiting = [r for r in rows if r.get("kind") == KIND and r.get("status") == "pending" and r.get("move_lesson_id")]
     if not waiting:
         return {}
     ids = sorted({r["move_lesson_id"] for r in waiting})
     lessons = {(l["barn_id"], l["id"]): l async for l in db.lessons.find(
         {"id": {"$in": ids}}, {"_id": 0, "id": 1, "barn_id": 1, "start_time": 1, "cancelled": 1, "status": 1, "completed": 1,
-                                "deleted_at": 1})}
-    return {r["id"]: _lesson_state(lessons.get((r["barn_id"], r["move_lesson_id"])), r) for r in waiting}
+                                "deleted_at": 1, "rider_id": 1, "trainer_id": 1, "trainer_user_id": 1,
+                                "substitute_rider_id": 1, "duration_min": 1})}
+    out = {}
+    for r in waiting:
+        lesson = lessons.get((r["barn_id"], r["move_lesson_id"]))
+        out[r["id"]] = {"lesson_state": _lesson_state(lesson, r),
+                        "lesson_duration_min": (lesson or {}).get("duration_min", r.get("lesson_duration_min"))}
+    return out
 
 
 async def waiting_for(db, barn_id: str, lesson_ids: List[str]) -> Dict[str, Dict[str, Any]]:
@@ -190,6 +214,10 @@ async def approve(db, user, row: Dict[str, Any], body: Dict[str, Any], request_i
         # skips its conflict checks (independent review, 17 Nov); refusing here aborts the move, so a start that passes
         # at any point before the write leaves the lesson unmoved (CodeRabbit, 17 Nov). The request's start carries
         # its offset.
+        # The opening's holders again, in the transaction (CodeRabbit, 17 Nov): a hold committed after the re-read above is
+        # seen here. A commitment's write bumps the trainer's fence, as this move does, so the two can't both commit.
+        if await _held_by_anyone(db, row, session):
+            raise _refused("time_taken", "That time is no longer open. Decline the request with a reason.")
         # The lookup first, then the clock, so nothing is awaited between reading the time and both comparisons
         # (CodeRabbit, 17 Nov: a start could pass during the lookup).
         begins = await _lesson_begins(db, row)
