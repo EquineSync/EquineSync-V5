@@ -13,6 +13,8 @@ Real app and Mongo.
 """
 from __future__ import annotations
 
+import pytest
+
 from test_c103_minor_owner_writes import BARN, _headers, _person, _seed, _transfer
 
 
@@ -192,3 +194,60 @@ def test_an_unknown_commit_whose_check_also_fails_stays_unknown(client, isolated
     assert unsure.status_code == 409, unsure.text
     assert unsure.json()["detail"]["code"] == "horse_transfer_outcome_unknown"
     assert unsure.json()["detail"]["transfer_id"] == row["id"]
+
+
+@pytest.mark.parametrize("change", [
+    {"barn_id": "barn_elsewhere"},
+    {"owner_id": "rec_other"},
+    {"primary_owner_id": "rec_other"},
+    {"owner_user_id": "someone_else"},
+    {"secondary_owner_ids": ["rec_other"]},
+    {"owner_user_ids": ["someone_else"]},
+    {"ownership_transfer_last_id": "same_owner_transfer"},   # a same-owner transfer lands: only the stamp moves
+], ids=["barn_id", "owner_id", "primary_owner_id", "owner_user_id", "secondary_owner_ids", "owner_user_ids",
+        "last_transfer_id"])
+def test_each_guarded_field_alone_refuses(client, isolated_app_database, monkeypatch, change):
+    """As #1554's mutants (the lead, 17 Nov): each field in the guard counts on its own, not only all of them together."""
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    from core import leasee_grants
+    real, raced = leasee_grants.people_behind, []
+
+    async def lookup(mdb, owner_ids):
+        if "adult" in owner_ids and not raced:
+            raced.append(True)
+            db.horses.update_one({"id": "h_adult"}, {"$set": change})
+        return await real(mdb, owner_ids)
+
+    monkeypatch.setattr(leasee_grants, "people_behind", lookup)
+    refused = _accept(client, row["id"])
+    assert raced and refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "horse_ownership_changed"
+    assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["status"] == row["status"]
+    assert db.horse_transfer_archives.count_documents({"transfer_id": row["id"]}) == 0
+
+
+def test_a_commit_that_fails_after_the_writes_leaves_nothing(client, isolated_app_database, monkeypatch):
+    """All three writes ran, then the transaction did not commit: none may stand, so each is in the session."""
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    owner_before = db.horses.find_one({"id": "h_adult"}, {"_id": 0}).get("owner_id")
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+    from pymongo.errors import OperationFailure
+
+    async def aborted(self, callback, *args, **kwargs):
+        self.start_transaction()
+        await callback(self)
+        await self.abort_transaction()
+        raise OperationFailure("the commit failed", code=2)
+
+    monkeypatch.setattr(AsyncIOMotorClientSession, "with_transaction", aborted)
+    refused = _accept(client, row["id"])
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_transfer_retry", refused.text
+    assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["status"] == row["status"]
+    assert db.horse_transfer_archives.count_documents({"transfer_id": row["id"]}) == 0
+    assert db.horses.find_one({"id": "h_adult"}, {"_id": 0}).get("owner_id") == owner_before
