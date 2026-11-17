@@ -265,3 +265,21 @@ test("a re-read that fails after a withdrawal leaves the page as it was", async 
   expect(screen.getByTestId("barn-access-page")).toBeInTheDocument();
   expect(screen.getByTestId("barn-access-requests")).toBeInTheDocument();
 });
+
+test("a re-read that fails after a request is sent leaves the page as it was", async () => {
+  let fail = false;
+  api.get.mockImplementation((url) => (url === "/barn-access" && fail
+    ? Promise.reject({ response: { status: 503 } })
+    : Promise.resolve({ data: url === "/barn-access" ? access() : [{ id: "b1", name: "Willow Creek", facility_type: "boarding" }] })));
+  mockTransitionExecute.mockImplementation(async () => { fail = true; return { data: { ok: true } }; });
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  const reads = () => api.get.mock.calls.filter(([url]) => url === "/barn-access").length;
+  await userEvent.type(await screen.findByTestId("barn-access-query"), "willow");
+  await userEvent.click(screen.getByTestId("barn-access-search"));
+  const before = reads();
+  await userEvent.click(await screen.findByTestId("barn-access-ask-b1"));
+  await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve)); });     // the failed reads have been handled
+  expect(screen.getByTestId("barn-access-page")).toBeInTheDocument();
+  expect(screen.getByTestId("barn-access-create")).toBeInTheDocument();
+});
