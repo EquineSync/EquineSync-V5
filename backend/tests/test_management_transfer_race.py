@@ -193,3 +193,52 @@ def test_an_unknown_commit_whose_check_also_fails_stays_unknown(client, isolated
     unsure = _transfer(client)
     assert unsure.status_code == 409, unsure.text
     assert unsure.json()["detail"]["code"] == "horse_transfer_outcome_unknown" and unsure.json()["detail"]["transfer_id"]
+
+
+@pytest.mark.parametrize("change", [
+    {"owner_id": "rec_other"},
+    {"primary_owner_id": "rec_other"},
+    {"owner_user_id": "someone_else"},
+    {"secondary_owner_ids": ["rec_other"]},
+    {"owner_user_ids": ["someone_else"]},
+    {"ownership_transfer_last_id": "same_owner_transfer"},   # a same-owner transfer (#1343) lands: only the stamp moves
+], ids=["owner_id", "primary_owner_id", "owner_user_id", "secondary_owner_ids", "owner_user_ids", "last_transfer_id"])
+def test_each_guarded_field_alone_refuses(client, isolated_app_database, monkeypatch, change):
+    """The lead's mutants (17 Nov): each field in the guard counts on its own, not only all of them together."""
+    db = isolated_app_database
+    _world(db)
+    from core import leasee_grants
+    real, raced = leasee_grants.people_behind, []
+
+    async def lookup(mdb, owner_ids):
+        if OWNER in owner_ids and not raced:
+            raced.append(True)
+            db.horses.update_one({"id": "h_comet"}, {"$set": change})
+        return await real(mdb, owner_ids)
+
+    monkeypatch.setattr(leasee_grants, "people_behind", lookup)
+    refused = _transfer(client)
+    assert raced and refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "horse_ownership_changed"
+    assert db.horse_transfers.count_documents({"horse_id": "h_comet"}) == 0
+
+
+def test_a_commit_that_fails_after_the_writes_leaves_no_row(client, isolated_app_database, monkeypatch):
+    """The lead's mutants: both writes ran, then the transaction did not commit. Neither may stand, so the row must be
+    written in the session, not beside it."""
+    db = isolated_app_database
+    _world(db)
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+    from pymongo.errors import OperationFailure
+
+    async def aborted(self, callback, *args, **kwargs):
+        self.start_transaction()
+        await callback(self)
+        await self.abort_transaction()
+        raise OperationFailure("the commit failed", code=2)
+
+    monkeypatch.setattr(AsyncIOMotorClientSession, "with_transaction", aborted)
+    refused = _transfer(client)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_transfer_retry", refused.text
+    assert db.horses.find_one({"id": "h_comet"}, {"_id": 0})["owner_id"] == OWNER
+    assert db.horse_transfers.count_documents({"horse_id": "h_comet"}) == 0
