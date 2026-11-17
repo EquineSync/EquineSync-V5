@@ -944,7 +944,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             return
         try:
             from core.horse_scope import take_off_the_list
-            await take_off_the_list(db, transfer["horse_id"], transfer.get("to_owner_user_id"))
+            await take_off_the_list(db, transfer["horse_id"], transfer.get("to_owner_user_id"), while_transfer=transfer["id"])
             if transfer.get("arrived_from_barn_id"):
                 from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
                 await care_ledger_turnout.horse_moved(db, transfer["horse_id"])

@@ -344,3 +344,24 @@ def test_a_retry_carries_the_care_ledger_step_for_a_move_between_barns(client, i
     assert moved == ["h_adult"]
     assert db.horse_transfer_requests.find_one({"id": tid}, {"_id": 0})["acceptance_effects"] == "done"
     assert _audit_rows(db, tid) == 1   # the acceptance wrote it; the retry does not write it twice
+
+
+def test_a_late_retry_never_lifts_a_fence_a_later_owner_set(client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1560 (TOCTOU): the retry checks this transfer is the horse's latest, then takes the new owner off
+    the removed list. A later transfer landing in between, whose owner removed this person, keeps its fence: the pull
+    itself matches this transfer as the latest."""
+    db = isolated_app_database
+    tid = _accepted_then(db, client, acceptance_effects="due")
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"removed_custodian_user_ids": ["buyer"]}})
+    from core import leasee_grants
+    real, raced = leasee_grants.people_behind, []
+
+    async def lookup(mdb, ids):
+        if ids == ["buyer"] and not raced:   # inside take_off_the_list, after the retry's latest check
+            raced.append(True)
+            db.horses.update_one({"id": "h_adult"}, {"$set": {"ownership_transfer_last_id": "later_transfer"}})
+        return await real(mdb, ids)
+
+    monkeypatch.setattr(leasee_grants, "people_behind", lookup)
+    assert _retry(client, tid).status_code == 409
+    assert raced and "buyer" in db.horses.find_one({"id": "h_adult"}, {"_id": 0})["removed_custodian_user_ids"]
