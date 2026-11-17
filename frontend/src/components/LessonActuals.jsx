@@ -8,7 +8,7 @@
 import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
-import { ATTENDANCE, attendanceLabel, eligibleAt, newRequestId, refusal } from "../lib/lessonReview";
+import { ATTENDANCE, attendanceLabel, eligibleAt, latestStartAt, newRequestId, refusal } from "../lib/lessonReview";
 import { staffNameById } from "../lib/staffDirectory";
 
 const field = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-[13.5px] min-h-[40px]";
@@ -53,7 +53,14 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
   const hasStarted = started(lesson);
   if (!(hasStarted || lesson.cancel_late === true) || (cancelled && !recorded)) return null;
 
-  const choices = hasStarted ? ATTENDANCE : ATTENDANCE.filter(([value]) => BEFORE_START.includes(value));
+  // The API takes a late cancel before the start, which this screen doesn't record (only a family's, cancel_late, is
+  // corrected here): once started by the early allowance, late cancellation waits until the lesson has surely begun
+  // everywhere (CodeRabbit, 17 Nov). The API refuses Attended and No-show before the start itself.
+  const latest = latestStartAt(lesson.start_time);
+  const surelyBegun = latest !== null && latest <= Date.now();
+  const choices = !hasStarted ? ATTENDANCE.filter(([value]) => BEFORE_START.includes(value))
+    : surelyBegun || lesson.cancel_late === true ? ATTENDANCE
+      : ATTENDANCE.filter(([value]) => value !== "late_cancel");
   const horseName = (id) => horses.find((h) => h.id === id)?.name || "a horse no longer listed";
   const describe = (attendance, horseId) => {
     if (horseId) return `${attendanceLabel(attendance)} on ${horseName(horseId)}`;

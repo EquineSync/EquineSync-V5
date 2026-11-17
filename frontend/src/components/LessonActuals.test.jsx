@@ -120,14 +120,55 @@ test("a cancelled lesson that already has a record still shows it, so it can be 
   expect(screen.getByTestId("lesson-actuals-l1")).toHaveTextContent("Recorded: No-show, horse not known");
 });
 
+// Wall-clock digits built with UTC getters, so the fixture means the same on any runner (CodeRabbit, 17 Nov).
+const naiveIn = (ms) => new Date(Date.now() + ms).toISOString().slice(0, 19);
+
 test("a stored time with no zone is offered once it may have started anywhere, and the API decides", () => {
-  const pad = (n) => String(n).padStart(2, "0");
   const soon = new Date(Date.now() + 2 * 3600 * 1000);
-  const naive = `${soon.getFullYear()}-${pad(soon.getMonth() + 1)}-${pad(soon.getDate())}T${pad(soon.getHours())}:${pad(soon.getMinutes())}:00`;
-  const { container, rerender } = render(<LessonActuals lesson={{ ...lesson, start_time: naive }} horses={horses} staff={staff} onRecorded={() => {}} />);
-  expect(screen.getByTestId("lesson-actuals-l1")).toBeInTheDocument();  // two hours ahead here may already be past at the barn
+  const { container, rerender } = render(<LessonActuals lesson={{ ...lesson, start_time: naiveIn(2 * 3600 * 1000) }} horses={horses} staff={staff} onRecorded={() => {}} />);
+  expect(screen.getByTestId("lesson-actuals-l1")).toBeInTheDocument();  // two hours ahead in UTC is past at a UTC+14 barn
   rerender(<LessonActuals lesson={{ ...lesson, start_time: soon.toISOString() }} horses={horses} staff={staff} onRecorded={() => {}} />);
   expect(container).toBeEmptyDOMElement();  // a time with its zone is judged exactly
+});
+
+test("late cancellation is offered only once the lesson has surely begun everywhere (CodeRabbit, 17 Nov)", async () => {
+  // Two hours ahead in UTC: it may have begun at a UTC+14 barn, but not at a UTC-12 one, and the API would take a
+  // late cancel before the start, which this screen doesn't record.
+  const { rerender } = render(<LessonActuals lesson={{ ...lesson, start_time: naiveIn(2 * 3600 * 1000) }} horses={horses} staff={staff} onRecorded={() => {}} />);
+  await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
+  expect([...screen.getByTestId("lesson-actuals-attendance-l1").options].map((o) => o.value)).toEqual(["attended", "no_show", "not_recorded"]);
+  rerender(<LessonActuals lesson={{ ...lesson, start_time: naiveIn(-13 * 3600 * 1000) }} horses={horses} staff={staff} onRecorded={() => {}} />);
+  await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
+  expect([...screen.getByTestId("lesson-actuals-attendance-l1").options].map((o) => o.value))
+    .toEqual(["attended", "no_show", "late_cancel", "not_recorded"]);  // begun everywhere
+});
+
+test("a family's late cancel keeps Late cancellation on offer while its time may have begun but not everywhere", async () => {
+  const start = naiveIn(2 * 3600 * 1000);
+  const familyCancelled = { ...lesson, start_time: start, cancelled: true, cancel_late: true, attendance: "late_cancel", actual_horse_id: null,
+    actuals_history: [{ attendance: "late_cancel", actual_horse_id: null, lesson_start_time: start, by_user_id: "u1", at: "2026-11-10T16:00:00Z" }] };
+  render(<LessonActuals lesson={familyCancelled} horses={horses} staff={staff} onRecorded={() => {}} />);
+  await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
+  expect(screen.getByTestId("lesson-actuals-attendance-l1")).toHaveValue("late_cancel");  // the correction path is unchanged
+  expect([...screen.getByTestId("lesson-actuals-attendance-l1").options].map((o) => o.value)).toContain("late_cancel");
+});
+
+test("a wait just under one timer's limit, plus its second of slack, stays within the limit (CodeRabbit, 17 Nov)", () => {
+  jest.useFakeTimers();
+  try {
+    const limit = 2147483000;
+    const now = Date.UTC(2026, 10, 20, 10, 0);
+    jest.setSystemTime(new Date(now));
+    const start = new Date(now + limit - 500).toISOString();  // wait < limit, but wait + 1000 > limit
+    const { container } = render(<LessonActuals lesson={{ ...lesson, start_time: start }} horses={horses} staff={staff} onRecorded={() => {}} />);
+    expect(container).toBeEmptyDOMElement();
+    act(() => { jest.advanceTimersByTime(limit - 1000); });
+    expect(container).toBeEmptyDOMElement();
+    act(() => { jest.advanceTimersByTime(1000); });  // the capped timer fires at the limit, after the start
+    expect(screen.getByTestId("lesson-actuals-l1")).toHaveTextContent("Not recorded yet.");
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 // CodeRabbit (17 Nov): a lesson that starts while the page is open, a save in flight, and a reschedule mid-edit.

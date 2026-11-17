@@ -2,7 +2,7 @@
 // wall clock: it is read from its digits, never on the viewer's clock. Jest gives each test file a copy of
 // process.env, so a test can't move the runner's own zone; these assert exact values instead, which differ from a
 // viewer-clock reading wherever the runner isn't on UTC (and from the barn's own zone in the second test).
-import { eligibleAt, lessonTime } from "./lessonReview";
+import { eligibleAt, latestStartAt, lessonTime } from "./lessonReview";
 
 const HOUR = 3600 * 1000;
 
@@ -16,6 +16,14 @@ test("a time with its zone is exact, and one with none may have begun 14 hours b
   expect(eligibleAt("2026-11-20")).toBeNull();  // a date alone is not a lesson time
   expect(eligibleAt("not a time")).toBeNull();
   expect(eligibleAt(undefined)).toBeNull();
+});
+
+test("a time with no zone has surely begun everywhere only 12 hours after its digits read as UTC (CodeRabbit, 17 Nov)", () => {
+  expect(latestStartAt("2026-11-20T10:00:00Z")).toBe(Date.UTC(2026, 10, 20, 10, 0));
+  expect(latestStartAt("2026-11-20T10:00:00")).toBe(Date.UTC(2026, 10, 20, 10, 0) + 12 * HOUR);  // a UTC-12 barn
+  expect(latestStartAt("2026-11-20 10:00:00")).toBe(Date.UTC(2026, 10, 20, 10, 0) + 12 * HOUR);
+  expect(latestStartAt("2026-11-20")).toBeNull();
+  expect(latestStartAt(null)).toBeNull();
 });
 
 test("a stored time with no zone is shown with its own digits and the barn's zone name", () => {

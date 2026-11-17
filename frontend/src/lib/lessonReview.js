@@ -23,6 +23,18 @@ export function eligibleAt(value) {
   return Date.UTC(y, mo - 1, d, h, mi) - WIDEST_ZONE_GAP_MS;
 }
 
+// The widest gap west of UTC any barn's clock has (UTC-12).
+const WIDEST_WEST_GAP_MS = 12 * 3600 * 1000;
+
+// When a lesson has surely begun everywhere (ms), or null when its time can't be read (CodeRabbit, 17 Nov 2026).
+// A time with its zone is exact; one with none has surely begun only once its digits have passed at a UTC-12 barn.
+export function latestStartAt(value) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (ZONED.test(raw)) return eligibleAt(raw);
+  const at = eligibleAt(raw);
+  return at === null ? null : at + WIDEST_ZONE_GAP_MS + WIDEST_WEST_GAP_MS;
+}
+
 // A lesson time on the barn's clock (CodeRabbit, 17 Nov 2026). A stored time with no zone is already the barn's wall
 // clock (the API reads it so): show its own digits named with the barn's zone, never re-read on the viewer's clock.
 export function lessonTime(value, zone) {
