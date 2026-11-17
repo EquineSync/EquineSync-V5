@@ -2,7 +2,7 @@
 // staff record the horse actually used and the rider's attendance beside the planned horse; a correction
 // needs a reason and the earlier record stays in the history. Recording never completes or charges anything.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -127,6 +127,41 @@ test("a stored time with no zone is offered once it may have started anywhere, a
   expect(screen.getByTestId("lesson-actuals-l1")).toBeInTheDocument();  // two hours ahead here may already be past at the barn
   rerender(<LessonActuals lesson={{ ...lesson, start_time: soon.toISOString() }} horses={horses} staff={staff} onRecorded={() => {}} />);
   expect(container).toBeEmptyDOMElement();  // a time with its zone is judged exactly
+});
+
+// CodeRabbit (17 Nov): a lesson that starts while the page is open, a save in flight, and a reschedule mid-edit.
+test("a lesson that starts while the page is open is offered when its time comes", () => {
+  jest.useFakeTimers();
+  try {
+    jest.setSystemTime(new Date("2026-11-20T10:00:00Z"));
+    const { container } = render(<LessonActuals lesson={{ ...lesson, start_time: "2026-11-20T10:01:00Z" }} horses={horses} staff={staff} onRecorded={() => {}} />);
+    expect(container).toBeEmptyDOMElement();
+    act(() => { jest.advanceTimersByTime(62 * 1000); });
+    expect(screen.getByTestId("lesson-actuals-l1")).toHaveTextContent("Not recorded yet.");
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("while a save is in flight the form can't be changed or closed", async () => {
+  let finish;
+  api.post.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  render(<LessonActuals lesson={lesson} horses={horses} staff={staff} onRecorded={() => {}} />);
+  await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
+  await userEvent.click(screen.getByTestId("lesson-actuals-save-l1"));
+  for (const id of ["attendance", "horse", "reason", "cancel"]) {
+    expect(screen.getByTestId(`lesson-actuals-${id}-l1`)).toBeDisabled();
+  }
+  await act(async () => { finish({ data: {} }); });
+});
+
+test("a reschedule while the form is open closes it, so nothing is saved against the new time", async () => {
+  const { rerender } = render(<LessonActuals lesson={lesson} horses={horses} staff={staff} onRecorded={() => {}} />);
+  await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
+  expect(screen.getByTestId("lesson-actuals-save-l1")).toBeInTheDocument();
+  rerender(<LessonActuals lesson={{ ...lesson, start_time: "2026-11-11T15:00:00Z" }} horses={horses} staff={staff} onRecorded={() => {}} />);
+  expect(screen.queryByTestId("lesson-actuals-save-l1")).toBeNull();
+  expect(screen.getByTestId("lesson-actuals-open-l1")).toBeInTheDocument();
 });
 
 test("the server's refusal is shown as returned", async () => {

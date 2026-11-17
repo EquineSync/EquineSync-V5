@@ -1,5 +1,31 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import { barnTime, LESSON_TIME } from "./barnTime";
+
+const ZONED = /(Z|[+-]\d{2}:?\d{2})$/i;
+const NAIVE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/;
+
+// A lesson time on the barn's clock (CodeRabbit, 17 Nov 2026). A stored time with no zone is already the barn's wall
+// clock (the API reads it so): show its own digits named with the barn's zone, never re-read on the viewer's clock.
+export function lessonTime(value, zone) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  const parts = NAIVE.exec(raw);
+  if (!parts || ZONED.test(raw)) return barnTime(value, zone);
+  const [, y, mo, d, h, mi] = parts.map(Number);
+  const wall = new Date(Date.UTC(y, mo - 1, d, h, mi));
+  const text = wall.toLocaleString([], { ...LESSON_TIME, timeZone: "UTC" });
+  if (!zone) return text;
+  for (const timeZoneName of ["shortGeneric", "short"]) {
+    try {
+      const name = new Intl.DateTimeFormat([], { timeZone: zone, timeZoneName }).formatToParts(wall)
+        .find((part) => part.type === "timeZoneName")?.value;
+      if (name) return `${text} ${name}`;
+    } catch {
+      // try the next name
+    }
+  }
+  return text;
+}
 
 // FF-15-R005 and R006 screens (lead, 16 Nov 2026): shown only while the API offers them
 // (TRAINING_FEATURES names lessons and lesson_review_screens, and the viewer is barn staff).

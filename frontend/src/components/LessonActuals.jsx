@@ -5,7 +5,7 @@
  * and every earlier record stays in the history. A record belongs to the lesson's start time, so a rescheduled
  * lesson starts a fresh record. Recording never completes the lesson or uses a credit.
  */
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import { ATTENDANCE, attendanceLabel, newRequestId, refusal } from "../lib/lessonReview";
@@ -18,12 +18,18 @@ const WIDEST_ZONE_GAP_MS = 14 * 3600 * 1000;
 
 // Whether the lesson may have started. A stored time with no zone is the barn's wall clock (the API reads it so),
 // which this browser may not share: allow the widest zone gap and let the API decide (its refusal is shown).
-const started = (lesson) => {
+// When the lesson may have started (ms), or null when its time can't be read.
+const eligibleAt = (lesson) => {
   const raw = typeof lesson.start_time === "string" ? lesson.start_time.trim() : "";
   const at = new Date(raw);
-  if (!raw || Number.isNaN(at.valueOf())) return false;
-  return at.getTime() - (ZONED.test(raw) ? 0 : WIDEST_ZONE_GAP_MS) <= Date.now();
+  if (!raw || Number.isNaN(at.valueOf())) return null;
+  return at.getTime() - (ZONED.test(raw) ? 0 : WIDEST_ZONE_GAP_MS);
 };
+const started = (lesson) => {
+  const at = eligibleAt(lesson);
+  return at !== null && at <= Date.now();
+};
+const LONGEST_TIMER_MS = 2147483000;  // setTimeout's limit (about 24.8 days); a later lesson is re-read on a later render
 
 // Before its start only a late cancellation, or clearing one to "not recorded", can be recorded, with no horse.
 const BEFORE_START = ["late_cancel", "not_recorded"];
@@ -38,6 +44,19 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [, setTick] = useState(0);
+
+  // A lesson that starts while the page is open is offered when its time comes (CodeRabbit, 17 Nov).
+  useEffect(() => {
+    const at = eligibleAt(lesson);
+    const wait = at === null ? 0 : at - Date.now();
+    if (wait <= 0 || wait > LONGEST_TIMER_MS) return undefined;
+    const timer = setTimeout(() => setTick((n) => n + 1), wait + 1000);
+    return () => clearTimeout(timer);
+  }, [lesson.start_time]);  // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A reschedule closes an open form: the record belongs to the new time and is begun afresh (CodeRabbit, 17 Nov).
+  useEffect(() => { setForm(null); setError(null); }, [lesson.start_time]);
 
   const hasStarted = started(lesson);
   if (!(hasStarted || lesson.cancel_late === true) || (cancelled && !recorded)) return null;
@@ -97,7 +116,8 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
         )}
       </div>
       {form && (
-        <div className="mt-2 flex flex-wrap items-end gap-2">
+        // While a save is in flight nothing can change or close: the request carries these values (CodeRabbit, 17 Nov).
+        <fieldset disabled={saving} className="mt-2 flex flex-wrap items-end gap-2 border-0 p-0 m-0 min-w-0">
           <label className="flex flex-col gap-1 text-equine-inkMuted">Attendance
             <select className={field} value={form.attendance} data-testid={`lesson-actuals-attendance-${lesson.id}`}
                     onChange={(e) => setForm({ ...form, attendance: e.target.value })}>
@@ -117,8 +137,9 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
           </label>
           <button type="button" onClick={save} disabled={saving || needsReason} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40"
                   data-testid={`lesson-actuals-save-${lesson.id}`}>Save</button>
-          <button type="button" onClick={() => setForm(null)} className="btn-secondary text-[12px] !py-2 !px-3">Cancel</button>
-        </div>
+          <button type="button" onClick={() => setForm(null)} className="btn-secondary text-[12px] !py-2 !px-3"
+                  data-testid={`lesson-actuals-cancel-${lesson.id}`}>Cancel</button>
+        </fieldset>
       )}
       {error && <p className="mt-1 text-equine-clay" role="alert" data-testid={`lesson-actuals-error-${lesson.id}`}>{error}</p>}
       <p className="mt-1 text-equine-inkMuted">Recording what happened never completes the lesson or uses a credit.</p>

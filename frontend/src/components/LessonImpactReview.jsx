@@ -6,8 +6,7 @@
  */
 import React, { useState } from "react";
 import { api } from "../lib/api";
-import { barnTime } from "../lib/barnTime";
-import { HORSE_ROLE, refusal } from "../lib/lessonReview";
+import { HORSE_ROLE, lessonTime, refusal } from "../lib/lessonReview";
 import { Card } from "./Primitives";
 
 const field = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-[13.5px] min-h-[40px]";
@@ -72,7 +71,7 @@ export default function LessonImpactReview({ horses = [], isTrainer = false }) {
               <ul className="space-y-1">
                 {lessons.map((l) => (
                   <li key={l.id} data-testid={`lesson-impact-lesson-${l.id}`}>
-                    Lesson {barnTime(l.start_time, result.barn_timezone)} · {l.rider_name || "Rider not named"}
+                    Lesson {lessonTime(l.start_time, result.barn_timezone)} · {l.rider_name || "Rider not named"}
                     {l.trainer_name ? ` · ${l.trainer_name}` : ""} · <span className="text-equine-inkMuted">{HORSE_ROLE[l.horse_role] || l.horse_role}</span>
                   </li>
                 ))}
