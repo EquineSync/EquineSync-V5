@@ -1231,9 +1231,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             # The commit's outcome is unknown, but the row and the owner write are one transaction, so the row says
             # which: there, it landed and the caller finishes the transfer (archive, hold, history). Absent is not proof
             # it failed: a commit not yet majority-acknowledged can still land after this read (CodeRabbit on #1554).
-            # So the answer stays unknown and names this transfer, and nothing tells the caller it was not recorded. A
-            # fresh attempt is still safe: it reads the horse again, and if this one lands first, the as-read guard
-            # above refuses the fresh one (horse_ownership_changed) rather than recording a second change.
+            # So the answer stays unknown and names this transfer, and nothing tells the caller it was not recorded.
+            # The as-read guard is not idempotency. It refuses a fresh attempt that read the horse before this one
+            # landed. One that reads after records a second, same-owner transfer, which #1343 allows and which holds
+            # nothing. A late landing also skips the steps after this (list, archive, grant hold, history). Both are
+            # named limits (the lead, 17 Nov 2026), and the log line below names the transfer.
             landed = await db.horse_transfers.with_options(read_concern=ReadConcern("majority")).find_one(
                 {"id": row["id"]}, {"_id": 1})
             if not landed:
