@@ -179,6 +179,7 @@ def test_an_edit_that_would_switch_an_ended_double_back_on_is_refused(client, is
     assert refused.status_code == 409, refused.text
     detail = refused.json()["detail"]
     assert (detail["code"], detail["duplicate_of"]) == ("template_ended_as_duplicate", "kept")
+    assert "keep it paused" in detail["message"]   # a way forward (the lead, 17 Nov 2026)
     dup = db.task_templates.find_one({"id": "dup"})
     assert (dup["active"], dup["duplicate_of"]) == (False, "kept")
     assert db.tasks.count_documents({"template_id": "dup", "status": "scheduled"}) == 0
