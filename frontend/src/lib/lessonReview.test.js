@@ -32,6 +32,16 @@ test("seconds and fractions of a no-zone time count, so surely-begun is never ea
   expect(eligibleAt("2026-11-20 10:00:59.123")).toBe(Date.UTC(2026, 10, 20, 10, 0, 59, 123) - 14 * HOUR);
 });
 
+test("digits past the millisecond round surely-begun up, zoned or not, so it is never early (CodeRabbit, 17 Nov)", () => {
+  expect(latestStartAt("2026-11-20T10:00:45.000999Z")).toBe(Date.UTC(2026, 10, 20, 10, 0, 45, 1));
+  expect(latestStartAt("2026-11-20T10:00:45.000999+07:00")).toBe(Date.UTC(2026, 10, 20, 3, 0, 45, 1));
+  expect(latestStartAt("2026-11-20T10:00:45.000999")).toBe(Date.UTC(2026, 10, 20, 10, 0, 45, 1) + 12 * HOUR);
+  expect(latestStartAt("2026-11-20 10:00:45.999001")).toBe(Date.UTC(2026, 10, 20, 10, 0, 46, 0) + 12 * HOUR);
+  // Zeros past the millisecond are exact, so nothing is added.
+  expect(latestStartAt("2026-11-20T10:00:45.123000Z")).toBe(Date.UTC(2026, 10, 20, 10, 0, 45, 123));
+  expect(latestStartAt("2026-11-20T10:00:45.123000")).toBe(Date.UTC(2026, 10, 20, 10, 0, 45, 123) + 12 * HOUR);
+});
+
 test("a stored time with no zone is shown with its own digits and the barn's zone name", () => {
   for (const stored of ["2026-11-20T00:30:00", "2026-11-20 00:30:00"]) {
     const text = lessonTime(stored, "America/Denver");

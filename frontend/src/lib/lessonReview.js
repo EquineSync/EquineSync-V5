@@ -33,13 +33,20 @@ export function eligibleAt(value) {
 // The widest gap west of UTC any barn's clock has (UTC-12).
 const WIDEST_WEST_GAP_MS = 12 * 3600 * 1000;
 
+// Digits past the millisecond, which a Date and wallUtc drop (the API stores microseconds).
+const PAST_MS = /:\d{2}:\d{2}\.\d{3}(\d+)/;
+// 1 when a time has a non-zero digit past the millisecond: a boundary that must never be early is rounded up past it.
+const roundUpMs = (raw) => (/[1-9]/.test(PAST_MS.exec(raw)?.[1] || "") ? 1 : 0);
+
 // When a lesson has surely begun everywhere (ms), or null when its time can't be read (CodeRabbit, 17 Nov 2026).
 // A time with its zone is exact; one with none has surely begun only once its digits have passed at a UTC-12 barn.
+// Either way it is rounded up to the next millisecond when its time is finer than that (CodeRabbit, 17 Nov).
 export function latestStartAt(value) {
   const raw = typeof value === "string" ? value.trim() : "";
-  if (ZONED.test(raw)) return eligibleAt(raw);
   const at = eligibleAt(raw);
-  return at === null ? null : at + WIDEST_ZONE_GAP_MS + WIDEST_WEST_GAP_MS;
+  if (at === null) return null;
+  const gap = ZONED.test(raw) ? 0 : WIDEST_ZONE_GAP_MS + WIDEST_WEST_GAP_MS;
+  return at + gap + roundUpMs(raw);
 }
 
 // A lesson time on the barn's clock (CodeRabbit, 17 Nov 2026). A stored time with no zone is already the barn's wall
