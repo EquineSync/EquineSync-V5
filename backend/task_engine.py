@@ -410,6 +410,7 @@ class TaskEngine:
         await self.db.task_events.create_index([("tenant_id", 1), ("subject_horse_ids", 1), ("occurred_at", -1)])
         await self.db.task_events.create_index([("tenant_id", 1), ("actor_user_id", 1), ("occurred_at", -1)])
         await self.db.task_events.create_index([("tenant_id", 1), ("event_type", 1), ("occurred_at", -1)])
+        await self.db.task_events.create_index("id")   # the bell list reads a page's events by id on every poll
         # Phase-B: indexes for engine-projected health collections
         await self.db.vet_records.create_index([("horse_id", 1), ("date", -1)])
         await self.db.vet_records.create_index([("linked_task_id", 1)])

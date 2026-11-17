@@ -318,6 +318,11 @@ async def build_digest_for_owner(db, owner_user_id: str,
         {"_id": 0},
     ).sort("occurred_at", -1)
     events_24h = await events_24h_cursor.to_list(500)
+    # A task's own title is free text naming horses or people: kept only when this owner may read every horse on it
+    # (core/task_event_scope; lead, 15 Nov 2026). The lines then fall back to their category words.
+    from core import task_event_scope
+    events_24h = await task_event_scope.strip_unreadable(db, owner_user_id, owner_barn, events_24h,
+                                                         horse_field="subject_horse_ids", own=horse_ids)
 
     # 2b. The rest of the day's recorded care, counted in its own read so it never crowds out the lines above;
     # voids too, so a withdrawn record is not counted. Small projection: no titles or notes are read.
@@ -344,6 +349,8 @@ async def build_digest_for_owner(db, owner_user_id: str,
         },
         {"_id": 0},
     ).to_list(2000)
+    events_7d_meds = await task_event_scope.strip_unreadable(db, owner_user_id, owner_barn, events_7d_meds,
+                                                             horse_field="subject_horse_ids", own=horse_ids)
 
     # 3b. Broader 7d window across all curated categories — feeds the
     # optional wellness-pulse observation. Kept lightweight: projection
@@ -370,6 +377,8 @@ async def build_digest_for_owner(db, owner_user_id: str,
         },
         {"_id": 0},
     ).sort("scheduled_at", 1).to_list(200)
+    upcoming = await task_event_scope.strip_unreadable(db, owner_user_id, owner_barn, upcoming,
+                                                       horse_field="linked_horse_ids", own=horse_ids)
 
     # 5. Compose per-horse sections
     sections = []
@@ -758,6 +767,9 @@ async def build_weekly_recap_for_owner(db, owner_user_id: str,
         },
         {"_id": 0},
     ).sort("occurred_at", -1).to_list(2000)
+    from core import task_event_scope   # as in the daily digest: a title only for a reader of every horse on it
+    events_7d = await task_event_scope.strip_unreadable(db, owner_user_id, owner_barn, events_7d,
+                                                        horse_field="subject_horse_ids", own=horse_ids)
 
     upcoming = await db.tasks.find(
         {
@@ -769,6 +781,8 @@ async def build_weekly_recap_for_owner(db, owner_user_id: str,
         },
         {"_id": 0},
     ).sort("scheduled_at", 1).to_list(200)
+    upcoming = await task_event_scope.strip_unreadable(db, owner_user_id, owner_barn, upcoming,
+                                                       horse_field="linked_horse_ids", own=horse_ids)
 
     sections: List[dict] = []
     for h in horses:
