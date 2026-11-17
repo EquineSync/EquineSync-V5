@@ -446,6 +446,25 @@ def test_cancelling_a_lesson_closes_its_waiting_move(client, db, opening):
     assert ok(client.get("/api/lesson-booking-requests", headers=h("trainer_mv")))["requests"] == []  # nothing left to answer
 
 
+def test_a_failure_closing_the_move_never_fails_the_cancel_and_a_retry_closes_it(client, db, opening, monkeypatch):
+    """Independent review, 17 Nov: the cancel is live and already done by then, so a failure closing the move is logged,
+    not a 500 that skips the trainer's notice; a retry of the same cancel closes it."""
+    from core import lesson_move_requests as moves
+    lesson(db)
+    req = ok(ask_move(client, opening))
+    real = moves.close_waiting
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("database unavailable")
+    monkeypatch.setattr(moves, "close_waiting", broken)
+    done = ok(client.post("/api/my-lessons/l_mv/cancel", headers=h(), json={"request_id": "mv-cancel-1"}))
+    assert done["status"] == "cancelled"
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
+    monkeypatch.setattr(moves, "close_waiting", real)
+    ok(client.post("/api/my-lessons/l_mv/cancel", headers=h(), json={"request_id": "mv-cancel-1"}))  # the same request again
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "withdrawn"
+
+
 @pytest.mark.parametrize("subject", ["r_a", "h_mv"])
 def test_approval_refuses_a_move_when_the_rider_or_horse_has_a_safety_stop(client, db, opening, subject):
     """Traced 17 Nov: the booking path checks safety stops and the staff move did not; a family's move now does."""
