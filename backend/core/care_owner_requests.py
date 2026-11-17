@@ -154,7 +154,7 @@ def temporary_state(row: Dict[str, Any], now: Optional[datetime] = None) -> Opti
     return out
 
 
-def view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+def _project(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     keep = ("id", "horse_id", "category", "details", "duration", "temporary", "service", "visibility",
             "price", "attachments", "status", "requested_by", "created_at", "closed")
     out = {k: row.get(k) for k in keep}
@@ -162,6 +162,19 @@ def view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
         out["requested_as"] = row["requested_as"]   # C70: the barn sees a lessee's request as one
     out["status_history"] = _history(row)
     out["temporary_state"] = temporary_state(row, now)
+    return out
+
+
+async def view(db, user: Dict[str, Any], row: Dict[str, Any], now: Optional[datetime] = None, *,
+               _may_list: Optional[Dict[str, bool]] = None) -> Dict[str, Any]:
+    """The request as this reader sees it. FF-31-R006: an attached document's title is the document's own, read now,
+    and only while it is still listed and this reader may list the horse's documents (horse_documents
+    ``document_refs_for_reader``); otherwise the attachment keeps its id with no title."""
+    from core import horse_documents as docs
+    out = _project(row, now)
+    if out.get("attachments"):
+        out["attachments"] = await docs.document_refs_for_reader(db, user, row.get("horse_id"), out["attachments"],
+                                                                 id_key="document_id", _may_list=_may_list)
     return out
 
 
@@ -315,7 +328,7 @@ async def submit(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, body:
         if prior.get("fingerprint") != fingerprint:
             raise HTTPException(409, {"code": "care_request_id_reused",
                                       "message": "That request id was already used for a different request."})
-        return {"request": view(prior), "replayed": True}
+        return {"request": await view(db, user, prior), "replayed": True}
     if basis == LESSEE and body.get("category") == "visibility":
         raise HTTPException(403, {"code": "care_request_owner_only",
                                   "message": "Who sees this horse's information is the owner's to change."})
@@ -338,7 +351,7 @@ async def submit(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, body:
     except DuplicateKeyError:  # the same resend raced in
         return await submit(db, user=user, barn_id=barn_id, horse_id=horse_id, body=body, now=now)
     await notify(db, row, horse, "submitted", user)
-    return {"request": view(row), "replayed": False}
+    return {"request": await view(db, user, row), "replayed": False}
 
 
 async def receipt(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, request_id: str) -> Dict[str, Any]:
@@ -348,7 +361,7 @@ async def receipt(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, requ
     if not isinstance(request_id, str) or not _REQUEST_ID.match(request_id):
         raise _bad("request_id must be 6 to 128 letters, digits or . _ : -")
     row = await db[COLLECTION].find_one({"_id": _key(barn_id, user["id"], horse_id, request_id)})
-    return {"state": "recorded", "request": view(row)} if row else {"state": "unknown", "request": None}
+    return {"state": "recorded", "request": await view(db, user, row)} if row else {"state": "unknown", "request": None}
 
 
 def reads_all(user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
@@ -375,7 +388,8 @@ async def list_for(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> 
         else:
             q["requested_by.user_id"] = user["id"]  # a lessee sees their own
     rows = await db[COLLECTION].find(q, {"_id": 0}).sort("created_at", -1).to_list(100)
-    return [view(r) for r in rows]
+    cache: Dict[str, bool] = {}
+    return [await view(db, user, r, _may_list=cache) for r in rows]
 
 
 def _one_off(item: Dict[str, Any]) -> bool:
@@ -435,14 +449,14 @@ async def _close(db, *, user, barn_id, horse_id, rid, status, reason=None, now=N
         current = await db[COLLECTION].find_one({"_id": row["_id"]})
         done = (current or {}).get("closed") or {}
         if current and current.get("status") == status and (done.get("by") or {}).get("user_id") == user["id"]:
-            return {"request": view(current), "replayed": True}
+            return {"request": await view(db, user, current), "replayed": True}
         if current and current.get("status") == "submitted":   # still open: a review landed since it was read
             raise HTTPException(409, {"code": "care_request_changed", "message": "This request changed meanwhile; reload it."})
         raise HTTPException(409, {"code": "care_request_closed",
                                   "message": f"This request is already {(current or {}).get('status')}; nothing changed."})
     current = {**row, "status": status, "closed": closed, "status_history": [*_history(row), entry]}
     await notify(db, current, horse, status, user)
-    return {"request": view(current), "replayed": False}
+    return {"request": await view(db, user, current), "replayed": False}
 
 
 async def withdraw(db, *, user, barn_id: str, horse_id: str, rid: str, now=None) -> Dict[str, Any]:
@@ -477,7 +491,7 @@ async def record_end_review(db, *, user, barn_id: str, horse_id: str, rid: str, 
     if not state or not state["review_required"]:
         done = (row.get("end_review") or {})
         if done and done.get("outcome") == body["outcome"] and (done.get("by") or {}).get("user_id") == user["id"]:
-            return {"request": view(row, stamp_dt), "replayed": True}
+            return {"request": await view(db, user, row, stamp_dt), "replayed": True}
         raise HTTPException(409, {"code": "care_request_no_review",
                                   "message": "This request has no end to review now (not ended, closed or already "
                                              "reviewed); nothing changed."})
@@ -499,12 +513,12 @@ async def record_end_review(db, *, user, barn_id: str, horse_id: str, rid: str, 
         current = await db[COLLECTION].find_one({"_id": row["_id"]}) or row
         done = current.get("end_review") or {}
         if done.get("outcome") == body["outcome"] and (done.get("by") or {}).get("user_id") == user["id"]:
-            return {"request": view(current, stamp_dt), "replayed": True}
+            return {"request": await view(db, user, current, stamp_dt), "replayed": True}
         raise HTTPException(409, {"code": "care_request_no_review",
                                   "message": "This request changed meanwhile; reload it."})
     current = await db[COLLECTION].find_one({"_id": row["_id"]}) or {**row, "end_review": review}
     await notify(db, current, horse, "end_reviewed", user)
-    return {"request": view(current, stamp_dt), "replayed": False}
+    return {"request": await view(db, user, current, stamp_dt), "replayed": False}
 
 
 async def review_required_for(db, *, user, barn_id: str, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
@@ -526,7 +540,9 @@ async def review_required_for(db, *, user, barn_id: str, now: Optional[datetime]
     horses = {h["id"]: h for h in await db.horses.find(
         horse_read_filter({**user, "barn_id": barn_id}, {"id": {"$in": hids}, "archived_at": {"$exists": False}}),
         {"_id": 0}).to_list(1000)} if hids else {}
-    return [view(r, now) for r in rows if r.get("horse_id") in horses and reads_all(user, horses[r["horse_id"]], barn_id)]
+    cache: Dict[str, bool] = {}
+    return [await view(db, user, r, now, _may_list=cache) for r in rows
+            if r.get("horse_id") in horses and reads_all(user, horses[r["horse_id"]], barn_id)]
 
 
 # ---------------- in-app notices (FF-11-R007) ----------------

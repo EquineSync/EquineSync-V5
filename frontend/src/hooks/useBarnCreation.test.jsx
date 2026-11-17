@@ -7,9 +7,9 @@ let mockUser={id:'actor',barn_id:'private',role:'horse_owner'};
 jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:mockUser})}));
 jest.mock('../lib/api',()=>({activeBarn:{get:()=>null},api:{get:jest.fn(),post:jest.fn()}}));
 jest.mock('./useProtectedDraft',()=>({__esModule:true,default:jest.fn()}));
-let options,preserve,complete,accepted;
-function Form(){const [form,setForm]=useState({name:'',kind:'boarding'});const editor=useBarnCreation({form,setForm,enabled:true,onAccepted:accepted});return <><input aria-label="Name" value={form.name} onChange={e=>setForm({...form,name:e.target.value})}/><button disabled={editor.disabled} onClick={editor.execute}>Create</button><button onClick={editor.check}>Check</button><p>{editor.error}</p></>;}
-beforeEach(()=>{mockUser={id:'actor',barn_id:'private',role:'horse_owner'};preserve=jest.fn().mockResolvedValue(true);complete=jest.fn();accepted=jest.fn();api.get.mockReset();api.post.mockReset();api.get.mockResolvedValue({data:{source_version:'initial'}});useProtectedDraft.mockImplementation(value=>{options=value;return {ready:true,preserve,complete};});api.post.mockImplementation((path,body)=>Promise.resolve({data:{adapter:'care_editor_barn_create',action:'create',state:'completed',request_id:body.request_id,result:{id:'new-barn'}}}));});
+let options,preserve,complete,accepted,refused;
+function Form(){const [form,setForm]=useState({name:'',kind:'boarding'});const editor=useBarnCreation({form,setForm,enabled:true,onAccepted:accepted,onRefused:refused});return <><input aria-label="Name" value={form.name} onChange={e=>setForm({...form,name:e.target.value})}/><button disabled={editor.disabled} onClick={editor.execute}>Create</button><button onClick={editor.check}>Check</button><p>{editor.error}</p></>;}
+beforeEach(()=>{mockUser={id:'actor',barn_id:'private',role:'horse_owner'};preserve=jest.fn().mockResolvedValue(true);complete=jest.fn();accepted=jest.fn();refused=jest.fn();api.get.mockReset();api.post.mockReset();api.get.mockResolvedValue({data:{source_version:'initial'}});useProtectedDraft.mockImplementation(value=>{options=value;return {ready:true,preserve,complete};});api.post.mockImplementation((path,body)=>Promise.resolve({data:{adapter:'care_editor_barn_create',action:'create',state:'completed',request_id:body.request_id,result:{id:'new-barn'}}}));});
 test('verified creation retains the original private input without claiming it was cleared',async()=>{render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());fireEvent.change(screen.getByLabelText('Name'),{target:{value:'Interrupted raw input'}});fireEvent.click(screen.getByText('Create'));await screen.findByText(/original private input remains retained/);expect(accepted).toHaveBeenCalledWith({id:'new-barn'});expect(complete).not.toHaveBeenCalled();expect(preserve.mock.calls[0][0].form.name).toBe('Interrupted raw input');});
 test('a new barn is sent the zone of the browser creating it',async()=>{const spy=jest.spyOn(Intl,'DateTimeFormat').mockReturnValue({resolvedOptions:()=>({timeZone:'America/Denver'})});render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());fireEvent.change(screen.getByLabelText('Name'),{target:{value:'Hollow Oak'}});fireEvent.click(screen.getByText('Create'));await waitFor(()=>expect(api.post).toHaveBeenCalled());expect(api.post.mock.calls[0][1].data).toEqual({name:'Hollow Oak',facility_type:'boarding',timezone:'America/Denver'});spy.mockRestore();});
 test('unknown creation checks its actor receipt without repeating the create action',async()=>{api.post.mockRejectedValue(new Error('response lost'));render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());fireEvent.click(screen.getByText('Create'));await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));const request=api.post.mock.calls[0][1].request_id;api.get.mockResolvedValue({data:{adapter:'care_editor_barn_create',action:'create',state:'completed',request_id:request,result:{id:'new-barn'}}});await act(async()=>fireEvent.click(screen.getByText('Check')));expect(api.post).toHaveBeenCalledTimes(1);expect(accepted).toHaveBeenCalledTimes(1);});
@@ -112,4 +112,28 @@ test.each(['editor_command_rejected','horse_owner_cannot_create_barn','trainer_c
   expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
   expect(api.get.mock.calls.slice(reads).some(([path])=>String(path).includes('editor-commands'))).toBe(false);
   expect(accepted).toHaveBeenCalledWith({id:'new-barn'});
+});
+
+// The lead's reviewer on #1539 (after 78). A refusal that says this KIND of account cannot create a barn means the
+// screen's "may create" is out of date: the page is told, so it can read again and show the note instead of the form.
+// The editor's general refusal (check the form) says nothing about the account, so the page is not told.
+test.each([['horse_owner_cannot_create_barn',1],['trainer_cannot_create_barn',1],['editor_command_rejected',0]])('the page is told when a create is refused as %s: %i time(s)',async(code,times)=>{
+  api.post.mockRejectedValueOnce({response:{status:403,data:{detail:{code,message:"This account can't create a barn."}}}});
+  render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'Oak Hill'}});
+  await act(async()=>fireEvent.click(screen.getByText('Create')));
+  await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  expect(refused).toHaveBeenCalledTimes(times);
+  expect(accepted).not.toHaveBeenCalled();
+});
+
+// After the claim the server releases the same refusal as a receipt saying nothing was made (it answers 200, not an
+// error): the page is told then too.
+test('the page is told when the server releases a create it claimed',async()=>{
+  api.post.mockImplementationOnce((path,body)=>Promise.resolve({data:{...notCreated(body.request_id),message:"A horse owner account can't create a barn."}}));
+  render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'Oak Hill'}});fireEvent.click(screen.getByText('Create'));
+  await screen.findByText("A horse owner account can't create a barn.");
+  expect(refused).toHaveBeenCalledTimes(1);
+  expect(accepted).not.toHaveBeenCalled();
 });

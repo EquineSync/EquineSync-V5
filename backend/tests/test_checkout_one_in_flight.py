@@ -19,7 +19,7 @@ import motor.motor_asyncio
 import pytest
 from fastapi import FastAPI
 
-from core import billing_workspace, checkout_in_flight
+from core import billing_workspace, checkout_in_flight, lifespan
 from routes import subscriptions as S
 from routes import subscriptions_webhook_handlers as H
 
@@ -290,6 +290,99 @@ def test_a_plan_stored_and_moved_to_a_barn_meanwhile_is_not_sold_a_second_trial(
         # The next press starts from the plan the account has had: a Checkout with no trial.
         again = await w.press(TRAINER)
         assert again.status_code == 200 and again.json()["trial_days"] is None, again.text
+    _scenario(check, monkeypatch)
+
+
+class _MovesAPlanAfterTheFirstRead:
+    """The database, with one plan moving from the account to a barn the moment the first count has been answered:
+    what core.barn_plan does when the account's owner creates their barn while a Checkout request is under way."""
+
+    def __init__(self, db, account, plan_id):
+        self._db, self._account, self._plan_id, self.reads = db, account, plan_id, 0
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    @property
+    def subscriptions(self):
+        outer = self
+
+        class _Plans:
+            async def count_documents(self, query, *args, **kwargs):
+                counted = await outer._db.subscriptions.count_documents(query, *args, **kwargs)
+                outer.reads += 1
+                if outer.reads == 1:
+                    await outer._db.subscriptions.update_one(
+                        {"id": outer._plan_id},
+                        {"$set": {"barn_id": "barn_it_moved_to", "moved_from_account_id": outer._account}})
+                return counted
+        return _Plans()
+
+
+def test_every_plan_an_account_has_had_is_counted_in_one_read(monkeypatch):
+    """The lead's reviewer on #1539 (after 78). The count was two reads: the plans filed under the account, then the
+    plans that moved off it. A plan moving between the two was counted twice, and Checkout's re-check then refused
+    one honest request for nothing ("just confirmed"). One read counts each plan once, wherever it is."""
+    async def check(w):
+        account = "acct_counted_once"
+        await w.db.subscriptions.insert_many([
+            {"id": "plan_here", "barn_id": account},                                          # filed under the account
+            {"id": "plan_moved", "barn_id": "barn_x", "moved_from_account_id": account},      # moved to its barn
+            {"id": "plan_stamped_here", "barn_id": account, "moved_from_account_id": account},   # one plan, not two
+            {"id": "plan_of_another", "barn_id": "elsewhere", "moved_from_account_id": "another_account"}])
+        assert await S.plans_ever_had(w.db, account) == 3
+        assert await S.plans_ever_had(w.db, "an_account_with_none") == 0
+        moving = _MovesAPlanAfterTheFirstRead(w.db, account, "plan_here")
+        assert await S.plans_ever_had(moving, account) == 3            # two reads would have said 4
+        assert moving.reads == 1
+    _scenario(check, monkeypatch)
+
+
+def test_checkout_decides_the_trial_and_checks_it_again_by_the_same_count(monkeypatch):
+    """The trial is decided from ``plans_ever_had`` and both re-checks ask it again: three reads of one function for
+    one Checkout made, so the decision and the re-checks cannot count differently."""
+    async def check(w):
+        asked, real = [], S.plans_ever_had
+
+        async def counted(db, account_id):
+            asked.append(account_id)
+            return await real(db, account_id)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(S, "plans_ever_had", counted)
+            pressed = await w.press(TRAINER)
+        assert pressed.status_code == 200 and pressed.json()["trial_days"] == 14, pressed.text
+        assert asked == [TRAINER["barn_id"]] * 3
+    _scenario(check, monkeypatch)
+
+
+def test_startup_makes_the_indexes_the_count_is_answered_through(monkeypatch):
+    """The lead's reviewer on #1539: each Checkout counted the moved plans by a walk of every subscription, three
+    times. Startup makes an index for each side of the one count, in a step of its own (a failure costs speed, never
+    a start), and MongoDB answers the count through them."""
+    import inspect
+    assert S.PLANS_EVER_HAD_INDEXES == [[("barn_id", 1)], [("moved_from_account_id", 1)]]
+    source = inspect.getsource(lifespan)
+    assert ('            try:\n                await _ensure_index_on_keys(db.subscriptions, [("barn_id", 1)])\n'
+            '                await _ensure_index_on_keys(db.subscriptions, [("moved_from_account_id", 1)])\n'
+            '            except Exception:\n                logger.exception("plan-history index creation failed') in source
+
+    async def check(w):
+        for _start in range(2):                                         # a second start is a no-op
+            for keys in S.PLANS_EVER_HAD_INDEXES:
+                await lifespan._ensure_index_on_keys(w.db.subscriptions, keys)
+        made = [[tuple(key) for key in info["key"]] for info in (await w.db.subscriptions.index_information()).values()]
+        assert all(made.count(keys) == 1 for keys in S.PLANS_EVER_HAD_INDEXES)
+        await w.db.subscriptions.insert_many(
+            [{"id": f"other_{n}", "barn_id": f"acct_{n}", "status": "active"} for n in range(60)]
+            + [{"id": "mine_here", "barn_id": "acct_mine"},
+               {"id": "mine_moved", "barn_id": "barn_mine", "moved_from_account_id": "acct_mine"}])
+        plan = await w.db.command("explain", {"find": "subscriptions", "filter": S.plans_ever_had_query("acct_mine")},
+                                  verbosity="executionStats")
+        assert "COLLSCAN" not in str(plan["queryPlanner"]["winningPlan"]), plan["queryPlanner"]["winningPlan"]
+        assert plan["executionStats"]["totalDocsExamined"] == 2 == await S.plans_ever_had(w.db, "acct_mine")
+        # What the page is told before Checkout is decided by the same count.
+        import inspect
+        assert "await plans_ever_had(db, row[\"id\"]) == 0" in inspect.getsource(S._own_account_view)
     _scenario(check, monkeypatch)
 
 

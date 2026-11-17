@@ -145,9 +145,10 @@ async def workspace(db, user):
         allowances.append({'id': 'package:' + row['id'], 'rider_id': row['rider_id'], 'kind': 'package_credits',
             'label': row.get('package_name') or 'Lesson package', 'total': row['lesson_credits_total'],
             'remaining': projection['available_credits'],
-            # FF-14-R006: when the credits expire, as the buyer accepted; None means never.
-            'expires_at': row.get('credit_expires_at') if row.get('credit_expiry') else None,
-            'expired': bool(row.get('credit_expiry')) and not package_terms.usable_for(row, None)})
+            # FF-14-R006: when the credits expire, as the buyer accepted; None means never, and so does
+            # terms not in force (bought while credit expiry was off, or it is off now).
+            'expires_at': row.get('credit_expires_at') if package_terms.in_force(row) else None,
+            'expired': not package_terms.usable_for(row, None)})  # always usable when not in force
     student_riders = {r['student_profile_id']: r['id'] for r in riders if r.get('student_profile_id')}
     agreements = await db.trainer_billing_agreements.find(barn_filter(user, {'status': 'active', '$or': [
         {'versions': {'$elemMatch': {'beneficiary.kind': 'rider', 'beneficiary.id': {'$in': rider_ids}}}},

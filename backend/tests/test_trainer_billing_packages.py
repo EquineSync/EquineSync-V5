@@ -1346,6 +1346,12 @@ def test_reopen_restores_the_credit_the_completion_spent(ctx):
     assert db.trainer_package_purchases.find_one({'id':ctx['purchase']})['lesson_credits_remaining']==1
 
 
+@pytest.fixture
+def expiry_on(monkeypatch):
+    """Credit expiry acts only while TRAINING_FEATURES names packages and credit_expiry (16 Nov 2026)."""
+    monkeypatch.setenv("TRAINING_FEATURES", "packages,credit_expiry")
+
+
 def test_reopen_without_a_spent_credit_only_reopens(ctx):
     db=ctx['db'];db.trainer_package_purchases.delete_one({'id':ctx['purchase']})
     lesson=ctx['lesson']();path=f"/lessons/{lesson['id']}"
@@ -1354,7 +1360,7 @@ def test_reopen_without_a_spent_credit_only_reopens(ctx):
     assert db.lessons.find_one({'id':lesson['id']})['completed'] is False and db.trainer_package_purchases.count_documents({})==0
 
 
-def test_reopen_after_expiry_returns_the_credit_to_the_forfeit_not_the_balance(ctx):
+def test_reopen_after_expiry_returns_the_credit_to_the_forfeit_not_the_balance(ctx, expiry_on):
     """FF-14-R006: a lesson undone after its package's credits expired gives back an
     expired credit, which follows the at-expiry terms instead of rejoining the balance."""
     import asyncio, motor.motor_asyncio
@@ -1419,7 +1425,7 @@ def _reopened_due(ctx):
     return purchase, due
 
 
-def test_a_lesson_undone_after_a_cash_settlement_reopens_the_purchase_for_confirmation(ctx):
+def test_a_lesson_undone_after_a_cash_settlement_reopens_the_purchase_for_confirmation(ctx, expiry_on):
     """FU-FIN-02 (Training, 1 Nov): the obligation is the open due entry, not the status. The
     settled purchase goes back to the held refund-due state, never active, and the trainer is
     told again, keyed on the new entry, until the notice is written."""
@@ -1443,7 +1449,7 @@ def test_a_lesson_undone_after_a_cash_settlement_reopens_the_purchase_for_confir
     assert (preview.json()['refund_cents'],preview.json()['fee_refunded_cents'])==(1000,0)
 
 
-def test_a_lesson_undo_refuses_expiry_operators_that_would_override_its_own(ctx, monkeypatch):
+def test_a_lesson_undo_refuses_expiry_operators_that_would_override_its_own(ctx, monkeypatch, expiry_on):
     """Training, 1 Nov: Finance's $set keys and the undo's own may never overlap; an overlap fails
     loudly (nothing is written) instead of one side silently overriding the other."""
     import pytest
@@ -1459,7 +1465,7 @@ def test_a_lesson_undo_refuses_expiry_operators_that_would_override_its_own(ctx,
     assert db.lessons.find_one({'id':lesson['id']})['completed'] is True
 
 
-def test_a_lesson_undone_after_an_account_credit_settlement_is_confirmable_as_credit(ctx, monkeypatch):
+def test_a_lesson_undone_after_an_account_credit_settlement_is_confirmable_as_credit(ctx, monkeypatch, expiry_on):
     from core import trainer_credit_ledger as L
     monkeypatch.setenv('FINANCE_FEATURES','account_credit');monkeypatch.setattr(L,'CREDIT_VALUE_RULE','proceeds')
     db0=ctx['db']
@@ -1478,7 +1484,7 @@ def test_a_lesson_undone_after_an_account_credit_settlement_is_confirmable_as_cr
     assert db0[L.WALLETS].find_one({'trainer_user_id':ctx['trainer']})['balance_cents']==2000
 
 
-def test_reopen_before_expiry_returns_the_credit_and_the_later_expiry_takes_it(ctx):
+def test_reopen_before_expiry_returns_the_credit_and_the_later_expiry_takes_it(ctx, expiry_on):
     """Training's case: undo while the credit is still unexpired behaves exactly as
     today; when the purchase later expires, that credit goes with the rest."""
     import asyncio, motor.motor_asyncio

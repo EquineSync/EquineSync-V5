@@ -51,7 +51,7 @@ import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
-  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, PLAN_BUYER_GONE_NOTE, SUPPORT_EMAIL,
+  STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, PLAN_BUYER_GONE_NOTE, SUPPORT_EMAIL, NO_PLAN_NAME, FREE_PLAN_NAME, NO_PLAN_YET,
   SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
   isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
   CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
@@ -342,6 +342,23 @@ function SubscriptionBillingWorkspace() {
   // no rule of its own. accountInForce: a paid Stripe plan is in force on the account shown. refusedTiers: the tiers a
   // press would be refused for, whichever account each bills (a manager's grid sells for the barn and for themselves).
   const accountInForce = Boolean(me?.stripe_plan_in_force);
+  // The words for the plan (R-1b, R-1c): its name in the catalog, never its code.
+  // - "Free" is said only of what the page has READ: the account's billing was read, nothing paid is in force, and
+  //   its row is the free tier's, or it has no row and its limits were read and are not a paid plan's (the two can
+  //   disagree for a moment; the page then goes on naming the plan the limits are from).
+  // - Behind the paywall an account read with nothing in force and no row has no plan YET, unless its limits were
+  //   read as a paid plan's.
+  // - Anything else with no name to show is "Your plan": a plan the catalog does not list, a plan list that was not
+  //   read, limits that were not read, or a paid plan in force that the page was given no row for. ``planTier``
+  //   falls back to "free" when nothing was read, so it is not what decides this: limits that were not read
+  //   (``usage`` is null) say nothing about the account.
+  const nothingInForce = me !== null && !accountInForce;
+  const limitsRead = usage != null;
+  const limitsFree = limitsRead && (usage.plan_tier_code || "free") === "free";
+  const planName = planTier === "free" ? null : (currentPlan?.name || null);
+  let planLabel = planName || NO_PLAN_NAME;
+  if (nothingInForce && !sub && user?.payment_required === true && (limitsFree || !limitsRead)) planLabel = NO_PLAN_YET;
+  else if (nothingInForce && (sub ? sub.plan_tier_code === "free" : limitsFree)) planLabel = FREE_PLAN_NAME;
   const refusedTiers = new Set(me?.plan_in_force_tiers || []);
   // The one sentence (lib/subscriptionBilling.js), with its support address made a link.
   const inForceNote = PLAN_IN_FORCE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
@@ -427,7 +444,9 @@ function SubscriptionBillingWorkspace() {
       <div>Paid plan changes use Stripe Checkout when enabled.</div>
     </div>
   );
-  const status = sub?.status || (usage?.plan_tier_code === "free" ? "free" : null);
+  // The status pill is the plan row's status in words. With no row there is no status to show: the heading already
+  // says Free, No plan yet or Your plan, and a bare "free" beside any of them says nothing true (R-1c).
+  const status = sub?.status || null;
   const isResumable = sub && RESUMABLE_STATUSES.has(sub.status);
   const isTrialing = sub?.status === "trialing";
   const trialDays = isTrialing ? daysUntil(sub?.trial_end) : null;
@@ -503,7 +522,7 @@ function SubscriptionBillingWorkspace() {
                 {pastDueInForce ? "Your subscription payment is past due." : "Resume your membership"}
               </div>
               <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-resume-words">
-                Your <span className="font-medium capitalize">{planTier}</span> plan is{" "}
+                {planName ? <>Your <span className="font-medium">{planName}</span> plan is{" "}</> : <>Your plan is{" "}</>}
                 <span className="font-medium">{STATUS_LABEL[sub.status] || sub.status}</span>.
                 {pastDueInForce
                   // Past due is still in force: a Checkout for it would be a second plan, which the server refuses.
@@ -582,8 +601,8 @@ function SubscriptionBillingWorkspace() {
           <div className="flex items-start justify-between gap-4 flex-wrap mb-5">
             <div>
               <div className="label-eyebrow mb-2">Current plan</div>
-              <div className="font-display text-3xl text-equine-ink capitalize" data-testid="subscription-plan-tier">
-                {planTier}
+              <div className="font-display text-3xl text-equine-ink" data-testid="subscription-plan-tier">
+                {planLabel}
               </div>
               <div className="mt-2 flex items-center gap-2 flex-wrap">
                 {status && (
@@ -956,7 +975,7 @@ function OwnPlanCard({ plan, planName, nativeShell, busy, onManage }) {
         <div>
           <div className="label-eyebrow mb-2">Your own plan</div>
           <div className="font-display text-2xl text-equine-ink" data-testid="subscription-own-plan-tier">
-            {planName || plan.plan_tier_code}
+            {planName || NO_PLAN_NAME}
           </div>
           <div className="mt-2 flex items-center gap-2 flex-wrap">
             {plan.status && (
@@ -1085,7 +1104,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
   const ctaCopy = contactSales
     ? "Contact sales"
     : storeMode
-    ? (isCurrent ? "Current plan" : busy ? "Opening…" : `Choose ${plan.name || plan.tier_code}`)
+    ? (isCurrent ? "Current plan" : busy ? "Opening…" : `Choose ${plan.name || "this plan"}`)
     : noCyclesAvailable
     ? "Billing setup pending"
     : !checkoutable
@@ -1096,7 +1115,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
     ? `Switch to ${CYCLE_SENTENCE[cycle]}`
     : busy
     ? "Opening…"
-    : `Switch to ${plan.name || plan.tier_code}`;
+    : `Switch to ${plan.name || "this plan"}`;
 
   const ctaDisabled = storeMode ? (busy || isCurrent) : (busy || isCurrentCycle || (!contactSales && !checkoutable));
 
@@ -1108,8 +1127,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
     >
       <div className="flex items-start justify-between gap-2 mb-3">
         <div>
-          <div className="label-eyebrow mb-1.5">{plan.name || plan.tier_code}</div>
-          <div className="font-display text-2xl text-equine-ink capitalize">{plan.tier_code}</div>
+          <div className="font-display text-2xl text-equine-ink">{plan.name || "Plan"}</div>
         </div>
         {isCurrent && (
           <StatusPill tone="saddle" dot>Current</StatusPill>
