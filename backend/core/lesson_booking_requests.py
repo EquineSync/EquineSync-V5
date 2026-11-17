@@ -59,6 +59,8 @@ def _view(row: Dict[str, Any], *, staff: bool) -> Dict[str, Any]:
             "outside_limits", "note", "decision_reason", "lesson_id", "created_at", "decided_at", "horse_id", "horse_name",
             "move_lesson_id", "lesson_start_time", "moving_from")  # a move request (FF-15-R008 A2a): its lesson, the start it had
     view = {k: row.get(k) for k in keys}
+    if row.get("kind") == "reschedule":
+        view["lesson_id"] = None  # a move books nothing: its stored lesson_id only keeps indexes apart (lesson_move_requests)
     if staff:
         view.update({"trainer_user_id": row.get("trainer_user_id"), "requested_by_user_id": row.get("requested_by_user_id")})
     return view

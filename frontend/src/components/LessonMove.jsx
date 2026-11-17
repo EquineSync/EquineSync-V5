@@ -24,16 +24,20 @@ export default function LessonMove({ lesson, riderId, zone, requestConfig, onCha
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const attempt = useRef(null);
+  // Only the newest read may fill the picker, and none once it closes (CodeRabbit, 17 Nov): a late reply would reopen
+  // it, or put an older list under the chosen index.
+  const reads = useRef(0);
   const start = startOf(lesson);
   if (lesson.status !== "scheduled" || !start || start.getTime() <= Date.now()) return null;
 
   const read = async () => {
-    setTimes("loading");
+    const mine = ++reads.current;
+    setTimes("loading"); setChosen(null);
     try {
       const { data } = await api.get(`/my-lessons/${lesson.id}/replacements`, requestConfig);
-      setTimes(Array.isArray(data?.replacements) ? data.replacements : "failed");
+      if (mine === reads.current) setTimes(Array.isArray(data?.replacements) ? data.replacements : "failed");
     } catch {
-      setTimes("failed");
+      if (mine === reads.current) setTimes("failed");
     }
   };
 
@@ -61,6 +65,7 @@ export default function LessonMove({ lesson, riderId, zone, requestConfig, onCha
 
   const keep = () => {
     if (attempt.current) { onChanged(); return; } // an attempt may have landed, so the page reads what is true now
+    reads.current += 1; // a read still in flight is set aside
     setTimes(null); setChosen(null); setProblem("");
   };
 

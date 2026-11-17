@@ -353,6 +353,43 @@ def test_one_approved_request_per_booked_lesson_still_holds_and_an_old_index_is_
                                              "create_request_id": f"m{i}"} for i in (1, 2)])
 
 
+def test_code_from_before_a2a_can_still_build_its_index_after_two_moves_in_a_barn(client, db, opening):
+    """CodeRabbit, 17 Nov: approved moves once had no lesson_id, so two of them met as nulls in the old index, which
+    code from before A2a (a rollback, or a process mid-deploy) creates on every request. Each approved move now holds a
+    lesson_id of its own that names no lesson; the API shows none."""
+    lesson(db)
+    lesson(db, lid="l_mv2", start=at(DAY3, "17:00"))
+    for lid, rid in (("l_mv", "a"), ("l_mv2", "b")):
+        req = ok(ask_move(client, opening, lid=lid, day=DAY3 if lid == "l_mv" else DAY3 + timedelta(weeks=1), rid=f"mv-ask-{rid}"))
+        done = ok(decide(client, req, rid=f"mv-dec-{rid}", decision="approve"))
+        assert done["lesson_id"] is None and done["move_lesson_id"] == lid
+    stored = [r["lesson_id"] for r in db.lesson_booking_requests.find({"status": "approved"})]
+    assert len(set(stored)) == 2 and not any(db.lessons.find_one({"id": value}) for value in stored)
+    if "lesson_booking_requests_one_lesson" in db.lesson_booking_requests.index_information():
+        db.lesson_booking_requests.drop_index("lesson_booking_requests_one_lesson")
+    db.lesson_booking_requests.create_index([("barn_id", 1), ("lesson_id", 1)], unique=True, name="lesson_booking_requests_one_lesson",
+                                            partialFilterExpression={"status": "approved"})  # what old code builds: no error
+
+
+def test_a_time_that_passes_while_the_move_is_written_refuses_it(client, db, opening, monkeypatch):
+    """CodeRabbit, 17 Nov: the clock is read again inside the move's transaction, so a start that passes between the
+    checks and the write leaves the lesson unmoved."""
+    from core import lesson_move_requests as moves
+    before = lesson(db)
+    req = ok(ask_move(client, opening))
+    real = moves._now
+    calls = {"n": 0}
+
+    def later():  # true for the checks before the write; ten days on for the one inside it
+        calls["n"] += 1
+        return real() if calls["n"] == 1 else real() + timedelta(days=10)
+    monkeypatch.setattr(moves, "_now", later)
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and code(refused) in ("time_passed", "lesson_started"), refused.text
+    unchanged(db, before)
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
+
+
 def test_a_staff_move_is_unchanged_by_the_request_hook(client, db):
     """Lead, 17 Nov: with no hook passed, POST /lessons/{id}/reschedule moves as before and touches no request."""
     before = lesson(db)

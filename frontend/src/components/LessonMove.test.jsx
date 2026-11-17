@@ -1,6 +1,6 @@
 // FF-15-R008 A2a: "Ask to move it" (lead, 17 Nov 2026; behind TRAINING_FEATURES=lesson_series_scope).
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import LessonMove from "./LessonMove";
 import { api } from "../lib/api";
@@ -119,6 +119,27 @@ test("choosing another time after an unclear failure is a new request, not a res
   const [first, second] = api.post.mock.calls.map(([, body]) => body);
   expect(second.date).toBe("2026-11-27");
   expect(second.request_id).not.toBe(first.request_id);
+});
+
+test("a reply that arrives after the picker closes, or after a newer read, is set aside", async () => {
+  // CodeRabbit, 17 Nov: a late reply reopened a closed picker, and an older list could replace a newer one under the
+  // chosen index.
+  const replies = [];
+  api.get.mockImplementation(() => new Promise((resolve) => replies.push(resolve)));
+  show();
+  await open();
+  await userEvent.click(screen.getByRole("button", { name: "Keep it as it is" }));
+  await act(async () => { replies[0]({ data: { lesson_id: "lesson-1", replacements: TIMES } }); });
+  expect(screen.queryByRole("radio")).toBeNull();
+  expect(screen.getByRole("button", { name: "Ask to move it" })).toBeInTheDocument();
+  // An older read answering after a newer one: open, close, open again, then the replies arrive newest first.
+  await open();
+  await userEvent.click(screen.getByRole("button", { name: "Keep it as it is" }));
+  await open();
+  await act(async () => { replies[2]({ data: { lesson_id: "lesson-1", replacements: [TIMES[1]] } }); });
+  expect(screen.getAllByRole("radio")).toHaveLength(1);
+  await act(async () => { replies[1]({ data: { lesson_id: "lesson-1", replacements: TIMES } }); });
+  expect(screen.getAllByRole("radio")).toHaveLength(1);  // the newer list stands
 });
 
 test("open times that can't be read say so, and can be read again", async () => {

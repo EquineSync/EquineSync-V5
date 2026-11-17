@@ -45,6 +45,17 @@ def _refused(code: str, message: str) -> HTTPException:
     return HTTPException(409, {"code": code, "message": message})
 
 
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def settled_lesson_id(request_id: str) -> str:
+    """The lesson_id an approved move holds: its own, naming no lesson (an approved booking's link is a lesson's id).
+    Never shared, so no index on approved requests by lesson_id, this code's or older code's, sees two moves as one
+    (CodeRabbit, 17 Nov: older code builds one on status alone, where two nulls would collide)."""
+    return f"move:{request_id}"
+
+
 def trainer_of(lesson: Dict[str, Any]) -> Any:
     """The lesson's trainer as the staff scope reads it (routes/operations._session_scope): trainer_id, else trainer_user_id."""
     return lesson.get("trainer_id") or lesson.get("trainer_user_id")
@@ -112,7 +123,7 @@ async def approve(db, user, row: Dict[str, Any], body: Dict[str, Any], request_i
         raise HTTPException(422, "Approving a move keeps the lesson as it is: send no lesson details.")
     # A time already past would be a correction to the staff move, which skips its conflict checks (independent
     # review, 17 Nov): a family's move is only ever to a time still ahead. The request's start carries its offset.
-    if datetime.fromisoformat(row["start_time"]) <= datetime.now(timezone.utc):
+    if datetime.fromisoformat(row["start_time"]) <= _now():
         raise _refused("time_passed", "That time has passed. Decline the request with a reason.")
     writer = getattr(operations_router, ATTRIBUTE, None) if operations_router is not None else None
     if writer is None:  # fail closed: never a move that skipped the lesson checks
@@ -120,7 +131,17 @@ async def approve(db, user, row: Dict[str, Any], body: Dict[str, Any], request_i
     settled: Dict[str, Any] = {}
 
     async def settle(session):
-        settled["view"] = await lbr._settle(db, user, row, body, request_id, body_hash, {"status": lbr.APPROVED},
+        # Inside the move's transaction, after its last read: the clock again, so a start that passed since the checks
+        # above refuses the move rather than writing it (CodeRabbit, 17 Nov).
+        from core import lesson_leases
+        now = _now()
+        if datetime.fromisoformat(row["start_time"]) <= now:
+            raise _refused("time_passed", "That time has passed. Decline the request with a reason.")
+        begins = await lesson_leases.start_at(db, row.get("lesson_start_time"), row["barn_id"])
+        if begins is None or begins <= now:
+            raise _refused("lesson_started", "This lesson has already started. Decline the request with a reason.")
+        settled["view"] = await lbr._settle(db, user, row, body, request_id, body_hash,
+                                            {"status": lbr.APPROVED, "lesson_id": settled_lesson_id(row["id"])},
                                             staff=True, session=session)
 
     # The lesson as the family asked about it: its start, rider and trainer, checked again on the row the move reads.
