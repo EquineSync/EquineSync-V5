@@ -14,8 +14,9 @@ import { useOperationalContext, operationError } from './useOperationalRecovery'
 // an error: `released` below lets the attempt go, with the refusal's words.
 const REFUSED_BEFORE_CLAIM=new Set(['editor_command_rejected','horse_owner_cannot_create_barn','trainer_cannot_create_barn']);
 // Of those, the two that say this KIND of account cannot create a barn. The form was offered from an answer that is
-// no longer true, so the page is told (onRefused) and can read again what the account may do. The general code says
-// nothing about the account.
+// no longer true, so the page is told (onRefused) and can read again what the account may do. The general code is
+// about the form, not the account, so the page is not told. The page is also told of every creation the server
+// RELEASED (below): the refusal after a claim arrives that way, and a re-read is harmless for the other kind.
 const ACCOUNT_CANNOT_CREATE=new Set(['horse_owner_cannot_create_barn','trainer_cannot_create_barn']);
 export default function useBarnCreation({ form, setForm, enabled, onAccepted, onRefused }) {
   const [baseVersion,setBaseVersion]=useState('');
