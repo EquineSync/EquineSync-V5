@@ -23,8 +23,9 @@ const PLANS = [
 ];
 const sub = (extra = {}) => ({ plan_tier_code: "starter_barn", status: "active", billing_cycle: "monthly", billing_provider: "stripe",
   current_period_end: "2026-12-15T00:00:00+00:00", manage_through: "stripe", ...extra });
-const serve = ({ subscription, plans = PLANS, inForce = !!subscription, usageTier }) => api.get.mockImplementation((path) => (
+const serve = ({ subscription, plans = PLANS, inForce = !!subscription, usageTier, usageRead = true }) => api.get.mockImplementation((path) => (
   path === "/billing/plans" ? (plans ? Promise.resolve({ data: plans }) : Promise.reject({ response: { status: 403 } }))
+    : path === "/billing/usage" && !usageRead ? Promise.reject({ response: { status: 403 } })
     : Promise.resolve({ data: path === "/subscriptions/me"
       ? { barn_id: "barn-a", subscription, account: { scope: "barn" }, stripe_plan_in_force: inForce, plan_in_force_tiers: inForce ? ["starter_barn"] : [] }
       : { plan_tier_code: usageTier || subscription?.plan_tier_code || "free", usage: {}, limits: {} } })));
@@ -112,4 +113,34 @@ test("with no row and nothing in force, an account whose limits are a paid plan'
   serve({ subscription: null, usageTier: "starter_barn" });
   render(view());
   expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("Starter Barn");
+});
+
+// The lead's review of 4172fc93 (17 Nov): the page's limits read can be refused or fail (an account held for review
+// reads /subscriptions but not /billing). Limits that were not read say nothing, so they are not read as "free".
+test("with no row and the limits not read, the account is not called Free", async () => {
+  serve({ subscription: null, usageRead: false });
+  render(view());
+  expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("Your plan");
+  expect(screen.queryByText("Free")).toBeNull();
+});
+
+test("behind the paywall, with no row and the limits not read, the account reads No plan yet", async () => {
+  mockUser = { ...mockUser, payment_required: true, barn_plan_required: true };
+  serve({ subscription: null, usageRead: false });
+  render(view());
+  expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("No plan yet");
+});
+
+test("behind the paywall, with no row, limits that are a paid plan's are not No plan yet", async () => {
+  mockUser = { ...mockUser, payment_required: true, barn_plan_required: true };
+  serve({ subscription: null, usageTier: "starter_barn" });
+  render(view());
+  expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("Starter Barn");
+});
+
+test("No plan yet is said only of an account with no row: behind the paywall the free tier's own row reads Free", async () => {
+  mockUser = { ...mockUser, payment_required: true, barn_plan_required: true };
+  serve({ subscription: sub({ plan_tier_code: "free", billing_provider: "manual", manage_through: null }), inForce: false });
+  render(view());
+  expect((await screen.findByTestId("subscription-plan-tier")).textContent).toBe("Free");
 });

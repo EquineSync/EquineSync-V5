@@ -17,13 +17,16 @@ const view = (user = OWNER) => <MemoryRouter><SubscriptionResumeBanner user={use
 
 beforeEach(() => jest.clearAllMocks());
 
-test.each([["past_due", "Your membership is Payment past due."], ["canceled", "Your membership is Canceled."]])(
+// A checkout that expired never became a membership, so its sentence does not call it one (lead, 17 Nov).
+test.each([["past_due", "Your membership is Payment past due."], ["canceled", "Your membership is Canceled."],
+  ["unpaid", "Your membership is Unpaid."], ["incomplete_expired", "Your checkout expired."]])(
   "a %s plan is told in words, with no plan code", async (status, sentence) => {
     api.get.mockResolvedValue({ data: { subscription: { plan_tier_code: "starter_barn", status } } });
     render(view());
     const banner = await screen.findByTestId("dashboard-resume-banner");
     expect(banner).toHaveTextContent(sentence);
     expect(banner.textContent.toLowerCase()).not.toContain("starter_barn");
+    if (status === "incomplete_expired") expect(banner.textContent).not.toContain("membership is");
     expect(screen.getByTestId("dashboard-resume-cta")).toHaveAttribute("href", "/billing/subscription");
   });
 
