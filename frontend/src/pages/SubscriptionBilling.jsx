@@ -458,6 +458,12 @@ function SubscriptionBillingWorkspace() {
   const resumePending = isResumable && !plansUnread && SUBSCRIBABLE_TIERS.has(planTier)
     && !resumeCycles.some((c) => isPlanCheckoutable(currentPlan, c));
   const resumeUnread = Boolean(isResumable && plansUnread);
+  // A checkout that expired unpaid never became a plan (the lead, 17 Nov 2026): the card it shares with plans that
+  // ended says so, and offers a new checkout. Nothing of it is a membership, or is there to resume.
+  const expiredCheckout = sub?.status === "incomplete_expired";
+  // The per-cycle Checkout buttons, as the card shows them: the sentence promises a cycle to pick only when they are.
+  const cycleButtons = !nativeShell && !storeSourced && !resumeRefused && SUBSCRIBABLE_TIERS.has(planTier)
+    && !resumePending && !resumeUnread;
 
   return (
     <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
@@ -519,8 +525,23 @@ function SubscriptionBillingWorkspace() {
             </div>
             <div className="flex-1 min-w-[220px]">
               <div className="font-display text-xl text-equine-ink mb-1">
-                {pastDueInForce ? "Your subscription payment is past due." : "Resume your membership"}
+                {pastDueInForce ? "Your subscription payment is past due."
+                  : expiredCheckout ? "Your checkout expired" : "Resume your membership"}
               </div>
+              {expiredCheckout ? (
+                <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-resume-words">
+                  {planName
+                    ? <>Your checkout for the <span className="font-medium">{planName}</span> plan expired</>
+                    : <>Your checkout expired</>}
+                  {" "}before it was paid, so no plan started.
+                  {resumeUnread
+                    ? " The options to start a new checkout could not be loaded. Refresh to try again."
+                    : !cycleButtons ? ""
+                    : ownOnly
+                      ? " Pick a cycle to start a new checkout for the same plan."
+                      : " Pick a cycle to start a new checkout for the same plan, or choose another plan below."}
+                </p>
+              ) : (
               <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-resume-words">
                 {planName ? <>Your <span className="font-medium">{planName}</span> plan is{" "}</> : <>Your plan is{" "}</>}
                 <span className="font-medium">{STATUS_LABEL[sub.status] || sub.status}</span>.
@@ -537,6 +558,7 @@ function SubscriptionBillingWorkspace() {
                     ? " Pick a cycle to restart the same plan."
                     : " Pick a cycle below to restart with the same tier — or change plans anytime."}
               </p>
+              )}
             </div>
             <div className="flex flex-wrap gap-2">
               {nativeShell && webSourcedInShell && (
@@ -559,7 +581,7 @@ function SubscriptionBillingWorkspace() {
                   {storeManagedNote(sub?.manage_through)}
                 </div>
               )}
-              {!nativeShell && !storeSourced && !resumeRefused && SUBSCRIBABLE_TIERS.has(planTier) && !resumePending && !resumeUnread && (
+              {cycleButtons && (
                 <>
                   {resumeCycles.map((c, i) => {
                     const ok = isPlanCheckoutable(currentPlan, c);
@@ -574,9 +596,10 @@ function SubscriptionBillingWorkspace() {
                             ? "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
                             : "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-ink hover:bg-equine-lavenderSoft/15 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
                         }
-                        title={ok ? `Resume on the ${CYCLE_SENTENCE[c]} cycle` : `${CYCLE_TITLE[c]} cycle is unavailable for this plan`}
+                        title={!ok ? `${CYCLE_TITLE[c]} cycle is unavailable for this plan`
+                          : expiredCheckout ? `Start a new checkout on the ${CYCLE_SENTENCE[c]} cycle` : `Resume on the ${CYCLE_SENTENCE[c]} cycle`}
                       >
-                        Resume {CYCLE_SENTENCE[c]} {i === 0 && <ArrowRight className="w-3.5 h-3.5" />}
+                        {expiredCheckout ? "Start" : "Resume"} {CYCLE_SENTENCE[c]} {i === 0 && <ArrowRight className="w-3.5 h-3.5" />}
                       </button>
                     );
                   })}
@@ -587,7 +610,7 @@ function SubscriptionBillingWorkspace() {
                   data-testid="subscription-resume-billing-setup-pending"
                   className="text-[12px] text-equine-ink bg-equine-amber/10 border border-equine-amber/30 rounded-full px-4 py-2 inline-flex items-center gap-1.5"
                 >
-                  <AlertTriangle className="w-3.5 h-3.5" /> Billing setup pending — contact support to resume
+                  <AlertTriangle className="w-3.5 h-3.5" /> Billing setup pending — contact support to {expiredCheckout ? "start your plan" : "resume"}
                 </div>
               )}
             </div>

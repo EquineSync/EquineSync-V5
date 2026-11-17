@@ -403,6 +403,8 @@ export function SubscriptionResumeBanner({ user }) {
 
   if (!ready) return null;
   if (!sub || !RESUMABLE_STATUSES.has(sub.status)) return null;
+  // A checkout that expired unpaid never became a membership: nothing of it is there to resume or to keep.
+  const expiredCheckout = sub.status === "incomplete_expired";
 
   return (
     <div
@@ -417,12 +419,14 @@ export function SubscriptionResumeBanner({ user }) {
           {/* No plan is named: this read carries the plan's code, not its name, and a code is not for a customer
               to read (R-1c). The Subscription page it points to names the plan. A checkout that expired never
               became a membership, so it is not called one. */}
-          {sub.status === "incomplete_expired"
+          {expiredCheckout
             ? "Your checkout expired."
             : <>Your membership is {STATUS_LABEL[sub.status] || sub.status}.</>}
         </div>
         <div className="text-equine-inkMuted text-[12.5px] mt-0.5">
-          Resume from the Subscription page to keep your facility features.
+          {expiredCheckout
+            ? "No plan started. Start a new checkout on the Subscription page."
+            : "Resume from the Subscription page to keep your facility features."}
         </div>
       </div>
       <Link
@@ -430,7 +434,7 @@ export function SubscriptionResumeBanner({ user }) {
         data-testid="dashboard-resume-cta"
         className="inline-flex items-center gap-1.5 text-[12px] tracking-wide font-medium px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift transition-colors"
       >
-        Resume membership <ArrowRight className="w-3.5 h-3.5" />
+        {expiredCheckout ? "Choose a plan" : "Resume membership"} <ArrowRight className="w-3.5 h-3.5" />
       </Link>
     </div>
   );
