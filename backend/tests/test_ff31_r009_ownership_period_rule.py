@@ -184,3 +184,65 @@ def test_a_parent_who_owns_the_horse_too_is_judged_as_themselves():
              owner_user_ids=["parent", "kid"], secondary_owner_ids=["kid"])
     out = asyncio.run(period.legacy_media_readable(db, rows, reader_ids=["parent"], guarded_horses=["h"], wards=["kid"]))
     assert [r["id"] for r in out] == ["m-before"]
+
+
+T1, T2 = "2026-06-01T12:00:00+00:00", STAMP          # an older management note, then the last change of hands
+BEFORE_T1, BETWEEN = "2026-05-01T09:00:00+00:00", "2026-09-01T09:00:00+00:00"
+
+
+def _two_sales(*, t1_people=None):
+    """H: Olive's until T1 (a management note to owner record R, no list unless given), then R's, then Sam's from T2
+    (a staged acceptance whose list names Sam: he stood behind R at that sale)."""
+    db = _DB()
+    db.seed("horses", [{"id": "h", "owner_id": "sam", "owner_user_id": "sam", "owner_user_ids": ["sam"],
+                        "ownership_transfer_last_id": "t-2", "ownership_transfer_last_at": T2}])
+    t1 = {"id": "t-1", "horse_id": "h", "status": "completed", "created_at": T1, "from_owner_id": "olive"}
+    if t1_people is not None:
+        t1["from_owner_people"] = t1_people
+    db.seed("horse_transfers", [t1])
+    db.seed("horse_transfer_requests", [{"id": "t-2", "horse_id": "h", "status": "accepted", "accepted_at": T2,
+                                         "from_owner_people": ["rec-r", "sam"]}])
+    return db
+
+
+SALES_ROWS = [_row("billing-before-t1", "billing", at=BEFORE_T1), _row("billing-between", "billing", at=BETWEEN),
+              _row("routine-before-t1", "routine", at=BEFORE_T1), _row("billing-after", "billing", at=AFTER)]
+
+
+def test_an_owner_who_continued_through_the_last_sale_is_fenced_at_the_sale_their_ownership_began():
+    """Independent review of #1551: exemption at the last transfer must not open rows from before an earlier sale the
+    reader was no part of. Walk back to the newest recorded change whose list does not name the reader."""
+    assert _shown(_two_sales(), ["sam"], rows=SALES_ROWS) == {"billing-between", "routine-before-t1", "billing-after"}
+    # On every recorded list: an owner before every recorded change, so no fence.
+    assert _shown(_two_sales(t1_people=["olive", "sam"]), ["sam"], rows=SALES_ROWS) == {r["id"] for r in SALES_ROWS}
+
+
+def test_an_unreadable_history_fails_closed_to_the_last_sale():
+    db = _two_sales()
+    coll = db["horse_transfers"]
+
+    def find(*_a, **_k):
+        raise RuntimeError("unreadable")
+    coll.find = find
+    assert _shown(db, ["sam"], rows=SALES_ROWS) == {"routine-before-t1", "billing-after"}
+
+
+def test_a_stamp_id_with_no_stamp_date_hides_fenced_rows():
+    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"]}), stamp=None,
+             ownership_transfer_last_id="t-1")
+    assert _shown(db, ["buyer"]) == {"routine"}
+
+
+def test_dates_are_read_whatever_their_form():
+    from datetime import datetime, timezone
+    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"]}))
+    rows = [_row("dt-after", "billing", at=None, created_at=datetime(2026, 11, 16, 13, 0, tzinfo=timezone.utc)),
+            _row("z-after", "billing", at="2026-11-16T13:00:00Z"),
+            _row("naive-before", "billing", at="2026-11-01T09:00:00")]
+    assert _shown(db, ["buyer"], rows=rows) == {"dt-after", "z-after"}
+
+
+def test_a_row_written_before_the_sale_and_published_after_stays_the_sellers():
+    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"]}))
+    rows = [{"id": "late", "horse_id": "h", "kind": "billing", "created_at": BEFORE, "published_at": AFTER}]
+    assert _shown(db, ["buyer"], rows=rows) == set()
