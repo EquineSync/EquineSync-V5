@@ -53,8 +53,10 @@ async def _held_by_anyone(db, row: Dict[str, Any], session) -> bool:
     """Whether a standing commitment holds the request's opening date, read in the given transaction."""
     from core import lesson_openings as lo
     day = row["date"]
+    # Only commitments started by the day (as _holds requires), so later ones can't fill the cap (CodeRabbit, 17 Nov).
     found = await db[lo.COMMITMENTS].find(
-        {"barn_id": row["barn_id"], "opening_id": row.get("opening_id"), "$or": [{"ends_on": None}, {"ends_on": {"$gte": day}}]},
+        {"barn_id": row["barn_id"], "opening_id": row.get("opening_id"), "starts_on": {"$lte": day},
+         "$or": [{"ends_on": None}, {"ends_on": {"$gte": day}}]},
         {"_id": 0}, session=session).to_list(100)
     return any(lo._holds(c, day) for c in found)
 

@@ -180,6 +180,14 @@ test("once the waiting move ends, the lesson offers a move again (CodeRabbit, 17
   expect(screen.getByTestId("lesson-move-waiting-lesson-1")).toBeInTheDocument();
   rerender(<LessonMove lesson={{ ...row, move_waiting: null }} riderId="r1" zone="America/Denver" requestConfig={config} onChanged={jest.fn()} />);
   expect(screen.getByRole("button", { name: "Ask to move it" })).toBeInTheDocument();  // declined: no stale "Sent"
+  // And it works again (CodeRabbit, 17 Nov): nothing is left disabled from the first send.
+  await open();
+  await screen.findAllByRole("radio");
+  expect(screen.getAllByRole("radio")[1]).toBeEnabled();
+  await choose(1);
+  await send();
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1].date).toBe("2026-11-27");
 });
 
 test("a refusal to list open times says why, and offers no retry that can't succeed", async () => {

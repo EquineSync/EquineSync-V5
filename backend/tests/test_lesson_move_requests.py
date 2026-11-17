@@ -473,6 +473,24 @@ def test_a_hold_made_after_the_checks_still_refuses_the_move(client, db, opening
     assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
 
 
+def test_a_hold_is_seen_however_many_later_commitments_the_opening_has(client, db, opening):
+    """CodeRabbit, 17 Nov: the holds read is capped at 100 rows, so it reads only commitments that have started by the
+    date; a hundred later ones (here, for the coming years) can't crowd out the one that holds it."""
+    before = lesson(db)
+    req = ok(ask_move(client, opening))
+    db.lesson_standing_commitments.insert_many([
+        {"id": f"lsc_later_{n}", "barn_id": BARN, "opening_id": opening["id"], "rider_id": "r_b", "version": 1, "status": "ended",
+         "starts_on": (DAY3 + timedelta(weeks=10 + n)).isoformat(), "ends_on": (DAY3 + timedelta(weeks=10 + n)).isoformat(),
+         "create_request_id": f"later-{n}"} for n in range(100)])
+    # Read in ends_on order (the commitments index), so the holder ends after all hundred later ones.
+    db.lesson_standing_commitments.insert_one({"id": "lsc_now", "barn_id": BARN, "opening_id": opening["id"], "rider_id": "r_b",
+                                               "version": 1, "status": "active", "starts_on": DAY3.isoformat(),
+                                               "ends_on": (DAY3 + timedelta(weeks=520)).isoformat(), "create_request_id": "now"})
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and code(refused) == "time_taken", refused.text
+    unchanged(db, before)
+
+
 def test_a_safety_stop_made_after_the_checks_still_refuses_the_move(client, db, opening, monkeypatch):
     """CodeRabbit, 17 Nov: active safety stops are read again inside the move's transaction."""
     before = lesson(db)

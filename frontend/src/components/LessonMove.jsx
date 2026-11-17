@@ -71,6 +71,7 @@ export default function LessonMove({ lesson, riderId, zone, requestConfig, onCha
         request_id: attempt.current, kind: "reschedule", lesson_id: lesson.id, opening_id: time.opening_id, date: time.date, rider_id: riderId,
       }, requestConfig);
       setSent(true);  // said at once; the page then reads the lessons again and shows the waiting move
+      setBusy(false);  // so a later move, once this one ends, isn't left disabled (CodeRabbit, 17 Nov)
       onChanged();
     } catch (error) {
       if (error?.response && error.response.status < 500) { // a refusal: this attempt is over, and a new try is a new request
