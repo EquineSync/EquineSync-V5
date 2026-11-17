@@ -924,37 +924,55 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
     async def _acceptance_effects(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
         """What follows the legacy acceptance's commit: the new owner off the horse's removed list, the old barn's Care
-        Ledger notes left behind, and the audit row. Claimed first (due -> done), so the acceptance and a retry never
-        both run them. A retry runs them when an unknown commit landed after the route answered (CodeRabbit on #1560)."""
+        Ledger notes left behind, and the audit row. Claimed the way a sale's arrival is (core/horse_moves): one pass at
+        a time; a failing pass hands its claim back and raises; a claim left by a pass that died is taken over after ten
+        minutes; "done" only once all three ran. Each is safe to repeat: the list is a $pull, the Care Ledger move is
+        guarded on each section as read, and the audit row is written only if this acceptance has none. A retry runs
+        them when an unknown commit landed after the route answered (CodeRabbit on #1560)."""
+        from datetime import timedelta
+        from core.horse_moves import ARRIVAL_CLAIM_MINUTES
+        claimed_at_dt = datetime.now(timezone.utc)
+        claimed_at = claimed_at_dt.isoformat()
+        stale = (claimed_at_dt - timedelta(minutes=ARRIVAL_CLAIM_MINUTES)).isoformat()
+        mine = {"id": transfer["id"], "acceptance_effects": "running", "acceptance_effects_claimed_at": claimed_at}
         claimed = await db[TRANSFER_REQUEST_COLLECTION].update_one(
-            {"id": transfer["id"], "status": "accepted", "acceptance_effects": "due"},
-            {"$set": {"acceptance_effects": "done"}})
-        if claimed.matched_count != 1:
+            {"id": transfer["id"], "status": "accepted",
+             "$or": [{"acceptance_effects": "due"},
+                     {"acceptance_effects": "running", "acceptance_effects_claimed_at": {"$lt": stale}}]},
+            {"$set": {"acceptance_effects": "running", "acceptance_effects_claimed_at": claimed_at}})
+        if not claimed.modified_count:
             return
-        from core.horse_scope import take_off_the_list
-        await take_off_the_list(db, transfer["horse_id"], transfer.get("to_owner_user_id"))
-        if transfer.get("arrived_from_barn_id"):
-            from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
-            await care_ledger_turnout.horse_moved(db, transfer["horse_id"])
-        await audit.record(
-            action="horse_transfer.accepted",
-            user=user,
-            barn_id=transfer.get("destination_barn_id") or transfer.get("source_barn_id"),
-            resource_type="horse_transfer",
-            resource_id=transfer["id"],
-            metadata={
-                "horse_id": transfer["horse_id"],
-                "categories": transfer.get("categories") or [],
-                "policy_version": TRANSFER_POLICY_VERSION,
-                "archive_id": transfer.get("archive_id"),
-            },
-            _db=db,
-        )
+        try:
+            from core.horse_scope import take_off_the_list
+            await take_off_the_list(db, transfer["horse_id"], transfer.get("to_owner_user_id"))
+            if transfer.get("arrived_from_barn_id"):
+                from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
+                await care_ledger_turnout.horse_moved(db, transfer["horse_id"])
+            if not await db.audit_log.find_one({"action": "horse_transfer.accepted", "resource_id": transfer["id"]},
+                                               {"_id": 1}):
+                await audit.record(
+                    action="horse_transfer.accepted",
+                    user=user,
+                    barn_id=transfer.get("destination_barn_id") or transfer.get("source_barn_id"),
+                    resource_type="horse_transfer",
+                    resource_id=transfer["id"],
+                    metadata={
+                        "horse_id": transfer["horse_id"],
+                        "categories": transfer.get("categories") or [],
+                        "policy_version": TRANSFER_POLICY_VERSION,
+                        "archive_id": transfer.get("archive_id"),
+                    },
+                    _db=db,
+                )
+        except Exception:
+            await db[TRANSFER_REQUEST_COLLECTION].update_one(mine, {"$set": {"acceptance_effects": "due"}})
+            raise
+        await db[TRANSFER_REQUEST_COLLECTION].update_one(mine, {"$set": {"acceptance_effects": "done"}})
 
     async def _finish_acceptance_effects(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
         """A retry by the new owner runs the steps an acceptance left due, while this transfer is the horse's latest
         (as _finish_grant_hold): a later transfer's steps are its own."""
-        if transfer.get("status") != "accepted" or transfer.get("acceptance_effects") != "due" or not (
+        if transfer.get("status") != "accepted" or transfer.get("acceptance_effects") not in ("due", "running") or not (
                 user.get("id") == transfer.get("to_owner_user_id") or await _accepts(user, transfer)):
             return
         horse = await db.horses.find_one({"id": transfer["horse_id"]}, {"_id": 0, "ownership_transfer_last_id": 1})

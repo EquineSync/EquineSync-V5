@@ -265,3 +265,82 @@ def test_a_commit_that_fails_after_the_writes_leaves_nothing(client, isolated_ap
     assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["status"] == row["status"]
     assert db.horse_transfer_archives.count_documents({"transfer_id": row["id"]}) == 0
     assert db.horses.find_one({"id": "h_adult"}, {"_id": 0}).get("owner_id") == owner_before
+
+
+def _accepted_then(db, client, **left):
+    """An accepted transfer whose steps are left as given, as a late landing or a pass that died leaves them."""
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    assert _accept(client, row["id"]).status_code == 200
+    db.horse_transfer_requests.update_one({"id": row["id"]}, {"$set": left})
+    return row["id"]
+
+
+def _audit_rows(db, tid):
+    return db.audit_log.count_documents({"action": "horse_transfer.accepted", "resource_id": tid})
+
+
+def _retry(client, tid, n="r"):
+    return client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"),
+                       json={"request_id": f"guard-{n}-{tid}"[:60]})
+
+
+def test_a_failing_step_hands_its_claim_back_and_a_retry_finishes(client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1560: "done" only after the steps ran. A step that fails hands the claim back (due), so the new
+    owner's retry runs them, and the audit row is still written once."""
+    import pytest
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    from core import horse_scope
+    real, failed = horse_scope.take_off_the_list, []
+
+    async def failing_once(*args, **kwargs):
+        if not failed:
+            failed.append(True)
+            raise RuntimeError("the list could not be written")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(horse_scope, "take_off_the_list", failing_once)
+    with pytest.raises(RuntimeError):
+        _accept(client, row["id"])
+    after = db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})
+    assert (after["status"], after["acceptance_effects"]) == ("accepted", "due") and _audit_rows(db, row["id"]) == 0
+    assert _retry(client, row["id"]).status_code == 409
+    assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["acceptance_effects"] == "done"
+    assert _audit_rows(db, row["id"]) == 1
+
+
+def test_a_stale_running_claim_is_taken_over_and_a_fresh_one_is_not(client, isolated_app_database):
+    """A pass that died leaves "running": after ten minutes a retry takes it over; the audit row it may already have
+    written is not written again. A fresh claim belongs to the pass still running it."""
+    db = isolated_app_database
+    from datetime import datetime, timedelta, timezone
+    fresh = datetime.now(timezone.utc).isoformat()
+    tid = _accepted_then(db, client, acceptance_effects="running", acceptance_effects_claimed_at=fresh)
+    assert _retry(client, tid, "a").status_code == 409
+    assert db.horse_transfer_requests.find_one({"id": tid}, {"_id": 0})["acceptance_effects"] == "running"
+    old = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+    db.horse_transfer_requests.update_one({"id": tid}, {"$set": {"acceptance_effects_claimed_at": old}})
+    assert _retry(client, tid, "b").status_code == 409
+    assert db.horse_transfer_requests.find_one({"id": tid}, {"_id": 0})["acceptance_effects"] == "done"
+    assert _audit_rows(db, tid) == 1
+
+
+def test_a_retry_carries_the_care_ledger_step_for_a_move_between_barns(client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1560: a late landing across barns leaves the Care Ledger step due as well; the retry runs it."""
+    db = isolated_app_database
+    tid = _accepted_then(db, client, acceptance_effects="due", arrived_from_barn_id="barn_before")
+    from core import care_ledger_turnout
+    moved = []
+
+    async def spy(mdb, horse_id):
+        moved.append(horse_id)
+
+    monkeypatch.setattr(care_ledger_turnout, "horse_moved", spy)
+    assert _retry(client, tid).status_code == 409
+    assert moved == ["h_adult"]
+    assert db.horse_transfer_requests.find_one({"id": tid}, {"_id": 0})["acceptance_effects"] == "done"
+    assert _audit_rows(db, tid) == 1   # the acceptance wrote it; the retry does not write it twice
