@@ -857,12 +857,13 @@ _IN_FORCE = frozenset({"active", "trialing", "past_due", ""})
 async def _kept_plan_takes_pointer(db, owner: Optional[dict], barn_id: Optional[str],
                                    stripe_subscription_id: Optional[str]) -> bool:
     """Whether this plan may be made the plan its barn points at. A living buyer's plan (``owner`` is None: the
-    handlers pass the DELETED owner or nothing): yes, as always. A KEPT plan, whose buyer's account is deleted,
-    replaces what a living buyer's paid plan would replace, by the product's one rule for that
-    (``core.store_subscriptions.active_source_conflict``: manual, comped and free rows never conflict, any source
-    may replace them; so does a plan that has ended). So it takes the pointer when the barn points at nothing, at
-    this plan, at a plan not in force, or at a comped, manual or free row: left pointed at one of those, the barn
-    would be billed for the kept plan and stay on the other's limits (independent money review, 16 Nov 2026).
+    handlers pass the DELETED owner or nothing): yes, as always (for a living buyer the question is asked when the
+    plan is SOLD, not here). A KEPT plan, whose buyer's account is deleted, replaces what a paid plan may be sold
+    over, by the product's one rule for that (``core.store_subscriptions.active_source_conflict``: manual, comped
+    and free rows never conflict, any source may replace them; so does a plan that has ended). So it takes the
+    pointer when the barn points at nothing, at this plan, at a plan not in force, or at a comped, manual or free
+    row: left pointed at one of those, the barn would be billed for the kept plan and stay on the other's limits
+    (independent money review, 16 Nov 2026).
     It never takes it from a plan in force that someone is paying for:
     - a Stripe plan whose own buyer is a living account (a manager who bought the barn a plan while the departed
       buyer's Checkout was still open keeps the barn on their plan, with its limits; lead's review of #1538);
@@ -952,10 +953,6 @@ async def _keeps_barn_plan(db, owner: dict, barn_id: Optional[str],
         if at_stripe in barn_plan.STAYS:
             return False
     if keep and stripe_subscription_id:
-        # What an earlier attempt to end it left on the row: the "cancel failed" mark, and the payment marked for a
-        # refund decision. The plan is kept, so the payment bought the barn its plan and neither alert is true of it.
-        update = {"$unset": {"owner_deleted_cancel_failed_at": "", "owner_deleted_payment_at": "",
-                             "owner_deleted_amount_cents": ""}}
         if stripe_sub is not None:
             # That attempt also left the row holding only who, where and a status. It is the barn's plan now, so it is
             # completed here from what Stripe just answered, whichever event keeps it: cycle, period, price, plan and
@@ -977,17 +974,16 @@ async def _keeps_barn_plan(db, owner: dict, barn_id: Optional[str],
                 whole["amount_cents"] = price["unit_amount"]
             if "pending_emails" not in row:
                 whole["pending_emails"] = []
-            update["$set"] = whole
-        await db.subscriptions.update_one({"stripe_subscription_id": stripe_subscription_id}, update)
-        if stripe_sub is not None and await _kept_plan_takes_pointer(db, owner, barn_id, stripe_subscription_id):
-            # And the barn is pointed at it here, with its limits: of the three handlers only two point a barn at a
-            # plan they find already stored, so a plan kept on a retried subscription.updated event would have left
-            # the barn billed and pointed at nothing (independent money review).
-            await db.barns.update_one(
-                {"id": barn_id},
-                {"$set": {"subscription_id": stripe_subscription_id,
-                          "subscription_entitlements": update["$set"]["entitlements_snapshot"],
-                          "subscription_updated_at": _now_iso()}})
+            await db.subscriptions.update_one({"stripe_subscription_id": stripe_subscription_id}, {"$set": whole})
+            if await _kept_plan_takes_pointer(db, owner, barn_id, stripe_subscription_id):
+                # And the barn is pointed at it here, with its limits: of the three handlers only two point a barn
+                # at a plan they find already stored, so a plan kept on a retried subscription.updated event would
+                # have left the barn billed and pointed at nothing (independent money review).
+                await db.barns.update_one(
+                    {"id": barn_id},
+                    {"$set": {"subscription_id": stripe_subscription_id,
+                              "subscription_entitlements": whole["entitlements_snapshot"],
+                              "subscription_updated_at": _now_iso()}})
     if keep:
         # Ending a deleted owner's plan is audited (billing.subscription_cancelled_owner_deleted); so is keeping one,
         # once, when it is first judged kept. A plan already stored on its barn returned above, so a renewal or a
@@ -998,6 +994,16 @@ async def _keeps_barn_plan(db, owner: dict, barn_id: Optional[str],
                                resource_type="subscription", resource_id=stripe_subscription_id, outcome="success",
                                metadata={"owner_user_id": owner["id"], "plan_tier_code": tier, "stripe_cancel": False},
                                _db=db)
+    if keep and stripe_subscription_id:
+        # LAST: what an earlier attempt to end the plan left on the row, the "cancel failed" mark and the payment
+        # marked for a refund decision. The plan is kept, so the payment bought the barn its plan and neither alert
+        # is true of it. The mark is also what sends a retried event back through the completing, pointing and
+        # auditing above, so it is cleared only once they are done: cleared first, a failure after it left the plan
+        # billing with the barn pointed at nothing, and the retry skipped the repair (money review of 621ae2d0).
+        await db.subscriptions.update_one(
+            {"stripe_subscription_id": stripe_subscription_id},
+            {"$unset": {"owner_deleted_cancel_failed_at": "", "owner_deleted_payment_at": "",
+                        "owner_deleted_amount_cents": ""}})
     return keep
 
 
@@ -1166,12 +1172,19 @@ async def _h_checkout_session_completed(db, event):
         if barn_id != existing.get("barn_id"):
             return barn_id, ("checkout_replay_not_repointed", stripe_subscription_id)
         if await _kept_plan_takes_pointer(db, owner, barn_id, stripe_subscription_id):
+            # A kept plan (its buyer's account is deleted) brings its limits with its pointer. It may take the
+            # pointer only now: stored earlier while a living buyer's plan held it, and that plan has since ended
+            # and left the barn on the free limits. (This write was removed at 621ae2d0 because no test failed
+            # without it; the test was what was missing.) A living buyer's replay repairs the pointer, as before.
+            kept_limits = ({"subscription_entitlements": existing["entitlements_snapshot"]}
+                           if owner and existing.get("entitlements_snapshot") is not None else {})
             await db.barns.update_one(
                 {"id": barn_id},
                 {
                     "$set": {
                         "subscription_id": stripe_subscription_id,
                         "subscription_updated_at": _now_iso(),
+                        **kept_limits,
                     },
                     "$setOnInsert": {"id": barn_id, "created_at": _now_iso()},
                 },
@@ -1259,10 +1272,12 @@ async def _h_subscription_created(db, event):
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
     owner = await _deleted_owner(db, (existing or {}).get("owner_user_id") or metadata.get("owner_user_id"))
-    # A deleted owner's plan already cancelled here (by the deletion itself or this handler) stays cancelled: a
-    # cancelled Stripe subscription cannot become active again, so a later "active" event is a stale snapshot (Stripe
-    # does not order events) and must never rewrite the row or repoint a barn (review, 12 Nov 2026).
-    if owner and ((existing or {}).get("status") or "").strip().lower() == "canceled":
+    # A deleted owner's plan already ended here (cancelled by the deletion itself or this handler, or expired unpaid)
+    # stays ended: an ended Stripe subscription cannot become active again, so a later event is a stale snapshot
+    # (Stripe does not order events) and must never rewrite the row or repoint a barn (review, 12 Nov 2026). Both of
+    # Stripe's ended states are read (core.barn_plan.STAYS; money review and CodeRabbit on #1557).
+    from core import barn_plan
+    if owner and ((existing or {}).get("status") or "").strip().lower() in barn_plan.STAYS:
         return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
     # 21g-a: a deleted buyer's BARN plan already stored on a barn stays filed there. The re-check above files a stored row
     # by what its buyer's row says today; for a departed person that row is not theirs to change any more, and
@@ -1369,10 +1384,12 @@ async def _h_subscription_updated(db, event):
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
     owner = await _deleted_owner(db, (local or {}).get("owner_user_id") or metadata.get("owner_user_id"))
-    # A deleted owner's plan already cancelled here (by the deletion itself or this handler) stays cancelled: a
-    # cancelled Stripe subscription cannot become active again, so a later "active" event is a stale snapshot (Stripe
-    # does not order events) and must never rewrite the row or repoint a barn (review, 12 Nov 2026).
-    if owner and ((local or {}).get("status") or "").strip().lower() == "canceled":
+    # A deleted owner's plan already ended here (cancelled by the deletion itself or this handler, or expired unpaid)
+    # stays ended: an ended Stripe subscription cannot become active again, so a later event is a stale snapshot
+    # (Stripe does not order events) and must never rewrite the row or repoint a barn (review, 12 Nov 2026). Both of
+    # Stripe's ended states are read (core.barn_plan.STAYS).
+    from core import barn_plan
+    if owner and ((local or {}).get("status") or "").strip().lower() in barn_plan.STAYS:
         return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
     # Only a plan that began after the deletion (a checkout paid after it): an older plan of a deleted owner, such as
     # a facility's plan bought before 12 Nov by a manager since deleted, is never ended by a renewal event (money
