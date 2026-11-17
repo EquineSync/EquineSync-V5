@@ -33,7 +33,8 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted, on
   const {capture,requestConfig,user,locked}=scope;
   // `notice` is the sentence shown when a creation is released ("nothing was saved"). It is its own state, which no
   // load of the source clears (a load clears `error`, and several can be in flight at once): it goes when the person
-  // next presses Create.
+  // next presses Create. It is shown WITH an error, never in its place: a source that cannot be read again after a
+  // release must not take away the sentence that says what happened to the barn.
   const [notice,setNotice]=useState('');
   // Loads of the source are numbered here: only the latest one started may set the version. One started before a
   // creation was released, and finishing after the reload that followed it, would otherwise put an older version
@@ -78,5 +79,5 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted, on
       return await finish(response.data,attempt,current);
     }catch(e){if(current()){if(REFUSED_BEFORE_CLAIM.has(e?.response?.data?.detail?.code)){await recovery.preserve(value(null));if(current())setPending(null);}setError(operationError(e));if(ACCOUNT_CANNOT_CREATE.has(e?.response?.data?.detail?.code)||e?.response?.status===402)await onRefused?.();}return false;}finally{gate.current=false;if(current())setBusy(false);}
   };
-  return {...scope,recovery,busy,pending,error:error||notice,execute,check,reviewSource:loadSource,disabled:scope.locked||busy||!!pending||!recovery.ready||!baseVersion};
+  return {...scope,recovery,busy,pending,error:notice&&error?`${notice} ${error}`:error||notice,execute,check,reviewSource:loadSource,disabled:scope.locked||busy||!!pending||!recovery.ready||!baseVersion};
 }

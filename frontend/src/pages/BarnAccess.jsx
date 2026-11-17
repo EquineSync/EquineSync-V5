@@ -10,6 +10,7 @@ import { useNavigate } from "react-router-dom";
 import { Building2, Search } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
+import { activeBarn } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { SETUP_ROUTE } from "../lib/roleLanding";
 
@@ -19,7 +20,17 @@ const STATUS = { pending: "Waiting for the barn", approved: "Approved", declined
 const label = (v) => String(v || "").replace(/_/g, " ");
 
 const notReleased=receipt=>!(receipt.state==="rejected"&&receipt.rejection_code==="module_action_not_applied");
+// The page's editors lock for good when the signed-in account's identity changes under them (the person, the barn,
+// the role: hooks/useOperationalRecovery.js useOperationalContext), and clear what the page shows. That happens
+// here by design: a refused creation reads the account again, and a created barn moves the account into it. So the
+// page is keyed by that same identity and starts again for the account as it now is, as leaving and opening it
+// again would. Without this it stayed blank.
+const identityOf = (user) => JSON.stringify([user?.id, activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null, user?.role, user?.platform_role]);
 export default function BarnAccess() {
+  const { user } = useAuth();
+  return <BarnAccessPage key={identityOf(user)} />;
+}
+function BarnAccessPage() {
   const navigate = useNavigate();
   const { user, refreshMe } = useAuth();
   const [access, setAccess] = useState(null);

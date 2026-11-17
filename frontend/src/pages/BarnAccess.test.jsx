@@ -259,12 +259,15 @@ test("an account that comes back changed after a refusal is shown its own page, 
   mockCreate.mockImplementation(async () => "refused");
   mockRefresh.mockImplementation(async () => { mockUser = { ...mockUser, role: "trainer" }; return mockUser; });
   try {
-    render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+    const view = render(<MemoryRouter><BarnAccess /></MemoryRouter>);
     await userEvent.type(await screen.findByTestId("barn-access-name"), "Oak Hill");
     await userEvent.click(screen.getByTestId("barn-access-create-submit"));
     await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1));
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-    expect(screen.getByTestId("barn-access-page")).toBeInTheDocument();
+    // The app's sign-in context renders its readers again when the account changes; the mock here is not a
+    // context, so the tree is rendered again in its place.
+    view.rerender(<MemoryRouter><BarnAccess /></MemoryRouter>);
+    expect(await screen.findByTestId("barn-access-page")).toBeInTheDocument();
     expect(screen.queryByTestId("barn-access-create")).not.toBeInTheDocument();      // read for the trainer it now is
   } finally { mockCreate.mockReset(); }
 });
