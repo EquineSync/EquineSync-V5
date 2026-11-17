@@ -278,22 +278,27 @@ test("an account that comes back changed after a refusal is shown its own page, 
 // harder order of the two.
 test("a created barn still goes to its setup when the page has started again for the account in its barn", async () => {
   api.get.mockResolvedValue({ data: access({ can_request_to_join: false }) });
-  const tree = (
+  // A new element each time: React renders nothing again when it is handed the very same element.
+  const tree = () => (
     <MemoryRouter initialEntries={["/barn-access"]}><Routes>
       <Route path="/barn-access" element={<BarnAccess />} />
       <Route path={SETUP_ROUTE} element={<div data-testid="setup-page" />} />
     </Routes></MemoryRouter>
   );
-  const view = render(tree);
+  const view = render(tree());
   mockRefresh.mockImplementation(async () => {
     mockUser = { ...mockUser, role: "barn_manager", barn_id: "b-new", workspace: "barn" };
-    await act(async () => { view.rerender(tree); });               // the sign-in context renders its readers again
+    await act(async () => { view.rerender(tree()); });             // the sign-in context renders its readers again
     return mockUser;
   });
   await userEvent.type(await screen.findByTestId("barn-access-name"), "Hollow Oak");
+  const firstLoads = () => api.get.mock.calls.filter(([url]) => url === "/barn-access").length;
+  const before = firstLoads();
   await userEvent.click(screen.getByTestId("barn-access-create-submit"));
   expect(await screen.findByTestId("setup-page")).toBeInTheDocument();
   expect(mockRefresh).toHaveBeenCalledTimes(1);
+  // The page did start again before that step: its first load was made a second time, for the account in its barn.
+  expect(firstLoads()).toBe(before + 1);
 });
 
 // The same review: the page's other re-reads, after a join request is sent or withdrawn, went through its first-load
