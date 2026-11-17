@@ -1,0 +1,274 @@
+"""FF-15-R008 A2a: "Ask to move it" from My lessons (lead, 17 Nov 2026; behind TRAINING_FEATURES=lesson_series_scope).
+
+A family asks to move one booked lesson to one of its trainer's published open times. The lesson stays booked until
+the trainer approves. Approving moves the same lesson row (operations._move_lesson, as a staff move does), and the
+request settles in the move's own transaction. Asking isn't a cancellation, so it's never a late cancel, whenever
+it's made. Declining leaves the lesson as it was.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi import HTTPException
+
+from core.auth import create_token
+
+BARN = "barn_mv"
+ROLES = {"trainer_mv": "trainer", "trainer_2": "trainer", "manager_mv": "barn_manager", "rider_mv": "rider", "rider_b": "rider",
+         "minor_mv": "rider"}
+ON = "lessons,lesson_notices,client_cancel,lesson_series_scope"
+TODAY = DAY3 = WEEKDAY = None
+
+
+@pytest.fixture(autouse=True)
+def _dates_now():
+    """Dates are read when each test starts, not at import: a long run can cross midnight (UTC)."""
+    global TODAY, DAY3, WEEKDAY
+    TODAY = datetime.now(timezone.utc).date()
+    DAY3 = TODAY + timedelta(days=3)
+    WEEKDAY = DAY3.weekday()
+
+
+def h(user="rider_mv"):
+    return {"Authorization": f"Bearer {create_token(user, ROLES[user], BARN)}", "Content-Type": "application/json"}
+
+
+def ok(response, status=200):
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def code(response):
+    return response.json()["detail"]["code"]
+
+
+@pytest.fixture
+def db(isolated_app_database, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", ON)
+    d = isolated_app_database
+    d.barns.insert_one({"id": BARN, "name": "MV", "status": "active", "timezone": "UTC"})
+    for uid, role in ROLES.items():
+        d.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": f"Name {uid}", "role": role, "barn_id": BARN,
+                            "email_verified": True, "account_status": "active", "role_status": "active",
+                            "minor_status": "minor_13_to_17" if uid == "minor_mv" else "adult"})
+    d.student_profiles.insert_many([{"id": "s_a", "barn_id": BARN, "minor_status": "adult", "linked_user_id": "rider_mv"},
+                                    {"id": "s_b", "barn_id": BARN, "minor_status": "adult", "linked_user_id": "rider_b"}])
+    d.riders.insert_many([{"id": "r_a", "barn_id": BARN, "full_name": "Ada", "student_profile_id": "s_a", "minor_status": "adult"},
+                          {"id": "r_b", "barn_id": BARN, "full_name": "Bea", "student_profile_id": "s_b", "minor_status": "adult"}])
+    return d
+
+
+def open_time(client, trainer="trainer_mv", rid="mv-open-1", start="10:00", audience=None, **extra):
+    return ok(client.post("/api/lesson-openings", headers=h(trainer), json={
+        "request_id": rid, "weekday": WEEKDAY, "start": start, "duration_min": 45, "valid_from": TODAY.isoformat(),
+        "audience": audience or {"kind": "all_riders"}, "notice_hours": 24, "horizon_days": 14, **extra}))
+
+
+@pytest.fixture
+def opening(client, db):
+    return open_time(client)
+
+
+def at(day, clock="10:00"):
+    return f"{day.isoformat()}T{clock}:00+00:00"
+
+
+def lesson(db, lid="l_mv", rider="r_a", trainer="trainer_mv", start=None, **extra):
+    db.lessons.insert_one({"id": lid, "barn_id": BARN, "rider_id": rider, "trainer_id": trainer, "duration_min": 60,
+                           "start_time": start or at(DAY3, "15:00"), "focus": "Canter work", "notes": "Bring gloves", **extra})
+    return db.lessons.find_one({"id": lid}, {"_id": 0})
+
+
+def ask_move(client, opening, lid="l_mv", day=None, rider="r_a", user="rider_mv", rid="mv-ask-1"):
+    return client.post("/api/my-lessons/booking-requests", headers=h(user), json={
+        "request_id": rid, "kind": "reschedule", "lesson_id": lid, "opening_id": opening["id"],
+        "date": (day or DAY3).isoformat(), "rider_id": rider})
+
+
+def decide(client, req, user="trainer_mv", rid="mv-dec-1", **body):
+    return client.post(f"/api/lesson-booking-requests/{req['id']}/decision", headers=h(user),
+                       json={"request_id": rid, "version": req["version"], **body})
+
+
+def unchanged(db, before, lid="l_mv"):
+    assert db.lessons.find_one({"id": lid}, {"_id": 0}) == before
+
+
+@pytest.mark.parametrize("features", ["lessons,lesson_notices,client_cancel", "lessons,lesson_notices,lesson_series_scope"])
+def test_moving_is_offered_only_with_lesson_series_scope_and_client_cancel(client, db, opening, monkeypatch, features):
+    before = lesson(db)
+    monkeypatch.setenv("TRAINING_FEATURES", features)
+    assert "movable_rider_ids" not in ok(client.get("/api/my-lessons", headers=h()))
+    assert client.get("/api/my-lessons/l_mv/replacements", headers=h()).status_code == 404
+    refused = ask_move(client, opening)
+    assert refused.status_code == 422 and db.lesson_booking_requests.count_documents({}) == 0
+    unchanged(db, before)
+    monkeypatch.setenv("TRAINING_FEATURES", ON)
+    assert ok(client.get("/api/my-lessons", headers=h()))["movable_rider_ids"] == ["r_a"]
+
+
+def test_replacements_are_the_lessons_own_trainers_open_times_for_its_rider(client, db, opening):
+    lesson(db)
+    open_time(client, trainer="trainer_2", rid="mv-open-2")  # another trainer's time is no replacement
+    open_time(client, rid="mv-open-3", start="12:00", audience={"kind": "riders", "rider_ids": ["r_b"]})  # not for this rider
+    got = ok(client.get("/api/my-lessons/l_mv/replacements", headers=h()))
+    assert got["lesson_id"] == "l_mv"
+    assert [(r["opening_id"], r["date"], r["start_time"], r["duration_min"]) for r in got["replacements"]] == [
+        (opening["id"], DAY3.isoformat(), at(DAY3), 45), (opening["id"], (DAY3 + timedelta(weeks=1)).isoformat(), at(DAY3 + timedelta(weeks=1)), 45)]
+    assert client.get("/api/my-lessons/l_mv/replacements", headers=h("rider_b")).status_code in (403, 404)  # not their rider
+
+
+def test_a_family_asks_to_move_a_lesson_and_it_stays_booked_even_under_24_hours(client, db, opening):
+    """Lead Q3, 17 Nov: asking to move isn't a late cancel, whenever it's asked; the lesson stays until approved."""
+    soon = (datetime.now(timezone.utc) + timedelta(hours=5)).replace(microsecond=0).isoformat()
+    before = lesson(db, start=soon)
+    req = ok(ask_move(client, opening))
+    assert (req["status"], req["kind"], req["move_lesson_id"], req["lesson_start_time"], req["start_time"]) == (
+        "pending", "reschedule", "l_mv", soon, at(DAY3))
+    assert req["lesson_id"] is None  # an approved booking's link; a move names its lesson apart (one approved per lesson_id)
+    unchanged(db, before)  # still booked: no cancel, no late mark, no actuals entry
+    assert ok(ask_move(client, opening))["id"] == req["id"]  # a replay
+    again = ask_move(client, opening, day=DAY3 + timedelta(weeks=1), rid="mv-ask-2")
+    assert again.status_code == 409 and code(again) == "already_requested"  # one waiting move per lesson
+    listed = ok(client.get("/api/my-lessons/booking-requests", headers=h()))["requests"]
+    assert [(r["id"], r["move_lesson_id"], r["lesson_start_time"]) for r in listed] == [(req["id"], "l_mv", soon)]
+
+
+@pytest.mark.parametrize("case,status,expect", [
+    ("cancelled", 409, "lesson_cancelled"),
+    ("completed", 409, "lesson_completed"),
+    ("started", 409, "lesson_started"),
+    ("substituted", 409, "lesson_substituted"),
+    ("unreadable", 409, "start_unknown"),
+])
+def test_a_lesson_that_cant_move_is_refused(client, db, opening, case, status, expect):
+    extra = {"cancelled": {"cancelled": True, "status": "cancelled"}, "completed": {"completed": True},
+             "started": {"start_time": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()},
+             "substituted": {"substitute_rider_id": "r_b"}, "unreadable": {"start_time": DAY3.isoformat()}}[case]
+    before = lesson(db, **extra)
+    refused = ask_move(client, opening)
+    assert refused.status_code == status and code(refused) == expect
+    assert client.get("/api/my-lessons/l_mv/replacements", headers=h()).status_code == status
+    unchanged(db, before)
+    assert db.lesson_booking_requests.count_documents({}) == 0
+
+
+def test_a_move_names_only_this_lessons_trainers_time_for_its_own_rider(client, db, opening):
+    before = lesson(db)
+    other = open_time(client, trainer="trainer_2", rid="mv-open-2")
+    assert ask_move(client, other).status_code == 422  # another trainer's time
+    assert ask_move(client, opening, rider="r_b").status_code in (403, 404, 422)  # not this lesson's rider
+    assert ask_move(client, opening, day=DAY3 + timedelta(days=1)).status_code == 422  # the opening doesn't run then
+    assert ask_move(client, opening, lid="l_none").status_code == 404
+    unchanged(db, before)
+    assert db.lesson_booking_requests.count_documents({}) == 0
+
+
+def test_the_trainer_approves_and_the_same_lesson_moves_keeping_its_record(client, db, opening):
+    before = lesson(db)
+    req = ok(ask_move(client, opening))
+    done = ok(decide(client, req, decision="approve"))
+    assert done["status"] == "approved" and done["move_lesson_id"] == "l_mv" and done["lesson_id"] is None
+    moved = db.lessons.find_one({"id": "l_mv"}, {"_id": 0})
+    assert db.lessons.count_documents({}) == 1  # the same row, not a new booking
+    assert (moved["start_time"], moved["duration_min"], moved["focus"], moved["notes"], moved["rider_id"]) == (
+        at(DAY3), 45, "Canter work", "Bring gloves", "r_a")
+    entry = moved["reschedule_history"][-1]
+    assert (entry["from"], entry["to"], entry["by_user_id"]) == (before["start_time"], at(DAY3), "trainer_mv")
+    assert not moved.get("cancelled") and moved.get("status") != "cancelled" and not moved.get("cancel_late")
+    assert ok(decide(client, req, decision="approve"))["status"] == "approved"  # a replay answers as it stands
+    assert db.lessons.find_one({"id": "l_mv"}, {"_id": 0}) == moved
+    # A second move of the same lesson can be approved too: a move doesn't take the one-approved-request-per-lesson link.
+    second = ok(ask_move(client, opening, day=DAY3 + timedelta(weeks=1), rid="mv-ask-2"))
+    assert second["lesson_start_time"] == at(DAY3)
+    assert ok(decide(client, second, rid="mv-dec-2", decision="approve"))["status"] == "approved"
+    assert db.lessons.find_one({"id": "l_mv"})["start_time"] == at(DAY3 + timedelta(weeks=1))
+
+
+def test_approving_a_move_takes_no_lesson_details_and_only_the_trainer_or_management(client, db, opening):
+    before = lesson(db)
+    req = ok(ask_move(client, opening))
+    assert decide(client, req, decision="approve", lesson={"focus": "Jumping"}).status_code == 422
+    assert decide(client, req, user="trainer_2", decision="approve").status_code == 403
+    unchanged(db, before)
+    assert ok(decide(client, req, user="manager_mv", rid="mv-dec-m", decision="approve"))["status"] == "approved"
+
+
+def test_declining_a_move_leaves_the_lesson_as_it_was(client, db, opening):
+    before = lesson(db)
+    req = ok(ask_move(client, opening))
+    assert ok(decide(client, req, decision="decline", reason="That time is for a clinic."))["status"] == "declined"
+    unchanged(db, before)
+
+
+@pytest.mark.parametrize("change", ["moved", "cancelled", "completed"])
+def test_a_lesson_changed_since_the_request_is_not_moved(client, db, opening, change):
+    lesson(db)
+    req = ok(ask_move(client, opening))
+    sets = {"moved": {"start_time": at(DAY3, "16:00")}, "cancelled": {"cancelled": True, "status": "cancelled"},
+            "completed": {"completed": True}}[change]
+    db.lessons.update_one({"id": "l_mv"}, {"$set": sets})
+    before = db.lessons.find_one({"id": "l_mv"}, {"_id": 0})
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409
+    if change == "moved":
+        assert code(refused) == "lesson_moved"
+    unchanged(db, before)
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
+    assert ok(decide(client, req, rid="mv-dec-2", decision="decline", reason="It changed."))["status"] == "declined"
+
+
+def test_a_settle_that_fails_rolls_the_move_back(client, db, opening, monkeypatch):
+    """Lead, 17 Nov: the request settles in the move's own transaction, so a failed settle leaves the lesson unmoved."""
+    from core import lesson_booking_requests as lbr
+    before = lesson(db)
+    req = ok(ask_move(client, opening))
+
+    async def refuse(*args, **kwargs):
+        raise HTTPException(409, {"code": "request_changed", "message": "This request changed. Review it again."})
+    monkeypatch.setattr(lbr, "_settle", refuse)
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and code(refused) == "request_changed"
+    unchanged(db, before)
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
+
+
+def test_with_moves_switched_off_a_waiting_move_is_declined_not_approved(client, db, opening, monkeypatch):
+    before = lesson(db)
+    req = ok(ask_move(client, opening))
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,lesson_notices,client_cancel")
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and code(refused) == "moves_unavailable"
+    unchanged(db, before)
+    assert ok(decide(client, req, rid="mv-dec-2", decision="decline", reason="Not now."))["status"] == "declined"
+
+
+def test_one_approved_request_per_booked_lesson_still_holds_and_an_old_index_is_replaced(client, db, opening):
+    """The index keeps one approved request per booked lesson; approved moves, which book nothing, don't meet it."""
+    from pymongo.errors import DuplicateKeyError
+    if "lesson_booking_requests_one_lesson" in db.lesson_booking_requests.index_information():  # an earlier test's
+        db.lesson_booking_requests.drop_index("lesson_booking_requests_one_lesson")
+    db.lesson_booking_requests.create_index([("barn_id", 1), ("lesson_id", 1)], unique=True, name="lesson_booking_requests_one_lesson",
+                                            partialFilterExpression={"status": "approved"})  # the form before A2a
+    lesson(db)
+    ok(ask_move(client, opening))  # runs _indexes
+    index = db.lesson_booking_requests.index_information()["lesson_booking_requests_one_lesson"]
+    assert index["unique"] and index["partialFilterExpression"] == {"status": "approved", "lesson_id": {"$type": "string"}}
+    db.lesson_booking_requests.insert_one({"id": "x1", "barn_id": BARN, "status": "approved", "lesson_id": "l_booked", "create_request_id": "x1"})
+    with pytest.raises(DuplicateKeyError):
+        db.lesson_booking_requests.insert_one({"id": "x2", "barn_id": BARN, "status": "approved", "lesson_id": "l_booked", "create_request_id": "x2"})
+    db.lesson_booking_requests.insert_many([{"id": f"m{i}", "barn_id": BARN, "status": "approved", "kind": "reschedule",
+                                             "create_request_id": f"m{i}"} for i in (1, 2)])
+
+
+def test_a_staff_move_is_unchanged_by_the_request_hook(client, db):
+    """Lead, 17 Nov: with no hook passed, POST /lessons/{id}/reschedule moves as before and touches no request."""
+    before = lesson(db)
+    moved = ok(client.post("/api/lessons/l_mv/reschedule", headers=h("trainer_mv"),
+                           json={"start_time": at(DAY3, "17:00"), "reason": "Arena free later"}))
+    assert moved["start_time"] == at(DAY3, "17:00") and moved["id"] == "l_mv"
+    row = db.lessons.find_one({"id": "l_mv"}, {"_id": 0})
+    assert [(e["from"], e["to"], e["reason"]) for e in row["reschedule_history"]] == [(before["start_time"], at(DAY3, "17:00"), "Arena free later")]
+    assert db.lesson_training_events.count_documents({"record_id": "l_mv", "event_type": "lesson.rescheduled"}) == 1
+    assert db.lesson_booking_requests.count_documents({}) == 0
