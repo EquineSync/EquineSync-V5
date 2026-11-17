@@ -105,12 +105,14 @@ def test_an_account_that_did_not_let_this_plan_go_is_not_pointed_at_it(client, i
     assert db.barns.find_one({"id": barn_id})["subscription_id"] is None
 
 
-def test_a_plan_still_unpaid_is_not_pointed_at(client, isolated_app_database, stripe):  # noqa: F811
-    """Only a plan in force comes back: another event for a plan that is still unpaid changes nothing."""
+@pytest.mark.parametrize("still", ["unpaid", "paused", "incomplete"])
+def test_a_plan_that_is_not_in_force_is_not_pointed_at(client, isolated_app_database, stripe, still):  # noqa: F811
+    """Only a plan in force comes back: another event for a plan that is still unpaid, or paused, or awaiting
+    payment, changes nothing. (Unpaid alone would not show it: an unpaid event lets the account go again.)"""
     db = isolated_app_database
     barn_id, buyer, _headers, sid = _bought(client, db, stripe)
     _goes(client, buyer, barn_id, sid, "unpaid")
-    _goes(client, buyer, barn_id, sid, "unpaid")
+    _goes(client, buyer, barn_id, sid, still)
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn["last_inactive_subscription_id"]) == (None, sid)
 

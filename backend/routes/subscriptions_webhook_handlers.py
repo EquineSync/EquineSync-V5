@@ -754,6 +754,38 @@ async def _mirror_inactive_subscription_to_barn(db, *, barn_id: Optional[str], s
     )
 
 
+async def _point_back_at_recovered_plan(db, before: Optional[dict], stripe_subscription_id: Optional[str]) -> bool:
+    """Lead's ruling, 17 Nov 2026. A plan that goes unpaid lets its account go (above): the pointer is cleared and
+    the plan is remembered as the last one the account let go. Stripe makes an unpaid subscription active again when
+    its open invoice is paid, and nothing pointed the account back: the update handler, the paid invoice and the
+    dunning recovery write no pointer. The customer then paid for a plan that ``GET /subscriptions/me`` did not show
+    (it follows the pointer), could not manage it, and the rule that refuses a second plan from another source (it
+    reads the pointed plan) did not see it.
+
+    So at the plan's own update the account is pointed back at it, with the plan's limits, when all of this holds:
+    - the plan is in force after this event (``_PAYING``);
+    - it had not ENDED before this event (``before`` is the row as the handler found it): an ended Stripe
+      subscription cannot become active again, so an "active" event for one is an old event arriving late;
+    - the account has no pointer and last let go THIS plan. That is the write's own condition (compare and set), so
+      a plan that took the pointer meanwhile is never displaced and an account that never let this plan go is never
+      pointed at it.
+    For any buyer. An account in this state from before this change is put right at the plan's next update (Stripe
+    sends one at each renewal). Returns whether the account was pointed."""
+    from core import barn_plan
+    if not stripe_subscription_id or ((before or {}).get("status") or "").strip().lower() in barn_plan.STAYS:
+        return False
+    row = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0})
+    if not row or not row.get("barn_id") or (row.get("status") or "").strip().lower() not in _PAYING:
+        return False
+    limits = ({"subscription_entitlements": row["entitlements_snapshot"]}
+              if row.get("entitlements_snapshot") is not None else {})
+    written = await db.barns.update_one(
+        {"id": row["barn_id"], "subscription_id": None, "last_inactive_subscription_id": stripe_subscription_id},
+        {"$set": {"subscription_id": stripe_subscription_id, "subscription_updated_at": _now_iso(), **limits},
+         "$unset": {"last_inactive_subscription_id": ""}})
+    return bool(getattr(written, "modified_count", 0))
+
+
 def _safe_stripe_retrieve(retriever_fn):
     """Wrap a Stripe SDK call so transient failures become _TransientStripeError."""
     try:
@@ -1577,6 +1609,11 @@ async def _h_subscription_updated(db, event):
     # pointer.
     if await _kept_plan_takes_a_free_pointer(db, owner, stripe_subscription_id):
         summary_parts.append("kept_plan_pointed")
+    # An account that let this plan go when it went unpaid is pointed back at it once it is in force again
+    # (``_point_back_at_recovered_plan``). After the price step, so the limits are the plan's as it now is; before
+    # the account sync, which follows the pointer.
+    if await _point_back_at_recovered_plan(db, local, stripe_subscription_id):
+        summary_parts.append("plan_pointed_back")
     await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
     if (obj.get("status") or "").strip().lower() in {"canceled", "cancelled", "unpaid", "incomplete_expired"}:
         await _mirror_inactive_subscription_to_barn(
