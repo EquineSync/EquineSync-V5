@@ -1206,7 +1206,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         from pymongo.read_concern import ReadConcern
         from pymongo.write_concern import WriteConcern
         from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
-        # Each owner field as read (a missing one matches only a missing one), and the last transfer that set them.
+        # Each owner field as read (a missing or null one matches a missing or null one: both mean no owner there), and
+        # the last transfer that set them.
         as_read = {field: before.get(field) for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS, "ownership_transfer_last_id")}
         changed = HTTPException(409, {"code": "horse_ownership_changed",
                                       "message": "The horse's owner changed while this transfer was being recorded. "
