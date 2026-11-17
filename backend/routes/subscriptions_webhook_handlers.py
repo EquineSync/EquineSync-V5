@@ -1480,12 +1480,8 @@ async def _h_subscription_updated(db, event):
     ended_here = ((local or {}).get("status") or "").strip().lower() in barn_plan.STAYS
     if owner and ended_here:
         return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
-    # The same for a buyer whose account is not deleted, for an event that is not itself an end: it used to rewrite
-    # the ended row as in force (its account mirrors with it), and a second such event then found a plan that no
-    # longer read as ended. An event that reports the end again is still processed, as before (independent money
-    # review of the re-point change, 17 Nov 2026).
-    if ended_here and (obj.get("status") or "").strip().lower() not in barn_plan.STAYS:
-        return barn_id, ("plan_already_ended", stripe_subscription_id)
+    # The same holds for a buyer whose account is not deleted, for an event that is not itself an end: the row's
+    # own write below refuses it (``plan_already_ended``).
     # Only a plan that began after the deletion (a checkout paid after it): an older plan of a deleted owner, such as
     # a facility's plan bought before 12 Nov by a manager since deleted, is never ended by a renewal event (money
     # review, 12 Nov 2026: another person never changes someone's billing).
@@ -1605,9 +1601,13 @@ async def _h_subscription_updated(db, event):
     if new_raw_amount is not None:
         set_doc["amount_cents"] = new_raw_amount
     set_doc.update(_recurring_money_fields(obj))  # P01-F
-    # The check above read the row before this write. An end stored in between
-    # (Stripe's deleted event on another worker) must not be written over, so
-    # an event that is not itself an end only writes to a row that has not ended.
+    # An ended plan stays ended, whoever bought it: an event that is not itself an end is stored only on a row that
+    # has not ended, and nothing after this write runs when it did not apply. Such an event used to rewrite the
+    # ended row as in force (its account mirrors with it), and a second one then found a plan that no longer read
+    # as ended. The condition is the write's own, not a read before it: the plan's end (Stripe's deleted event,
+    # handled meanwhile) can land after this handler read the row, and must not be written over. An event that
+    # reports the end again is still stored, as before (independent money review of the re-point change, 17 Nov
+    # 2026).
     still_open = (
         {} if (obj.get("status") or "").strip().lower() in barn_plan.STAYS
         else {"status": {"$nin": sorted(barn_plan.STAYS)}}
