@@ -390,3 +390,11 @@ def test_a_legacy_row_migrated_without_its_date_stays_undated():
     db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"]}))
     rows = [{**undated, "id": "undated"}, {**dated, "id": "dated-after"}]
     assert _shown(db, ["buyer"], rows=rows) == {"dated-after"}
+
+
+def test_transfers_that_never_finished_are_not_changes_of_hands():
+    """A pending or declined transfer is not a change of hands: the walk passes over it (it has no date to give)."""
+    db = _two_sales(t1_people=["olive", "sam"])
+    db.seed("horse_transfer_requests", [{"id": "t-pending", "horse_id": "h", "status": "pending_acceptance"},
+                                        {"id": "t-declined", "horse_id": "h", "status": "declined"}])
+    assert _shown(db, ["sam"], rows=SALES_ROWS) == {r["id"] for r in SALES_ROWS}
