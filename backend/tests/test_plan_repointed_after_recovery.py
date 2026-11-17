@@ -188,7 +188,8 @@ def test_a_persons_own_plan_on_their_own_account_is_theirs_again_when_paid(clien
                          "password_hash": hash_pwd("securepass1")})
     headers = {"Authorization": f"Bearer {create_token(uid, 'horse_owner', account)}"}
     own = _sub(stripe)
-    db.barns.insert_one({"id": account, "billing_scope": "standalone_individual_owner", "stripe_customer_id": "cus_barn",
+    # A person's own account row, known as one by its id alone (rows like this exist: core/comped_plans.py).
+    db.barns.insert_one({"id": account, "stripe_customer_id": "cus_barn",
                          "subscription_id": own, "subscription_entitlements": {"horses": 2}})
     db.subscriptions.insert_one({"id": own, "stripe_subscription_id": own, "barn_id": account, "owner_user_id": uid,
                                  "status": "active", "billing_provider": "stripe", "plan_tier_code": "individual_owner",
@@ -222,3 +223,13 @@ def test_a_plan_with_no_limits_stored_comes_back_and_leaves_the_accounts_limits(
     _goes(client, buyer, barn_id, sid, "active")
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, {"horses": 1})
+
+
+def test_an_event_that_reports_the_end_again_is_still_processed(client, isolated_app_database, stripe):  # noqa: F811
+    """Only an event that is NOT an end is left unprocessed for an ended plan. A plan stored as expired that Stripe
+    then reports as cancelled is stored as cancelled, as before."""
+    db = isolated_app_database
+    barn_id, buyer, _headers, sid = _bought(client, db, stripe)
+    _goes(client, buyer, barn_id, sid, "incomplete_expired")
+    _goes(client, buyer, barn_id, sid, "canceled")
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["status"] == "canceled"
