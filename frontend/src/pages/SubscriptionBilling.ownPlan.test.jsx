@@ -361,6 +361,22 @@ test("when the plan itself cannot be read, a manager sees the error and nothing 
   expect(screen.queryByTestId("subscription-status-pill")).toBeNull();
 });
 
+test("when the plan itself cannot be read, nothing unread is shown as if it had been read", async () => {
+  // The lead's review of R-1c (17 Nov 2026). With the account's billing not read, the page showed usage meters at
+  // zero, an empty "Change plan" section, and "Available after your first subscription checkout.": three statements
+  // about an account it knew nothing of. It shows the error, and none of them.
+  mockUser = person("barn_manager");
+  api.get.mockImplementation((path) => (path === "/subscriptions/me"
+    ? Promise.reject({ response: { status: 503, data: { detail: "Service unavailable" } } })
+    : Promise.resolve({ data: path === "/billing/plans" ? PLANS : { plan_tier_code: "free", usage: {}, limits: {} } })));
+  render(<MemoryRouter><SubscriptionBilling /></MemoryRouter>);
+  expect(await screen.findByTestId("subscription-load-error")).toHaveTextContent("Service unavailable");
+  expect(screen.queryByTestId("subscription-usage-grid")).toBeNull();
+  expect(screen.queryByTestId("subscription-plan-grid")).toBeNull();
+  expect(screen.queryByText("Change plan")).toBeNull();
+  expect(screen.queryByText("Available after your first subscription checkout.")).toBeNull();
+});
+
 test("behind the paywall, a manager whose plan cannot be read is not told No plan yet", async () => {
   // Nothing was read, so nothing is said of the account: not "Free" (above) and not "No plan yet" either. This is
   // the test that fails if the page stops requiring the read (independent review of 41ccb03a).
