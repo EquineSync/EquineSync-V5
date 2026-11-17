@@ -13,7 +13,7 @@ import LessonActuals from "./LessonActuals";
 
 const past = "2026-11-10T15:00:00Z";
 const horses = [{ id: "h1", name: "Comet" }, { id: "h2", name: "Apple" }];
-const staff = [{ id: "u1", name: "Taylor Trainer" }];
+const staff = [{ id: "u1", full_name: "Taylor Trainer", role: "trainer" }];  // the staff directory's shape
 const lesson = { id: "l1", start_time: past, horse_id: "h1", rider_name: "Riley" };
 
 beforeEach(() => { api.post.mockReset(); });

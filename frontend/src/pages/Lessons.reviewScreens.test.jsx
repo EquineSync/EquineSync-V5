@@ -22,7 +22,10 @@ function mockLoads(offered) {
     if (url === "/lessons") return Promise.resolve({ data: [started] });
     if (url === "/riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley", minor_status: "adult" }] });
     if (url === "/horses") return Promise.resolve({ data: [{ id: "h1", name: "Comet" }] });
-    if (url === "/lesson-review-screens") return offered ? Promise.resolve({ data: { enabled: true } }) : Promise.reject({ response: { status: 404 } });
+    if (url === "/lesson-review-screens") {
+      if (offered === "other") return Promise.resolve({ data: [] });  // an answer that is not an offer
+      return offered ? Promise.resolve({ data: { enabled: true } }) : Promise.reject({ response: { status: 404 } });
+    }
     return Promise.resolve({ data: [] });
   });
 }
@@ -35,9 +38,9 @@ test("while the API offers them, the horse impact panel and a started lesson's r
   expect(await screen.findByTestId("lesson-actuals-l1")).toBeInTheDocument();
 });
 
-test("while it doesn't, neither appears", async () => {
+test.each([[false], ["other"]])("while it doesn't (%s), neither appears", async (offered) => {
   useAuth.mockReturnValue({ user: { role: "trainer" } });
-  mockLoads(false);
+  mockLoads(offered);
   render(<MemoryRouter><Lessons /></MemoryRouter>);
   expect(await screen.findByTestId("lesson-l1")).toBeInTheDocument();
   expect(screen.queryByTestId("lesson-impact-review")).toBeNull();
