@@ -137,11 +137,38 @@ def test_an_unknown_commit_that_did_land_finishes_the_transfer(client, isolated_
     assert db.horse_lifecycle_events.count_documents({"horse_id": "h_comet", "event_type": "horse.transfer_completed"}) == 1
 
 
-def test_an_unknown_commit_that_did_not_land_asks_to_try_again(client, isolated_app_database, monkeypatch):
+def test_an_unknown_commit_with_no_row_yet_stays_unknown(client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1554: an absent row is not proof the commit failed, so the answer never says it was not
+    recorded. It names the transfer, and says to check the owner first."""
     db = isolated_app_database
     _world(db)
     _commit_outcome_unknown(monkeypatch, committed=False)
-    refused = _transfer(client)
-    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_transfer_retry", refused.text
+    unsure = _transfer(client)
+    assert unsure.status_code == 409, unsure.text
+    detail = unsure.json()["detail"]
+    assert detail["code"] == "horse_transfer_outcome_unknown" and detail["transfer_id"]
+    assert "not recorded" not in detail["message"]
     assert db.horses.find_one({"id": "h_comet"}, {"_id": 0})["owner_id"] == OWNER
     assert db.horse_transfers.count_documents({"horse_id": "h_comet"}) == 0
+
+
+def test_an_unknown_commit_whose_row_shows_up_late_is_named_by_its_own_id(client, isolated_app_database, monkeypatch):
+    """The commit lands, but the check reads before it is visible: the answer is unknown and names that very transfer,
+    so it can be found. (A fresh attempt from the horse as it was is refused by the as-read guard, tested above.)"""
+    db = isolated_app_database
+    _world(db)
+    _commit_outcome_unknown(monkeypatch, committed=True)
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    real_find = AsyncIOMotorCollection.find_one
+
+    async def not_yet(self, *args, **kwargs):
+        if self.name == "horse_transfers":
+            return None   # the majority read predates the commit
+        return await real_find(self, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", not_yet)
+    unsure = _transfer(client)
+    assert unsure.status_code == 409 and unsure.json()["detail"]["code"] == "horse_transfer_outcome_unknown", unsure.text
+    landed = db.horse_transfers.find_one({"horse_id": "h_comet"}, {"_id": 0})
+    assert landed and unsure.json()["detail"]["transfer_id"] == landed["id"]
+    assert db.horses.find_one({"id": "h_comet"}, {"_id": 0})["ownership_transfer_last_id"] == landed["id"]

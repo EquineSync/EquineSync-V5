@@ -1229,12 +1229,21 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if not exc.has_error_label("UnknownTransactionCommitResult"):
                 raise retry from None
             # The commit's outcome is unknown, but the row and the owner write are one transaction, so the row says
-            # which: there, it landed and the caller finishes the transfer (archive, hold, history); absent, nothing
-            # did and it can be recorded again (CodeRabbit on #1554). Read by majority, as the transaction committed.
+            # which: there, it landed and the caller finishes the transfer (archive, hold, history). Absent is not proof
+            # it failed: a commit not yet majority-acknowledged can still land after this read (CodeRabbit on #1554).
+            # So the answer stays unknown and names this transfer, and nothing tells the caller it was not recorded. A
+            # fresh attempt is still safe: it reads the horse again, and if this one lands first, the as-read guard
+            # above refuses the fresh one (horse_ownership_changed) rather than recording a second change.
             landed = await db.horse_transfers.with_options(read_concern=ReadConcern("majority")).find_one(
                 {"id": row["id"]}, {"_id": 1})
             if not landed:
-                raise retry from None
+                import logging
+                logging.getLogger(__name__).error(
+                    "management transfer %s for horse %s: commit outcome unknown and the row not yet visible; if it "
+                    "lands, its archive, grant hold and history event are not written", row["id"], row.get("horse_id"))
+                raise HTTPException(409, {"code": "horse_transfer_outcome_unknown", "transfer_id": row["id"],
+                                          "message": "We couldn't confirm whether this transfer was recorded. Check the "
+                                                     "horse's owner before recording it again."}) from None
 
     async def _people_who_owned(horse: Dict[str, Any]) -> List[str]:
         """Each person behind the horse's owner fields, as routes/horse_transfers._people_who_own reads them for the accept
