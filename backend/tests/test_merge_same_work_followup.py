@@ -579,3 +579,13 @@ def test_the_feed_switch_never_switches_an_ended_double_back_on(client, isolated
         asyncio.run(call())
     assert caught.value.status_code == 409 and caught.value.detail["code"] == "template_ended_as_duplicate"
     assert db.task_templates.find_one({"id": "dup"})["active"] is False
+
+
+def test_the_merge_fence_marker_follows_a_chained_merge():
+    """Delta review of round 1: merge A into B (both stamped, B marked), then B into an unstamped C. C takes B's stamp,
+    and must take the marker too, or an owner continuing through B's change reads A's earlier owner's rows again."""
+    from core.horse_owner_needed import merge_fence_marker
+    marked_b = {"ownership_transfer_last_id": "t_b", "ownership_transfer_last_at": KEPT_AT, "ownership_fence_from_merge": True}
+    assert merge_fence_marker({}, marked_b) == {"ownership_fence_from_merge": True}
+    assert merge_fence_marker({"ownership_transfer_last_id": "t_b", "ownership_transfer_last_at": KEPT_AT},
+                              {"ownership_transfer_last_id": "t_b", "ownership_transfer_last_at": KEPT_AT}) == {}
