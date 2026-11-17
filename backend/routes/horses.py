@@ -1224,12 +1224,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
                                                write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
         except PyMongoError as exc:
-            if exc.has_error_label("UnknownTransactionCommitResult"):
-                raise HTTPException(409, {"code": "horse_transfer_unknown",
-                                          "message": "The transfer may or may not have been recorded. Check the horse's "
-                                                     "owner and history before trying again."}) from None
-            raise HTTPException(409, {"code": "horse_transfer_retry",
-                                      "message": "The transfer was not recorded. Check the horse, then try again."}) from None
+            retry = HTTPException(409, {"code": "horse_transfer_retry",
+                                        "message": "The transfer was not recorded. Check the horse, then try again."})
+            if not exc.has_error_label("UnknownTransactionCommitResult"):
+                raise retry from None
+            # The commit's outcome is unknown, but the row and the owner write are one transaction, so the row says
+            # which: there, it landed and the caller finishes the transfer (archive, hold, history); absent, nothing
+            # did and it can be recorded again (CodeRabbit on #1554). Read by majority, as the transaction committed.
+            landed = await db.horse_transfers.with_options(read_concern=ReadConcern("majority")).find_one(
+                {"id": row["id"]}, {"_id": 1})
+            if not landed:
+                raise retry from None
 
     async def _people_who_owned(horse: Dict[str, Any]) -> List[str]:
         """Each person behind the horse's owner fields, as routes/horse_transfers._people_who_own reads them for the accept
