@@ -891,3 +891,19 @@ def test_a_plan_kept_after_an_unconfirmed_cancel_leaves_the_pointer_with_a_livin
     assert "owner_deleted_cancel_failed_at" not in row
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn["subscription_entitlements"]) == (theirs, {"horses": 25})
+
+
+def test_a_living_buyers_checkout_replay_repairs_the_pointer_and_leaves_the_limits(client, isolated_app_database, stripe):  # noqa: F811
+    """What the replay branch did before this change, pinned: for a buyer whose account is not deleted it repairs the
+    barn's pointer and writes no limits. Only a kept plan brings its limits there."""
+    db = isolated_app_database
+    _plan(db)
+    barn_id = _barn(db)
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    sid = _sub(stripe)
+    event = _paid_checkout(buyer, barn_id, sid)
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": None, "subscription_entitlements": {"horses": 99}}})
+    assert client.post(WEBHOOK, json={**event, "id": f"evt_{uuid.uuid4().hex[:12]}"}).status_code == 200
+    barn = db.barns.find_one({"id": barn_id})
+    assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, {"horses": 99})
