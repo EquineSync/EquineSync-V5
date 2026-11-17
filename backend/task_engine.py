@@ -1213,7 +1213,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             # (the lead's review of #1531, 17 Nov 2026).
             raise HTTPException(409, {"code": "template_ended_as_duplicate", "duplicate_of": existing["duplicate_of"],
                                       "message": "This schedule was paused when its horse was merged, because the kept "
-                                                 "horse already has the same one. Edit that schedule instead."})
+                                                 "horse already has the same one. To change this one, keep it paused "
+                                                 "while you edit it, or edit the kept horse's schedule instead."})
         updates = body.model_dump()
         from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
         updates["payload_defaults"] = care_rehab_limits.check_authored_limits(
