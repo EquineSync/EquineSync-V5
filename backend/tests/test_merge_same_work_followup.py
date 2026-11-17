@@ -200,3 +200,30 @@ def test_an_ordinary_paused_template_can_still_be_switched_back_on(client, isola
     db.task_templates.insert_one(_tpl("paused", "h_main", active=False, tenant_id="default"))
     assert _edit(client, "paused", linked_horse_ids=["h_main"]).status_code == 200
     assert db.task_templates.find_one({"id": "paused"})["active"] is True
+
+
+# -- the history and the owners' notice say what ended ---------------------------------------------------------------
+
+def test_the_history_and_the_notice_say_duplicates_ended(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    assert _merged(client)["state"] == "completed"
+    event = db.horse_lifecycle_events.find_one({"horse_id": "h_main", "event_type": "horse.merge_records_moved"})
+    assert event["payload"]["ended"] == 1
+    from core import horse_history
+    item = horse_history._lifecycle_item(event, "h_main", True, True)
+    assert "1 ended as a duplicate of work this horse already had" in item["payload_snapshot"]["title"]
+    notice = db.notifications.find_one({"event_type": "horse_merge.completed"})
+    assert "kept once, not doubled" in notice["summary"]
+
+
+def test_with_nothing_ended_the_history_and_the_notice_read_as_before(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_one(_tpl("only", "h_dup"))
+    assert _merged(client)["state"] == "completed"
+    event = db.horse_lifecycle_events.find_one({"horse_id": "h_main", "event_type": "horse.merge_records_moved"})
+    from core import horse_history
+    assert "ended" not in horse_history._lifecycle_item(event, "h_main", True, True)["payload_snapshot"]["title"]
+    assert "doubled" not in db.notifications.find_one({"event_type": "horse_merge.completed"})["summary"]
