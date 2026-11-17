@@ -136,7 +136,8 @@ CARD_DESIGNS = {
     "slate-navy": dict(front=("sidebar", "on-dark"), back=("frost", APP["ink"], APP["inkMuted"])),
     "midnight-ice": dict(front=("midnightIce", "ice-on-dark"), back=("iceAtmosphere", APP["ink"], logo.DEEP_ICE)),
 }
-CARD_LINES = ("[Name]", "[Title]", "[Phone]", "[Email]", URL)
+# The founder's words (docs/brand/marketing/copy/business-card.md); the QR target is still to come.
+CARD_LINES = ("Rian A. Ray", "Founder/ CEO", "(913) 961- 1032", "Rian@Equine-Sync.com", URL)
 CARD_HORSE = 0.36 * DPI  # the front lockup's horse, 0.36 in: its lockup stays inside the safe line
 CMYK_PROFILE = Path("/System/Library/ColorSync/Profiles/Generic CMYK Profile.icc")
 

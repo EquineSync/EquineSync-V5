@@ -122,11 +122,18 @@ class MarketingTests(unittest.TestCase):
                     with self.subTest(cw, colour=colour, end=end):
                         self.assertGreaterEqual(contrast_ratio(parse_hex(colour), parse_hex(end)), 4.5)
 
-    def test_cards_carry_placeholders_not_details(self):
-        # Nothing on a card back is a real name, number or address until the founder gives them.
-        for line in mk.CARD_LINES:
+    def test_cards_carry_the_founders_words(self):
+        # Each card line is the founder's own words exactly, spacing included (copy/business-card.md);
+        # the QR target stays a placeholder until the founder gives an address.
+        card = (OUT / "copy/business-card.md").read_text()
+        quote = next(line for line in card.splitlines() if line.startswith("> "))
+        for line in mk.CARD_LINES[:4]:
             with self.subTest(line):
-                self.assertTrue(line == mk.URL or (line.startswith("[") and line.endswith("]")))
+                self.assertIn(f"/ {line} /", f"{quote} /")
+        self.assertEqual(mk.CARD_LINES[4], mk.URL)
+        self.assertIn("[QR code: address to come]", card)
+        builder = Path(mk.__file__).read_text()
+        self.assertIn('("[QR code:", "address", "to come]")', builder)
 
     def test_print_colours_are_a_labelled_draft(self):
         doc = json.loads((OUT / "print/print-colours.json").read_text())
