@@ -1648,6 +1648,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if begins is None or begins <= datetime.now(timezone.utc):
             raise HTTPException(409, {"code": "lesson_started",
                                       "message": "This lesson has already started. Decline the request with a reason."})
+        # As a booking is checked (_prepare_lesson), and a staff move is not (traced 17 Nov): a family's move doesn't
+        # land a lesson whose rider or horse has a safety stop. The stop's reason is never echoed.
+        rider = await db.riders.find_one(barn_filter(user, {"id": existing.get("rider_id")}), {"_id": 0})
+        horse_id = existing.get("substitute_horse_id") or existing.get("horse_id")
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}),
+                                         {"_id": 0, "id": 1, "safety_stop_active": 1, "suitability_status": 1}) if horse_id else None
+        await _enforce_safety_stop(user=user, horse=horse or ({"id": horse_id} if horse_id else None), rider=rider)
         checked = await _reschedule_conflicts(user, existing, start_time, duration_min)
         moved = await _move_lesson(scope, existing, start_time=checked["start_time"], duration_min=duration_min, reason=reason,
                                    user=user, request=request, also=also)

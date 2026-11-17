@@ -57,7 +57,8 @@ def _role(user) -> str:
 def _view(row: Dict[str, Any], *, staff: bool) -> Dict[str, Any]:
     keys = ("id", "version", "kind", "status", "rider_id", "opening_id", "date", "start_time", "duration_min", "trainer_name",
             "outside_limits", "note", "decision_reason", "lesson_id", "created_at", "decided_at", "horse_id", "horse_name",
-            "move_lesson_id", "lesson_start_time", "moving_from")  # a move request (FF-15-R008 A2a): its lesson, the start it had
+            # A move request (FF-15-R008 A2a): its lesson, the start and length it had; lesson_state is set by the lists.
+            "move_lesson_id", "lesson_start_time", "moving_from", "lesson_duration_min")
     view = {k: row.get(k) for k in keys}
     if row.get("kind") == "reschedule":
         view["lesson_id"] = None  # a move books nothing: its stored lesson_id only keeps indexes apart (lesson_move_requests)
@@ -312,7 +313,7 @@ async def family_list(db, user) -> Dict[str, Any]:
         riders.append(rider["id"])
     rows = await db[REQUESTS].find(barn_filter(user, {"rider_id": {"$in": riders}}), {"_id": 0}
                                    ).sort([("created_at", -1), ("id", 1)]).to_list(200)
-    return {"requests": [_view(r, staff=False) for r in rows],
+    return {"requests": await _with_lesson_states(db, rows, staff=False),
             "note": "A request is not a booking. The trainer confirms by booking the lesson."}
 
 
@@ -368,7 +369,14 @@ async def staff_list(db, user, status: str = PENDING) -> Dict[str, Any]:
     if _role(user) not in MANAGEMENT_ROLES:
         query["trainer_user_id"] = user.get("id")
     rows = await db[REQUESTS].find(query, {"_id": 0}).sort([("start_time", 1), ("id", 1)]).to_list(500)
-    return {"requests": [_view(r, staff=True) for r in rows]}
+    return {"requests": await _with_lesson_states(db, rows, staff=True)}
+
+
+async def _with_lesson_states(db, rows: List[Dict[str, Any]], *, staff: bool) -> List[Dict[str, Any]]:
+    """The views, each waiting move with its lesson's state (FF-15-R008 A2a follow-up)."""
+    from core import lesson_move_requests
+    states = await lesson_move_requests.lesson_states(db, rows)
+    return [{**_view(r, staff=staff), **({"lesson_state": states[r["id"]]} if r["id"] in states else {})} for r in rows]
 
 
 async def decide(db, user, booking_request_id: str, body: Dict[str, Any], *, request=None, operations_router=None) -> Dict[str, Any]:

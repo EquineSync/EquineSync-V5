@@ -114,5 +114,7 @@ async def cancel(db, user, lesson_id: str, body: Any, request: Any) -> Dict[str,
         "created_at": now, "created_by_user_id": user["id"]})
     await audit.record(action="lesson.cancelled_by_family", user=user, request=request, resource_type="lesson", resource_id=lesson_id,
                        outcome="success", status_code=200, metadata={"late": late}, _db=db)
+    from core import lesson_move_requests  # FF-15-R008 A2a: a move waiting on this lesson has nothing left to move
+    await lesson_move_requests.close_waiting(db, row["barn_id"], lesson_id, "The lesson was cancelled.")
     await lesson_notices.deliver_safely(db, lesson_id, row["barn_id"])
     return await _view(db, user, await db.lessons.find_one({"id": lesson_id, "barn_id": row["barn_id"]}, {"_id": 0}))
