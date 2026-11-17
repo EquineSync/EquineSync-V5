@@ -86,8 +86,13 @@ async def request_fields(db, user, rider: Dict[str, Any], body: Dict[str, Any], 
         raise HTTPException(422, "rider_id must be this lesson's rider.")
     if opening_fields["trainer_user_id"] != lesson.get("trainer_id"):
         raise HTTPException(422, "Choose one of this lesson's trainer's open times.")
+    from core import barn_clock
+    from core.own_lessons import with_offset
+    zone = await barn_clock.barn_zone(db, lesson["barn_id"])
+    # The stored start, which approval checks the lesson still has, and the same instant with the barn's offset for the
+    # screens (a start stored with no offset is the barn's wall clock, as GET /my-lessons shows it).
     return {**opening_fields, "kind": KIND, "move_lesson_id": lesson["id"], "lesson_start_time": lesson.get("start_time"),
-            "dedupe_key": f"{KIND}:{lesson['id']}"}
+            "moving_from": with_offset(lesson.get("start_time"), zone), "dedupe_key": f"{KIND}:{lesson['id']}"}
 
 
 async def approve(db, user, row: Dict[str, Any], body: Dict[str, Any], request_id: str, body_hash: str, *,

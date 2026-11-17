@@ -56,7 +56,7 @@ def _role(user) -> str:
 def _view(row: Dict[str, Any], *, staff: bool) -> Dict[str, Any]:
     keys = ("id", "version", "kind", "status", "rider_id", "opening_id", "date", "start_time", "duration_min", "trainer_name",
             "outside_limits", "note", "decision_reason", "lesson_id", "created_at", "decided_at", "horse_id", "horse_name",
-            "move_lesson_id", "lesson_start_time")  # a move request (FF-15-R008 A2a): its lesson, and the start it had
+            "move_lesson_id", "lesson_start_time", "moving_from")  # a move request (FF-15-R008 A2a): its lesson, the start it had
     view = {k: row.get(k) for k in keys}
     if staff:
         view.update({"trainer_user_id": row.get("trainer_user_id"), "requested_by_user_id": row.get("requested_by_user_id")})

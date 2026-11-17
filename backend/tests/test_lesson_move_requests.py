@@ -135,6 +135,17 @@ def test_a_family_asks_to_move_a_lesson_and_it_stays_booked_even_under_24_hours(
     assert [(r["id"], r["move_lesson_id"], r["lesson_start_time"]) for r in listed] == [(req["id"], "l_mv", soon)]
 
 
+def test_a_start_stored_with_no_offset_is_shown_on_the_barns_clock(client, db, opening):
+    """The panel shows where the lesson moves from: a start with no offset is the barn's wall clock, so the request
+    carries it with the barn's offset (as GET /my-lessons does), and keeps the stored text for the approval's check."""
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Denver"}})
+    naive = f"{(DAY3 + timedelta(days=1)).isoformat()}T15:00:00"
+    lesson(db, start=naive)
+    req = ok(ask_move(client, opening))
+    assert req["lesson_start_time"] == naive
+    assert req["moving_from"].startswith(naive) and req["moving_from"][len(naive):] in ("-07:00", "-06:00")
+
+
 @pytest.mark.parametrize("case,status,expect", [
     ("cancelled", 409, "lesson_cancelled"),
     ("completed", 409, "lesson_completed"),
