@@ -345,6 +345,14 @@ async def _end_if_doubled(db, run: Dict[str, Any], collection: str, row: Dict[st
                  "$or": [{"scheduled_at": slot}, {care_recurrence.KEY_FIELD: slot}]}, {"_id": 1}, session=session)
             if not pair:
                 return False
+            # Written as read, as the run writes every kept row it ends work against: a cancellation of it meanwhile
+            # conflicts and the step is tried again, or it no longer matches and this occurrence moves as open work
+            # (CodeRabbit on #1567). Never both ended.
+            held_pair = await db.tasks.update_one(
+                {"_id": pair["_id"], "status": {"$ne": "cancelled"}},
+                {"$set": {"merge_double_checked_at": now.isoformat(), "merge_lock": uuid.uuid4().hex}}, session=session)
+            if held_pair.matched_count != 1:
+                return False
         # Otherwise, ahead: made after its template ended (the generator read it before the pause), it ends with it
         # (CodeRabbit on #1531).
         # The kept template must still run, written as read so a pause meanwhile conflicts (as the template's own
@@ -923,8 +931,10 @@ async def _after_finish(db) -> int:
     since = (_now() - timedelta(hours=AFTER_FINISH_HOURS)).isoformat()
     caught = 0
     fields = registry.MOVES["tasks"][1]
-    for run in await db[COLLECTION].find({"state": {"$in": [COMPLETED, ITEMS_LEFT]}, "finished_at": {"$gte": since}},
-                                         {"_id": 0}).to_list(50):
+    # Every run in the window, oldest first: one finished in the last day is few, and a burst must not hide a later one
+    # behind runs that need nothing (CodeRabbit on #1567).
+    async for run in db[COLLECTION].find({"state": {"$in": [COMPLETED, ITEMS_LEFT]}, "finished_at": {"$gte": since}},
+                                         {"_id": 0}).sort("finished_at", 1):
         ended = await _ended_templates(db, run)
         if not ended:
             continue
