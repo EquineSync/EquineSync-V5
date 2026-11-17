@@ -390,3 +390,88 @@ def test_a_lost_audit_row_is_seen_and_written_on_the_retry(client, isolated_app_
     assert _retry(client, row["id"]).status_code == 409
     assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["acceptance_effects"] == "done"
     assert _audit_rows(db, row["id"]) == 1
+
+
+def test_the_audit_row_is_still_owed_after_a_later_transfer(client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1560: a later transfer doesn't cancel this one's required audit row. The Care Ledger move, which
+    belongs to the horse's latest move, is left to that one."""
+    db = isolated_app_database
+    tid = _accepted_then(db, client, acceptance_effects="due", arrived_from_barn_id="barn_before")
+    db.audit_log.delete_many({"action": "horse_transfer.accepted", "resource_id": tid})   # its row was lost
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"ownership_transfer_last_id": "later_transfer"}})
+    from core import care_ledger_turnout
+    moved = []
+
+    async def spy(mdb, horse_id):
+        moved.append(horse_id)
+
+    monkeypatch.setattr(care_ledger_turnout, "horse_moved", spy)
+    assert _retry(client, tid).status_code == 409
+    assert _audit_rows(db, tid) == 1 and moved == []
+    assert db.horse_transfer_requests.find_one({"id": tid}, {"_id": 0})["acceptance_effects"] == "done"
+
+
+def _bookkeeping_fails_once(monkeypatch, marker):
+    """The claim's own write setting acceptance_effects to `marker` fails once, as in a database outage."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import AutoReconnect
+    real, failed = AsyncIOMotorCollection.update_one, []
+
+    async def failing(self, query, update, *args, **kwargs):
+        if (self.name == "horse_transfer_requests" and not failed
+                and update.get("$set") == {"acceptance_effects": marker}):   # the claim's own write, not the acceptance
+            failed.append(True)
+            raise AutoReconnect("the database went away")
+        return await real(self, query, update, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", failing)
+    return failed
+
+
+def _make_stale(db, tid):
+    from datetime import datetime, timedelta, timezone
+    db.horse_transfer_requests.update_one({"id": tid}, {"$set": {
+        "acceptance_effects_claimed_at": (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()}})
+
+
+def test_a_failing_hand_back_still_answers_accepted_and_the_takeover_finishes(client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1560: a step fails and so does handing the claim back. The acceptance still answers that it
+    committed; the claim stays running, and after ten minutes a retry takes it over and finishes."""
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    from core import horse_scope
+    real_list, step_failed = horse_scope.take_off_the_list, []
+
+    async def failing_once(*args, **kwargs):
+        if not step_failed:
+            step_failed.append(True)
+            raise RuntimeError("the list could not be written")
+        return await real_list(*args, **kwargs)
+
+    monkeypatch.setattr(horse_scope, "take_off_the_list", failing_once)
+    hand_back_failed = _bookkeeping_fails_once(monkeypatch, "due")
+    assert _accept(client, row["id"]).status_code == 200
+    assert step_failed and hand_back_failed
+    assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["acceptance_effects"] == "running"
+    _make_stale(db, row["id"])
+    assert _retry(client, row["id"]).status_code == 409
+    assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["acceptance_effects"] == "done"
+    assert _audit_rows(db, row["id"]) == 1
+
+
+def test_a_failing_done_write_still_answers_accepted_and_a_takeover_repeats_nothing_twice(client, isolated_app_database,
+                                                                                          monkeypatch):
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    done_failed = _bookkeeping_fails_once(monkeypatch, "done")
+    assert _accept(client, row["id"]).status_code == 200
+    assert done_failed and _audit_rows(db, row["id"]) == 1
+    assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["acceptance_effects"] == "running"
+    _make_stale(db, row["id"])
+    assert _retry(client, row["id"]).status_code == 409
+    assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["acceptance_effects"] == "done"
+    assert _audit_rows(db, row["id"]) == 1
