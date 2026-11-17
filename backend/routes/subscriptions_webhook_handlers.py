@@ -1549,11 +1549,8 @@ async def _h_subscription_updated(db, event):
         {"stripe_subscription_id": stripe_subscription_id}, {"$set": set_doc},
     )
     summary_parts = ["subscription_updated", stripe_subscription_id]
-    # A kept plan that was denied its barn's pointer takes it here once the rule allows. Before the entitlement
-    # refresh and the account sync below: both follow the pointer.
-    if await _kept_plan_takes_a_free_pointer(db, owner, stripe_subscription_id):
-        summary_parts.append("kept_plan_pointed")
-    # Entitlements refresh on price change.
+    # A price change: the new plan kind is stored first, so that everything below reads the plan as it now is.
+    new_tier_code, updated_sub = None, None
     if local and new_price_id and new_price_id != local.get("stripe_price_id"):
         # Resolve the new tier code from the plan whose monthly OR annual price matches.
         new_plan = await db.plans.find_one(
@@ -1571,8 +1568,16 @@ async def _h_subscription_updated(db, event):
                 {"$set": {"plan_tier_code": new_tier_code, "plan_id": (new_plan or {}).get("id") or new_tier_code}},
             )
             updated_sub["plan_tier_code"] = new_tier_code
-            await _refresh_entitlements(db, updated_sub, new_tier_code)
-            summary_parts.append(f"price_changed:{new_tier_code}")
+    # A kept plan that was denied its barn's pointer takes it here once the rule allows. After the new plan kind is
+    # stored: a kept barn plan switched to a person's own price in this very event is no longer the barn's and must
+    # not be pointed at (CodeRabbit on #1557). Before the entitlement refresh and the account sync below: both
+    # follow the pointer.
+    if await _kept_plan_takes_a_free_pointer(db, owner, stripe_subscription_id):
+        summary_parts.append("kept_plan_pointed")
+    # Entitlements refresh on price change.
+    if new_tier_code:
+        await _refresh_entitlements(db, updated_sub, new_tier_code)
+        summary_parts.append(f"price_changed:{new_tier_code}")
     await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
     if (obj.get("status") or "").strip().lower() in {"canceled", "cancelled", "unpaid", "incomplete_expired"}:
         await _mirror_inactive_subscription_to_barn(

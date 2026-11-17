@@ -983,10 +983,13 @@ def test_a_deleted_persons_own_plan_on_the_facility_never_takes_the_pointer_at_i
     own = _sub(stripe)
     db.subscriptions.insert_one({"id": own, "stripe_subscription_id": own, "barn_id": barn_id, "owner_user_id": buyer,
                                  "status": "active", "billing_provider": "stripe", "plan_tier_code": "individual_owner",
-                                 "stripe_customer_id": "cus_barn"})
+                                 "stripe_customer_id": "cus_barn", "stripe_price_id": "price_owner"})
     _delete(db, buyer)
     update = _subscription_event("customer.subscription.updated", buyer, barn_id, own, created_ago=86400,
                                  tier="individual_owner")
+    # The plan's own price, as stored: this update changes no price. (With a barn price on it the plan would read as
+    # a barn's: the known limit of a personal plan switched to a barn price at Stripe.)
+    update["data"]["object"]["items"]["data"][0]["price"]["id"] = "price_owner"
     assert client.post(WEBHOOK, json=update).status_code == 200
     assert db.subscriptions.find_one({"stripe_subscription_id": own})["status"] == "active" and stripe.cancels == []
     assert db.barns.find_one({"id": barn_id}).get("subscription_id") is None
