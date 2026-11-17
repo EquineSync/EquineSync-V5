@@ -1,7 +1,9 @@
 # Tier 3 marketing copy
 
 Approved by the lead, 17 Nov 2026, with one edit (applied below): a sale passes on the horse's
-care history, not every note about it (FF-31-R009).
+care history, not every note about it (FF-31-R009). On 17 Nov the lead also asked that every
+production note among the printed lines read "Note (not printed): …", so no piece can be read as
+printing it.
 
 Every word that tier 3's pieces will carry:
 - the show and trade-fair stand;
@@ -41,7 +43,7 @@ Web address: **www.equine-sync.com**. Tagline: **Every Horse. Every Task. In Syn
   - Works in the barn aisle, even with no signal
   - The horse's care history goes with it when it moves barns or changes hands
 - **At the foot:** the stacked lockup, www.equine-sync.com and `[QR code: address to come]`
-- Small print: Proof before order.
+- Note (not printed): proof before order.
 
 ### 1b. Table cover (front panel)
 - The horizontal lockup, with the tagline **Every Horse. Every Task. In Sync.** beneath it
@@ -89,7 +91,9 @@ Web address: **www.equine-sync.com**. Tagline: **Every Horse. Every Task. In Syn
 - **Call to action:** www.equine-sync.com
 - The stacked lockup
 
-Sizes vary by publication; each ad is reset to the publication's own trim and bleed. Proof before order.
+Note (not printed): sizes vary by publication; each ad is reset to the publication's own trim and bleed.
+
+Note (not printed): proof before order.
 
 ---
 
@@ -99,7 +103,7 @@ Sizes vary by publication; each ad is reset to the publication's own trim and bl
 - **Trailer and truck window decal** (one-colour vinyl, white or Midnight Graphite): the horizontal lockup and **www.equine-sync.com**.
 - **Booth or barn-door sticker** (4×4 in): the stacked lockup, with the tagline included.
 
-Proof before order: the vinyl colour and cut are checked on a sample.
+Note (not printed): proof before order; the vinyl colour and cut are checked on a sample.
 
 ---
 
@@ -111,7 +115,7 @@ The logo only, plus the tagline where shown:
 - **Cap:** front, the mark (or the wordmark until the embroidery proposal is approved).
 - **Saddle pad and cooler:** the horizontal lockup at the corner. Embroidered, so they wait on the embroidery proposal.
 
-Proof before order: embroidery and print colours are checked on a sample.
+Note (not printed): proof before order; embroidery and print colours are checked on a sample.
 
 ---
 

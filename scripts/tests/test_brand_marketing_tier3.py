@@ -65,6 +65,16 @@ class Tier3CopyTests(unittest.TestCase):
         self.assertIn("Proof before order", text)
         self.assertIn("Proof before order", (OUT / "README.md").read_text())
 
+    def test_production_notes_among_the_pieces_are_marked_not_printed(self):
+        # The lead, 17 Nov: no piece may be read as printing a production note.
+        pieces = COPY_FILE.read_text().split("\n---\n", 1)[1]
+        for line in pieces.splitlines():
+            if "proof before order" in line.lower():
+                with self.subTest(line):
+                    self.assertRegex(line, r"^(- )?Note \(not printed\): ")
+        for s in list(strings(t3.COPY)) + list(t3.ALSO_DRAWN):
+            self.assertNotIn("proof before order", s.lower())
+
 
 class Tier3FilesTests(unittest.TestCase):
     def test_the_set_is_complete(self):
