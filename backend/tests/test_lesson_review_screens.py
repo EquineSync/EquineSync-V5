@@ -48,6 +48,25 @@ def test_the_screens_follow_the_apis_capability_so_a_barn_owner_is_not_offered_t
     assert client.get(URL, headers=h("trainer_br")).json() == {"enabled": True}
 
 
+def test_a_delegated_training_write_without_a_staff_role_is_not_offered_the_screens(client, db, monkeypatch):
+    """Independent review, 17 Nov: training:write can be delegated, and both APIs also require barn staff, so the gate
+    checks both; a horse owner holding the delegation would otherwise see screens that answer 403."""
+    from core import delegation
+    from core.auth import create_token
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,lesson_review_screens")
+    db.users.insert_one({"id": "hown_br", "email": "hown_br@example.test", "full_name": "Horse Owner", "role": "horse_owner",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "adult"})
+    real = delegation.active_delegated_capabilities
+
+    async def delegated(db_, user):
+        return ["training:write"] if user.get("id") == "hown_br" else await real(db_, user)
+    monkeypatch.setattr(delegation, "active_delegated_capabilities", delegated)
+    owner = {"Authorization": f"Bearer {create_token('hown_br', 'horse_owner', BARN)}", "Content-Type": "application/json"}
+    assert client.get("/api/horses/h_any/lesson-impact", headers=owner, params={"start": "2026-11-20"}).status_code == 403  # the API
+    assert client.get(URL, headers=owner).status_code == 403  # so the screens aren't offered either
+
+
 def test_both_apis_the_screens_use_answer_under_lessons_alone_and_the_switch_changes_neither(client, db, monkeypatch):
     db.horses.insert_one({"id": "h_review", "barn_id": BARN, "name": "Comet"})
     answers = []
