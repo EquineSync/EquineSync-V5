@@ -50,7 +50,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if is_provider_user(user):
             raise HTTPException(403, "The feed schedule is the barn's")
         horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}),
-                                         {"_id": 0, "id": 1, "barn_id": 1, "name": 1, "feed_plan": 1})
+                                         {"_id": 0, "id": 1, "barn_id": 1, "name": 1, "feed_plan": 1,
+                                          "lifecycle_state": 1, "merged_into_horse_id": 1})   # refuse_merged reads these
         if not horse:
             raise HTTPException(404, "Horse not found")
         return horse
