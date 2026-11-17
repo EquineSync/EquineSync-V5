@@ -3,7 +3,9 @@
 const mockTransitionExecute=jest.fn();
 // The options each editor was last given, by name, so a test can read whether the screen enabled it.
 const mockEditorOptions={};
-jest.mock("../hooks/useCareEditor",()=>({__esModule:true,default:options=>{mockEditorOptions[options.name]=options;const [busy,setBusy]=require("react").useState(false);return {busy,read:require("../lib/api").api.get,disabled:false,locked:false,pending:false,recovery:{status:"inactive"},guardLeave:fn=>fn(),execute:async(action,data)=>{setBusy(true);try{const result=await mockTransitionExecute(action,data);if(result)await options.onSuccess?.(result.data,action);return result;}finally{setBusy(false);}}};}}));
+// Like the real hook (hooks/useOperationalRecovery.js useOperationalContext), the mock locks for good when the
+// signed-in account's identity changes under the page: onLock runs and every later read is refused.
+jest.mock("../hooks/useCareEditor",()=>({__esModule:true,default:options=>{mockEditorOptions[options.name]=options;const React=require("react");const [busy,setBusy]=React.useState(false);const account=require("../context/AuthContext").useAuth().user;const identity=JSON.stringify([account?.id,account?.barn_id||null,account?.role,account?.platform_role]);const first=React.useRef(identity);const locked=first.current!==identity;const onLock=React.useRef(options.onLock);onLock.current=options.onLock;React.useEffect(()=>{if(locked)onLock.current?.();},[locked]);const isLocked=React.useRef(locked);isLocked.current=locked;const read=React.useCallback((...args)=>isLocked.current?Promise.reject(new Error("This editor's context changed.")):require("../lib/api").api.get(...args),[]);return {busy,read,disabled:false,locked,pending:false,recovery:{status:"inactive"},guardLeave:fn=>fn(),execute:async(action,data)=>{setBusy(true);try{const result=await mockTransitionExecute(action,data);if(result)await options.onSuccess?.(result.data,action);return result;}finally{setBusy(false);}}};}}));
 jest.mock("../hooks/useCareRead",()=>({__esModule:true,default:()=>require("../lib/api").api.get}));
 beforeEach(()=>{mockTransitionExecute.mockReset();mockTransitionExecute.mockResolvedValue({data:{ok:true}});});
 import React from "react";
@@ -28,7 +30,7 @@ import { resolvePostLoginPath } from "../lib/roleLanding";
 const access = (over = {}) => ({ workspace: "private", barn: null, can_create_barn: true, can_request_to_join: true,
   facility_types: ["boarding", "training"], requests: [], ...over });
 
-beforeEach(() => { api.post.mockReset(); api.post.mockResolvedValue({ data: {} }); api.get.mockReset(); mockRefresh.mockReset(); });
+beforeEach(() => { api.post.mockReset(); api.post.mockResolvedValue({ data: {} }); api.get.mockReset(); mockRefresh.mockReset(); mockUser = { id: "u1", role: "horse_owner", workspace: "private" }; });
 
 test("searching shows barn names and asking sends a request", async () => {
   api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access" ? access() : [{ id: "b1", name: "Willow Creek", facility_type: "boarding" }] }));
@@ -243,6 +245,27 @@ test("after a refused creation the page reads the signed-in account again, even 
     // What the account may do is read again all the same, and the page stays.
     await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/barn-access").length).toBe(reads + 1));
     expect(screen.getByTestId("barn-access-create")).toBeInTheDocument();
+  } finally { mockCreate.mockReset(); }
+});
+
+// CodeRabbit on #1568. The account read after a refusal can come back CHANGED (its role or barn moved since the
+// page loaded: that is one reason a creation is refused). The page's editors lock for good when the identity under
+// them changes, and clear what the page shows, so the page went blank until it was left and opened again. The page
+// starts again for the account as it now is.
+test("an account that comes back changed after a refusal is shown its own page, not a blank one", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access"
+    ? (mockUser.role === "trainer" ? access({ can_create_barn: false, cannot_create_reason: "trainer" }) : access())
+    : [] }));
+  mockCreate.mockImplementation(async () => "refused");
+  mockRefresh.mockImplementation(async () => { mockUser = { ...mockUser, role: "trainer" }; return mockUser; });
+  try {
+    render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+    await userEvent.type(await screen.findByTestId("barn-access-name"), "Oak Hill");
+    await userEvent.click(screen.getByTestId("barn-access-create-submit"));
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(screen.getByTestId("barn-access-page")).toBeInTheDocument();
+    expect(screen.queryByTestId("barn-access-create")).not.toBeInTheDocument();      // read for the trainer it now is
   } finally { mockCreate.mockReset(); }
 });
 

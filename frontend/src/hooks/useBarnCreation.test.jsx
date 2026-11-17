@@ -172,3 +172,16 @@ test('a source reload lost while the page reads the account again is made again,
   expect(screen.getByText('Your barn was not created, and nothing was saved. Please try again.')).toBeInTheDocument();
   expect(screen.queryByText(/could not be checked/)).toBeNull();
 });
+// CodeRabbit on #1568. The sentence saying nothing was saved and the source's own error were one field, the error
+// first: when the source could not be read again after a release, the person lost the sentence that says what
+// happened to their barn. Both are shown.
+test('the sentence saying nothing was saved stays when the source cannot be read again',async()=>{
+  api.post.mockImplementationOnce((path,body)=>Promise.resolve({data:notCreated(body.request_id)}));
+  api.get.mockReset();
+  api.get.mockResolvedValueOnce({data:{source_version:'initial'}}).mockRejectedValue(new Error('offline'));
+  render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'Oak Hill'}});fireEvent.click(screen.getByText('Create'));
+  await waitFor(()=>expect(screen.getByText(/could not be checked/)).toBeInTheDocument());
+  expect(screen.getByText(/Your barn was not created, and nothing was saved\. Please try again\./)).toBeInTheDocument();
+  expect(screen.getByText('Create')).toBeDisabled();                       // no source version yet: nothing to send
+});
