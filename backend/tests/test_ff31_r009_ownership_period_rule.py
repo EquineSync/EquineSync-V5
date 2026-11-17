@@ -252,3 +252,14 @@ def test_an_undated_change_in_the_history_fails_closed_to_the_last_sale():
     db = _two_sales()
     db["horse_transfers"].rows[0]["created_at"] = None
     assert _shown(db, ["sam"], rows=SALES_ROWS) == {"routine-before-t1", "billing-after"}
+
+
+def test_a_history_past_the_cap_fails_closed_to_the_last_sale(monkeypatch):
+    """Lead, 17 Nov 01:18Z: the walk is bounded. Past the cap it is not read on, and the fence stays at the last sale."""
+    monkeypatch.setattr(period, "HISTORY_CAP", 2)
+    db = _two_sales()
+    db.seed("horse_transfers", [{"id": "t-0", "horse_id": "h", "status": "completed", "created_at": "2026-01-01T00:00:00+00:00",
+                                 "from_owner_id": "someone"}])
+    assert _shown(db, ["sam"], rows=SALES_ROWS) == {"routine-before-t1", "billing-after"}
+    monkeypatch.setattr(period, "HISTORY_CAP", 3)   # within the cap, the walk cuts at T1 as before
+    assert _shown(_two_sales(), ["sam"], rows=SALES_ROWS) == {"billing-between", "routine-before-t1", "billing-after"}
