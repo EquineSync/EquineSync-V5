@@ -670,8 +670,9 @@ function SubscriptionBillingWorkspace() {
                 ) : manualOrFreeSubscription ? (
                   manualAccessNote
                 ) : nothingRead || accountInForce ? null : (
-                  // True only where a plan is below to choose: not of an account whose billing was not read (the
-                  // section is left out), nor beside a plan in force (the section shows the app's note instead).
+                  // Left out where it is known that no plan is below to choose: an account whose billing was not read
+                  // (the section is left out), and beside a plan in force (the section shows the app's note). It is
+                  // still shown, older, where the plan list was not read or this build sells no plan in the app.
                   <div className="text-[11px] text-equine-inkMuted text-right max-w-[180px]">
                     Choose a plan below to subscribe in the app.
                   </div>
