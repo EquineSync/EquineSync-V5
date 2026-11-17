@@ -26,7 +26,7 @@ jest.mock("../native/storeBilling", () => ({ STORE_PROVIDERS: new Set(["apple", 
 jest.mock("@revenuecat/purchases-capacitor", () => { throw new Error("Real store SDK forbidden"); });
 jest.mock("@revenuecat/purchases-capacitor-ui", () => { throw new Error("Real paywall SDK forbidden"); });
 
-const plans = [{ tier_code: "starter_barn", name: "Starter", monthly_price_cents: 1000, has_monthly: true }];
+const plans = [{ tier_code: "starter_barn", name: "Starter Barn", monthly_price_cents: 1000, has_monthly: true }];
 const view = () => <MemoryRouter><SubscriptionBilling /></MemoryRouter>;
 const flush = () => act(async () => {});
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
@@ -129,7 +129,7 @@ test.each(["purchase", "restore"])("%s backend-confirmed reload governs displaye
   expect(screen.getByTestId('subscription-plan-tier')).toHaveTextContent('Free');
   mockSubscription = { plan_tier_code: "starter_barn", billing_provider: "apple", status: "active" };
   await act(async () => wait.resolve(mockSubscription));
-  expect(screen.getByTestId('subscription-plan-tier')).toHaveTextContent('Starter');
+  expect(screen.getByTestId('subscription-plan-tier').textContent).toBe('Starter Barn');
   expect(screen.getByTestId('subscription-store-manage-btn')).toBeInTheDocument();
   expect(screen.queryByTestId('subscription-manage-stripe-btn')).not.toBeInTheDocument(); forbiddenCertainty();
 });
