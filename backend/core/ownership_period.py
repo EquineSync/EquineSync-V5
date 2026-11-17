@@ -86,7 +86,7 @@ async def _earlier_owners(db, transfer_id: Any) -> Optional[Set[str]]:
 
 
 OWNER_FIELDS = ("owner_id", "primary_owner_id", "secondary_owner_ids", "owner_user_id", "owner_user_ids")
-Cache = Dict[Tuple[str, FrozenSet[str]], Optional[str]]
+Cache = Dict[Tuple[str, FrozenSet[str], FrozenSet[str], bool], Optional[str]]
 
 
 def _owners_now(horse: Dict[str, Any]) -> Set[str]:
@@ -97,12 +97,19 @@ def _owners_now(horse: Dict[str, Any]) -> Set[str]:
     return out
 
 
-async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[Cache] = None) -> Optional[str]:
-    """The instant before which these readers (a reader, or the minors a guardian's copy is for) do not read the
-    horse's fenced-kind rows, or None for no fence. Only an owner is fenced: a reader named on none of the horse's
-    owner fields (a lessee, FD-08) reads as before."""
+async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[Cache] = None, *,
+                  owner_links: Iterable[str] = (), admitted: bool = False) -> Optional[str]:
+    """The instant before which these readers (people: a reader, or the minors a guardian reads for) do not read the
+    horse's fenced-kind rows, or None for no fence.
+    - Only an owner is fenced: a reader named on none of the horse's owner fields (a lessee, FD-08) reads as before.
+      ``owner_links`` (owner records linked to the reader now) count towards that, and towards nothing else.
+      ``admitted`` says the caller already admitted the readers as the horse's owner side (a verified guardian's
+      wards).
+    - Exemption is plain membership of ``reader_ids`` in the list recorded on the transfer row, never through a
+      link: who stands behind a record now is not who owned the horse at the sale (lead, 16 Nov 22:03Z)."""
     readers = frozenset(r for r in reader_ids if isinstance(r, str) and r)
-    key = (str(horse_id or ""), readers)
+    links = frozenset(r for r in owner_links if isinstance(r, str) and r)
+    key = (str(horse_id or ""), readers, links, bool(admitted))
     if cache is not None and key in cache:
         return cache[key]
     try:
@@ -110,11 +117,13 @@ async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[
                                                           "ownership_transfer_last_at": 1, **{f: 1 for f in OWNER_FIELDS}})
         if horse is None:
             cut: Optional[str] = EVERY_ROW
-        elif not readers & _owners_now(horse) or not horse.get("ownership_transfer_last_at"):
+        elif not (admitted or (readers | links) & _owners_now(horse)) or not horse.get("ownership_transfer_last_at"):
             cut = None
         else:
             earlier = await _earlier_owners(db, horse.get("ownership_transfer_last_id"))
-            cut = None if earlier is not None and readers & earlier else str(horse["ownership_transfer_last_at"])
+            # A guardian's wards count only where they own the horse now (the ward list is candidates).
+            judged = readers & _owners_now(horse) if admitted else readers
+            cut = None if earlier is not None and judged & earlier else str(horse["ownership_transfer_last_at"])
     except Exception:  # noqa: BLE001 - fail closed (lead, 16 Nov): an unreadable record hides, never shows
         logger.exception("ownership period unreadable for horse %s", key[0])
         cut = EVERY_ROW
@@ -158,16 +167,23 @@ def _named_horses(row: Dict[str, Any]) -> List[str]:
 
 
 async def legacy_media_readable(db, rows: List[Dict[str, Any]], *, reader_ids: Iterable[str],
-                                cache: Optional[Cache] = None) -> List[Dict[str, Any]]:
+                                owner_links: Iterable[str] = (), guarded_horses: Iterable[str] = (),
+                                wards: Iterable[str] = (), cache: Optional[Cache] = None) -> List[Dict[str, Any]]:
     """Legacy owner media updates (each one personal media) without those written before the reader's ownership of
-    any horse they name began. A row naming no horse is addressed to a person, and is not fenced here."""
-    readers = list(reader_ids)
+    any horse they name began. A row naming no horse is addressed to a person, and is not fenced here.
+    ``owner_links``: the reader's owner records (they say who owns now, never exempt). ``guarded_horses``: horses the
+    reader reaches only as a verified guardian, judged as their ``wards`` (care_item_instructions.guardian_horse_ids)."""
+    readers, links, guarded, minors = list(reader_ids), list(owner_links), set(guarded_horses), list(wards)
     cache = {} if cache is None else cache
     out = []
     for row in rows:
         hidden = False
         for horse_id in _named_horses(row):
-            if written_before(row, await cut_for(db, readers, horse_id, cache)):
+            if horse_id in guarded:
+                cut = await cut_for(db, minors, horse_id, cache, admitted=True)
+            else:
+                cut = await cut_for(db, readers, horse_id, cache, owner_links=links)
+            if written_before(row, cut):
                 hidden = True
                 break
         if not hidden:

@@ -166,3 +166,11 @@ def test_a_guardian_reaching_a_wards_horse_is_judged_as_the_ward():
     db = _db(owner="kid", transfer=("horse_transfer_requests", {"from_owner_people": ["kid"]}))
     out = asyncio.run(period.legacy_media_readable(db, rows, reader_ids=["parent"], guarded_horses=["h"], wards=["kid"]))
     assert [r["id"] for r in out] == ["m-before"]
+
+
+def test_a_guardians_candidate_ward_who_does_not_own_the_horse_does_not_exempt():
+    rows = [{"id": "m-before", "data": {"horse_id": "h"}, "created_at": BEFORE}]
+    db = _db(owner="kid", transfer=("horse_transfer_requests", {"from_owner_people": ["other-kid"]}))
+    out = asyncio.run(period.legacy_media_readable(db, rows, reader_ids=["parent"], guarded_horses=["h"],
+                                                   wards=["kid", "other-kid"]))
+    assert out == []
