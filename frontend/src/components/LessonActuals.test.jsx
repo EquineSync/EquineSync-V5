@@ -101,10 +101,15 @@ test("before its start, a late-cancelled lesson offers only what can be recorded
 });
 
 test("before its start, a late cancel with nothing recorded yet starts on Late cancellation, not Attended", async () => {
+  api.post.mockResolvedValue({ data: {} });
   render(<LessonActuals lesson={{ ...lesson, start_time: later, cancel_late: true }} horses={horses} staff={staff} onRecorded={() => {}} />);
   await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
   expect(screen.getByTestId("lesson-actuals-attendance-l1")).toHaveValue("late_cancel");
   expect(screen.getByTestId("lesson-actuals-horse-l1")).toHaveValue("");
+  // What is sent, not only what the list shows: a list can't show a value it doesn't offer (mutant M14, 17 Nov).
+  await userEvent.click(screen.getByTestId("lesson-actuals-save-l1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/lessons/l1/actuals",
+    expect.objectContaining({ attendance: "late_cancel", actual_horse_id: null })));
 });
 
 test("a cancelled lesson that already has a record still shows it, so it can be corrected", () => {
