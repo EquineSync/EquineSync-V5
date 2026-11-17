@@ -1729,6 +1729,12 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         if not owner:
             return {**_page(timeline_order([*items, *joined]), span, cap, unread), "barn_timezone": zone.key}
         from core import care_note_release
+        # A task's own title is free text that can name horses and people (core/task_event_scope; lead, 16 Nov 2026):
+        # an event naming a horse this reader may not read loses it, and the category's label stands in, as it does
+        # for a category owners never saw.
+        from core import task_event_scope
+        items = await task_event_scope.strip_unreadable(db, user["id"], barn_id, items, horse_field="subject_horse_ids",
+                                                        own=await barn_scope.own_horse_ids(db, user, barn_id))
         # Ordered after the owner's view, so a time typed on an event owners never saw does not reach them (T4).
         out = _page(timeline_order([*(owner_timeline_view(e, show_notes=notes and wide) for e in items), *joined]),
                     span, cap, unread)
