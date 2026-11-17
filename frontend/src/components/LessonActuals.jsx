@@ -39,10 +39,13 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
 
   // A lesson that starts while the page is open is offered when its time comes (CodeRabbit, 17 Nov). One timer can
   // wait about 24.8 days, so a longer wait is a chain of them: each one re-renders, and this re-checks and sets the next.
+  // Two moments change what is offered: when the lesson may have started (the form appears) and when it has surely
+  // begun everywhere (Late cancellation appears, CodeRabbit 17 Nov); the next of them still ahead is waited for.
   useEffect(() => {
-    const at = eligibleAt(lesson.start_time);
-    const wait = at === null ? 0 : at - Date.now();
-    if (wait <= 0) return undefined;
+    const now = Date.now();
+    const ahead = [eligibleAt(lesson.start_time), latestStartAt(lesson.start_time)].filter((at) => at !== null && at > now);
+    if (ahead.length === 0) return undefined;
+    const wait = Math.min(...ahead) - now;
     const timer = setTimeout(() => setTick((n) => n + 1), Math.min(wait + 1000, LONGEST_TIMER_MS));
     return () => clearTimeout(timer);
   }, [lesson.start_time, tick]);

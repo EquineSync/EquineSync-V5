@@ -26,6 +26,12 @@ test("a time with no zone has surely begun everywhere only 12 hours after its di
   expect(latestStartAt(null)).toBeNull();
 });
 
+test("seconds and fractions of a no-zone time count, so surely-begun is never early (CodeRabbit, 17 Nov)", () => {
+  expect(latestStartAt("2026-11-20T10:00:59")).toBe(Date.UTC(2026, 10, 20, 10, 0, 59) + 12 * HOUR);
+  expect(latestStartAt("2026-11-20T10:00:59.5")).toBe(Date.UTC(2026, 10, 20, 10, 0, 59, 500) + 12 * HOUR);
+  expect(eligibleAt("2026-11-20 10:00:59.123")).toBe(Date.UTC(2026, 10, 20, 10, 0, 59, 123) - 14 * HOUR);
+});
+
 test("a stored time with no zone is shown with its own digits and the barn's zone name", () => {
   for (const stored of ["2026-11-20T00:30:00", "2026-11-20 00:30:00"]) {
     const text = lessonTime(stored, "America/Denver");

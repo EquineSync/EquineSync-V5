@@ -2,7 +2,7 @@
 // staff record the horse actually used and the rider's attendance beside the planned horse; a correction
 // needs a reason and the earlier record stays in the history. Recording never completes or charges anything.
 import React from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -151,6 +151,24 @@ test("a family's late cancel keeps Late cancellation on offer while its time may
   await userEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
   expect(screen.getByTestId("lesson-actuals-attendance-l1")).toHaveValue("late_cancel");  // the correction path is unchanged
   expect([...screen.getByTestId("lesson-actuals-attendance-l1").options].map((o) => o.value)).toContain("late_cancel");
+});
+
+test("an open form gains Late cancellation when the lesson surely begins, with no other render (CodeRabbit, 17 Nov)", () => {
+  jest.useFakeTimers();
+  try {
+    const now = Date.UTC(2026, 11, 1, 22, 0, 0);
+    jest.setSystemTime(new Date(now));
+    // Digits as UTC are 11 h 59 min ago: begun at a UTC+14 barn long since, at a UTC-12 barn in one minute.
+    const naive = new Date(now - (12 * 3600 - 60) * 1000).toISOString().slice(0, 19);
+    render(<LessonActuals lesson={{ ...lesson, start_time: naive }} horses={horses} staff={staff} onRecorded={() => {}} />);
+    fireEvent.click(screen.getByTestId("lesson-actuals-open-l1"));
+    const values = () => [...screen.getByTestId("lesson-actuals-attendance-l1").options].map((o) => o.value);
+    expect(values()).not.toContain("late_cancel");
+    act(() => { jest.advanceTimersByTime(62 * 1000); });
+    expect(values()).toContain("late_cancel");  // the same open form, re-rendered at the boundary
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test("a wait just under one timer's limit, plus its second of slack, stays within the limit (CodeRabbit, 17 Nov)", () => {

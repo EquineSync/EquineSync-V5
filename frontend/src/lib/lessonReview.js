@@ -3,7 +3,15 @@ import { api } from "./api";
 import { barnTime, LESSON_TIME } from "./barnTime";
 
 const ZONED = /(Z|[+-]\d{2}:?\d{2})$/i;
-const NAIVE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/;  // the lesson API accepts either separator
+// Date, time to the minute, then optional seconds and fraction; the lesson API accepts either separator.
+const NAIVE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?/;
+
+// A no-zone time's digits as if UTC (ms), seconds and milliseconds kept (CodeRabbit, 17 Nov 2026).
+const wallUtc = (parts) => {
+  const [y, mo, d, h, mi, s] = parts.slice(1, 7).map((v) => Number(v || 0));
+  const ms = parts[7] ? Number(parts[7].slice(0, 3).padEnd(3, "0")) : 0;
+  return Date.UTC(y, mo - 1, d, h, mi, s, ms);
+};
 
 // The widest gap between any barn's clock and UTC (UTC+14, Kiribati).
 const WIDEST_ZONE_GAP_MS = 14 * 3600 * 1000;
@@ -19,8 +27,7 @@ export function eligibleAt(value) {
   }
   const parts = NAIVE.exec(raw);
   if (!parts) return null;
-  const [, y, mo, d, h, mi] = parts.map(Number);
-  return Date.UTC(y, mo - 1, d, h, mi) - WIDEST_ZONE_GAP_MS;
+  return wallUtc(parts) - WIDEST_ZONE_GAP_MS;
 }
 
 // The widest gap west of UTC any barn's clock has (UTC-12).
@@ -41,8 +48,7 @@ export function lessonTime(value, zone) {
   const raw = typeof value === "string" ? value.trim() : "";
   const parts = NAIVE.exec(raw);
   if (!parts || ZONED.test(raw)) return barnTime(value, zone);
-  const [, y, mo, d, h, mi] = parts.map(Number);
-  const wall = new Date(Date.UTC(y, mo - 1, d, h, mi));
+  const wall = new Date(wallUtc(parts));
   const text = wall.toLocaleString([], { ...LESSON_TIME, timeZone: "UTC" });
   if (!zone) return text;
   for (const timeZoneName of ["shortGeneric", "short"]) {
