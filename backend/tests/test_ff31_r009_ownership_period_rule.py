@@ -174,3 +174,13 @@ def test_a_guardians_candidate_ward_who_does_not_own_the_horse_does_not_exempt()
     out = asyncio.run(period.legacy_media_readable(db, rows, reader_ids=["parent"], guarded_horses=["h"],
                                                    wards=["kid", "other-kid"]))
     assert out == []
+
+
+def test_a_parent_who_owns_the_horse_too_is_judged_as_themselves():
+    """CodeRabbit on #1551: guardian_horse_ids also returns a horse the parent co-owns with the ward. A parent who
+    owns it now is judged as themselves, so their own place on the recorded list keeps their reads."""
+    rows = [{"id": "m-before", "data": {"horse_id": "h"}, "created_at": BEFORE}]
+    db = _db(owner="parent", transfer=("horse_transfer_requests", {"from_owner_people": ["parent"]}),
+             owner_user_ids=["parent", "kid"], secondary_owner_ids=["kid"])
+    out = asyncio.run(period.legacy_media_readable(db, rows, reader_ids=["parent"], guarded_horses=["h"], wards=["kid"]))
+    assert [r["id"] for r in out] == ["m-before"]
