@@ -1207,6 +1207,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             raise HTTPException(404, "Template not found")
         if "care_instruction_binding_id" in existing:
             raise HTTPException(409, "Care instruction templates require a participating revision writer")
+        if existing.get("duplicate_of") and existing.get("active") is False and body.active:
+            # 21k: a horse merge paused this as an exact double of the kept horse's own schedule. An edit (whose
+            # active defaults to True) would restart the double, so it is refused; an edit keeping it paused is fine
+            # (the lead's review of #1531, 17 Nov 2026).
+            raise HTTPException(409, {"code": "template_ended_as_duplicate", "duplicate_of": existing["duplicate_of"],
+                                      "message": "This schedule was paused when its horse was merged, because the kept "
+                                                 "horse already has the same one. Edit that schedule instead."})
         updates = body.model_dump()
         from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
         updates["payload_defaults"] = care_rehab_limits.check_authored_limits(
