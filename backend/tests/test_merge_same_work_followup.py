@@ -352,3 +352,52 @@ def test_an_edit_racing_the_merge_never_switches_the_double_back_on(client, isol
     assert raced and refused.status_code == 409, refused.text
     assert refused.json()["detail"]["code"] == "template_ended_as_duplicate"
     assert db.task_templates.find_one({"id": "dup"})["active"] is False
+
+
+def test_a_kept_occurrence_cancelled_during_the_pairing_leaves_the_merged_one_live(client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1567: the pairing reads the kept occurrence, then a cancellation of it commits before the merge's
+    transaction does. The transaction writes the kept occurrence as read, so the cancel conflicts (or it no longer
+    matches), and the merged occurrence moves as open work instead of both ending cancelled."""
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    due = _soon(-1)
+    db.tasks.insert_many([_task("k_due", "h_main", due, template_id="kept"), _task("d_due", "h_dup", due, template_id="dup")])
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    real, cancelled = AsyncIOMotorCollection.find_one, []
+
+    async def cancel_after_the_read(self, query=None, *args, **kwargs):
+        found = await real(self, query, *args, **kwargs)
+        if (self.name == "tasks" and isinstance(query, dict) and query.get("template_id") == "kept" and found
+                and not cancelled):
+            cancelled.append(True)
+            db.tasks.update_one({"id": "k_due"}, {"$set": {"status": "cancelled"}})   # a person cancels it, now
+        return found
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", cancel_after_the_read)
+    assert _merged(client)["state"] in ("completed", "completed_with_items_left")
+    assert cancelled
+    merged_copy = db.tasks.find_one({"id": "d_due"})
+    assert merged_copy["status"] == "scheduled"   # never both cancelled
+
+
+def test_the_sweep_looks_at_every_run_finished_in_the_window(client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1567: not only the first batch. Runs that need nothing still count, so a burst of finished runs
+    must not hide a later one that has a late occurrence."""
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    run = _merged(client)
+    finished = db.horse_merge_runs.find_one({"id": run["id"]})
+    filler = [{**{k: v for k, v in finished.items() if k != "_id"}, "id": f"filler_{n}", "merge_id": f"m_filler_{n}",
+               "finished_at": "2000-01-01T00:00:00+00:00"} for n in range(60)]
+    from datetime import datetime, timezone
+    recent = datetime.now(timezone.utc).isoformat()
+    for row in filler:
+        row["finished_at"] = recent
+    db.horse_merge_runs.delete_one({"id": run["id"]})
+    db.horse_merge_runs.insert_many(filler)   # sixty runs needing nothing, finished at the same moment, read first
+    db.horse_merge_runs.insert_one({**{k: v for k, v in finished.items() if k != "_id"}, "finished_at": recent})
+    db.tasks.insert_one(_task("i_late", "h_dup", _soon(4), template_id="dup"))
+    _sweep(db)
+    assert db.tasks.find_one({"id": "i_late"})["status"] == "cancelled"
