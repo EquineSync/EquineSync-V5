@@ -288,8 +288,8 @@ def _retry(client, tid, n="r"):
 
 def test_a_failing_step_hands_its_claim_back_and_a_retry_finishes(client, isolated_app_database, monkeypatch):
     """CodeRabbit on #1560: "done" only after the steps ran. A step that fails hands the claim back (due), so the new
-    owner's retry runs them, and the audit row is still written once."""
-    import pytest
+    owner's retry runs them, and the audit row is still written once. The transfer committed, so the acceptance
+    still answers that it did."""
     db = isolated_app_database
     _seed(db, client)
     assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
@@ -304,8 +304,7 @@ def test_a_failing_step_hands_its_claim_back_and_a_retry_finishes(client, isolat
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(horse_scope, "take_off_the_list", failing_once)
-    with pytest.raises(RuntimeError):
-        _accept(client, row["id"])
+    assert _accept(client, row["id"]).status_code == 200
     after = db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})
     assert (after["status"], after["acceptance_effects"]) == ("accepted", "due") and _audit_rows(db, row["id"]) == 0
     assert _retry(client, row["id"]).status_code == 409
@@ -365,3 +364,29 @@ def test_a_late_retry_never_lifts_a_fence_a_later_owner_set(client, isolated_app
     monkeypatch.setattr(leasee_grants, "people_behind", lookup)
     assert _retry(client, tid).status_code == 409
     assert raced and "buyer" in db.horses.find_one({"id": "h_adult"}, {"_id": 0})["removed_custodian_user_ids"]
+
+
+def test_a_lost_audit_row_is_seen_and_written_on_the_retry(client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1560: the best-effort audit writer swallows a failed insert, which would leave the steps "done"
+    with no audit row. The acceptance requires it, so a failed insert keeps the steps due and the retry writes it."""
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import OperationFailure
+    real, failed = AsyncIOMotorCollection.insert_one, []
+
+    async def losing_once(self, document, *args, **kwargs):
+        if self.name == "audit_log" and document.get("action") == "horse_transfer.accepted" and not failed:
+            failed.append(True)
+            raise OperationFailure("the audit row could not be written", code=2)
+        return await real(self, document, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", losing_once)
+    assert _accept(client, row["id"]).status_code == 200
+    after = db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})
+    assert failed and (after["status"], after["acceptance_effects"]) == ("accepted", "due") and _audit_rows(db, row["id"]) == 0
+    assert _retry(client, row["id"]).status_code == 409
+    assert db.horse_transfer_requests.find_one({"id": row["id"]}, {"_id": 0})["acceptance_effects"] == "done"
+    assert _audit_rows(db, row["id"]) == 1

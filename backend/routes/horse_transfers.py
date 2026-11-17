@@ -928,7 +928,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         a time; a failing pass hands its claim back and raises; a claim left by a pass that died is taken over after ten
         minutes; "done" only once all three ran. Each is safe to repeat: the list is a $pull, the Care Ledger move is
         guarded on each section as read, and the audit row is written only if this acceptance has none. A retry runs
-        them when an unknown commit landed after the route answered (CodeRabbit on #1560)."""
+        them when an unknown commit landed after the route answered (CodeRabbit on #1560).
+
+        The transfer has committed by now, so a step that fails never fails the acceptance (as a failing arrival copy
+        doesn't): it is logged, the claim goes back to "due", and the new owner's next /accept finishes it. The audit
+        row is required (record_required raises), so a lost row is seen and retried, never marked done. The Care
+        Ledger move stays fail-open by Care's design: a note made before the move is not shown anyway (NOTE_MADE)."""
         from datetime import timedelta
         from core.horse_moves import ARRIVAL_CLAIM_MINUTES
         claimed_at_dt = datetime.now(timezone.utc)
@@ -950,7 +955,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 await care_ledger_turnout.horse_moved(db, transfer["horse_id"])
             if not await db.audit_log.find_one({"action": "horse_transfer.accepted", "resource_id": transfer["id"]},
                                                {"_id": 1}):
-                await audit.record(
+                await audit.record_required(
                     action="horse_transfer.accepted",
                     user=user,
                     barn_id=transfer.get("destination_barn_id") or transfer.get("source_barn_id"),
@@ -966,7 +971,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 )
         except Exception:
             await db[TRANSFER_REQUEST_COLLECTION].update_one(mine, {"$set": {"acceptance_effects": "due"}})
-            raise
+            logger.exception("Transfer %s: a step after acceptance failed; the new owner's retry finishes it",
+                             transfer["id"])
+            return
         await db[TRANSFER_REQUEST_COLLECTION].update_one(mine, {"$set": {"acceptance_effects": "done"}})
 
     async def _finish_acceptance_effects(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
