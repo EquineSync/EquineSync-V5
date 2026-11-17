@@ -39,11 +39,15 @@ def fenced_kind(row: Dict[str, Any]) -> bool:
 
 
 def _instant(value: Any) -> Optional[datetime]:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        out = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+    """An ISO string (a trailing Z or none) or a datetime, as an aware instant; a naive one is read as UTC."""
+    if isinstance(value, datetime):
+        out = value
+    elif isinstance(value, str) and value:
+        try:
+            out = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
         return None
     return out if out.tzinfo else out.replace(tzinfo=timezone.utc)
 
@@ -59,6 +63,21 @@ def written_before(row: Dict[str, Any], cut: Optional[str]) -> bool:
 
 
 TRANSFER_COLLECTIONS = ("horse_transfer_requests", "horse_transfers")
+# Every completed change of hands on a horse is read from these: an accepted transfer request
+# (staged or single-step acceptance) and a completed management note, each with the field that dates it.
+HISTORY = (("horse_transfer_requests", "accepted", "accepted_at"), ("horse_transfers", "completed", "created_at"))
+
+
+def _before_list(row: Dict[str, Any]) -> Optional[Set[str]]:
+    """The owners before this change as recorded on its row (from_owner_people, from_owner_user_id), or None."""
+    people = row.get("from_owner_people")
+    starter = row.get("from_owner_user_id")
+    if not isinstance(people, list) and not (isinstance(starter, str) and starter):
+        return None   # no list recorded at the transfer: nobody is shown to have continued
+    earlier = {p for p in (people if isinstance(people, list) else []) if isinstance(p, str) and p}
+    if isinstance(starter, str) and starter:
+        earlier.add(starter)
+    return earlier
 
 
 async def _earlier_owners(db, transfer_id: Any) -> Optional[Set[str]]:
@@ -74,15 +93,35 @@ async def _earlier_owners(db, transfer_id: Any) -> Optional[Set[str]]:
                                             {"_id": 0, "from_owner_people": 1, "from_owner_user_id": 1})
         if row is None:
             continue
-        people = row.get("from_owner_people")
-        starter = row.get("from_owner_user_id")
-        if not isinstance(people, list) and not (isinstance(starter, str) and starter):
-            return None   # no list recorded at the transfer: nobody is shown to have continued
-        earlier = {p for p in (people if isinstance(people, list) else []) if isinstance(p, str) and p}
-        if isinstance(starter, str) and starter:
-            earlier.add(starter)
-        return earlier
+        return _before_list(row)
     return None
+
+
+async def _ownership_began(db, horse_id: str, judged: FrozenSet[str], stamp: str) -> Optional[str]:
+    """For a reader on the last change's list: the newest recorded change of hands whose list does not name them,
+    which is where their ownership began, or None when every recorded list names them. An earlier sale they were no
+    part of stays fenced (independent review of #1551). Fail closed to the last change if the history cannot be read
+    or a change in it is undated."""
+    try:
+        limit = _instant(stamp)
+        changes = []
+        for collection, status, at_field in HISTORY:
+            fields = {"_id": 0, "id": 1, at_field: 1, "from_owner_people": 1, "from_owner_user_id": 1}
+            for row in await db[collection].find({"horse_id": horse_id, "status": status}, fields).to_list(500):
+                at = _instant(row.get(at_field))
+                if at is None:
+                    return stamp
+                if limit is None or at <= limit:
+                    changes.append((at, row))
+        for at, row in sorted(changes, key=lambda change: change[0], reverse=True):
+            before = _before_list(row)
+            if before is not None and judged & before:
+                continue   # an owner before this change too
+            return at.isoformat()
+        return None
+    except Exception:  # noqa: BLE001 - fail closed to the last change of hands
+        logger.exception("transfer history unreadable for horse %s", horse_id)
+        return stamp
 
 
 OWNER_FIELDS = ("owner_id", "primary_owner_id", "secondary_owner_ids", "owner_user_id", "owner_user_ids")
@@ -121,11 +160,18 @@ async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[
         else:
             owners = _owners_now(horse)
             judged = readers if (readers | links) & owners else minors & owners
-            if not judged or not horse.get("ownership_transfer_last_at"):
-                cut = None   # not an owner now (a lessee, FD-08), or never transferred
+            stamp = horse.get("ownership_transfer_last_at")
+            if not judged:
+                cut = None   # not an owner now (a lessee, FD-08)
+            elif not stamp:
+                # Never transferred, unless the change is named but undated: then fail closed.
+                cut = EVERY_ROW if horse.get("ownership_transfer_last_id") else None
             else:
                 earlier = await _earlier_owners(db, horse.get("ownership_transfer_last_id"))
-                cut = None if earlier is not None and judged & earlier else str(horse["ownership_transfer_last_at"])
+                if earlier is not None and judged & earlier:
+                    cut = await _ownership_began(db, key[0], judged, str(stamp))
+                else:
+                    cut = str(stamp)
     except Exception:  # noqa: BLE001 - fail closed (lead, 16 Nov): an unreadable record hides, never shows
         logger.exception("ownership period unreadable for horse %s", key[0])
         cut = EVERY_ROW
