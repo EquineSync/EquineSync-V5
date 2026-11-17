@@ -57,7 +57,7 @@ def stamp_to_carry(target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, 
     The cost, fail closed: fenced-kind rows on the kept profile from before the merged profile's sale are fenced too."""
     if not source.get("ownership_transfer_last_id") and not source.get("ownership_transfer_last_at"):
         return {}
-    carry = {f: source[f] for f in STAMP_FIELDS if source.get(f)}
+    carry = {f: source.get(f) for f in STAMP_FIELDS}   # both, together: never a new date beside an old id
     if not target.get("ownership_transfer_last_id") and not target.get("ownership_transfer_last_at"):
         return carry
     kept_at, merged_at = _stamp_moment(target.get("ownership_transfer_last_at")), _stamp_moment(source.get("ownership_transfer_last_at"))
