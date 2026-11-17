@@ -105,3 +105,43 @@ def test_a_row_that_cannot_be_written_leaves_the_owner_unchanged(client, isolate
     assert refused.json()["detail"]["code"] == "horse_transfer_retry"
     horse = db.horses.find_one({"id": "h_comet"}, {"_id": 0})
     assert horse["owner_id"] == OWNER and "ownership_transfer_last_id" not in horse   # the owner write rolled back
+
+
+def _commit_outcome_unknown(monkeypatch, *, committed):
+    """The transaction's commit answers "unknown" (a failover mid-commit), after committing or before."""
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+    from pymongo.errors import OperationFailure
+    real = AsyncIOMotorClientSession.with_transaction
+
+    async def unknown(self, callback, *args, **kwargs):
+        if committed:
+            await real(self, callback, *args, **kwargs)
+        error = OperationFailure("commit outcome unknown", code=50)
+        error._add_error_label("UnknownTransactionCommitResult")
+        raise error
+
+    monkeypatch.setattr(AsyncIOMotorClientSession, "with_transaction", unknown)
+
+
+def test_an_unknown_commit_that_did_land_finishes_the_transfer(client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1554: the row and the owner write are one transaction, so the row says whether it landed. When it
+    did, the rest (archive, grant hold, history) is done too, not left half applied."""
+    db = isolated_app_database
+    _world(db)
+    _commit_outcome_unknown(monkeypatch, committed=True)
+    done = _transfer(client)
+    assert done.status_code == 200, done.text
+    tid = done.json()["id"]
+    assert db.horses.find_one({"id": "h_comet"}, {"_id": 0})["ownership_transfer_last_id"] == tid
+    assert db.horse_transfer_archives.count_documents({"transfer_id": tid}) == 1
+    assert db.horse_lifecycle_events.count_documents({"horse_id": "h_comet", "event_type": "horse.transfer_completed"}) == 1
+
+
+def test_an_unknown_commit_that_did_not_land_asks_to_try_again(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _world(db)
+    _commit_outcome_unknown(monkeypatch, committed=False)
+    refused = _transfer(client)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_transfer_retry", refused.text
+    assert db.horses.find_one({"id": "h_comet"}, {"_id": 0})["owner_id"] == OWNER
+    assert db.horse_transfers.count_documents({"horse_id": "h_comet"}) == 0
