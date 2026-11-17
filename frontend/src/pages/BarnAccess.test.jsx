@@ -8,7 +8,7 @@ jest.mock("../hooks/useCareRead",()=>({__esModule:true,default:()=>require("../l
 beforeEach(()=>{mockTransitionExecute.mockReset();mockTransitionExecute.mockResolvedValue({data:{ok:true}});});
 import React from "react";
 const mockCreate=jest.fn();
-jest.mock("../hooks/useBarnCreation",()=>({__esModule:true,default:options=>({disabled:false,recovery:{status:"inactive"},execute:async()=>{await mockCreate(options.form);await options.onAccepted?.({id:"created"});return true;}})}));
+jest.mock("../hooks/useBarnCreation",()=>({__esModule:true,default:options=>({disabled:false,recovery:{status:"inactive"},execute:async()=>{const out=await mockCreate(options.form);if(out==="refused"){await options.onRefused?.();return false;}await options.onAccepted?.({id:"created"});return true;}})}));
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -168,4 +168,60 @@ test("21m: an account that may create a barn is shown the card and no such note"
   render(<MemoryRouter><BarnAccess /></MemoryRouter>);
   expect(await screen.findByTestId("barn-access-create")).toBeInTheDocument();
   expect(screen.queryByTestId("barn-access-cannot-create")).toBeNull();
+});
+
+// The lead's reviewer on #1539 (after 78): the form was offered from an answer that is no longer true (the gate was
+// switched on, or the account changed, since the page loaded). After the refusal the page reads again what the
+// account may do, and the note takes the form's place.
+test("an account refused as one that cannot create a barn is shown the note in place of the form", async () => {
+  const note = "A horse owner account can't create a barn. To run a barn too, contact support@equine-sync.com.";
+  let may = true;
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access"
+    ? access(may ? {} : { can_create_barn: false, cannot_create_barn_note: note }) : [] }));
+  mockCreate.mockImplementation(async () => { may = false; return "refused"; });
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  await userEvent.type(await screen.findByTestId("barn-access-name"), "Oak Hill");
+  await userEvent.click(screen.getByTestId("barn-access-create-submit"));
+  expect(await screen.findByTestId("barn-access-cannot-create")).toHaveTextContent(note);
+  expect(screen.queryByTestId("barn-access-create")).toBeNull();
+  mockCreate.mockReset();
+});
+
+// Independent review of the after-78 items: the page listed EVERY receipt that is not completed as "awaiting
+// confirmation; do not create another facility", a released one included (the server says nothing was made).
+test("a creation the server released is not listed as awaiting confirmation; a pending one still is", async () => {
+  const released = { request_id: "r-released", adapter: "care_editor_barn_create", action: "create", state: "rejected",
+    rejection_code: "module_action_not_applied", requires_source_review: true, message: "Nothing was saved." };
+  let receipts = [released];
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access" ? access() : { receipts } }));
+  const first = render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  expect(await screen.findByTestId("barn-access-create")).toBeInTheDocument();
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/barn-access/creation-receipts"));
+  expect(screen.queryByText(/awaiting confirmation/)).toBeNull();
+  expect(screen.queryByText("Facility creation activity")).toBeNull();
+  first.unmount();
+  receipts = [released, { request_id: "r-pending", adapter: "care_editor_barn_create", action: "create", state: "pending" }];
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  expect(await screen.findAllByText("Creation outcome is awaiting confirmation; do not create another facility.")).toHaveLength(1);
+});
+
+// Independent review, second pass: the page is told of a release that says nothing about the account too (a creation
+// that did not commit: "try again"). If the read that follows fails, the page must keep what it was showing; the
+// page's ordinary load clears it, and an empty page would take the form and the notice with it.
+test("a re-read that fails after a refusal leaves the page as it was", async () => {
+  let fail = false;
+  api.get.mockImplementation((url) => (url === "/barn-access" && fail
+    ? Promise.reject({ response: { status: 503 } })
+    : Promise.resolve({ data: url === "/barn-access" ? access() : [] })));
+  mockCreate.mockImplementation(async () => { fail = true; return "refused"; });
+  try {
+    render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+    await userEvent.type(await screen.findByTestId("barn-access-name"), "Oak Hill");
+    const reads = api.get.mock.calls.filter(([url]) => url === "/barn-access").length;
+    await userEvent.click(screen.getByTestId("barn-access-create-submit"));
+    await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/barn-access").length).toBe(reads + 1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve)); });     // the failed read has been handled
+    expect(screen.getByTestId("barn-access-create")).toBeInTheDocument();
+    expect(screen.getByTestId("barn-access-name")).toHaveValue("Oak Hill");
+  } finally { mockCreate.mockReset(); }
 });

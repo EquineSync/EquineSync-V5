@@ -18,6 +18,7 @@ const TONE = { pending: "warning", approved: "success", declined: "neutral", wit
 const STATUS = { pending: "Waiting for the barn", approved: "Approved", declined: "Declined", withdrawn: "Withdrawn" };
 const label = (v) => String(v || "").replace(/_/g, " ");
 
+const notReleased=receipt=>!(receipt.state==="rejected"&&receipt.rejection_code==="module_action_not_applied");
 export default function BarnAccess() {
   const navigate = useNavigate();
   const { user, refreshMe } = useAuth();
@@ -33,9 +34,12 @@ export default function BarnAccess() {
   const [creationReceipts, setCreationReceipts] = useState([]);
   const editor = useCareEditor({name:"barn_join",subjectId:user?.id,enabled:access?.can_request_to_join===true||(access?.requests||[]).some(r=>r.status==="pending"),form:{query,message},setForm:saved=>{setQuery(saved.query||"");setMessage(saved.message||"");},label:"Join a facility",onSuccess:()=>load(),onLock:()=>{setAccess(null);setResults(null);setCreationReceipts([]);}});
   const read=editor.read;
-  const creation = useBarnCreation({form:{name,kind},setForm:saved=>{setName(saved.name||"");setKind(saved.kind||"boarding");},enabled:access?.can_create_barn===true,onAccepted:async()=>{toast.success("Barn creation confirmed; original private input retained");if(typeof refreshMe==="function")await refreshMe();navigate(SETUP_ROUTE);}});
+  const creation = useBarnCreation({form:{name,kind},setForm:saved=>{setName(saved.name||"");setKind(saved.kind||"boarding");},enabled:access?.can_create_barn===true,onRefused:()=>reread(),onAccepted:async()=>{toast.success("Barn creation confirmed; original private input retained");if(typeof refreshMe==="function")await refreshMe();navigate(SETUP_ROUTE);}});
 
   const load = useCallback(() => read("/barn-access").then((r) => setAccess(r.data)).catch(() => setAccess(null)), [read]);
+  // After a creation the server refused or released: read again what the account may do. If that read fails the page
+  // keeps what it was showing (the form and its notice); only a first load that fails leaves nothing to show.
+  const reread = () => read("/barn-access").then((r) => setAccess(r.data)).catch(() => {});
   useEffect(() => { load(); read("/barn-access/creation-receipts").then(r=>setCreationReceipts(r.data.receipts||[])).catch(()=>{}); }, [load,read]);
   if (!access) return null;
 
@@ -68,7 +72,8 @@ export default function BarnAccess() {
         subtitle={access.barn ? "This account belongs to this barn." : "Your account is on its own until you create a barn or join one. Nothing you enter is visible to anyone else in the meantime."} />
 
       <CareEditorStatus editor={editor} />
-      {creationReceipts.length>0 && <Card><h3>Facility creation activity</h3>{creationReceipts.map(receipt=><p key={receipt.request_id}>{receipt.state==="completed" ? "Creation confirmed. The original private input remains retained." : "Creation outcome is awaiting confirmation; do not create another facility."}</p>)}{access.barn&&creationReceipts.some(receipt=>receipt.state==="completed")&&<button type="button" className="btn-primary" onClick={()=>navigate(SETUP_ROUTE)}>Continue facility setup</button>}</Card>}
+      {/* A creation the server released (it says nothing was made) is not activity to wait on or to warn about. */}
+      {creationReceipts.filter(notReleased).length>0 && <Card><h3>Facility creation activity</h3>{creationReceipts.filter(notReleased).map(receipt=><p key={receipt.request_id}>{receipt.state==="completed" ? "Creation confirmed. The original private input remains retained." : "Creation outcome is awaiting confirmation; do not create another facility."}</p>)}{access.barn&&creationReceipts.some(receipt=>receipt.state==="completed")&&<button type="button" className="btn-primary" onClick={()=>navigate(SETUP_ROUTE)}>Continue facility setup</button>}</Card>}
       {access.can_create_barn && (
         <Card data-testid="barn-access-create"><CareEditorStatus editor={creation} />
           <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Building2 className="w-5 h-5 text-equine-lilac" /> Create my barn</h3>

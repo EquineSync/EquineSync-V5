@@ -58,14 +58,16 @@ def test_the_manifest_includes_exactly_what_each_reader_can_download(client, wor
         for name, doc_id in ids.items():
             served = client.get(f"/api/horses/{hid}/documents/{doc_id}/download", headers=headers).status_code == 200
             assert (doc_id in included) == served, (who, name)
-        assert included == {ids["kept"], ids["declined"], ids["superseded"], ids["replacement"]}
+        # FF-31-R006: a version replaced by a correction is history, and its file is served by neither path.
+        assert included == {ids["kept"], ids["declined"], ids["replacement"]}
         # Only what the documents list already shows this reader is named: history,
         # and their own unfinished upload. Archived rows are never named.
-        expected = {ids["revoked"]: "revoked: no longer served"}
+        expected = {ids["revoked"]: "revoked: no longer served",
+                    ids["superseded"]: "earlier version kept privately: not served"}
         if who == "owner":
             expected[ids["pending"]] = "upload not confirmed"
         assert omitted == expected, who
-        assert manifest["complete"] is True and manifest["counts"] == {"included": 4, "omitted": len(expected)}
+        assert manifest["complete"] is True and manifest["counts"] == {"included": 3, "omitted": len(expected)}
         assert "barn_id" not in manifest and ids["archived"] not in str(manifest)
         assert [c["class"] for c in manifest["not_yet_covered"]] == ["provider_document"]
         assert r.headers["cache-control"] == "no-store, private"
