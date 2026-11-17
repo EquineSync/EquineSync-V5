@@ -840,7 +840,8 @@ async def _finish(db, run: Dict[str, Any], *, token: str) -> Dict[str, Any]:
         if finished[0]:
             await db.horse_lifecycle_events.insert_one({
                 "id": uuid.uuid4().hex, "barn_id": run["barn_id"], "horse_id": run["target_horse_id"], "event_type": "horse.merge_records_moved",
-                "payload": {"merge_id": run["merge_id"], "moved": finished[0].get("moved"), "left": finished[0].get("left")},
+                "payload": {"merge_id": run["merge_id"], "moved": finished[0].get("moved"), "left": finished[0].get("left"),
+                            "ended": finished[0].get("ended") or 0},
                 "actor_user_id": (run.get("started_by") or {}).get("id"), "created_at": now}, session=session)
 
     await _commit(db, apply)
@@ -857,7 +858,9 @@ async def _tell_people(db, run: Dict[str, Any]) -> Dict[str, Any]:
         people = {*await requests.owner_people(db, horse), *await leasee_grants.active_lessee_ids(db, horse)}
         await requests.tell(db, barn_id=run["barn_id"], user_ids=sorted(people), exclude=[(run.get("started_by") or {}).get("id")],
                             key=f"horse_merge:{run['id']}", event="horse_merge.completed", title=f"Records were combined for {horse.get('name') or 'your horse'}",
-                            summary="A duplicate profile was merged into this horse, and its records now show here.", horse_id=run["target_horse_id"], now=now)
+                            summary="A duplicate profile was merged into this horse, and its records now show here."
+                                    + (" Work this horse already had was kept once, not doubled." if run.get("ended") else ""),
+                            horse_id=run["target_horse_id"], now=now)
     except Exception:  # noqa: BLE001 - the move stands, and the sweep tries the notice again
         logger.exception("horse merge notice failed for %s", run["id"])
         return run
