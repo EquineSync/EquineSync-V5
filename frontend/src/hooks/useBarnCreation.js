@@ -55,6 +55,10 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted, on
       setPending(null);setBaseVersion('');
       setNotice(receipt.message||'Your barn was not created, and nothing was saved. Please try again.');
       await onRefused?.();      // the page reads again what the account may do
+      // The page's reads include the signed-in account, which moves the session's identity version: a request in
+      // flight across that is rejected (lib/api.js). The reload of the source started when the version was cleared
+      // above may be that request, so the source is read again now. Loads are numbered: the latest one sets it.
+      if(current())loadSource();
       return false;
     }
     if(receipt?.adapter!=='care_editor_barn_create'||receipt?.action!=='create'||receipt?.request_id!==attempt.request_id||receipt?.state!=='completed'||!receipt.result?.id)throw new Error('The creation outcome is still awaiting confirmation.');
