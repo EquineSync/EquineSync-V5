@@ -262,3 +262,32 @@ def test_a_plan_that_ends_while_it_is_being_pointed_back_is_let_go_again(client,
     assert (barn["subscription_id"], barn["last_inactive_subscription_id"]) == (None, sid)
     assert barn["subscription_entitlements"] != {"horses": 10}
     assert _me(client, headers)["subscription"] is None
+
+
+def test_a_plan_that_ends_just_before_its_update_is_stored_stays_ended(client, isolated_app_database, stripe, monkeypatch):  # noqa: F811
+    """Independent money review. The update handler reads the plan, decides it has not ended, and then stores the
+    event's state. The plan's end can land between that read and that write: the write then put "active" over
+    "canceled", and the account was pointed back at a plan Stripe had ended. The write for an event that is not an
+    end is made only while the plan is still not ended."""
+    from routes import subscriptions_webhook_handlers as handlers
+    db = isolated_app_database
+    barn_id, buyer, headers, sid = _bought(client, db, stripe)
+    _goes(client, buyer, barn_id, sid, "unpaid")
+    real = handlers._deleted_owner
+    ended = []
+
+    async def ends_meanwhile(*args, **kwargs):
+        """The handler asks whether the buyer's account is deleted after reading the plan and before storing the
+        event: the end lands here (the account was already let go when the plan went unpaid)."""
+        if not ended:
+            ended.append(1)
+            db.subscriptions.update_one({"stripe_subscription_id": sid}, {"$set": {"status": "canceled"}})
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(handlers, "_deleted_owner", ends_meanwhile)
+    event = _subscription_event(UPDATED, buyer, barn_id, sid, status="active", created_ago=86400)
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    assert ended == [1]
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["status"] == "canceled"
+    barn = db.barns.find_one({"id": barn_id})
+    assert (barn["subscription_id"], barn.get("last_inactive_subscription_id")) == (None, sid)
+    assert _me(client, headers)["subscription"] is None
