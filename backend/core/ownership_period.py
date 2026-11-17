@@ -66,6 +66,9 @@ TRANSFER_COLLECTIONS = ("horse_transfer_requests", "horse_transfers")
 # Every completed change of hands on a horse is read from these: an accepted transfer request
 # (staged or single-step acceptance) and a completed management note, each with the field that dates it.
 HISTORY = (("horse_transfer_requests", "accepted", "accepted_at"), ("horse_transfers", "completed", "created_at"))
+# The walk is bounded (lead, 17 Nov 01:18Z): a horse with more recorded changes than this is not read on, and the
+# fence stays at the last change.
+HISTORY_CAP = 200
 
 
 def _before_list(row: Dict[str, Any]) -> Optional[Set[str]]:
@@ -104,10 +107,14 @@ async def _ownership_began(db, horse_id: str, judged: FrozenSet[str], stamp: str
     or a change in it is undated."""
     try:
         limit = _instant(stamp)
-        changes = []
+        changes, read = [], 0
         for collection, status, at_field in HISTORY:
             fields = {"_id": 0, "id": 1, at_field: 1, "from_owner_people": 1, "from_owner_user_id": 1}
-            for row in await db[collection].find({"horse_id": horse_id, "status": status}, fields).to_list(500):
+            rows = await db[collection].find({"horse_id": horse_id, "status": status}, fields).to_list(HISTORY_CAP + 1)
+            read += len(rows)
+            if read > HISTORY_CAP:
+                return stamp
+            for row in rows:
                 at = _instant(row.get(at_field))
                 if at is None:
                     return stamp

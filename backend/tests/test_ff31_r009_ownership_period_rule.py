@@ -263,3 +263,13 @@ def test_a_history_past_the_cap_fails_closed_to_the_last_sale(monkeypatch):
     assert _shown(db, ["sam"], rows=SALES_ROWS) == {"routine-before-t1", "billing-after"}
     monkeypatch.setattr(period, "HISTORY_CAP", 3)   # within the cap, the walk cuts at T1 as before
     assert _shown(_two_sales(), ["sam"], rows=SALES_ROWS) == {"billing-between", "routine-before-t1", "billing-after"}
+
+
+def test_the_cut_is_at_the_newest_sale_that_does_not_name_the_reader():
+    """Three recorded sales, the two older ones naming nobody: the cut is at T1, the newest one that does not name
+    Sam, so a row between T0 and T1 stays fenced too."""
+    db = _two_sales()
+    db.seed("horse_transfers", [{"id": "t-0", "horse_id": "h", "status": "completed", "created_at": "2026-01-01T00:00:00+00:00",
+                                 "from_owner_id": "someone"}])
+    rows = SALES_ROWS + [_row("billing-t0-t1", "billing", at="2026-03-01T09:00:00+00:00")]
+    assert _shown(db, ["sam"], rows=rows) == {"billing-between", "routine-before-t1", "billing-after"}
