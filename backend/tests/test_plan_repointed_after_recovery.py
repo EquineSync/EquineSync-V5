@@ -291,3 +291,37 @@ def test_a_plan_that_ends_just_before_its_update_is_stored_stays_ended(client, i
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn.get("last_inactive_subscription_id")) == (None, sid)
     assert _me(client, headers)["subscription"] is None
+
+
+def test_a_plan_that_ends_just_before_its_update_is_stored_takes_no_new_price(client, isolated_app_database, stripe, monkeypatch):  # noqa: F811
+    """The same ordering, with a late event that also carries another price. The event is left there: the steps
+    after the write are not run for a plan that has ended. Without that the price step gave the ended plan the new
+    tier and, because the account last let THIS plan go, wrote that tier's paid limits onto the account."""
+    from routes import subscriptions_webhook_handlers as handlers
+    db = isolated_app_database
+    barn_id, buyer, _headers, sid = _bought(client, db, stripe)
+    db.plans.update_one({"tier_code": "advanced_barn"},
+                        {"$set": {"tier_code": "advanced_barn", "active": True, "stripe_price_id_monthly": "price_switched",
+                                  "feature_limits": {"horses": 25}}}, upsert=True)
+    _goes(client, buyer, barn_id, sid, "unpaid")
+    free = db.barns.find_one({"id": barn_id})["subscription_entitlements"]
+    assert free not in ({"horses": 10}, {"horses": 25})
+    real = handlers._deleted_owner
+    ended = []
+
+    async def ends_meanwhile(*args, **kwargs):
+        if not ended:
+            ended.append(1)
+            db.subscriptions.update_one({"stripe_subscription_id": sid}, {"$set": {"status": "canceled"}})
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(handlers, "_deleted_owner", ends_meanwhile)
+    event = _subscription_event(UPDATED, buyer, barn_id, sid, status="active", created_ago=86400)
+    event["data"]["object"]["items"]["data"][0]["price"]["id"] = "price_switched"
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    assert ended == [1]
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid})
+    assert (row["status"], row["plan_tier_code"], row["entitlements_snapshot"]) == ("canceled", "starter_barn", {"horses": 10})
+    assert row["stripe_price_id"] == "price_starter"
+    barn = db.barns.find_one({"id": barn_id})
+    assert (barn["subscription_id"], barn.get("last_inactive_subscription_id")) == (None, sid)
+    assert barn["subscription_entitlements"] == free
