@@ -101,3 +101,53 @@ def test_a_missing_priority_matches_standard(client, isolated_app_database, dup_
     db.task_templates.insert_many([_tpl("kept", "h_main", priority="standard"), _tpl("dup", "h_dup", **extra)])
     assert _merged(client)["state"] == "completed"
     assert db.task_templates.find_one({"id": "dup"})["active"] is False
+
+
+# -- the materializer's insert gap -----------------------------------------------------------------------------------
+
+def _sweep(db):
+    """horse_merge_run.sweep on this test's database, as the app's loop calls it."""
+    import asyncio
+    import os
+
+    async def call():
+        from motor.motor_asyncio import AsyncIOMotorClient
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            from core import horse_merge_run
+            return await horse_merge_run.sweep(motor[db.name])
+        finally:
+            motor.close()
+    return asyncio.run(call())
+
+
+def test_an_occurrence_the_generator_adds_after_the_run_finished_is_ended_by_the_sweep(client, isolated_app_database):
+    """The materializer read the template before the merge paused it, and its insert landed after the run's last
+    pass: the sweep after the finish ends it with its template, journalled, so restore can reopen it."""
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    run = _merged(client)
+    assert run["state"] == "completed"
+    later = _soon(4)
+    db.tasks.insert_one(_task("i_late", "h_dup", later, template_id="dup", category="turnout",
+                              title="Turn out to the big field"))
+    _sweep(db)
+    late = db.tasks.find_one({"id": "i_late"})
+    assert (late["status"], late["cancel_reason"], late["duplicate_of"]) == ("cancelled", "merged_duplicate", "kept")
+    entry = next(e for e in db.horse_merge_move_items.find({"state": "ended", "collection": "tasks"}))
+    assert entry["template_id"] == "dup"
+    assert db.horse_merge_runs.find_one({"id": run["id"]})["ended"] == 2   # the template and the late occurrence
+    _sweep(db)   # a second sweep finds nothing more
+    assert db.horse_merge_move_items.count_documents({"state": "ended"}) == 2
+
+
+def test_the_sweep_leaves_a_touched_late_occurrence_for_the_move(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    assert _merged(client)["state"] == "completed"
+    db.tasks.insert_one(_task("i_late", "h_dup", _soon(4), template_id="dup", last_reassignment={"id": "re_3"}))
+    _sweep(db)
+    late = db.tasks.find_one({"id": "i_late"})
+    assert (late["status"], late["linked_horse_ids"]) == ("scheduled", ["h_main"])   # moved with the horse
