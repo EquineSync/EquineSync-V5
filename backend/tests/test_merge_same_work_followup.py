@@ -151,3 +151,52 @@ def test_the_sweep_leaves_a_touched_late_occurrence_for_the_move(client, isolate
     _sweep(db)
     late = db.tasks.find_one({"id": "i_late"})
     assert (late["status"], late["linked_horse_ids"]) == ("scheduled", ["h_main"])   # moved with the horse
+
+
+# -- an edit never switches an ended double back on ------------------------------------------------------------------
+
+
+def _pair_in_the_routes_tenant(db):
+    """The template route edits tenant "default" only (task_engine.update_template)."""
+    db.task_templates.insert_many([_tpl("kept", "h_main", tenant_id="default"), _tpl("dup", "h_dup", tenant_id="default")])
+
+
+def _edit(client, tid, **change):
+    from test_merge_same_work import _headers
+    body = {"category": "turnout_out", "title": "Turn out to the big field", "linked_horse_ids": ["h_dup"],
+            "rrule": "FREQ=DAILY", "dtstart": "2026-11-02T15:00:00+00:00", **change}
+    return client.patch(f"/api/task-templates/{tid}", json=body, headers=_headers())
+
+
+def test_an_edit_that_would_switch_an_ended_double_back_on_is_refused(client, isolated_app_database):
+    """TaskTemplateIn's active defaults to True, so any plain edit would restart the double the merge ended. Refused,
+    naming the kept template; restoring the merge is the way back (the lead's review of #1531, 17 Nov 2026)."""
+    db = isolated_app_database
+    _seed(db)
+    _pair_in_the_routes_tenant(db)
+    assert _merged(client)["state"] == "completed"
+    refused = _edit(client, "dup")
+    assert refused.status_code == 409, refused.text
+    detail = refused.json()["detail"]
+    assert (detail["code"], detail["duplicate_of"]) == ("template_ended_as_duplicate", "kept")
+    dup = db.task_templates.find_one({"id": "dup"})
+    assert (dup["active"], dup["duplicate_of"]) == (False, "kept")
+    assert db.tasks.count_documents({"template_id": "dup", "status": "scheduled"}) == 0
+
+
+def test_an_edit_that_keeps_an_ended_double_paused_is_allowed(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _pair_in_the_routes_tenant(db)
+    assert _merged(client)["state"] == "completed"
+    assert _edit(client, "dup", active=False, title="Old turnout").status_code == 200
+    dup = db.task_templates.find_one({"id": "dup"})
+    assert (dup["active"], dup["title"]) == (False, "Old turnout")
+
+
+def test_an_ordinary_paused_template_can_still_be_switched_back_on(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.task_templates.insert_one(_tpl("paused", "h_main", active=False, tenant_id="default"))
+    assert _edit(client, "paused", linked_horse_ids=["h_main"]).status_code == 200
+    assert db.task_templates.find_one({"id": "paused"})["active"] is True
