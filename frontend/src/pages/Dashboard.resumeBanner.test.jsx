@@ -10,12 +10,14 @@ jest.mock("../lib/api", () => {
   const actual = jest.requireActual("../lib/api");
   return { ...actual, api: { get: jest.fn(), post: jest.fn() } };
 });
+let mockNative = false;
+jest.mock("../lib/nativeShell", () => ({ ...jest.requireActual("../lib/nativeShell"), isNativeShell: () => mockNative }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", role: "barn_owner", barn_id: "barn-a" } }) }));
 
 const OWNER = { id: "u1", role: "barn_owner", barn_id: "barn-a", minor_status: "adult" };
 const view = (user = OWNER) => <MemoryRouter><SubscriptionResumeBanner user={user} /></MemoryRouter>;
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => { jest.clearAllMocks(); mockNative = false; });
 
 // A checkout that expired never became a membership, so its sentence does not call it one (lead, 17 Nov).
 test.each([["past_due", "Your membership is Payment past due."], ["canceled", "Your membership is Canceled."],
@@ -47,4 +49,17 @@ test("a plan in good standing shows no banner", async () => {
   await act(async () => { await api.get.mock.results[0].value; await new Promise((resolve) => setTimeout(resolve)); });
   expect(screen.queryByTestId("dashboard-resume-banner")).toBeNull();
   expect(container.textContent).not.toContain("membership is");
+});
+
+// Inside the app the Subscription page starts no Checkout, so the banner does not send people there for one.
+test("inside the app, an expired checkout's banner says what happened and opens the Subscription page", async () => {
+  mockNative = true;
+  api.get.mockResolvedValue({ data: { subscription: { plan_tier_code: "starter_barn", status: "incomplete_expired" } } });
+  render(view());
+  const banner = await screen.findByTestId("dashboard-resume-banner");
+  expect(banner).toHaveTextContent("Your checkout expired.");
+  expect(banner).toHaveTextContent("No plan started.");
+  expect(banner.textContent).not.toMatch(/start a new checkout|choose a plan|resume|membership/i);
+  expect(screen.getByTestId("dashboard-resume-cta")).toHaveTextContent("Open Subscription");
+  expect(screen.getByTestId("dashboard-resume-cta")).toHaveAttribute("href", "/billing/subscription");
 });
