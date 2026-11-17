@@ -19,16 +19,24 @@ const startOf = (lesson) => {
 };
 
 export default function LessonMove({ lesson, riderId, zone, requestConfig, onChanged }) {
-  const [times, setTimes] = useState(null); // null: closed; "loading"; "failed"; or the open times
+  const [times, setTimes] = useState(null); // null: closed; "loading"; "failed"; {refused: words}; or the open times
   const [chosen, setChosen] = useState(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
+  const [sent, setSent] = useState(false);
   const attempt = useRef(null);
   // Only the newest read may fill the picker, and none once it closes (CodeRabbit, 17 Nov): a late reply would reopen
   // it, or put an older list under the chosen index.
   const reads = useRef(0);
   const start = startOf(lesson);
   if (lesson.status !== "scheduled" || !start || start.getTime() <= Date.now()) return null;
+  // A move already waiting is named, not offered again (lead's reviewer, 17 Nov): the server keeps one per lesson.
+  if (lesson.move_waiting) {
+    const waiting = lesson.move_waiting;
+    return <p className="mt-3 text-sm" data-testid={`lesson-move-waiting-${lesson.id}`}>
+      A move to {barnTime(waiting.start_time, zone)} is waiting for {waiting.trainer_name || "your trainer"}. Your lesson stays booked
+      until they confirm it.</p>;
+  }
 
   const read = async () => {
     const mine = ++reads.current;
@@ -36,8 +44,11 @@ export default function LessonMove({ lesson, riderId, zone, requestConfig, onCha
     try {
       const { data } = await api.get(`/my-lessons/${lesson.id}/replacements`, requestConfig);
       if (mine === reads.current) setTimes(Array.isArray(data?.replacements) ? data.replacements : "failed");
-    } catch {
-      if (mine === reads.current) setTimes("failed");
+    } catch (error) {
+      if (mine !== reads.current) return;
+      const detail = error?.response?.status < 500 ? error.response.data?.detail : null;
+      // A refusal says why (this lesson can't move now); trying again wouldn't change that (lead's reviewer, 17 Nov).
+      setTimes(detail ? { refused: detail.message || (typeof detail === "string" ? detail : "This lesson can't be moved now.") } : "failed");
     }
   };
 
@@ -49,6 +60,7 @@ export default function LessonMove({ lesson, riderId, zone, requestConfig, onCha
       await api.post("/my-lessons/booking-requests", {
         request_id: attempt.current, kind: "reschedule", lesson_id: lesson.id, opening_id: time.opening_id, date: time.date, rider_id: riderId,
       }, requestConfig);
+      setSent(true);  // said at once; the page then reads the lessons again and shows the waiting move
       onChanged();
     } catch (error) {
       if (error?.response && error.response.status < 500) { // a refusal: this attempt is over, and a new try is a new request
@@ -69,13 +81,18 @@ export default function LessonMove({ lesson, riderId, zone, requestConfig, onCha
     setTimes(null); setChosen(null); setProblem("");
   };
 
+  if (sent) return <p className="mt-3 text-sm" role="status">Sent to your trainer. Your lesson stays booked until they confirm the new time.</p>;
   if (times === null) return <button type="button" className="btn-secondary mt-3 ml-2" onClick={read}>Ask to move it</button>;
+  // A time from an opening of another length changes the lesson's length: said beside it (lead's reviewer, 17 Nov).
+  const length = (time) => `${time.duration_min} minutes${lesson.duration_min && time.duration_min !== lesson.duration_min
+    ? ` (your lesson is ${lesson.duration_min} now)` : ""}`;
   return <div className="mt-3" role="group" aria-label="Ask to move this lesson">
     <p>Your lesson stays booked until your trainer confirms the new time. If they decline, it stays as it is.</p>
     <p>Asking to move isn't a cancellation, so it's never a late cancel.</p>
     <p className="text-sm text-equine-inkMuted">This moves this lesson only.</p>
     {times === "loading" ? <p role="status">Loading your trainer's open times…</p>
       : times === "failed" ? <p role="alert">Open times couldn't be loaded. <button type="button" className="underline" onClick={read}>Try again</button></p>
+        : times.refused ? <p role="alert">{times.refused}</p>
         : times.length === 0 ? <p>Your trainer has no open times for this rider coming up. Ask your trainer about another time.</p>
           : <fieldset className="mt-2 border-0 p-0" disabled={busy}>
             <legend className="font-medium">Choose a new time</legend>
@@ -86,7 +103,7 @@ export default function LessonMove({ lesson, riderId, zone, requestConfig, onCha
                 if (index !== chosen) attempt.current = null;
                 setChosen(index);
               }} />
-              <span>{barnTime(time.start_time, zone)} · {time.duration_min} minutes{time.trainer_name ? ` with ${time.trainer_name}` : ""}</span>
+              <span>{barnTime(time.start_time, zone)} · {length(time)}{time.trainer_name ? ` with ${time.trainer_name}` : ""}</span>
             </label>)}
           </fieldset>}
     {problem && <p role="alert">{problem}</p>}

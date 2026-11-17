@@ -200,6 +200,19 @@ test("a move request reads as a move from the lesson's time, which stays booked 
   expect(screen.getByTestId("lesson-request-q1")).not.toHaveTextContent("It stays booked until your trainer confirms.");
 });
 
+test.each([
+  ["cancelled", "Your lesson was cancelled, so this move won't go ahead."],
+  ["moved", "Your lesson's time changed since you asked, so this move won't go ahead as it is."],
+  ["completed", "Your lesson's time changed since you asked, so this move won't go ahead as it is."],
+])("a waiting move whose lesson is now %s doesn't say it stays booked (lead's reviewer, 17 Nov)", async (state, words) => {
+  requests = [{ ...pending, kind: "reschedule", outside_limits: false, move_lesson_id: "l1", lesson_start_time: "2026-11-08T15:00:00",
+                moving_from: "2026-11-08T15:00:00-07:00", lesson_state: state }];
+  await openPanel();
+  const row = screen.getByTestId("lesson-request-q1");
+  expect(row).toHaveTextContent(words);
+  expect(row).not.toHaveTextContent("It stays booked until your trainer confirms.");
+});
+
 test("an approved request says approved, and leaves the booking to the schedule", async () => {
   requests = [{ ...pending, status: "approved", outside_limits: false }];
   await openPanel();

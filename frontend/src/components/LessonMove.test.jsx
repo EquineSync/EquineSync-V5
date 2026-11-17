@@ -142,6 +142,45 @@ test("a reply that arrives after the picker closes, or after a newer read, is se
   expect(screen.getAllByRole("radio")).toHaveLength(1);  // the newer list stands
 });
 
+// Screen-truth follow-up (lead's reviewer, 17 Nov).
+test("a lesson with a move waiting says so instead of offering another", () => {
+  render(<LessonMove lesson={lesson(72, { move_waiting: { request_id: "q1", start_time: "2026-11-20T10:00:00-07:00", trainer_name: "Kim" } })}
+    riderId="r1" zone="America/Denver" requestConfig={config} onChanged={jest.fn()} />);
+  expect(screen.queryByRole("button", { name: "Ask to move it" })).toBeNull();
+  const said = screen.getByTestId("lesson-move-waiting-lesson-1");
+  expect(said).toHaveTextContent("A move to");
+  expect(said).toHaveTextContent("Nov 20");
+  expect(said).toHaveTextContent("is waiting for Kim. Your lesson stays booked until they confirm it.");
+});
+
+test("sending says it went, before the page reads the lessons again", async () => {
+  let finish;
+  api.post.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  const onChanged = show();
+  await open();
+  await screen.findAllByRole("radio");
+  await choose(0);
+  await send();
+  await act(async () => { finish({ data: { id: "req-1", status: "pending" } }); });
+  expect(screen.getByRole("status")).toHaveTextContent("Sent to your trainer. Your lesson stays booked until they confirm the new time.");
+  expect(onChanged).toHaveBeenCalled();
+});
+
+test("a refusal to list open times says why, and offers no retry that can't succeed", async () => {
+  api.get.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "lesson_started", message: "This lesson has already started, so ask your trainer about it." } } } });
+  show();
+  await open();
+  expect(await screen.findByRole("alert")).toHaveTextContent("This lesson has already started, so ask your trainer about it.");
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+});
+
+test("a time that changes the lesson's length says so", async () => {
+  render(<LessonMove lesson={lesson(72, { duration_min: 60 })} riderId="r1" zone="America/Denver" requestConfig={config} onChanged={jest.fn()} />);
+  await open();
+  const [first] = await screen.findAllByRole("radio");
+  expect(first.closest("label")).toHaveTextContent("45 minutes (your lesson is 60 now)");
+});
+
 test("open times that can't be read say so, and can be read again", async () => {
   api.get.mockRejectedValueOnce(new Error("network"));
   show();

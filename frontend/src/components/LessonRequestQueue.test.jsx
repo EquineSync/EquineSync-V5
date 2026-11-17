@@ -207,6 +207,35 @@ test("a move request names the lesson's time it moves from, and approving moves 
   expect(await screen.findByRole("status")).toHaveTextContent("Moved. The lesson is at the new time.");
 });
 
+// Screen-truth follow-up (lead's reviewer, 17 Nov).
+test("a move says when it changes the lesson's length", async () => {
+  waiting = [{ ...row, kind: "reschedule", move_lesson_id: "l1", moving_from: "2026-11-08T15:00:00-07:00", duration_min: 45,
+               lesson_duration_min: 60, lesson_state: "scheduled" }];
+  await showQueue();
+  expect(await screen.findByTestId("lesson-request-q1")).toHaveTextContent("The lesson becomes 45 minutes (it's 60 now).");
+});
+
+test.each([["cancelled", "This lesson was cancelled since the request."], ["moved", "This lesson changed since the request."]])(
+  "a move whose lesson is now %s asks for a decline and offers no approval", async (state, words) => {
+    waiting = [{ ...row, kind: "reschedule", move_lesson_id: "l1", moving_from: "2026-11-08T15:00:00-07:00", lesson_state: state }];
+    await showQueue();
+    const item = await screen.findByTestId("lesson-request-q1");
+    expect(item).toHaveTextContent(`${words} Decline it with a reason.`);
+    expect(within(item).queryByRole("button", { name: "Approve the move" })).toBeNull();
+    expect(within(item).getByRole("button", { name: "Decline" })).toBeInTheDocument();
+  });
+
+test("a move approved with times that couldn't be checked says so", async () => {
+  waiting = [{ ...row, kind: "reschedule", move_lesson_id: "l1", moving_from: "2026-11-08T15:00:00-07:00", lesson_state: "scheduled" }];
+  api.post.mockResolvedValue({ data: { status: "approved", conflict_warnings: ["participant_availability_unknown"] } });
+  await showQueue();
+  const item = await screen.findByTestId("lesson-request-q1");
+  waiting = [];
+  await userEvent.click(within(item).getByRole("button", { name: "Approve the move" }));
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "Moved. The lesson is at the new time. Some bookings at that time couldn't be checked, so look at the schedule.");
+});
+
 test("the time names its zone, wherever the screen is", async () => {
   await showQueue();
   const item = await screen.findByTestId("lesson-request-q1");
