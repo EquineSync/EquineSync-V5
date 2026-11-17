@@ -242,3 +242,33 @@ def test_a_commit_that_fails_after_the_writes_leaves_no_row(client, isolated_app
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "horse_transfer_retry", refused.text
     assert db.horses.find_one({"id": "h_comet"}, {"_id": 0})["owner_id"] == OWNER
     assert db.horse_transfers.count_documents({"horse_id": "h_comet"}) == 0
+
+
+def test_a_later_transfer_landing_before_the_list_pull_keeps_its_fence(client, isolated_app_database, monkeypatch):
+    """CodeRabbit on #1560, the lead 17 Nov (live path): after the guarded commit, the new owner comes off the horse's
+    removed list in a separate write. A later transfer landing in between, whose owner removed that person, keeps its
+    fence: the pull matches this transfer as the horse's latest, in the same write."""
+    db = isolated_app_database
+    _world(db)
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"removed_custodian_user_ids": ["rec_new"]}})
+    from core import leasee_grants
+    real, raced = leasee_grants.people_behind, []
+
+    async def lookup(mdb, ids):
+        if list(ids) == ["rec_new"] and not raced:   # inside take_off_the_list, after this transfer committed
+            raced.append(True)
+            db.horses.update_one({"id": "h_comet"}, {"$set": {"ownership_transfer_last_id": "later_transfer"}})
+        return await real(mdb, ids)
+
+    monkeypatch.setattr(leasee_grants, "people_behind", lookup)
+    done = _transfer(client)
+    assert done.status_code == 200, done.text
+    assert raced and "rec_new" in db.horses.find_one({"id": "h_comet"}, {"_id": 0})["removed_custodian_user_ids"]
+
+
+def test_with_no_race_the_new_owner_comes_off_the_list(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"removed_custodian_user_ids": ["rec_new"]}})
+    assert _transfer(client).status_code == 200
+    assert "rec_new" not in (db.horses.find_one({"id": "h_comet"}, {"_id": 0}).get("removed_custodian_user_ids") or [])
