@@ -807,13 +807,15 @@ def test_a_delayed_event_never_rewrites_a_plan_stored_as_expired(client, isolate
     assert stripe.cancels == []
 
 
-def test_a_keep_interrupted_before_the_barn_is_pointed_is_finished_by_the_retry(
-        client, isolated_app_database, stripe, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("fails_at", ["the pointer question", "the audit row"])
+def test_a_keep_interrupted_part_way_is_finished_by_the_retry(
+        client, isolated_app_database, stripe, monkeypatch, fails_at):  # noqa: F811
     """A plan kept after an unconfirmed cancel is completed, the barn is pointed at it, and the keep is audited. The
     "cancel failed" mark on its row is what sends a retried event back to do that. It was cleared FIRST, so a failure
     after it left the plan billing, the barn pointed at nothing and no audit row, and the retry found a whole,
     unmarked row and did none of it (on a subscription.updated event nothing else points a barn). The mark is
-    cleared last."""
+    cleared last: after the pointing, and after the audit row too."""
+    from core import audit
     from routes import subscriptions_webhook_handlers as handlers
     db = isolated_app_database
     _plan(db)
@@ -826,14 +828,17 @@ def test_a_keep_interrupted_before_the_barn_is_pointed_is_finished_by_the_retry(
     assert client.post(WEBHOOK, json=event).status_code == 502
     assert db.subscriptions.find_one({"stripe_subscription_id": sid})["owner_deleted_cancel_failed_at"]
     db.barns.update_one({"id": barn_id}, {"$set": {"name": "Late Barn", "stripe_customer_id": "cus_barn"}}, upsert=True)
-    real = handlers._kept_plan_takes_pointer
+    module, name = (handlers, "_kept_plan_takes_pointer") if fails_at == "the pointer question" else (audit, "record")
+    real = getattr(module, name)
 
     async def fails_once(*args, **kwargs):
-        monkeypatch.setattr(handlers, "_kept_plan_takes_pointer", real)
+        monkeypatch.setattr(module, name, real)
         raise RuntimeError("the database blinked")
-    monkeypatch.setattr(handlers, "_kept_plan_takes_pointer", fails_once)
-    assert client.post(WEBHOOK, json=event).status_code >= 500           # kept, then failed before the barn was pointed
-    assert db.barns.find_one({"id": barn_id}).get("subscription_id") != sid
+    monkeypatch.setattr(module, name, fails_once)
+    assert client.post(WEBHOOK, json=event).status_code >= 500           # kept, then failed part way
+    pointed = db.barns.find_one({"id": barn_id}).get("subscription_id") == sid
+    assert pointed is (fails_at == "the audit row")                      # the barn is pointed before the audit row
+    assert db.audit_log.count_documents({"action": KEPT, "resource_id": sid}) == 0
     assert client.post(WEBHOOK, json=event).status_code == 200           # Stripe's redelivery
     barn = db.barns.find_one({"id": barn_id})
     assert (barn.get("subscription_id"), barn.get("subscription_entitlements")) == (sid, {"horses": 10})
@@ -1002,3 +1007,39 @@ def test_a_living_buyers_plan_never_takes_a_free_pointer_at_its_update(client, i
     assert client.post(WEBHOOK, json=update).status_code == 200
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn["subscription_entitlements"]) == (None, {"horses": 1})
+
+
+def test_a_kept_row_with_no_limits_stored_takes_the_pointer_at_a_replay_and_writes_none(
+        client, isolated_app_database, stripe):  # noqa: F811
+    """Every kept row the handlers write carries its limits. One that does not (an older shape, or a hand edit) still
+    takes the pointer at a Checkout replay; the barn's limits are left as they are, and the event is answered."""
+    db = isolated_app_database
+    _plan(db)
+    barn_id = _barn(db)
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    sid = _stored_barn_plan(db, barn_id, buyer)                         # no entitlements_snapshot on this row
+    stripe.subs[sid] = {"id": sid, "customer": "cus_barn", "status": "active",
+                        "items": {"data": [{"price": {"id": "price_starter", "unit_amount": 6999}}]}}
+    db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": None, "subscription_entitlements": {"horses": 1}}})
+    _delete(db, buyer)
+    assert client.post(WEBHOOK, json=_paid_checkout(buyer, barn_id, sid)).status_code == 200
+    barn = db.barns.find_one({"id": barn_id})
+    assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, {"horses": 1})
+
+
+def test_a_kept_row_with_no_limits_stored_takes_a_free_pointer_at_its_update_and_writes_none(
+        client, isolated_app_database, stripe):  # noqa: F811
+    """The same row at its own update: the pointer, and the barn's limits left as they are."""
+    db = isolated_app_database
+    _plan(db)
+    barn_id = _barn(db)
+    buyer, _ = _member(db, barn_id, "barn_manager")
+    sid = _stored_barn_plan(db, barn_id, buyer)                         # no entitlements_snapshot on this row
+    stripe.subs[sid] = {"id": sid, "customer": "cus_barn", "status": "active",
+                        "items": {"data": [{"price": {"id": "price_starter", "unit_amount": 6999}}]}}
+    db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": None, "subscription_entitlements": {"horses": 1}}})
+    _delete(db, buyer)
+    update = _subscription_event("customer.subscription.updated", buyer, barn_id, sid, created_ago=86400)
+    assert client.post(WEBHOOK, json=update).status_code == 200
+    barn = db.barns.find_one({"id": barn_id})
+    assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, {"horses": 1})

@@ -893,6 +893,41 @@ async def _kept_plan_takes_pointer(db, owner: Optional[dict], barn_id: Optional[
     return bool(await _deleted_owner(db, current.get("owner_user_id")))
 
 
+# A kept plan the barn is being billed for and may use: in force by a status Stripe reported.
+_PAYING = _IN_FORCE - {""}
+
+
+async def _kept_plan_takes_a_free_pointer(db, owner: Optional[dict], stripe_subscription_id: Optional[str]) -> bool:
+    """Lead's ruling, 17 Nov 2026 (money review of 621ae2d0). A kept plan that was rightly denied its barn's pointer
+    (a living buyer's plan held it, or a store plan) was never given it afterwards: when that plan ended the barn
+    dropped to the free limits with no pointer, the departed buyer's card went on being billed, the barn read as
+    unpaid, and its managers could not buy (a plan was in force on the account). A renewal never points a barn.
+
+    So at the kept plan's own ``customer.subscription.updated`` event, which Stripe sends at each renewal, the
+    barn is pointed at it, with its limits, when: the plan is a barn's kept plan (``_stored_on_a_barn``), it is
+    paying (``_PAYING``), the barn does not point at it already, and the pointer rule allows
+    (``_kept_plan_takes_pointer``: never from a living buyer's plan in force, never from a store plan in force).
+    Returns whether the barn was pointed. Nothing here is asked for a living buyer (``owner`` is None)."""
+    if not owner:
+        return False
+    row = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0})
+    if not row or (row.get("status") or "").strip().lower() not in _PAYING:
+        return False
+    if not await _stored_on_a_barn(db, owner, stripe_subscription_id, row):
+        return False
+    barn = await db.barns.find_one({"id": row["barn_id"]}, {"_id": 0, "subscription_id": 1}) or {}
+    if barn.get("subscription_id") == stripe_subscription_id:
+        return False
+    if not await _kept_plan_takes_pointer(db, owner, row["barn_id"], stripe_subscription_id):
+        return False
+    limits = ({"subscription_entitlements": row["entitlements_snapshot"]}
+              if row.get("entitlements_snapshot") is not None else {})
+    await db.barns.update_one(
+        {"id": row["barn_id"]},
+        {"$set": {"subscription_id": stripe_subscription_id, "subscription_updated_at": _now_iso(), **limits}})
+    return True
+
+
 async def _keeps_barn_plan(db, owner: dict, barn_id: Optional[str],
                            stripe_subscription_id: Optional[str] = None,
                            plan_tier_code: Optional[str] = None,
@@ -1514,6 +1549,10 @@ async def _h_subscription_updated(db, event):
         {"stripe_subscription_id": stripe_subscription_id}, {"$set": set_doc},
     )
     summary_parts = ["subscription_updated", stripe_subscription_id]
+    # A kept plan that was denied its barn's pointer takes it here once the rule allows. Before the entitlement
+    # refresh and the account sync below: both follow the pointer.
+    if await _kept_plan_takes_a_free_pointer(db, owner, stripe_subscription_id):
+        summary_parts.append("kept_plan_pointed")
     # Entitlements refresh on price change.
     if local and new_price_id and new_price_id != local.get("stripe_price_id"):
         # Resolve the new tier code from the plan whose monthly OR annual price matches.
