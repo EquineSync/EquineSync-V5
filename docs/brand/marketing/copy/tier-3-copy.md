@@ -1,4 +1,7 @@
-# Tier 3 marketing copy (draft for the lead's read)
+# Tier 3 marketing copy
+
+Approved by the lead, 17 Nov 2026, with one edit (applied below): a sale passes on the horse's
+care history, not every note about it (FF-31-R009).
 
 Every word that tier 3's pieces will carry:
 - the show and trade-fair stand;
@@ -36,7 +39,7 @@ Web address: **www.equine-sync.com**. Tagline: **Every Horse. Every Task. In Syn
 - **Three lines:**
   - One shared record for owners, barns, trainers, vets and farriers
   - Works in the barn aisle, even with no signal
-  - The horse's history goes with it when it moves barns or changes hands
+  - The horse's care history goes with it when it moves barns or changes hands
 - **At the foot:** the stacked lockup, www.equine-sync.com and `[QR code: address to come]`
 - Small print: Proof before order.
 
@@ -71,7 +74,7 @@ Web address: **www.equine-sync.com**. Tagline: **Every Horse. Every Task. In Syn
 - **Three lines:**
   - Owner updates drawn from the same entry the barn recorded
   - Works in the barn aisle, even with no signal
-  - The horse's history goes with it when it moves barns or changes hands
+  - The horse's care history goes with it when it moves barns or changes hands
 - **Call to action:** See it at www.equine-sync.com
 - **Footer:** the horizontal lockup, the tagline and `[QR code: address to come]`
 
