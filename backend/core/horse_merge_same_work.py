@@ -35,9 +35,9 @@ _COMMON = ("_id", "id", "barn_id", "category", "title", "linked_horse_ids", CARE
 READS: Dict[str, Tuple[str, ...]] = {
     "task_templates": (*_COMMON, "feed_horse_id", "active", "rrule", "dtstart", "window_minutes_before",
                        "window_minutes_after", "default_assignee_user_id", "default_assignee_role", "description",
-                       "payload_defaults"),
+                       "payload_defaults", "priority", "linked_location_id"),
     "tasks": (*_COMMON, "template_id", "status", "scheduled_at", "window_start", "window_end", "assignee_user_id",
-              "assignee_role", "notes", "payload"),
+              "assignee_role", "notes", "payload", "priority", "linked_location_id"),
 }
 
 
@@ -121,9 +121,16 @@ def _same_key(collection: str, row: Dict[str, Any], zone: Any) -> Tuple[Any, ...
         notes = None if _is_feed(row, "payload_defaults") else row.get("description")
         return (row.get("rrule"), clock_time(row, zone), start_phase(row, zone), row.get("window_minutes_before"), row.get("window_minutes_after"),
                 row.get("default_assignee_user_id"), row.get("default_assignee_role"), notes,
-                _payload(row, "payload_defaults"))
+                _payload(row, "payload_defaults"), *_where_and_how_urgent(row))
     return (_parse(row.get("window_start")), _parse(row.get("window_end")), row.get("assignee_user_id"),
-            row.get("assignee_role"), row.get("notes"), _payload(row, "payload"))
+            row.get("assignee_role"), row.get("notes"), _payload(row, "payload"), *_where_and_how_urgent(row))
+
+
+def _where_and_how_urgent(row: Dict[str, Any]) -> Tuple[Any, Any]:
+    """The place and the priority, which the materializer copies into every task (task_engine._build_task_doc): a
+    critical one bypasses quiet hours, so two that differ here are different work (the lead's review of #1531). A
+    missing priority is the engine's own default."""
+    return (row.get("priority") or "standard", row.get("linked_location_id"))
 
 
 def classify(collection: str, dup: Dict[str, Any], kept: Dict[str, Any], *, zone: Any, barn_id: str, source: str,
