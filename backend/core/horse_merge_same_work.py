@@ -37,7 +37,9 @@ READS: Dict[str, Tuple[str, ...]] = {
                        "window_minutes_after", "default_assignee_user_id", "default_assignee_role", "description",
                        "payload_defaults", "priority", "linked_location_id"),
     "tasks": (*_COMMON, "template_id", "status", "scheduled_at", "window_start", "window_end", "assignee_user_id",
-              "assignee_role", "notes", "payload", "priority", "linked_location_id"),
+              "assignee_role", "notes", "payload", "priority", "linked_location_id",
+              # whether a person touched it, and its place in its series (care_recurrence.EXCEPTION_FIELD, KEY_FIELD)
+              "occurrence_exception", "last_reassignment", "occurrence_key"),
 }
 
 
@@ -194,14 +196,53 @@ async def kept_work(db, collection: str, target: str, session=None, not_ids: Opt
     return await db[collection].find(query, projection(collection), session=session).to_list(5000)
 
 
+# An occurrence a person touched: moved on its own (FF-21-R002) or reassigned (FF-21-R003). A template edit keeps them
+# (task_engine.update_template, care_recurrence.replaceable_filter, care_task_reassignment), so a merge never ends one
+# with its template: it moves with the horse and the preview lists it (the lead's review of #1531, 17 Nov 2026).
+REASSIGNED_FIELD = "last_reassignment"
+
+
+def _exception_field() -> str:
+    from core import care_recurrence
+    return care_recurrence.EXCEPTION_FIELD
+
+
+def untouched_filter() -> Dict[str, Any]:
+    return {_exception_field(): {"$ne": True}, REASSIGNED_FIELD: {"$exists": False}}
+
+
+def touched(row: Dict[str, Any]) -> bool:
+    return row.get(_exception_field()) is True or REASSIGNED_FIELD in row
+
+
+def touched_projection() -> Dict[str, int]:
+    return {_exception_field(): 1, REASSIGNED_FIELD: 1}
+
+
+def slot_of(row: Dict[str, Any]) -> Any:
+    """The occurrence's place in its series: where the series put it (occurrence_key), else when it is."""
+    from core import care_recurrence
+    return row.get(care_recurrence.KEY_FIELD) or row.get("scheduled_at")
+
+
 async def future_instances(db, template: Dict[str, Any], now: datetime, session=None) -> List[Dict[str, Any]]:
-    """A template's open future instances: scheduled, after now. Never a started, finished or skipped one. The future
-    is in the query (task_engine.iso stores UTC ISO), so the caller's INSTANCES_MAX check counts only these."""
+    """A template's open, untouched future instances: scheduled, after now, never moved or reassigned by a person.
+    Never a started, finished or skipped one. The future is in the query (task_engine.iso stores UTC ISO), so the
+    caller's INSTANCES_MAX check counts only these."""
     after = now.astimezone(timezone.utc).isoformat()
     rows = await db.tasks.find({"barn_id": template.get("barn_id"), "template_id": template.get("id"), "status": "scheduled",
-                                "scheduled_at": {"$gt": after}},
+                                "scheduled_at": {"$gt": after}, **untouched_filter()},
                                {"_id": 1, "id": 1, "status": 1, "scheduled_at": 1}, session=session).to_list(INSTANCES_MAX + 1)
     return [row for row in rows if (_parse(row.get("scheduled_at")) or now) > now]
+
+
+async def touched_instances(db, template: Dict[str, Any], session=None) -> List[Dict[str, Any]]:
+    """A template's open occurrences a person touched, past or future: these move with the horse. Not by time, so the
+    preview's version doesn't change as time passes."""
+    return await db.tasks.find({"barn_id": template.get("barn_id"), "template_id": template.get("id"), "status": "scheduled",
+                                "$or": [{_exception_field(): True}, {REASSIGNED_FIELD: {"$exists": True}}]},
+                               {"_id": 0, "id": 1, "title": 1, "scheduled_at": 1, "linked_horse_ids": 1},
+                               session=session).to_list(INSTANCES_MAX)
 
 
 def ending_changes(collection: str, row: Dict[str, Any], kept_id: Any) -> List[Dict[str, Any]]:
@@ -245,6 +286,10 @@ async def preview(db, *, barn_id: str, source: str, target: str, user: Optional[
                 item["at"] = dup.get("scheduled_at")
             if verdict == "same":   # no count of its instances: the version must not change as time passes
                 will_end.append(item)
+                if collection == "task_templates":   # a touched occurrence moves with the horse instead: check it
+                    for task in await touched_instances(db, dup):
+                        check.append({"kind": "task", "at": task.get("scheduled_at"), "why": "touched",
+                                      "title": task.get("title") if _visible(user, fenced, task, kept) else None})
             else:
                 check.append({**item, "why": verdict})
     order = lambda item: (item["kind"], str(item.get("time") or item.get("at") or ""), str(item.get("title") or ""))  # noqa: E731

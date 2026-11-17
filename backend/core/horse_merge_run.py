@@ -329,12 +329,24 @@ async def _end_if_doubled(db, run: Dict[str, Any], collection: str, row: Dict[st
     if collection == "task_templates" and row.get("active") is False:
         return False   # a paused template does no work, so there is nothing to double
     if collection == "tasks" and row.get("template_id") in (ended_templates or {}):
-        # Made for a template this merge ended, after it ended (the generator read it before the pause): it ends with
-        # its template if still open and ahead; a started or past one moves as today (CodeRabbit on #1531).
-        now = _now()
-        if row.get("status") != "scheduled" or (same_work._parse(row.get("scheduled_at")) or now) <= now:
+        # An occurrence of a template this merge ended. One a person touched (moved on its own, reassigned) moves with
+        # the horse, as a template edit keeps it; a started or finished one moves as today (the lead, 17 Nov 2026).
+        if same_work.touched(row) or row.get("status") != "scheduled":
             return False
+        now = _now()
         kept_id = ended_templates[row.get("template_id")]
+        if (same_work._parse(row.get("scheduled_at")) or now) <= now:
+            # Due or overdue: a double only where the kept template has this slot too, in any state but cancelled
+            # (one done there was still this work). Without it, this is open work the kept horse lacks: it moves.
+            from core import care_recurrence
+            slot = same_work.slot_of(row)
+            pair = await db.tasks.find_one(
+                {"barn_id": run["barn_id"], "template_id": kept_id, "status": {"$ne": "cancelled"},
+                 "$or": [{"scheduled_at": slot}, {care_recurrence.KEY_FIELD: slot}]}, {"_id": 1}, session=session)
+            if not pair:
+                return False
+        # Otherwise, ahead: made after its template ended (the generator read it before the pause), it ends with it
+        # (CodeRabbit on #1531).
         # The kept template must still run, written as read so a pause meanwhile conflicts (as the template's own
         # ending writes it): one paused since leaves this task where it is, for a person (CodeRabbit on #1531).
         held = await db.task_templates.update_one(
