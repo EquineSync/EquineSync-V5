@@ -928,8 +928,9 @@ async def _after_finish(db) -> int:
         ended = await _ended_templates(db, run)
         if not ended:
             continue
+        # Open, scheduled or already started (a started one moves as open work; a finished one stays as evidence).
         query = {**preview.names_the_horse(fields, run["source_horse_id"]), "barn_id": run["barn_id"],
-                 "template_id": {"$in": list(ended)}, "status": "scheduled"}
+                 "template_id": {"$in": list(ended)}, "status": {"$in": list(same_work.OPEN_TASK)}}
         skip = [*await _left_ids(db, run, "tasks"), *await _ended_ids(db, run, "tasks")]
         if skip:
             query["_id"] = {"$nin": skip}
@@ -941,10 +942,14 @@ async def _after_finish(db) -> int:
                     caught += 1
             except Exception:  # noqa: BLE001 - the next sweep tries again
                 logger.exception("horse merge run %s: a late occurrence could not be settled", run["id"])
-        if rows:
-            counts = {state: await db[ITEMS].count_documents({"merge_id": run["merge_id"], "state": state})
-                      for state in ("moved", "left", "ended")}
-            await db[COLLECTION].update_one({"id": run["id"]}, {"$set": counts})
+        # Taken again every time, not only when rows were settled now: a count write that failed after its row
+        # committed is put right on the next sweep. The state follows _finish's rule.
+        counts = {state: await db[ITEMS].count_documents({"merge_id": run["merge_id"], "state": state})
+                  for state in ("moved", "left", "ended")}
+        state = ITEMS_LEFT if counts["left"] else COMPLETED
+        if any(run.get(k) != v for k, v in counts.items()) or run.get("state") != state:
+            await db[COLLECTION].update_one({"id": run["id"], "state": {"$in": [COMPLETED, ITEMS_LEFT]}},
+                                            {"$set": {**counts, "state": state}})
     return caught
 
 
