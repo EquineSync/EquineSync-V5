@@ -289,3 +289,66 @@ def test_a_dated_stamp_with_no_transfer_id_carries_both_fields():
     kept = {"ownership_transfer_last_id": "t_old", "ownership_transfer_last_at": "2026-09-01T00:00:00+00:00"}
     merged = {"ownership_transfer_last_at": SALE_AT}
     assert stamp_to_carry(kept, merged) == {"ownership_transfer_last_id": None, "ownership_transfer_last_at": SALE_AT}
+
+
+# -- CodeRabbit on #1567 ---------------------------------------------------------------------------------------------
+
+def test_the_sweep_moves_a_late_occurrence_someone_already_started(client, isolated_app_database):
+    """Started before the sweep came round: open work, never ended, and it must not stay on the merged profile."""
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    assert _merged(client)["state"] == "completed"
+    db.tasks.insert_one(_task("i_started", "h_dup", _soon(1), template_id="dup", status="in_progress"))
+    _sweep(db)
+    started = db.tasks.find_one({"id": "i_started"})
+    assert (started["status"], started["linked_horse_ids"]) == ("in_progress", ["h_main"])
+
+
+def test_the_sweep_takes_the_counts_again_even_with_nothing_left_to_settle(client, isolated_app_database):
+    """A late row settled, then the count write failed: the next sweep has no rows, and still puts the counts right."""
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    run = _merged(client)
+    db.tasks.insert_one(_task("i_late", "h_dup", _soon(4), template_id="dup"))
+    _sweep(db)
+    db.horse_merge_runs.update_one({"id": run["id"]}, {"$set": {"ended": 0}})   # as if the count write had failed
+    _sweep(db)
+    assert db.horse_merge_runs.find_one({"id": run["id"]})["ended"] == 2
+
+
+def test_a_late_occurrence_left_for_a_person_marks_the_run_as_having_items_left(client, isolated_app_database):
+    """The kept template was paused before the sweep: the late occurrence is left, and the run says so, as _finish does."""
+    db = isolated_app_database
+    _seed(db)
+    _pair(db)
+    run = _merged(client)
+    assert run["state"] == "completed"
+    db.task_templates.update_one({"id": "kept"}, {"$set": {"active": False}})
+    db.tasks.insert_one(_task("i_late", "h_dup", _soon(4), template_id="dup"))
+    _sweep(db)
+    after = db.horse_merge_runs.find_one({"id": run["id"]})
+    assert (after["state"], after["left"]) == ("completed_with_items_left", 1)
+
+
+def test_an_edit_racing_the_merge_never_switches_the_double_back_on(client, isolated_app_database, monkeypatch):
+    """The edit read the template before the merge paused it: the write itself holds the condition, so the merge's
+    pause stands and the edit is refused the same way."""
+    db = isolated_app_database
+    _seed(db)
+    _pair_in_the_routes_tenant(db)
+    from core import care_rehab_limits
+    real, raced = care_rehab_limits.check_authored_limits, []
+
+    def merge_lands(*args, **kwargs):   # between the edit's read and its write
+        if not raced:
+            raced.append(True)
+            db.task_templates.update_one({"id": "dup"}, {"$set": {"active": False, "duplicate_of": "kept"}})
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(care_rehab_limits, "check_authored_limits", merge_lands)
+    refused = _edit(client, "dup")
+    assert raced and refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "template_ended_as_duplicate"
+    assert db.task_templates.find_one({"id": "dup"})["active"] is False
