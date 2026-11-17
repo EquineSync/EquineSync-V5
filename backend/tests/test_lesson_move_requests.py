@@ -373,20 +373,23 @@ def test_code_from_before_a2a_can_still_build_its_index_after_two_moves_in_a_bar
 
 @pytest.mark.parametrize("passes,expect", [("new_time", "time_passed"), ("lesson", "lesson_started")])
 def test_a_time_that_passes_while_the_move_is_written_refuses_it(client, db, opening, monkeypatch, passes, expect):
-    """CodeRabbit, 17 Nov: the clock is read again inside the move's transaction, so a start that passes between the
-    checks and the write leaves the lesson unmoved: the new time, or the lesson's own (here 09:00, before the 10:00
-    time it moves to, so the clock can stand between them)."""
+    """CodeRabbit, 17 Nov: the clock is read again inside the move's transaction, after its last await (the lookup of
+    the lesson's own start on the barn's clock), so a start that passes before then, even during that lookup, leaves
+    the lesson unmoved: the new time, or the lesson's own (here 09:00, before the 10:00 time it moves to, so the clock
+    can stand between them). The clock moves on during the lookup itself, so a read taken before it would miss it."""
     from core import lesson_move_requests as moves
     before = lesson(db, start=at(DAY3, "09:00"))
     req = ok(ask_move(client, opening))
-    real = moves._now
-    calls = {"n": 0}
-    inside = real() + timedelta(days=10) if passes == "new_time" else datetime.fromisoformat(at(DAY3, "09:01"))
+    real_now, real_begins = moves._now, moves._lesson_begins
+    late = {"at": None}
+    inside = real_now() + timedelta(days=10) if passes == "new_time" else datetime.fromisoformat(at(DAY3, "09:01"))
 
-    def later():  # true for the check before the write; `inside` for the one inside it
-        calls["n"] += 1
-        return real() if calls["n"] == 1 else inside
-    monkeypatch.setattr(moves, "_now", later)
+    async def lookup_then_time_passes(db_, row):
+        begins = await real_begins(db_, row)
+        late["at"] = inside  # the clock moves on while the lookup runs
+        return begins
+    monkeypatch.setattr(moves, "_lesson_begins", lookup_then_time_passes)
+    monkeypatch.setattr(moves, "_now", lambda: late["at"] or real_now())
     refused = decide(client, req, decision="approve")
     assert refused.status_code == 409 and code(refused) == expect, refused.text
     unchanged(db, before)

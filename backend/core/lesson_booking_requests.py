@@ -70,11 +70,12 @@ async def _indexes(db) -> None:
     await db[REQUESTS].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, name="lesson_booking_requests_create_once")
     await db[REQUESTS].create_index([("barn_id", 1), ("dedupe_key", 1)], unique=True, name="lesson_booking_requests_one_pending",
                                     partialFilterExpression={"status": PENDING})
-    # One approved request per booked lesson. An approved move (FF-15-R008 A2a) books nothing and has no lesson_id, so
-    # only a string lesson_id counts: two moves would otherwise meet here as two nulls. Under a new name, so code from
-    # before A2a (another process mid-deploy, or a rollback) creates its own index without an options conflict
-    # (independent review, 17 Nov). The new one is made first, so a booked lesson is never unguarded; then the old one,
-    # which moves would meet, is dropped, here and again whenever old code has made it again.
+    # One approved request per booked lesson. An approved move (FF-15-R008 A2a) books nothing: it holds a lesson_id of
+    # its own, move:<request id>, which names no lesson and is unique (lesson_move_requests.settled_lesson_id), so no
+    # two moves meet here or in the index older code builds; only a string lesson_id counts, for any row settled
+    # without one. Under a new name, so code from before A2a (another process mid-deploy, or a rollback) creates its own
+    # index without an options conflict (independent review, 17 Nov). The new one is made first, so a booked lesson is
+    # never unguarded; then the old one is dropped, here and again whenever old code has made it again.
     await db[REQUESTS].create_index([("barn_id", 1), ("lesson_id", 1)], unique=True, name=ONE_LESSON_INDEX,
                                     partialFilterExpression=ONE_LESSON_FILTER)
     if OLD_ONE_LESSON_INDEX in await db[REQUESTS].index_information():

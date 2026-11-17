@@ -49,6 +49,12 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+async def _lesson_begins(db, row: Dict[str, Any]):
+    """When the lesson begins, as the family saw it (a start with no offset is read on the barn's clock), or None."""
+    from core import lesson_leases
+    return await lesson_leases.start_at(db, row.get("lesson_start_time"), row["barn_id"])
+
+
 def settled_lesson_id(request_id: str) -> str:
     """The lesson_id an approved move holds: its own, naming no lesson (an approved booking's link is a lesson's id).
     Never shared, so no index on approved requests by lesson_id, this code's or older code's, sees two moves as one
@@ -133,11 +139,12 @@ async def approve(db, user, row: Dict[str, Any], body: Dict[str, Any], request_i
     async def settle(session):
         # Inside the move's transaction, after its last read: the clock again, so a start that passed since the checks
         # above refuses the move rather than writing it (CodeRabbit, 17 Nov).
-        from core import lesson_leases
+        # The lookup first, then the clock, so nothing is awaited between reading the time and both comparisons
+        # (CodeRabbit, 17 Nov: a start could pass during the lookup).
+        begins = await _lesson_begins(db, row)
         now = _now()
         if datetime.fromisoformat(row["start_time"]) <= now:
             raise _refused("time_passed", "That time has passed. Decline the request with a reason.")
-        begins = await lesson_leases.start_at(db, row.get("lesson_start_time"), row["barn_id"])
         if begins is None or begins <= now:
             raise _refused("lesson_started", "This lesson has already started. Decline the request with a reason.")
         settled["view"] = await lbr._settle(db, user, row, body, request_id, body_hash,
