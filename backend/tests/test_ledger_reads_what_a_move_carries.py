@@ -242,8 +242,14 @@ def test_the_arrival_runs_after_the_audit_row_and_the_hold():
     import pathlib
     source = (pathlib.Path(__file__).resolve().parents[1] / "routes" / "horse_transfers.py").read_text()
     start = source.index('arrived_from = here if transfer.get("destination_barn_id")')
-    body = source[start:source.index("    async def _arrive(", start)]
-    assert body.index('action="horse_transfer.accepted"') < body.index("hold_prior_owner_grants(") < body.index("await _arrive(")
+    body = source[start:source.index("    async def _notify_accepted(", start)]
+    # The audit row is in _acceptance_effects since #1560 (a retry finishes it); it still runs before the hold and arrival.
+    assert body.index("await _acceptance_effects(") < body.index("hold_prior_owner_grants(") < body.index("await _arrive(")
+    helper = source[source.index("    async def _acceptance_effects("):source.index("    async def _finish_acceptance_effects(")]
+    assert 'action="horse_transfer.accepted"' in helper
+    # A retry finishes them in the same order: the steps, then the hold, then the arrival.
+    retry = source[source.index("await _finish_acceptance_effects(transfer, user)"):]
+    assert retry.index("await _finish_acceptance_effects(") < retry.index("await _finish_grant_hold(") < retry.index("await _finish_arrival(")
 
 
 def test_a_stale_claim_is_taken_over(client, isolated_app_database, monkeypatch):
