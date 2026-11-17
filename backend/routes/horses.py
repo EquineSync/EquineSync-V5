@@ -1196,6 +1196,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 return owner_id
         raise refused
 
+    async def _people_who_owned(horse: Dict[str, Any]) -> List[str]:
+        """Each person behind the horse's owner fields, as routes/horse_transfers._people_who_own reads them for the accept
+        paths: an owner record is its own people, an id with no account behind it is nobody. A failed lookup never
+        stops the transfer; it records the ids as they stand."""
+        from core import horse_transfer_continuity as continuity
+        from core import leasee_grants
+        try:
+            return await leasee_grants.people_behind(db, continuity.owner_ids(horse))
+        except Exception:  # noqa: BLE001 - as the accept paths
+            import logging
+            logging.getLogger(__name__).exception("management transfer owner lookup failed for %s", horse.get("id"))
+            return continuity.owner_ids(horse)
+
     async def _archive_and_hold(transfer: Dict[str, Any], before: Dict[str, Any], new_owner_id: str, now: str) -> None:
         """What every accepted transfer does when the owner changes (routes/horse_transfers.py), through the same
         helpers (the lead, 10 Nov 2026): the archive row, and the earlier owner's grants held for the new owner's
@@ -1247,7 +1260,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "id": new_id(),
             "horse_id": horse_id,
             "barn_id": user.get("barn_id") or "primary",
-            "from_owner_id": (await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0, "owner_id": 1}) or {}).get("owner_id"),
+            "from_owner_id": before.get("owner_id"),   # the same snapshot as from_owner_people below (CodeRabbit on #1548)
             "to_owner_id": to_owner_id,
             "reason": body.reason,
             "effective_date": body.effective_date,
@@ -1255,7 +1268,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             "created_at": now,
             "created_by_user_id": user.get("id"),
         }
-        await db.horse_transfers.insert_one(transfer)
+        # Who owned it before, as the accept paths record it (from_owner_people): everyone behind the owner fields now,
+        # for the before-sale fence to exempt (the lead, 16 Nov 2026, F5a). On the row only: the answer and the history
+        # event below never carry it, so these account ids reach nobody new (the event's payload is this transfer, and
+        # with the copy inserted it no longer picks up the row's Mongo _id either). Readers test plain membership only
+        # (the lead's F5a ruling, 16 Nov 2026; as routes/horse_transfers._on_the_owners_side_of_it): the list says who
+        # stood behind the owner at the sale. Never resolve it again at read time: that asks who stands behind an owner
+        # record today, so a record linked to the buyer later would exempt them. Raw owner-record ids, recorded after a
+        # failed lookup, are meant to match nobody (fail closed).
+        row = dict(transfer)
+        if status == "completed":
+            row["from_owner_people"] = await _people_who_owned(before)
+        await db.horse_transfers.insert_one(row)
         horse_updates = {"transfer_state": status, "pending_owner_id": to_owner_id, "updated_at": now}
         horse_write: Dict[str, Any] = {"$set": horse_updates}
         if status == "completed":
