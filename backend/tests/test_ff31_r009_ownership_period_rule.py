@@ -246,3 +246,9 @@ def test_a_row_written_before_the_sale_and_published_after_stays_the_sellers():
     db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"]}))
     rows = [{"id": "late", "horse_id": "h", "kind": "billing", "created_at": BEFORE, "published_at": AFTER}]
     assert _shown(db, ["buyer"], rows=rows) == set()
+
+
+def test_an_undated_change_in_the_history_fails_closed_to_the_last_sale():
+    db = _two_sales()
+    db["horse_transfers"].rows[0]["created_at"] = None
+    assert _shown(db, ["sam"], rows=SALES_ROWS) == {"routine-before-t1", "billing-after"}
