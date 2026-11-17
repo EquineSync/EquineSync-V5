@@ -55,15 +55,34 @@ def stamp_to_carry(target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, 
     stamps (core/ownership_period reads it). The kept horse's own stamp stands when it is as new or newer, or when it
     names a change with no readable date (already fenced: fail closed). A merged profile with no stamp carries nothing.
     The cost, fail closed: fenced-kind rows on the kept profile from before the merged profile's sale are fenced too."""
-    if not source.get("ownership_transfer_last_id") and not source.get("ownership_transfer_last_at"):
+    if not _stamped(source):
         return {}
     carry = {f: source.get(f) for f in STAMP_FIELDS}   # both, together: never a new date beside an old id
-    if not target.get("ownership_transfer_last_id") and not target.get("ownership_transfer_last_at"):
+    if not _stamped(target):
         return carry
-    kept_at, merged_at = _stamp_moment(target.get("ownership_transfer_last_at")), _stamp_moment(source.get("ownership_transfer_last_at"))
-    if kept_at is None or merged_at is None or merged_at <= kept_at:
-        return {}
+    merged_at = _stamp_moment(source.get("ownership_transfer_last_at"))
+    if merged_at is None:
+        return carry   # it names a change with no readable date: fenced from every row today, so it carries (fail closed)
+    kept_at = _stamp_moment(target.get("ownership_transfer_last_at"))
+    if kept_at is None or merged_at <= kept_at:
+        return {}      # the kept horse's own is as new or newer, or undated (already fenced from every row)
     return carry
+
+
+def _stamped(horse: Dict[str, Any]) -> bool:
+    return bool(horse.get("ownership_transfer_last_id") or horse.get("ownership_transfer_last_at"))
+
+
+def merge_fence_marker(target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, Any]:
+    """The lead's review of #1567: when both profiles name different changes of hands, the kept horse's history (its
+    own transfer rows) says nothing about the merged profile's, so an owner continuing through one change could read
+    the other profile's earlier owner's rows. The kept horse then grants no continuing-owner exemption: its fence is
+    the stamp (core/ownership_period.cut_for reads this). Over-fences, never under-fences."""
+    from core.ownership_period import MERGE_FENCE
+    if _stamped(target) and _stamped(source) and \
+            target.get("ownership_transfer_last_id") != source.get("ownership_transfer_last_id"):
+        return {MERGE_FENCE: True}
+    return {}
 
 
 async def _owner_people(db, horse: Dict[str, Any]) -> Set[str]:

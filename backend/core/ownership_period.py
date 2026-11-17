@@ -27,6 +27,10 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 logger = logging.getLogger(__name__)
 
 FENCED_KINDS = frozenset({"billing", "incident"})
+# Set on a kept horse by a merge of two profiles that each named a different change of hands (core/horse_owner_needed
+# .merge_fence_marker): the kept horse's history can't speak for the merged profile's, so nobody is exempt, and the
+# fence is the stamp (the lead's review of #1567, 17 Nov 2026).
+MERGE_FENCE = "ownership_fence_from_merge"
 LEGACY_MEDIA = "owner_media_updates"
 # Fail closed: every dated row is before this, so a reader whose horse cannot be read sees no fenced-kind row.
 EVERY_ROW = "9999-12-31T23:59:59+00:00"
@@ -192,7 +196,7 @@ async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[
     if cache is not None and key in cache:
         return cache[key]
     try:
-        horse = await db.horses.find_one({"id": key[0]}, {"_id": 0, "ownership_transfer_last_id": 1,
+        horse = await db.horses.find_one({"id": key[0]}, {"_id": 0, "ownership_transfer_last_id": 1, MERGE_FENCE: 1,
                                                           "ownership_transfer_last_at": 1, **{f: 1 for f in OWNER_FIELDS}})
         if horse is None:
             cut: Optional[str] = EVERY_ROW
@@ -205,6 +209,8 @@ async def cut_for(db, reader_ids: Iterable[str], horse_id: Any, cache: Optional[
             elif not stamp:
                 # Never transferred, unless the change is named but undated: then fail closed.
                 cut = EVERY_ROW if horse.get("ownership_transfer_last_id") else None
+            elif horse.get(MERGE_FENCE):
+                cut = str(stamp)   # merged from two profiles with different changes: nobody is exempt
             else:
                 # A horse reached only as a guardian, with no ward named on its owner fields (a ward owning it
                 # through an owner record): nobody is shown to have continued, so the fence stays at the last change.

@@ -1009,13 +1009,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             copied = owners_to_copy(current_target, current_source or source) if moving else {}   # founder C99; undo reads what came across
             # F5a-1: with the records moving, the kept horse takes the newer ownership stamp, so rows from before the
             # merged profile's sale stay fenced from its new owner (the lead, 17 Nov 2026).
-            from core.horse_owner_needed import stamp_to_carry
+            from core.horse_owner_needed import merge_fence_marker, stamp_to_carry
             stamp = stamp_to_carry(current_target, current_source or source) if moving else {}
+            fence = merge_fence_marker(current_target, current_source or source) if moving else {}
             # Writing the target as well makes two crossed merges (S into T while T into S, or a chain) collide on
             # it: one commits, the other retries, reads the target merged and is refused.
             held = await db.horses.update_one(
                 horse_read_filter(user, {"id": target["id"], "lifecycle_state": {"$ne": "merged"}}),
-                {"$set": {"updated_at": now, **copied, **stamp}}, session=session)
+                {"$set": {"updated_at": now, **copied, **stamp, **fence}}, session=session)
             if not held.matched_count:
                 raise HTTPException(409, "This profile was itself merged into another horse")
             marked = await db.horses.update_one(
@@ -1024,7 +1025,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 session=session)
             if not marked.matched_count:
                 raise HTTPException(409, "That horse was already merged")
-            applied = {**merge, **({"owner_copied": copied} if copied else {}), **({"ownership_stamp_carried": stamp} if stamp else {})}
+            applied = {**merge, **({"owner_copied": copied} if copied else {}), **({"ownership_stamp_carried": stamp} if stamp else {}), **fence}
             await db.horse_merges.insert_one(dict(applied), session=session)
             await db.horse_lifecycle_events.insert_one({**event, "payload": applied}, session=session)
             if moving:   # founder C81: the run starts only if the merge did

@@ -329,27 +329,29 @@ async def _end_if_doubled(db, run: Dict[str, Any], collection: str, row: Dict[st
     if collection == "task_templates" and row.get("active") is False:
         return False   # a paused template does no work, so there is nothing to double
     if collection == "tasks" and row.get("template_id") in (ended_templates or {}):
-        # An occurrence of a template this merge ended. One a person touched (moved on its own, reassigned) moves with
-        # the horse, as a template edit keeps it; a started or finished one moves as today (the lead, 17 Nov 2026).
-        if same_work.touched(row) or row.get("status") != "scheduled":
+        # An occurrence of a template this merge ended. A started or finished one moves as today (evidence, or work
+        # under way). Paired by slot with the kept template's own, at the minute (same_work.kept_slot):
+        # - one a person touched (moved on its own, reassigned), or one due or overdue: where the kept template fills
+        #   its slot it is a double and ends (a reassigned person is carried onto the kept occurrence while it is still
+        #   to do); otherwise it is open work the kept horse lacks, and it moves (the lead's review of #1567: a dose is
+        #   never given twice, and finished work never comes back overdue);
+        # - one ahead and untouched: made after its template ended (the generator read it before the pause), it ends
+        #   with it (CodeRabbit on #1531).
+        if row.get("status") != "scheduled":
             return False
         now = _now()
         kept_id = ended_templates[row.get("template_id")]
-        if (same_work._parse(row.get("scheduled_at")) or now) <= now:
-            # Due or overdue: a double only where the kept template has this slot too, in any state but cancelled
-            # (one done there was still this work). Without it, this is open work the kept horse lacks: it moves.
-            from core import care_recurrence
-            slot = same_work.slot_of(row)
-            pair = await db.tasks.find_one(
-                {"barn_id": run["barn_id"], "template_id": kept_id, "status": {"$ne": "cancelled"},
-                 "$or": [{"scheduled_at": slot}, {care_recurrence.KEY_FIELD: slot}]}, {"_id": 1}, session=session)
+        touched = same_work.touched(row)
+        pair = None
+        if touched or (same_work._parse(row.get("scheduled_at")) or now) <= now:
+            pair = await same_work.kept_slot(db, run["barn_id"], kept_id, row, session=session)
             if not pair:
                 return False
-            # Written as read, as the run writes every kept row it ends work against: a cancellation of it meanwhile
-            # conflicts and the step is tried again, or it no longer matches and this occurrence moves as open work
-            # (CodeRabbit on #1567). Never both ended.
+            # Written as read, as the run writes every kept row it ends work against: a change to it meanwhile (a
+            # cancellation, a completion) conflicts and the step is tried again, or it no longer matches and this
+            # occurrence moves as open work (CodeRabbit on #1567). Never both ended.
             held_pair = await db.tasks.update_one(
-                {"_id": pair["_id"], "status": {"$ne": "cancelled"}},
+                {"_id": pair["_id"], "status": pair.get("status")},
                 {"$set": {"merge_double_checked_at": now.isoformat(), "merge_lock": uuid.uuid4().hex}}, session=session)
             if held_pair.matched_count != 1:
                 return False
@@ -378,10 +380,20 @@ async def _end_if_doubled(db, run: Dict[str, Any], collection: str, row: Dict[st
             session=session)
         if written.matched_count != 1:
             raise _Stays("it changed while it was ending")
+        carried: Dict[str, Any] = {}
+        if (pair and pair.get("status") == "scheduled" and same_work.REASSIGNED_FIELD in row
+                and row.get("assignee_user_id") != pair.get("assignee_user_id")):
+            # A reassignment changes who does a task, not what it is: the kept occurrence takes the person, as a
+            # template edit's re-make keeps a reassigned person (care_task_reassignment.replace_occurrences).
+            await db.tasks.update_one({"_id": pair["_id"], "status": "scheduled"},
+                                      {"$set": {"assignee_user_id": row.get("assignee_user_id"), "updated_at": now.isoformat()}},
+                                      session=session)
+            carried = {"carried": {"task_id": pair.get("id"),
+                                   "assignee_user_id": {"before": pair.get("assignee_user_id"), "after": row.get("assignee_user_id")}}}
         # The template it was made for, by id: restore reads it from here, so a template deleted since still holds it.
         await db[ITEMS].insert_one({**entry, "id": uuid.uuid4().hex, "state": "ended", "at": now.isoformat(),
                                     "changes": same_work.ending_changes("tasks", row, kept_id), "cancelled": [],
-                                    "template_id": row.get("template_id")}, session=session)
+                                    "template_id": row.get("template_id"), **carried}, session=session)
         return True
     candidates = await same_work.kept_work(db, collection, run["target_horse_id"], session=session, not_ids=taken)
     verdict, kept = same_work.best(collection, row, candidates, zone=zone, barn_id=run["barn_id"],

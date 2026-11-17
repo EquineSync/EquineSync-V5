@@ -1197,11 +1197,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         return {"template": created, "materialized": created_count}
 
     def _ended_double(duplicate_of: Any) -> HTTPException:
-        """21k: a horse merge paused this template as an exact double of the kept horse's own schedule."""
-        return HTTPException(409, {"code": "template_ended_as_duplicate", "duplicate_of": duplicate_of,
-                                   "message": "This schedule was paused when its horse was merged, because the kept "
-                                              "horse already has the same one. To change this one, keep it paused "
-                                              "while you edit it, or edit the kept horse's schedule instead."})
+        from core.horse_merge_same_work import ended_double_refusal
+        return ended_double_refusal(duplicate_of)
 
     @router.patch("/task-templates/{tpl_id}")
     async def update_template(tpl_id: str, body: TaskTemplateIn, user=Depends(get_current_user),
