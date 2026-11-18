@@ -560,8 +560,11 @@ def _no_fee_is_billed(monkeypatch):
 
 
 def _invoice(db, sub, iid, status="open"):
-    """An invoice at Stripe and its local row, as the invoice webhooks write it."""
-    _stripe().invoice_facts[iid] = {"id": iid, "subscription": sub, "status": status}
+    """An invoice at Stripe and its local row, as the invoice webhooks write it. Stripe's invoice names its customer:
+    the subscription's, as Stripe bills it."""
+    customer = next((row.get("stripe_customer_id") for row in db.subscriptions.rows
+                     if row.get("stripe_subscription_id") == sub), None) or "cus_dunning_1"
+    _stripe().invoice_facts[iid] = {"id": iid, "subscription": sub, "status": status, "customer": customer}
     db.subscription_invoices.rows.append({"stripe_invoice_id": iid, "subscription_id": sub, "status": status})
 
 
@@ -4305,6 +4308,69 @@ def test_two_fees_on_one_invoice_count_that_invoice_once(monkeypatch):
                                           dunning_fee_invoice_item_id=second))
     debt = asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))
     assert debt["balance_cents"] == 11000 and len(debt["invoice_urls"]) == 1
+
+
+_FACILITY_INVOICE_URL = "https://invoice.invalid/in_facility"
+
+
+def _fee_on_the_facilitys_renewal(monkeypatch):
+    """CodeRabbit on #960 (15 Nov 2026, privacy): a person's own ended plan carries the facility's Stripe customer
+    (before 27 Oct a non-manager's checkout could stamp it). The fee item is made on the row's customer, so Stripe
+    draws it onto that customer's next invoice: here the facility's own renewal, which is not the person's."""
+    db, person, own, fee = _their_own_plan_owes(monkeypatch, "horse_owner")
+    db.barns.rows[-1]["stripe_customer_id"] = "cus_dunning_1"      # the facility's row holds the same customer
+    db.subscriptions.rows.append(_sub_row(_id="row-sub-facility", stripe_subscription_id="sub_facility",
+                                          status="active", barn_id="barn-facility", owner_user_id="manager-9"))
+    db.subscription_invoices.rows[:] = []
+    _billed_on_invoice(db, fee, "sub_facility", "in_facility", amount=24900)
+    return db, person, own
+
+
+def test_a_fee_on_another_accounts_invoice_shows_neither_its_link_nor_its_balance(monkeypatch):
+    """The fee's invoice is shared by customer only: its link and what it still owes are the facility's."""
+    db, _, own = _fee_on_the_facilitys_renewal(monkeypatch)
+    debt = asyncio.run(dunning.barn_debt(db, own))
+    assert (debt["balance_cents"], debt["invoice_urls"]) == (0, [])
+
+
+def test_the_person_reading_their_own_billing_is_not_given_the_facilitys_invoice(monkeypatch):
+    """The same, as the billing page reads it: nothing of the facility's invoice reaches the person's answer."""
+    db, person, _ = _fee_on_the_facilitys_renewal(monkeypatch)
+    response = _on_the_routes(monkeypatch, db, person).get("/api/subscriptions/me")
+    assert response.status_code == 200, response.text
+    debt = response.json()["debt"]
+    assert (debt["balance_cents"], debt["invoice_urls"]) == (0, [])
+    assert _FACILITY_INVOICE_URL not in response.text
+
+
+def test_a_barns_debt_leaves_out_an_invoice_whose_customer_another_account_also_holds(monkeypatch):
+    """The rule is the same whichever account reads: a customer that another account also holds does not say whose
+    invoice it is (``billing_workspace.customer_on_another_account``, the one definition), so the invoice adds
+    nothing. Here a person's own plan row carries the barn's customer, and the fee sits on the barn's renewal."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _resubscribe(db)
+    db.subscription_invoices.rows[:] = []
+    _billed_on_invoice(db, fee, "sub_new", "in_renewal", amount=6000)
+    # With an _id, as a stored row has (see ``_their_own_plan_owes``).
+    db.subscriptions.rows.append(_sub_row(_id="row-persons-own", stripe_subscription_id="sub_persons_own",
+                                          status="active", barn_id="acct_owner_someone"))
+    debt = asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))
+    assert (debt["balance_cents"], debt["invoice_urls"]) == (0, [])
+
+
+def test_a_fee_invoice_adds_its_link_and_balance_only_for_the_rows_own_customer(monkeypatch):
+    """An invoice for another customer, or one whose customer can't be read, adds nothing; the row's own, as an id
+    or expanded, adds both."""
+    for customer, shown in (("cus_someone_else", False), (None, False), ({"id": "cus_someone_else"}, False),
+                            ("cus_dunning_1", True), ({"id": "cus_dunning_1"}, True)):
+        db, fee = _owing_with_pending_fee(monkeypatch)
+        _resubscribe(db)
+        db.subscription_invoices.rows[:] = []
+        _billed_on_invoice(db, fee, "sub_new", "in_renewal", amount=6000)
+        _stripe().invoice_facts["in_renewal"]["customer"] = customer
+        debt = asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))
+        expected = (6000, ["https://invoice.invalid/in_renewal"]) if shown else (0, [])
+        assert (debt["balance_cents"], debt["invoice_urls"]) == expected, customer
 
 
 def test_a_forgiven_item_shows_no_fee(monkeypatch):
