@@ -28,7 +28,7 @@ from fastapi import HTTPException
 from core import billing_workspace
 from core import subscription_payment_ledger as ledger
 from core.dunning import sync_dunning_state
-from core.entitlements import normalize_plan_code, plan_by_code
+from core.entitlements import CANONICAL_PLAN_CODES, normalize_plan_code, plan_by_code
 from core.stripe_client import stripe_client
 from core.subscription_records import sync_account_subscription_by_id, sync_account_subscription_records
 
@@ -745,20 +745,26 @@ async def _repair_plan_values(db, row: dict, stripe_subscription_id: str, price_
     is shown follows the catalog as enforcement already does. Grandfathering, if ever wanted, is a separate build
     in enforcement.
 
-    The account's copy is written only where the account points at this plan (the write's own condition). An
-    account the plan let go keeps its free limits: it is not given paid ones by a repair.
+    The account's copy is written only where the account points at this plan, by the plan's Stripe id or its
+    row's id (the write's own condition; ``billing_workspace.subscription_holds_barn`` reads both). An account the
+    plan let go keeps its free limits: it is not given paid ones by a repair.
 
     The repair is keyed by the price. A price the catalog does not list repairs nothing: one made by hand at
     Stripe, or an old price after the catalog's prices were replaced (what such a subscriber is held to still
     follows their plan kind). The catalog is written by today's plan codes and nothing is removed from it, so the
     price may be found on a leftover row under an old code: the plan kind is read through the code's aliases, and
-    the limits from the catalog's own row for that kind, exactly as the price step reads them
-    (``_resolve_plan_for_snapshot``), never from the row the price was found on (independent money review).
+    the limits from the catalog's own row for that kind (``_resolve_plan_for_snapshot``), never from the row the
+    price was found on. A row under a code the app's own list of plans does not have repairs nothing: stored as a
+    plan's kind, that code makes the account sync fail on every later event of the plan (independent money
+    review). The price step itself is not changed here: at a change of price found on a leftover row it still
+    stores that row's code and limits, and the plan's next update then moves the limits to the catalog's own.
     Returns whether anything was written."""
     found = await _plan_for_price(db, price_id)
     if not (found or {}).get("tier_code"):
         return False
     tier = normalize_plan_code(found["tier_code"])
+    if tier not in CANONICAL_PLAN_CODES:
+        return False
     plan = await _resolve_plan_for_snapshot(db, tier)
     limits = (plan or {}).get("feature_limits") or {}
     fix = {}
@@ -770,8 +776,9 @@ async def _repair_plan_values(db, row: dict, stripe_subscription_id: str, price_
         await db.subscriptions.update_one({"stripe_subscription_id": stripe_subscription_id}, {"$set": fix})
     copied = None
     if row.get("barn_id"):
+        held_as = [ident for ident in (row.get("id"), stripe_subscription_id) if ident]   # never an empty pointer
         copied = await db.barns.update_one(
-            {"id": row["barn_id"], "subscription_id": stripe_subscription_id,
+            {"id": row["barn_id"], "subscription_id": {"$in": held_as},
              "subscription_entitlements": {"$ne": limits}},
             {"$set": {"subscription_entitlements": limits, "subscription_updated_at": _now_iso()}},
         )
