@@ -5536,3 +5536,54 @@ def test_a_holder_restricted_while_its_stage_is_put_back_is_not_lowered(monkeypa
     assert advanced, "the restoration read the holder"
     barn = db.barns.rows[0]
     assert (barn["dunning_stage"], barn["dunning_restricted"]) == (dunning.STAGE_RESTRICTED, True)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Round two, 5b: a fee payment recovered from a dispute is recorded with the payment's own figures (CodeRabbit, 15 Nov)
+# ---------------------------------------------------------------------------------------------------------------------
+PAID_AT, DISPUTED_AT = 1763000000, 1763500000
+
+
+def test_a_partial_dispute_of_a_fee_whose_session_webhook_was_lost_records_the_payment_as_it_was(monkeypatch):
+    """A Dispute's amount is what is disputed (it can be part of the payment) and its created is when the dispute was
+    opened. The fee_paid fact recovered from it takes the payment intent's amount received and its time; the dispute
+    fact keeps the dispute's own."""
+    from routes import subscriptions_webhook_handlers as handlers
+
+    db, process_event = _fee_event_db(monkeypatch)
+    monkeypatch.setattr(handlers, "_read_fee_payment_intent", lambda pi_id: {
+        "id": pi_id, "metadata": FEE_METADATA, "amount_received": 5000, "created": PAID_AT})
+    dispute = {"id": "dp_fee", "object": "dispute", "payment_intent": "pi_fee", "amount": 1000, "created": DISPUTED_AT,
+               "status": "needs_response", "reason": "product_unacceptable"}
+    _process(db, process_event, ("evt_dispute", "charge.dispute.created", dispute))
+    ledger = _ledger(db)
+    assert (ledger["fee_paid"]["amount_cents"], ledger["fee_paid"]["at"]) == (5000, handlers._ts_to_iso(PAID_AT))
+    assert ledger["disputed"]["amount_cents"] == 1000
+
+
+def test_a_dispute_after_the_fee_was_recorded_reads_no_payment_intent(monkeypatch):
+    """The session's webhook recorded the payment: the dispute has nothing to recover and asks Stripe nothing more."""
+    from routes import subscriptions_webhook_handlers as handlers
+
+    db, process_event = _fee_event_db(monkeypatch)
+    _process(db, process_event, ("evt_fee", "checkout.session.completed", FEE_SESSION))
+    reads = []
+    monkeypatch.setattr(handlers, "_read_fee_payment_intent", lambda pi_id: reads.append(pi_id) or {"id": pi_id})
+    dispute = {"id": "dp_fee", "object": "dispute", "payment_intent": "pi_fee", "amount": 1000, "created": DISPUTED_AT,
+               "status": "needs_response"}
+    _process(db, process_event, ("evt_dispute", "charge.dispute.created", dispute))
+    assert reads == [] and _ledger(db)["fee_paid"]["amount_cents"] == 5000
+
+
+def test_a_dispute_whose_payment_figures_cannot_be_read_records_no_payment(monkeypatch):
+    """Never the dispute's figures as the payment's: without the intent's amount received, no fee_paid is recovered
+    here (a later refund, or the tick's settle, still sees the payment at Stripe). The dispute itself is recorded."""
+    from routes import subscriptions_webhook_handlers as handlers
+
+    db, process_event = _fee_event_db(monkeypatch)
+    monkeypatch.setattr(handlers, "_read_fee_payment_intent", lambda pi_id: {"id": pi_id, "metadata": FEE_METADATA})
+    dispute = {"id": "dp_fee", "object": "dispute", "payment_intent": "pi_fee", "amount": 1000, "created": DISPUTED_AT,
+               "status": "needs_response"}
+    _process(db, process_event, ("evt_dispute", "charge.dispute.created", dispute))
+    ledger = _ledger(db)
+    assert "fee_paid" not in ledger and ledger["disputed"]["amount_cents"] == 1000
