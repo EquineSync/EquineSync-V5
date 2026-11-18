@@ -36,11 +36,14 @@ class AnimationCopyTests(unittest.TestCase):
     def test_the_builder_draws_no_other_literal_words(self):
         # Every text() call draws a named constant or a tagline sentence, never a literal.
         source = (ROOT / "scripts/build_brand_animations.py").read_text()
-        calls = re.findall(r"self\.text\(self\.k\.\w+, ([^,]+),", source)
+        # self.text(face, words, ...) and self.k.text(face, words, ...), even across a line break
+        calls = re.findall(r"self\.(?:k\.)?text\(\s*([\w.]+)\s*,\s*([^,]+?)\s*,", source)
         self.assertTrue(calls)
-        for arg in calls:
+        for face, arg in calls:
             with self.subTest(arg):
-                self.assertIn(arg.strip(), {"URL", "TAGLINE", "line"})
+                # the one self.k.text call is inside the text() helper, which draws its `words` argument
+                self.assertIn(arg, {"URL", "TAGLINE", "line"} | ({"words"} if face == "face" else set()))
+        self.assertEqual(sum(1 for face, _ in calls if face == "face"), 1)
 
 
 class AnimationFilesTests(unittest.TestCase):

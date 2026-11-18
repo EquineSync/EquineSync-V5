@@ -35,11 +35,11 @@ All are 30 fps. Background: launch screen B's gradient (`#232734` to `#2E3550`).
 
 | Animation | Sizes | Length | What happens |
 |---|---|---|---|
-| `logo-reveal` | 1080×1920, 1920×1080 | 3 s | The outline wipes in, the circuit lines run along it, the words fade in, then the web address. Tier 3 has the square one. |
+| `logo-reveal` | 1080×1920, 1920×1080 | 3 s | The outline wipes in, the circuit lines run along it, the words wipe in, then the web address. Tier 3 (#1556) has the square one. |
 | `tagline-reveal` | 1080×1080, 1080×1920 | 4 s | The horse draws in; "Every Horse.", "Every Task.", "In Sync." rise in one at a time; the sync line draws under them and its rings pop in; then the web address. |
 | `sync-line-transition` | 1920×1080 | 1 s | A navy panel sweeps across carrying the sync line: it covers one clip and reveals the next. Transparent. |
 | `circuit-glow-loop` | 1920×1080, 1080×1080 | 4 s loop | The horse, with a band of light running along its circuit lines. Seamless loop. |
-| `lower-third` | 1920×1080 | 4.5 s | A navy bar with the logo and the web address slides in at the lower left, holds and slides out. Transparent. |
+| `lower-third` | 1920×1080 | 4.5 s | A navy bar with the logo, the web address and a sync line along its foot slides in at the lower left, holds and slides out. Transparent. |
 | `stead-canter-wave` | 1080×1350, 1080×1920, 1080×1080 | 5.7 s | Stead canters in along a sync line that draws under its hooves, stops and waves; then the tagline and the web address. |
 | `stead-jump` | 1080×1080, 1080×1920 | 5 s | Stead canters in, jumps a sync-line pole and lands; then the tagline and the web address. |
 | `stead-canter-loop` | 1920×1080, 1500×500 | 1.6 s loop | Stead canters on the spot while the ground's circuit marks stream past. Seamless loop; no words. |
@@ -58,9 +58,11 @@ All are 30 fps. Background: launch screen B's gradient (`#232734` to `#2E3550`).
 ## Checks
 
 - **`contrast.json`:** CI gates every logo at 3:1 with `brand_logo_contrast.py`.
-  - Each animation with a logo or words has a `gate/` copy of its last frame: the logo, words and
-    lines, on its background, without the Stead sprite.
-  - The lower third's copy is taken mid-hold, on its bar's navy.
+  - Each animation with a logo or words has a `gate/` copy of its last frame (the lower third's is
+    mid-hold, since its bar has slid away by the end): the logo, words and lines on their background,
+    without the Stead sprite. The lower third's copy is on its bar's navy, without the bar.
+  - The logo is never drawn faded, even in motion: each part (outline, circuit lines, words) wipes
+    in at full strength.
 - **Text:** the builder checks each text colour against both ends of the background at 4.5:1.
 
 ## Rebuild

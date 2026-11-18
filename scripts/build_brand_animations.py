@@ -267,7 +267,8 @@ class Animations:
 
     def reveal(self, kind, version, rect, t, *, wipe=(0, 0.45), run=(0.25, 0.7), words=(0.6, 0.8)):
         """A logo piece fitted into rect at time t (0..1): the outline wipes in across the horse,
-        the circuit lines run along it behind the outline, then the words fade in."""
+        the circuit lines run along it behind the outline, then the words wipe in. No part is ever
+        drawn faded: each is clipped while it comes in and drawn whole once it is in."""
         paths, box, unit = self.k.piece(kind, mk.version_of(version))
         k, dx, dy = self.k.fit(box, rect)
         if k * self.k.vb[3] < kit.MIN_HORSE.get(version.replace("ice-", ""), 40) - 1e-6:
@@ -275,15 +276,22 @@ class Animations:
         left, right = dx + k * self.horse_box[0], dx + k * self.horse_box[2]
         uid = f"{kind}{round(rect[0])}{round(rect[1])}"
 
-        def edge(a_b):
-            return left + (right - left) * ease(t, *a_b)
         g = self.k.group
-        out = (f'<defs><clipPath id="w{uid}"><rect x="0" y="0" width="{edge(wipe):.1f}" height="99999"/></clipPath>'
-               f'<clipPath id="r{uid}"><rect x="0" y="0" width="{edge(run):.1f}" height="99999"/></clipPath></defs>')
-        out += f'<g clip-path="url(#r{uid})">{g(paths[:1], k, dx, dy)}</g>'
-        out += f'<g clip-path="url(#w{uid})">{g(paths[1:2], k, dx, dy)}</g>'
-        if len(paths) > 2 and ease(t, *words) > 0:
-            out += f'<g opacity="{ease(t, *words):.3f}">{g(paths[2:], k, dx, dy)}</g>'
+
+        def part(markup, span, x0, x1, cid):
+            """markup wiped in from x0 to x1 over span: nothing before it starts, unclipped after it
+            ends, and never faded (the logo is drawn only at full strength)."""
+            e = ease(t, *span)
+            if e <= 0:
+                return ""
+            if e >= 1:
+                return markup
+            return (f'<defs><clipPath id="{cid}"><rect x="-99999" y="-99999" width="{99999 + x0 + (x1 - x0) * e:.1f}" '
+                    f'height="199998"/></clipPath></defs><g clip-path="url(#{cid})">{markup}</g>')
+        out = part(g(paths[:1], k, dx, dy), run, left, right, f"r{uid}")
+        out += part(g(paths[1:2], k, dx, dy), wipe, left, right, f"w{uid}")
+        if len(paths) > 2:
+            out += part(g(paths[2:], k, dx, dy), words, dx + k * box[0], dx + k * box[2], f"t{uid}")
         return out, (dx + k * box[0], dy + k * box[1], dx + k * box[2], dy + k * box[3])
 
     def check(self, colour, where, bgs=None):
@@ -386,8 +394,8 @@ class Animations:
                 f'<line x1="{44 + lw + 40:.1f}" y1="{bh * 0.26:.1f}" x2="{44 + lw + 40:.1f}" y2="{bh * 0.74:.1f}" '
                 f'stroke="{logo.ICE}" stroke-width="2" opacity="0.6"/>'
                 + self.text(self.k.label, URL, 34, 44 + lw + 80, bh / 2 + 12, logo.FROST, "start")
-                + self.sync_line(0, bw * ease(s, 0.35, 1.0), bh + 18, logo.ICE, 3, grow=1, rings=1,
-                                 opacity=ease(s, 0.35, 0.6)) + "</g>")
+                + self.sync_line(26, 26 + (bw - 52) * ease(s, 0.35, 1.0), bh - 18, logo.ICE, 3, grow=1, rings=1)
+                + "</g>")
         if bw > W * 0.62:
             raise ValueError("lower third: the bar covers too much of the picture")
         if gate:
@@ -406,7 +414,7 @@ class Animations:
 
     def canter_wave(self, name, i, n):
         W, H, secs, _ = PIECES[name]
-        layout = {1350: (250, 820, 380, 985, 1110), 1920: (380, 1170, 470, 1360, 1490), 1080: (165, 650, 330, 800, 905)}[H]
+        layout = {1350: (270, 870, 420, 1045, 1170), 1920: (380, 1170, 470, 1360, 1490), 1080: (165, 650, 330, 800, 905)}[H]
         word_y, ground, sh, tag_y, url_y = layout
         word, _ = self.m.put("wordmark", "on-dark", 150 if H > 1080 else 120, W / 2, word_y, 0.5, 0.5, shown=1)
         n_canter, n_wave = 66, 48
@@ -435,7 +443,7 @@ class Animations:
         word, _ = self.m.put("wordmark", "on-dark", 150 if H > 1080 else 120, W / 2, word_y, 0.5, 0.5, shown=1)
         s = i / FPS
         take_off, land = W * 0.24, W * 0.76
-        pole_x, pole_h, pole_w = W * 0.48, sh * 0.42, W * 0.12
+        pole_x, pole_h, pole_w = W * 0.48, sh * 0.5, W * 0.16
         if s < 1.6:  # canter in, slowing to the take-off point
             p = s / 1.6
             x = -sh + (take_off + sh) * (1 - (1 - p) ** 2)
@@ -465,12 +473,12 @@ class Animations:
     def canter_loop(self, name, i, n):
         """Stead canters on the spot while the ground's circuit marks stream past: a seamless loop."""
         W, H, secs, _ = PIECES[name]
-        sh, ground = (420, H * 0.74) if H > 500 else (300, H * 0.86)
+        sh, ground = (520, H * 0.76) if H > 500 else (300, H * 0.86)
         period, speed = 240.0, 20.0  # 48 frames x 20 px = 4 periods: the loop closes on itself
         body = self.sync_line(-40, W + 40, ground, logo.ICE, 3.5, rings=0)
-        shift = (i * speed) % period
-        for lane, (y, r, op) in enumerate(((ground + 34, 7, 0.75), (ground - sh * 0.62, 5, 0.22))):
-            sp = shift * (1 if lane == 0 else 0.5)
+        for lane, (y, r, op) in enumerate(((ground + 34, 7, 0.75), (ground - sh * 0.62, 5, 0.32))):
+            # each lane wraps on its own distance: 48 frames are 4 periods (near) and 2 (far), so the loop closes
+            sp = (i * speed * (1 if lane == 0 else 0.5)) % period
             x = -period + (period - sp)
             marks = ""
             while x < W + period:
@@ -568,8 +576,8 @@ class Animations:
         step = 2 if name not in STICKERS else 1
         for i in range(n):
             svg, img = self.frame(name, i, n)
-            if i in picks:
-                keys.append(img.copy())
+            if i in picks:  # kept small: the overview shows them 200 px tall
+                keys.append(thumb(img, 200, name in TRANSPARENT))
             if i == gate_at:
                 gate_svg = svg
             if self.out_dir:
@@ -664,11 +672,7 @@ class Animations:
             rows = []
             for nm in names:
                 cells = []
-                for img in self.keyframes[nm]:
-                    w = round(img.width * th / img.height)
-                    cell = Image.new("RGBA", (w, th), "#C9CED8" if nm in TRANSPARENT else "#FFFFFF")
-                    cell.alpha_composite(img.resize((w, th), Image.LANCZOS))
-                    cells.append(cell.convert("RGB"))
+                cells.extend(self.keyframes[nm])
                 rows.append((nm, cells))
             width = max(sum(c.width + 12 for c in cells) for _, cells in rows) + 2 * pad
             title_h = 64
@@ -691,6 +695,15 @@ class Animations:
             rel = f"overview-{group}.png"
             sheet.save(OUT / rel, optimize=True)
             self.written.append(rel)
+
+
+def thumb(img, height, on_grey):
+    """A key frame scaled to `height`, flattened (transparent pieces on grey, as the sheet shows them)."""
+    from PIL import Image
+    w = round(img.width * height / img.height)
+    cell = Image.new("RGBA", (w, height), "#C9CED8" if on_grey else "#FFFFFF")
+    cell.alpha_composite(img.resize((w, height), Image.LANCZOS))
+    return cell.convert("RGB")
 
 
 def composite(img, sprite, x, y):
