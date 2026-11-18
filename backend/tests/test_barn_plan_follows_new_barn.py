@@ -2517,3 +2517,77 @@ def test_a_moved_row_with_no_billing_decision_stays_undecided(monkeypatch):
         assert row["barn_id"] == barn_id
         assert "dunning_billing_barn_id" not in row and "dunning_billing_decided_at" not in row
     _scenario(check, monkeypatch)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# #960 round four (R1, blocking): a debt that ended on the private workspace before the barn was created. The plan
+# that ended stays on the workspace with its debt; the plan bought after it moves to the barn, with the workspace's
+# dunning mirrors. The debt follows the account its mirrors moved to (the group lead's ruling, 18 Nov 2026): a new
+# subscription never buys the barn out of an old debt, and paying the old debt lifts the barn. All through the real
+# routes, webhooks and move; no dunning or billing field is set by hand.
+# ---------------------------------------------------------------------------------------------------------------------
+async def _old_debt_then_a_new_plan(w, stripe, *, create_barn=True):
+    """Unpaid, then cancelled owing on the workspace (its invoice still open at Stripe), then a new plan bought
+    there; then, with ``create_barn``, the barn is created while the old invoice is open. Returns the old plan's
+    params and id, the new plan's, and the account the new plan sits on."""
+    old_params, old = await _bought(w, stripe)
+    await w.subscription_event("customer.subscription.updated", old_params, old, "past_due")
+    stripe.invoices["in_old_1"] = {"id": "in_old_1", "subscription": old, "customer": old_params["customer"],
+                                   "status": "open", "amount_remaining": 6999}
+    code, _ = await w.event("customer.subscription.deleted", {
+        "id": old, "status": "canceled", "customer": old_params["customer"], "metadata": old_params["metadata"],
+        "items": {"data": [{}]}})
+    assert code == 200
+    assert (await _row(w, old))["dunning_ended_owing"] is True
+    new_params, new = await _bought(w, stripe)
+    account = w.workspace
+    if create_barn:
+        account = await w.create_barn()
+        assert ((await _row(w, new))["barn_id"], (await _row(w, old))["barn_id"]) == (account, w.workspace)
+    # The old debt holds the account the new plan sits on: its stage is shown there.
+    assert (await _barn(w, account)).get("dunning_stage") == "warning"
+    return old_params, old, new_params, new, account
+
+
+async def _old_invoice_paid(w, stripe, old_params, old):
+    stripe.invoices["in_old_1"]["status"] = "paid"
+    await w.invoice_paid(old_params, old, "in_old_1")
+
+
+def test_a_new_plans_active_update_does_not_lift_a_barn_whose_old_debt_on_the_workspace_is_unpaid(monkeypatch):
+    """(b): the barn's live plan is updated active while the plan that ended owing on the workspace is unpaid. The
+    barn stays as the old debt holds it. Before, it was lifted: the question "is anything else owed?" read only the
+    barn's own rows, and the debt sits on the workspace."""
+    async def check(w):
+        stripe = _billing_world(w, monkeypatch)
+        old_params, old, new_params, new, barn_id = await _old_debt_then_a_new_plan(w, stripe)
+        await w.subscription_event("customer.subscription.updated", new_params, new, "active")
+        assert (await _barn(w, barn_id)).get("dunning_stage") == "warning"
+    _scenario(check, monkeypatch)
+
+
+def test_paying_the_old_debt_on_the_workspace_lifts_the_barn(monkeypatch):
+    """(a): the old plan's invoice is paid. Its debt settles, and the lift acts on the barn its mirrors moved to. Before,
+    it acted on the workspace, which had nothing left to lift, and the barn stayed held."""
+    async def check(w):
+        stripe = _billing_world(w, monkeypatch)
+        old_params, old, new_params, new, barn_id = await _old_debt_then_a_new_plan(w, stripe)
+        await _old_invoice_paid(w, stripe, old_params, old)
+        assert (await _row(w, old)).get("dunning_ended_owing") is False
+        barn = await _barn(w, barn_id)
+        assert (barn.get("dunning_stage"), bool(barn.get("dunning_restricted"))) == ("none", False)
+    _scenario(check, monkeypatch)
+
+
+def test_with_no_barn_created_the_old_debt_holds_and_lifts_the_workspace_as_before(monkeypatch):
+    """The guard: a workspace whose plan never moved behaves exactly as before. The new plan's active update leaves it
+    held; paying the old debt lifts it."""
+    async def check(w):
+        stripe = _billing_world(w, monkeypatch)
+        old_params, old, new_params, new, account = await _old_debt_then_a_new_plan(w, stripe, create_barn=False)
+        assert account == w.workspace
+        await w.subscription_event("customer.subscription.updated", new_params, new, "active")
+        assert (await _barn(w, account)).get("dunning_stage") == "warning"
+        await _old_invoice_paid(w, stripe, old_params, old)
+        assert (await _barn(w, account)).get("dunning_stage") == "none"
+    _scenario(check, monkeypatch)
