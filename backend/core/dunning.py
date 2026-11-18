@@ -485,7 +485,44 @@ async def _still_owed_elsewhere(db, barn_id: Optional[str], subscription_id: str
     for row in rows:
         if await _bills_barn(db, row):
             return True
+    # A barn plan that ended owing on the private workspace of the person who then created this barn: its debt stayed
+    # there (core.barn_plan: an ended plan stays on the account it ended on), but the workspace's dunning mirrors
+    # moved here with the plan bought after it, so it is this barn's debt too (round four of #960, the group lead's
+    # ruling, 18 Nov 2026: a new subscription never buys a barn out of an old debt).
+    for row in await _debts_moved_from_workspaces(db, barn_id, subscription_id):
+        if await _bills_barn(db, row):
+            return True
     return False
+
+
+async def _debts_moved_from_workspaces(db, barn_id: str, subscription_id: str) -> list:
+    """The barn-plan debts still owed on the workspaces whose plan moved to this barn (``plan_moved_to_barn_id``,
+    written on the workspace by ``core.barn_plan``'s move). Only ended-owing barn plans: those are the debts whose
+    mirrors moved with the plan. A person's own plan on their workspace is not the barn's."""
+    from core.barn_plan import BARN_TIERS
+    workspaces = [row.get("id") for row in await db.barns.find({"plan_moved_to_barn_id": barn_id},
+                                                                {"_id": 0, "id": 1}).to_list(length=None)
+                  if row.get("id") and row.get("id") != barn_id]
+    if not workspaces:
+        return []
+    return await db.subscriptions.find(
+        {"barn_id": {"$in": sorted(workspaces)}, "stripe_subscription_id": {"$ne": subscription_id},
+         "dunning_ended_owing": True, "plan_tier_code": {"$in": sorted(BARN_TIERS)}},
+        {"_id": 0, "stripe_subscription_id": 1, "barn_id": 1, "owner_user_id": 1, "dunning_billing_barn_id": 1,
+         "dunning_billing_decided_at": 1}).to_list(length=None)
+
+
+async def _barn_its_mirrors_moved_to(db, row: Dict[str, Any]) -> Optional[str]:
+    """For a barn plan's debt on a workspace whose plan has since moved to the barn its owner created: that barn
+    (``plan_moved_to_barn_id`` on the workspace). The debt's lift follows the account its mirrors moved to (round four
+    of #960, the group lead's ruling, 18 Nov 2026). None for any other row."""
+    from core.barn_plan import BARN_TIERS
+    account = row.get("barn_id")
+    if not account or (row.get("plan_tier_code") or "").strip().lower() not in BARN_TIERS:
+        return None
+    workspace = await db.barns.find_one({"id": account}, {"_id": 0, "plan_moved_to_barn_id": 1}) or {}
+    moved_to = workspace.get("plan_moved_to_barn_id")
+    return moved_to if moved_to and moved_to != account else None
 
 
 # An invoice in one of these states is still owed (lead ruling 3 Nov): void is support forgiving it.
@@ -1505,6 +1542,10 @@ async def _lift_owed(db, subscription_id: str, *, raise_errors: bool) -> bool:
         return False
     try:
         await _relift_barn(db, row.get("barn_id"), settled=row, settled_id=subscription_id)
+        # A debt on a workspace whose barn plan moved to a barn: its mirrors are on that barn now, and so is the lift.
+        moved_to = await _barn_its_mirrors_moved_to(db, row)
+        if moved_to:
+            await _relift_barn(db, moved_to, settled=row, settled_id=subscription_id)
     except Exception:
         failures = _count(row.get("dunning_lift_failures")) + 1
         logger.error("dunning: the lift of barn %s after subscription %s was settled failed (failure %d); the barn "
