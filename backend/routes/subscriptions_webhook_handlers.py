@@ -716,8 +716,9 @@ async def _refresh_entitlements(db, sub_doc: dict, plan_tier_code: Optional[str]
 
 async def _plan_for_price(db, price_id: Optional[str]) -> Optional[dict]:
     """The catalog's plan that this Stripe price sells, whichever period it bills. A plan that prices six months has
-    three price ids (monthly, six-month, annual); the lookups here read only the monthly and annual ones, so a plan
-    moved to a six-month price kept the old plan's kind and limits (the lead's ruling, 18 Nov 2026)."""
+    three price ids (monthly, six-month, annual). Before this the two lookups from a price to its plan read only
+    the monthly and annual ones, so a plan moved to a six-month price kept the old plan's kind and limits (the
+    lead's ruling, 18 Nov 2026)."""
     if not price_id:
         return None
     return await db.plans.find_one(
@@ -733,8 +734,11 @@ async def _plan_for_price(db, price_id: Optional[str]) -> Optional[dict]:
 async def _repair_plan_values(db, row: dict, stripe_subscription_id: str, price_id: Optional[str]) -> bool:
     """The lead's ruling on #1566, 18 Nov 2026. At an update that changes no price, a plan whose stored kind or
     limits are not those of the plan its price sells is put right: on the row, and on the account that POINTS at
-    it. Two things leave a plan like that. The price step used to store the new price first, so a failure in it was
-    never repaired (the step now stores the price last). And the catalog's limits change with a release.
+    it. Three things leave a plan like that. The price step stores the event's price before it applies the change,
+    so when it fails part-way Stripe's redelivery sees no change of price and skips the step: this repair is what
+    finishes it, where before nothing did. The path for a plan with no row yet reads the plan kind the event names
+    before it looks at the price, and a plan changed at Stripe keeps its old name there. And the catalog's limits
+    change with a release.
 
     The limits stored with a plan are what its page and the admin portal show. The limits people are held to are
     read from the catalog by the plan's kind (``core.subscription_records``), so nothing is grandfathered, and what
@@ -742,16 +746,24 @@ async def _repair_plan_values(db, row: dict, stripe_subscription_id: str, price_
     in enforcement.
 
     The account's copy is written only where the account points at this plan (the write's own condition). An
-    account the plan let go keeps its free limits: it is not given paid ones by a repair. A price the catalog does
-    not know (one made by hand at Stripe) repairs nothing. Returns whether anything was written."""
-    plan = await _plan_for_price(db, price_id)
-    tier = (plan or {}).get("tier_code")
-    if not tier:
+    account the plan let go keeps its free limits: it is not given paid ones by a repair.
+
+    The repair is keyed by the price. A price the catalog does not list repairs nothing: one made by hand at
+    Stripe, or an old price after the catalog's prices were replaced (what such a subscriber is held to still
+    follows their plan kind). The catalog is written by today's plan codes and nothing is removed from it, so the
+    price may be found on a leftover row under an old code: the plan kind is read through the code's aliases, and
+    the limits from the catalog's own row for that kind, exactly as the price step reads them
+    (``_resolve_plan_for_snapshot``), never from the row the price was found on (independent money review).
+    Returns whether anything was written."""
+    found = await _plan_for_price(db, price_id)
+    if not (found or {}).get("tier_code"):
         return False
-    limits = plan.get("feature_limits") or {}
+    tier = normalize_plan_code(found["tier_code"])
+    plan = await _resolve_plan_for_snapshot(db, tier)
+    limits = (plan or {}).get("feature_limits") or {}
     fix = {}
-    if normalize_plan_code(row.get("plan_tier_code")) != normalize_plan_code(tier):
-        fix.update({"plan_tier_code": tier, "plan_id": plan.get("id") or tier})
+    if normalize_plan_code(row.get("plan_tier_code")) != tier:
+        fix.update({"plan_tier_code": tier, "plan_id": (plan or {}).get("id") or tier})
     if row.get("entitlements_snapshot") != limits:
         fix["entitlements_snapshot"] = limits
     if fix:
@@ -1631,12 +1643,6 @@ async def _h_subscription_updated(db, event):
 
     # ---------- Existing local row: standard update path ----------
     new_raw_amount = (items[0].get("price") or {}).get("unit_amount")
-    # A change of price is a step of its own, below: the plan kind, its limits on the row and on the account, and
-    # LAST the price itself. The stored price is the only thing that says a change is still to be applied, so it is
-    # not stored here with the rest of the event. Stored first, a failure in the step left the new price with the
-    # old plan's limits, and Stripe's redelivery saw no change and repaired nothing (recorded on #1557; the lead's
-    # ruling on #1566, 17 Nov 2026).
-    price_changed = bool(local and new_price_id and new_price_id != local.get("stripe_price_id"))
     set_doc = {
         "barn_id": barn_id,
         "stripe_subscription_id": stripe_subscription_id,
@@ -1646,11 +1652,10 @@ async def _h_subscription_updated(db, event):
         "current_period_end": _period_bounds(obj)[1],
         **_cancel_state(obj),
         "trial_end": _ts_to_iso(obj.get("trial_end")),
+        "stripe_price_id": new_price_id,
         "updated_at": _now_iso(),
         "last_event_at": _now_iso(),
     }
-    if not price_changed:
-        set_doc["stripe_price_id"] = new_price_id
     if new_raw_amount is not None:
         set_doc["amount_cents"] = new_raw_amount
     set_doc.update(_recurring_money_fields(obj))  # P01-F
@@ -1671,8 +1676,11 @@ async def _h_subscription_updated(db, event):
     if still_open and not getattr(stored, "matched_count", 1):
         return barn_id, ("plan_already_ended", stripe_subscription_id)
     summary_parts = ["subscription_updated", stripe_subscription_id]
-    # Entitlements refresh on price change. Every write in this step can be made twice.
-    if price_changed:
+    # Entitlements refresh on price change. The event's price is already stored (above), so if this step fails
+    # part-way Stripe's redelivery sees no change of price and does not come here again: it takes the ``elif``
+    # below, which puts right whatever this step left undone. Before that repair existed nothing did, and the
+    # limits stayed the old plan's until another change of price (recorded on #1557; the lead's ruling on #1566).
+    if local and new_price_id and new_price_id != local.get("stripe_price_id"):
         # The plan this price sells, by any of its periods' price ids.
         new_plan = await _plan_for_price(db, new_price_id)
         new_tier_code = (new_plan or {}).get("tier_code")
@@ -1685,18 +1693,14 @@ async def _h_subscription_updated(db, event):
             updated_sub["plan_tier_code"] = new_tier_code
             await _refresh_entitlements(db, updated_sub, new_tier_code)
             summary_parts.append(f"price_changed:{new_tier_code}")
-        # The step is done: now the price. A price the catalog does not know is stored too, as it always was.
-        await db.subscriptions.update_one(
-            {"stripe_subscription_id": stripe_subscription_id}, {"$set": {"stripe_price_id": new_price_id}},
-        )
     elif local and await _repair_plan_values(db, local, stripe_subscription_id, new_price_id):
         summary_parts.append("plan_values_repaired")
     # A kept plan that was denied its barn's pointer takes it here once the rule allows. AFTER a price change in
     # this event is stored and its limits refreshed (CodeRabbit on #1557, twice): the question is asked of the plan
     # as it now is, so a kept barn plan switched to a person's own price here is never pointed at; and the pointer
     # is taken with the limits already stored on the row, so a failure here leaves nothing for a retry to lose (the
-    # retried event sees no price change and would refresh nothing). Before the account sync, which follows the
-    # pointer.
+    # retried event sees no price change, and the repair above finds nothing stale). Before the account sync, which
+    # follows the pointer.
     if await _kept_plan_takes_a_free_pointer(db, owner, stripe_subscription_id):
         summary_parts.append("kept_plan_pointed")
     # An account that let this plan go when it went unpaid is pointed back at it once it is in force again

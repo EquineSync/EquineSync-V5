@@ -215,7 +215,7 @@ def test_a_persons_own_plan_on_their_own_account_is_theirs_again_when_paid(clien
 
 
 @pytest.mark.parametrize("price, limits_after", [("price_made_by_hand", {"horses": 1}), ("price_starter", {"horses": 10})])
-def test_a_plan_with_no_limits_stored_comes_back_and_leaves_the_accounts_limits(
+def test_a_plan_with_no_limits_stored_still_comes_back(
         client, isolated_app_database, stripe, price, limits_after):  # noqa: F811
     """Every row the handlers write carries its limits. One that does not (an older shape) still comes back. Where
     its price is one the catalog does not know, it has no limits to give and the account's stored limits are left

@@ -1,14 +1,16 @@
 """A plan's price change is finished at Stripe's redelivery when it failed part-way (the lead's ruling, 17 Nov 2026).
 
 When a subscription moves to another price, the update handler stores the new plan kind and refreshes the plan's
-limits, on the plan's row and on the account that holds it. It used to store the event's new PRICE first, with the
-rest of the row. A failure anywhere in the step after that left the row with the new price and some of the old
-plan's values, and Stripe's redelivery of the event then saw no price change (the stored price already matched),
-skipped the step, and repaired nothing: the limits stayed the old plan's until some later price change. Recorded on
-#1557; on #1566 the re-point after an unpaid plan is paid again copied such a stale row onto the account.
+limits, on the plan's row and on the account that holds it. It stores the event's new PRICE first, with the rest of
+the row. A failure anywhere in the step after that left the row with the new price and some of the old plan's
+values, and Stripe's redelivery of the event then saw no price change (the stored price already matched), skipped
+the step, and repaired nothing: the limits stayed the old plan's until some later price change. Recorded on #1557;
+on #1566 the re-point after an unpaid plan is paid again copied such a stale row onto the account.
 
-Now the new price is the LAST thing the step stores. Until it is stored the row still shows the old price, so a
-redelivered event sees the change and runs the whole step again; each write in it can be made twice.
+Now an update that changes no price puts right a plan whose stored kind or limits are not those of the plan its
+price sells. The redelivery is such an update, so it finishes what the step left undone; so is the next event of a
+plan an earlier failure already left stale. (A first build also moved the price to the end of the step. Its mutant
+survived: with the repair in place the order changes nothing, so the step is as it was.)
 
 The real app over a real MongoDB; Stripe is test_checkout_after_deletion's fake.
 """
@@ -51,6 +53,9 @@ def _whole(db, barn_id, sid):
     assert (row["stripe_price_id"], row["plan_tier_code"], row["entitlements_snapshot"]) == ("price_bigger", "advanced_barn", BIGGER)
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, BIGGER)
+    # What people are held to is built from the row's plan kind by the account sync, which runs after the step and
+    # the repair: the account's own record names the new plan.
+    assert db.account_subscriptions.find_one({"account_id": barn_id})["plan_code"] == "advanced_barn"
 
 
 def test_a_price_change_stores_the_new_plan_and_its_limits(client, isolated_app_database, stripe):  # noqa: F811
@@ -69,8 +74,8 @@ def test_a_price_change_that_failed_part_way_is_finished_at_the_redelivery(
         client, isolated_app_database, stripe, monkeypatch, fails_at):  # noqa: F811
     """The step fails once, at each of its stages: before anything is refreshed; while the new limits are read from
     the catalog; after the row has its limits and before the account has its copy. Stripe delivers the event again,
-    and the plan is whole. Before this the redelivery saw the stored price, skipped the step, and left the old
-    plan's limits in place."""
+    and the plan is whole: the redelivery sees the stored price, skips the step, and the repair finishes it. Before
+    this it left the old plan's limits in place."""
     from routes import subscriptions_webhook_handlers as handlers
     db = isolated_app_database
     barn_id, buyer, _headers, sid = _bought(client, db, stripe)
@@ -168,7 +173,9 @@ def test_a_plan_with_no_row_yet_at_a_six_month_price_is_recorded_as_the_plan_it_
 
 # ---- Plans an earlier failure already left stale ------------------------------------------------------------------
 # These rows are seeded as the OLD step left them when it failed (the new price stored, the rest not): today's step
-# cannot produce them. The update that repairs them carries the price the row already has.
+# cannot produce them. (The path for a plan with no row yet still can store an old plan kind beside a new price: it
+# reads the plan kind the event names before it looks at the price. The repair puts that right too.) The update that
+# repairs them carries the price the row already has.
 
 def _stale(db, barn_id, sid, row=None, account=None):
     db.subscriptions.update_one({"stripe_subscription_id": sid}, {"$set": {"stripe_price_id": "price_bigger", **(row or {})}})
@@ -240,3 +247,37 @@ def test_a_repair_gives_no_paid_limits_to_an_account_the_plan_let_go(client, iso
     assert db.subscriptions.find_one({"stripe_subscription_id": sid})["entitlements_snapshot"] == BIGGER
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn["subscription_entitlements"]) == (None, free)
+
+
+def test_an_update_that_lets_the_account_go_leaves_it_no_paid_limits(client, isolated_app_database, stripe):  # noqa: F811
+    """Independent money review. The repair runs before the handler lets an account go. On the very event that
+    lets it go (the plan goes unpaid while the account still points at it, with a stale copy), the account ends
+    with the free limits and no pointer, and the row is repaired all the same."""
+    db = isolated_app_database
+    barn_id, buyer, _headers, sid = _bought(client, db, stripe)
+    _a_bigger_plan(db)
+    _stale(db, barn_id, sid, {"plan_tier_code": "advanced_barn"})          # the account points, its copy is the old 10
+    event = _moves_to_the_bigger_plan(buyer, barn_id, sid, status="unpaid")
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["entitlements_snapshot"] == BIGGER
+    barn = db.barns.find_one({"id": barn_id})
+    assert barn["subscription_id"] is None
+    assert barn["subscription_entitlements"] not in ({"horses": 10}, BIGGER)
+
+
+def test_a_leftover_catalog_row_gives_its_price_but_not_its_limits(client, isolated_app_database, stripe):  # noqa: F811
+    """Independent money review. Provisioning writes the catalog by today's plan codes and removes nothing, so a
+    row under an old code (``starter`` for ``starter_barn``) can remain, and a price can be found on it. The plan
+    kind is read through the code's aliases and the limits from the catalog's own row for that kind, as the price
+    step reads them. The leftover row's frozen limits are not copied onto subscribers."""
+    db = isolated_app_database
+    barn_id, buyer, _headers, sid = _bought(client, db, stripe)            # starter_barn at price_starter, 10 horses
+    db.plans.update_one({"tier_code": "starter_barn"},
+                        {"$unset": {"stripe_price_id_monthly": ""}, "$set": {"feature_limits": {"horses": 12}}})
+    db.plans.insert_one({"tier_code": "starter", "active": True, "stripe_price_id_monthly": "price_starter",
+                         "feature_limits": {"horses": 3}})
+    event = _subscription_event(UPDATED, buyer, barn_id, sid, status="active", created_ago=86400)
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert (row["plan_tier_code"], row["entitlements_snapshot"]) == ("starter_barn", {"horses": 12})
+    assert db.barns.find_one({"id": barn_id})["subscription_entitlements"] == {"horses": 12}

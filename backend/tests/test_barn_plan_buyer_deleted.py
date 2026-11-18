@@ -1031,7 +1031,7 @@ def test_a_kept_row_with_no_limits_stored_takes_the_pointer_at_a_replay_and_writ
 
 
 @pytest.mark.parametrize("price, limits_after", [("price_made_by_hand", {"horses": 1}), ("price_starter", {"horses": 10})])
-def test_a_kept_row_with_no_limits_stored_takes_a_free_pointer_at_its_update_and_writes_none(
+def test_a_kept_row_with_no_limits_stored_takes_a_free_pointer_at_its_update(
         client, isolated_app_database, stripe, price, limits_after):  # noqa: F811
     """The same row at its own update: the pointer, and the barn's limits left as they are, where the row has none
     to give. That is a row whose price the catalog does not know (one made by hand at Stripe). A row whose price
