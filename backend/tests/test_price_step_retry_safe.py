@@ -10,7 +10,7 @@ on #1566 the re-point after an unpaid plan is paid again copied such a stale row
 Now an update that changes no price puts right a plan whose stored kind or limits are not those of the plan its
 price sells. The redelivery is such an update, so it finishes what the step left undone; so is the next event of a
 plan an earlier failure already left stale. (A first build also moved the price to the end of the step. Its mutant
-survived: with the repair in place the order changes nothing, so the step is as it was.)
+survived: with the repair in place no test could tell the two orders apart, so the step is as it was.)
 
 The real app over a real MongoDB; Stripe is test_checkout_after_deletion's fake.
 """
@@ -281,3 +281,37 @@ def test_a_leftover_catalog_row_gives_its_price_but_not_its_limits(client, isola
     row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
     assert (row["plan_tier_code"], row["entitlements_snapshot"]) == ("starter_barn", {"horses": 12})
     assert db.barns.find_one({"id": barn_id})["subscription_entitlements"] == {"horses": 12}
+
+
+def test_a_price_found_under_a_code_the_app_does_not_know_repairs_nothing(client, isolated_app_database, stripe):  # noqa: F811
+    """Independent money review, second read. A catalog row can carry a code the app's own list of plans does not
+    have. Stored on a plan as its kind, that code makes the account sync fail, on this event and on every later one
+    of the plan: its let-go, its dunning and its cancellation record would never run. So a price found on such a
+    row repairs nothing, and the update is processed as it always was."""
+    db = isolated_app_database
+    barn_id, buyer, _headers, sid = _bought(client, db, stripe)            # starter_barn at price_starter, 10 horses
+    db.plans.update_one({"tier_code": "starter_barn"}, {"$unset": {"stripe_price_id_monthly": ""}})
+    db.plans.insert_one({"tier_code": "summer_special", "active": True, "stripe_price_id_monthly": "price_starter",
+                         "feature_limits": {"horses": 99}})
+    for attempt in range(2):
+        event = _subscription_event(UPDATED, buyer, barn_id, sid, status="active", created_ago=86400)
+        assert client.post(WEBHOOK, json=event).status_code == 200, attempt
+        assert "plan_values_repaired" not in _answer(db, event)
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert (row["plan_tier_code"], row["entitlements_snapshot"]) == ("starter_barn", {"horses": 10})
+    assert db.barns.find_one({"id": barn_id})["subscription_entitlements"] == {"horses": 10}
+
+
+def test_an_account_that_points_at_the_plan_by_its_row_id_has_its_copy_repaired(client, isolated_app_database, stripe):  # noqa: F811
+    """Independent money review, second read. An account points at its plan by the plan's Stripe id or by the id of
+    its row here (``billing_workspace.subscription_holds_barn`` reads both; the handlers write them equal, older
+    rows need not be). The repair is now the only thing that finishes a failed price change, so it reads both too."""
+    db = isolated_app_database
+    barn_id, buyer, _headers, sid = _bought(client, db, stripe)
+    db.subscriptions.update_one({"stripe_subscription_id": sid}, {"$set": {"id": "row_of_an_older_shape"}})
+    db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": "row_of_an_older_shape",
+                                                   "subscription_entitlements": {"horses": 3}}})
+    event = _subscription_event(UPDATED, buyer, barn_id, sid, status="active", created_ago=86400)
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    barn = db.barns.find_one({"id": barn_id})
+    assert (barn["subscription_id"], barn["subscription_entitlements"]) == ("row_of_an_older_shape", {"horses": 10})
