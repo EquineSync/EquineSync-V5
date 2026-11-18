@@ -37,7 +37,9 @@ READS: Dict[str, Tuple[str, ...]] = {
                        "window_minutes_after", "default_assignee_user_id", "default_assignee_role", "description",
                        "payload_defaults", "priority", "linked_location_id"),
     "tasks": (*_COMMON, "template_id", "status", "scheduled_at", "window_start", "window_end", "assignee_user_id",
-              "assignee_role", "notes", "payload", "priority", "linked_location_id"),
+              "assignee_role", "notes", "payload", "priority", "linked_location_id",
+              # whether a person touched it, and its place in its series (care_recurrence.EXCEPTION_FIELD, KEY_FIELD)
+              "occurrence_exception", "last_reassignment.id", "occurrence_key"),   # the id only: never its reason
 }
 
 
@@ -194,14 +196,94 @@ async def kept_work(db, collection: str, target: str, session=None, not_ids: Opt
     return await db[collection].find(query, projection(collection), session=session).to_list(5000)
 
 
+# An occurrence a person touched: moved on its own (FF-21-R002) or reassigned (FF-21-R003). A template edit keeps them
+# (task_engine.update_template, care_recurrence.replaceable_filter, care_task_reassignment), so a merge never ends one
+# with its template: it moves with the horse and the preview lists it (the lead's review of #1531, 17 Nov 2026).
+REASSIGNED_FIELD = "last_reassignment"
+
+
+def ended_double_refusal(duplicate_of: Any):
+    """21k: a horse merge paused this template as an exact double of the kept horse's own schedule. Switching it back
+    on would restart the double, so every writer that can (the template edit, the feed switch) refuses with this."""
+    from fastapi import HTTPException
+    return HTTPException(409, {"code": "template_ended_as_duplicate", "duplicate_of": duplicate_of,
+                               "message": "This schedule was paused when its horse was merged, because the kept "
+                                          "horse already has the same one. To change this one, keep it paused "
+                                          "while you edit it, or edit the kept horse's schedule instead."})
+
+
+def ended_double(template: Optional[Dict[str, Any]]) -> bool:
+    return bool(template and template.get("duplicate_of") and template.get("active") is False)
+
+
+def _exception_field() -> str:
+    from core import care_recurrence
+    return care_recurrence.EXCEPTION_FIELD
+
+
+def untouched_filter() -> Dict[str, Any]:
+    return {_exception_field(): {"$ne": True}, REASSIGNED_FIELD: {"$exists": False}}
+
+
+def touched(row: Dict[str, Any]) -> bool:
+    return row.get(_exception_field()) is True or REASSIGNED_FIELD in row
+
+
+def slot_of(row: Dict[str, Any]) -> Any:
+    """The occurrence's place in its series: where the series put it (occurrence_key), else when it is."""
+    from core import care_recurrence
+    return row.get(care_recurrence.KEY_FIELD) or row.get("scheduled_at")
+
+
+def slot_minute(row: Dict[str, Any]) -> Optional[str]:
+    """The slot's minute in UTC, as task_engine.iso writes it (YYYY-MM-DDTHH:MM): two templates made with starts some
+    seconds apart (create_template keeps the seconds) still name one slot (the lead's review of #1567)."""
+    moment = _parse(slot_of(row))
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M") if moment else None
+
+
+# A kept slot is filled only by work that is to be done or was done. Refused or skipped (task_engine: a refusal is
+# "skipped"), missed or cancelled leaves it open: the merged copy moves, so a dose can still be given that day (the
+# lead's review of #1567, round 2).
+FILLS_SLOT = ("scheduled", "in_progress", "completed")
+
+
+async def kept_slot(db, barn_id: Any, kept_template_id: Any, row: Dict[str, Any], session=None) -> Optional[Dict[str, Any]]:
+    """The kept template's own occurrence at this row's slot, at the minute, while it fills it (FILLS_SLOT). A kept
+    occurrence is placed by its series key first (where the series put it), and by its time only when it has no key:
+    one moved 10:00 -> 08:00 stands for 10:00 (CodeRabbit on #1567). None when the kept template doesn't fill it."""
+    import re
+    from core import care_recurrence
+    minute = slot_minute(row)
+    if not minute:
+        return None
+    prefix = {"$regex": "^" + re.escape(minute)}
+    key = care_recurrence.KEY_FIELD
+    return await db.tasks.find_one(
+        {"barn_id": barn_id, "template_id": kept_template_id, "status": {"$in": list(FILLS_SLOT)},
+         "$or": [{key: prefix}, {key: {"$in": [None, ""]}, "scheduled_at": prefix}]},
+        {"_id": 1, "id": 1, "status": 1}, session=session)
+
+
 async def future_instances(db, template: Dict[str, Any], now: datetime, session=None) -> List[Dict[str, Any]]:
-    """A template's open future instances: scheduled, after now. Never a started, finished or skipped one. The future
-    is in the query (task_engine.iso stores UTC ISO), so the caller's INSTANCES_MAX check counts only these."""
+    """A template's open, untouched future instances: scheduled, after now, never moved or reassigned by a person.
+    Never a started, finished or skipped one. The future is in the query (task_engine.iso stores UTC ISO), so the
+    caller's INSTANCES_MAX check counts only these."""
     after = now.astimezone(timezone.utc).isoformat()
     rows = await db.tasks.find({"barn_id": template.get("barn_id"), "template_id": template.get("id"), "status": "scheduled",
-                                "scheduled_at": {"$gt": after}},
+                                "scheduled_at": {"$gt": after}, **untouched_filter()},
                                {"_id": 1, "id": 1, "status": 1, "scheduled_at": 1}, session=session).to_list(INSTANCES_MAX + 1)
     return [row for row in rows if (_parse(row.get("scheduled_at")) or now) > now]
+
+
+async def touched_instances(db, template: Dict[str, Any], session=None) -> List[Dict[str, Any]]:
+    """A template's open occurrences a person touched, past or future: these move with the horse. Not by time, so the
+    preview's version doesn't change as time passes."""
+    from core import care_recurrence
+    return await db.tasks.find({"barn_id": template.get("barn_id"), "template_id": template.get("id"), "status": "scheduled",
+                                "$or": [{_exception_field(): True}, {REASSIGNED_FIELD: {"$exists": True}}]},
+                               {"_id": 0, "id": 1, "title": 1, "scheduled_at": 1, "linked_horse_ids": 1,
+                                care_recurrence.KEY_FIELD: 1, REASSIGNED_FIELD + ".id": 1}, session=session).to_list(INSTANCES_MAX)
 
 
 def ending_changes(collection: str, row: Dict[str, Any], kept_id: Any) -> List[Dict[str, Any]]:
@@ -245,6 +327,15 @@ async def preview(db, *, barn_id: str, source: str, target: str, user: Optional[
                 item["at"] = dup.get("scheduled_at")
             if verdict == "same":   # no count of its instances: the version must not change as time passes
                 will_end.append(item)
+                if collection == "task_templates":   # a touched occurrence: listed to check
+                    for task in await touched_instances(db, dup):
+                        # Where the kept template fills its slot it ends; otherwise it moves. A reassignment on it is
+                        # not carried to the kept task (the lead's round-2 ruling): the reader checks that task's person.
+                        fills = await kept_slot(db, barn_id, kept.get("id"), task)
+                        check.append({"kind": "task", "at": task.get("scheduled_at"),
+                                      "why": "touched_slot_kept" if fills else "touched",
+                                      **({"person_not_carried": True} if fills and REASSIGNED_FIELD in task else {}),
+                                      "title": task.get("title") if _visible(user, fenced, task, kept) else None})
             else:
                 check.append({**item, "why": verdict})
     order = lambda item: (item["kind"], str(item.get("time") or item.get("at") or ""), str(item.get("title") or ""))  # noqa: E731

@@ -126,10 +126,15 @@ def register_barn(router,db,get_current_user,namespace):
                     # since. Raised as it is, it left the receipt pending for good. It is a witness that nothing was
                     # made: the receipt is released with the refusal's own words, exactly as a creation known not to
                     # have committed is (the lead's reviewer on #1539).
+                    # The route asks one more thing there, also before any write: whether the account has paid
+                    # (routes/barn_joining.create_barn; 402 payment_required). A plan that lapsed since the check
+                    # before the claim is the same kind of witness, and is released the same way (the lead's review of
+                    # #1553). Any other refusal is passed on as it is: the editor does not guess.
                     from core.editor_commands import KEPT_REFUSAL_CODES, ModuleActionNotApplied
                     detail=error.detail
-                    if not (name=='barn_create' and action=='create' and error.status_code==403
-                            and isinstance(detail,dict) and detail.get('code') in KEPT_REFUSAL_CODES):raise
+                    cannot_create=error.status_code==403 and isinstance(detail,dict) and detail.get('code') in KEPT_REFUSAL_CODES
+                    not_paid=error.status_code==paywall_gate.STATUS_CODE and detail==paywall_gate.DETAIL
+                    if not (name=='barn_create' and action=='create' and (cannot_create or not_paid)):raise
                     raise ModuleActionNotApplied({'actor_id':user['id'],'barn_id':user.get('barn_id'),'request_id':request_id,'action':action,
                                                   'subject_id':context.get('subject_id'),'target_id':(body or {}).get('target_id'),
                                                   'effect':'not_recorded'},detail) from error

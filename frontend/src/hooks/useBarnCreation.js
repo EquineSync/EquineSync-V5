@@ -17,6 +17,9 @@ const REFUSED_BEFORE_CLAIM=new Set(['editor_command_rejected','horse_owner_canno
 // no longer true, so the page is told (onRefused) and can read again what the account may do. The general code is
 // about the form, not the account, so the page is not told. The page is also told of every creation the server
 // RELEASED (below): the refusal after a claim arrives that way, and a re-read is harmless for the other kind.
+// And of a create refused for PAYMENT (status 402: the account's plan lapsed since the page loaded). It arrives under
+// the general code, which the server gives every refusal before the claim; the status is what says the account must
+// pay. The page reads the signed-in account again, and the app's payment gate takes it from there.
 const ACCOUNT_CANNOT_CREATE=new Set(['horse_owner_cannot_create_barn','trainer_cannot_create_barn']);
 export default function useBarnCreation({ form, setForm, enabled, onAccepted, onRefused }) {
   const [baseVersion,setBaseVersion]=useState('');
@@ -30,7 +33,8 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted, on
   const {capture,requestConfig,user,locked}=scope;
   // `notice` is the sentence shown when a creation is released ("nothing was saved"). It is its own state, which no
   // load of the source clears (a load clears `error`, and several can be in flight at once): it goes when the person
-  // next presses Create.
+  // next presses Create. It is shown WITH an error, never in its place: a source that cannot be read again after a
+  // release must not take away the sentence that says what happened to the barn.
   const [notice,setNotice]=useState('');
   // Loads of the source are numbered here: only the latest one started may set the version. One started before a
   // creation was released, and finishing after the reload that followed it, would otherwise put an older version
@@ -52,6 +56,10 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted, on
       setPending(null);setBaseVersion('');
       setNotice(receipt.message||'Your barn was not created, and nothing was saved. Please try again.');
       await onRefused?.();      // the page reads again what the account may do
+      // The page's reads include the signed-in account, which moves the session's identity version: a request in
+      // flight across that is rejected (lib/api.js). The reload of the source started when the version was cleared
+      // above may be that request, so the source is read again now. Loads are numbered: the latest one sets it.
+      if(current())loadSource();
       return false;
     }
     if(receipt?.adapter!=='care_editor_barn_create'||receipt?.action!=='create'||receipt?.request_id!==attempt.request_id||receipt?.state!=='completed'||!receipt.result?.id)throw new Error('The creation outcome is still awaiting confirmation.');
@@ -69,7 +77,7 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted, on
     try{await recovery.preserve(value(attempt));if(!current())return false;setPending(attempt);
       const response=await api.post('/editor-commands/care_editor_barn_create/create',{request_id:attempt.request_id,base_version:baseVersion,context:{subject_id:scope.user.id,record_id:null,source_version:'everyday-editor:v1'},data:{name:form.name.trim(),facility_type:form.kind,timezone:browserZone()}},scope.requestConfig);
       return await finish(response.data,attempt,current);
-    }catch(e){if(current()){if(REFUSED_BEFORE_CLAIM.has(e?.response?.data?.detail?.code)){await recovery.preserve(value(null));if(current())setPending(null);}setError(operationError(e));if(ACCOUNT_CANNOT_CREATE.has(e?.response?.data?.detail?.code))await onRefused?.();}return false;}finally{gate.current=false;if(current())setBusy(false);}
+    }catch(e){if(current()){if(REFUSED_BEFORE_CLAIM.has(e?.response?.data?.detail?.code)){await recovery.preserve(value(null));if(current())setPending(null);}setError(operationError(e));if(ACCOUNT_CANNOT_CREATE.has(e?.response?.data?.detail?.code)||e?.response?.status===402)await onRefused?.();}return false;}finally{gate.current=false;if(current())setBusy(false);}
   };
-  return {...scope,recovery,busy,pending,error:error||notice,execute,check,reviewSource:loadSource,disabled:scope.locked||busy||!!pending||!recovery.ready||!baseVersion};
+  return {...scope,recovery,busy,pending,error:notice&&error?`${notice} ${error}`:error||notice,execute,check,reviewSource:loadSource,disabled:scope.locked||busy||!!pending||!recovery.ready||!baseVersion};
 }
