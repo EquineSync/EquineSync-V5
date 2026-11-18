@@ -1585,6 +1585,12 @@ async def _h_subscription_updated(db, event):
 
     # ---------- Existing local row: standard update path ----------
     new_raw_amount = (items[0].get("price") or {}).get("unit_amount")
+    # A change of price is a step of its own, below: the plan kind, its limits on the row and on the account, and
+    # LAST the price itself. The stored price is the only thing that says a change is still to be applied, so it is
+    # not stored here with the rest of the event. Stored first, a failure in the step left the new price with the
+    # old plan's limits, and Stripe's redelivery saw no change and repaired nothing (recorded on #1557; the lead's
+    # ruling on #1566, 17 Nov 2026).
+    price_changed = bool(local and new_price_id and new_price_id != local.get("stripe_price_id"))
     set_doc = {
         "barn_id": barn_id,
         "stripe_subscription_id": stripe_subscription_id,
@@ -1594,10 +1600,11 @@ async def _h_subscription_updated(db, event):
         "current_period_end": _period_bounds(obj)[1],
         **_cancel_state(obj),
         "trial_end": _ts_to_iso(obj.get("trial_end")),
-        "stripe_price_id": new_price_id,
         "updated_at": _now_iso(),
         "last_event_at": _now_iso(),
     }
+    if not price_changed:
+        set_doc["stripe_price_id"] = new_price_id
     if new_raw_amount is not None:
         set_doc["amount_cents"] = new_raw_amount
     set_doc.update(_recurring_money_fields(obj))  # P01-F
@@ -1618,8 +1625,8 @@ async def _h_subscription_updated(db, event):
     if still_open and not getattr(stored, "matched_count", 1):
         return barn_id, ("plan_already_ended", stripe_subscription_id)
     summary_parts = ["subscription_updated", stripe_subscription_id]
-    # Entitlements refresh on price change.
-    if local and new_price_id and new_price_id != local.get("stripe_price_id"):
+    # Entitlements refresh on price change. Every write in this step can be made twice.
+    if price_changed:
         # Resolve the new tier code from the plan whose monthly OR annual price matches.
         new_plan = await db.plans.find_one(
             {"$or": [
@@ -1638,6 +1645,10 @@ async def _h_subscription_updated(db, event):
             updated_sub["plan_tier_code"] = new_tier_code
             await _refresh_entitlements(db, updated_sub, new_tier_code)
             summary_parts.append(f"price_changed:{new_tier_code}")
+        # The step is done: now the price. A price the catalog does not know is stored too, as it always was.
+        await db.subscriptions.update_one(
+            {"stripe_subscription_id": stripe_subscription_id}, {"$set": {"stripe_price_id": new_price_id}},
+        )
     # A kept plan that was denied its barn's pointer takes it here once the rule allows. AFTER a price change in
     # this event is stored and its limits refreshed (CodeRabbit on #1557, twice): the question is asked of the plan
     # as it now is, so a kept barn plan switched to a person's own price here is never pointed at; and the pointer
