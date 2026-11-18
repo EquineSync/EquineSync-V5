@@ -1066,6 +1066,9 @@ def test_a_settled_debt_does_not_restart_on_a_late_update(monkeypatch):
     assert db.subscriptions.rows[0]["dunning_started_at"] is None
     _process(db, process_event, ("evt_late", "customer.subscription.updated", late))
     assert db.subscriptions.rows[0]["status"] == "canceled"
+    # One rule, one answer: the row's own write refuses the event (PR #1566), the same answer an update gets when
+    # the plan ends while it is being applied (the next test).
+    assert " · plan_already_ended · " in _answer(db, "evt_late")
     asyncio.run(dunning.run_dunning_tick(db))
     assert (db.subscriptions.rows[0]["dunning_stage"], db.barns.rows[0]["dunning_restricted"]) == (dunning.STAGE_NONE, False)
 
@@ -1091,6 +1094,7 @@ def test_an_update_that_read_the_row_before_it_ended_does_not_bring_the_plan_bac
     _process(db, handlers.process_event, ("evt_overlap", "customer.subscription.updated", late))
     assert db.subscriptions.rows[0]["status"] == "canceled"
     assert db.subscriptions.rows[0]["dunning_ended_owing"] is True
+    assert " · plan_already_ended · " in _answer(db, "evt_overlap")
 
 
 def _ended_owing_through_the_webhook(monkeypatch):
@@ -2054,6 +2058,11 @@ def _event_db():
                                           dunning_stage=dunning.STAGE_RESTRICTED,
                                           dunning_started_at=START.isoformat()))
     return db
+
+
+def _answer(db, event_id):
+    """What the webhook recorded as its answer to this event."""
+    return next(row for row in db.billing_events.rows if row.get("stripe_event_id") == event_id)["summary"]
 
 
 def _process(db, process_event, *events, created=1790000100):
