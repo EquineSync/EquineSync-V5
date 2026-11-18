@@ -3623,7 +3623,8 @@ def test_a_debt_and_a_live_plan_refuse_a_second_plan_and_say_what_is_owed(monkey
     assert _sessions_made() == []
     debt = client.get("/api/subscriptions/me").json()["debt"]
     assert debt == {"fee_cents": 0, "fee_next_cents": 0, "fee_confirmed": True, "balance_cents": 12000,
-                    "invoice_urls": ["https://invoice.invalid/1"], "fee_only": True, "tax_at_checkout": False}
+                    "invoice_urls": ["https://invoice.invalid/1"], "fee_only": True, "tax_at_checkout": False,
+                    "fee_billed_elsewhere": False}
 
 
 def test_with_no_live_plan_a_paid_fee_and_an_open_invoice_may_still_buy_a_plan(monkeypatch):
