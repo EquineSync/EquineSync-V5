@@ -756,9 +756,8 @@ async def _repair_plan_values(db, row: dict, stripe_subscription_id: str, price_
     the limits from the catalog's own row for that kind (``_resolve_plan_for_snapshot``), never from the row the
     price was found on. A row under a code the app's own list of plans does not have repairs nothing: stored as a
     plan's kind, that code makes the account sync fail on every later event of the plan (independent money
-    review). The price step itself is not changed here: at a change of price found on a leftover row it still
-    stores that row's code and limits, and the plan's next update then moves the limits to the catalog's own.
-    Returns whether anything was written."""
+    review). The price step reads the plan kind and its limits by the same rule, so the step and this repair leave
+    the same values. Returns whether anything was written."""
     found = await _plan_for_price(db, price_id)
     if not (found or {}).get("tier_code"):
         return False
@@ -773,7 +772,15 @@ async def _repair_plan_values(db, row: dict, stripe_subscription_id: str, price_
     if row.get("entitlements_snapshot") != limits:
         fix["entitlements_snapshot"] = limits
     if fix:
-        await db.subscriptions.update_one({"stripe_subscription_id": stripe_subscription_id}, {"$set": fix})
+        # Only while the plan is still at the price this was worked out from. Events for one plan are not handled
+        # one at a time: another can move the plan to another price, with that price's kind and limits, after the
+        # read above. Then nothing is written here, to the row or to the account (CodeRabbit on #1572). This narrows
+        # the window; it does not order events (the handler's own row write still lets an older event put its price
+        # back, as it always could).
+        applied = await db.subscriptions.update_one(
+            {"stripe_subscription_id": stripe_subscription_id, "stripe_price_id": price_id}, {"$set": fix})
+        if not getattr(applied, "matched_count", 1):
+            return False
     copied = None
     if row.get("barn_id"):
         held_as = [ident for ident in (row.get("id"), stripe_subscription_id) if ident]   # never an empty pointer
@@ -1688,14 +1695,22 @@ async def _h_subscription_updated(db, event):
     # below, which puts right whatever this step left undone. Before that repair existed nothing did, and the
     # limits stayed the old plan's until another change of price (recorded on #1557; the lead's ruling on #1566).
     if local and new_price_id and new_price_id != local.get("stripe_price_id"):
-        # The plan this price sells, by any of its periods' price ids.
+        # The plan this price sells, by any of its periods' price ids. The catalog is written by today's plan codes
+        # and nothing is removed from it, so the price may be found on a leftover row. The plan kind is read through
+        # the code's aliases, and the change is applied only for a code the app's own list of plans has: stored on a
+        # plan, any other code makes the account sync below fail on this event and on every later one of the plan.
+        # Such a row is treated as a price the catalog does not know. The plan id and the limits come from the
+        # catalog's own row for the kind, as the repair reads them, so the two leave the same values (CodeRabbit
+        # on #1572: with six-month ids read, a six-month price on such a row would now be matched).
         new_plan = await _plan_for_price(db, new_price_id)
-        new_tier_code = (new_plan or {}).get("tier_code")
-        if new_tier_code:
+        found_code = (new_plan or {}).get("tier_code")
+        new_tier_code = normalize_plan_code(found_code) if found_code else None
+        if new_tier_code in CANONICAL_PLAN_CODES:
             updated_sub = await _resolve_subscription_local(db, stripe_subscription_id)
+            own_plan = await _resolve_plan_for_snapshot(db, new_tier_code)
             await db.subscriptions.update_one(
                 {"stripe_subscription_id": stripe_subscription_id},
-                {"$set": {"plan_tier_code": new_tier_code, "plan_id": (new_plan or {}).get("id") or new_tier_code}},
+                {"$set": {"plan_tier_code": new_tier_code, "plan_id": (own_plan or {}).get("id") or new_tier_code}},
             )
             updated_sub["plan_tier_code"] = new_tier_code
             await _refresh_entitlements(db, updated_sub, new_tier_code)
