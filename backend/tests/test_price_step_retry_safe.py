@@ -69,22 +69,22 @@ def test_a_price_change_stores_the_new_plan_and_its_limits(client, isolated_app_
     assert _me(client, headers)["subscription"]["plan_tier_code"] == "advanced_barn"
 
 
-@pytest.mark.parametrize("fails_at", ["the refresh", "the catalog read for the limits", "the account's copy"])
+@pytest.mark.parametrize("fails_at", ["the catalog read", "the refresh", "the account's copy"])
 def test_a_price_change_that_failed_part_way_is_finished_at_the_redelivery(
         client, isolated_app_database, stripe, monkeypatch, fails_at):  # noqa: F811
-    """The step fails once, at each of its stages: before anything is refreshed; while the new limits are read from
-    the catalog; after the row has its limits and before the account has its copy. Stripe delivers the event again,
-    and the plan is whole: the redelivery sees the stored price, skips the step, and the repair finishes it. Before
-    this it left the old plan's limits in place."""
+    """The step fails once, leaving each of three states: nothing applied (the catalog read, before the plan kind
+    is stored); the kind stored and the limits old (the refresh); the row whole and the account's copy old. Stripe
+    delivers the event again, and the plan is whole: the redelivery sees the stored price, skips the step, and the
+    repair finishes it. Before this it left the old plan's limits in place."""
     from routes import subscriptions_webhook_handlers as handlers
     db = isolated_app_database
     barn_id, buyer, _headers, sid = _bought(client, db, stripe)
     _a_bigger_plan(db)
     event = _moves_to_the_bigger_plan(buyer, barn_id, sid)
-    if fails_at == "the refresh":
-        _once(monkeypatch, handlers, "_refresh_entitlements")
-    elif fails_at == "the catalog read for the limits":
+    if fails_at == "the catalog read":
         _once(monkeypatch, handlers, "_resolve_plan_for_snapshot")
+    elif fails_at == "the refresh":
+        _once(monkeypatch, handlers, "_refresh_entitlements")
     else:
         _once(monkeypatch, billing_workspace, "subscription_holds_barn")
     assert client.post(WEBHOOK, json=event).status_code >= 500

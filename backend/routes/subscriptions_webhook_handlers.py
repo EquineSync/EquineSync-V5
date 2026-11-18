@@ -753,11 +753,12 @@ async def _repair_plan_values(db, row: dict, stripe_subscription_id: str, price_
     Stripe, or an old price after the catalog's prices were replaced (what such a subscriber is held to still
     follows their plan kind). The catalog is written by today's plan codes and nothing is removed from it, so the
     price may be found on a leftover row under an old code: the plan kind is read through the code's aliases, and
-    the limits from the catalog's own row for that kind (``_resolve_plan_for_snapshot``), never from the row the
-    price was found on. A row under a code the app's own list of plans does not have repairs nothing: stored as a
+    the limits from the catalog's own row for that kind (``_resolve_plan_for_snapshot``), never from a leftover row
+    the price was found on. A row under a code the app's own list of plans does not have repairs nothing: stored as a
     plan's kind, that code makes the account sync fail on every later event of the plan (independent money
     review). The price step reads the plan kind and its limits by the same rule, so the step and this repair leave
-    the same values. Returns whether anything was written."""
+    the same kind, plan id and limits on the row. (The step also writes the copy of an account the plan last let go,
+    through ``_refresh_entitlements``; this repair does not.) Returns whether anything was written."""
     found = await _plan_for_price(db, price_id)
     if not (found or {}).get("tier_code"):
         return False
@@ -774,7 +775,8 @@ async def _repair_plan_values(db, row: dict, stripe_subscription_id: str, price_
     if fix:
         # Only while the plan is still at the price this was worked out from. Events for one plan are not handled
         # one at a time: another can move the plan to another price, with that price's kind and limits, after the
-        # read above. Then nothing is written here, to the row or to the account (CodeRabbit on #1572). This narrows
+        # read above. Then the row is not written and the account is left too (CodeRabbit on #1572). A repair of the
+        # account's copy alone, with nothing to put right on the row, is not checked against the price. This narrows
         # the window; it does not order events (the handler's own row write still lets an older event put its price
         # back, as it always could).
         applied = await db.subscriptions.update_one(
@@ -1594,9 +1596,15 @@ async def _h_subscription_updated(db, event):
         if not plan_tier_code:
             # Try resolving via the price id against our local plan catalog.
             if new_price_id:
+                # The price step's rule: the code is read through its aliases, and only a code the app's own list
+                # of plans has is recorded. A price found on a row under any other code cannot be resolved here, and
+                # the event goes back to Stripe to retry, as it did before six-month ids were read. Recorded under
+                # such a code, the plan made the account sync fail on every later event (independent money review).
                 plan_by_price = await _plan_for_price(db, new_price_id)
-                if plan_by_price:
-                    plan_tier_code = plan_by_price.get("tier_code")
+                found_code = (plan_by_price or {}).get("tier_code")
+                found_code = normalize_plan_code(found_code) if found_code else None
+                if found_code in CANONICAL_PLAN_CODES:
+                    plan_tier_code = found_code
         if not plan_tier_code:
             raise _MetadataMissing(
                 retryable=True,
@@ -1700,11 +1708,15 @@ async def _h_subscription_updated(db, event):
         # the code's aliases, and the change is applied only for a code the app's own list of plans has: stored on a
         # plan, any other code makes the account sync below fail on this event and on every later one of the plan.
         # Such a row is treated as a price the catalog does not know. The plan id and the limits come from the
-        # catalog's own row for the kind, as the repair reads them, so the two leave the same values (CodeRabbit
-        # on #1572: with six-month ids read, a six-month price on such a row would now be matched).
+        # catalog's own row for the kind, as the repair reads them, so the two leave the same values on the row
+        # (CodeRabbit on #1572: with six-month ids read, a six-month price on such a row would now be matched).
         new_plan = await _plan_for_price(db, new_price_id)
         found_code = (new_plan or {}).get("tier_code")
         new_tier_code = normalize_plan_code(found_code) if found_code else None
+        if found_code and new_tier_code not in CANONICAL_PLAN_CODES:
+            logger.warning("subscription %s moved to price %s, found on a catalog row under a code the app does not "
+                           "know (%r): the price is stored and the plan kind is left as it is",
+                           stripe_subscription_id, new_price_id, found_code)
         if new_tier_code in CANONICAL_PLAN_CODES:
             updated_sub = await _resolve_subscription_local(db, stripe_subscription_id)
             own_plan = await _resolve_plan_for_snapshot(db, new_tier_code)
