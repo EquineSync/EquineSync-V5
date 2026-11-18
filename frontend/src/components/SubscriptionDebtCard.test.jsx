@@ -328,3 +328,35 @@ describe("a plan of the person's own that ended owing", () => {
     expect(screen.queryByTestId("subscription-own-debt")).not.toBeInTheDocument();
   });
 });
+
+// #960 (lead's ruling, 18 Nov 2026): the fee was billed on an invoice this account is not shown (its Stripe customer
+// is held by another account too). The card says what is true, in the server's words, and nothing it can't keep.
+const REVIEW_WORDS = "This billing account needs a review before it can be managed online. Contact EquineSync support.";
+const BILLED_ELSEWHERE = { fee_cents: 0, fee_next_cents: 0, balance_cents: 0, invoice_urls: [], fee_only: true,
+  fee_billed_elsewhere: true, fee_billed_elsewhere_words: REVIEW_WORDS };
+
+test("a fee billed on an invoice not shown here says to contact support, never that billing is finishing", async () => {
+  answer(BILLED_ELSEWHERE);
+  view();
+  expect(await screen.findByTestId("subscription-debt-billed-elsewhere")).toHaveTextContent(REVIEW_WORDS);
+  expect(screen.queryByTestId("subscription-debt-finishing")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-pay-fee-btn")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-pay-invoice-0")).not.toBeInTheDocument();
+});
+
+test("a fee billed elsewhere beside an unpaid invoice of its own shows both, and says no fee was paid", async () => {
+  answer({ ...BILLED_ELSEWHERE, balance_cents: 12000, invoice_urls: ["https://invoice.invalid/own"] });
+  view("/billing/subscription?reinstatement=paid");
+  expect(await screen.findByTestId("subscription-debt-billed-elsewhere")).toHaveTextContent(REVIEW_WORDS);
+  expect(screen.getByTestId("subscription-debt-balance")).toHaveTextContent("$120");
+  expect(screen.getByTestId("subscription-pay-invoice-0")).toHaveAttribute("href", "https://invoice.invalid/own");
+  expect(screen.queryByTestId("subscription-debt-fee-paid")).not.toBeInTheDocument();
+});
+
+test("without the server's words the state shows nothing of its own making", async () => {
+  answer({ ...BILLED_ELSEWHERE, fee_billed_elsewhere_words: undefined });
+  view();
+  await screen.findByTestId("subscription-debt-card");
+  expect(screen.queryByTestId("subscription-debt-billed-elsewhere")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-debt-finishing")).not.toBeInTheDocument();
+});

@@ -3,6 +3,7 @@ or edits; reads and exports stay), replacing the day-60 block entirely. Emails a
 are unchanged. Behind FINANCE_FEATURES=nonpayment_read_only; with it off, dunning is exactly as before.
 """
 import asyncio
+import logging
 
 import pytest
 from pymongo.errors import DuplicateKeyError
@@ -4465,12 +4466,49 @@ def test_the_person_reading_their_own_billing_is_not_given_the_facilitys_invoice
     debt = response.json()["debt"]
     assert (debt["balance_cents"], debt["invoice_urls"]) == (0, [])
     assert _FACILITY_INVOICE_URL not in response.text
+    # The third state (lead's ruling, 18 Nov 2026): the fee is billed on an invoice not shown here, said in the
+    # words support's other refusals use.
+    assert debt["fee_billed_elsewhere"] is True and debt["fee_billed_elsewhere_words"] == REVIEW_WORDS
 
 
-def test_a_barns_debt_leaves_out_an_invoice_whose_customer_another_account_also_holds(monkeypatch):
-    """The rule is the same whichever account reads: a customer that another account also holds does not say whose
-    invoice it is (``billing_workspace.customer_on_another_account``, the one definition), so the invoice adds
-    nothing. Here a person's own plan row carries the barn's customer, and the fee sits on the barn's renewal."""
+REVIEW_WORDS = "This billing account needs a review before it can be managed online. Contact EquineSync support."
+
+
+def test_a_withheld_fee_invoice_is_a_state_of_its_own_and_the_checkout_refusal_says_so(monkeypatch):
+    """Not "we're finishing the billing", which would never come true: the debt says the fee is billed elsewhere,
+    and the checkout's refusal gives the same words as the portal's and the fee Checkout's (CUSTOMER_SHARED)."""
+    from routes import subscriptions as S
+    db, _, own = _fee_on_the_facilitys_renewal(monkeypatch)
+    debt = asyncio.run(dunning.barn_debt(db, own))
+    assert debt["fee_billed_elsewhere"] is True and debt["fee_cents"] == 0
+    assert dunning.debt_refusal(debt) == REVIEW_WORDS == S.CUSTOMER_SHARED["message"]
+    # Beside a balance of its own the refusal still sends the person to support: what the fee is cannot be said here.
+    assert dunning.debt_refusal({**debt, "balance_cents": 12000}) == REVIEW_WORDS
+
+
+def test_a_debt_with_its_fee_invoice_shown_is_not_billed_elsewhere(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _resubscribe(db)
+    db.subscription_invoices.rows[:] = []
+    _billed_on_invoice(db, fee, "sub_new", "in_renewal", amount=6000)
+    debt = asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))
+    assert debt["fee_billed_elsewhere"] is False and "fee_billed_elsewhere_words" not in debt
+
+
+def test_a_withheld_invoice_is_not_a_warning_on_every_read(monkeypatch, caplog):
+    """It is the state of the account, read on every page load: worth a line, not a warning each time."""
+    db, _, own = _fee_on_the_facilitys_renewal(monkeypatch)
+    with caplog.at_level(logging.INFO, logger="core.dunning"):
+        asyncio.run(dunning.barn_debt(db, own))
+    said = [record for record in caplog.records if "not shown to account" in record.getMessage()]
+    assert said and all(record.levelno < logging.WARNING for record in said)
+
+
+def test_a_barns_debt_shows_its_fee_invoice_though_another_account_holds_its_customer(monkeypatch):
+    """Lead's ruling, 18 Nov 2026: the shared-customer question is asked on a person's OWN account only, as the portal
+    and the fee Checkout ask it. A barn's management sees its barn's fee invoice, as its portal shows that customer's
+    invoices by design. Here a person's own plan row carries the barn's customer, and the fee sits on the barn's
+    renewal: the barn still sees it, link and balance."""
     db, fee = _owing_with_pending_fee(monkeypatch)
     _resubscribe(db)
     db.subscription_invoices.rows[:] = []
@@ -4479,7 +4517,8 @@ def test_a_barns_debt_leaves_out_an_invoice_whose_customer_another_account_also_
     db.subscriptions.rows.append(_sub_row(_id="row-persons-own", stripe_subscription_id="sub_persons_own",
                                           status="active", barn_id="acct_owner_someone"))
     debt = asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))
-    assert (debt["balance_cents"], debt["invoice_urls"]) == (0, [])
+    assert (debt["balance_cents"], debt["invoice_urls"]) == (6000, ["https://invoice.invalid/in_renewal"])
+    assert debt["fee_billed_elsewhere"] is False
 
 
 def test_a_fee_invoice_adds_its_link_and_balance_only_for_the_rows_own_customer(monkeypatch):

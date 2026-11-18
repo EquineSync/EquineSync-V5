@@ -2240,3 +2240,84 @@ def test_the_editor_command_whose_commit_landed_behind_an_unlabelled_error_is_he
     assert person["workspace"] == "barn" and person["barn_id"] != workspace
     assert db.subscriptions.find_one({"id": sub_id})["barn_id"] == person["barn_id"]
     assert _receipts(db, user, "rejected") == 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# #960: whose fee invoice a debt shows, in the shape this move makes (lead's ruling, 18 Nov 2026; review S2)
+# ---------------------------------------------------------------------------------------------------------------------
+class _DunningStripe:
+    """What dunning reads of Stripe for a billed fee: each fee item drawn onto one open renewal invoice."""
+    def __init__(self, customer, invoice):
+        outer = self
+        self.invoice = invoice
+
+        class _Items:
+            def retrieve(self, item_id, *_a, **_k):
+                return {"id": item_id, "invoice": outer.invoice["id"], "customer": customer}
+
+        class _Invoices:
+            def retrieve(self, invoice_id, *_a, **_k):
+                assert invoice_id == outer.invoice["id"]
+                return dict(outer.invoice)
+
+        class _NS:
+            pass
+        self.v1 = _NS()
+        self.v1.invoice_items, self.v1.invoices = _Items(), _Invoices()
+
+
+def test_a_barns_fee_invoice_is_shown_to_its_management_and_not_to_its_creators_own_account(monkeypatch):
+    """The shape core.barn_plan makes. A person's ENDED plan stays on their own workspace and its row keeps the Stripe
+    customer; the plan they bought after it moves to the barn they create, and the customer moves with it. One
+    customer, two accounts: ``customer_on_another_account`` answers yes both ways. Both plans then end owing their
+    fee, and Stripe draws both fee items onto the customer's next invoice, the barn's renewal. The barn's management
+    sees that invoice, link and balance, as the barn's portal shows that customer's invoices by design. The person's
+    own account is not shown it, and says the fee is billed elsewhere."""
+    from core import dunning
+    url = "https://invoice.stripe.test/in_barn_renewal"
+
+    async def check(w):
+        ended_params, ended = await w.buy(status="canceled")
+        # The first Checkout was completed and its plan stored (its webhook above): the one-in-flight guard reads it
+        # as such, so a second Checkout may be opened.
+        w.stripe.v1.checkout.sessions.retrieve = lambda session_id, *_a, **_k: {
+            "id": session_id, "status": "complete", "subscription": ended}
+        params, live = await w.buy(status="active")
+        customer = params["customer"]
+        assert ended_params["customer"] == customer
+        barn_id = await w.create_barn()
+        facts = await w.facts(live, barn_id)
+        assert (facts["plan's account"], facts["barn's customer"], facts["own account's customer"]) == (
+            barn_id, customer, None)
+        stayed = await w.db.subscriptions.find_one({"stripe_subscription_id": ended}, {"_id": 0})
+        assert (stayed["barn_id"], stayed["stripe_customer_id"]) == (w.workspace, customer)
+        assert await billing_workspace.customer_on_another_account(w.db, customer, barn_id)
+        assert await billing_workspace.customer_on_another_account(w.db, customer, w.workspace)
+        # Both plans end owing their fee: the dunning state the tick and the cancel webhook leave.
+        for sub_id, account, item in ((ended, w.workspace, "ii_fee_own"), (live, barn_id, "ii_fee_barn")):
+            await w.db.subscriptions.update_one({"stripe_subscription_id": sub_id}, {"$set": {
+                "status": "canceled", "dunning_stage": "restricted", "dunning_ended_owing": True,
+                "dunning_fee_cents": dunning.REINSTATEMENT_FEE_CENTS, "dunning_fee_invoice_item_id": item,
+                "dunning_billing_barn_id": account, "dunning_billing_decided_at": "2026-11-18T00:00:00+00:00"}})
+        # The barn's plan now: renewing on the same customer, the invoice both fee items went onto.
+        await w.db.subscriptions.insert_one({"id": "sub_barn_renewal", "stripe_subscription_id": "sub_barn_renewal",
+                                             "barn_id": barn_id, "stripe_customer_id": customer, "status": "active",
+                                             "owner_user_id": w.person["id"], "plan_tier_code": "starter_barn"})
+        stripe = _DunningStripe(customer, {"id": "in_barn_renewal", "customer": customer, "status": "open",
+                                           "amount_remaining": 16900, "hosted_invoice_url": url})
+        monkeypatch.setattr(dunning, "stripe_client", lambda *_a, **_k: stripe)
+
+        barns = await dunning.barn_debt(w.db, barn_id)
+        assert (barns["balance_cents"], barns["invoice_urls"]) == (16900, [url])
+        assert barns["fee_billed_elsewhere"] is False
+        own = await dunning.barn_debt(w.db, w.workspace)
+        assert (own["balance_cents"], own["invoice_urls"]) == (0, [])
+        assert own["fee_billed_elsewhere"] is True
+        # As the billing page reads them: the barn they manage, and their own account.
+        seen = (await w.me())["debt"]
+        assert (seen["balance_cents"], seen["invoice_urls"]) == (16900, [url])
+        mine = await w.c.get("/api/subscriptions/me", params={"scope": "own"})
+        assert mine.status_code == 200, mine.text
+        assert (mine.json()["debt"]["invoice_urls"], mine.json()["debt"]["fee_billed_elsewhere"]) == ([], True)
+        assert url not in mine.text
+    _scenario(check, monkeypatch)
