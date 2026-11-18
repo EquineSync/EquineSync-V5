@@ -187,7 +187,11 @@ def test_repository_holds_no_stead_component():
                "frontend/src/components/stead/SteadLaunchWave.jsx", "frontend/src/components/LaunchMoment.jsx",
                "frontend/src/components/SteadLaunchWave.test.jsx",
                "backend/scripts/stead_wave_frames.py",
-               "docs/stead/STEAD_V5_1.1.0_ACCESSION.json", "docs/stead/STEAD_LAUNCH_WAVE_2026-11-08.md"}
+               "docs/stead/STEAD_V5_1.1.0_ACCESSION.json", "docs/stead/STEAD_LAUNCH_WAVE_2026-11-08.md",
+               # brand animations with Stead (founder, 17 Nov 2026: "Yes, build all"): marketing
+               # videos cut from the accessioned V0.3.1 strips, never the app or its surfaces
+               "scripts/build_brand_animations.py", "scripts/tests/test_brand_animations.py",
+               "docs/brand/marketing/animation/README.md", "docs/brand/marketing/animation/contrast.json"}
     assert set(hits) <= allowed, sorted(set(hits) - allowed)
     # the latest accession record (1.1.0) covers exactly the component
     # directory, by exact bytes; the 1.0.0 files it grew from are unchanged

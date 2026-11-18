@@ -1,0 +1,97 @@
+"""docs/brand/marketing/animation/ must draw only approved words, gate every logo, and use
+EquineSync Stead only as the founder supplied it.
+
+Reads the committed files and scripts/build_brand_animations.py's settings; renders nothing.
+Needs only the standard library.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import build_brand_animations as ba  # noqa: E402
+
+OUT = ROOT / "docs/brand/marketing/animation"
+COPY_FILE = ROOT / "docs/brand/marketing/copy/tier-2-copy.md"
+
+
+def plain(markdown: str) -> str:
+    return re.sub(r"\s+", " ", markdown.replace("**", "").replace("`", ""))
+
+
+class AnimationCopyTests(unittest.TestCase):
+    def test_every_word_drawn_is_in_the_approved_copy(self):
+        copy = plain(COPY_FILE.read_text())
+        for s in ba.ALSO_DRAWN:
+            with self.subTest(s):
+                self.assertIn(s, copy)
+
+    def test_the_builder_draws_no_other_literal_words(self):
+        # Every text() call draws a named constant or a tagline sentence, never a literal.
+        source = (ROOT / "scripts/build_brand_animations.py").read_text()
+        calls = re.findall(r"self\.text\(self\.k\.\w+, ([^,]+),", source)
+        self.assertTrue(calls)
+        for arg in calls:
+            with self.subTest(arg):
+                self.assertIn(arg.strip(), {"URL", "TAGLINE", "line"})
+
+
+class AnimationFilesTests(unittest.TestCase):
+    def test_the_set_is_the_one_the_founder_approved(self):
+        # 17 Nov 2026: "Yes, build all" (the ten kinds listed to the founder).
+        kinds = {re.sub(r"-(\d+x\d+|\d+)$", "", n) for n in ba.PIECES}
+        self.assertEqual(kinds, {
+            "logo-reveal", "tagline-reveal", "sync-line-transition", "circuit-glow-loop", "lower-third",
+            "stead-canter-wave", "stead-jump", "stead-canter-loop", "stead-sticker-wave", "stead-sticker-canter",
+            "stead-sticker-jump", "stead-end-card"})
+
+    def test_every_piece_with_a_logo_is_gated(self):
+        gated = {row["file"] for row in json.loads((OUT / "contrast.json").read_text())}
+        expected = {f"gate/{n}.svg" for n in ba.PIECES if n not in ba.NO_GATE}
+        self.assertEqual(gated, expected)
+        for rel in expected:
+            with self.subTest(rel):
+                self.assertTrue((OUT / rel).is_file())
+
+    def test_an_overview_sheet_per_group(self):
+        for group in ("logo", "stead"):
+            with self.subTest(group):
+                self.assertTrue((OUT / f"overview-{group}.png").is_file())
+
+    def test_out_dir_must_be_outside_the_repository(self):
+        with self.assertRaises(SystemExit):
+            ba.main(["build", "--out-dir", str(ROOT / "tmp-animations")])
+
+
+class SteadSourceTests(unittest.TestCase):
+    def test_every_strip_used_is_accessioned_and_unchanged(self):
+        record = {f["path"]: f["sha256"] for f in json.loads(ba.ACCESSION.read_text())["files"]}
+        for kind, (name, _count) in ba.STRIPS.items():
+            with self.subTest(kind):
+                self.assertIn(name, record)
+                self.assertEqual(hashlib.sha256((ba.ART / name).read_bytes()).hexdigest(), record[name])
+
+    def test_a_changed_strip_is_refused(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            art = Path(d)
+            name = ba.STRIPS["wave"][0]
+            (art / name).write_bytes((ba.ART / name).read_bytes() + b"\0")
+            saved = ba.ART
+            try:
+                ba.ART = art
+                with self.assertRaises(SystemExit):
+                    ba.verified_strip(name)
+            finally:
+                ba.ART = saved
+
+
+if __name__ == "__main__":
+    unittest.main()
