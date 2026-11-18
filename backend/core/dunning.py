@@ -387,6 +387,24 @@ async def _drop_unrecorded_fee_item(db, sub: Dict[str, Any], fee_item_id: Option
                      fee_item_id, subscription_id, named, exc_info=True)
 
 
+# Where a debt's restriction lives when that is not the account its row is filed on (#960 R1; the group lead's
+# ruling, 18 Nov 2026: a move never sheds a restriction). When a barn plan moves from a person's own account to the
+# barn they create, that account's dunning mirrors go to the barn with it, while a plan that ended there stays filed
+# there (core.barn_plan). The move writes the barn on every row left on the old account that has a stage, and from
+# then on that row's debt holds the barn and nothing else: its later stages are stamped there, its settlement lifts
+# it, and it counts against the barn's own plans (``_still_owed_elsewhere``). Recorded on the rows at the moment the
+# restriction moves, never read off the old account when dunning asks: a plan the person buys on their own account
+# afterwards is that account's alone. A plan that never ended and is paid again loses it (the hold lasts as long as
+# the debt); an ended plan keeps it, since its lift is made after its settlement and it can never owe again.
+HOLDS_BARN_FIELD = "dunning_holds_barn_id"
+
+
+def held_account(sub: Dict[str, Any]) -> Optional[str]:
+    """The account whose dunning mirrors this subscription stamps and lifts: the barn its debt went to with a moved
+    plan (``HOLDS_BARN_FIELD``), otherwise the account its row is filed on."""
+    return sub.get(HOLDS_BARN_FIELD) or sub.get("barn_id")
+
+
 async def _bills_barn(db, sub: Dict[str, Any]) -> bool:
     """Whether a subscription is the barn's own plan: its billing barn is the barn it is attached to, by the
     rule checkout applies (``billing_barn_for``: its buyer may bill that barn). A personal plan attached to a
@@ -471,58 +489,28 @@ async def _still_owed_elsewhere(db, barn_id: Optional[str], subscription_id: str
     cancel was processed, ``record_subscription_ended``; cleared when its invoices and fee are settled). Full
     payment of the balance and the fee restores access (module policy; lead ruling 2 Nov): a new
     subscription never buys the barn out of an old debt. A subscription that ended before this code is not a
-    debt (forward-only, lead ruling 3 Nov), and a personal plan attached to the facility never is."""
+    debt (forward-only, lead ruling 3 Nov), and a personal plan attached to the facility never is.
+
+    A debt holds one account (``held_account``): the one its row is filed on, or the barn it went to when a plan
+    moved there. So a debt left on a person's own account counts here for the barn it holds, and no longer for the
+    account it is filed on (#960 R1). Each of its own account's plans is judged by ``_bills_barn`` as before."""
     if not barn_id:
         return False
-    rows = await db.subscriptions.find(
-        {"barn_id": barn_id, "stripe_subscription_id": {"$ne": subscription_id},
-         "$or": [{"status": {"$in": ["past_due", "unpaid"]}, "dunning_stage": {"$in": list(_STAGE_ORDER[1:])}},
-                 {"dunning_ended_owing": True}]},
-        {"_id": 0, "stripe_subscription_id": 1, "barn_id": 1, "owner_user_id": 1, "dunning_billing_barn_id": 1,
-         "dunning_billing_decided_at": 1}).to_list(length=None)
-    # Every candidate is judged: a cap here could stop at personal plans attached to the facility, which never
-    # count, before reaching the barn's own debt, and the barn would be lifted while it still owes (CodeRabbit).
-    for row in rows:
-        if await _bills_barn(db, row):
-            return True
-    # A barn plan that ended owing on the private workspace of the person who then created this barn: its debt stayed
-    # there (core.barn_plan: an ended plan stays on the account it ended on), but the workspace's dunning mirrors
-    # moved here with the plan bought after it, so it is this barn's debt too (round four of #960, the group lead's
-    # ruling, 18 Nov 2026: a new subscription never buys a barn out of an old debt).
-    for row in await _debts_moved_from_workspaces(db, barn_id, subscription_id):
-        if await _bills_barn(db, row):
-            return True
+    debts = [{"status": {"$in": ["past_due", "unpaid"]}, "dunning_stage": {"$in": list(_STAGE_ORDER[1:])}},
+             {"dunning_ended_owing": True}]
+    # Two reads, one for each way a debt holds this account, so the query stays one the in-memory test databases
+    # can answer (a single query would need two ``$or``s under an ``$and``).
+    for holds in ({"barn_id": barn_id, HOLDS_BARN_FIELD: {"$in": [None]}}, {HOLDS_BARN_FIELD: barn_id}):
+        rows = await db.subscriptions.find(
+            {**holds, "stripe_subscription_id": {"$ne": subscription_id}, "$or": debts},
+            {"_id": 0, "stripe_subscription_id": 1, "barn_id": 1, "owner_user_id": 1, "dunning_billing_barn_id": 1,
+             "dunning_billing_decided_at": 1}).to_list(length=None)
+        # Every candidate is judged: a cap here could stop at personal plans attached to the facility, which never
+        # count, before reaching the barn's own debt, and the barn would be lifted while it still owes (CodeRabbit).
+        for row in rows:
+            if await _bills_barn(db, row):
+                return True
     return False
-
-
-async def _debts_moved_from_workspaces(db, barn_id: str, subscription_id: str) -> list:
-    """The barn-plan debts still owed on the workspaces whose plan moved to this barn (``plan_moved_to_barn_id``,
-    written on the workspace by ``core.barn_plan``'s move). Only ended-owing barn plans: those are the debts whose
-    mirrors moved with the plan. A person's own plan on their workspace is not the barn's."""
-    from core.barn_plan import BARN_TIERS
-    workspaces = [row.get("id") for row in await db.barns.find({"plan_moved_to_barn_id": barn_id},
-                                                                {"_id": 0, "id": 1}).to_list(length=None)
-                  if row.get("id") and row.get("id") != barn_id]
-    if not workspaces:
-        return []
-    return await db.subscriptions.find(
-        {"barn_id": {"$in": sorted(workspaces)}, "stripe_subscription_id": {"$ne": subscription_id},
-         "dunning_ended_owing": True, "plan_tier_code": {"$in": sorted(BARN_TIERS)}},
-        {"_id": 0, "stripe_subscription_id": 1, "barn_id": 1, "owner_user_id": 1, "dunning_billing_barn_id": 1,
-         "dunning_billing_decided_at": 1}).to_list(length=None)
-
-
-async def _barn_its_mirrors_moved_to(db, row: Dict[str, Any]) -> Optional[str]:
-    """For a barn plan's debt on a workspace whose plan has since moved to the barn its owner created: that barn
-    (``plan_moved_to_barn_id`` on the workspace). The debt's lift follows the account its mirrors moved to (round four
-    of #960, the group lead's ruling, 18 Nov 2026). None for any other row."""
-    from core.barn_plan import BARN_TIERS
-    account = row.get("barn_id")
-    if not account or (row.get("plan_tier_code") or "").strip().lower() not in BARN_TIERS:
-        return None
-    workspace = await db.barns.find_one({"id": account}, {"_id": 0, "plan_moved_to_barn_id": 1}) or {}
-    moved_to = workspace.get("plan_moved_to_barn_id")
-    return moved_to if moved_to and moved_to != account else None
 
 
 # An invoice in one of these states is still owed (lead ruling 3 Nov): void is support forgiving it.
@@ -1540,16 +1528,13 @@ async def _lift_owed(db, subscription_id: str, *, raise_errors: bool) -> bool:
                                           {"_id": 0})
     if not row:
         return False
+    account = held_account(row)   # the barn the debt went to with a moved plan, else its own account (#960 R1)
     try:
-        await _relift_barn(db, row.get("barn_id"), settled=row, settled_id=subscription_id)
-        # A debt on a workspace whose barn plan moved to a barn: its mirrors are on that barn now, and so is the lift.
-        moved_to = await _barn_its_mirrors_moved_to(db, row)
-        if moved_to:
-            await _relift_barn(db, moved_to, settled=row, settled_id=subscription_id)
+        await _relift_barn(db, account, settled=row, settled_id=subscription_id)
     except Exception:
         failures = _count(row.get("dunning_lift_failures")) + 1
         logger.error("dunning: the lift of barn %s after subscription %s was settled failed (failure %d); the barn "
-                     "has paid and may still be restricted", row.get("barn_id"), subscription_id, failures,
+                     "has paid and may still be restricted", account, subscription_id, failures,
                      exc_info=True)
         stamp: Dict[str, Any] = {"dunning_lift_failures": failures}
         if failures >= LIFT_ALERT_AFTER and not row.get("dunning_lift_failed_at"):
@@ -1559,7 +1544,7 @@ async def _lift_owed(db, subscription_id: str, *, raise_errors: bool) -> bool:
                 {"stripe_subscription_id": subscription_id, "dunning_lift_pending": True}, {"$set": stamp})
         except Exception:
             logger.error("dunning: the failed lift of barn %s (subscription %s) could not be recorded",
-                         row.get("barn_id"), subscription_id, exc_info=True)
+                         account, subscription_id, exc_info=True)
         if raise_errors:
             raise
         return False
@@ -1701,7 +1686,9 @@ async def sync_dunning_state(
         # through the subscription status the webhook keeps current.
         return {"changed": False, "old_stage": STAGE_NONE, "new_stage": STAGE_NONE, "store_managed": True}
     old_stage = sub.get("dunning_stage") or STAGE_NONE
-    barn_id = sub.get("barn_id")
+    # The account this subscription's stage is stamped on and lifted from: the barn its debt went to with a moved
+    # plan, else the account its row is filed on (#960 R1). Whose plan it is stays judged from the row (``_bills_barn``).
+    barn_id = held_account(sub)
     # Cancelling does not stop the clock (#960 review): an ended-owing debt keeps advancing on its original
     # dunning_started_at, through the fee and the day-60 restriction, until it is settled.
     ended_owing = status in _ENDED_STATUSES and bool(sub.get("dunning_ended_owing"))
@@ -1731,6 +1718,9 @@ async def sync_dunning_state(
                 # A fee that was failing to assess is no longer anyone's to chase: the debt is over. Without this
                 # a paid-up plan stayed on support's list for good (second independent review, 13 Nov 2026).
                 "dunning_fee_assess_failures": 0, "dunning_fee_assess_failed_at": None,
+                # Paid again, a plan left on a person's own account no longer holds the barn its debt went to: what
+                # it owes later is that account's (#960 R1). The lift below still acts on the barn, read above.
+                **({HOLDS_BARN_FIELD: None} if sub.get(HOLDS_BARN_FIELD) else {}),
                 # A dead reservation goes too. A live one is a sync inside its Stripe call right now: it stays, so
                 # that sync's own write can record the item it is about to hold, as before.
                 **({} if _reservation_is_live(sub.get("dunning_fee_assessing"), now) else {"dunning_fee_assessing": None}),

@@ -450,6 +450,19 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
         await db.barns.update_one({"id": workspace}, {
             **({"$unset": {key: "" for key in cleared}} if cleared else {}),
             "$set": {"subscription_updated_at": stamp["moved_at"], "plan_moved_to_barn_id": barn_id}}, session=session)
+        if held_here:
+            # The old account's restriction has just gone to the barn (``mirrors``) and left the account. The plans
+            # that set it stay filed here: an ended plan stays on the account it ended on, an unpaid one the account
+            # no longer points at is left. From this write on each of them holds the barn instead (#960 R1, the group
+            # lead's ruling, 18 Nov 2026: a move never sheds a restriction): dunning stamps their later stages on the
+            # barn, lifts the barn when they are settled, and does not let the barn's own plan lift it while they are
+            # owed (core.dunning.held_account). Every row with a stage, not only those already marked as debts: a
+            # cancel whose end check has not run yet has a stage and no mark. A row with no stage owes nothing and is
+            # not written. In this transaction, so the mirrors and the rows that answer for them move together.
+            from core.dunning import HOLDS_BARN_FIELD, STAGE_NONE
+            await db.subscriptions.update_many(
+                {"barn_id": workspace, "dunning_stage": {"$nin": [None, STAGE_NONE]}, HOLDS_BARN_FIELD: {"$in": [None]}},
+                {"$set": {HOLDS_BARN_FIELD: barn_id}}, session=session)
         counts = await _refile(db, sub, workspace, barn_id, stamp, session)
         outcome["moved"].append({"subscription_id": name, "row_id": new_id, "from_account_id": workspace,
                                  "to_account_id": barn_id, "plan_tier_code": state.get("plan_tier_code"),
