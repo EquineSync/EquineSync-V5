@@ -2176,6 +2176,30 @@ async def _record_fee_paid(db, pi_id: Optional[str], barn_id: Optional[str], fee
                             refs={"stripe_payment_intent_id": pi_id, "dunning_fee_for": fee_for, **refs})
 
 
+async def _fee_payment_figures(db, pi_id: Optional[str]) -> Optional[dict]:
+    """What a fee payment was, for recovering its fact from a dispute when the Checkout's webhook was lost: the
+    payment intent's amount received and its time. None when the fact is already recorded (nothing to recover, and
+    Stripe is not asked), or the intent has no amount received. A blip is raised for Stripe to send the event again;
+    any other failure is logged and nothing is recovered, so the dispute's figures are never recorded as the
+    payment's."""
+    if not pi_id:
+        return None
+    if await getattr(db, ledger.COLLECTION).find_one({"_id": f"stripe:fee_paid:{pi_id}"}, {"_id": 1}) is not None:
+        return None
+    try:
+        intent = _as_dict(await asyncio.to_thread(_read_fee_payment_intent, pi_id))
+    except _STRIPE_BLIPS as error:
+        raise _TransientStripeError(type(error).__name__) from error
+    except Exception as error:
+        logger.warning("a disputed fee payment's figures could not be read (%s); its payment fact is not recovered "
+                       "from the dispute", type(error).__name__)
+        return None
+    amount = intent.get("amount_received")
+    if not amount:
+        return None
+    return {"amount": amount, "created": intent.get("created")}
+
+
 async def _reinstatement_fee_payment(db, pi_id: Optional[str], metadata: Optional[dict]) -> Tuple[Optional[str], Optional[str]]:
     """The (barn, ended subscription) a fee-only Checkout's payment belongs to, or (None, None) for any other
     charge. #960: it has no invoice to tie it back. Our payment row says so, else a charge's own metadata, which
@@ -2260,7 +2284,11 @@ async def _h_charge_dispute(db, event):
             return await chargeback_intake.handle(db, event)
         raise _NotSubscriptionEvent("dispute on a charge that did not pay a subscription")
     if fee_for:
-        await _record_fee_paid(db, pi_id, barn_id, fee_for, obj.get("amount"), obj.get("created"))
+        # The payment's own figures, never the dispute's: a Dispute's amount is what is disputed (it can be part of
+        # the payment) and its created is when it was opened (CodeRabbit, 15 Nov 2026).
+        paid = await _fee_payment_figures(db, pi_id)
+        if paid:
+            await _record_fee_paid(db, pi_id, barn_id, fee_for, paid["amount"], paid["created"])
     closed = (event.get("type") or "").endswith(".closed")
     kind = ledger.KIND_DISPUTE_CLOSED if closed else ledger.KIND_DISPUTED
     await ledger.record(db, key=f"stripe:dispute:{obj.get('id')}:{'closed' if closed else 'created'}", account_id=barn_id,
