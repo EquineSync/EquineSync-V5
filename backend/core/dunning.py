@@ -663,7 +663,8 @@ async def settle_uncertain_fee_checkout(db, claim: Dict[str, Any], *, client) ->
       the same recovery.
 
     "held" is what the route answers with "Nothing was charged" (``FEE_CHECKOUT_HELD``), so it is reached only from a
-    failed Stripe read or expiry: the write that attaches a paid session is outside that ``try``, and a failure there
+    failed Stripe read or expiry, or a failed release after none was found payable: in each, no session was found
+    paid and none was handed out. The write that attaches a paid session is outside that ``try``, and a failure there
     goes up as itself, never as "held" (the lead's question, 15 Nov 2026)."""
     subscription_id, token = claim["subscription_id"], claim["token"]
     try:

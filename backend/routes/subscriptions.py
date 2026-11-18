@@ -803,8 +803,9 @@ def _require_stripe_session_guard(session_kind: str) -> bool:
 
 
 CHECKOUT_RETRY = "We couldn't prepare your checkout. Nothing was charged; please try again in a moment."
-# A Checkout carrying the reinstatement fee got no answer from Stripe and could not be checked: the fee is held until
-# it can be (core.dunning.settle_uncertain_fee_checkout), and "in a moment" would be untrue.
+# A Checkout carrying the reinstatement fee got no answer from Stripe and could not be checked, or the fee could not be
+# put back after a create that made nothing: the fee is held until the recovery of an abandoned claim
+# (core.dunning.settle_uncertain_fee_checkout, release_checkout_fee), and "in a moment" would be untrue.
 FEE_CHECKOUT_HELD = ("We couldn't confirm your checkout with our payment processor, so another can't be started "
                      "yet. Nothing was charged. Please try again in about {wait}.")
 # A Checkout carrying the fee got no answer from Stripe, and a session carrying its claim was then found paid: what
