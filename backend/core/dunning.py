@@ -622,9 +622,10 @@ def create_known_not_to_have_happened(error: BaseException) -> bool:
     """Whether a failed Stripe create is KNOWN to have created nothing: Stripe answered, and refused (a 4xx). A
     timeout, a connection error and a 5xx are not that: Stripe may have created the session, and only its answer
     was lost. The one definition (lead, 14 Nov 2026: a claim is given back only when the write is known not to have
-    happened)."""
+    happened). A 409 is not that either: Stripe answers it when another request with the same key is in flight or
+    a resource changed meanwhile, so the session may exist (review of Phase A, N1)."""
     status = getattr(error, "http_status", None)
-    return isinstance(status, int) and not isinstance(status, bool) and 400 <= status < 500
+    return isinstance(status, int) and not isinstance(status, bool) and 400 <= status < 500 and status != 409
 
 
 def _held_seconds_left(sub: Dict[str, Any]) -> Optional[int]:
@@ -645,24 +646,28 @@ async def settle_uncertain_fee_checkout(db, claim: Dict[str, Any], *, client) ->
     and this claim's token, and be payable until it expires. Releasing the claim blind would put the fee item back
     beside it (CodeRabbit, 14 Nov 2026). So the session is settled first, by the token in its metadata:
 
-    - none found: nothing was created. The claim is released at once. ``"released"``
+    The sessions are listed on the customer the session was created on (``claim_session_customer``: a plan Checkout
+    opens on the account's customer, which need not be the row's).
+
+    - none found carrying the claim's token: none is payable. The claim is released at once. ``"released"``
     - found open: it is expired, then the claim is released. ``"released"``
     - found complete: it was paid (its URL was in the answer that never arrived, so this should not happen; it is
       checked). It is not expired and the fee is not put back as unpaid: the debt's row is pointed at it, exactly as
       if the create had answered, and the paid-in-full check every completed fee session gets judges it
-      (``"attached"``); if the claim changed meanwhile, the row is left to whoever changed it, and the session's own
-      webhook records what it paid (``"paid_not_attached"``). Any open session carrying the token is expired too, as
+      (``"attached"``); if the claim changed meanwhile, the row is left to whoever changed it (``"paid_not_attached"``):
+      the session's own webhook records it as a payment, and does not credit the debt with it. Any open session carrying the token is expired too, as
       far as Stripe lets it, and never changes the outcome. Neither is ever "held".
     - the listing or an expiry fails, with no session found paid: nothing is known. The claim is left in place and
       marked held; the existing recovery of an abandoned claim (after ``FEE_CLAIM_ABANDONED_AFTER``) does this same
-      work then. ``"held"``
+      work then. ``"held"``. So is a release that fails (review S3): the fee is not back, and the claim waits for
+      the same recovery.
 
     "held" is what the route answers with "Nothing was charged" (``FEE_CHECKOUT_HELD``), so it is reached only from a
     failed Stripe read or expiry: the write that attaches a paid session is outside that ``try``, and a failure there
     goes up as itself, never as "held" (the lead's question, 15 Nov 2026)."""
     subscription_id, token = claim["subscription_id"], claim["token"]
     try:
-        sessions = await asyncio.to_thread(_claim_sessions, client, claim.get("customer"), token)
+        sessions = await asyncio.to_thread(_claim_sessions, client, claim_session_customer(claim), token)
     except Exception as error:
         return await _hold_unsettled_claim(db, subscription_id, token, error)
     open_ids = [session["id"] for session in sessions if session.get("status") == "open"]
@@ -684,17 +689,47 @@ async def settle_uncertain_fee_checkout(db, claim: Dict[str, Any], *, client) ->
             await asyncio.to_thread(client.v1.checkout.sessions.expire, session_id)
     except Exception as error:
         return await _hold_unsettled_claim(db, subscription_id, token, error)
-    await release_checkout_fee(db, claim, client=client)
-    return "released"
+    return "released" if await release_checkout_fee(db, claim, client=client) else "held"
 
 
 async def _hold_unsettled_claim(db, subscription_id: str, token: str, error: BaseException) -> str:
     logger.warning("dunning: the fee Checkout of subscription %s got no answer from Stripe and could not be "
                    "settled (%s); the claim is held for recovery", subscription_id, type(error).__name__)
+    await _mark_claim_held(db, subscription_id, token)
+    return "held"
+
+
+async def _mark_claim_held(db, subscription_id: str, token: str) -> None:
+    """The claim stays as it is, marked held: every press until its recovery is told nothing was charged and how long
+    to wait (``_held_seconds_left``). Only on this claim, never over one that replaced it."""
     await db.subscriptions.update_one(
         {"stripe_subscription_id": subscription_id, "dunning_fee_checkout_session_id": token},
         {"$set": {FEE_CLAIM_HELD: datetime.now(timezone.utc).isoformat()}})
-    return "held"
+
+
+FEE_CLAIM_CUSTOMER = "dunning_fee_claim_customer"   # on the row: the customer this claim's session is created on
+
+
+def claim_session_customer(claim: Dict[str, Any]) -> Optional[str]:
+    """The Stripe customer a claim's session is (or was to be) created on: the one recorded before the create, else
+    the ended plan row's own."""
+    return claim.get("session_customer") or claim.get("customer")
+
+
+async def record_claim_session_customer(db, claim: Dict[str, Any], customer: Optional[str]) -> bool:
+    """Before a Checkout carrying the fee is created on a customer other than the ended plan row's (a plan Checkout
+    opens on the account's customer): that customer goes on the claim, in memory and on the row, so the settle step
+    and the recovery of an abandoned claim list the sessions where this one would be (review of Phase A, S4).
+    False when the claim is no longer this request's. Nothing to record when the customer is the row's own."""
+    if not customer or customer == claim.get("customer"):
+        return True
+    recorded = await db.subscriptions.update_one(
+        {"stripe_subscription_id": claim["subscription_id"], "dunning_fee_checkout_session_id": claim["token"]},
+        {"$set": {FEE_CLAIM_CUSTOMER: customer}})
+    if recorded.matched_count != 1:
+        return False
+    claim["session_customer"] = customer
+    return True
 
 
 async def _expire_beside_a_paid_session(client, session_ids: list, subscription_id: str) -> None:
@@ -803,7 +838,8 @@ async def _claim_fee(db, sub: Dict[str, Any], client, *, recovered: bool = False
                   "dunning_fee_claimed_at": datetime.now(timezone.utc).isoformat(),
                   # What a recovery needs if this claim is abandoned after deleting the item.
                   "dunning_fee_claim_item": item_id, "dunning_fee_claim_previous": previous,
-                  "dunning_fee_claim_owed": owed, **({FEE_CLAIM_HELD: None} if sub.get(FEE_CLAIM_HELD) else {})}})
+                  "dunning_fee_claim_owed": owed, **({FEE_CLAIM_HELD: None} if sub.get(FEE_CLAIM_HELD) else {}),
+                  **({FEE_CLAIM_CUSTOMER: None} if sub.get(FEE_CLAIM_CUSTOMER) else {})}})
     if claimed.matched_count != 1:
         raise CheckoutFeeUnavailable(subscription_id)
     claim = {"subscription_id": subscription_id, "token": token, "previous": previous, "deleted_item": None,
@@ -1107,7 +1143,8 @@ async def _recover_abandoned_claim(db, sub: Dict[str, Any], client) -> Dict[str,
     # A session this claim created but never attached (a restart after create) is found by its metadata:
     # still open, it is expired first; completed, the fee is on it and nothing is restored.
     try:
-        sessions = await asyncio.to_thread(_claim_sessions, client, sub.get("stripe_customer_id"), token)
+        sessions = await asyncio.to_thread(_claim_sessions, client,
+                                           sub.get(FEE_CLAIM_CUSTOMER) or sub.get("stripe_customer_id"), token)
         for session in sessions:
             status = session.get("status")
             if status == "open":
@@ -1256,10 +1293,12 @@ async def attach_checkout_fee(db, claim: Dict[str, Any], session_id: str) -> boo
     return attached.matched_count == 1
 
 
-async def release_checkout_fee(db, claim: Dict[str, Any], *, client) -> None:
+async def release_checkout_fee(db, claim: Dict[str, Any], *, client) -> bool:
     """Creating the session failed after the claim: the fee goes back exactly as it was. A pending item this
     claim deleted is created again, once; a fee moved from an expired session stays with that session. If
-    putting it back fails, the claim is left as it is and recovered once it is abandoned."""
+    putting it back fails, the claim is left as it is, marked held, and recovered once it is abandoned; the
+    answer is then False, so the caller says what the held claim says (review of Phase A, S3), never "try again
+    in a moment" for the 15 minutes until the recovery."""
     try:
         if claim.get("deleted_item"):
             await _restore_and_record(db, client, claim["subscription_id"], claim["token"],
@@ -1268,8 +1307,15 @@ async def release_checkout_fee(db, claim: Dict[str, Any], *, client) -> None:
         else:
             await _release(db, claim)
     except Exception as error:
-        logger.warning("dunning: the fee claim on subscription %s could not be released (%s); recovered once "
-                       "abandoned", claim["subscription_id"], type(error).__name__)
+        logger.warning("dunning: the fee claim on subscription %s could not be released (%s); held, and recovered "
+                       "once abandoned", claim["subscription_id"], type(error).__name__)
+        try:
+            await _mark_claim_held(db, claim["subscription_id"], claim["token"])
+        except Exception:
+            logger.error("dunning: the fee claim on subscription %s could not be marked held either",
+                         claim["subscription_id"], exc_info=True)
+        return False
+    return True
 
 
 async def record_subscription_ended(db, subscription_id: str, *, now: Optional[datetime] = None) -> None:

@@ -805,10 +805,11 @@ def _require_stripe_session_guard(session_kind: str) -> bool:
 CHECKOUT_RETRY = "We couldn't prepare your checkout. Nothing was charged; please try again in a moment."
 # A Checkout carrying the reinstatement fee got no answer from Stripe and could not be checked: the fee is held until
 # it can be (core.dunning.settle_uncertain_fee_checkout), and "in a moment" would be untrue.
-FEE_CHECKOUT_HELD = ("We couldn't confirm your checkout with our payment processor, so we are checking it before "
-                     "another can be started. Nothing was charged. Please try again in about {wait}.")
+FEE_CHECKOUT_HELD = ("We couldn't confirm your checkout with our payment processor, so another can't be started "
+                     "yet. Nothing was charged. Please try again in about {wait}.")
 # A Checkout carrying the fee got no answer from Stripe, and a session carrying its claim was then found paid: what
-# was charged is not known here yet (the session's own webhook records it), so this says nothing about it.
+# was charged is not known here, so this says nothing about it. (A session found paid whose claim had changed is
+# recorded by its own webhook as a payment; it does not credit the debt.)
 FEE_CHECKOUT_UNCONFIRMED = ("We couldn't confirm your checkout with our payment processor. Refresh this page in a "
                             "few minutes to see whether your payment went through before you try again.")
 
@@ -844,32 +845,54 @@ async def _tax_fee_line_like(db, client, fee_claim: dict, price_id: Optional[str
         tax_behavior = stripe_value(await asyncio.to_thread(client.v1.prices.retrieve, price_id), "tax_behavior")
     except Exception:
         logger.exception("subscriptions.checkout plan price read failed")
-        await release_checkout_fee(db, fee_claim, client=client)
+        if not await release_checkout_fee(db, fee_claim, client=client):
+            raise _held_fee()
         raise HTTPException(503, CHECKOUT_RETRY)
     if tax_behavior in ("exclusive", "inclusive"):
         fee_claim["line_item"]["price_data"]["tax_behavior"] = tax_behavior
 
 
+def _held_fee() -> HTTPException:
+    """The answer for a fee claim just marked held: nothing was charged, and when to try again."""
+    from core.dunning import FEE_CLAIM_ABANDONED_AFTER
+    return _fee_unavailable(int(FEE_CLAIM_ABANDONED_AFTER.total_seconds()))
+
+
 async def _create_checkout_session(db, client, params: dict, fee_claim: Optional[dict]):
-    """Creates the session; with a fee on it, a failure puts the fee back, and a claim lost meanwhile expires
-    the session so it can't be paid."""
-    from core.dunning import (FEE_CLAIM_ABANDONED_AFTER, attach_checkout_fee, create_known_not_to_have_happened,
+    """Creates the session. With a fee on it: the customer it is created on goes on the claim first (so a session
+    whose answer is lost can be found); a definite refusal puts the fee back at once; any other failure is settled
+    first (``settle_uncertain_fee_checkout``: found and expired, attached if paid, or held); a fee that cannot be put
+    back is held. A claim lost meanwhile expires the session so it can't be paid."""
+    from core.dunning import (attach_checkout_fee, create_known_not_to_have_happened, record_claim_session_customer,
                               release_checkout_fee, settle_uncertain_fee_checkout)
+    if fee_claim:
+        try:
+            recorded = await record_claim_session_customer(db, fee_claim, params.get("customer"))
+        except Exception:
+            logger.exception("subscriptions.checkout could not record the fee claim's session customer")
+            recorded = False
+        if not recorded:
+            # Nothing is created: a session on a customer the claim does not name could not be found again.
+            if not await release_checkout_fee(db, fee_claim, client=client):
+                raise _held_fee()
+            raise HTTPException(503, CHECKOUT_RETRY)
     try:
         session = await asyncio.to_thread(client.v1.checkout.sessions.create, params=params)
     except Exception as ex:
         logger.exception("subscriptions.checkout create failed")
         if fee_claim:
             if create_known_not_to_have_happened(ex):
-                # Stripe refused: nothing was created, and the fee goes back at once.
-                await release_checkout_fee(db, fee_claim, client=client)
+                # Stripe refused: nothing was created, and the fee goes back at once, or is held if it can't.
+                if not await release_checkout_fee(db, fee_claim, client=client):
+                    raise _held_fee() from ex
             else:
                 settled = await settle_uncertain_fee_checkout(db, fee_claim, client=client)
                 if settled == "held":
-                    # No answer, and the session it may have made could not be checked: the fee is not given back
-                    # blind. The person is told nothing was charged and when to try again. True here: "held" means
-                    # no session was found paid, and the one the create made was never handed out (it raised).
-                    raise _fee_unavailable(int(FEE_CLAIM_ABANDONED_AFTER.total_seconds())) from ex
+                    # No answer, and the session it may have made could not be checked, or the fee could not be put
+                    # back: the fee is not given back blind. The person is told nothing was charged and when to try
+                    # again. True here: "held" means no session was found paid, and the one the create made was
+                    # never handed out (it raised).
+                    raise _held_fee() from ex
                 if settled in ("attached", "paid_not_attached"):
                     # A session carrying this claim was found paid: never "nothing was charged".
                     raise HTTPException(503, FEE_CHECKOUT_UNCONFIRMED) from ex
