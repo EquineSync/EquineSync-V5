@@ -231,10 +231,12 @@ def test_a_plan_with_nothing_stale_is_not_repaired(client, isolated_app_database
     assert db.barns.find_one({"id": barn_id}) == before
 
 
-def test_a_repair_gives_no_paid_limits_to_an_account_the_plan_let_go(client, isolated_app_database, stripe):  # noqa: F811
+@pytest.mark.parametrize("row_id", ["its own", "none"])
+def test_a_repair_gives_no_paid_limits_to_an_account_the_plan_let_go(client, isolated_app_database, stripe, row_id):  # noqa: F811
     """The account's copy is repaired only where the account points at the plan. A plan that went unpaid let its
     account go (the free limits). A later update that is not a payment (paused) repairs the row and leaves the
-    account's free limits alone."""
+    account's free limits alone. Also for a row with no id of its own (a shape the handlers do not write): the
+    account's empty pointer must not read as pointing at it."""
     db = isolated_app_database
     barn_id, buyer, _headers, sid = _bought(client, db, stripe)
     _a_bigger_plan(db)
@@ -242,6 +244,8 @@ def test_a_repair_gives_no_paid_limits_to_an_account_the_plan_let_go(client, iso
     free = db.barns.find_one({"id": barn_id})["subscription_entitlements"]
     assert free not in ({"horses": 10}, BIGGER)
     _stale(db, barn_id, sid, {"plan_tier_code": "advanced_barn"})
+    if row_id == "none":
+        db.subscriptions.update_one({"stripe_subscription_id": sid}, {"$unset": {"id": ""}})
     event = _moves_to_the_bigger_plan(buyer, barn_id, sid, status="paused")
     assert client.post(WEBHOOK, json=event).status_code == 200
     assert db.subscriptions.find_one({"stripe_subscription_id": sid})["entitlements_snapshot"] == BIGGER
