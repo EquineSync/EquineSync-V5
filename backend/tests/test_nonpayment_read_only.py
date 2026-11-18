@@ -4661,7 +4661,9 @@ def test_a_dispute_with_its_payment_webhook_lost_still_has_a_payment(monkeypatch
     from routes import subscriptions_webhook_handlers as handlers
 
     db, process_event = _fee_event_db(monkeypatch)
-    monkeypatch.setattr(handlers, "_read_fee_payment_intent", lambda pi_id: {"id": pi_id, "metadata": FEE_METADATA})
+    # A payment intent carries what it received and when, as Stripe's does.
+    monkeypatch.setattr(handlers, "_read_fee_payment_intent", lambda pi_id: {
+        "id": pi_id, "metadata": FEE_METADATA, "amount_received": 5000, "created": PAID_AT})
     dispute = {"id": "dp_fee", "object": "dispute", "payment_intent": "pi_fee", "amount": 5000, "status": "needs_response"}
     _process(db, process_event, ("evt_dispute", "charge.dispute.created", dispute))
     assert _ledger(db)["fee_paid"]["amount_cents"] == 5000
