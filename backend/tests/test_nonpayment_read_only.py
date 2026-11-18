@@ -3307,7 +3307,7 @@ def test_a_taxed_fee_paid_in_full_is_settled(monkeypatch):
     assert db.barns.rows[0]["dunning_restricted"] is False
 
 
-def _route_fake(calls, *, fail_delete=False, fail_create=False, crash_create=False):
+def _route_fake(calls, *, fail_delete=False, fail_create=False, crash_create=False, unlisted=False):
     """The activation-proof Checkout fake, plus the reads and writes the fee claim makes."""
     from tests.test_stripe_test_mode_activation_proof import _FakeStripeClient as _CheckoutFake
 
@@ -3331,6 +3331,8 @@ def _route_fake(calls, *, fail_delete=False, fail_create=False, crash_create=Fal
             # The customer's Checkout sessions (``checkout.sessions`` is this object), as a failed create's settle
             # step reads them. A create that fails here fails before anything is made, so there is none to find.
             self.calls.append({"kind": "list_sessions", "customer": params.get("customer")})
+            if unlisted:
+                raise ConnectionError("Stripe unreachable")
             return _Listing([])
 
         def create(self, params):
@@ -5198,7 +5200,7 @@ def _fee_is_back_as_a_pending_item(db):
             and row.get("dunning_fee_invoice_item_id") in _stripe().item_facts)
 
 
-@pytest.mark.parametrize("status, definite", [(400, True), (402, True), (404, True), (429, True), (499, True),
+@pytest.mark.parametrize("status, definite", [(400, True), (402, True), (404, True), (409, False), (429, True), (499, True),
                                               (500, False), (502, False), (503, False), (None, False)])
 def test_only_an_answer_from_stripe_that_refuses_is_a_definite_no(status, definite):
     """The one definition. A 4xx is Stripe saying no: nothing was created. A 5xx, a timeout and a dropped connection
@@ -5255,8 +5257,8 @@ def test_a_fee_checkout_that_cannot_be_checked_is_held_for_recovery_and_the_pers
         _create_through_the_route(db, claim)
     wait = int(dunning.FEE_CLAIM_ABANDONED_AFTER.total_seconds())
     assert held.value.status_code == 503 and held.value.headers == {"Retry-After": str(wait)}
-    assert held.value.detail == ("We couldn't confirm your checkout with our payment processor, so we are checking it "
-                                 f"before another can be started. Nothing was charged. Please try again in about {wait // 60} minutes.")
+    assert held.value.detail == ("We couldn't confirm your checkout with our payment processor, so another can't be "
+                                 f"started yet. Nothing was charged. Please try again in about {wait // 60} minutes.")
     row = db.subscriptions.rows[0]
     assert _marker(db) == claim["token"] and row[dunning.FEE_CLAIM_HELD]
     assert [session["status"] for session in _stripe().session_facts.values()] == ["open"]
@@ -5390,3 +5392,107 @@ def test_a_claim_is_marked_held_only_when_stripe_could_not_be_read_or_a_session_
 
 async def _stripe_create(claim):
     return _stripe().v1.checkout.sessions.create(params=_fee_session_params(claim))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Round two (lead's rulings 3, 4 and 8, 18 Nov 2026; review S3, S4, N1)
+# ---------------------------------------------------------------------------------------------------------------------
+HELD_WORDS = ("We couldn't confirm your checkout with our payment processor, so another can't be started yet. "
+              "Nothing was charged. Please try again in about 15 minutes.")
+
+
+def _release_fails(monkeypatch):
+    async def fails(*_a, **_k):
+        raise ConnectionError("Stripe unreachable")
+    monkeypatch.setattr(dunning, "_restore_and_record", fails)
+
+
+@pytest.mark.parametrize("answer", ["refused", "no_answer"])
+def test_a_fee_that_cannot_be_put_back_is_held_and_the_person_is_told_when(monkeypatch, answer):
+    """S3: the create failed and nothing was made (Stripe refused it, or looked for and not found), but putting the
+    fee back failed. The claim is marked held, so this press and every press after it until the recovery are told
+    nothing was charged and when to try again, never "try again in a moment"."""
+    from fastapi import HTTPException
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    _stripe().session_create = answer
+    _release_fails(monkeypatch)
+    with pytest.raises(HTTPException) as held:
+        _create_through_the_route(db, claim)
+    wait = int(dunning.FEE_CLAIM_ABANDONED_AFTER.total_seconds())
+    assert (held.value.status_code, held.value.detail, held.value.headers) == (503, HELD_WORDS, {"Retry-After": str(wait)})
+    assert _marker(db) == claim["token"] and db.subscriptions.rows[0][dunning.FEE_CLAIM_HELD]
+    with pytest.raises(dunning.CheckoutFeeUnavailable) as again:
+        _claim(db)
+    assert again.value.held_for_seconds and again.value.held_for_seconds <= wait
+
+
+def test_release_checkout_fee_says_whether_the_fee_went_back(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    assert asyncio.run(dunning.release_checkout_fee(db, dict(claim), client=_stripe())) is True
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    _release_fails(monkeypatch)
+    assert asyncio.run(dunning.release_checkout_fee(db, claim, client=_stripe())) is False
+    assert db.subscriptions.rows[0][dunning.FEE_CLAIM_HELD]
+
+
+def test_the_held_answer_through_the_real_checkout_route_carries_retry_after(monkeypatch):
+    """The review's untested case: through the endpoint, no definite answer and the sessions cannot be listed."""
+    calls = []
+    db = _route_db()
+    response = _route_checkout(monkeypatch, calls, db, fail_create=True, unlisted=True)
+    wait = int(dunning.FEE_CLAIM_ABANDONED_AFTER.total_seconds())
+    assert response.status_code == 503, response.text
+    assert response.json()["detail"] == HELD_WORDS and response.headers["Retry-After"] == str(wait)
+
+
+def _plan_session_params(claim, customer):
+    """A plan Checkout carrying the fee opens on the ACCOUNT's customer (``_ensure_stripe_customer``), which need not
+    be the one the ended plan's row carries."""
+    return {"customer": customer, "mode": "subscription", "metadata": {"dunning_fee_claim": claim["token"]}}
+
+
+def test_a_lost_plan_checkout_on_the_accounts_customer_is_found_and_expired(monkeypatch):
+    """S4: the settle step lists the session's own customer, put on the claim before the create. Listing the row's
+    customer, it found nothing and put the fee back beside a session that was still open."""
+    from fastapi import HTTPException
+    from routes import subscriptions as S
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    _stripe().session_create = "lost"
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(S._create_checkout_session(db, _stripe(), _plan_session_params(claim, "cus_account"), claim))
+    assert refused.value.status_code == 502
+    assert [(s["customer"], s["status"]) for s in _stripe().session_facts.values()] == [("cus_account", "expired")]
+    assert _fee_is_back_as_a_pending_item(db)
+
+
+def test_the_recovery_of_an_abandoned_claim_lists_the_sessions_customer_too(monkeypatch):
+    """S4, after a restart: the claim's session customer is on the row, so the recovery finds the open session on the
+    account's customer and expires it before the fee comes back."""
+    from fastapi import HTTPException
+    from routes import subscriptions as S
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    _stripe().session_create = "lost"
+    _stripe().unreadable = True
+    with pytest.raises(HTTPException):
+        asyncio.run(S._create_checkout_session(db, _stripe(), _plan_session_params(claim, "cus_account"), claim))
+    assert db.subscriptions.rows[0]["dunning_fee_claim_customer"] == "cus_account"
+    _stripe().unreadable = False
+    _stripe().session_create = None
+    _abandon(db)
+    fresh = _claim(db)
+    assert fresh and fresh["token"] != claim["token"]
+    assert [(s["customer"], s["status"]) for s in _stripe().session_facts.values()] == [("cus_account", "expired")]
+    assert not db.subscriptions.rows[0].get("dunning_fee_claim_customer")   # the new claim's own, none yet
+
+
+def test_a_session_on_the_rows_own_customer_records_no_second_customer(monkeypatch):
+    from routes import subscriptions as S
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    asyncio.run(S._create_checkout_session(db, _stripe(), _fee_session_params(claim), claim))
+    assert "dunning_fee_claim_customer" not in db.subscriptions.rows[0]
