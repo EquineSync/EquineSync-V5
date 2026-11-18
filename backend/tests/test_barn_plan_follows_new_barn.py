@@ -2780,3 +2780,40 @@ def test_another_persons_debt_on_their_own_account_never_holds_this_barn(monkeyp
         assert (await _row(w, their_old)).get("dunning_ended_owing") is True      # their debt stands, on their account
         assert await _stage(w, theirs.workspace) == ("warning", False)
     _scenario(check, monkeypatch)
+
+
+def test_a_recovery_whose_lift_of_the_barn_failed_is_finished_by_stripes_redelivery(monkeypatch):
+    """Independent review of round five. The plan left unpaid on the person's own account is paid: its stage is
+    stored, and then the lift of the barn it holds fails, so Stripe redelivers the event. The plan names the barn
+    until that lift has been made, so the redelivery lifts the barn and not the person's own account. Then its hold
+    is over, as after any recovery."""
+    from core import dunning
+    from fastapi import HTTPException
+
+    async def check(w):
+        stripe = _billing_world(w, monkeypatch)
+        params_old, old, _params_new, _live = await _an_old_debt_then_a_new_plan(w, stripe, cancelled=False)
+        barn_id = await w.create_barn()
+        real, failed = dunning._barn_now_paid, []
+
+        async def fails_once(*args, **kwargs):
+            if not failed:
+                failed.append(True)
+                raise ConnectionError("the store did not answer")
+            return await real(*args, **kwargs)
+        w.held[old] = {"status": "active", "metadata": params_old["metadata"]}
+        paid = {"id": old, "status": "active", "customer": params_old["customer"], "metadata": params_old["metadata"],
+                "items": {"data": [{}]}}
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(dunning, "_barn_now_paid", fails_once)
+            with pytest.raises(HTTPException):
+                await w.event("customer.subscription.updated", paid, event_id="evt_paid_once")
+            assert failed and (await _row(w, old))["dunning_stage"] == "none"       # stored before the lift failed
+            assert await _stage(w, barn_id) == ("warning", False)
+            code, _ = await w.event("customer.subscription.updated", paid, event_id="evt_paid_once")
+        assert code == 200
+        assert await _stage(w, barn_id) == ("none", False)
+        await w.subscription_event("customer.subscription.updated", params_old, old, "past_due")
+        assert await _stage(w, barn_id) == ("none", False)
+        assert await _stage(w, w.workspace) == ("warning", False)
+    _scenario(check, monkeypatch)
