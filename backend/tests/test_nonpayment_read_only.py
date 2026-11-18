@@ -5496,3 +5496,43 @@ def test_a_session_on_the_rows_own_customer_records_no_second_customer(monkeypat
     claim = _claim(db)
     asyncio.run(S._create_checkout_session(db, _stripe(), _fee_session_params(claim), claim))
     assert "dunning_fee_claim_customer" not in db.subscriptions.rows[0]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Round two, 5a: the delinquent holder's stage is put back on the barn by compare-and-set (CodeRabbit, 15 Nov 2026)
+# ---------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("mirrors_change", [True, False])
+def test_a_holder_restricted_while_its_stage_is_put_back_is_not_lowered(monkeypatch, mirrors_change):
+    """An old debt is settled while the barn's new plan is past due at warning, so the barn is given the holder's
+    own stage back. Between reading the holder and that write, the holder's own sync moves it to restricted and
+    stamps the barn. The write must not put warning back: before, its filter was the barn id alone. Two shapes:
+    the stamp changes the barn's mirrors (read only is switched on, so it writes that too), or it writes the same
+    values the barn already shows (restricted by the old debt), which no compare on the mirrors can see."""
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only" if mirrors_change else "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    fee = _restricted_with_fee(db)
+    _at(db, 62, "canceled")
+    _resubscribe(db)
+    _paid(db, "sub_new", fee)
+    _at(db, 70, sub="sub_new")
+    holder = next(row for row in db.subscriptions.rows if row["stripe_subscription_id"] == "sub_new")
+    assert holder["dunning_stage"] == dunning.STAGE_WARNING
+    real = db.subscriptions.find_one
+    advanced = []
+
+    async def holder_advances_after_its_read(query, projection=None, **kw):
+        found = await real(query, projection, **kw)
+        if (query or {}).get("stripe_subscription_id") == "sub_new" and "barn_id" in (query or {}) and not advanced:
+            advanced.append(1)
+            # The holder's own sync, landing just after this read: its row, then its stamp on the barn.
+            holder.update(dunning_stage=dunning.STAGE_RESTRICTED, dunning_read_only=mirrors_change)
+            db.barns.rows[0].update(dunning_stage=dunning.STAGE_RESTRICTED, dunning_restricted=True,
+                                    **({"dunning_read_only": True} if mirrors_change else {}))
+        return found
+
+    monkeypatch.setattr(db.subscriptions, "find_one", holder_advances_after_its_read)
+    _paid(db, "sub_dunning_1")
+    assert advanced, "the restoration read the holder"
+    barn = db.barns.rows[0]
+    assert (barn["dunning_stage"], barn["dunning_restricted"]) == (dunning.STAGE_RESTRICTED, True)
