@@ -121,3 +121,102 @@ def test_a_price_the_catalog_does_not_know_is_stored_and_changes_nothing_else(cl
         assert (row["stripe_price_id"], row["plan_tier_code"], row["entitlements_snapshot"]) == (
             "price_made_by_hand", "starter_barn", {"horses": 10})
         assert db.barns.find_one({"id": barn_id})["subscription_entitlements"] == {"horses": 10}
+
+
+# ---- A six-month price is a price of the plan too -----------------------------------------------------------------
+
+def _answer(db, event):
+    """What the webhook recorded as its answer to this event."""
+    return db.billing_events.find_one({"stripe_event_id": event["id"]})["summary"]
+
+
+def test_a_move_to_a_six_month_price_is_the_plan_that_price_sells(client, isolated_app_database, stripe):  # noqa: F811
+    """The catalog holds three price ids for a plan that prices six months (monthly, six-month, annual). The step
+    looked a price up by the monthly and annual ids only, so a plan moved to a six-month price kept the old plan's
+    kind and limits. The lead's ruling, 18 Nov 2026."""
+    db = isolated_app_database
+    barn_id, buyer, _headers, sid = _bought(client, db, stripe)
+    _a_bigger_plan(db)
+    db.plans.update_one({"tier_code": "advanced_barn"}, {"$set": {"stripe_price_id_six_month": "price_bigger_six"}})
+    event = _subscription_event(UPDATED, buyer, barn_id, sid, status="active", created_ago=86400)
+    event["data"]["object"]["items"]["data"][0]["price"]["id"] = "price_bigger_six"
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert (row["stripe_price_id"], row["plan_tier_code"], row["entitlements_snapshot"]) == ("price_bigger_six", "advanced_barn", BIGGER)
+    assert db.barns.find_one({"id": barn_id})["subscription_entitlements"] == BIGGER
+
+
+# ---- Plans an earlier failure already left stale ------------------------------------------------------------------
+# These rows are seeded as the OLD step left them when it failed (the new price stored, the rest not): today's step
+# cannot produce them. The update that repairs them carries the price the row already has.
+
+def _stale(db, barn_id, sid, row=None, account=None):
+    db.subscriptions.update_one({"stripe_subscription_id": sid}, {"$set": {"stripe_price_id": "price_bigger", **(row or {})}})
+    if account is not None:
+        db.barns.update_one({"id": barn_id}, {"$set": {"subscription_entitlements": account}})
+
+
+@pytest.mark.parametrize("left_as, row, account", [
+    ("the old plan kind and limits", {}, None),
+    ("the new plan kind with the old limits", {"plan_tier_code": "advanced_barn"}, None),
+    ("the row whole and the account's copy old", {"plan_tier_code": "advanced_barn", "entitlements_snapshot": BIGGER},
+     {"horses": 10}),
+])
+def test_a_plan_left_stale_by_an_earlier_failure_is_put_right_at_its_next_update(
+        client, isolated_app_database, stripe, left_as, row, account):  # noqa: F811
+    """The lead's ruling on #1566's thread: a plan whose stored kind or limits do not match the plan its price
+    sells is put right at its next update, on the row and on the account that points at it. Before, only another
+    change of price repaired it, and an operator's re-sync could not."""
+    db = isolated_app_database
+    barn_id, buyer, headers, sid = _bought(client, db, stripe)
+    _a_bigger_plan(db)
+    _stale(db, barn_id, sid, row, account)
+    event = _moves_to_the_bigger_plan(buyer, barn_id, sid)                 # the price the row already has
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    _whole(db, barn_id, sid)
+    assert "plan_values_repaired" in _answer(db, event)
+    assert _me(client, headers)["subscription"]["plan_tier_code"] == "advanced_barn"
+
+
+def test_the_limits_shown_follow_the_catalog_as_enforcement_does(client, isolated_app_database, stripe):  # noqa: F811
+    """The lead's ruling, 18 Nov 2026. The limits people are held to are read from the catalog by the plan's kind;
+    nothing is grandfathered. The limits stored with a plan are what its page and the admin portal show, so they
+    follow the catalog too: when a release changes a plan's limits, each subscriber's stored limits move at their
+    plan's next update."""
+    db = isolated_app_database
+    barn_id, buyer, _headers, sid = _bought(client, db, stripe)            # starter_barn, 10 horses
+    db.plans.update_one({"tier_code": "starter_barn"}, {"$set": {"feature_limits": {"horses": 12}}})
+    event = _subscription_event(UPDATED, buyer, barn_id, sid, status="active", created_ago=86400)
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["entitlements_snapshot"] == {"horses": 12}
+    assert db.barns.find_one({"id": barn_id})["subscription_entitlements"] == {"horses": 12}
+
+
+def test_a_plan_with_nothing_stale_is_not_repaired(client, isolated_app_database, stripe):  # noqa: F811
+    """An ordinary update of a plan whose stored values match its price: the answer does not say repaired, and the
+    account's record is not written."""
+    db = isolated_app_database
+    barn_id, buyer, _headers, sid = _bought(client, db, stripe)
+    before = db.barns.find_one({"id": barn_id})
+    event = _subscription_event(UPDATED, buyer, barn_id, sid, status="active", created_ago=86400)
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    assert "plan_values_repaired" not in _answer(db, event)
+    assert db.barns.find_one({"id": barn_id}) == before
+
+
+def test_a_repair_gives_no_paid_limits_to_an_account_the_plan_let_go(client, isolated_app_database, stripe):  # noqa: F811
+    """The account's copy is repaired only where the account points at the plan. A plan that went unpaid let its
+    account go (the free limits). A later update that is not a payment (paused) repairs the row and leaves the
+    account's free limits alone."""
+    db = isolated_app_database
+    barn_id, buyer, _headers, sid = _bought(client, db, stripe)
+    _a_bigger_plan(db)
+    _goes(client, buyer, barn_id, sid, "unpaid")
+    free = db.barns.find_one({"id": barn_id})["subscription_entitlements"]
+    assert free not in ({"horses": 10}, BIGGER)
+    _stale(db, barn_id, sid, {"plan_tier_code": "advanced_barn"})
+    event = _moves_to_the_bigger_plan(buyer, barn_id, sid, status="paused")
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["entitlements_snapshot"] == BIGGER
+    barn = db.barns.find_one({"id": barn_id})
+    assert (barn["subscription_id"], barn["subscription_entitlements"]) == (None, free)
