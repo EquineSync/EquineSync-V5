@@ -1196,6 +1196,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         created_count = await engine.materialize_template(created)
         return {"template": created, "materialized": created_count}
 
+    def _ended_double(duplicate_of: Any) -> HTTPException:
+        from core.horse_merge_same_work import ended_double_refusal
+        return ended_double_refusal(duplicate_of)
+
     @router.patch("/task-templates/{tpl_id}")
     async def update_template(tpl_id: str, body: TaskTemplateIn, user=Depends(get_current_user),
                               _active=Depends(enforce_active_facility)):
@@ -1207,6 +1211,11 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             raise HTTPException(404, "Template not found")
         if "care_instruction_binding_id" in existing:
             raise HTTPException(409, "Care instruction templates require a participating revision writer")
+        if existing.get("duplicate_of") and existing.get("active") is False and body.active:
+            # 21k: a horse merge paused this as an exact double of the kept horse's own schedule. An edit (whose
+            # active defaults to True) would restart the double, so it is refused; an edit keeping it paused is fine
+            # (the lead's review of #1531, 17 Nov 2026).
+            raise _ended_double(existing["duplicate_of"])
         updates = body.model_dump()
         from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
         updates["payload_defaults"] = care_rehab_limits.check_authored_limits(
@@ -1220,7 +1229,14 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             op["$inc"] = {"revision": 1}
             if not updates.get("dtstart"):
                 updates["dtstart"] = existing.get("dtstart")
-        await db.task_templates.update_one(scope, op)
+        # The write holds the condition too, so a merge pausing this as a double after the read above still stands.
+        not_an_ended_double = {"$or": [{"duplicate_of": {"$exists": False}}, {"active": {"$ne": False}}]} if body.active else {}
+        written = await db.task_templates.update_one({**scope, **not_an_ended_double}, op)
+        if written.matched_count == 0:
+            now_row = await db.task_templates.find_one(scope, {"_id": 0, "duplicate_of": 1})
+            if not now_row:
+                raise HTTPException(404, "Template not found")
+            raise _ended_double(now_row.get("duplicate_of"))
         # Re-materialize future, untouched occurrences.
         # Delete future scheduled (not yet started) tasks; preserve any that
         # are in_progress/completed/skipped/cancelled or have a completion.
