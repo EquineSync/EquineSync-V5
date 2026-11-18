@@ -36,7 +36,7 @@ are their print files.
 | `stickers/` | Laptop sticker, cut at 3 in round; booth sticker | 3 in round; 4×4 in | 300 dpi |
 | `stickers/` | Window decals in one-colour vinyl, white and Midnight Graphite, transparent | 24×5 in | 100 dpi |
 | `apparel/` | Print art, transparent, with a 0.06 in clear margin: left chest (3.5 in), back yoke (the tagline), cap front (the wordmark) | as named | 300 dpi |
-| `animation/` | The logo animation's end card (1080×1080). The animation itself is MP4 and GIF, 2.5 s at 30 fps: the outline wipes in, the circuit lines run along it, then the wordmark and tagline fade in, then the web address. No soundtrack. | 1080×1080 px | screen |
+| `animation/` | The logo animation's end card (1080×1080). The animation itself is MP4 and GIF, 2.5 s at 30 fps: the outline wipes in, the circuit lines run along it, then the wordmark and tagline wipe in at full strength (no part of the logo is ever drawn faded), then the web address fades in. No soundtrack. | 1080×1080 px | screen |
 
 Large-format pieces are rendered at the resolutions large-format printers work at, not at
 300 dpi. A printer may ask for another resolution, and the SVG masters can render at any size.

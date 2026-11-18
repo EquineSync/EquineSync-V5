@@ -425,28 +425,35 @@ class Tier3:
 
     def end_card(self, progress):
         """The 1080x1080 frame at progress 0..1 (2.5 s): the horse's outline wipes in (0-0.45), its
-        circuit lines run along it behind the outline (0.25-0.7), the wordmark and tagline fade in
-        (0.6-0.8), then the address (0.75-0.9), and it holds."""
+        circuit lines run along it behind the outline (0.25-0.7), the wordmark and tagline wipe in
+        (0.6-0.8), then the address fades in (0.75-0.9), and it holds. No part of the lockup is ever
+        drawn at partial opacity (as in scripts/build_brand_animations.py): each part is hidden
+        before it starts, clipped while it comes in, and drawn whole once it is in."""
         W = 1080
         fill, defs, ends = mk.fill_of("midnightIce")
         paths, box, unit = self.k.piece("lockup-stacked", mk.version_of("ice-on-dark"))
         k, dx, dy = self.k.fit(box, (W * 0.2, W * 0.12, W * 0.8, W * 0.72))
+        _, horse, _ = self.k.piece("mark", mk.version_of("ice-on-dark"))
 
         def ease(a, b):
             x = min(1, max(0, (progress - a) / (b - a)))
             return x * x * (3 - 2 * x)
-        circuits, outline, words = paths[:1], paths[1:2], paths[2:]
-        # Both wipes run across the horse's own width, so each is visible for its whole span.
-        left, right = dx + k * box[0], dx + k * box[2]
-
-        def edge(a, b):
-            return left + (right - left) * ease(a, b)
-        clip = (f'<defs><clipPath id="wipe"><rect x="0" y="0" width="{edge(0, 0.45):.1f}" height="{W}"/></clipPath>'
-                f'<clipPath id="run"><rect x="0" y="0" width="{edge(0.25, 0.7):.1f}" height="{W}"/></clipPath></defs>')
         g = self.k.group
-        body = clip + f'<g clip-path="url(#wipe)">{g(outline, k, dx, dy)}</g>'
-        body += f'<g clip-path="url(#run)">{g(circuits, k, dx, dy)}</g>'
-        body += f'<g opacity="{ease(0.6, 0.8):.3f}">{g(words, k, dx, dy)}</g>'
+
+        def part(markup, span, x0, x1, cid):
+            e = ease(*span)
+            if e <= 0:
+                return ""
+            if e >= 1:
+                return markup
+            return (f'<defs><clipPath id="{cid}"><rect x="-99999" y="-99999" width="{99999 + x0 + (x1 - x0) * e:.1f}" '
+                    f'height="199998"/></clipPath></defs><g clip-path="url(#{cid})">{markup}</g>')
+        circuits, outline, words = paths[:1], paths[1:2], paths[2:]
+        # The outline and circuit wipes run across the horse's own width; the words across their own.
+        left, right = dx + k * horse[0], dx + k * horse[2]
+        body = part(g(circuits, k, dx, dy), (0.25, 0.7), left, right, "run")
+        body += part(g(outline, k, dx, dy), (0, 0.45), left, right, "wipe")
+        body += part(g(words, k, dx, dy), (0.6, 0.8), dx + k * box[0], dx + k * box[2], "words")
         upaths, _ = self.k.text(self.k.label, URL, 34, W / 2, W * 0.86, logo.FROST, "middle")
         body += f'<g opacity="{ease(0.75, 0.9):.3f}">{logo.path_markup(upaths)}</g>'
         return logo.svg_doc([], (0, 0, W, W), background=fill, width=W, height=W, extra=defs + body), ends
