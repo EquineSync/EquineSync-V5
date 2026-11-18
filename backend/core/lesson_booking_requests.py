@@ -328,6 +328,17 @@ async def withdraw(db, user, booking_request_id: str, body: Dict[str, Any]) -> D
     return await _settle(db, user, row, body, request_id, body_hash, {"status": WITHDRAWN}, staff=False)
 
 
+async def _held_by_another_rider(db, row: Dict[str, Any], session) -> bool:
+    """Whether a standing commitment of another rider holds the request's opening date, read in the given transaction.
+    Only commitments started by the date (as lesson_openings._holds requires), so later ones can't fill the cap."""
+    from core import lesson_openings as lo
+    day = row["date"]
+    found = await db[lo.COMMITMENTS].find(
+        {"barn_id": row["barn_id"], "opening_id": row.get("opening_id"), "starts_on": {"$lte": day},
+         "$or": [{"ends_on": None}, {"ends_on": {"$gte": day}}]}, {"_id": 0}, session=session).to_list(100)
+    return any(lo._holds(c, day) and c.get("rider_id") != row.get("rider_id") for c in found)
+
+
 def _still_pending(row, body, *, staff: bool) -> None:
     te = _te()
     if te._version(body) != row["version"]:
@@ -434,6 +445,12 @@ async def decide(db, user, booking_request_id: str, body: Dict[str, Any], *, req
         fields["horse_id"] = row["horse_id"]
 
     async def settle(session, booked):
+        # A standing hold another rider took since the request was asked for (traced 17 Nov; a live gap, its own PR):
+        # read in the booking's transaction, which bumps the trainer's fence as a hold's write does, so a hold made at
+        # any point before this write is seen, or the two conflict and this retries. The rider's own hold is no reason.
+        if row.get("kind") == "opening" and await _held_by_another_rider(db, row, session):
+            raise _te()._changed("time_taken", "That time is no longer open: another rider now holds it. Decline the "
+                                               "request with a reason.", _view(row, staff=True))
         return await _settle(db, user, row, body, request_id, body_hash, {"status": APPROVED, "lesson_id": booked["id"]},
                              staff=True, session=session)
 
