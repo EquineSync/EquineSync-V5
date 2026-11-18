@@ -937,19 +937,27 @@ async def _fresh_invoice_links(invoices: list) -> Dict[str, str]:
 
 
 async def _fee_invoice_is_the_accounts(db, row: Dict[str, Any], invoice: Dict[str, Any], account_id: str) -> bool:
-    """Whether the invoice a fee was billed on is this account's own, so its pay link and balance may be shown here.
+    """Whether the invoice a fee was billed on may be shown to this account: its pay link and its balance.
 
     A fee item is made on the ended plan row's Stripe customer, and Stripe draws it onto that customer's next
-    invoice, whichever plan it renews. Before 27 Oct a person's plan row could carry a facility's customer, so that
-    invoice can be the facility's renewal, its link a bearer of the facility's invoice (CodeRabbit on #960, 15 Nov
-    2026, privacy). Shown only when the invoice's customer is the row's own AND no other account holds that
-    customer (``customer_on_another_account``, the one definition the portal and the fee Checkout use). Where
-    that cannot be shown (no customer on the invoice, another customer, a shared one), neither is shown."""
-    from core.billing_workspace import customer_on_another_account
+    invoice, whichever plan it renews. One customer can be held by two accounts: a person's plan row could carry a
+    facility's customer before 27 Oct, and since 13 Nov ``core.barn_plan`` moves a barn plan and its customer to the
+    barn its buyer creates while an ended plan stays on the buyer's own workspace with that customer on its row. So
+    the invoice can be another account's (CodeRabbit on #960, 15 Nov 2026, privacy).
+
+    The invoice's customer must be the row's own. Then, on a person's OWN account only, no other account may hold
+    that customer (``customer_on_another_account``), the question the portal and the fee Checkout ask on that path.
+    A barn's management is not asked it: the barn's portal shows that customer's invoices by design, and a member's
+    or its creator's old row carrying the barn's customer must not hide the barn's own fee from it (the lead's
+    ruling, 18 Nov 2026). Where it cannot be shown, neither the link nor the balance is."""
+    from core.billing_workspace import customer_on_another_account, is_personal_row
     customer = invoice.get("customer")
     customer = customer.get("id") if isinstance(customer, dict) else customer
     if not customer or customer != row.get("stripe_customer_id"):
         return False
+    account = await db.barns.find_one({"id": account_id}, {"_id": 0}) or {"id": account_id}
+    if not is_personal_row(account):
+        return True
     return not await customer_on_another_account(db, customer, account_id)
 
 
@@ -981,13 +989,16 @@ async def barn_debt(db, barn_id: Optional[str], *, fresh_links: bool = False) ->
     # the live plan's renewal, which nothing above sees and which the barn needs a way to pay. Only an invoice that
     # is this account's own adds its link and what it still owes (``_fee_invoice_is_the_accounts``).
     seen = {invoice.get("stripe_invoice_id") for invoice in invoices}
+    billed_elsewhere = False
     for row, standing in zip(fee_rows, standings):
         invoice = standing["invoice"]
         if invoice and invoice.get("id") not in seen and (invoice.get("status") or "").lower() in _OWED_INVOICE_STATUSES:
             if not await _fee_invoice_is_the_accounts(db, row, invoice, barn_id):
-                logger.warning("dunning: the fee of subscription %s is billed on an invoice that is not shown to "
-                               "account %s: its customer is not the plan's own, or another account holds it too",
-                               row.get("stripe_subscription_id"), barn_id)
+                # The account's state, read on every billing page load: a line, not a warning each time.
+                logger.info("dunning: the fee of subscription %s is billed on an invoice that is not shown to "
+                            "account %s: its customer is not the plan's own, or another account holds it too",
+                            row.get("stripe_subscription_id"), barn_id)
+                billed_elsewhere = True
                 continue
             seen.add(invoice.get("id"))
             balance += invoice.get("amount_remaining") or 0
@@ -997,7 +1008,16 @@ async def barn_debt(db, barn_id: Optional[str], *, fresh_links: bool = False) ->
     return {"fee_cents": sum(left), "fee_next_cents": next((cents for cents in left if cents), 0),
             "fee_confirmed": all(standing["confirmed"] for standing in standings),
             "balance_cents": balance, "invoice_urls": urls,
+            # The third state (lead's ruling, 18 Nov 2026): a fee is billed on an invoice not shown here, so what it
+            # is cannot be said or paid here; support settles it.
+            "fee_billed_elsewhere": billed_elsewhere, **({"fee_billed_elsewhere_words": _billed_elsewhere_words()}
+                                                         if billed_elsewhere else {}),
             "live_plan": any([await _barn_has_live_plan(db, row) for row in rows])}
+
+
+def _billed_elsewhere_words() -> str:
+    from core.billing_workspace import CUSTOMER_SHARED_MESSAGE
+    return CUSTOMER_SHARED_MESSAGE
 
 
 async def unseen_stripe_plan(db, barn_id: str, customer_id: Optional[str], *, client) -> bool:
@@ -1023,7 +1043,11 @@ def _live_plan_ids(client, customer_id: str) -> list:
 
 
 def debt_refusal(debt: Dict[str, Any]) -> str:
-    """Why a barn with a debt and a live plan can't buy another: what is still owed, in dollars, if that's known."""
+    """Why a barn with a debt and a live plan can't buy another: what is still owed, in dollars, if that's known. A fee
+    billed on an invoice not shown here sends the person to support (``CUSTOMER_SHARED_MESSAGE``): a sum without it
+    would understate the debt, and nothing here can take it."""
+    if debt.get("fee_billed_elsewhere"):
+        return _billed_elsewhere_words()
     if debt.get("fee_confirmed") is False:
         return "Your previous subscription still has a balance. Pay it on this page before changing your plan."
     owed = (debt.get("fee_cents") or 0) + (debt.get("balance_cents") or 0)

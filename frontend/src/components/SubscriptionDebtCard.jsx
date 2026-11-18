@@ -57,6 +57,9 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
   const balance = debt.balance_cents || 0;
   const taxNote = debt.tax_at_checkout ? " Any tax is added at checkout." : "";
   const urls = debt.invoice_urls || [];
+  // The fee was billed on an invoice this account is not shown (another account holds its Stripe customer too): it
+  // can't be paid or stated here, so the card neither says billing is finishing nor that the fee is paid.
+  const billedElsewhere = debt.fee_billed_elsewhere === true;
   return (
     <Card hover={false} className="mb-6 border-equine-clay/40 bg-equine-clay/10" data-testid="subscription-debt-card">
       <div className="flex items-start gap-4 flex-wrap">
@@ -65,7 +68,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
         </div>
         <div className="flex-1 min-w-[220px] space-y-2">
           <div className="font-display text-xl text-equine-ink" data-testid="subscription-debt-title">{title}</div>
-          {returnedFromPayment && !fee && (
+          {returnedFromPayment && !fee && !billedElsewhere && (
             <p className="text-[13.5px] text-equine-ink leading-relaxed" data-testid="subscription-debt-fee-paid">
               {paidWords}
             </p>
@@ -90,7 +93,12 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
               {formatCents(balance)} in unpaid invoices is still owed.
             </p>
           )}
-          {!fee && !balance && (
+          {billedElsewhere && debt.fee_billed_elsewhere_words && (
+            <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-billed-elsewhere">
+              {debt.fee_billed_elsewhere_words}
+            </p>
+          )}
+          {!fee && !balance && !billedElsewhere && (
             <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-finishing">
               We&apos;re finishing the billing on your previous subscription. This can take up to an hour.
             </p>

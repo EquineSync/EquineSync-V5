@@ -96,6 +96,12 @@ async def subscription_holds_barn(db, barn_id: Optional[str], subscription_ids: 
     return pointer is None and barn.get("last_inactive_subscription_id") in ids
 
 
+# What a person is told where their own billing cannot be shown or opened because its Stripe customer is held by
+# another account too (``customer_on_another_account``): the portal, the fee Checkout, and a debt whose fee was
+# billed on an invoice not shown to them. One sentence, so each place says the same.
+CUSTOMER_SHARED_MESSAGE = "This billing account needs a review before it can be managed online. Contact EquineSync support."
+
+
 async def customer_on_another_account(db, customer_id: Optional[str], account_id: Optional[str]) -> bool:
     """Whether this Stripe customer also belongs to an account other than ``account_id``: it sits on another barns
     row, or a subscription billed to another account carries it.

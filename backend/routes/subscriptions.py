@@ -502,7 +502,7 @@ async def _resolve_barn(db, user, *, tier: Optional[str] = None) -> dict:
 OWN_SCOPE = "own"
 CUSTOMER_SHARED = {
     "code": "billing_customer_shared",
-    "message": "This billing account needs a review before it can be managed online. Contact EquineSync support.",
+    "message": billing_workspace.CUSTOMER_SHARED_MESSAGE,
 }
 NO_OWN_PLAN = "You don't have a plan of your own to manage."
 OWNER_UNCONFIRMED = {
@@ -1578,7 +1578,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             extra["debt"] = {"fee_cents": debt["fee_cents"], "fee_next_cents": debt["fee_next_cents"],
                              "fee_confirmed": debt["fee_confirmed"], "balance_cents": debt["balance_cents"],
                              "invoice_urls": debt["invoice_urls"], "fee_only": debt["live_plan"],
-                             "tax_at_checkout": _tax_added_at_checkout(_live_key_in_use())}
+                             "tax_at_checkout": _tax_added_at_checkout(_live_key_in_use()),
+                             "fee_billed_elsewhere": debt["fee_billed_elsewhere"],
+                             **({"fee_billed_elsewhere_words": debt["fee_billed_elsewhere_words"]}
+                                if debt["fee_billed_elsewhere"] else {})}
         if not sub:
             return {"barn_id": barn["id"], "subscription": None, "account": account, **extra}
         # An allowlist, not a list of what to strip: the row's own id IS the raw Stripe subscription id, and rows
