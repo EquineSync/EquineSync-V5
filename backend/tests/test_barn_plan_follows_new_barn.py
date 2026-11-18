@@ -2817,3 +2817,197 @@ def test_a_recovery_whose_lift_of_the_barn_failed_is_finished_by_stripes_redeliv
         assert await _stage(w, barn_id) == ("none", False)
         assert await _stage(w, w.workspace) == ("warning", False)
     _scenario(check, monkeypatch)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# #960 round six (F1; the group lead's rulings, 18 Nov 2026): a restricted barn must be able to clear itself. The
+# owner pays the $50 fee of the debt left on their own account from their OWN billing view, on a Checkout of its own;
+# nothing about that debt is shown to the barn's other managers. The Checkout opens on the customer that went to the
+# barn with the plan, so the shared-customer refusal lets this one case through and no other: the debt's row records
+# the barn it holds, the person may bill that barn today, and no third account holds the customer. Checked when the
+# fee is claimed and again when the session is created.
+# ---------------------------------------------------------------------------------------------------------------------
+class _FeeStripe(_BillingStripe):
+    """``_BillingStripe`` plus what a fee-only Checkout is judged by: a session reads as paid once it is in ``paid``,
+    and its lines are the ones it was created with."""
+    def __init__(self):
+        super().__init__()
+        self.paid = set()
+        outer, sessions = self, self.v1.checkout.sessions
+        plain = sessions.retrieve
+
+        def retrieve(session_id, *args, **kwargs):
+            session = plain(session_id, *args, **kwargs)
+            if session_id in outer.paid:
+                session.update(status="complete", payment_status="paid")
+            return session
+
+        class _Lines:
+            def list(self, session_id, params=None, **_):
+                made = outer.sessions[outer.session_ids.index(session_id)]
+                return {"data": [{"amount_subtotal": line["price_data"]["unit_amount"] * line.get("quantity", 1),
+                                  "amount_discount": 0,
+                                  "price": {"product": {"metadata": dict(line["price_data"]["product_data"]["metadata"])}}}
+                                 for line in made.get("line_items", []) if "price_data" in line]}
+        sessions.retrieve = retrieve
+        sessions.line_items = _Lines()
+
+
+def _fee_world(w, monkeypatch):
+    from core import dunning
+    stripe = _FeeStripe()
+    monkeypatch.setattr(S, "stripe_client", lambda *_a, **_k: stripe)
+    monkeypatch.setattr(dunning, "stripe_client", lambda *_a, **_k: stripe)
+    return stripe
+
+
+async def _a_barn_held_by_an_old_debt_with_its_fee(w, stripe):
+    """The old debt left on the person's own account holds the barn, and at day 46 the engine assesses its $50 fee
+    (what the tick does on that day): a pending item on the customer that went to the barn with the plan."""
+    from core import dunning
+    params_old, old, _params_new, live = await _an_old_debt_then_a_new_plan(w, stripe)
+    barn_id = await w.create_barn()
+    started = datetime.fromisoformat((await _row(w, old))["dunning_started_at"])
+    await dunning.sync_dunning_state(w.db, subscription_id=old, status="canceled", now=started + timedelta(days=46))
+    assert (await _row(w, old)).get("dunning_fee_invoice_item_id") in stripe.items
+    assert await _stage(w, barn_id) == ("suspended", False)
+    return params_old, old, live, barn_id
+
+
+async def _pay_the_fee_from_their_own_view(w):
+    return await w.c.post("/api/subscriptions/reinstatement-fee/checkout", json={**ORIGIN, "scope": "own"})
+
+
+async def _fee_checkout_completed(w, stripe, old):
+    """Stripe's own events for the fee Checkout the owner just paid."""
+    session_id, made = stripe.session_ids[-1], stripe.sessions[-1]
+    stripe.paid.add(session_id)
+    code, _ = await w.event("checkout.session.completed", {
+        "id": session_id, "mode": "payment", "payment_status": "paid", "status": "complete", "customer": made["customer"],
+        "payment_intent": "pi_fee_own_view", "amount_total": 5000, "currency": "usd", "metadata": made["metadata"]})
+    assert code == 200
+    assert made["metadata"]["dunning_fee_for"] == old
+
+
+def _refused_as_shared(answer):
+    detail = answer.json().get("detail")
+    return answer.status_code == 409 and isinstance(detail, dict) and detail.get("code") == S.CUSTOMER_SHARED["code"]
+
+
+def test_the_owner_pays_the_fee_of_the_debt_holding_their_barn_from_their_own_view_and_the_barn_lifts(monkeypatch):
+    """The whole of F1. The owner's own view shows the fee, payable alone; the barn's view shows no debt at all. The
+    fee Checkout opens on the old plan's customer (now the barn's), for the fee and nothing else. The old invoice
+    paid, the barn is still held by the fee; the fee paid, the barn lifts."""
+    from core import dunning
+
+    async def check(w):
+        stripe = _fee_world(w, monkeypatch)
+        params_old, old, _live, barn_id = await _a_barn_held_by_an_old_debt_with_its_fee(w, stripe)
+        own = (await w.me(scope="own")).get("debt")
+        assert own and (own["fee_cents"], own["fee_only"]) == (dunning.REINSTATEMENT_FEE_CENTS, True), own
+        assert "debt" not in await w.me()                           # the barn's view: no card, no amount
+        opened = await _pay_the_fee_from_their_own_view(w)
+        assert opened.status_code == 200, opened.text
+        made = stripe.sessions[-1]
+        assert (made["mode"], made["customer"], len(made["line_items"])) == ("payment", params_old["customer"], 1)
+        await _the_old_invoice_is_paid(w, stripe, params_old, old)
+        assert await _stage(w, barn_id) == ("suspended", False)    # the fee is still owed
+        await _fee_checkout_completed(w, stripe, old)
+        assert (await _row(w, old)).get("dunning_ended_owing") is False
+        assert await _stage(w, barn_id) == ("none", False)
+    _scenario(check, monkeypatch)
+
+
+def test_another_manager_of_the_barn_is_shown_nothing_of_the_owners_old_debt(monkeypatch):
+    """The debt is the owner's own account's. A second manager of the barn sees no card and no amount, on the barn's
+    view or on their own, and has no fee to pay."""
+    async def check(w):
+        stripe = _fee_world(w, monkeypatch)
+        _params_old, _old, _live, barn_id = await _a_barn_held_by_an_old_debt_with_its_fee(w, stripe)
+        second = {**(await w.user()), "id": "u_second_manager", "email": "u_second_manager@example.test"}
+        assert second["barn_id"] == barn_id
+        await w.db.users.insert_one(dict(second))
+
+        async def second_manager():
+            return await w.db.users.find_one({"id": second["id"]}, {"_id": 0})
+        app = FastAPI()
+        app.include_router(S.build_router(db=w.db, get_current_user=second_manager), prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            theirs = _World(client, w.db, w.stripe, w.held, second)
+            assert "debt" not in await theirs.me()
+            assert "debt" not in await theirs.me(scope="own")
+            for scope in ({}, {"scope": "own"}):
+                refused = await client.post("/api/subscriptions/reinstatement-fee/checkout", json={**ORIGIN, **scope})
+                assert refused.status_code == 409 and "no reinstatement fee" in refused.text.lower(), refused.text
+        assert all(made.get("mode") != "payment" for made in stripe.sessions)
+    _scenario(check, monkeypatch)
+
+
+def test_a_person_who_no_longer_manages_the_barn_cannot_open_the_fee_checkout_on_its_customer(monkeypatch):
+    """Condition (ii): the exception is for a person who may bill that barn today. One who no longer manages it is
+    refused as before, with the shared-customer words; nothing is sold and the fee goes back."""
+    async def check(w):
+        stripe = _fee_world(w, monkeypatch)
+        _params_old, old, _live, _barn_id = await _a_barn_held_by_an_old_debt_with_its_fee(w, stripe)
+        await w.db.users.update_one({"id": w.person["id"]}, {"$set": {"role": "horse_owner"}})
+        before = len(stripe.sessions)
+        assert _refused_as_shared(await _pay_the_fee_from_their_own_view(w))
+        assert len(stripe.sessions) == before
+        assert (await _row(w, old)).get("dunning_fee_checkout_session_id") is None      # the fee went back
+    _scenario(check, monkeypatch)
+
+
+def test_a_third_account_also_holding_the_customer_refuses_the_fee_checkout(monkeypatch):
+    """Condition (iii): only the person's own account and the barn the debt holds may hold the customer. A row billed
+    to any other account that carries it (the shape from before 27 Oct 2026, written here as that code left it)
+    refuses the Checkout as before."""
+    async def check(w):
+        stripe = _fee_world(w, monkeypatch)
+        params_old, old, _live, _barn_id = await _a_barn_held_by_an_old_debt_with_its_fee(w, stripe)
+        await w.db.subscriptions.insert_one({
+            "id": "sub_on_a_third_account", "stripe_subscription_id": "sub_on_a_third_account", "status": "canceled",
+            "barn_id": "barn_someone_elses", "stripe_customer_id": params_old["customer"]})
+        before = len(stripe.sessions)
+        assert _refused_as_shared(await _pay_the_fee_from_their_own_view(w))
+        assert len(stripe.sessions) == before
+        assert (await _row(w, old)).get("dunning_fee_checkout_session_id") is None
+    _scenario(check, monkeypatch)
+
+
+def test_a_debt_with_no_record_of_the_barn_it_holds_gets_no_fee_checkout_on_the_shared_customer(monkeypatch):
+    """Condition (i): the record is written only by the move. A debt left on an account whose plan moved before this
+    code has none (the named limit; built here by removing the record the move wrote, which is that state). It is
+    not the barn's to dunning, so no fee-only Checkout is offered or opened for it on the barn's customer."""
+    from core import dunning
+
+    async def check(w):
+        stripe = _fee_world(w, monkeypatch)
+        _params_old, old, _live, _barn_id = await _a_barn_held_by_an_old_debt_with_its_fee(w, stripe)
+        await w.db.subscriptions.update_one({"stripe_subscription_id": old}, {"$unset": {dunning.HOLDS_BARN_FIELD: ""}})
+        assert (await w.me(scope="own"))["debt"]["fee_only"] is False
+        before = len(stripe.sessions)
+        refused = await _pay_the_fee_from_their_own_view(w)
+        assert refused.status_code == 409, refused.text
+        assert len(stripe.sessions) == before
+    _scenario(check, monkeypatch)
+
+
+def test_losing_the_right_to_bill_the_barn_between_the_claim_and_the_session_refuses_at_creation(monkeypatch):
+    """The three conditions are asked when the fee is claimed and again just before the session is created. A person
+    who stops managing the barn in between (here: while the fee line's tax is being read) is refused then; no session
+    is created and the fee goes back."""
+    async def check(w):
+        stripe = _fee_world(w, monkeypatch)
+        _params_old, old, _live, _barn_id = await _a_barn_held_by_an_old_debt_with_its_fee(w, stripe)
+        real = S._tax_fee_line_like
+
+        async def demoted_meanwhile(db, client, fee_claim, price_id):
+            await w.db.users.update_one({"id": w.person["id"]}, {"$set": {"role": "horse_owner"}})
+            return await real(db, client, fee_claim, price_id)
+        before = len(stripe.sessions)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(S, "_tax_fee_line_like", demoted_meanwhile)
+            assert _refused_as_shared(await _pay_the_fee_from_their_own_view(w))
+        assert len(stripe.sessions) == before
+        assert (await _row(w, old)).get("dunning_fee_checkout_session_id") is None
+    _scenario(check, monkeypatch)
