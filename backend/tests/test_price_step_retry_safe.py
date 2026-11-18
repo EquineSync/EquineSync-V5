@@ -319,3 +319,79 @@ def test_an_account_that_points_at_the_plan_by_its_row_id_has_its_copy_repaired(
     assert client.post(WEBHOOK, json=event).status_code == 200
     barn = db.barns.find_one({"id": barn_id})
     assert (barn["subscription_id"], barn["subscription_entitlements"]) == ("row_of_an_older_shape", {"horses": 10})
+
+
+# ---- CodeRabbit on #1572, round 1 ----------------------------------------------------------------------------------
+
+def test_a_price_change_onto_a_row_under_a_code_the_app_does_not_know_changes_nothing_else(client, isolated_app_database, stripe):  # noqa: F811
+    """The price step stored whatever code the catalog row carried. A code the app's own list of plans does not
+    have makes the account sync fail, on that event and on every later one of the plan: a stuck live billing state.
+    Before the lookup read six-month ids, a six-month price on such a row matched nothing; now it would match. The
+    step applies a change only for a code the app knows (the repair's rule). Such a row is treated as a price the
+    catalog does not know: the price is stored and nothing else changes."""
+    db = isolated_app_database
+    barn_id, buyer, _headers, sid = _bought(client, db, stripe)            # starter_barn, 10 horses
+    db.plans.insert_one({"tier_code": "summer_special", "active": True, "stripe_price_id_six_month": "price_special",
+                         "feature_limits": {"horses": 99}})
+    for attempt in range(2):                                               # the change, then an ordinary update
+        event = _subscription_event(UPDATED, buyer, barn_id, sid, status="active", created_ago=86400)
+        event["data"]["object"]["items"]["data"][0]["price"]["id"] = "price_special"
+        assert client.post(WEBHOOK, json=event).status_code == 200, attempt
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert (row["stripe_price_id"], row["plan_tier_code"], row["entitlements_snapshot"]) == (
+        "price_special", "starter_barn", {"horses": 10})
+    assert db.barns.find_one({"id": barn_id})["subscription_entitlements"] == {"horses": 10}
+    assert db.account_subscriptions.find_one({"account_id": barn_id})["plan_code"] == "starter_barn"
+
+
+def test_a_price_change_onto_a_leftover_row_stores_todays_code_and_the_catalogs_limits(client, isolated_app_database, stripe):  # noqa: F811
+    """The same step, for a leftover row under an old code the app still reads (``professional`` for
+    ``advanced_barn``). It stored the old code and that row's frozen limits, and the plan's next update then moved
+    the limits (the repair) while the old code stayed. The step now stores today's code and the limits of the
+    catalog's own row for it, as the repair does, so the two agree and nothing flips."""
+    db = isolated_app_database
+    barn_id, buyer, _headers, sid = _bought(client, db, stripe)
+    _a_bigger_plan(db)
+    db.plans.update_one({"tier_code": "advanced_barn"}, {"$unset": {"stripe_price_id_monthly": ""}})
+    db.plans.insert_one({"tier_code": "professional", "id": "professional", "active": True,
+                         "stripe_price_id_monthly": "price_bigger", "feature_limits": {"horses": 7}})
+    event = _moves_to_the_bigger_plan(buyer, barn_id, sid)
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    _whole(db, barn_id, sid)
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["plan_id"] != "professional"
+    again = dict(_moves_to_the_bigger_plan(buyer, barn_id, sid))
+    assert client.post(WEBHOOK, json=again).status_code == 200
+    assert "plan_values_repaired" not in _answer(db, again)                # the step left nothing for the repair
+
+
+def test_a_repair_does_not_write_over_a_plan_that_moved_to_another_price_meanwhile(
+        client, isolated_app_database, stripe, monkeypatch):  # noqa: F811
+    """Events for one plan are not handled one at a time. Between the repair reading the plan and writing it,
+    another event can move the plan to another price, with that price's kind and limits. The repair's write was
+    filtered by the plan's id alone, so it put the older price's limits over them. It is now made only while the
+    plan is still at the price the repair looked up, and where it is not, the account's copy is left too."""
+    from routes import subscriptions_webhook_handlers as handlers
+    db = isolated_app_database
+    barn_id, buyer, _headers, sid = _bought(client, db, stripe)
+    _a_bigger_plan(db)
+    _stale(db, barn_id, sid, {"plan_tier_code": "advanced_barn"})          # at the bigger price, with the old limits
+    real = handlers._resolve_plan_for_snapshot
+    moved = []
+
+    async def another_event_lands(*args, **kwargs):
+        """The repair reads the catalog here, after looking the price up and before it writes."""
+        if not moved:
+            moved.append(1)
+            db.subscriptions.update_one({"stripe_subscription_id": sid}, {"$set": {
+                "stripe_price_id": "price_starter", "plan_tier_code": "starter_barn",
+                "entitlements_snapshot": {"horses": 10}}})
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(handlers, "_resolve_plan_for_snapshot", another_event_lands)
+    event = _moves_to_the_bigger_plan(buyer, barn_id, sid)                 # an event still at the bigger price
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    assert moved == [1]
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert (row["stripe_price_id"], row["plan_tier_code"], row["entitlements_snapshot"]) == (
+        "price_starter", "starter_barn", {"horses": 10})
+    assert db.barns.find_one({"id": barn_id})["subscription_entitlements"] == {"horses": 10}
+    assert "plan_values_repaired" not in _answer(db, event)
