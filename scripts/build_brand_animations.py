@@ -574,7 +574,9 @@ class Animations:
         writers = self.open_writers(name, W, H) if self.out_dir else {}
         previews = []
         step = 2 if name not in STICKERS else 1
-        for i in range(n):
+        # Without renders only the overview's key frames and the gate's frame are needed (every
+        # frame is a pure function of its index, so they can be drawn on their own).
+        for i in (range(n) if self.out_dir else sorted(set(picks) | {gate_at})):
             svg, img = self.frame(name, i, n)
             if i in picks:  # kept small: the overview shows them 200 px tall
                 keys.append(thumb(img, 200, name in TRANSPARENT))
@@ -650,7 +652,7 @@ class Animations:
     def write_previews(self, name, frames):
         out = self.out_dir
         if name in STICKERS:
-            ms = round(1000 / FPS)
+            ms = delays(len(frames), 1000 / FPS, 10)  # GIF delays are whole centiseconds
             frames[0].save(out / f"{name}.png", save_all=True, append_images=frames[1:], duration=ms, loop=0, disposal=1)
             frames[0].save(out / f"{name}.webp", save_all=True, append_images=frames[1:], duration=ms, loop=0,
                            lossless=False, quality=90, method=4)
@@ -658,9 +660,8 @@ class Animations:
             gif[0].save(out / f"{name}.gif", save_all=True, append_images=gif[1:], duration=ms, loop=0,
                         transparency=255, disposal=2, optimize=False)
             return
-        ms = round(2000 / FPS)
-        frames[0].save(out / f"{name}.gif", save_all=True, append_images=frames[1:], duration=ms,
-                       loop=0, optimize=True)
+        frames[0].save(out / f"{name}.gif", save_all=True, append_images=frames[1:],
+                       duration=delays(len(frames), 2000 / FPS, 10), loop=0, optimize=True)
 
     def overview(self):
         from PIL import Image, ImageDraw, ImageFont
@@ -695,6 +696,14 @@ class Animations:
             rel = f"overview-{group}.png"
             sheet.save(OUT / rel, optimize=True)
             self.written.append(rel)
+
+
+def delays(count, frame_ms, unit):
+    """Per-frame delays in ms, each a multiple of `unit`, that add up to the true length: frame i
+    ends at round(i * frame_ms / unit) units, so rounding never accumulates (GIF stores whole
+    centiseconds, so a flat 66.7 ms becomes 60 ms and the loop runs 10% fast)."""
+    ends = [round((i + 1) * frame_ms / unit) * unit for i in range(count)]
+    return [b - a for a, b in zip([0] + ends[:-1], ends)]
 
 
 def thumb(img, height, on_grey):
