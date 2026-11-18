@@ -5506,38 +5506,57 @@ def test_a_session_on_the_rows_own_customer_records_no_second_customer(monkeypat
 @pytest.mark.parametrize("mirrors_change", [True, False])
 def test_a_holder_restricted_while_its_stage_is_put_back_is_not_lowered(monkeypatch, mirrors_change):
     """An old debt is settled while the barn's new plan is past due at warning, so the barn is given the holder's
-    own stage back. Between reading the holder and that write, the holder's own sync moves it to restricted and
-    stamps the barn. The write must not put warning back: before, its filter was the barn id alone. Two shapes:
-    the stamp changes the barn's mirrors (read only is switched on, so it writes that too), or it writes the same
-    values the barn already shows (restricted by the old debt), which no compare on the mirrors can see."""
-    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only" if mirrors_change else "")
+    own stage back (``_put_back_holders_stage``). Between that loop's read of the holder and its write to the barn,
+    the holder's own sync moves it to restricted and stamps the barn. Two shapes, one for each guard:
+    - the stamp changes the barn's mirrors (the old debt ended at suspended, so the barn showed suspended): the
+      compare-and-set sees it, and no lower stage ever lands on the barn after the stamp;
+    - the stamp writes the values the barn already shows (the old debt ended restricted), which no compare on the
+      mirrors can see: the holder read again after the write shows it moved, and the barn ends restricted."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
     _fake_stripe(monkeypatch)
     db = _held()
-    fee = _restricted_with_fee(db)
-    _at(db, 62, "canceled")
+    _at(db, 0)
+    _at(db, 46)   # the $50 reinstatement fee is billed as a pending invoice item
+    fee = db.subscriptions.rows[0].get("dunning_fee_invoice_item_id")
+    if mirrors_change:
+        _at(db, 50, "canceled")   # ended owing at suspended
+    else:
+        _at(db, 61)
+        _at(db, 62, "canceled")   # ended owing restricted
     _resubscribe(db)
     _paid(db, "sub_new", fee)
     _at(db, 70, sub="sub_new")
     holder = next(row for row in db.subscriptions.rows if row["stripe_subscription_id"] == "sub_new")
     assert holder["dunning_stage"] == dunning.STAGE_WARNING
-    real = db.subscriptions.find_one
-    advanced = []
+    barn_row = db.barns.rows[0]
+    before = (dunning.STAGE_SUSPENDED, False) if mirrors_change else (dunning.STAGE_RESTRICTED, True)
+    assert (barn_row["dunning_stage"], barn_row["dunning_restricted"]) == before
+    entered, advanced, landed = [], [], []
+    real_put_back, real_write = dunning._put_back_holders_stage, db.barns.update_one
 
-    async def holder_advances_after_its_read(query, projection=None, **kw):
-        found = await real(query, projection, **kw)
-        if (query or {}).get("stripe_subscription_id") == "sub_new" and "barn_id" in (query or {}) and not advanced:
+    async def put_back(*args, **kwargs):
+        entered.append(1)
+        return await real_put_back(*args, **kwargs)
+
+    async def barn_write(query, update, upsert=False):
+        if entered and not advanced:
+            # The loop has read the holder and is about to write: the holder's own sync lands now, its row first,
+            # then its stamp on the barn.
             advanced.append(1)
-            # The holder's own sync, landing just after this read: its row, then its stamp on the barn.
-            holder.update(dunning_stage=dunning.STAGE_RESTRICTED, dunning_read_only=mirrors_change)
-            db.barns.rows[0].update(dunning_stage=dunning.STAGE_RESTRICTED, dunning_restricted=True,
-                                    **({"dunning_read_only": True} if mirrors_change else {}))
-        return found
+            holder.update(dunning_stage=dunning.STAGE_RESTRICTED)
+            barn_row.update(dunning_stage=dunning.STAGE_RESTRICTED, dunning_restricted=True)
+        written = await real_write(query, update, upsert=upsert)
+        if advanced and written.matched_count and "dunning_stage" in (update or {}).get("$set", {}):
+            landed.append(update["$set"]["dunning_stage"])
+        return written
 
-    monkeypatch.setattr(db.subscriptions, "find_one", holder_advances_after_its_read)
+    monkeypatch.setattr(dunning, "_put_back_holders_stage", put_back)
+    monkeypatch.setattr(db.barns, "update_one", barn_write)
     _paid(db, "sub_dunning_1")
-    assert advanced, "the restoration read the holder"
-    barn = db.barns.rows[0]
-    assert (barn["dunning_stage"], barn["dunning_restricted"]) == (dunning.STAGE_RESTRICTED, True)
+    assert entered and advanced, "the holder's stage was put back, and the sync landed inside that write"
+    assert (barn_row["dunning_stage"], barn_row["dunning_restricted"]) == (dunning.STAGE_RESTRICTED, True)
+    if mirrors_change:
+        assert dunning.STAGE_WARNING not in landed, landed   # the stale stage never landed over the stamp
 
 
 # ---------------------------------------------------------------------------------------------------------------------
