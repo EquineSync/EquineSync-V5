@@ -394,8 +394,9 @@ async def _drop_unrecorded_fee_item(db, sub: Dict[str, Any], fee_item_id: Option
 # then on that row's debt holds the barn and nothing else: its later stages are stamped there, its settlement lifts
 # it, and it counts against the barn's own plans (``_still_owed_elsewhere``). Recorded on the rows at the moment the
 # restriction moves, never read off the old account when dunning asks: a plan the person buys on their own account
-# afterwards is that account's alone. A plan that never ended and is paid again loses it (the hold lasts as long as
-# the debt); an ended plan keeps it, since its lift is made after its settlement and it can never owe again.
+# afterwards is that account's alone. A plan that never ended and is paid again loses it once the barn's lift has
+# been made (``_end_hold``: the hold lasts as long as the debt); an ended plan keeps it, since its lift is made after
+# its settlement and it can never owe again.
 HOLDS_BARN_FIELD = "dunning_holds_barn_id"
 
 
@@ -403,6 +404,16 @@ def held_account(sub: Dict[str, Any]) -> Optional[str]:
     """The account whose dunning mirrors this subscription stamps and lifts: the barn its debt went to with a moved
     plan (``HOLDS_BARN_FIELD``), otherwise the account its row is filed on."""
     return sub.get(HOLDS_BARN_FIELD) or sub.get("barn_id")
+
+
+async def _end_hold(db, sub: Dict[str, Any], subscription_id: str) -> None:
+    """A plan that never ended and is paid again stops holding the barn its debt went to: what it owes later is its
+    own account's. Called only once the barn's lift has been made, so a lift that fails leaves the row naming the
+    barn and the redelivered event finishes it there."""
+    if sub.get(HOLDS_BARN_FIELD):
+        await db.subscriptions.update_one(
+            {"stripe_subscription_id": subscription_id, HOLDS_BARN_FIELD: sub[HOLDS_BARN_FIELD]},
+            {"$set": {HOLDS_BARN_FIELD: None}})
 
 
 async def _bills_barn(db, sub: Dict[str, Any]) -> bool:
@@ -1698,6 +1709,19 @@ async def sync_dunning_state(
     # clock of a debt that has ended owing. A stored ended row falls through to the cases below.
     stored_status = (sub.get("status") or "").strip().lower()
     if status in _RECOVERED_STATUSES and stored_status not in _ENDED_STATUSES:
+        if old_stage == STAGE_NONE and sub.get(HOLDS_BARN_FIELD):
+            # A plan left on a person's own account, paid again: its recovery was stored (below) and the lift of the
+            # barn it held did not finish, so the event came again. The row names the barn until that lift is made
+            # (independent review of round five: cleared with the stage, the redelivery lifted the person's own
+            # account and the barn stayed held). Lifted now by recovery's rule, and the hold ends.
+            if await _barn_now_paid(db, barn_id, sub, subscription_id):
+                await db.barns.update_one(
+                    {"id": barn_id},
+                    {"$set": {"dunning_restricted": False, "dunning_read_only": False, "dunning_stage": STAGE_NONE}})
+                await db.subscriptions.update_one({"stripe_subscription_id": subscription_id},
+                                                  {"$addToSet": {"pending_emails": "dunning_restored"}})
+            await _end_hold(db, sub, subscription_id)
+            return {"changed": False, "old_stage": old_stage, "new_stage": STAGE_NONE}
         if old_stage == STAGE_NONE:
             # A new subscription for the barn (a re-subscribe): nothing the old one left carries over, unless
             # the old one is still owed (it is then lifted when that is paid, below).
@@ -1718,9 +1742,6 @@ async def sync_dunning_state(
                 # A fee that was failing to assess is no longer anyone's to chase: the debt is over. Without this
                 # a paid-up plan stayed on support's list for good (second independent review, 13 Nov 2026).
                 "dunning_fee_assess_failures": 0, "dunning_fee_assess_failed_at": None,
-                # Paid again, a plan left on a person's own account no longer holds the barn its debt went to: what
-                # it owes later is that account's (#960 R1). The lift below still acts on the barn, read above.
-                **({HOLDS_BARN_FIELD: None} if sub.get(HOLDS_BARN_FIELD) else {}),
                 # A dead reservation goes too. A live one is a sync inside its Stripe call right now: it stays, so
                 # that sync's own write can record the item it is about to hold, as before.
                 **({} if _reservation_is_live(sub.get("dunning_fee_assessing"), now) else {"dunning_fee_assessing": None}),
@@ -1741,6 +1762,7 @@ async def sync_dunning_state(
                 {"stripe_subscription_id": subscription_id},
                 {"$addToSet": {"pending_emails": "dunning_restored"}},
             )
+        await _end_hold(db, sub, subscription_id)
         return {"changed": True, "old_stage": old_stage, "new_stage": STAGE_NONE}
 
     if status not in _DELINQUENT_STATUSES and not ended_owing:
