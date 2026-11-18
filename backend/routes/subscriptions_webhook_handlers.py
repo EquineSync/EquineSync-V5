@@ -1643,13 +1643,6 @@ async def _h_subscription_updated(db, event):
 
     # ---------- Existing local row: standard update path ----------
     incoming_status = (obj.get("status") or "").strip().lower()
-    if (local.get("status") or "").strip().lower() in _ENDED_SUBSCRIPTION_STATUSES \
-            and incoming_status not in _ENDED_SUBSCRIPTION_STATUSES:
-        # Stripe's ended statuses are terminal: a later non-ended update is a stale event (#960 review), which
-        # would otherwise restart the dunning clock of a settled or ended-owing debt.
-        logger.warning("subscription %s already ended locally; a later %r update is ignored",
-                       stripe_subscription_id, incoming_status)
-        return barn_id, ("subscription_update_after_end_ignored", stripe_subscription_id)
     new_raw_amount = (items[0].get("price") or {}).get("unit_amount")
     set_doc = {
         "barn_id": barn_id,
@@ -1673,15 +1666,17 @@ async def _h_subscription_updated(db, event):
     # as ended. The condition is the write's own, not a read before it: the plan's end (Stripe's deleted event,
     # handled meanwhile) can land after this handler read the row, and must not be written over. An event that
     # reports the end again is still stored, as before (independent money review of the re-point change, 17 Nov
-    # 2026; CodeRabbit, #960). The ended states are this handler's own set, which reads both spellings of
-    # cancelled and so covers ``core.barn_plan.STAYS``: the same set as the check above, so the two cannot differ.
+    # 2026; CodeRabbit, #960). Stripe's ended statuses are terminal, so such an update is a stale event; stored, it
+    # would also restart the dunning clock of a settled or ended-owing debt (#960 review). The ended states are
+    # this handler's own set, which reads both spellings of cancelled and so covers ``core.barn_plan.STAYS``. This
+    # write is the only place the rule is asked, so it has one answer.
     still_open = ({} if incoming_status in _ENDED_SUBSCRIPTION_STATUSES
                   else {"status": {"$nin": sorted(_ENDED_SUBSCRIPTION_STATUSES)}})
     stored = await db.subscriptions.update_one(
         {"stripe_subscription_id": stripe_subscription_id, **still_open}, {"$set": set_doc},
     )
     if still_open and not getattr(stored, "matched_count", 1):
-        logger.warning("subscription %s ended while a %r update was being applied; the update is ignored",
+        logger.warning("subscription %s has ended; a %r update for it is ignored",
                        stripe_subscription_id, incoming_status)
         return barn_id, ("plan_already_ended", stripe_subscription_id)
     summary_parts = ["subscription_updated", stripe_subscription_id]
