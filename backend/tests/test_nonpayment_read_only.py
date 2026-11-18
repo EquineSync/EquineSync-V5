@@ -5589,3 +5589,88 @@ def test_a_dispute_whose_payment_figures_cannot_be_read_records_no_payment(monke
     _process(db, process_event, ("evt_dispute", "charge.dispute.created", dispute))
     ledger = _ledger(db)
     assert "fee_paid" not in ledger and ledger["disputed"]["amount_cents"] == 1000
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Round two, 5c: an unfinished end check stays retryable (CodeRabbit, 15 Nov 2026; the lead's ruling, 18 Nov)
+# ---------------------------------------------------------------------------------------------------------------------
+PENDING = "dunning_end_check_pending"
+
+
+def _stripe_says(monkeypatch, status):
+    from routes import subscriptions_webhook_handlers as handlers
+    monkeypatch.setattr(handlers, "_retrieve_stripe_subscription", lambda sid: {
+        "id": sid, "object": "subscription", "status": status, "customer": "cus_dunning_1", "items": {"data": [{}]}})
+
+
+def _end_checks(monkeypatch, fail_first=False):
+    """Counts the end checks the operator resync runs; ``fail_first`` makes the first one raise, as a Stripe read
+    inside it can."""
+    real, ran = dunning.record_subscription_ended, []
+
+    async def counted(db, subscription_id, **kw):
+        ran.append(subscription_id)
+        if fail_first and len(ran) == 1:
+            raise ConnectionError("Stripe unreachable")
+        return await real(db, subscription_id, **kw)
+
+    monkeypatch.setattr(dunning, "record_subscription_ended", counted)
+    return ran
+
+
+def test_a_failure_between_the_ended_write_and_the_end_check_heals_at_the_next_resync(monkeypatch):
+    """The first resync stores the end (Stripe says canceled) and its end check then fails: the operator sees the
+    error. Before, their retry read the row as already cancelled and unmarked, skipped the check, and answered
+    success, and the debt was never marked. The pending check is recorded before the ended write, so the retry
+    runs it, and it clears once it has run."""
+    from routes import subscriptions_webhook_handlers as handlers
+
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _event_db()
+    _invoice(db, "sub_dunning_1", "in_old")
+    _stripe_says(monkeypatch, "canceled")
+    ran = _end_checks(monkeypatch, fail_first=True)
+    with pytest.raises(ConnectionError):
+        asyncio.run(handlers.resync_subscription_from_stripe(db, "sub_dunning_1"))
+    row = db.subscriptions.rows[0]
+    assert (row["status"], row.get("dunning_ended_owing")) == ("canceled", None)
+    asyncio.run(handlers.resync_subscription_from_stripe(db, "sub_dunning_1"))
+    assert ran == ["sub_dunning_1", "sub_dunning_1"]          # the retry ran the check
+    row = db.subscriptions.rows[0]
+    assert row["dunning_ended_owing"] is True and db.barns.rows[0]["dunning_restricted"] is True
+    assert row[PENDING] is False                              # and it cleared once it had run
+
+
+def test_a_row_cancelled_before_this_change_is_resynced_exactly_as_before(monkeypatch):
+    """The 3 Nov forward-only rule: a legacy row (cancelled locally, never marked) gets no pending check, and the
+    resync runs no end check for it, as today."""
+    from routes import subscriptions_webhook_handlers as handlers
+
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _event_db()
+    db.subscriptions.rows[0].update(status="canceled")
+    _invoice(db, "sub_dunning_1", "in_old")
+    _stripe_says(monkeypatch, "canceled")
+    ran = _end_checks(monkeypatch)
+    asyncio.run(handlers.resync_subscription_from_stripe(db, "sub_dunning_1"))
+    row = db.subscriptions.rows[0]
+    assert ran == [] and PENDING not in row and not row.get("dunning_ended_owing")
+
+
+def test_the_cancel_webhook_clears_the_pending_check_once_it_has_run(monkeypatch):
+    """The deleted webhook records the pending check before its ended write and clears it when the check has run;
+    an update that reports the end leaves it pending, for the deleted webhook or a resync to run."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _event_db()
+    _invoice(db, "sub_dunning_1", "in_old")
+    from routes.subscriptions_webhook_handlers import process_event
+    ended = {"id": "sub_dunning_1", "object": "subscription", "status": "canceled", "customer": "cus_dunning_1",
+             "items": {"data": [{}]}}
+    _process(db, process_event, ("evt_updated_end", "customer.subscription.updated", ended))
+    assert db.subscriptions.rows[0][PENDING] is True
+    _process(db, process_event, ("evt_deleted", "customer.subscription.deleted", ended))
+    row = db.subscriptions.rows[0]
+    assert (row[PENDING], row["dunning_ended_owing"]) == (False, True)
