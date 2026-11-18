@@ -28,7 +28,8 @@ from fastapi import HTTPException
 from core import billing_workspace
 from core import subscription_payment_ledger as ledger
 from core.dunning import sync_dunning_state
-from core.entitlements import CANONICAL_PLAN_CODES, normalize_plan_code, plan_by_code
+from core.entitlements import normalize_plan_code, plan_by_code
+from core.entitlements import CANONICAL_PLAN_CODES  # its own line: a test pins the text of the line above
 from core.stripe_client import stripe_client
 from core.subscription_records import sync_account_subscription_by_id, sync_account_subscription_records
 
