@@ -1318,7 +1318,31 @@ async def release_checkout_fee(db, claim: Dict[str, Any], *, client) -> bool:
     return True
 
 
+END_CHECK_PENDING = "dunning_end_check_pending"   # on the row: its end was stored and its end check has not yet run
+
+
+async def mark_end_check_pending(db, subscription_id: Optional[str]) -> None:
+    """Before a write that stores an end for a row that has not ended: its end check (``record_subscription_ended``)
+    is now owed, and stays owed until it has run, so an operator resync whose check failed after that write runs it
+    again (CodeRabbit, 15 Nov 2026). Only on a row not already ended: a row cancelled before #960 never gets it, so
+    the forward-only rule of 3 Nov stands (the lead's ruling, 18 Nov 2026: it records a pending check and moves no
+    status backward)."""
+    if not subscription_id:
+        return
+    await db.subscriptions.update_one(
+        {"stripe_subscription_id": subscription_id, "status": {"$nin": sorted(_ENDED_STATUSES)}},
+        {"$set": {END_CHECK_PENDING: True}})
+
+
 async def record_subscription_ended(db, subscription_id: str, *, now: Optional[datetime] = None) -> None:
+    """The end check, then the pending mark (``mark_end_check_pending``) cleared: it has run, whatever it found. A
+    check that raises leaves the mark, so the next resync runs it again."""
+    await _check_subscription_ended(db, subscription_id, now=now)
+    await db.subscriptions.update_one({"stripe_subscription_id": subscription_id, END_CHECK_PENDING: True},
+                                      {"$set": {END_CHECK_PENDING: False}})
+
+
+async def _check_subscription_ended(db, subscription_id: str, *, now: Optional[datetime] = None) -> None:
     """The cancel of a subscription that was past due (#960; lead rulings 2 and 3 Nov): cancelling is no way
     out of a debt. Decided on invoice facts, so the order of the webhooks does not matter: if its invoices and
     fee are already settled (an invoice.paid processed first), its dunning ends and its barn is lifted;

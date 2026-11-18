@@ -1753,6 +1753,10 @@ async def _h_subscription_updated(db, event):
     # write is the only place the rule is asked, so it has one answer.
     still_open = ({} if incoming_status in _ENDED_SUBSCRIPTION_STATUSES
                   else {"status": {"$nin": sorted(_ENDED_SUBSCRIPTION_STATUSES)}})
+    if not still_open:
+        # #960: an end stored here owes its end check until it has run (core.dunning.mark_end_check_pending).
+        from core.dunning import mark_end_check_pending
+        await mark_end_check_pending(db, stripe_subscription_id)
     stored = await db.subscriptions.update_one(
         {"stripe_subscription_id": stripe_subscription_id, **still_open}, {"$set": set_doc},
     )
@@ -1825,6 +1829,8 @@ async def _h_subscription_deleted(db, event):
         raise _MetadataMissing(retryable=False, reason="no local subscription to cancel")
     barn_id = local.get("barn_id")
     from core.barn_plan import LEFT_FIELD
+    from core.dunning import mark_end_check_pending
+    await mark_end_check_pending(db, stripe_subscription_id)   # #960: before the ended write, cleared by the check
     await db.subscriptions.update_one(
         {"stripe_subscription_id": stripe_subscription_id},
         {"$set": {
@@ -2333,8 +2339,10 @@ async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> di
     # #960: an ended subscription resynced (its deleted webhook lost) gets the same invoice-facts check, but
     # only a cancel this resync is first to see (or one already marked): forward-only, a row cancelled
     # locally before #960 stays legacy.
+    # A row whose end was stored and whose check has not run (a check that failed after the ended write) runs it
+    # too: core.dunning.END_CHECK_PENDING, which a legacy row never carries (CodeRabbit, 15 Nov 2026).
     if ((before.get("status") or "").strip().lower() not in _ENDED_SUBSCRIPTION_STATUSES
-            or before.get("dunning_ended_owing")):
+            or before.get("dunning_ended_owing") or before.get("dunning_end_check_pending")):
         from core.dunning import record_subscription_ended
         await record_subscription_ended(db, stripe_subscription_id)
     row = await _resolve_subscription_local(db, stripe_subscription_id) or {}
