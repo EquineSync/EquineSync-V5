@@ -146,6 +146,26 @@ def test_a_move_to_a_six_month_price_is_the_plan_that_price_sells(client, isolat
     assert db.barns.find_one({"id": barn_id})["subscription_entitlements"] == BIGGER
 
 
+def test_a_plan_with_no_row_yet_at_a_six_month_price_is_recorded_as_the_plan_it_is(client, isolated_app_database, stripe):  # noqa: F811
+    """The other lookup by price: a plan the app has no row for, whose event does not name its plan kind, is
+    recorded from the plan its price sells. A six-month price was not found, and the event was sent back to Stripe
+    to retry with nothing recorded."""
+    from test_barn_plan_buyer_deleted import _barn, _member, _plan, _sub
+    db = isolated_app_database
+    _plan(db)
+    _a_bigger_plan(db)
+    db.plans.update_one({"tier_code": "advanced_barn"}, {"$set": {"stripe_price_id_six_month": "price_bigger_six"}})
+    barn_id = _barn(db)
+    buyer, _headers = _member(db, barn_id, "barn_manager")
+    sid = _sub(stripe)
+    event = _subscription_event(UPDATED, buyer, barn_id, sid, status="active", created_ago=86400)
+    del event["data"]["object"]["metadata"]["plan_tier_code"]
+    event["data"]["object"]["items"]["data"][0]["price"]["id"] = "price_bigger_six"
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert (row["plan_tier_code"], row["entitlements_snapshot"]) == ("advanced_barn", BIGGER)
+
+
 # ---- Plans an earlier failure already left stale ------------------------------------------------------------------
 # These rows are seeded as the OLD step left them when it failed (the new price stored, the rest not): today's step
 # cannot produce them. The update that repairs them carries the price the row already has.

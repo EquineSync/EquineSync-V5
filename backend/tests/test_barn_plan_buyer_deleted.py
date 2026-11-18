@@ -1030,24 +1030,28 @@ def test_a_kept_row_with_no_limits_stored_takes_the_pointer_at_a_replay_and_writ
     assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, {"horses": 1})
 
 
+@pytest.mark.parametrize("price, limits_after", [("price_made_by_hand", {"horses": 1}), ("price_starter", {"horses": 10})])
 def test_a_kept_row_with_no_limits_stored_takes_a_free_pointer_at_its_update_and_writes_none(
-        client, isolated_app_database, stripe):  # noqa: F811
-    """The same row at its own update: the pointer, and the barn's limits left as they are. (The row carries the
-    price the event reports: an update that reports another price refreshes the limits from the plan, as it does
-    for any plan the barn points at, and the pointing comes before that refresh so that it can.)"""
+        client, isolated_app_database, stripe, price, limits_after):  # noqa: F811
+    """The same row at its own update: the pointer, and the barn's limits left as they are, where the row has none
+    to give. That is a row whose price the catalog does not know (one made by hand at Stripe). A row whose price
+    the catalog knows is first given that plan's limits (the price step's repair, the lead's ruling of 18 Nov
+    2026), so the barn takes those with the pointer. (The row carries the price the event reports: an update that
+    reports another price refreshes the limits from the plan, as it does for any plan the barn points at.)"""
     db = isolated_app_database
     _plan(db)
     barn_id = _barn(db)
     buyer, _ = _member(db, barn_id, "barn_manager")
-    sid = _stored_barn_plan(db, barn_id, buyer, stripe_price_id="price_starter")    # no entitlements_snapshot on it
+    sid = _stored_barn_plan(db, barn_id, buyer, stripe_price_id=price)              # no entitlements_snapshot on it
     stripe.subs[sid] = {"id": sid, "customer": "cus_barn", "status": "active",
-                        "items": {"data": [{"price": {"id": "price_starter", "unit_amount": 6999}}]}}
+                        "items": {"data": [{"price": {"id": price, "unit_amount": 6999}}]}}
     db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": None, "subscription_entitlements": {"horses": 1}}})
     _delete(db, buyer)
     update = _subscription_event("customer.subscription.updated", buyer, barn_id, sid, created_ago=86400)
+    update["data"]["object"]["items"]["data"][0]["price"]["id"] = price
     assert client.post(WEBHOOK, json=update).status_code == 200
     barn = db.barns.find_one({"id": barn_id})
-    assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, {"horses": 1})
+    assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, limits_after)
 
 
 def test_a_plan_kept_on_a_retried_update_while_it_awaits_payment_is_pointed_at_like_on_the_other_events(
