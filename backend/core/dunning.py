@@ -1519,10 +1519,7 @@ async def _relift_barn(db, barn_id: Optional[str], *, settled: Dict[str, Any], s
         owner, owner_id = holder, pointer
     elif holder and holder_status in _DELINQUENT_STATUSES:
         if not await _still_owed_elsewhere(db, barn_id, pointer):
-            stage = holder.get("dunning_stage") or STAGE_NONE
-            await db.barns.update_one({"id": barn_id}, {"$set": {
-                "dunning_restricted": stage == STAGE_RESTRICTED, "dunning_stage": stage,
-                "dunning_read_only": bool(holder.get("dunning_read_only"))}})
+            await _put_back_holders_stage(db, barn_id, pointer)
         return
     else:
         # No live holder (#960 review): e.g. a re-subscribe that has since ended too. Nothing else re-checks
@@ -1542,6 +1539,33 @@ async def _relift_barn(db, barn_id: Optional[str], *, settled: Dict[str, Any], s
     if await _lift_read_only(db, owner, owner_id, barn_id, paid=True):
         await db.subscriptions.update_one({"stripe_subscription_id": owner_id},
                                           {"$addToSet": {"pending_emails": "dunning_restored"}})
+
+
+async def _put_back_holders_stage(db, barn_id: str, pointer: str) -> None:
+    """The barn shows the stage of the past-due plan it points at again, once the debt that held it is settled. By
+    the compare-and-set ``_stamp_barn`` uses: the barn's mirrors are read before the holder, and written only if they
+    are unchanged, so a stamp of the holder's own sync landing in between is never written over (CodeRabbit, 15 Nov
+    2026: the write's filter was the barn id alone, and could put back warning over restricted). The holder is read
+    again after the write too: a sync whose stamp wrote the values the barn already showed (restricted by the debt
+    just settled) leaves the mirrors as they were, and only the holder's own row shows it moved. A holder no longer
+    past due is left to its own path. After ``BARN_STAMP_ATTEMPTS`` it is logged as an error, never passed over."""
+    holder_query = {"stripe_subscription_id": pointer, "barn_id": barn_id}
+    for _ in range(BARN_STAMP_ATTEMPTS):
+        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, **{key: 1 for key in _BARN_MIRRORS}})
+        holder = await db.subscriptions.find_one(holder_query, {"_id": 0})
+        if barn is None or not holder or (holder.get("status") or "").lower() not in _DELINQUENT_STATUSES:
+            return
+        stage, read_only = holder.get("dunning_stage") or STAGE_NONE, bool(holder.get("dunning_read_only"))
+        as_read = {key: (barn[key] if key in barn else {"$exists": False}) for key in _BARN_MIRRORS}
+        written = await db.barns.update_one({"id": barn_id, **as_read}, {"$set": {
+            "dunning_restricted": stage == STAGE_RESTRICTED, "dunning_stage": stage, "dunning_read_only": read_only}})
+        if not written.matched_count:
+            continue
+        now = await db.subscriptions.find_one(holder_query, {"_id": 0, "dunning_stage": 1, "dunning_read_only": 1}) or {}
+        if ((now.get("dunning_stage") or STAGE_NONE), bool(now.get("dunning_read_only"))) == (stage, read_only):
+            return
+    logger.error("dunning: the stage of barn %s could not be put back to its plan %s's in %d attempts; the plan's "
+                 "stage changed each time", barn_id, pointer, BARN_STAMP_ATTEMPTS)
 
 
 async def _barn_now_paid(db, barn_id: Optional[str], sub: Dict[str, Any], subscription_id: str) -> bool:
