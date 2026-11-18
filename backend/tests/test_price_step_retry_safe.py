@@ -358,7 +358,7 @@ def test_a_price_change_onto_a_leftover_row_stores_todays_code_and_the_catalogs_
     event = _moves_to_the_bigger_plan(buyer, barn_id, sid)
     assert client.post(WEBHOOK, json=event).status_code == 200
     _whole(db, barn_id, sid)
-    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["plan_id"] != "professional"
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid})["plan_id"] == "advanced_barn"
     again = dict(_moves_to_the_bigger_plan(buyer, barn_id, sid))
     assert client.post(WEBHOOK, json=again).status_code == 200
     assert "plan_values_repaired" not in _answer(db, again)                # the step left nothing for the repair
@@ -395,3 +395,45 @@ def test_a_repair_does_not_write_over_a_plan_that_moved_to_another_price_meanwhi
         "price_starter", "starter_barn", {"horses": 10})
     assert db.barns.find_one({"id": barn_id})["subscription_entitlements"] == {"horses": 10}
     assert "plan_values_repaired" not in _answer(db, event)
+
+
+def _no_row_yet(db, stripe, price):
+    """A plan the app has no row for, whose event does not name its plan kind, at this price."""
+    from test_barn_plan_buyer_deleted import _barn, _member, _plan, _sub
+    _plan(db)
+    barn_id = _barn(db)
+    buyer, _headers = _member(db, barn_id, "barn_manager")
+    sid = _sub(stripe)
+    event = _subscription_event(UPDATED, buyer, barn_id, sid, status="active", created_ago=86400)
+    del event["data"]["object"]["metadata"]["plan_tier_code"]
+    event["data"]["object"]["items"]["data"][0]["price"]["id"] = price
+    return barn_id, sid, event
+
+
+def test_a_plan_with_no_row_yet_at_a_price_under_an_unknown_code_is_not_recorded(client, isolated_app_database, stripe):  # noqa: F811
+    """Independent money review, fourth read. The path for a plan with no row yet reads the price through the same
+    lookup, so the same hole was open there: a six-month price on a row under a code the app does not know was
+    matched, the plan was recorded under that code, the account was pointed at it, and the account sync failed on
+    that event and every later one. Before six-month ids were read the event went back to Stripe with nothing
+    recorded. It does again: only a code the app knows is recorded."""
+    db = isolated_app_database
+    db.plans.insert_one({"tier_code": "summer_special", "active": True, "stripe_price_id_six_month": "price_special",
+                         "feature_limits": {"horses": 99}})
+    barn_id, sid, event = _no_row_yet(db, stripe, "price_special")
+    assert client.post(WEBHOOK, json=event).status_code >= 500             # back to Stripe, to retry
+    assert db.subscriptions.find_one({"stripe_subscription_id": sid}) is None
+    assert db.barns.find_one({"id": barn_id}).get("subscription_id") != sid
+
+
+def test_a_plan_with_no_row_yet_at_a_price_on_a_leftover_row_is_recorded_under_todays_code(client, isolated_app_database, stripe):  # noqa: F811
+    """The same path, for a leftover row under an old code the app still reads: the plan is recorded under today's
+    code with the limits of the catalog's own row, as the price step and the repair record it."""
+    db = isolated_app_database
+    _a_bigger_plan(db)
+    db.plans.update_one({"tier_code": "advanced_barn"}, {"$unset": {"stripe_price_id_monthly": ""}})
+    db.plans.insert_one({"tier_code": "professional", "id": "professional", "active": True,
+                         "stripe_price_id_monthly": "price_bigger", "feature_limits": {"horses": 7}})
+    _barn_id, sid, event = _no_row_yet(db, stripe, "price_bigger")
+    assert client.post(WEBHOOK, json=event).status_code == 200
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert (row["plan_tier_code"], row["plan_id"], row["entitlements_snapshot"]) == ("advanced_barn", "advanced_barn", BIGGER)
