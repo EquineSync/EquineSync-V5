@@ -57,7 +57,8 @@ def _role(user) -> str:
 def _view(row: Dict[str, Any], *, staff: bool) -> Dict[str, Any]:
     keys = ("id", "version", "kind", "status", "rider_id", "opening_id", "date", "start_time", "duration_min", "trainer_name",
             "outside_limits", "note", "decision_reason", "lesson_id", "created_at", "decided_at", "horse_id", "horse_name",
-            "move_lesson_id", "lesson_start_time", "moving_from")  # a move request (FF-15-R008 A2a): its lesson, the start it had
+            # A move request (FF-15-R008 A2a): its lesson, the start and length it had; lesson_state is set by the lists.
+            "move_lesson_id", "lesson_start_time", "moving_from", "lesson_duration_min")
     view = {k: row.get(k) for k in keys}
     if row.get("kind") == "reschedule":
         view["lesson_id"] = None  # a move books nothing: its stored lesson_id only keeps indexes apart (lesson_move_requests)
@@ -312,7 +313,7 @@ async def family_list(db, user) -> Dict[str, Any]:
         riders.append(rider["id"])
     rows = await db[REQUESTS].find(barn_filter(user, {"rider_id": {"$in": riders}}), {"_id": 0}
                                    ).sort([("created_at", -1), ("id", 1)]).to_list(200)
-    return {"requests": [_view(r, staff=False) for r in rows],
+    return {"requests": await _with_lesson_states(db, rows, staff=False),
             "note": "A request is not a booking. The trainer confirms by booking the lesson."}
 
 
@@ -325,6 +326,17 @@ async def withdraw(db, user, booking_request_id: str, body: Dict[str, Any]) -> D
     if te._logged(row, request_id, body_hash):
         return _view(row, staff=False)
     return await _settle(db, user, row, body, request_id, body_hash, {"status": WITHDRAWN}, staff=False)
+
+
+async def _held_by_another_rider(db, row: Dict[str, Any], session) -> bool:
+    """Whether a standing commitment of another rider holds the request's opening date, read in the given transaction.
+    Only commitments started by the date (as lesson_openings._holds requires), so later ones can't fill the cap."""
+    from core import lesson_openings as lo
+    day = row["date"]
+    found = await db[lo.COMMITMENTS].find(
+        {"barn_id": row["barn_id"], "opening_id": row.get("opening_id"), "starts_on": {"$lte": day},
+         "$or": [{"ends_on": None}, {"ends_on": {"$gte": day}}]}, {"_id": 0}, session=session).to_list(100)
+    return any(lo._holds(c, day) and c.get("rider_id") != row.get("rider_id") for c in found)
 
 
 def _still_pending(row, body, *, staff: bool) -> None:
@@ -368,7 +380,14 @@ async def staff_list(db, user, status: str = PENDING) -> Dict[str, Any]:
     if _role(user) not in MANAGEMENT_ROLES:
         query["trainer_user_id"] = user.get("id")
     rows = await db[REQUESTS].find(query, {"_id": 0}).sort([("start_time", 1), ("id", 1)]).to_list(500)
-    return {"requests": [_view(r, staff=True) for r in rows]}
+    return {"requests": await _with_lesson_states(db, rows, staff=True)}
+
+
+async def _with_lesson_states(db, rows: List[Dict[str, Any]], *, staff: bool) -> List[Dict[str, Any]]:
+    """The views, each waiting move with its lesson's state (FF-15-R008 A2a follow-up)."""
+    from core import lesson_move_requests
+    states = await lesson_move_requests.lesson_states(db, rows)
+    return [{**_view(r, staff=staff), **states.get(r["id"], {})} for r in rows]
 
 
 async def decide(db, user, booking_request_id: str, body: Dict[str, Any], *, request=None, operations_router=None) -> Dict[str, Any]:
@@ -426,6 +445,12 @@ async def decide(db, user, booking_request_id: str, body: Dict[str, Any], *, req
         fields["horse_id"] = row["horse_id"]
 
     async def settle(session, booked):
+        # A standing hold another rider took since the request was asked for (traced 17 Nov; a live gap, its own PR):
+        # read in the booking's transaction, which bumps the trainer's fence as a hold's write does, so a hold made at
+        # any point before this write is seen, or the two conflict and this retries. The rider's own hold is no reason.
+        if row.get("kind") == "opening" and await _held_by_another_rider(db, row, session):
+            raise _te()._changed("time_taken", "That time is no longer open: another rider now holds it. Decline the "
+                                               "request with a reason.", _view(row, staff=True))
         return await _settle(db, user, row, body, request_id, body_hash, {"status": APPROVED, "lesson_id": booked["id"]},
                              staff=True, session=session)
 

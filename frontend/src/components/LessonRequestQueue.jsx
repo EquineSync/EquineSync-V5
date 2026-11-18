@@ -66,7 +66,10 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
       if (!current()) return;
       // A booking can go through with an "unknown" overlap: say so, as Schedule lesson does.
       const unknown = (reply?.data?.overlaps || []).filter((entry) => entry.state === "unknown").map((entry) => SUBJECT[entry.subject] || entry.subject);
-      setNotice({ ok: true, text: unknown.length ? `${done} Some bookings for ${unknown.join(" and ")} at this time couldn't be checked, so look at the schedule.` : done });
+      // A move's own check returns its "couldn't check" warnings as conflict_warnings (lead's reviewer, 17 Nov).
+      const unchecked = (reply?.data?.conflict_warnings || []).length > 0;
+      setNotice({ ok: true, text: unknown.length ? `${done} Some bookings for ${unknown.join(" and ")} at this time couldn't be checked, so look at the schedule.`
+        : unchecked ? `${done} Some bookings at that time couldn't be checked, so look at the schedule.` : done });
       if (body.decision === "approve" && onBooked) onBooked();
       await load();
     } catch (error) {
@@ -113,7 +116,13 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
               {row.kind === "extra" && <p className="text-sm text-equine-inkMuted">An extra lesson, outside a published time.</p>}
               {row.outside_limits && <p className="text-sm text-equine-inkMuted">This is outside the usual booking window, so it's yours to decide.</p>}
               {row.note && <p className="text-sm mt-1">“{row.note}”</p>}
-              {row.kind === "reschedule"
+              {row.kind === "reschedule" && row.lesson_duration_min && row.duration_min !== row.lesson_duration_min &&
+                <p className="text-sm">The lesson becomes {row.duration_min} minutes (it's {row.lesson_duration_min} now).</p>}
+              {/* A lesson cancelled or changed since the request can't be moved: say so and offer only the decline. */}
+              {row.kind === "reschedule" && row.lesson_state && row.lesson_state !== "scheduled"
+                ? <p className="mt-2 font-medium">{row.lesson_state === "cancelled" ? "This lesson was cancelled since the request."
+                  : "This lesson changed since the request."} Decline it with a reason.</p>
+                : row.kind === "reschedule"
                 ? <button className="btn-primary mt-3" type="button" disabled={busy} onClick={() => approveMove(row)}>Approve the move</button>
                 : <>
               <div className="mt-3 grid gap-2 sm:grid-cols-2">

@@ -1,0 +1,110 @@
+[
+ {
+  "file": "gate/logo-reveal-1080x1920.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/logo-reveal-1080x1920.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/logo-reveal-1920x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/logo-reveal-1920x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/tagline-reveal-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/tagline-reveal-1080x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/tagline-reveal-1080x1920.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/tagline-reveal-1080x1920.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/circuit-glow-loop-1920x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/circuit-glow-loop-1920x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/circuit-glow-loop-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/circuit-glow-loop-1080x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/lower-third-1920x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/stead-canter-wave-1080x1350.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/stead-canter-wave-1080x1350.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/stead-canter-wave-1080x1920.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/stead-canter-wave-1080x1920.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/stead-canter-wave-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/stead-canter-wave-1080x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/stead-jump-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/stead-jump-1080x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/stead-jump-1080x1920.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/stead-jump-1080x1920.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/stead-end-card-1920x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/stead-end-card-1920x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/stead-end-card-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/stead-end-card-1080x1080.svg",
+  "background": "#2E3550"
+ }
+]

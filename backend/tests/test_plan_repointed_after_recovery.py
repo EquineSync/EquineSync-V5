@@ -214,21 +214,27 @@ def test_a_persons_own_plan_on_their_own_account_is_theirs_again_when_paid(clien
     assert _me(client, headers, scope="own")["subscription"]["status"] == "active"
 
 
-def test_a_plan_with_no_limits_stored_comes_back_and_leaves_the_accounts_limits(client, isolated_app_database, stripe):  # noqa: F811
-    """Every row the handlers write carries its limits. One that does not (an older shape) still comes back; the
-    account's stored limits are left as they are."""
+@pytest.mark.parametrize("price, limits_after", [("price_made_by_hand", {"horses": 1}), ("price_starter", {"horses": 10})])
+def test_a_plan_with_no_limits_stored_still_comes_back(
+        client, isolated_app_database, stripe, price, limits_after):  # noqa: F811
+    """Every row the handlers write carries its limits. One that does not (an older shape) still comes back. Where
+    its price is one the catalog does not know, it has no limits to give and the account's stored limits are left
+    as they are. Where the catalog knows the price, the row is first given that plan's limits (the price step's
+    repair, the lead's ruling of 18 Nov 2026), and the account comes back with those."""
     db = isolated_app_database
     _plan(db)
     barn_id = _barn(db)
     buyer, _ = _member(db, barn_id, "barn_manager")
-    sid = _stored_barn_plan(db, barn_id, buyer, stripe_price_id="price_starter")        # no entitlements_snapshot
+    sid = _stored_barn_plan(db, barn_id, buyer, stripe_price_id=price)                  # no entitlements_snapshot
     stripe.subs[sid] = {"id": sid, "customer": "cus_barn", "status": "active",
-                        "items": {"data": [{"price": {"id": "price_starter", "unit_amount": 6999}}]}}
+                        "items": {"data": [{"price": {"id": price, "unit_amount": 6999}}]}}
     db.barns.update_one({"id": barn_id}, {"$set": {"subscription_id": None, "last_inactive_subscription_id": sid,
                                                    "subscription_entitlements": {"horses": 1}}})
-    _goes(client, buyer, barn_id, sid, "active")
+    event = _subscription_event(UPDATED, buyer, barn_id, sid, status="active", created_ago=86400)
+    event["data"]["object"]["items"]["data"][0]["price"]["id"] = price
+    assert client.post(WEBHOOK, json=event).status_code == 200
     barn = db.barns.find_one({"id": barn_id})
-    assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, {"horses": 1})
+    assert (barn["subscription_id"], barn["subscription_entitlements"]) == (sid, limits_after)
 
 
 def test_an_event_that_reports_the_end_again_is_still_processed(client, isolated_app_database, stripe):  # noqa: F811
