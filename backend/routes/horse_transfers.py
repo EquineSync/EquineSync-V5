@@ -292,6 +292,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         uid = user.get("id")
         if transfer.get("status") in ACTIVE_TRANSFER_STATUSES:
             return uid in {transfer.get("from_owner_user_id"), transfer.get("created_by_user_id")} and await _owns_the_horse(user, transfer)
+        # Plain membership, never re-resolved (the lead's (a), 17 Nov 2026): the list holds the people behind the owner
+        # records when it was written. An entry left as a raw owner-record id, after a failed lookup, matches nobody, so
+        # it fails closed rather than reaching whoever is behind that record today.
         recorded = transfer.get("from_owner_people")
         return uid == transfer.get("from_owner_user_id") if recorded is None else uid in recorded
 
@@ -763,6 +766,58 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                       leave_out=[transfer.get("to_owner_user_id")])
         return _transfer_projection(updated)
 
+    async def _accept_as_read(transfer: Dict[str, Any], horse: Dict[str, Any], accepted_row: Dict[str, Any],
+                              archive: Dict[str, Any], horse_updates: Dict[str, Any]) -> None:
+        """The legacy acceptance's request row, archive and owner write in one transaction, the owner write holding only
+        while the horse's barn and owner fields are as read (the staged path's continuity._horse_guard) and so is the
+        last transfer that set them (the lead, 17 Nov 2026; the reverse of #1554). A management "completed" transfer
+        landing since leaves this one refused and the request open: otherwise the row would name as the earlier owner
+        (from_owner_people) someone this acceptance never replaced."""
+        from pymongo.errors import PyMongoError
+        from pymongo.read_concern import ReadConcern
+        transfer_id = transfer["id"]
+        ready = HTTPException(409, "Transfer must be ready for new-owner acceptance.")
+        changed = HTTPException(409, {"code": "horse_ownership_changed",
+                                      "message": "The horse's owner changed while this transfer was being accepted. "
+                                                 "Check the horse's owner with the barn before accepting again."})
+        as_read = {**continuity._horse_guard(horse), "ownership_transfer_last_id": horse.get("ownership_transfer_last_id")}
+
+        async def apply(session):
+            claimed = await db[TRANSFER_REQUEST_COLLECTION].update_one(
+                {"id": transfer_id, "to_owner_user_id": transfer.get("to_owner_user_id"),
+                 "status": {"$in": ["pending_acceptance", "barn_approved"]}}, accepted_row, session=session)
+            if claimed.matched_count == 0:
+                raise ready
+            await db[TRANSFER_ARCHIVE_COLLECTION].insert_one(archive, session=session)
+            moved = await db.horses.update_one(as_read, {"$set": horse_updates}, session=session)
+            if moved.matched_count != 1:
+                raise changed
+
+        try:
+            await continuity._in_transaction(db, apply)
+        except PyMongoError as exc:
+            retry = HTTPException(409, {"code": "horse_transfer_retry",
+                                        "message": "The transfer was not accepted. Check the transfer, then try again."})
+            if not exc.has_error_label("UnknownTransactionCommitResult"):
+                raise retry from None
+            # The outcome is unknown, but all three writes are one transaction: the request row says which (#1554).
+            # Accepted, it landed and the rest of the acceptance runs. Not yet is no proof it failed (a commit not yet
+            # majority-acknowledged can land after this read), so the answer stays unknown. Accepting again is safe:
+            # if this one lands, the request is no longer open and the claim above refuses the second.
+            try:
+                landed = await db[TRANSFER_REQUEST_COLLECTION].with_options(read_concern=ReadConcern("majority")).find_one(
+                    {"id": transfer_id, "status": "accepted", "archive_id": accepted_row["$set"]["archive_id"]}, {"_id": 1})
+            except PyMongoError:   # the same failover can fail this read too: still unknown, never a 500
+                landed = None
+            if not landed:
+                import logging
+                logging.getLogger(__name__).error(
+                    "transfer %s acceptance: commit outcome unknown and the row not yet accepted; if it lands, the rest "
+                    "of the acceptance (list, notices, continuity) has not run", transfer_id)
+                raise HTTPException(409, {"code": "horse_transfer_outcome_unknown", "transfer_id": transfer_id,
+                                          "message": "We couldn't confirm whether this transfer was accepted. Check the "
+                                                     "transfer before accepting it again."}) from None
+
     @router.post("/{transfer_id}/accept")
     async def accept_transfer(
         transfer_id: str,
@@ -772,7 +827,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         transfer = await _load_transfer(transfer_id)
         if hlc_features.enabled(hlc_features.STAGED_TRANSFERS):
             return await _accept_staged(transfer, body, user)
-        await _finish_grant_hold(transfer, user)  # a retry after an accepted transfer finishes its hold
+        await _finish_acceptance_effects(transfer, user)  # a retry after an accepted transfer finishes its steps,
+        await _finish_grant_hold(transfer, user)  # its hold
         await _finish_arrival(transfer, user)     # and its arrival, so a failing copy never holds back the hold
         if transfer.get("requires_barn_approval") and transfer.get("status") != "barn_approved":
             raise HTTPException(409, "Barn approval is required before new-owner acceptance.")
@@ -804,13 +860,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
         archive = archive_document(archive_id=archive_id, transfer_id=transfer_id, horse_id=transfer["horse_id"],
                                    created_at=now, snapshot=snapshot)
-        result = await db[TRANSFER_REQUEST_COLLECTION].update_one(
-            {
-                "id": transfer_id,
-                "to_owner_user_id": transfer.get("to_owner_user_id"),
-                "status": {"$in": ["pending_acceptance", "barn_approved"]},
-            },
-            {"$set": {
+        accepted_row = {"$set": {
                 "status": "accepted",
                 "accepted_at": now,
                 "updated_at": now,
@@ -820,31 +870,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "arrived_from_barn_id": arrived_from,   # a retry finishes carrying the horse's history from here
                 "arrival": "due" if arrived_from else "none",   # "none": no barn change, nothing to carry
                 "acceptance_notices": "due",  # FF-07-R008: cleared once they are sent
-            }},
-        )
-        if result.matched_count == 0:
-            raise HTTPException(409, "Transfer must be ready for new-owner acceptance.")
-        await db[TRANSFER_ARCHIVE_COLLECTION].insert_one(archive)
-        await db.horses.update_one({"id": transfer["horse_id"]}, {"$set": horse_updates})
-        from core.horse_scope import take_off_the_list
-        await take_off_the_list(db, transfer["horse_id"], transfer.get("to_owner_user_id"))
-        if arrived_from:
-            from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
-            await care_ledger_turnout.horse_moved(db, transfer["horse_id"])
-        await audit.record(
-            action="horse_transfer.accepted",
-            user=user,
-            barn_id=transfer.get("destination_barn_id") or transfer.get("source_barn_id"),
-            resource_type="horse_transfer",
-            resource_id=transfer_id,
-            metadata={
-                "horse_id": transfer["horse_id"],
-                "categories": transfer.get("categories") or [],
-                "policy_version": TRANSFER_POLICY_VERSION,
-                "archive_id": archive_id,
-            },
-            _db=db,
-        )
+                "acceptance_effects": "due",  # the list, Care Ledger and audit steps below; a retry finishes them
+            }}
+        await _accept_as_read(transfer, horse, accepted_row, archive, horse_updates)
+        await _acceptance_effects({**transfer, **accepted_row["$set"]}, user)
         # FF-07-R004 gap 3: the previous owner's grants wait for the new owner (switch-gated).
         # Last, after the equipment and the audit row; a retry finishes it if it fails.
         await transfer_grant_review.hold_prior_owner_grants(
@@ -892,6 +921,83 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     async def _arrive(transfer_id: str, horse_id: str, source: str, destination: str, now: str) -> None:
         from core.horse_moves import arrive_after_sale
         await arrive_after_sale(db, transfer_id, horse_id, source, destination, now)
+
+    async def _acceptance_effects(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
+        """What follows the legacy acceptance's commit: the new owner off the horse's removed list, the old barn's Care
+        Ledger notes left behind, and the audit row. Claimed the way a sale's arrival is (core/horse_moves): one pass at
+        a time; a failing pass hands its claim back; a claim left by a pass that died is taken over after ten minutes;
+        "done" only once all three ran. Each is safe to repeat: the list is a $pull matched on this transfer as the
+        horse's latest (so a later owner's fence stands), the Care Ledger move is guarded on each section as read, and
+        the audit row is written only if this acceptance has none. A retry runs them when an unknown commit landed
+        after the route answered (CodeRabbit on #1560).
+
+        The transfer has committed by now, so nothing here fails the acceptance (as a failing arrival copy doesn't),
+        not a step and not the claim's own bookkeeping: a failure is logged and the work stays due, or stays claimed for
+        the ten-minute takeover. The audit row is required (record_required raises), so a lost row is seen and retried,
+        never marked done; it is written even after a later transfer. The Care Ledger move runs only while this transfer
+        is the horse's latest (a later move is its own), and stays fail-open by Care's design: a note made before the
+        move is not shown anyway (NOTE_MADE)."""
+        from datetime import timedelta
+        from core.horse_moves import ARRIVAL_CLAIM_MINUTES
+        claimed_at_dt = datetime.now(timezone.utc)
+        claimed_at = claimed_at_dt.isoformat()
+        stale = (claimed_at_dt - timedelta(minutes=ARRIVAL_CLAIM_MINUTES)).isoformat()
+        mine = {"id": transfer["id"], "acceptance_effects": "running", "acceptance_effects_claimed_at": claimed_at}
+        try:
+            claimed = await db[TRANSFER_REQUEST_COLLECTION].update_one(
+                {"id": transfer["id"], "status": "accepted",
+                 "$or": [{"acceptance_effects": "due"},
+                         {"acceptance_effects": "running", "acceptance_effects_claimed_at": {"$lt": stale}}]},
+                {"$set": {"acceptance_effects": "running", "acceptance_effects_claimed_at": claimed_at}})
+        except Exception:
+            logger.exception("Transfer %s: the steps after acceptance could not be claimed; they stay due", transfer["id"])
+            return
+        if not claimed.modified_count:
+            return
+        try:
+            from core.horse_scope import take_off_the_list
+            await take_off_the_list(db, transfer["horse_id"], transfer.get("to_owner_user_id"), while_transfer=transfer["id"])
+            if transfer.get("arrived_from_barn_id"):
+                horse = await db.horses.find_one({"id": transfer["horse_id"]}, {"_id": 0, "ownership_transfer_last_id": 1})
+                if horse and horse.get("ownership_transfer_last_id") == transfer["id"]:
+                    from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
+                    await care_ledger_turnout.horse_moved(db, transfer["horse_id"])
+            if not await db.audit_log.find_one({"action": "horse_transfer.accepted", "resource_id": transfer["id"]},
+                                               {"_id": 1}):
+                await audit.record_required(
+                    action="horse_transfer.accepted",
+                    user=user,
+                    barn_id=transfer.get("destination_barn_id") or transfer.get("source_barn_id"),
+                    resource_type="horse_transfer",
+                    resource_id=transfer["id"],
+                    metadata={
+                        "horse_id": transfer["horse_id"],
+                        "categories": transfer.get("categories") or [],
+                        "policy_version": TRANSFER_POLICY_VERSION,
+                        "archive_id": transfer.get("archive_id"),
+                    },
+                    _db=db,
+                )
+        except Exception:
+            logger.exception("Transfer %s: a step after acceptance failed; the new owner's retry finishes it",
+                             transfer["id"])
+            try:
+                await db[TRANSFER_REQUEST_COLLECTION].update_one(mine, {"$set": {"acceptance_effects": "due"}})
+            except Exception:   # left claimed: the ten-minute takeover finds it
+                logger.exception("Transfer %s: the claim could not be handed back", transfer["id"])
+            return
+        try:
+            await db[TRANSFER_REQUEST_COLLECTION].update_one(mine, {"$set": {"acceptance_effects": "done"}})
+        except Exception:   # left claimed: a takeover repeats steps that are safe to repeat
+            logger.exception("Transfer %s: the steps ran but could not be marked done", transfer["id"])
+
+    async def _finish_acceptance_effects(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
+        """A retry by the new owner runs the steps an acceptance left due, even after a later transfer: the audit row
+        is still owed, and the list pull and the Care Ledger move each check this transfer is the latest themselves."""
+        if transfer.get("status") != "accepted" or transfer.get("acceptance_effects") not in ("due", "running") or not (
+                user.get("id") == transfer.get("to_owner_user_id") or await _accepts(user, transfer)):
+            return
+        await _acceptance_effects(transfer, user)
 
     async def _finish_arrival(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
         """A retry by the new owner finishes an arrival a failure cut short, while this transfer is the horse's latest."""

@@ -1,5 +1,5 @@
 import React from "react";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import LessonRequestsPanel from "./LessonRequestsPanel";
 import { api } from "../lib/api";
@@ -181,6 +181,37 @@ test("a reply carrying a settled request is not reported as sent", async () => {
   await user.click(screen.getByRole("button", { name: "Ask for this time for Ada" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("already answered");
   expect(screen.queryByText(/isn't booked until/)).not.toBeInTheDocument();
+});
+
+test("a move request reads as a move from the lesson's time, which stays booked meanwhile (FF-15-R008 A2a)", async () => {
+  requests = [{ ...pending, kind: "reschedule", outside_limits: false, move_lesson_id: "l1", lesson_start_time: "2026-11-08T15:00:00",
+                moving_from: "2026-11-08T15:00:00-07:00" }];
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.includes("find-a-time")
+    ? { times, barn_timezone: "America/Denver" } : { requests } }));  // the barn's clock, whatever the runner's
+  await openPanel();
+  const row = screen.getByTestId("lesson-request-q1");
+  expect(row).toHaveTextContent("Move your lesson from");
+  expect(row).toHaveTextContent("Nov 8");
+  expect(row).toHaveTextContent("3:00");
+  expect(row).toHaveTextContent("It stays booked until your trainer confirms.");
+  requests = [{ ...requests[0], status: "approved" }];
+  cleanup();
+  await openPanelAgain();
+  expect(screen.getByTestId("lesson-request-q1")).not.toHaveTextContent("It stays booked until your trainer confirms.");
+});
+
+test.each([
+  ["cancelled", "Your lesson was cancelled, so this move won't go ahead."],
+  ["moved", "Your lesson's time changed since you asked, so this move won't go ahead as it is."],
+  ["completed", "Your lesson changed since you asked, so this move won't go ahead."],
+  ["changed", "Your lesson changed since you asked, so this move won't go ahead."],
+])("a waiting move whose lesson is now %s doesn't say it stays booked (lead's reviewer, 17 Nov)", async (state, words) => {
+  requests = [{ ...pending, kind: "reschedule", outside_limits: false, move_lesson_id: "l1", lesson_start_time: "2026-11-08T15:00:00",
+                moving_from: "2026-11-08T15:00:00-07:00", lesson_state: state }];
+  await openPanel();
+  const row = screen.getByTestId("lesson-request-q1");
+  expect(row).toHaveTextContent(words);
+  expect(row).not.toHaveTextContent("It stays booked until your trainer confirms.");
 });
 
 test("an approved request says approved, and leaves the booking to the schedule", async () => {

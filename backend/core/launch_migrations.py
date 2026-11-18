@@ -290,6 +290,9 @@ def owner_update_from_legacy(row: Dict[str, Any], horse_id: str, now: datetime) 
         "legacy_source": "owner_media_updates",
         "legacy_record_id": row.get("id"),
         "legacy_media_url": data.get("media_url"),
+        # FF-31-R009 (F5a-1): the legacy row's own date, or None when it had none. created_at falls back to the run's
+        # time; the ownership fence reads this instead, so an undated pre-sale row migrated after a sale stays undated.
+        "legacy_created_at": row.get("created_at"),
     }
 
 

@@ -137,3 +137,51 @@ test('the page is told when the server releases a create it claimed',async()=>{
   expect(refused).toHaveBeenCalledTimes(1);
   expect(accepted).not.toHaveBeenCalled();
 });
+
+// The lead's review of #1553. A plan that lapsed since the page loaded is refused 402 before the claim, under the
+// editor's general code (core/editor_commands.py rewrites it). The code says "check the form"; the status says the
+// account must pay. The attempt is let go as before, and the page is told, so it can read the account again.
+test('the page is told when a create is refused for payment, and the attempt is let go',async()=>{
+  api.post.mockRejectedValueOnce({response:{status:402,data:{detail:{code:'editor_command_rejected',message:'Add a payment method to start using EquineSync.'}}}});
+  render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'Oak Hill'}});
+  await act(async()=>fireEvent.click(screen.getByText('Create')));
+  await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  expect(refused).toHaveBeenCalledTimes(1);
+  expect(preserve).toHaveBeenLastCalledWith(expect.objectContaining({pendingCreate:null}));
+  expect(screen.getByText('Add a payment method to start using EquineSync.')).toBeInTheDocument();
+  expect(accepted).not.toHaveBeenCalled();
+});
+
+// Independent review of this change. After a release the page now reads the signed-in account again (onRefused), and
+// that read moves the session's identity version: a request already in flight is then rejected by the api layer. The
+// hook's reload of the source, started when the release cleared the version, could be that request. It failed with
+// "Current account could not be checked", which took the release sentence's place, and Create stayed disabled. The
+// source is read again once the page has finished.
+test('a source reload lost while the page reads the account again is made again, and Create comes back',async()=>{
+  api.post.mockImplementationOnce((path,body)=>Promise.resolve({data:notCreated(body.request_id)}));
+  api.get.mockReset();
+  api.get.mockResolvedValueOnce({data:{source_version:'initial'}})
+    .mockRejectedValueOnce(new Error('The signed-in account changed.'))      // the reload started during onRefused
+    .mockResolvedValue({data:{source_version:'after-release'}});
+  refused.mockImplementation(()=>new Promise(resolve=>setTimeout(resolve,20)));   // the page's reads take a moment
+  render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'Oak Hill'}});fireEvent.click(screen.getByText('Create'));
+  await waitFor(()=>expect(refused).toHaveBeenCalledTimes(1));
+  await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  expect(screen.getByText('Your barn was not created, and nothing was saved. Please try again.')).toBeInTheDocument();
+  expect(screen.queryByText(/could not be checked/)).toBeNull();
+});
+// CodeRabbit on #1568. The sentence saying nothing was saved and the source's own error were one field, the error
+// first: when the source could not be read again after a release, the person lost the sentence that says what
+// happened to their barn. Both are shown.
+test('the sentence saying nothing was saved stays when the source cannot be read again',async()=>{
+  api.post.mockImplementationOnce((path,body)=>Promise.resolve({data:notCreated(body.request_id)}));
+  api.get.mockReset();
+  api.get.mockResolvedValueOnce({data:{source_version:'initial'}}).mockRejectedValue(new Error('offline'));
+  render(<Form/>);await waitFor(()=>expect(screen.getByText('Create')).not.toBeDisabled());
+  fireEvent.change(screen.getByLabelText('Name'),{target:{value:'Oak Hill'}});fireEvent.click(screen.getByText('Create'));
+  await waitFor(()=>expect(screen.getByText(/could not be checked/)).toBeInTheDocument());
+  expect(screen.getByText(/Your barn was not created, and nothing was saved\. Please try again\./)).toBeInTheDocument();
+  expect(screen.getByText('Create')).toBeDisabled();                       // no source version yet: nothing to send
+});

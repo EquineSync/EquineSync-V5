@@ -1,7 +1,8 @@
-"""Participant/guardian lesson workspace; no staff editing authority. The one write is a family's own cancel (FF-15-R008)."""
+"""Participant/guardian lesson workspace; no staff editing authority. The one write is a family's own cancel (FF-15-R008).
+A family's request to move a lesson is a lesson request (core/lesson_move_requests); its replacements are read here."""
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
-from core import barn_clock, lesson_client_cancel, training_features
+from core import barn_clock, lesson_client_cancel, lesson_move_requests, training_features
 from core.own_lessons import workspace
 from core.lesson_preparation import preparation
 from core.tenancy import resolve_barn_id
@@ -28,18 +29,32 @@ def build_router(*, db, get_current_user):
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Vary'] = 'Authorization, X-Active-Barn'
         view = await workspace(db, user)
+        if lesson_move_requests.available():  # FF-15-R008 A2a: a waiting move shows on its lesson, not "Ask to move it"
+            waiting = await lesson_move_requests.waiting_for(db, resolve_barn_id(user), [row['id'] for row in view['lessons']])
+            view['lessons'] = [{**row, 'move_waiting': waiting.get(row['id'])} for row in view['lessons']]
         zone = await barn_clock.barn_zone(db, resolve_barn_id(user))  # a lesson happens at the barn: its time reads on the barn's clock
         return {**view, 'barn_timezone': getattr(zone, 'key', None),
                 'lesson_requests_available': await _may_ask(db, user, view['riders']),
                 'practice_available': training_features.enabled(training_features.PRACTICE),
                 **({'cancellable_rider_ids': await lesson_client_cancel.cancellable_rider_ids(db, user, [rider['id'] for rider in view['riders']])}
-                   if lesson_client_cancel.available() else {})}
+                   if lesson_client_cancel.available() else {}),
+                # FF-15-R008 A2a: who may ask to move a lesson, by the same rule as a cancel.
+                **({'movable_rider_ids': await lesson_client_cancel.cancellable_rider_ids(db, user, [rider['id'] for rider in view['riders']])}
+                   if lesson_move_requests.available() else {})}
 
     @router.post('/my-lessons/{lesson_id}/cancel')
     async def cancel_my_lesson(lesson_id: str, body: FamilyCancelIn, request: Request, user=Depends(get_current_user)):
         if not lesson_client_cancel.available():
             raise HTTPException(404, 'Not found')
         return await lesson_client_cancel.cancel(db, user, lesson_id, body, request)
+
+    @router.get('/my-lessons/{lesson_id}/replacements')
+    async def my_lesson_replacements(lesson_id: str, response: Response, user=Depends(get_current_user)):
+        if not lesson_move_requests.available():
+            raise HTTPException(404, 'Not found')
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['Vary'] = 'Authorization, X-Active-Barn'
+        return await lesson_move_requests.replacements(db, user, lesson_id)
 
     @router.get('/my-lessons/{lesson_id}/preparation')
     async def lesson_preparation(lesson_id: str, request: Request, response: Response, user=Depends(get_current_user)):

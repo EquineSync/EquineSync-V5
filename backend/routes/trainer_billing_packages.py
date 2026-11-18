@@ -1033,6 +1033,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # while credit expiry was off showed none; if it has come on since, refuse before any write or Stripe call.
         kept_terms = package_terms.snapshot(package.get("credit_expiry"))
         if not package_terms.seen_matches(kept_terms, body.credit_expiry_seen):
+            if "credit_expiry_seen" not in body.model_fields_set:
+                # A client built before #1547 (an old web bundle, or a native app with bundled assets) never sends
+                # what it showed, so "Buy again" can't help it (the lead's reviewer, 17 Nov 2026).
+                raise HTTPException(409, "This screen is out of date for this package's terms. Reload the page, or "
+                                         "update the app, then choose Buy again. Nothing was charged.")
             raise HTTPException(409, "This package's terms changed since you opened it. Review them, then choose Buy "
                                      "again. Nothing was charged.")
 

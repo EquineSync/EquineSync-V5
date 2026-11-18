@@ -23,6 +23,7 @@ import { BrandLoader } from "../components/BrandLoader";
 import EmptyBarnCard from "../components/dashboard/EmptyBarnCard";
 import { canManageBilling } from "../lib/permissions";
 import { RESUMABLE_STATUSES, STATUS_LABEL } from "../lib/subscriptionBilling";
+import { isNativeShell } from "../lib/nativeShell";
 import { UsageMeter } from "../components/UsageMeter";
 import { useSubscriptionUsage } from "../lib/useSubscriptionUsage";
 
@@ -385,7 +386,7 @@ function DashboardWorkspace({ actorId, barnId }) {
 // state (canceled / past_due / unpaid / incomplete_expired). The primary
 // action lives at /billing/subscription; this is the lightweight Dashboard
 // pointer.
-function SubscriptionResumeBanner({ user }) {
+export function SubscriptionResumeBanner({ user }) {
   const [sub, setSub] = useState(null);
   const [ready, setReady] = useState(false);
   useEffect(() => {
@@ -403,6 +404,10 @@ function SubscriptionResumeBanner({ user }) {
 
   if (!ready) return null;
   if (!sub || !RESUMABLE_STATUSES.has(sub.status)) return null;
+  // A checkout that expired unpaid never became a membership: nothing of it is there to resume or to keep.
+  const expiredCheckout = sub.status === "incomplete_expired";
+  // Inside the app the Subscription page starts no Checkout: the banner says what happened and opens the page.
+  const inApp = isNativeShell();
 
   return (
     <div
@@ -414,10 +419,17 @@ function SubscriptionResumeBanner({ user }) {
       </div>
       <div className="flex-1 min-w-[200px]">
         <div className="text-equine-ink text-[14px] font-medium leading-snug">
-          Your {sub.plan_tier_code} membership is {STATUS_LABEL[sub.status] || sub.status}.
+          {/* No plan is named: this read carries the plan's code, not its name, and a code is not for a customer
+              to read (R-1c). The Subscription page it points to names the plan. A checkout that expired never
+              became a membership, so it is not called one. */}
+          {expiredCheckout
+            ? "Your checkout expired."
+            : <>Your membership is {STATUS_LABEL[sub.status] || sub.status}.</>}
         </div>
         <div className="text-equine-inkMuted text-[12.5px] mt-0.5">
-          Resume from the Subscription page to keep your facility features.
+          {expiredCheckout
+            ? (inApp ? "No plan started." : "No plan started. Start a new checkout on the Subscription page.")
+            : "Resume from the Subscription page to keep your facility features."}
         </div>
       </div>
       <Link
@@ -425,7 +437,7 @@ function SubscriptionResumeBanner({ user }) {
         data-testid="dashboard-resume-cta"
         className="inline-flex items-center gap-1.5 text-[12px] tracking-wide font-medium px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift transition-colors"
       >
-        Resume membership <ArrowRight className="w-3.5 h-3.5" />
+        {expiredCheckout ? (inApp ? "Open Subscription" : "Choose a plan") : "Resume membership"} <ArrowRight className="w-3.5 h-3.5" />
       </Link>
     </div>
   );

@@ -109,30 +109,23 @@ def trial_days_for(user: dict, tier: str, prior_sub_count: int, *, invited: Opti
     return TRIAL_DAYS
 
 
-async def plans_moved_from(db, account_id: Optional[str]) -> int:
-    """Plans bought on this account that now sit on another. core.barn_plan moves a barn plan bought before the barn
-    existed to the barn its buyer creates, and the buyer's own account is left with no plan filed under it. They are
-    still plans this account has had: the trial is given once (founder, 14 Nov 2026: "free trials occur only once").
-    Asked of the account a Checkout bills, so a barn is judged on its own history whoever buys for it."""
-    if not account_id:
-        return 0
-    return await db.subscriptions.count_documents(
-        {"moved_from_account_id": account_id, "barn_id": {"$ne": account_id}})
-
-
 # The indexes ``plans_ever_had`` is answered through, one for each side of its query; startup makes them
 # (core/lifespan.py). Without them each Checkout walked every subscription three times.
 PLANS_EVER_HAD_INDEXES = [[("barn_id", 1)], [("moved_from_account_id", 1)]]
 
 
 def plans_ever_had_query(account_id: Optional[str]) -> dict:
-    """The plans an account has had: filed under it now, or bought on it and moved to a barn since."""
+    """The plans an account has had: filed under it now, or bought on it and moved to a barn since. core.barn_plan
+    moves a barn plan bought before the barn existed to the barn its buyer creates, and the buyer's own account is
+    left with no plan filed under it. It is still a plan that account has had: the trial is given once (founder,
+    14 Nov 2026: "free trials occur only once"). Asked of the account a Checkout bills, so a barn is judged on its
+    own history whoever buys for it."""
     return {"$or": [{"barn_id": account_id}, {"moved_from_account_id": account_id}]}
 
 
 async def plans_ever_had(db, account_id: Optional[str]) -> int:
     """Every plan this account has had: the rows filed under it now, and the plans bought on it that moved to a barn
-    (``plans_moved_from``). The trial is decided from this, and Checkout's two re-checks compare it again, so a plan
+    (``plans_ever_had_query``). The trial is decided from this, and Checkout's two re-checks compare it again, so a plan
     stored for the account and then moved to a barn while one request waits on Stripe is still seen: the rows filed
     under the account would be back where they were (CodeRabbit on #1533, 16 Nov 2026).
 

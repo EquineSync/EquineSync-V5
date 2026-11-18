@@ -388,6 +388,16 @@ def register_lifecycle(app, *, send_nudges):
                 await _ensure_index_on_keys(db.subscriptions, [("moved_from_account_id", 1)])
             except Exception:
                 logger.exception("plan-history index creation failed; Checkout stays correct, only slower")
+            # FF-31-R009 (F5a-1): an owner's reads walk the horse's recorded changes of hands (core/ownership_period:
+            # by horse_id) and find the last one by id. Each index its own step: a failure costs only speed.
+            for coll, keys in ((db.horse_transfer_requests, [("horse_id", 1), ("status", 1)]),
+                               (db.horse_transfer_requests, [("id", 1)]),
+                               (db.horse_transfers, [("horse_id", 1), ("status", 1)]),
+                               (db.horse_transfers, [("id", 1)])):
+                try:
+                    await _ensure_index_on_keys(coll, keys)
+                except Exception:
+                    logger.exception("transfer-history index creation failed; owner reads stay correct, only slower")
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt

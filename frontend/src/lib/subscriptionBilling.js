@@ -152,6 +152,11 @@ export const PLAN_IN_FORCE_NOTE = "This account already has a plan, so a second 
 // is shown by its name in the catalog and never by its stored code ("starter_barn"), which is not for a customer to
 // read (promotion 78 rehearsal, R-1 and R-1b, 16 Nov 2026).
 export const NO_PLAN_NAME = "Your plan";
+// What the page calls having no plan. "Free" only for an account the page has READ as having no plan and nothing in
+// force; an account like that which must pay before it has access has no plan yet, which "Free" would misstate
+// (lead's review of #1546, 16 Nov 2026).
+export const FREE_PLAN_NAME = "Free";
+export const NO_PLAN_YET = "No plan yet";
 // The address in it, so the page can make it a link without a second copy of the sentence.
 export const SUPPORT_EMAIL = "support@equine-sync.com";
 // 21g-a (lead's words, 15 Nov 2026): said to a barn's management when the person who bought the barn's plan has

@@ -27,6 +27,9 @@ LESSON_NOTICES = "lesson_notices"  # FF-15-R010 slice 5: in-app lesson notices (
 LESSON_HORSE_CHOICE = "lesson_horse_choice"  # FF-15-R004: Select a lesson horse (QR-115/117); needs ``lessons`` too
 ZONE_NOTICE = "zone_notice"  # the monthly pass tells a barn's managers it has no time zone; reaches real managers
 CLIENT_CANCEL = "client_cancel"  # FF-15-R008: a rider or guardian cancels a lesson; needs ``lessons`` and ``lesson_notices``
+# FF-15-R008 series scope (lead, 17 Nov 2026): a family asks to move a lesson to one of its trainer's open times
+# (core/lesson_move_requests); needs ``client_cancel`` too.
+LESSON_SERIES_SCOPE = "lesson_series_scope"
 # Founder item 11a (8 Nov 2026): only the horse's owner or its current trainer ends or hands over an enrollment;
 # needs ``programs`` too.
 ENROLLMENT_HANDOVER = "enrollment_handover"
@@ -38,6 +41,9 @@ SECONDARY_TRAINERS = "secondary_trainers"
 SESSION_LOGGING_RESTRICTED = "session_logging_restricted"
 # Founder, 15 Nov 2026: calendar import of current lesson and training schedules (core/calendar_import); off until built.
 CALENDAR_IMPORT = "calendar_import"
+# FF-15-R005/R006 (lead, 16 Nov 2026): the Lessons page screens for recording what happened after a lesson and for a
+# horse's lesson impact; the APIs they use stay as they are under ``lessons``. Needs ``lessons`` too.
+LESSON_REVIEW_SCREENS = "lesson_review_screens"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
