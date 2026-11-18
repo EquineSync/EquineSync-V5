@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from core import audit, training_features
+from core.permissions import require_capability
 from core import lesson_openings as lo
 
 
@@ -94,6 +95,21 @@ def build_router(*, db, get_current_user, operations_router=None) -> APIRouter:
         view = await lbr.decide(db, user, booking_request_id, body, request=request, operations_router=operations_router)
         await _audit("lesson_request.decided", user, request, booking_request_id, {"status": view["status"], "lesson_id": view.get("lesson_id")})
         return view
+
+    # FF-15-R005/R006 screens (lead, 16 Nov 2026): a screen that newly exposes a live API is new behaviour, so the
+    # Lessons page asks here first. The APIs themselves (POST /lessons/{id}/actuals, GET /horses/{id}/lesson-impact)
+    # are unchanged and still answer under ``lessons`` alone.
+    # Offered to exactly whom the two APIs answer, by their own two checks: the training:write capability as a route
+    # dependency (require_capability), which a barn owner or a family lacks (lead's reviewer, 17 Nov), then barn staff,
+    # since the capability can be delegated (independent review, 17 Nov).
+    @router.get("/lesson-review-screens", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def lesson_review_screens(user=Depends(get_current_user)):
+        from core import barn_scope
+        _on()
+        if not training_features.enabled(training_features.LESSON_REVIEW_SCREENS):
+            raise HTTPException(404, "Not found")
+        barn_scope.require_barn_staff(user, "Permission denied")
+        return {"enabled": True}
 
     # FF-15-R004: Select a lesson horse (QR-115/117), behind TRAINING_FEATURES naming lesson_horse_choice as well.
     def _choice_on() -> None:

@@ -8,6 +8,9 @@ import ScheduleChangeProposalPanel from "../components/ScheduleChangeProposalPan
 import LessonRequestQueue from "../components/LessonRequestQueue";
 import LessonOpeningsEditor from "../components/LessonOpeningsEditor";
 import LessonHorseChoices from "../components/LessonHorseChoices";
+import LessonActuals from "../components/LessonActuals";
+import LessonImpactReview from "../components/LessonImpactReview";
+import { useLessonReviewScreens } from "../lib/lessonReview";
 import TrainerPackagesPanel from "../components/TrainerPackagesPanel";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
@@ -40,6 +43,7 @@ export default function Lessons() {
 function LessonsWorkspace() {
   const { user } = useAuth();
   const isTrainer = user?.role === "trainer";
+  const reviewOn = useLessonReviewScreens();  // FF-15-R005/R006 screens, only while the API offers them
   // FF-38-R011 T1: one check per page; absent while AI_FEATURES leaves it off.
   const prepOffered = useSummaryOffered("lesson-prep", isTrainer);
   // FF-16-R003: absent while AI_FEATURES or TRAINING_FEATURES leaves it off.
@@ -196,6 +200,8 @@ function LessonsWorkspace() {
 
       <LessonOpeningsEditor riders={riders} staff={staff} user={user} />
 
+      {reviewOn && <LessonImpactReview horses={horses} isTrainer={isTrainer} />}
+
       {isTrainer && <TrainerPackagesPanel className="mb-6" purchaseRefreshVersion={purchaseRefreshVersion} />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -297,6 +303,7 @@ function LessonsWorkspace() {
                     <LessonDeliveryAction lesson={l} action="reopen" refresh={refreshDelivery} />
                   </div>
                 )}
+                {reviewOn && <LessonActuals lesson={l} horses={horses} staff={staff} onRecorded={load} />}
               </div>
               );
             })

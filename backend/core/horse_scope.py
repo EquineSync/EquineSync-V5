@@ -62,14 +62,18 @@ def with_fence(query: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Dict[st
     return query
 
 
-async def take_off_the_list(db, horse_id: Optional[str], user_id: Optional[str], *, session=None) -> None:
+async def take_off_the_list(db, horse_id: Optional[str], user_id: Optional[str], *, session=None,
+                            while_transfer: Optional[str] = None) -> None:
     """The owner removed this person, and now they are the owner, by account or through an owner record. Its own write,
-    matched on the list: a move leaves the field null, and ``$pull`` on null fails, which would refuse the transfer."""
+    matched on the list: a move leaves the field null, and ``$pull`` on null fails, which would refuse the transfer.
+    With ``while_transfer``, only while that transfer is still the horse's latest, checked in the same write: a late
+    retry never lifts a fence a later owner set (CodeRabbit on #1560)."""
     if not user_id:
         return
     from core.leasee_grants import people_behind
+    latest = {"ownership_transfer_last_id": while_transfer} if while_transfer else {}
     for person in {user_id, *await people_behind(db, [user_id])}:
-        await db.horses.update_one({"id": horse_id, REMOVED_FIELD: person}, {"$pull": {REMOVED_FIELD: person}},
+        await db.horses.update_one({"id": horse_id, REMOVED_FIELD: person, **latest}, {"$pull": {REMOVED_FIELD: person}},
                                    **({"session": session} if session else {}))
 
 

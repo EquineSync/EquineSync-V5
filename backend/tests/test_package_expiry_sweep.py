@@ -15,7 +15,7 @@ from test_trainer_package_expiry import FUTURE, NOW, _purchase, _row, _scenario
 
 @pytest.fixture
 def on(monkeypatch):
-    monkeypatch.setenv("TRAINING_FEATURES", "packages")
+    monkeypatch.setenv("TRAINING_FEATURES", "packages,credit_expiry")  # expiry has its own switch (16 Nov 2026)
 
 
 def test_without_the_switch_nothing_is_touched(_require_mongo, monkeypatch):

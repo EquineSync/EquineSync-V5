@@ -21,6 +21,8 @@ class Collection:
         self.name, self.calls = name, calls
 
     async def find_one(self, query, projection=None):
+        if self.name == "account_memberships":   # the pulse's left-this-barn read: no such row here
+            return None
         if self.name == "barn_visibility_policies":   # the pulse's policy read (no policy row: siloed)
             assert query == {"barn_id": "barn-a"}
             return None
@@ -28,6 +30,7 @@ class Collection:
         return {"id": "barn-a", "status": "active", "timezone": "America/New_York"}
 
     async def count_documents(self, query):
+        self.calls.append((self.name + ":count", query, None))   # every read is seen, not only find()
         assert query["barn_id"] == "barn-a"
         return 2 if self.name == "horses" else 1
 
@@ -127,4 +130,8 @@ def test_a_platform_account_reads_the_summary_as_its_role_in_the_barn_even_on_a_
         result, calls = read_summary("horse_owner", "adult", platform_role=platform_role, **extra)
         assert result["total_horses"] is None and result["feed_pending"] is None and result["meds_due"] is None
         assert result["visibility"] == {"scope": "owner_safe", "policy": "siloed", "total_horses": False}
-        assert not any(name in ("tasks", "injuries", "incidents", "invoices") for name, _, _ in calls)
+        # The lead's reviewer on #1540: the fake now records count reads too, so this can fail. Only the policy and
+        # nothing barn-wide is read (with the count withheld, not even the horses).
+        read = {name.split(":")[0] for name, _, _ in calls}
+        assert not read & {"tasks", "task_completions", "injuries", "incidents", "invoices", "horses", "lessons",
+                           "service_requests"}, read

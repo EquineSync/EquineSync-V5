@@ -143,6 +143,14 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         # read of a barn has its own route, with a stated reason and an audit entry (core/platform_assist).
         # A withheld figure is null, not a zero; a screen whose role is out of date may still show it as 0.
         from routes import pulse
+        # As the pulse (lead's after-78 list on #1540): a person with no current row for this barn whose row says their
+        # place there ended, was suspended or was rejected reads nothing barn-wide, whatever role their account still
+        # carries. No row at all is not that (sign-up writes none until the backfill), and a current row still counts.
+        if await pulse._left_this_barn(db, user, barn_id):
+            from core.account_context import resolve_active_context
+            context = await resolve_active_context(db, user, requested_account_id=barn_id)
+            if not context.get("active_context"):
+                return await _withheld_summary(db, barn_id, {"scope": "left"})
         visibility = await pulse.summary_visibility(db, barn_id, user.get("role"))
         if visibility["scope"] != "staff":
             return await _withheld_summary(db, barn_id, visibility)

@@ -380,6 +380,24 @@ def register_lifecycle(app, *, send_nudges):
                     db.subscriptions, [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)])
             except Exception:
                 logger.exception("two-plans alert index creation failed; the alert stays correct, only slower")
+            # Checkout counts every plan an account has had, three times for one Checkout made
+            # (routes/subscriptions.py, plans_ever_had): the rows filed under the account, or moved off it to a barn.
+            # One index for each side of that read. Its own step, as above: a failure costs only speed.
+            try:
+                await _ensure_index_on_keys(db.subscriptions, [("barn_id", 1)])
+                await _ensure_index_on_keys(db.subscriptions, [("moved_from_account_id", 1)])
+            except Exception:
+                logger.exception("plan-history index creation failed; Checkout stays correct, only slower")
+            # FF-31-R009 (F5a-1): an owner's reads walk the horse's recorded changes of hands (core/ownership_period:
+            # by horse_id) and find the last one by id. Each index its own step: a failure costs only speed.
+            for coll, keys in ((db.horse_transfer_requests, [("horse_id", 1), ("status", 1)]),
+                               (db.horse_transfer_requests, [("id", 1)]),
+                               (db.horse_transfers, [("horse_id", 1), ("status", 1)]),
+                               (db.horse_transfers, [("id", 1)])):
+                try:
+                    await _ensure_index_on_keys(coll, keys)
+                except Exception:
+                    logger.exception("transfer-history index creation failed; owner reads stay correct, only slower")
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt
@@ -659,8 +677,8 @@ def register_lifecycle(app, *, send_nudges):
             asyncio.create_task(_break_glass_loop())
 
         # FF-14-R006: expired lesson package credits are forfeit or held as refund due,
-        # per each purchase's terms (Finance's apply_expiry); a no-op unless
-        # TRAINING_FEATURES names packages.
+        # per each purchase's terms (Finance's apply_expiry), only while TRAINING_FEATURES
+        # names packages and credit_expiry; with packages alone it only resends owed notices.
         async def _package_credit_expiry_loop():
             await asyncio.sleep(10 * 60)
             while True:

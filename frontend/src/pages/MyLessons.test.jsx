@@ -53,6 +53,26 @@ test("Cancel lesson shows only for a rider the server says this person may cance
   off.unmount();
 });
 
+test("Ask to move it shows only for a rider the server says this person may move lessons for (FF-15-R008 A2a)", async () => {
+  mockUser = { id: "adult", barn_id: "barn-a", role: "parent", minor_status: "adult" };
+  const future = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+  const lessons = [{ id: "lesson", rider_id: "rider", start_time: future, status: "scheduled" }];
+  api.get.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"], movable_rider_ids: ["rider"] } });
+  const { unmount } = render(view());
+  expect(await screen.findByRole("button", { name: "Ask to move it" })).toBeInTheDocument();
+  unmount();
+  api.get.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"], movable_rider_ids: ["someone else"] } });
+  const other = render(view());
+  expect(await screen.findByRole("button", { name: "Cancel lesson" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Ask to move it" })).not.toBeInTheDocument();
+  other.unmount();
+  api.get.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"] } });  // the switch is off
+  const off = render(view());
+  expect(await screen.findByRole("button", { name: "Cancel lesson" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Ask to move it" })).not.toBeInTheDocument();
+  off.unmount();
+});
+
 test("a late cancel reads as one on the schedule, and the page is as it was while the switch is off", async () => {
   const lessons = [{ id: "lesson", rider_id: "rider", start_time: "2026-01-02T15:00:00+00:00", status: "cancelled", outcome: { attendance: "late_cancel" } }];
   api.get.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: [] } });

@@ -3,15 +3,17 @@
 const mockTransitionExecute=jest.fn();
 // The options each editor was last given, by name, so a test can read whether the screen enabled it.
 const mockEditorOptions={};
-jest.mock("../hooks/useCareEditor",()=>({__esModule:true,default:options=>{mockEditorOptions[options.name]=options;const [busy,setBusy]=require("react").useState(false);return {busy,read:require("../lib/api").api.get,disabled:false,locked:false,pending:false,recovery:{status:"inactive"},guardLeave:fn=>fn(),execute:async(action,data)=>{setBusy(true);try{const result=await mockTransitionExecute(action,data);if(result)await options.onSuccess?.(result.data,action);return result;}finally{setBusy(false);}}};}}));
+// Like the real hook (hooks/useOperationalRecovery.js useOperationalContext), the mock locks for good when the
+// signed-in account's identity changes under the page: onLock runs and every later read is refused.
+jest.mock("../hooks/useCareEditor",()=>({__esModule:true,default:options=>{mockEditorOptions[options.name]=options;const React=require("react");const [busy,setBusy]=React.useState(false);const account=require("../context/AuthContext").useAuth().user;const identity=JSON.stringify([account?.id,account?.barn_id||null,account?.role,account?.platform_role]);const first=React.useRef(identity);const locked=first.current!==identity;const onLock=React.useRef(options.onLock);onLock.current=options.onLock;React.useEffect(()=>{if(locked)onLock.current?.();},[locked]);const isLocked=React.useRef(locked);isLocked.current=locked;const read=React.useCallback((...args)=>isLocked.current?Promise.reject(new Error("This editor's context changed.")):require("../lib/api").api.get(...args),[]);return {busy,read,disabled:false,locked,pending:false,recovery:{status:"inactive"},guardLeave:fn=>fn(),execute:async(action,data)=>{setBusy(true);try{const result=await mockTransitionExecute(action,data);if(result)await options.onSuccess?.(result.data,action);return result;}finally{setBusy(false);}}};}}));
 jest.mock("../hooks/useCareRead",()=>({__esModule:true,default:()=>require("../lib/api").api.get}));
 beforeEach(()=>{mockTransitionExecute.mockReset();mockTransitionExecute.mockResolvedValue({data:{ok:true}});});
 import React from "react";
 const mockCreate=jest.fn();
-jest.mock("../hooks/useBarnCreation",()=>({__esModule:true,default:options=>({disabled:false,recovery:{status:"inactive"},execute:async()=>{await mockCreate(options.form);await options.onAccepted?.({id:"created"});return true;}})}));
+jest.mock("../hooks/useBarnCreation",()=>({__esModule:true,default:options=>({disabled:false,recovery:{status:"inactive"},execute:async()=>{const out=await mockCreate(options.form);if(out==="refused"){await options.onRefused?.();return false;}await options.onAccepted?.({id:"created"});return true;}})}));
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 jest.mock("../lib/api", () => {
   const actual = jest.requireActual("../lib/api");
@@ -23,12 +25,12 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, r
 import { api } from "../lib/api";
 import BarnAccess from "./BarnAccess";
 import BarnJoinRequestsCard from "../components/BarnJoinRequestsCard";
-import { resolvePostLoginPath } from "../lib/roleLanding";
+import { resolvePostLoginPath, SETUP_ROUTE } from "../lib/roleLanding";
 
 const access = (over = {}) => ({ workspace: "private", barn: null, can_create_barn: true, can_request_to_join: true,
   facility_types: ["boarding", "training"], requests: [], ...over });
 
-beforeEach(() => { api.post.mockReset(); api.post.mockResolvedValue({ data: {} }); api.get.mockReset(); mockRefresh.mockReset(); });
+beforeEach(() => { api.post.mockReset(); api.post.mockResolvedValue({ data: {} }); api.get.mockReset(); mockRefresh.mockReset(); mockUser = { id: "u1", role: "horse_owner", workspace: "private" }; });
 
 test("searching shows barn names and asking sends a request", async () => {
   api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access" ? access() : [{ id: "b1", name: "Willow Creek", facility_type: "boarding" }] }));
@@ -168,4 +170,171 @@ test("21m: an account that may create a barn is shown the card and no such note"
   render(<MemoryRouter><BarnAccess /></MemoryRouter>);
   expect(await screen.findByTestId("barn-access-create")).toBeInTheDocument();
   expect(screen.queryByTestId("barn-access-cannot-create")).toBeNull();
+});
+
+// The lead's reviewer on #1539 (after 78): the form was offered from an answer that is no longer true (the gate was
+// switched on, or the account changed, since the page loaded). After the refusal the page reads again what the
+// account may do, and the note takes the form's place.
+test("an account refused as one that cannot create a barn is shown the note in place of the form", async () => {
+  const note = "A horse owner account can't create a barn. To run a barn too, contact support@equine-sync.com.";
+  let may = true;
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access"
+    ? access(may ? {} : { can_create_barn: false, cannot_create_barn_note: note }) : [] }));
+  mockCreate.mockImplementation(async () => { may = false; return "refused"; });
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  await userEvent.type(await screen.findByTestId("barn-access-name"), "Oak Hill");
+  await userEvent.click(screen.getByTestId("barn-access-create-submit"));
+  expect(await screen.findByTestId("barn-access-cannot-create")).toHaveTextContent(note);
+  expect(screen.queryByTestId("barn-access-create")).toBeNull();
+  mockCreate.mockReset();
+});
+
+// Independent review of the after-78 items: the page listed EVERY receipt that is not completed as "awaiting
+// confirmation; do not create another facility", a released one included (the server says nothing was made).
+test("a creation the server released is not listed as awaiting confirmation; a pending one still is", async () => {
+  const released = { request_id: "r-released", adapter: "care_editor_barn_create", action: "create", state: "rejected",
+    rejection_code: "module_action_not_applied", requires_source_review: true, message: "Nothing was saved." };
+  let receipts = [released];
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access" ? access() : { receipts } }));
+  const first = render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  expect(await screen.findByTestId("barn-access-create")).toBeInTheDocument();
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/barn-access/creation-receipts"));
+  expect(screen.queryByText(/awaiting confirmation/)).toBeNull();
+  expect(screen.queryByText("Facility creation activity")).toBeNull();
+  first.unmount();
+  receipts = [released, { request_id: "r-pending", adapter: "care_editor_barn_create", action: "create", state: "pending" }];
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  expect(await screen.findAllByText("Creation outcome is awaiting confirmation; do not create another facility.")).toHaveLength(1);
+});
+
+// Independent review, second pass: the page is told of a release that says nothing about the account too (a creation
+// that did not commit: "try again"). If the read that follows fails, the page must keep what it was showing; the
+// page's ordinary load clears it, and an empty page would take the form and the notice with it.
+test("a re-read that fails after a refusal leaves the page as it was", async () => {
+  let fail = false;
+  api.get.mockImplementation((url) => (url === "/barn-access" && fail
+    ? Promise.reject({ response: { status: 503 } })
+    : Promise.resolve({ data: url === "/barn-access" ? access() : [] })));
+  mockCreate.mockImplementation(async () => { fail = true; return "refused"; });
+  try {
+    render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+    await userEvent.type(await screen.findByTestId("barn-access-name"), "Oak Hill");
+    const reads = api.get.mock.calls.filter(([url]) => url === "/barn-access").length;
+    await userEvent.click(screen.getByTestId("barn-access-create-submit"));
+    await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/barn-access").length).toBe(reads + 1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve)); });     // the failed read has been handled
+    expect(screen.getByTestId("barn-access-create")).toBeInTheDocument();
+    expect(screen.getByTestId("barn-access-name")).toHaveValue("Oak Hill");
+  } finally { mockCreate.mockReset(); }
+});
+
+// The lead's review of #1553. A create can be refused because the account's plan lapsed after the page loaded (the
+// server's 402, before or after the editor's claim). The page showed the refusal's words and nothing else: no way to
+// the Subscription page. After any refusal it reads the signed-in account again, as well as what the account may do;
+// the app's payment gate then takes an account that must pay to its Subscription page.
+test("after a refused creation the page reads the signed-in account again, even when that read fails", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access" ? access() : [] }));
+  mockCreate.mockImplementation(async () => "refused");
+  mockRefresh.mockRejectedValue(new Error("offline"));
+  try {
+    render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+    await userEvent.type(await screen.findByTestId("barn-access-name"), "Oak Hill");
+    const reads = api.get.mock.calls.filter(([url]) => url === "/barn-access").length;
+    await userEvent.click(screen.getByTestId("barn-access-create-submit"));
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1));
+    // What the account may do is read again all the same, and the page stays.
+    await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/barn-access").length).toBe(reads + 1));
+    expect(screen.getByTestId("barn-access-create")).toBeInTheDocument();
+  } finally { mockCreate.mockReset(); }
+});
+
+// CodeRabbit on #1568. The account read after a refusal can come back CHANGED (its role or barn moved since the
+// page loaded: that is one reason a creation is refused). The page's editors lock for good when the identity under
+// them changes, and clear what the page shows, so the page went blank until it was left and opened again. The page
+// starts again for the account as it now is.
+test("an account that comes back changed after a refusal is shown its own page, not a blank one", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/barn-access"
+    ? (mockUser.role === "trainer" ? access({ can_create_barn: false }) : access())
+    : [] }));
+  mockCreate.mockImplementation(async () => "refused");
+  mockRefresh.mockImplementation(async () => { mockUser = { ...mockUser, role: "trainer" }; return mockUser; });
+  try {
+    const view = render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+    await userEvent.type(await screen.findByTestId("barn-access-name"), "Oak Hill");
+    await userEvent.click(screen.getByTestId("barn-access-create-submit"));
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    // The app's sign-in context renders its readers again when the account changes; the mock here is not a
+    // context, so the tree is rendered again in its place.
+    view.rerender(<MemoryRouter><BarnAccess /></MemoryRouter>);
+    expect(await screen.findByTestId("barn-access-page")).toBeInTheDocument();
+    expect(screen.queryByTestId("barn-access-create")).not.toBeInTheDocument();      // read for the trainer it now is
+  } finally { mockCreate.mockReset(); }
+});
+
+// Independent review of that change. A barn that IS created moves the account into it, so every success changes
+// the identity too and the page starts again. The step after it, going to the barn's setup, is then taken from the
+// page that was just replaced. Here the account changes and the tree is rendered again before that step runs, the
+// harder order of the two.
+test("a created barn still goes to its setup when the page has started again for the account in its barn", async () => {
+  api.get.mockResolvedValue({ data: access({ can_request_to_join: false }) });
+  // A new element each time: React renders nothing again when it is handed the very same element.
+  const tree = () => (
+    <MemoryRouter initialEntries={["/barn-access"]}><Routes>
+      <Route path="/barn-access" element={<BarnAccess />} />
+      <Route path={SETUP_ROUTE} element={<div data-testid="setup-page" />} />
+    </Routes></MemoryRouter>
+  );
+  const view = render(tree());
+  mockRefresh.mockImplementation(async () => {
+    mockUser = { ...mockUser, role: "barn_manager", barn_id: "b-new", workspace: "barn" };
+    await act(async () => { view.rerender(tree()); });             // the sign-in context renders its readers again
+    return mockUser;
+  });
+  await userEvent.type(await screen.findByTestId("barn-access-name"), "Hollow Oak");
+  const firstLoads = () => api.get.mock.calls.filter(([url]) => url === "/barn-access").length;
+  const before = firstLoads();
+  await userEvent.click(screen.getByTestId("barn-access-create-submit"));
+  expect(await screen.findByTestId("setup-page")).toBeInTheDocument();
+  expect(mockRefresh).toHaveBeenCalledTimes(1);
+  // The page did start again before that step: its first load was made a second time, for the account in its barn.
+  expect(firstLoads()).toBe(before + 1);
+});
+
+// The same review: the page's other re-reads, after a join request is sent or withdrawn, went through its first-load
+// read, which shows nothing when it fails. The request was sent or withdrawn; a failed re-read keeps the page.
+test("a re-read that fails after a withdrawal leaves the page as it was", async () => {
+  let fail = false;
+  api.get.mockImplementation((url) => (url === "/barn-access" && fail
+    ? Promise.reject({ response: { status: 503 } })
+    : Promise.resolve({ data: url === "/barn-access"
+      ? access({ requests: [{ id: "r1", barn_name: "Willow Creek", status: "pending" }] }) : [] })));
+  mockTransitionExecute.mockImplementation(async () => { fail = true; return { data: { ok: true } }; });
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  const reads = () => api.get.mock.calls.filter(([url]) => url === "/barn-access").length;
+  await screen.findByTestId("barn-access-withdraw-r1");
+  const before = reads();
+  await userEvent.click(screen.getByTestId("barn-access-withdraw-r1"));
+  await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve)); });     // the failed reads have been handled
+  expect(screen.getByTestId("barn-access-page")).toBeInTheDocument();
+  expect(screen.getByTestId("barn-access-requests")).toBeInTheDocument();
+});
+
+test("a re-read that fails after a request is sent leaves the page as it was", async () => {
+  let fail = false;
+  api.get.mockImplementation((url) => (url === "/barn-access" && fail
+    ? Promise.reject({ response: { status: 503 } })
+    : Promise.resolve({ data: url === "/barn-access" ? access() : [{ id: "b1", name: "Willow Creek", facility_type: "boarding" }] })));
+  mockTransitionExecute.mockImplementation(async () => { fail = true; return { data: { ok: true } }; });
+  render(<MemoryRouter><BarnAccess /></MemoryRouter>);
+  const reads = () => api.get.mock.calls.filter(([url]) => url === "/barn-access").length;
+  await userEvent.type(await screen.findByTestId("barn-access-query"), "willow");
+  await userEvent.click(screen.getByTestId("barn-access-search"));
+  const before = reads();
+  await userEvent.click(await screen.findByTestId("barn-access-ask-b1"));
+  await waitFor(() => expect(reads()).toBeGreaterThan(before));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve)); });     // the failed reads have been handled
+  expect(screen.getByTestId("barn-access-page")).toBeInTheDocument();
+  expect(screen.getByTestId("barn-access-create")).toBeInTheDocument();
 });
