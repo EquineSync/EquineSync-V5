@@ -921,11 +921,17 @@ async def _item_gone(client, item_id: str) -> Optional[bool]:
 async def _barn_has_live_plan(db, sub: Dict[str, Any]) -> bool:
     """Whether the barn already has a live plan of its own, so a fee owed cannot come with a new one: a Stripe
     plan on the fee's customer, or a store plan, which can't sit beside a Stripe plan at all (#960 round 10). A
-    free or comp row, or a Stripe row on another customer, is none (#960 review)."""
-    if not sub.get("barn_id"):
+    free or comp row, or a Stripe row on another customer, is none (#960 review).
+
+    The account asked is the one the debt holds (``held_account``; round six, F1): for a debt left on a person's own
+    account that holds the barn they created, the live plan is the barn's. So that person's own billing view offers
+    the fee alone, on a Checkout of its own, and their barn can be cleared without waiting for the plan's next
+    renewal to bill the pending item."""
+    account = held_account(sub)
+    if not account:
         return False
     rows = await db.subscriptions.find(
-        {"barn_id": sub["barn_id"], "status": {"$in": sorted(_LIVE_PLAN_STATUSES)}},
+        {"barn_id": account, "status": {"$in": sorted(_LIVE_PLAN_STATUSES)}},
         {"_id": 0}).to_list(length=20)
     for row in rows:
         plan_id = row.get("stripe_subscription_id")

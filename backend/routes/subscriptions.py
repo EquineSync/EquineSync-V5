@@ -911,13 +911,16 @@ async def _create_checkout_session(db, client, params: dict, fee_claim: Optional
 
 
 async def _open_fee_only_checkout(db, client, fee_claim: dict, *, metadata: dict, origin: str, tax_price_id: Optional[str],
-                                  is_live_session: bool, own_scope: bool = False):
+                                  is_live_session: bool, own_scope: bool = False, before_create=None):
     """The reinstatement fee alone, on a Checkout of its own, for a barn that already has a plan: never a plan.
     The payment intent carries the debt too, because a refund or chargeback sees only that, not the session.
     ``own_scope``: a manager paid the fee on their own plan, so the page they return to says "paid" on that balance
-    and not on the barn's, which is on the same page."""
+    and not on the barn's, which is on the same page. ``before_create`` is awaited last, just before the session is
+    created: the routes pass the shared-customer check there, so it is asked again after the reads in between."""
     from core.dunning import FEE_CHECKOUT_EXPIRES_AFTER, FEE_DESCRIPTION
     await _tax_fee_line_like(db, client, fee_claim, tax_price_id)
+    if before_create is not None:
+        await before_create()
     session_metadata = {**metadata, **fee_claim["metadata"], "dunning_fee_claim": fee_claim["token"]}
     return await _create_checkout_session(db, client, {
         "mode": "payment",
@@ -942,13 +945,44 @@ async def _refuse_fee_on_a_shared_customer(db, user: dict, barn: dict, fee_claim
     own account that customer is checked as the portal checks it: an old personal plan row can carry a barn's
     customer, and a Checkout on it would show that account's billing details (CodeRabbit, #960). Refused with the
     portal's words; nothing is sold and the fee goes back. A barn's own management is not checked, for the reason
-    the portal's guard is not: a member's old row carrying the barn's customer must not lock its managers out."""
+    the portal's guard is not: a member's old row carrying the barn's customer must not lock its managers out.
+
+    One case is let through (``_fee_customer_is_their_own_barns``; the group lead's ruling, 18 Nov 2026). It is asked
+    when the fee is claimed and again just before the session is created, from what is stored at each moment."""
     from core.dunning import release_checkout_fee
     if barn.get("id") != billing_workspace.personal_workspace_id(user):
         return
-    if await billing_workspace.customer_on_another_account(db, fee_claim.get("customer"), barn["id"]):
-        await release_checkout_fee(db, fee_claim, client=client)
-        raise HTTPException(409, dict(CUSTOMER_SHARED))
+    if not await billing_workspace.customer_on_another_account(db, fee_claim.get("customer"), barn["id"]):
+        return
+    if await _fee_customer_is_their_own_barns(db, user, barn, fee_claim):
+        return
+    await release_checkout_fee(db, fee_claim, client=client)
+    raise HTTPException(409, dict(CUSTOMER_SHARED))
+
+
+async def _fee_customer_is_their_own_barns(db, user: dict, barn: dict, fee_claim: dict) -> bool:
+    """The one shared customer a person's own fee Checkout may open on (#960 round six, F1). A debt left on their own
+    account holds the barn they created, and the plan's Stripe customer went to that barn with the plan
+    (``core.barn_plan``), so the debt's row carries the barn's customer. All three must hold, each read now and
+    never taken from the request or the claim:
+
+    (i) the debt's row records the barn it holds (``dunning_holds_barn_id``, written only by the move);
+    (ii) this person may bill that barn today (``may_bill_barn``, the rule checkout applies);
+    (iii) no account other than their own and that barn holds the customer.
+
+    Then the Checkout shows them nothing they cannot already open as that barn's manager. Anyone else is refused as
+    before: a person who no longer manages the barn, a customer a third account also holds, a row with no record."""
+    from core.dunning import HOLDS_BARN_FIELD
+    row = await db.subscriptions.find_one({"stripe_subscription_id": fee_claim.get("subscription_id")},
+                                          {"_id": 0, HOLDS_BARN_FIELD: 1}) or {}
+    held = row.get(HOLDS_BARN_FIELD)
+    if not held:
+        return False
+    person = await db.users.find_one({"id": user.get("id")}, {"_id": 0})
+    if not person or not await billing_workspace.may_bill_barn(db, person, held):
+        return False
+    return not await billing_workspace.customer_on_another_account(db, fee_claim.get("customer"), barn["id"],
+                                                                   also=(held,))
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -1391,9 +1425,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # That Checkout opens on the ended plan's customer, so it is checked as the fee route checks it.
             # It is not a plan Checkout, so it is not remembered as the account's one in flight
             # (core.checkout_in_flight): the claim on the debt's row is what keeps it to one live session.
-            await _refuse_fee_on_a_shared_customer(db, user, barn, fee_claim, client=client)
+            async def still_theirs():
+                await _refuse_fee_on_a_shared_customer(db, user, barn, fee_claim, client=client)
+            await still_theirs()
             session = await _open_fee_only_checkout(db, client, fee_claim, metadata=session_metadata, origin=normalized_origin,
-                                                    tax_price_id=price_id, is_live_session=is_live_session)
+                                                    tax_price_id=price_id, is_live_session=is_live_session,
+                                                    before_create=still_theirs)
             return {"url": session["url"], "session_id": session["id"], "tier": tier, "billing_cycle": cycle,
                     "trial_days": None, "fee_only": True}
         if source_conflict:
@@ -1499,7 +1536,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The Checkout opens on the customer the ended plan's row carries. On a person's own account that is
         # checked as the portal checks it: an old personal plan row can carry a barn's customer, and a Checkout on
         # it would show that account's billing details (CodeRabbit, #960). Nothing is sold, and the fee goes back.
-        await _refuse_fee_on_a_shared_customer(db, user, barn, fee_claim, client=client)
+        async def still_theirs():
+            await _refuse_fee_on_a_shared_customer(db, user, barn, fee_claim, client=client)
+        await still_theirs()
         # Any plan's price sets how the fee line is taxed: this barn may have no Stripe plan of its own.
         plans = await db.plans.find({"active": True}, {"_id": 0, "stripe_price_id_monthly": 1}).to_list(length=50)
         session = await _open_fee_only_checkout(
@@ -1508,7 +1547,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             metadata={"barn_id": barn["id"], "billing_scope": barn.get("billing_scope") or "facility",
                       "account_type": barn.get("account_type") or "facility", "owner_user_id": user["id"],
                       "equinesync_managed": "true"},
-            own_scope=body.scope == OWN_SCOPE)
+            own_scope=body.scope == OWN_SCOPE, before_create=still_theirs)
         return {"url": session["url"], "session_id": session["id"]}
 
     # ------------------------------------------------------------------
