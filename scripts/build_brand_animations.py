@@ -589,7 +589,7 @@ class Animations:
         if self.out_dir:
             for w in writers.values():
                 w.close()
-            self.write_previews(name, previews)
+            self.write_previews(name, previews, n, step)
         self.keyframes[name] = keys
         if name not in NO_GATE:
             rel = f"gate/{name}.svg"
@@ -649,10 +649,10 @@ class Animations:
             small = base
         return small.convert("RGB")
 
-    def write_previews(self, name, frames):
+    def write_previews(self, name, frames, n, step):
         out = self.out_dir
         if name in STICKERS:
-            ms = delays(len(frames), 1000 / FPS, 10)  # GIF delays are whole centiseconds
+            ms = delays(range(0, n, step), n, 10)  # GIF delays are whole centiseconds
             frames[0].save(out / f"{name}.png", save_all=True, append_images=frames[1:], duration=ms, loop=0, disposal=1)
             frames[0].save(out / f"{name}.webp", save_all=True, append_images=frames[1:], duration=ms, loop=0,
                            lossless=False, quality=90, method=4)
@@ -661,7 +661,7 @@ class Animations:
                         transparency=255, disposal=2, optimize=False)
             return
         frames[0].save(out / f"{name}.gif", save_all=True, append_images=frames[1:],
-                       duration=delays(len(frames), 2000 / FPS, 10), loop=0, optimize=True)
+                       duration=delays(range(0, n, step), n, 10), loop=0, optimize=True)
 
     def overview(self):
         from PIL import Image, ImageDraw, ImageFont
@@ -698,11 +698,14 @@ class Animations:
             self.written.append(rel)
 
 
-def delays(count, frame_ms, unit):
-    """Per-frame delays in ms, each a multiple of `unit`, that add up to the true length: frame i
-    ends at round(i * frame_ms / unit) units, so rounding never accumulates (GIF stores whole
-    centiseconds, so a flat 66.7 ms becomes 60 ms and the loop runs 10% fast)."""
-    ends = [round((i + 1) * frame_ms / unit) * unit for i in range(count)]
+def delays(starts, n, unit):
+    """Delays in ms for the frames kept at source indices `starts` (of n frames at FPS), each a
+    multiple of `unit`: frame k lasts until the next kept frame (the last until frame n), and its
+    end is rounded to the unit, so rounding never accumulates and the total is the true length.
+    (GIF stores whole centiseconds: a flat 66.7 ms becomes 60 ms and the loop runs 10% fast; and
+    with an odd n the last kept frame stands for one source frame, not two.)"""
+    starts = list(starts)
+    ends = [round(e * 1000 / FPS / unit) * unit for e in starts[1:] + [n]]
     return [b - a for a, b in zip([0] + ends[:-1], ends)]
 
 

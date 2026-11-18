@@ -69,12 +69,15 @@ class AnimationFilesTests(unittest.TestCase):
                 self.assertTrue((OUT / f"overview-{group}.png").is_file())
 
     def test_gif_delays_keep_the_true_length(self):
-        # GIF stores whole centiseconds: a flat 66.7 ms delay would play a 1.6 s loop in 1.44 s.
-        for count, frame_ms in ((24, 2000 / 30), (42, 1000 / 30), (75, 2000 / 30)):
-            with self.subTest(count=count, frame_ms=frame_ms):
-                d = ba.delays(count, frame_ms, 10)
-                self.assertEqual(len(d), count)
-                self.assertEqual(sum(d), round(count * frame_ms / 10) * 10)
+        # GIF stores whole centiseconds: a flat 66.7 ms delay would play a 1.6 s loop in 1.44 s, and
+        # every second frame of an odd count (5.7 s is 171 frames) would run 5.73 s.
+        for name, (_w, _h, secs, _g) in ba.PIECES.items():
+            n = round(secs * ba.FPS)
+            step = 1 if name in ba.STICKERS else 2
+            with self.subTest(name):
+                d = ba.delays(range(0, n, step), n, 10)
+                self.assertEqual(len(d), len(range(0, n, step)))
+                self.assertEqual(sum(d), round(secs * 100) * 10)
                 self.assertTrue(all(x % 10 == 0 and x > 0 for x in d))
 
     def test_out_dir_must_be_outside_the_repository(self):
