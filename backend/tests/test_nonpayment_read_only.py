@@ -1547,6 +1547,106 @@ def test_a_plan_that_recovers_while_a_sync_is_inside_its_stripe_call_keeps_that_
     assert row["dunning_fee_assessing"] is None and dunning.FEE_EMAIL in row["pending_emails"]
 
 
+@pytest.mark.parametrize("days, stage", [(46, "suspended"), (61, "restricted")])
+def test_a_plan_that_recovers_while_its_fee_is_being_assessed_does_not_leave_the_barn_restricted(monkeypatch, days, stage):
+    """CodeRabbit, 14 Nov 2026. The same order of events, seen from the barn: recovery sets the subscription's stage
+    to none and lifts the barn; the sync it overtook then finished its Stripe call and stamped its stale stage on
+    the barn. A paid barn under restriction, with a subscription at stage none that no tick selects again."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    row, barn, real = db.subscriptions.rows[0], db.barns.rows[0], dunning._assess_reinstatement_fee
+
+    async def the_plan_recovers_meanwhile(*args, **kwargs):
+        row["status"] = "active"
+        await dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="active",
+                                         now=START + timedelta(days=days, seconds=5))
+        assert barn["dunning_stage"] == dunning.STAGE_NONE and not barn.get("dunning_restricted")   # recovery's lift
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(dunning, "_assess_reinstatement_fee", the_plan_recovers_meanwhile)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="past_due",
+                                           now=START + timedelta(days=days)))
+    assert row["dunning_stage"] == dunning.STAGE_NONE
+    assert (barn["dunning_stage"], bool(barn.get("dunning_restricted")), bool(barn.get("dunning_read_only"))) == (
+        dunning.STAGE_NONE, False, False), stage
+    # And the overtaken stage's own email is not sent to someone who has paid.
+    assert f"dunning_{stage}" not in [key for key in row.get("pending_emails") or [] if key != dunning.FEE_EMAIL]
+
+
+def test_a_plan_that_recovers_between_the_check_and_the_barns_stamp_is_lifted_again(monkeypatch):
+    """The same case a moment later: recovery lands after the sync has checked the stage and before it stamps the
+    barn. The stamp overwrites recovery's lift, so the lift is made again."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    _at(db, 0)
+    row, barn, real = db.subscriptions.rows[0], db.barns.rows[0], dunning._stamp_barn
+
+    async def the_plan_recovers_just_before_the_stamp(*args, **kwargs):
+        row["status"] = "active"
+        await dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="active",
+                                         now=START + timedelta(days=46, seconds=5))
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(dunning, "_stamp_barn", the_plan_recovers_just_before_the_stamp)
+    asyncio.run(dunning.sync_dunning_state(db, subscription_id="sub_dunning_1", status="past_due",
+                                           now=START + timedelta(days=46)))
+    assert (row["dunning_stage"], barn["dunning_stage"], bool(barn.get("dunning_restricted"))) == (
+        dunning.STAGE_NONE, dunning.STAGE_NONE, False)
+
+
+def test_an_invoice_that_paid_one_debts_fee_never_marks_a_later_debts_fee_paid(monkeypatch):
+    """CodeRabbit, 14 Nov 2026. Each debt has its own fee item. invoice.paid finds the subscription through the
+    first debt's item; a sync then reserves the second debt's fee, which resets the fee fields; the handler's write
+    then marked that second, unpaid fee as paid, by subscription id alone."""
+    monkeypatch.setenv("FINANCE_FEATURES", "")
+    _fake_stripe(monkeypatch)
+    db = _held()
+    row = db.subscriptions.rows[0]
+    row.update(dunning_fee_cents=FEE, dunning_fee_invoice_item_id="ii_first_debt")
+    real_find = db.subscriptions.find
+
+    def a_later_debts_fee_is_recorded_after_the_read(query, *args, **kwargs):
+        cursor = real_find(query, *args, **kwargs)
+        real_to_list = cursor.to_list
+
+        async def to_list(*a, **k):
+            found = await real_to_list(*a, **k)
+            if "dunning_fee_invoice_item_id" in query:
+                row.update(dunning_fee_invoice_item_id="ii_second_debt", dunning_fee_paid_at=None)
+            return found
+        cursor.to_list = to_list
+        return cursor
+    monkeypatch.setattr(db.subscriptions, "find", a_later_debts_fee_is_recorded_after_the_read)
+    asyncio.run(dunning.record_invoice_paid(db, {"id": "in_paid", "lines": {"data": [
+        {"parent": {"invoice_item_details": {"invoice_item": "ii_first_debt"}}, "invoice_item": "ii_first_debt"}]}},
+        subscription_id="sub_new"))
+    assert row["dunning_fee_invoice_item_id"] == "ii_second_debt" and not row.get("dunning_fee_paid_at")
+    # Unraced, the same invoice does mark the fee whose item it carried.
+    monkeypatch.setattr(db.subscriptions, "find", real_find)
+    row.update(dunning_fee_invoice_item_id="ii_first_debt")
+    asyncio.run(dunning.record_invoice_paid(db, {"id": "in_paid", "lines": {"data": [
+        {"parent": {"invoice_item_details": {"invoice_item": "ii_first_debt"}}, "invoice_item": "ii_first_debt"}]}},
+        subscription_id="sub_new"))
+    assert row.get("dunning_fee_paid_at")
+
+
+def test_recovery_finds_a_paid_session_on_a_later_page_of_the_customers_sessions(monkeypatch):
+    """CodeRabbit, 14 Nov 2026. ``limit`` bounds one page. The claim's session, completed and paid, sat beyond the
+    first page of the customer's sessions: read as "no session", its fee was restored and would be billed again."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    claim = _claim(db)
+    _session("cs_newer_1")
+    _session("cs_newer_2")
+    _session("cs_orphan", "complete", "paid", claim=claim["token"])
+    sessions = _stripe().v1.checkout.sessions
+    newest_first = [dict(_stripe().session_facts[sid]) for sid in ("cs_newer_1", "cs_newer_2", "cs_orphan")]
+    monkeypatch.setattr(sessions, "list", lambda params=None, **_: _ItemListing(newest_first))   # two to a page
+    _abandon(db)
+    made = _stripe().items_made
+    assert _claim(db) is None and _marker(db) == "cs_orphan" and _stripe().items_made == made
+
+
 def test_a_fee_support_marks_paid_while_it_is_being_assessed_is_not_left_on_the_customer(monkeypatch, caplog):
     """Second independent review, 13 Nov 2026. Support waives the fee (marks it paid) in the moment a sync is asking
     Stripe for its item. The record write does not land over the waiver, and the item this sync just obtained is
