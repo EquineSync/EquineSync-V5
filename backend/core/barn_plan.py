@@ -200,6 +200,12 @@ async def _refile(db, sub: Dict[str, Any], workspace: str, barn_id: str, stamp: 
     return counts
 
 
+def _billing_moves(sub: Dict[str, Any], workspace: str, barn_id: str) -> Dict[str, Any]:
+    """The billing decision a moved row carries: the barn, when the row was decided for the account it leaves;
+    nothing for a row decided otherwise or not at all. Read from the row as this transaction read it."""
+    return {"dunning_billing_barn_id": barn_id} if sub.get("dunning_billing_barn_id") == workspace else {}
+
+
 def _clears(personal: Dict[str, Any], ids: List[str], customer: Optional[str], *, mirrors: bool) -> List[str]:
     """The fields of the person's own account row that belonged to the plan that left it. The dunning mirrors go
     only when that account's plan was this one (``mirrors``): put right later, they may be another plan's."""
@@ -374,12 +380,18 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
             await _leave(db, outcome, sub, name, "barn_already_has_a_plan", barn_id, session)
             continue
         stamp = {"moved_from_account_id": workspace, "moved_at": _now()}
+        # Which account the plan bills (#960: ``dunning_billing_barn_id``, recorded once when the plan was made) moves
+        # with it: a plan decided for the account it is leaving is the barn's from now on, so dunning stamps, holds
+        # and lifts the barn for it. A row not decided yet stays undecided, and is decided the first time dunning
+        # asks, from where it then sits (round three of #960, the group lead's ruling, 18 Nov 2026: the stored record
+        # stays true for every reader).
+        billing = _billing_moves(sub, workspace, barn_id)
         state = sub
         if target is not None:
             # A store event filed on the old account after the move made a second row there. One plan, one row: the
             # barn's row takes the newer state, and the stray row goes.
             if (sub.get("store_last_event_at_ms") or 0) >= (target.get("store_last_event_at_ms") or 0):
-                fields = {key: value for key, value in sub.items() if key not in _ROW_IDENTITY}
+                fields = {**{key: value for key, value in sub.items() if key not in _ROW_IDENTITY}, **billing}
                 await db.subscriptions.update_one(
                     {"_id": target["_id"]},
                     {"$set": {**fields, "updated_at": stamp["moved_at"], "plan_mirrors_stale": _mark(),
@@ -397,7 +409,7 @@ async def _settle_in(db, owner_user_id: Optional[str], session) -> Dict[str, Any
             moved = await db.subscriptions.update_one(
                 {"_id": sub["_id"], "barn_id": workspace},
                 {"$set": {"barn_id": barn_id, "id": new_id, "updated_at": stamp["moved_at"], "plan_mirrors_stale": _mark(),
-                          **stamp, **renamed},
+                          **stamp, **renamed, **billing},
                  "$unset": {LEFT_FIELD: ""}}, session=session)
             if moved.matched_count != 1:
                 outcome["left"].append({"subscription_id": name, "reason": "changed_while_moving"})
