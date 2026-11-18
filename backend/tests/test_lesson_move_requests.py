@@ -447,6 +447,10 @@ def test_the_lists_give_the_lessons_length_now_not_when_asked(client, db, openin
     # With no length on the lesson now, none is given: the length when asked isn't passed off as today's (CodeRabbit).
     db.lessons.update_one({"id": "l_mv"}, {"$unset": {"duration_min": ""}})
     assert ok(client.get("/api/lesson-booking-requests", headers=h("trainer_mv")))["requests"][0]["lesson_duration_min"] is None
+    # Nor for a lesson that's gone (soft-deleted), even with its length still on it (CodeRabbit, follow-up).
+    db.lessons.update_one({"id": "l_mv"}, {"$set": {"duration_min": 30, "deleted_at": "2026-11-17T00:00:00+00:00"}})
+    gone = ok(client.get("/api/lesson-booking-requests", headers=h("trainer_mv")))["requests"][0]
+    assert (gone["lesson_state"], gone["lesson_duration_min"]) == ("gone", None)
 
 
 def _after_the_checks(monkeypatch, write):
