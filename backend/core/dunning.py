@@ -835,6 +835,23 @@ async def _fresh_invoice_links(invoices: list) -> Dict[str, str]:
     return links
 
 
+async def _fee_invoice_is_the_accounts(db, row: Dict[str, Any], invoice: Dict[str, Any], account_id: str) -> bool:
+    """Whether the invoice a fee was billed on is this account's own, so its pay link and balance may be shown here.
+
+    A fee item is made on the ended plan row's Stripe customer, and Stripe draws it onto that customer's next
+    invoice, whichever plan it renews. Before 27 Oct a person's plan row could carry a facility's customer, so that
+    invoice can be the facility's renewal, its link a bearer of the facility's invoice (CodeRabbit on #960, 15 Nov
+    2026, privacy). Shown only when the invoice's customer is the row's own AND no other account holds that
+    customer (``customer_on_another_account``, the one definition the portal and the fee Checkout use). Where
+    that cannot be shown (no customer on the invoice, another customer, a shared one), neither is shown."""
+    from core.billing_workspace import customer_on_another_account
+    customer = invoice.get("customer")
+    customer = customer.get("id") if isinstance(customer, dict) else customer
+    if not customer or customer != row.get("stripe_customer_id"):
+        return False
+    return not await customer_on_another_account(db, customer, account_id)
+
+
 async def barn_debt(db, barn_id: Optional[str], *, fresh_links: bool = False) -> Optional[Dict[str, Any]]:
     """What the barn still owes on its own ended plans, for the billing page and the checkout refusal; None when
     nothing is ended owing. Balances come from our invoice rows, and Stripe is read for what a fee has become
@@ -860,11 +877,17 @@ async def barn_debt(db, barn_id: Optional[str], *, fresh_links: bool = False) ->
     urls = [url for url in (links.get(invoice.get("stripe_invoice_id")) or invoice.get("hosted_invoice_url")
                             for invoice in invoices) if url]
     # A fee billed on an invoice is owed on that invoice, once: it may be the ended plan's, already counted, or
-    # the live plan's renewal, which nothing above sees and which the barn needs a way to pay.
+    # the live plan's renewal, which nothing above sees and which the barn needs a way to pay. Only an invoice that
+    # is this account's own adds its link and what it still owes (``_fee_invoice_is_the_accounts``).
     seen = {invoice.get("stripe_invoice_id") for invoice in invoices}
-    for standing in standings:
+    for row, standing in zip(fee_rows, standings):
         invoice = standing["invoice"]
         if invoice and invoice.get("id") not in seen and (invoice.get("status") or "").lower() in _OWED_INVOICE_STATUSES:
+            if not await _fee_invoice_is_the_accounts(db, row, invoice, barn_id):
+                logger.warning("dunning: the fee of subscription %s is billed on an invoice that is not shown to "
+                               "account %s: its customer is not the plan's own, or another account holds it too",
+                               row.get("stripe_subscription_id"), barn_id)
+                continue
             seen.add(invoice.get("id"))
             balance += invoice.get("amount_remaining") or 0
             if invoice.get("hosted_invoice_url"):
