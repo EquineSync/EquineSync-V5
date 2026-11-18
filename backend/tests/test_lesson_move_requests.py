@@ -250,9 +250,11 @@ def test_a_lesson_changed_since_the_request_is_not_moved(client, db, opening, ch
     assert ok(decide(client, req, rid="mv-dec-2", decision="decline", reason="It changed."))["status"] == "declined"
 
 
-@pytest.mark.parametrize("passed,expect", [("lesson", "lesson_started"), ("new_time", "time_passed")])
+@pytest.mark.parametrize("passed,expect", [("lesson", "lesson_started"), ("new_time", "time_taken")])
 def test_no_move_is_approved_once_the_lesson_or_the_new_time_has_begun(client, db, opening, passed, expect):
-    """Independent review, 17 Nov: a past time skips the staff move's conflict checks (it reads as a correction)."""
+    """Independent review, 17 Nov: a past time skips the staff move's conflict checks (it reads as a correction).
+    A past time written onto the request is one the opening never offered on that date, so since the follow-up's
+    open-time re-read it's refused as no longer open; a time that passes for real is the clock test's case."""
     lesson(db)
     req = ok(ask_move(client, opening))
     gone = (datetime.now(timezone.utc) - timedelta(hours=1)).replace(microsecond=0).isoformat()
@@ -394,6 +396,184 @@ def test_a_time_that_passes_while_the_move_is_written_refuses_it(client, db, ope
     assert refused.status_code == 409 and code(refused) == expect, refused.text
     unchanged(db, before)
     assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
+
+
+# --- Screen-truth follow-up (lead's reviewer, 17 Nov): what the screens need to say true things -----------------------
+
+def test_a_move_request_says_how_long_the_lesson_is_now(client, db, opening):
+    """The new time takes the opening's length, so both screens can say when that changes it (60 → 45 here)."""
+    lesson(db)
+    req = ok(ask_move(client, opening))
+    assert (req["duration_min"], req["lesson_duration_min"]) == (45, 60)
+    assert ok(client.get("/api/lesson-booking-requests", headers=h("trainer_mv")))["requests"][0]["lesson_duration_min"] == 60
+
+
+def test_my_lessons_shows_a_waiting_move_on_its_lesson_and_only_while_it_waits(client, db, opening, monkeypatch):
+    lesson(db)
+    lesson(db, lid="l_other", start=at(DAY3, "17:00"))
+    req = ok(ask_move(client, opening))
+    rows = {r["id"]: r for r in ok(client.get("/api/my-lessons", headers=h()))["lessons"]}
+    assert rows["l_mv"]["move_waiting"] == {"request_id": req["id"], "start_time": at(DAY3), "trainer_name": req["trainer_name"]}
+    assert rows["l_other"]["move_waiting"] is None
+    ok(decide(client, req, decision="decline", reason="Not that week."))
+    assert {r["id"]: r for r in ok(client.get("/api/my-lessons", headers=h()))["lessons"]}["l_mv"]["move_waiting"] is None
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,lesson_notices,client_cancel")
+    assert all("move_waiting" not in r for r in ok(client.get("/api/my-lessons", headers=h()))["lessons"])
+
+
+@pytest.mark.parametrize("change,state", [(None, "scheduled"), ({"cancelled": True, "status": "cancelled"}, "cancelled"),
+                                          ({"completed": True}, "completed"), ({"start_time": "MOVED"}, "moved"),
+                                          # CodeRabbit, 17 Nov: approval refuses these as lesson_changed, so the lists say so
+                                          ({"rider_id": "r_b"}, "changed"), ({"trainer_id": "trainer_2"}, "changed"),
+                                          ({"substitute_rider_id": "r_b"}, "changed")])
+def test_a_waiting_move_says_whether_its_lesson_is_still_as_asked(client, db, opening, change, state):
+    """A waiting move's lesson can be cancelled, completed or moved by staff; both lists say so, so neither screen says
+    "it stays booked" of a lesson that doesn't, nor offers an approval that would be refused."""
+    lesson(db)
+    req = ok(ask_move(client, opening))
+    if change:
+        db.lessons.update_one({"id": "l_mv"}, {"$set": {k: (at(DAY3, "16:00") if v == "MOVED" else v) for k, v in change.items()}})
+    family = ok(client.get("/api/my-lessons/booking-requests", headers=h()))["requests"][0]
+    staff = ok(client.get("/api/lesson-booking-requests", headers=h("trainer_mv")))["requests"][0]
+    assert family["lesson_state"] == staff["lesson_state"] == state
+
+
+def test_the_lists_give_the_lessons_length_now_not_when_asked(client, db, opening):
+    """CodeRabbit, 17 Nov: a staff reschedule can change the length while a move waits; the screens say "it's N now"."""
+    lesson(db)
+    ok(ask_move(client, opening))
+    db.lessons.update_one({"id": "l_mv"}, {"$set": {"duration_min": 30}})
+    assert ok(client.get("/api/lesson-booking-requests", headers=h("trainer_mv")))["requests"][0]["lesson_duration_min"] == 30
+    # With no length on the lesson now, none is given: the length when asked isn't passed off as today's (CodeRabbit).
+    db.lessons.update_one({"id": "l_mv"}, {"$unset": {"duration_min": ""}})
+    assert ok(client.get("/api/lesson-booking-requests", headers=h("trainer_mv")))["requests"][0]["lesson_duration_min"] is None
+    # Nor for a lesson that's gone (soft-deleted), even with its length still on it (CodeRabbit, follow-up).
+    db.lessons.update_one({"id": "l_mv"}, {"$set": {"duration_min": 30, "deleted_at": "2026-11-17T00:00:00+00:00"}})
+    gone = ok(client.get("/api/lesson-booking-requests", headers=h("trainer_mv")))["requests"][0]
+    assert (gone["lesson_state"], gone["lesson_duration_min"]) == ("gone", None)
+
+
+def _after_the_checks(monkeypatch, write):
+    """Run `write` once, after approval's checks and before the move's transaction (lesson_leases.check_lesson is
+    called between them), as if another request committed in that gap."""
+    from core import lesson_leases
+    real, done = lesson_leases.check_lesson, {"once": False}
+
+    async def check_then_write(*args, **kwargs):
+        if not done["once"]:
+            done["once"] = True
+            write()
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(lesson_leases, "check_lesson", check_then_write)
+
+
+def test_a_hold_made_after_the_checks_still_refuses_the_move(client, db, opening, monkeypatch):
+    """CodeRabbit, 17 Nov: the opening's holders are read again inside the move's transaction."""
+    before = lesson(db)
+    req = ok(ask_move(client, opening))
+    _after_the_checks(monkeypatch, lambda: db.lesson_standing_commitments.insert_one({
+        "id": "lsc_late", "barn_id": BARN, "opening_id": opening["id"], "rider_id": "r_b", "version": 1, "status": "active",
+        "starts_on": DAY3.isoformat(), "ends_on": None}))
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and code(refused) == "time_taken", refused.text
+    unchanged(db, before)
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
+
+
+def test_a_hold_is_seen_however_many_later_commitments_the_opening_has(client, db, opening):
+    """CodeRabbit, 17 Nov: the holds read is capped at 100 rows, so it reads only commitments that have started by the
+    date; a hundred later ones (here, for the coming years) can't crowd out the one that holds it."""
+    before = lesson(db)
+    req = ok(ask_move(client, opening))
+    db.lesson_standing_commitments.insert_many([
+        {"id": f"lsc_later_{n}", "barn_id": BARN, "opening_id": opening["id"], "rider_id": "r_b", "version": 1, "status": "ended",
+         "starts_on": (DAY3 + timedelta(weeks=10 + n)).isoformat(), "ends_on": (DAY3 + timedelta(weeks=10 + n)).isoformat(),
+         "create_request_id": f"later-{n}"} for n in range(100)])
+    # Read in ends_on order (the commitments index), so the holder ends after all hundred later ones.
+    db.lesson_standing_commitments.insert_one({"id": "lsc_now", "barn_id": BARN, "opening_id": opening["id"], "rider_id": "r_b",
+                                               "version": 1, "status": "active", "starts_on": DAY3.isoformat(),
+                                               "ends_on": (DAY3 + timedelta(weeks=520)).isoformat(), "create_request_id": "now"})
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and code(refused) == "time_taken", refused.text
+    unchanged(db, before)
+
+
+def test_a_safety_stop_made_after_the_checks_still_refuses_the_move(client, db, opening, monkeypatch):
+    """CodeRabbit, 17 Nov: active safety stops are read again inside the move's transaction."""
+    before = lesson(db)
+    req = ok(ask_move(client, opening))
+    _after_the_checks(monkeypatch, lambda: db.safety_stops.insert_one(
+        {"id": "ss_late", "barn_id": BARN, "subject_id": "r_a", "status": "active", "reason": "x"}))
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and "Safety Stop" in refused.text, refused.text
+    unchanged(db, before)
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
+
+
+def test_cancelling_a_lesson_closes_its_waiting_move(client, db, opening):
+    """The family's cancel withdraws the move they asked for, with words saying why; approval would refuse it anyway."""
+    lesson(db)
+    req = ok(ask_move(client, opening))
+    ok(client.post("/api/my-lessons/l_mv/cancel", headers=h(), json={"request_id": "mv-cancel-1"}))
+    closed = db.lesson_booking_requests.find_one({"id": req["id"]})
+    assert (closed["status"], closed["decision_reason"]) == ("withdrawn", "The lesson was cancelled.")
+    assert closed["version"] == req["version"] + 1
+    assert ok(client.get("/api/lesson-booking-requests", headers=h("trainer_mv")))["requests"] == []  # nothing left to answer
+
+
+def test_a_failure_closing_the_move_never_fails_the_cancel_and_a_retry_closes_it(client, db, opening, monkeypatch):
+    """Independent review, 17 Nov: the cancel is live and already done by then, so a failure closing the move is logged,
+    not a 500 that skips the trainer's notice; a retry of the same cancel closes it."""
+    from core import lesson_move_requests as moves
+    lesson(db)
+    req = ok(ask_move(client, opening))
+    real = moves.close_waiting
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("database unavailable")
+    monkeypatch.setattr(moves, "close_waiting", broken)
+    done = ok(client.post("/api/my-lessons/l_mv/cancel", headers=h(), json={"request_id": "mv-cancel-1"}))
+    assert done["status"] == "cancelled"
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
+    monkeypatch.setattr(moves, "close_waiting", real)
+    ok(client.post("/api/my-lessons/l_mv/cancel", headers=h(), json={"request_id": "mv-cancel-1"}))  # the same request again
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "withdrawn"
+
+
+@pytest.mark.parametrize("subject", ["r_a", "h_mv"])
+def test_approval_refuses_a_move_when_the_rider_or_horse_has_a_safety_stop(client, db, opening, subject):
+    """Traced 17 Nov: the booking path checks safety stops and the staff move did not; a family's move now does."""
+    db.horses.insert_one({"id": "h_mv", "barn_id": BARN, "name": "Hal", "status": "active"})
+    before = lesson(db, horse_id="h_mv")
+    req = ok(ask_move(client, opening))
+    db.safety_stops.insert_one({"id": "ss_mv", "barn_id": BARN, "subject_id": subject, "status": "active", "reason": "x"})
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and "Safety Stop" in refused.text and "x" not in refused.json()["detail"].split()
+    unchanged(db, before)
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
+
+
+@pytest.mark.parametrize("record,flag", [("horse", {"safety_stop_active": True}), ("rider", {"suitability_status": "blocked"})])
+def test_approval_refuses_a_move_when_the_rider_or_horse_record_carries_a_stop(client, db, opening, record, flag):
+    """The booking path's check also reads the rider's and horse's own stop and suitability flags; a move's does too."""
+    db.horses.insert_one({"id": "h_mv", "barn_id": BARN, "name": "Hal", "status": "active"})
+    before = lesson(db, horse_id="h_mv")
+    req = ok(ask_move(client, opening))
+    (db.horses if record == "horse" else db.riders).update_one({"id": "h_mv" if record == "horse" else "r_a"}, {"$set": flag})
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and "Safety Stop" in refused.text, refused.text
+    unchanged(db, before)
+
+
+def test_approval_refuses_a_move_into_a_week_another_rider_now_holds(client, db, opening):
+    """Traced 17 Nov: a standing hold made after the ask wasn't read at approval."""
+    before = lesson(db)
+    req = ok(ask_move(client, opening))
+    ok(client.post(f"/api/lesson-openings/{opening['id']}/commitments", headers=h("trainer_mv"), json={
+        "request_id": "mv-commit-b", "rider_id": "r_b", "starts_on": DAY3.isoformat()}))
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and code(refused) == "time_taken", refused.text
+    unchanged(db, before)
 
 
 def test_a_staff_move_is_unchanged_by_the_request_hook(client, db):

@@ -23,7 +23,7 @@ since the request is not moved. Declining leaves the lesson as it was.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -47,6 +47,18 @@ def _refused(code: str, message: str) -> HTTPException:
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+async def _held_by_anyone(db, row: Dict[str, Any], session) -> bool:
+    """Whether a standing commitment holds the request's opening date, read in the given transaction."""
+    from core import lesson_openings as lo
+    day = row["date"]
+    # Only commitments started by the day (as _holds requires), so later ones can't fill the cap (CodeRabbit, 17 Nov).
+    found = await db[lo.COMMITMENTS].find(
+        {"barn_id": row["barn_id"], "opening_id": row.get("opening_id"), "starts_on": {"$lte": day},
+         "$or": [{"ends_on": None}, {"ends_on": {"$gte": day}}]},
+        {"_id": 0}, session=session).to_list(100)
+    return any(lo._holds(c, day) for c in found)
 
 
 async def _lesson_begins(db, row: Dict[str, Any]):
@@ -116,7 +128,66 @@ async def request_fields(db, user, rider: Dict[str, Any], body: Dict[str, Any], 
     # The stored start, which approval checks the lesson still has, and the same instant with the barn's offset for the
     # screens (a start stored with no offset is the barn's wall clock, as GET /my-lessons shows it).
     return {**opening_fields, "kind": KIND, "move_lesson_id": lesson["id"], "lesson_start_time": lesson.get("start_time"),
-            "moving_from": with_offset(lesson.get("start_time"), zone), "dedupe_key": f"{KIND}:{lesson['id']}"}
+            "moving_from": with_offset(lesson.get("start_time"), zone), "dedupe_key": f"{KIND}:{lesson['id']}",
+            # The new time takes the opening's length (duration_min); the screens say when that changes it.
+            "lesson_duration_min": lesson.get("duration_min")}
+
+
+def _lesson_state(lesson: Optional[Dict[str, Any]], row: Dict[str, Any]) -> str:
+    """Whether a waiting move's lesson is still as the family asked about it, so no screen says it stays booked when
+    it doesn't, or offers an approval that would be refused."""
+    if not lesson or lesson.get("deleted_at"):
+        return "gone"
+    if lesson.get("cancelled") or lesson.get("status") == "cancelled":
+        return "cancelled"
+    if lesson.get("completed"):
+        return "completed"
+    if lesson.get("start_time") != row.get("lesson_start_time"):
+        return "moved"
+    # Approval also refuses these (lesson_changed), so the lists say so too (CodeRabbit, 17 Nov).
+    if (lesson.get("rider_id") != row.get("rider_id")
+            or trainer_of(lesson) != row.get("trainer_user_id")
+            or lesson.get("substitute_rider_id") not in (None, "", lesson.get("rider_id"))):
+        return "changed"
+    return "scheduled"
+
+
+async def lesson_states(db, rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """For each waiting move among these requests (by request id), its lesson's state and length now: a staff reschedule
+    can change the length while a move waits (CodeRabbit, 17 Nov)."""
+    waiting = [r for r in rows if r.get("kind") == KIND and r.get("status") == "pending" and r.get("move_lesson_id")]
+    if not waiting:
+        return {}
+    ids = sorted({r["move_lesson_id"] for r in waiting})
+    lessons = {(l["barn_id"], l["id"]): l async for l in db.lessons.find(
+        {"id": {"$in": ids}}, {"_id": 0, "id": 1, "barn_id": 1, "start_time": 1, "cancelled": 1, "status": 1, "completed": 1,
+                                "deleted_at": 1, "rider_id": 1, "trainer_id": 1, "trainer_user_id": 1,
+                                "substitute_rider_id": 1, "duration_min": 1})}
+    out = {}
+    for r in waiting:
+        lesson = lessons.get((r["barn_id"], r["move_lesson_id"]))
+        # The length now, or none: the length when asked is never shown as today's, nor a gone lesson's (CodeRabbit, 17 Nov).
+        state = _lesson_state(lesson, r)
+        out[r["id"]] = {"lesson_state": state, "lesson_duration_min": None if state == "gone" else lesson.get("duration_min")}
+    return out
+
+
+async def waiting_for(db, barn_id: str, lesson_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """The move waiting on each of these lessons, if any: shown on its row in My lessons instead of "Ask to move it"."""
+    if not lesson_ids:
+        return {}
+    rows = await db.lesson_booking_requests.find(
+        {"barn_id": barn_id, "kind": KIND, "status": "pending", "move_lesson_id": {"$in": lesson_ids}}, {"_id": 0}).to_list(500)
+    return {r["move_lesson_id"]: {"request_id": r["id"], "start_time": r.get("start_time"), "trainer_name": r.get("trainer_name")}
+            for r in rows}
+
+
+async def close_waiting(db, barn_id: str, lesson_id: str, reason: str) -> None:
+    """Withdraw a move still waiting on a lesson that has just been cancelled: there's nothing left to move."""
+    from core.training_events import _now as now_text
+    await db.lesson_booking_requests.update_many(
+        {"barn_id": barn_id, "kind": KIND, "status": "pending", "move_lesson_id": lesson_id},
+        {"$set": {"status": "withdrawn", "decision_reason": reason, "decided_at": now_text()}, "$inc": {"version": 1}})
 
 
 async def approve(db, user, row: Dict[str, Any], body: Dict[str, Any], request_id: str, body_hash: str, *,
@@ -127,6 +198,15 @@ async def approve(db, user, row: Dict[str, Any], body: Dict[str, Any], request_i
         raise _refused("moves_unavailable", "Moving a lesson on request is turned off. Decline it with a reason.")
     if body.get("lesson"):
         raise HTTPException(422, "Approving a move keeps the lesson as it is: send no lesson details.")
+    # The open time is read again (traced 17 Nov): a day off takes it, and the opening may have been archived or changed
+    # so it no longer runs then. Another rider's standing hold is read inside the move's transaction (settle below), the
+    # one check of holds, where a hold made at any point before the write is seen.
+    from core import lesson_openings as lo
+    opening = await db[lo.OPENINGS].find_one({"barn_id": row["barn_id"], "id": row.get("opening_id")}, {"_id": 0})
+    at = await lo.occurrence(db, opening, row["date"]) if opening and opening.get("status") == "active" else None
+    if (not at or not at["runs"] or at["blackout"]
+            or at["start"] != datetime.fromisoformat(row["start_time"])):  # the opening's time changed since the ask
+        raise _refused("time_taken", "That time is no longer open. Decline the request with a reason.")
     writer = getattr(operations_router, ATTRIBUTE, None) if operations_router is not None else None
     if writer is None:  # fail closed: never a move that skipped the lesson checks
         raise HTTPException(503, "Moving lessons is unavailable. Try again shortly.")
@@ -138,6 +218,10 @@ async def approve(db, user, row: Dict[str, Any], body: Dict[str, Any], request_i
         # skips its conflict checks (independent review, 17 Nov); refusing here aborts the move, so a start that passes
         # at any point before the write leaves the lesson unmoved (CodeRabbit, 17 Nov). The request's start carries
         # its offset.
+        # The opening's holders again, in the transaction (CodeRabbit, 17 Nov): a hold committed after the re-read above is
+        # seen here. A commitment's write bumps the trainer's fence, as this move does, so the two can't both commit.
+        if await _held_by_anyone(db, row, session):
+            raise _refused("time_taken", "That time is no longer open. Decline the request with a reason.")
         # The lookup first, then the clock, so nothing is awaited between reading the time and both comparisons
         # (CodeRabbit, 17 Nov: a start could pass during the lookup).
         begins = await _lesson_begins(db, row)

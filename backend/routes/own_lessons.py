@@ -29,6 +29,9 @@ def build_router(*, db, get_current_user):
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Vary'] = 'Authorization, X-Active-Barn'
         view = await workspace(db, user)
+        if lesson_move_requests.available():  # FF-15-R008 A2a: a waiting move shows on its lesson, not "Ask to move it"
+            waiting = await lesson_move_requests.waiting_for(db, resolve_barn_id(user), [row['id'] for row in view['lessons']])
+            view['lessons'] = [{**row, 'move_waiting': waiting.get(row['id'])} for row in view['lessons']]
         zone = await barn_clock.barn_zone(db, resolve_barn_id(user))  # a lesson happens at the barn: its time reads on the barn's clock
         return {**view, 'barn_timezone': getattr(zone, 'key', None),
                 'lesson_requests_available': await _may_ask(db, user, view['riders']),
