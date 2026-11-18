@@ -436,6 +436,7 @@ jobs:
           python scripts/brand_logo_contrast.py file --manifest docs/brand/kit/contrast.json
           python scripts/brand_logo_contrast.py file --manifest docs/brand/marketing/contrast.json
           python scripts/brand_logo_contrast.py file --manifest docs/brand/marketing/tier2/contrast.json
+          python scripts/brand_logo_contrast.py file --manifest docs/brand/marketing/animation/contrast.json
 
       - name: Verify rendered logo naming and capitalization
         run: CI=true npm test -- --watchAll=false --ci --runInBand --runTestsByPath src/components/Logo.test.jsx
