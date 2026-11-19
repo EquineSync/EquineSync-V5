@@ -17,6 +17,8 @@ export const RECORD_FLAGS_NOTE = "Set on the record itself, not raised as a stop
 export const RECORD_FLAGS_SUPPORT = "EquineSync support";
 export const RECORD_FLAGS_SUPPORT_TAIL = "can clear one.";
 export const RECORD_FLAGS_TRUNCATED = "Only the first 200 horses and the first 200 riders are shown.";
+// When the read fails, the card never says "No active safety stops" (CodeRabbit on #1576).
+export const RECORD_FLAGS_FAILED = "Horses and riders marked as stopped on their own record couldn't be loaded.";
 
 export function recordFlagLines(reasons) {
   return (Array.isArray(reasons) ? reasons : []).map((code) => WORDS[code]).filter(Boolean);

@@ -18,12 +18,14 @@ import Lessons from "./Lessons";
 const lesson = { id: "l1", rider_id: "r1", rider_name: "Riley", horse_id: "h1", horse_name: "Comet", start_time: "2026-10-01T10:00:00", status: "scheduled" };
 const stop = { id: "s1", subject_type: "horse", subject_id: "h1", subject_name: "Comet", reason: "Bolted twice", raised_at: "2026-10-01", raised_by_name: "Tess" };
 
-function mockLoads({ stops = [], recordFlags = { flags: [], truncated: false } } = {}) {
+function mockLoads({ stops = [], recordFlags = { flags: [], truncated: false }, recordFlagsStatus = null, lessons = [lesson] } = {}) {
   api.get.mockImplementation((url) => {
     if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"reviewed"}});
-    if (url === "/lessons") return Promise.resolve({ data: [lesson] });
+    if (url === "/lessons") return Promise.resolve({ data: lessons });
     if (url === "/safety-stops") return Promise.resolve({ data: stops });
-    if (url === "/safety-stops/record-flags") return Promise.resolve({ data: recordFlags });
+    if (url === "/safety-stops/record-flags") {
+      return recordFlagsStatus ? Promise.reject({ response: { status: recordFlagsStatus } }) : Promise.resolve({ data: recordFlags });
+    }
     if (url === "/riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley", minor_status: "adult" }] });
     if (url === "/horses") return Promise.resolve({ data: [{ id: "h1", name: "Comet" }] });
     return Promise.resolve({ data: [] });
@@ -109,4 +111,42 @@ test("an unreadable record elsewhere badges nothing, and with no stops and no ma
   render(<MemoryRouter><Lessons /></MemoryRouter>);
   expect(await screen.findByTestId("safety-stops-empty")).toHaveTextContent("No active safety stops.");
   expect(screen.queryByTestId("safety-stop-record-flags")).not.toBeInTheDocument();
+});
+
+// CodeRabbit on #1576: a failed read is never shown as "none"; a refusal (outside the barn lead) shows nothing.
+test("a failed read of the record marks says so, offers a retry, and never says there are no stops", async () => {
+  useAuth.mockReturnValue({ user: { role: "trainer" } });
+  mockLoads({ recordFlagsStatus: 500 });
+  render(<MemoryRouter><Lessons /></MemoryRouter>);
+  expect(await screen.findByTestId("safety-stop-record-flags-failed")).toHaveTextContent(
+    "Horses and riders marked as stopped on their own record couldn't be loaded.");
+  expect(screen.queryByTestId("safety-stops-empty")).not.toBeInTheDocument();
+  mockLoads({ recordFlags: { flags: [{ subject_type: "horse", subject_id: "h1", subject_name: "Comet", reasons: ["marked_stopped"] }] } });
+  await userEvent.click(screen.getByTestId("safety-stop-record-flags-retry"));
+  expect(await screen.findByTestId("safety-stop-record-h1")).toBeInTheDocument();
+  expect(screen.queryByTestId("safety-stop-record-flags-failed")).not.toBeInTheDocument();
+});
+
+test("a refused read (403) shows no failure and no marks", async () => {
+  useAuth.mockReturnValue({ user: { role: "trainer" } });
+  mockLoads({ recordFlagsStatus: 403 });
+  render(<MemoryRouter><Lessons /></MemoryRouter>);
+  expect(await screen.findByTestId("safety-stops-empty")).toBeInTheDocument();
+  expect(screen.queryByTestId("safety-stop-record-flags-failed")).not.toBeInTheDocument();
+});
+
+test("the badge reads the lesson's substitute horse, not the one it replaced", async () => {
+  useAuth.mockReturnValue({ user: { role: "trainer" } });
+  const substituted = { ...lesson, substitute_horse_id: "h2" };
+  mockLoads({ lessons: [substituted], recordFlags: { flags: [
+    { subject_type: "horse", subject_id: "h1", subject_name: "Comet", reasons: ["marked_stopped"] }] } });
+  const { unmount } = render(<MemoryRouter><Lessons /></MemoryRouter>);
+  await screen.findByTestId("safety-stop-record-h1");
+  expect(screen.queryByTestId("lesson-safety-stop-badge-l1")).not.toBeInTheDocument();  // h1 no longer rides it
+  unmount();
+  mockLoads({ lessons: [substituted], recordFlags: { flags: [
+    { subject_type: "horse", subject_id: "h2", subject_name: "Dash", reasons: ["marked_stopped"] }] } });
+  render(<MemoryRouter><Lessons /></MemoryRouter>);
+  await screen.findByTestId("safety-stop-record-h2");
+  expect(screen.getByTestId("lesson-safety-stop-badge-l1")).toBeInTheDocument();
 });

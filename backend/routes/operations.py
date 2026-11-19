@@ -1273,11 +1273,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         No screen sets these (imports and older rows do), and a staff move's "Check the stop" warning points here.
         For the same people as the stops list; reason codes only, at most RECORD_FLAGS_MAX of each kind."""
         barn_scope.require_barn_lead(user)
+        # A query's $type also matches an array's elements, so an array ([false], ["suitable"]) slips past the "not a
+        # bool / string" clauses; the booking check refuses one as unreadable, so arrays are matched as such (CodeRabbit).
         marked = {"$or": [
             {"safety_stop_active": True},
             {"safety_stop_active": {"$exists": True, "$not": {"$type": ["bool", "null"]}}},
+            {"safety_stop_active": {"$type": "array"}},
             {"suitability_status": {"$regex": r"^\s*(blocked|not_suitable|safety_stop)\s*$", "$options": "i"}},
-            {"suitability_status": {"$exists": True, "$not": {"$type": ["string", "null"]}}}]}
+            {"suitability_status": {"$exists": True, "$not": {"$type": ["string", "null"]}}},
+            {"suitability_status": {"$type": "array"}}]}
         fields = {"_id": 0, "id": 1, "name": 1, "full_name": 1, "safety_stop_active": 1, "suitability_status": 1}
         horses = await db.horses.find(horse_read_filter(user, marked), fields).sort(
             [("name", 1), ("id", 1)]).to_list(RECORD_FLAGS_MAX + 1)

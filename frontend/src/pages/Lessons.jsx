@@ -12,8 +12,8 @@ import LessonActuals from "../components/LessonActuals";
 import LessonImpactReview from "../components/LessonImpactReview";
 import { useLessonReviewScreens } from "../lib/lessonReview";
 import { stopWarningText } from "../lib/lessonStopWarning";
-import { RECORD_FLAGS_NOTE, RECORD_FLAGS_SUPPORT, RECORD_FLAGS_SUPPORT_TAIL, RECORD_FLAGS_TRUNCATED, recordFlagLines,
-  stoppedByRecord } from "../lib/recordStopFlags";
+import { RECORD_FLAGS_FAILED, RECORD_FLAGS_NOTE, RECORD_FLAGS_SUPPORT, RECORD_FLAGS_SUPPORT_TAIL, RECORD_FLAGS_TRUNCATED,
+  recordFlagLines, stoppedByRecord } from "../lib/recordStopFlags";
 import TrainerPackagesPanel from "../components/TrainerPackagesPanel";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
@@ -88,8 +88,9 @@ function LessonsWorkspace() {
     try{const r=await api.get("/safety-stops",requestConfig);if(current()&&generation===stopGeneration.current)setStops(r.data || []);}
     catch{if(current()&&generation===stopGeneration.current)setStops([]);}
     // Lead 19 Nov 2026: a horse's or rider's own record that stops a booking shows with the stops.
+    // A read that fails is never shown as "none" (CodeRabbit on #1576); a refusal (403, outside the barn lead) shows nothing.
     try{const r=await api.get("/safety-stops/record-flags",requestConfig);if(current()&&generation===stopGeneration.current)setRecordFlags(r.data || { flags: [] });}
-    catch{if(current()&&generation===stopGeneration.current)setRecordFlags({ flags: [] });}
+    catch(error){if(current()&&generation===stopGeneration.current)setRecordFlags({ flags: [], error: error?.response?.status !== 403 });}
   },[capture,requestConfig]);
   useEffect(()=>{
     load();loadStops();const current=capture();
@@ -233,7 +234,9 @@ function LessonsWorkspace() {
           ) : (
             lessons.map((l) => {
               const inactive = l.cancelled || l.status === "cancelled";
-              const underStop = l.safety_stop || stoppedSubjects.has(l.horse_id) || stoppedSubjects.has(l.rider_id);
+              // The horse and rider the lesson now has, as a booking's stop check reads them (CodeRabbit on #1576).
+              const underStop = l.safety_stop || stoppedSubjects.has(l.substitute_horse_id || l.horse_id)
+                || stoppedSubjects.has(l.substitute_rider_id || l.rider_id);
               return (
               <div key={l.id} data-testid={`lesson-${l.id}`} className="py-3 hairline flex flex-wrap items-start gap-x-4 gap-y-2">
                 <div className="font-display text-xl text-equine-navy w-28 shrink-0">{fmtDate(l.start_time)} · {fmtTime(l.start_time)}</div>
@@ -319,7 +322,7 @@ function LessonsWorkspace() {
         </Card>
 
         <div className="space-y-6">
-        <SafetyStopsCard stops={stops} recordFlags={recordFlags} canLift={canLiftStop} onLifted={() => { loadStops(); load(); }} />
+        <SafetyStopsCard stops={stops} recordFlags={recordFlags} onRetry={loadStops} canLift={canLiftStop} onLifted={() => { loadStops(); load(); }} />
         <Card>
           <h2 className="font-display text-2xl mb-4">Riders</h2>
           {riders.length === 0 ? (
@@ -530,8 +533,9 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
 };
 
 // G1 A16 (V5F-073): the barn's active safety stops, with a manager-only lift.
-const SafetyStopsCard = ({ stops, recordFlags = { flags: [] }, canLift, onLifted }) => {
+const SafetyStopsCard = ({ stops, recordFlags = { flags: [] }, onRetry, canLift, onLifted }) => {
   const flags = Array.isArray(recordFlags?.flags) ? recordFlags.flags : [];
+  const flagsFailed = Boolean(recordFlags?.error);
   const [lifting, setLifting] = useState(null);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -561,8 +565,14 @@ const SafetyStopsCard = ({ stops, recordFlags = { flags: [] }, canLift, onLifted
       {canLift && <FinanceRecovery editor={editor} />}
       <h2 className="font-display text-2xl mb-1 flex items-center gap-2"><ShieldAlert className="w-5 h-5 text-equine-clay" /> Safety stops</h2>
       <div className="text-[12.5px] text-equine-inkMuted mb-3">A stopped horse or rider cannot be scheduled until a manager lifts the stop.</div>
-      {stops.length === 0 && flags.length === 0 && (
+      {stops.length === 0 && flags.length === 0 && !flagsFailed && (
         <div className="text-[13px] text-equine-inkMuted py-2" data-testid="safety-stops-empty">No active safety stops.</div>
+      )}
+      {flagsFailed && (
+        <div className="text-[13px] text-equine-inkMuted py-2" data-testid="safety-stop-record-flags-failed">
+          {RECORD_FLAGS_FAILED}{" "}
+          <button type="button" onClick={() => onRetry && onRetry()} className="underline underline-offset-4" data-testid="safety-stop-record-flags-retry">Try again</button>
+        </div>
       )}
       {stops.map((st) => (
         <div key={st.id} className="py-3 hairline" data-testid={`safety-stop-${st.id}`}>

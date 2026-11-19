@@ -34,6 +34,9 @@ def db(isolated_app_database):
         {"id": "h_bad", "barn_id": BARN, "name": "Cinder", "safety_stop_active": "yes"},
         {"id": "h_both", "barn_id": BARN, "name": "Dune", "safety_stop_active": True, "suitability_status": "blocked"},
         {"id": "h_fine", "barn_id": BARN, "name": "Ember", "safety_stop_active": False, "suitability_status": "suitable"},
+        # Arrays, whose elements a query's $type would otherwise match (CodeRabbit on #1576): unreadable to a booking.
+        {"id": "h_list_flag", "barn_id": BARN, "name": "Echo", "safety_stop_active": [False]},
+        {"id": "h_list_suit", "barn_id": BARN, "name": "Elm", "suitability_status": ["suitable"]},
         {"id": "h_row_only", "barn_id": BARN, "name": "Flint"},
         {"id": "h_elsewhere", "barn_id": "barn_other", "name": "Gale", "safety_stop_active": True}])
     d.riders.insert_many([
@@ -56,6 +59,8 @@ EXPECTED = [
     {"subject_type": "horse", "subject_id": "h_bad", "subject_name": "Cinder", "reasons": ["status_unreadable"]},
     {"subject_type": "horse", "subject_id": "h_both", "subject_name": "Dune",
      "reasons": ["marked_stopped", "suitability_blocked"]},
+    {"subject_type": "horse", "subject_id": "h_list_flag", "subject_name": "Echo", "reasons": ["status_unreadable"]},
+    {"subject_type": "horse", "subject_id": "h_list_suit", "subject_name": "Elm", "reasons": ["status_unreadable"]},
     {"subject_type": "rider", "subject_id": "r_stop", "subject_name": "Ada", "reasons": ["suitability_safety_stop"]},
     {"subject_type": "rider", "subject_id": "r_bad", "subject_name": "Bea", "reasons": ["status_unreadable"]},
     {"subject_type": "rider", "subject_id": "r_badboth", "subject_name": "Bo", "reasons": ["status_unreadable"]},  # once
@@ -80,7 +85,7 @@ def test_clean_records_stop_rows_another_barn_and_removed_riders_are_not_listed(
 
 def test_each_listed_mark_is_one_a_booking_refuses(client, db):
     # The rule is the booking's own (_enforce_safety_stop): a lesson for a listed horse or rider can't be booked.
-    for horse in ("h_flag", "h_suit", "h_bad", "h_both"):
+    for horse in ("h_flag", "h_suit", "h_bad", "h_both", "h_list_flag", "h_list_suit"):
         booked = client.post("/api/lessons", headers={**h(), "Content-Type": "application/json"}, json={
             "rider_id": "r_fine", "horse_id": horse, "trainer_id": "trainer_rf",
             "start_time": "2099-01-05T10:00:00+00:00", "duration_min": 45})
@@ -96,5 +101,5 @@ def test_a_long_list_is_capped_and_says_so(client, db):
                            for n in range(200)])
     body = client.get("/api/safety-stops/record-flags", headers=h()).json()
     assert body["truncated"] is True
-    assert len([row for row in body["flags"] if row["subject_type"] == "horse"]) == 200
+    assert len([row for row in body["flags"] if row["subject_type"] == "horse"]) == 200  # of 206 marked horses
     assert "Synthetic stop row" not in str(body)
