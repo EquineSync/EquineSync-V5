@@ -255,6 +255,20 @@ def test_training_substituted_to_this_trainer_or_horse_is_already_here(client, d
     assert db.training.count_documents({}) == 2
 
 
+def test_training_handed_over_from_this_trainer_can_be_logged_again_for_them(client, db):
+    # Founder FQ-C2 C2-4 "allow it" (18 Nov 2026): a session trainer_cal logged and then handed to trainer_two is
+    # trainer_two's now, so trainer_cal's import may log the horse again that day for trainer_cal.
+    stamp = past_stamp(3)
+    day = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").date().isoformat()
+    db.training.insert_one({"id": "t_handed", "barn_id": BARN, "horse_id": "h_apple", "trainer_id": "trainer_cal",
+                            "substitute_trainer_id": "trainer_two", "date": day})
+    text = cal(ev("p1", "Schooling Apple", stamp))
+    key = key_of(client, text)
+    assert rows(client, text)[0]["status"] == "ready"
+    assert ok_commit(client, text, [{"key": key}])[key]["status"] == "created"
+    assert db.training.count_documents({"horse_id": "h_apple", "date": day}) == 2
+
+
 def test_two_commits_of_one_session_under_different_ids_log_it_once(client, db):
     # The second of two simultaneous commits (two exports of one calendar, different event IDs) meets, inside its own
     # transaction, the first one's entry for the same horse and day: refused, not doubled.
