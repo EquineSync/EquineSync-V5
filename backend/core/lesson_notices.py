@@ -222,11 +222,10 @@ async def _audience(db, lesson: Dict[str, Any], op: str, ref: str, by: Optional[
 
 async def booked_audience(db, lesson: Dict[str, Any], by: Optional[str]):
     """Who a "booked" notice for ``lesson`` would go to as things stand now, by the rule ``deliver`` uses (_audience):
-    ({user: (role, reason or None)}, {guardian: case id}, rider name). A calendar import tells each person once per
-    run instead (founder FQ-C2 C2-1, core/calendar_import.py). Who could not be read is already withheld here, with a
-    reason (rider_assessments.guardian_audience fails closed)."""
-    audience, cases, _uncertain, name = await _audience(db, lesson, "booked", str(lesson.get("id") or ""), by)
-    return audience, cases, name
+    ({user: (role, reason or None)}, {guardian: case id}, uncertain, rider name). A calendar import tells each person
+    once per run instead (founder FQ-C2 C2-1, core/calendar_import.py). ``uncertain``: who is withheld could not be
+    read, so every guardian is withheld for now; ``deliver`` keeps such a notice owed, and so must its caller."""
+    return await _audience(db, lesson, "booked", str(lesson.get("id") or ""), by)
 
 
 async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:

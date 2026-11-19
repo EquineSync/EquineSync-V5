@@ -390,13 +390,13 @@ def test_an_import_sends_one_summary_per_person_not_a_notice_per_lesson(client, 
     assert told["bea_user"]["summary"].startswith("1 lesson was booked for you from your trainer's calendar.")
     assert "Bea" not in told["ada_user"]["summary"] and "Ada" not in told["bea_user"]["summary"]
     assert (told["trainer_cal"]["link"], told["ada_user"]["link"]) == ("/lessons", "/my-lessons")
-    assert response.json()["notices"] == {"sent": 3, "skipped": 0, "failed": 0}
+    assert response.json()["notices"] == {"sent": 3, "skipped": 0, "failed": 0, "requeued": 0}
     row = db.audit_log.find_one({"action": "calendar_import.committed"}, {"_id": 0})
-    assert row["metadata"]["notices"] == {"sent": 3, "skipped": 0, "failed": 0}
+    assert row["metadata"]["notices"] == {"sent": 3, "skipped": 0, "failed": 0, "requeued": 0}
     assert "Lovelace" not in str(row)
     # A re-run books nothing, so tells no one again.
     assert commit(client, text, [{"key": k} for k in keys], user="manager_cal",
-                  trainer_user_id="trainer_cal").json()["notices"] == {"sent": 0, "skipped": 0, "failed": 0}
+                  trainer_user_id="trainer_cal").json()["notices"] == {"sent": 0, "skipped": 0, "failed": 0, "requeued": 0}
     assert db.notifications.count_documents({}) == 3
 
 
@@ -410,7 +410,7 @@ def test_the_summary_skips_whoever_a_lesson_notice_would(client, db, monkeypatch
     response = commit(client, text, [{"key": r["key"]} for r in rows(client, text)])
     assert response.status_code == 200, response.text
     assert sorted(n["user_id"] for n in db.notifications.find({})) == ["ada_user"]
-    assert response.json()["notices"] == {"sent": 1, "skipped": 2, "failed": 0}
+    assert response.json()["notices"] == {"sent": 1, "skipped": 2, "failed": 0, "requeued": 0}
 
 
 def test_with_lesson_notices_off_an_import_tells_no_one(client, db):
@@ -436,7 +436,7 @@ def test_a_summary_that_fails_to_write_never_fails_the_import(client, db, monkey
                       trainer_user_id="trainer_cal")
     assert response.status_code == 200, response.text
     assert db.lessons.count_documents({}) == 3
-    assert response.json()["notices"] == {"sent": 0, "skipped": 0, "failed": 3}
+    assert response.json()["notices"] == {"sent": 0, "skipped": 0, "failed": 3, "requeued": 0}
 
 
 def test_an_imported_event_stays_already_here_whoever_is_picked(client, db):
@@ -532,3 +532,161 @@ def test_a_guardian_is_told_of_their_riders_lessons_by_name_and_no_one_else_is(c
     assert told["guardian_cal"] == "1 lesson was booked for Tia Young from the trainer's calendar."
     assert told["tia_user"] == "1 lesson was booked for you from your trainer's calendar."
     assert "Tia" not in told["ada_user"] and "Ada" not in told["guardian_cal"]
+
+
+# ---------------------------------------------------------------- review round 1 (family lead, 19 Nov 2026)
+
+def _minor(db, rider_id, profile, login, name, guardian="guardian_cal"):
+    """A 13 to 17 rider with their own login, a guardian with a standing link, and lesson consent."""
+    from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
+    for uid, role, status in ((login, "rider", "minor_13_to_17"), (guardian, "parent", "adult")):
+        if not db.users.find_one({"id": uid}):
+            db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role,
+                                 "barn_id": BARN, "email_verified": True, "account_status": "active",
+                                 "role_status": "active", "minor_status": status})
+    db.student_profiles.insert_one({"id": profile, "barn_id": BARN, "minor_status": "minor_13_to_17",
+                                    "linked_user_id": login})
+    db.riders.insert_one({"id": rider_id, "barn_id": BARN, "full_name": name, "student_profile_id": profile,
+                          "minor_status": "minor_13_to_17"})
+    db.guardian_links.insert_one({"id": f"gl_{profile}", "barn_id": BARN, "guardian_user_id": guardian,
+                                  "student_profile_id": profile, "status": "active", "consent_status": "granted",
+                                  "authority_scopes": ["LESSON_PARTICIPATION"]})
+    db.guardian_workflow_consents.insert_one({
+        "id": f"consent_{profile}", "barn_id": BARN, "student_profile_id": profile, "guardian_user_id": guardian,
+        "workflow": WORKFLOW_LESSON_READY, "scope_reference": student_workflow_scope(profile, WORKFLOW_LESSON_READY),
+        "policy_version": "lesson-ready-v1", "status": "granted", "version": 1})
+
+
+def _notices_on(monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs,calendar_import,lesson_notices")
+
+
+def _owed(db, lesson_id):
+    return [(o["op"], o["ref"], o["by"]) for o in db.lessons.find_one({"id": lesson_id}).get("notice_outbox") or []]
+
+
+def test_only_this_lessons_booked_entry_is_dropped(client, db, monkeypatch):
+    # Anything else a new lesson owes stays owed: another op, or a booked entry for another ref.
+    _notices_on(monkeypatch)
+    import core.lesson_notices as notices
+    import core.quick_add_commands as quick
+    real_insert = quick.insert_record
+
+    async def with_more_owed(database, collection, doc, **kwargs):
+        if collection == "lessons":
+            doc = {**doc, "notice_outbox": [*doc.get("notice_outbox", []),
+                                            notices.entry("cancelled", doc["id"], "x"), notices.entry("booked", "other", "x")]}
+        return await real_insert(database, collection, doc, **kwargs)
+
+    async def no_delivery(*args, **kwargs):
+        return {}
+    monkeypatch.setattr(quick, "insert_record", with_more_owed)
+    monkeypatch.setattr(notices, "deliver_safely", no_delivery)
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA))
+    key = key_of(client, text)
+    lesson_id = ok_commit(client, text, [{"key": key}])[key]["id"]
+    assert _owed(db, lesson_id) == [("cancelled", lesson_id, "x"), ("booked", "other", "x")]
+
+
+def test_a_guardian_of_two_riders_gets_one_notice_naming_both(client, db, monkeypatch):
+    _notices_on(monkeypatch)
+    _minor(db, "r_tia", "s_tia", "tia_user", "Tia Young")
+    _minor(db, "r_sam", "s_sam", "sam_user", "Sam Young")
+    text = cal(ev("u1", "Lesson Tia Young", LESSON_ADA), ev("u2", "Lesson Sam Young", "20990106T160000"),
+               ev("u3", "Lesson Sam Young", "20990107T160000"))
+    response = commit(client, text, [{"key": r["key"]} for r in rows(client, text)])
+    assert {r["status"] for r in response.json()["results"]} == {"created"}, response.text
+    mine = list(db.notifications.find({"user_id": "guardian_cal"}, {"_id": 0}))
+    assert len(mine) == 1
+    assert mine[0]["summary"] == ("2 lessons were booked for Sam Young from the trainer's calendar. "
+                                  "1 lesson was booked for Tia Young from the trainer's calendar.")
+
+
+def test_a_case_guardian_gets_a_case_row_with_counts_only(client, db, monkeypatch):
+    # HLF-115/C48: a guardian an open protected report names is never told; the case gets a row with counts only, and
+    # the 13 to 17 rider, with no guardian told, gets no copy alone (canon §27).
+    _notices_on(monkeypatch)
+    _minor(db, "r_tia", "s_tia", "tia_user", "Tia Young")
+    db.safeguarding_reports.insert_one({"id": "sg_cal", "barn_id": BARN, "student_profile_id": "s_tia", "status": "open",
+                                        "guardian_notice_exception": True, "about_user_id": "guardian_cal"})
+    text = cal(ev("u1", "Lesson Tia Young", LESSON_ADA), ev("u2", "Lesson Tia Young", "20990106T160000"))
+    response = commit(client, text, [{"key": r["key"]} for r in rows(client, text)])
+    assert {r["status"] for r in response.json()["results"]} == {"created"}, response.text
+    assert db.notifications.count_documents({}) == 0
+    case = list(db.audit_log.find({"action": "safeguarding.guardian_notice_held"}, {"_id": 0}))
+    assert [(c["resource_id"], c["metadata"]) for c in case] == [("sg_cal", {"held": 2})]
+    assert db.audit_log.count_documents({"action": "lesson.guardian_notice_skipped"}) == 0
+    assert all(not row.get("notice_outbox") for row in db.lessons.find({}))   # decided, not uncertain: nothing owed
+
+
+def test_an_uncertain_audience_leaves_that_lessons_notice_owed(client, db, monkeypatch):
+    # Who is withheld can't be read (a safeguarding read failed): that lesson's "booked" notice is owed again, for the
+    # notice retry to deliver, and no skip is recorded for it. Ada's summary still goes.
+    _notices_on(monkeypatch)
+    _rider_logins(db)
+    _minor(db, "r_tia", "s_tia", "tia_user", "Tia Young")
+    import core.safeguarding as safeguarding
+
+    async def unreadable(*args, **kwargs):
+        raise RuntimeError("safeguarding read failed")
+    monkeypatch.setattr(safeguarding, "notice_cases", unreadable)
+    text = cal(ev("u1", "Lesson Tia Young", LESSON_ADA), ev("u2", "Lesson Ada Lovelace", "20990106T160000"))
+    got = {r["uid"]: r["key"] for r in rows(client, text)}
+    response = commit(client, text, [{"key": k} for k in got.values()])
+    results = {r["key"]: r for r in response.json()["results"]}
+    tia_lesson, ada_lesson = results[got["u1"]]["id"], results[got["u2"]]["id"]
+    assert _owed(db, tia_lesson) == [("booked", tia_lesson, "trainer_cal")]
+    assert _owed(db, ada_lesson) == []
+    assert sorted(n["user_id"] for n in db.notifications.find({})) == ["ada_user"]
+    assert db.audit_log.count_documents({"action": {"$in": ["lesson.guardian_notice_skipped",
+                                                             "safeguarding.guardian_notice_held"]}}) == 0
+    assert response.json()["notices"] == {"sent": 1, "skipped": 1, "failed": 0, "requeued": 1}   # skipped: the importer
+
+
+def test_an_audience_read_that_fails_leaves_every_notice_owed_and_says_so(client, db, monkeypatch):
+    _notices_on(monkeypatch)
+    _rider_logins(db)
+    import core.lesson_notices as notices
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("audience read failed")
+    monkeypatch.setattr(notices, "booked_audience", broken)
+    text = cal(*THREE_LESSONS)
+    response = commit(client, text, [{"key": r["key"]} for r in rows(client, text)], user="manager_cal",
+                      trainer_user_id="trainer_cal")
+    assert response.status_code == 200, response.text
+    for row in db.lessons.find({}):
+        assert _owed(db, row["id"]) == [("booked", row["id"], "manager_cal")]
+    assert db.notifications.count_documents({}) == 0
+    assert response.json()["notices"] == {"sent": 0, "skipped": 0, "failed": 0, "requeued": 3}
+    assert db.audit_log.find_one({"action": "calendar_import.committed"})["metadata"]["notices"]["requeued"] == 3
+
+
+def test_a_trainer_teaching_at_another_barn_then_is_still_refused(client, db):
+    # A group lesson is lessons at this barn (founder FQ-C2 C2-2). The trainer teaching elsewhere at that time
+    # (core/trainer_elsewhere) is no group lesson: still trainer_busy, naming nothing of the other barn.
+    db.barns.insert_one({"id": "barn_away", "name": "Away Barn", "status": "active", "timezone": "America/Chicago"})
+    db.account_memberships.insert_one({"id": "m_away", "user_id": "trainer_cal", "barn_id": "barn_away",
+                                       "account_id": "barn_away", "account_type": "facility",
+                                       "membership_status": "active", "source": "invite", "role": "trainer"})
+    db.lessons.insert_one({"id": "l_away", "barn_id": "barn_away", "trainer_id": "trainer_cal", "rider_id": "r_far",
+                           "rider_name": "Far Away Rider", "start_time": "2099-01-05T22:00:00+00:00",
+                           "duration_min": 60, "status": "scheduled"})
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA))
+    key = key_of(client, text)
+    result = ok_commit(client, text, [{"key": key}])[key]
+    assert result["status"] == "refused" and result["detail"]["code"] == "trainer_busy", result
+    assert "Far Away" not in str(result) and "Away Barn" not in str(result)
+    assert db.lessons.count_documents({"barn_id": BARN}) == 0
+
+
+def test_a_group_lesson_beside_this_barns_lesson_is_still_booked_when_the_trainer_is_free_elsewhere(client, db):
+    # The control for the refusal above: the same trainer works at the other barn, but teaches nothing there then.
+    db.account_memberships.insert_one({"id": "m_away", "user_id": "trainer_cal", "barn_id": "barn_away",
+                                       "account_id": "barn_away", "account_type": "facility",
+                                       "membership_status": "active", "source": "invite", "role": "trainer"})
+    db.lessons.insert_one({"id": "l_here", "barn_id": BARN, "rider_id": "r_bea", "trainer_id": "trainer_cal",
+                           "start_time": "2099-01-05T22:00:00+00:00", "duration_min": 60})
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA))
+    key = key_of(client, text)
+    assert ok_commit(client, text, [{"key": key}])[key]["status"] == "created"

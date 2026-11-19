@@ -832,8 +832,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         overlap refuses the lesson (409 trainer_busy / rider_busy / horse_busy), and "unknown" is returned as a
         warning, as a reschedule treats it (founder 2026-10-31T13:33Z). Without it, only a planned ride on the horse
         refuses (409 horse_busy, ``with: ["planned_ride"]``). ``allow_trainer_overlap`` (a calendar import, founder
-        FQ-C2 C2-2, 18 Nov 2026: a group lesson imports every rider) leaves the trainer's own clash out of what
-        ``refuse_overlaps`` refuses; the rider's and horse's still refuse, and it is still reported in the overlaps.
+        FQ-C2 C2-2, 18 Nov 2026: a group lesson imports every rider) leaves the trainer's clash out of what
+        ``refuse_overlaps`` refuses when it is a group lesson (_trainer_clash_is_a_group_lesson); the rider's and
+        horse's still refuse, and it is still reported in the overlaps.
 
         The stop check before it reads committed stops; a stop raised after that read would not otherwise stop the
         insert. Both bump the subject's fence (schedule_fences.prepare_subject_fences, which the caller runs before the
@@ -852,7 +853,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(409, "Safety Stop blocks lesson/training participation")
         overlaps = await schedule_fences.lesson_overlaps(db, user, doc, session)
         busy = [entry for entry in overlaps if entry["state"] == "recorded_conflict"]
-        refused = [entry for entry in busy if not (allow_trainer_overlap and entry["subject"] == "trainer")]
+        refused = [entry for entry in busy if not (allow_trainer_overlap and entry["subject"] == "trainer"
+                                                   and await _trainer_clash_is_a_group_lesson(user, doc, entry, session))]
         if refuse_overlaps and refused:
             raise HTTPException(409, {"code": f"{refused[0]['subject']}_busy", "overlaps": overlaps,
                                       "message": f"{_busy_wording(refused[0])} Choose another time or decline."})
@@ -865,6 +867,34 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                       "message": "The horse has a planned ride at this time. Choose another time or horse."})
         await insert_quick_record(db,"lessons",doc,session=session)
         return overlaps
+
+    async def _trainer_clash_is_a_group_lesson(user, doc, entry, session) -> bool:
+        """For ``allow_trainer_overlap`` (founder FQ-C2 C2-2): the trainer's recorded clash is a group lesson only when it
+        is solely with lessons at this barn. A clash with any other kind, or the trainer teaching at another barn then
+        (core/trainer_elsewhere; this barn's check names that only as "a lesson"), still refuses, and so does an
+        elsewhere read that is incomplete or can't be read. Inside the booking's transaction, as the check it narrows."""
+        if entry.get("with") != ["lesson"]:
+            return False
+        from pymongo.errors import PyMongoError
+        from core import schedule_fences, trainer_elsewhere
+        from core.barn_clock import barn_zone
+        from core.schedule_participant_availability import effective_participants
+        try:
+            trainer = effective_participants(doc).get("trainer")
+            span = schedule_fences.window(doc.get("start_time"), doc.get("duration_min"),
+                                          await barn_zone(db, resolve_barn_id(user)))
+            if not trainer or span is None:
+                return False
+            start = datetime.fromisoformat(span["start_at"])
+            end = start + timedelta(minutes=span["minutes"])
+            away = await trainer_elsewhere.read(db, [trainer], resolve_barn_id(user),
+                                                *trainer_elsewhere.days_around(start, end), session=session)
+        except PyMongoError:
+            raise   # the transaction retries or is not confirmed, as the overlap read does
+        except Exception:   # noqa: BLE001 - unreadable is never a group lesson
+            logger.exception("lesson %s: the trainer's other barns could not be read; the clash is refused", doc.get("id"))
+            return False
+        return not trainer_elsewhere.busy(away, trainer, start, end, {span["date"], span["end_date"]})
 
     async def _insert_lesson_fenced(user, doc, also=None, refuse_overlaps=False, allow_trainer_overlap=False):
         """A lesson insert in its own snapshot transaction (_insert_lesson_in_session). ``also(session, doc)``, when

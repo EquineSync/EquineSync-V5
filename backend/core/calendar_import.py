@@ -875,21 +875,30 @@ async def send_summary(db, user: Dict[str, Any], barn_id: str, lesson_ids: List[
     guardian about their rider's, never the importer, never a withheld guardian. A skipped guardian is recorded as a
     lesson notice records one (a case row, counts only, or an audit row), once per run.
 
-    Only while ``lesson_notices`` is on. Sent once, after the run: no outbox and no retry, so a failed write is counted
-    and not sent again (a named limit). Never raises. Returns counts: sent, skipped, failed (people)."""
+    A lesson whose audience is uncertain (who is withheld could not be read) is left out of the summary and its own
+    "booked" notice is owed again, for the notice retry (lesson_notices.sweep) to deliver as for any lesson; when the
+    audience can't be read at all, every lesson's is. Nothing is recorded as skipped for those.
+
+    Only while ``lesson_notices`` is on. Sent once, after the run: the summary itself has no outbox, so a failed write
+    is counted and not sent again (a named limit). Never raises. Returns counts: sent, skipped, failed (people) and
+    requeued (lessons whose own notice is owed again)."""
     from core import audit, in_app_notices, lesson_notices
     from core.safeguarding import record_case_row
-    counts = {"sent": 0, "skipped": 0, "failed": 0}
+    counts = {"sent": 0, "skipped": 0, "failed": 0, "requeued": 0}
     if not lesson_ids:
         return counts
     run = hashlib.sha256(("|".join(sorted(lesson_ids))).encode()).hexdigest()[:24]   # the same booked lessons, one id
     told: Dict[str, Dict[str, Any]] = {}
     skipped = set()
     held: Counter = Counter()   # (guardian, reason, case id or None): lessons they were not told about
+    requeue: List[str] = []     # lessons told per lesson after all, by the notice retry
     try:
         lessons = await db.lessons.find({"barn_id": barn_id, "id": {"$in": list(lesson_ids)}}, {"_id": 0}).to_list(None)
         for lesson in lessons:
-            audience, cases, name = await lesson_notices.booked_audience(db, lesson, user.get("id"))
+            audience, cases, uncertain, name = await lesson_notices.booked_audience(db, lesson, user.get("id"))
+            if uncertain:
+                requeue.append(lesson["id"])
+                continue
             for person, (role, reason) in audience.items():
                 if reason is not None:
                     skipped.add(person)
@@ -902,8 +911,16 @@ async def send_summary(db, user: Dict[str, Any], barn_id: str, lesson_ids: List[
                 else:
                     parts[role] = parts.get(role, 0) + 1
     except Exception:
-        logger.exception("calendar import: the summary's audience was not read; no summary sent")
-        return counts
+        logger.exception("calendar import: the summary's audience was not read; each lesson's notice is owed again")
+        told, skipped, held, requeue = {}, set(), Counter(), list(lesson_ids)
+    for lesson_id in requeue:
+        try:
+            await db.lessons.update_one({"id": lesson_id, "barn_id": barn_id},
+                                        lesson_notices.with_owed({}, "booked", lesson_id, user.get("id")))
+            counts["requeued"] += 1
+        except Exception:
+            logger.exception("calendar import: a lesson's notice could not be owed again")
+            counts["failed"] += 1
     now = datetime.now(timezone.utc).isoformat()
     for person, parts in told.items():
         notice = {"id": f"calendar-import-{run}-{person}", "user_id": person, "barn_id": barn_id, "event_id": run,
