@@ -1,6 +1,6 @@
 // G1 A16 (V5F-073): a trainer raises a safety stop from a lesson; a manager lifts it.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -18,12 +18,13 @@ import Lessons from "./Lessons";
 const lesson = { id: "l1", rider_id: "r1", rider_name: "Riley", horse_id: "h1", horse_name: "Comet", start_time: "2026-10-01T10:00:00", status: "scheduled" };
 const stop = { id: "s1", subject_type: "horse", subject_id: "h1", subject_name: "Comet", reason: "Bolted twice", raised_at: "2026-10-01", raised_by_name: "Tess" };
 
-function mockLoads({ stops = [], recordFlags = { flags: [], truncated: false }, recordFlagsStatus = null, lessons = [lesson] } = {}) {
+function mockLoads({ stops = [], stopsStatus = null, recordFlags = { flags: [], truncated: false }, recordFlagsStatus = null, recordFlagsPromise = null, lessons = [lesson] } = {}) {
   api.get.mockImplementation((url) => {
     if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"reviewed"}});
     if (url === "/lessons") return Promise.resolve({ data: lessons });
-    if (url === "/safety-stops") return Promise.resolve({ data: stops });
+    if (url === "/safety-stops") return stopsStatus ? Promise.reject({ response: { status: stopsStatus } }) : Promise.resolve({ data: stops });
     if (url === "/safety-stops/record-flags") {
+      if (recordFlagsPromise) return recordFlagsPromise;
       return recordFlagsStatus ? Promise.reject({ response: { status: recordFlagsStatus } }) : Promise.resolve({ data: recordFlags });
     }
     if (url === "/riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley", minor_status: "adult" }] });
@@ -131,7 +132,8 @@ test("a refused read (403) shows no failure and no marks", async () => {
   useAuth.mockReturnValue({ user: { role: "trainer" } });
   mockLoads({ recordFlagsStatus: 403 });
   render(<MemoryRouter><Lessons /></MemoryRouter>);
-  expect(await screen.findByTestId("safety-stops-empty")).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByTestId("safety-stops-loading")).not.toBeInTheDocument());
+  expect(screen.queryByTestId("safety-stops-empty")).not.toBeInTheDocument();
   expect(screen.queryByTestId("safety-stop-record-flags-failed")).not.toBeInTheDocument();
 });
 
@@ -149,4 +151,33 @@ test("the badge reads the lesson's substitute horse, not the one it replaced", a
   render(<MemoryRouter><Lessons /></MemoryRouter>);
   await screen.findByTestId("safety-stop-record-h2");
   expect(screen.getByTestId("lesson-safety-stop-badge-l1")).toBeInTheDocument();
+});
+
+
+test("pending record marks never say there are no stops, then show the marked horse when read", async () => {
+  useAuth.mockReturnValue({ user: { role: "trainer" } });
+  let resolveRecordFlags;
+  const recordFlagsPromise = new Promise(resolve => { resolveRecordFlags = resolve; });
+  mockLoads({ recordFlagsPromise });
+  render(<MemoryRouter><Lessons /></MemoryRouter>);
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/safety-stops/record-flags", expect.any(Object)));
+  expect(screen.getByTestId("safety-stops-loading")).toBeInTheDocument();
+  expect(screen.queryByTestId("safety-stops-empty")).not.toBeInTheDocument();
+  await act(async () => resolveRecordFlags({ data: { flags: [
+    { subject_type: "horse", subject_id: "h1", subject_name: "Comet", reasons: ["marked_stopped"] }], truncated: false } }));
+  expect(await screen.findByTestId("safety-stop-record-h1")).toHaveTextContent("Comet");
+  expect(screen.queryByTestId("safety-stops-loading")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("safety-stops-empty")).not.toBeInTheDocument();
+});
+
+test("a failed stops-list read says so instead of showing no stops, and can be retried", async () => {
+  useAuth.mockReturnValue({ user: { role: "trainer" } });
+  mockLoads({ stopsStatus: 500 });
+  render(<MemoryRouter><Lessons /></MemoryRouter>);
+  expect(await screen.findByTestId("safety-stops-failed")).toHaveTextContent("Safety stops couldn't be loaded.");
+  expect(screen.queryByTestId("safety-stops-empty")).not.toBeInTheDocument();
+  mockLoads();
+  await userEvent.click(screen.getByTestId("safety-stops-retry"));
+  expect(await screen.findByTestId("safety-stops-empty")).toBeInTheDocument();
+  expect(screen.queryByTestId("safety-stops-failed")).not.toBeInTheDocument();
 });

@@ -55,7 +55,8 @@ function LessonsWorkspace() {
   const canLiftStop = ["admin", "barn_manager"].includes(user?.role);
   const canRaiseStop = canLiftStop || isTrainer;
   const [stops, setStops] = useState([]);
-  const [recordFlags, setRecordFlags] = useState({ flags: [] });
+  const [stopsStatus, setStopsStatus] = useState("loading");
+  const [recordFlags, setRecordFlags] = useState({ flags: [], status: "loading" });
   const [lessons, setLessons] = useState([]);
   const [riders, setRiders] = useState([]);
   const [horses, setHorses] = useState([]);
@@ -70,7 +71,7 @@ function LessonsWorkspace() {
   const riderParam = searchParams.get("rider");
   useEffect(() => { if (riderParam) setAddOpen(true); }, [riderParam]);
 
-  const scope=useOperationalContext(()=>{setLessons([]);setRiders([]);setHorses([]);setStaff([]);setStops([]);setAddOpen(false);setAction(null);setMenuFor(null);});
+  const scope=useOperationalContext(()=>{setLessons([]);setRiders([]);setHorses([]);setStaff([]);setStops([]);setStopsStatus("loading");setRecordFlags({flags:[],status:"loading"});setAddOpen(false);setAction(null);setMenuFor(null);});
   const {capture,requestConfig}=scope;
   const listGeneration=useRef(0), stopGeneration=useRef(0);
   const load=useCallback(async()=>{const current=capture(),generation=++listGeneration.current;
@@ -85,12 +86,20 @@ function LessonsWorkspace() {
     return load();
   },[capture,load]);
   const loadStops=useCallback(async()=>{const current=capture(),generation=++stopGeneration.current;
-    try{const r=await api.get("/safety-stops",requestConfig);if(current()&&generation===stopGeneration.current)setStops(r.data || []);}
-    catch{if(current()&&generation===stopGeneration.current)setStops([]);}
-    // Lead 19 Nov 2026: a horse's or rider's own record that stops a booking shows with the stops.
-    // A read that fails is never shown as "none" (CodeRabbit on #1576); a refusal (403, outside the barn lead) shows nothing.
-    try{const r=await api.get("/safety-stops/record-flags",requestConfig);if(current()&&generation===stopGeneration.current)setRecordFlags(r.data || { flags: [] });}
-    catch(error){if(current()&&generation===stopGeneration.current)setRecordFlags({ flags: [], error: error?.response?.status !== 403 });}
+    if(!current())return;
+    setStopsStatus("loading");
+    setRecordFlags(previous=>({...previous,status:"loading"}));
+    try{const r=await api.get("/safety-stops",requestConfig);if(current()&&generation===stopGeneration.current){setStops(r.data || []);setStopsStatus("ready");}}
+    catch(error){if(current()&&generation===stopGeneration.current){
+      const forbidden=error?.response?.status===403;
+      if(forbidden)setStops([]);
+      setStopsStatus(forbidden?"forbidden":"error");
+    }}
+    // Both reads must succeed before saying there are no stops. Keep known marks while refreshing;
+    // a refusal (403, outside the barn lead) clears them and makes no all-clear claim.
+    try{const r=await api.get("/safety-stops/record-flags",requestConfig);if(current()&&generation===stopGeneration.current)setRecordFlags({...r.data,status:"ready"});}
+    catch(error){if(current()&&generation===stopGeneration.current)setRecordFlags(previous=>error?.response?.status===403
+      ?{flags:[],status:"forbidden"}:{...previous,status:"error"});}
   },[capture,requestConfig]);
   useEffect(()=>{
     load();loadStops();const current=capture();
@@ -322,7 +331,7 @@ function LessonsWorkspace() {
         </Card>
 
         <div className="space-y-6">
-        <SafetyStopsCard stops={stops} recordFlags={recordFlags} onRetry={loadStops} canLift={canLiftStop} onLifted={() => { loadStops(); load(); }} />
+        <SafetyStopsCard stops={stops} stopsStatus={stopsStatus} recordFlags={recordFlags} onRetry={loadStops} canLift={canLiftStop} onLifted={() => { loadStops(); load(); }} />
         <Card>
           <h2 className="font-display text-2xl mb-4">Riders</h2>
           {riders.length === 0 ? (
@@ -533,9 +542,11 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
 };
 
 // G1 A16 (V5F-073): the barn's active safety stops, with a manager-only lift.
-const SafetyStopsCard = ({ stops, recordFlags = { flags: [] }, onRetry, canLift, onLifted }) => {
+const SafetyStopsCard = ({ stops, stopsStatus = "loading", recordFlags = { flags: [], status: "loading" }, onRetry, canLift, onLifted }) => {
   const flags = Array.isArray(recordFlags?.flags) ? recordFlags.flags : [];
-  const flagsFailed = Boolean(recordFlags?.error);
+  const flagsFailed = recordFlags?.status === "error";
+  const readsReady = stopsStatus === "ready" && recordFlags?.status === "ready";
+  const readsLoading = stopsStatus === "loading" || recordFlags?.status === "loading";
   const [lifting, setLifting] = useState(null);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -565,8 +576,15 @@ const SafetyStopsCard = ({ stops, recordFlags = { flags: [] }, onRetry, canLift,
       {canLift && <FinanceRecovery editor={editor} />}
       <h2 className="font-display text-2xl mb-1 flex items-center gap-2"><ShieldAlert className="w-5 h-5 text-equine-clay" /> Safety stops</h2>
       <div className="text-[12.5px] text-equine-inkMuted mb-3">A stopped horse or rider cannot be scheduled until a manager lifts the stop.</div>
-      {stops.length === 0 && flags.length === 0 && !flagsFailed && (
+      {readsReady && stops.length === 0 && flags.length === 0 && (
         <div className="text-[13px] text-equine-inkMuted py-2" data-testid="safety-stops-empty">No active safety stops.</div>
+      )}
+      {readsLoading && <div className="text-[13px] text-equine-inkMuted py-2" role="status" data-testid="safety-stops-loading">Loading safety stops…</div>}
+      {stopsStatus === "error" && (
+        <div className="text-[13px] text-equine-inkMuted py-2" data-testid="safety-stops-failed">
+          Safety stops couldn't be loaded.{" "}
+          <button type="button" onClick={() => onRetry && onRetry()} className="underline underline-offset-4" data-testid="safety-stops-retry">Try again</button>
+        </div>
       )}
       {flagsFailed && (
         <div className="text-[13px] text-equine-inkMuted py-2" data-testid="safety-stop-record-flags-failed">
