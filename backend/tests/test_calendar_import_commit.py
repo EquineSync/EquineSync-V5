@@ -487,3 +487,34 @@ def test_a_commit_is_audited_by_counts_never_titles(client, db):
     row = db.audit_log.find_one({"action": "calendar_import.committed"}, {"_id": 0})
     assert row["metadata"] == {"trainer_user_id": "trainer_cal", "counts": {"skipped": 1, "created": 1}}
     assert "Dentist" not in str(row) and "Lovelace" not in str(row)
+
+
+def test_a_guardian_is_told_of_their_riders_lessons_by_name_and_no_one_else_is(client, db, monkeypatch):
+    # A 13 to 17 rider: their guardian and their own login are told (the minors rule a lesson notice follows), the
+    # guardian by the rider's name; Ada's summary says nothing of Tia, and Tia's guardian nothing of Ada.
+    from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs,calendar_import,lesson_notices")
+    _rider_logins(db)
+    for uid, role, status in (("tia_user", "rider", "minor_13_to_17"), ("guardian_cal", "parent", "adult")):
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                             "email_verified": True, "account_status": "active", "role_status": "active",
+                             "minor_status": status})
+    db.student_profiles.insert_one({"id": "s_tia", "barn_id": BARN, "minor_status": "minor_13_to_17",
+                                    "linked_user_id": "tia_user"})
+    db.riders.insert_one({"id": "r_tia", "barn_id": BARN, "full_name": "Tia Young", "student_profile_id": "s_tia",
+                          "minor_status": "minor_13_to_17"})
+    db.guardian_links.insert_one({"id": "gl_tia", "barn_id": BARN, "guardian_user_id": "guardian_cal",
+                                  "student_profile_id": "s_tia", "status": "active", "consent_status": "granted",
+                                  "authority_scopes": ["LESSON_PARTICIPATION"]})
+    db.guardian_workflow_consents.insert_one({
+        "id": "consent_tia", "barn_id": BARN, "student_profile_id": "s_tia", "guardian_user_id": "guardian_cal",
+        "workflow": WORKFLOW_LESSON_READY, "scope_reference": student_workflow_scope("s_tia", WORKFLOW_LESSON_READY),
+        "policy_version": "lesson-ready-v1", "status": "granted", "version": 1})
+    text = cal(ev("u1", "Lesson Tia Young", LESSON_ADA), ev("u2", "Lesson Ada Lovelace", "20990106T160000"))
+    response = commit(client, text, [{"key": r["key"]} for r in rows(client, text)])
+    assert {r["status"] for r in response.json()["results"]} == {"created"}, response.text
+    told = {n["user_id"]: n["summary"] for n in db.notifications.find({}, {"_id": 0})}
+    assert sorted(told) == ["ada_user", "guardian_cal", "tia_user"]
+    assert told["guardian_cal"] == "1 lesson was booked for Tia Young from the trainer's calendar."
+    assert told["tia_user"] == "1 lesson was booked for you from your trainer's calendar."
+    assert "Tia" not in told["ada_user"] and "Ada" not in told["guardian_cal"]
