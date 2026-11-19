@@ -1,5 +1,10 @@
 # EquineSync marketing backgrounds and print pieces
 
+Tier 2 (post templates, sell sheets, deck, letterhead and proposal, flyer and poster, ads) is in
+`tier2/`, with its own README; its copy is `copy/tier-2-copy.md`. Tier 3 (the show stand, rail
+banners, print ads, stickers and decals, clothing art, the logo animation) is in `tier3/`; its copy
+is `copy/tier-3-copy.md`. Every tier 3 piece is proof before order.
+
 Built by `scripts/build_brand_marketing.py` from the logo master and
 `docs/brand/brand-colors.json`. The founder asked for these on 15 Nov 2026:
 carousel post backgrounds in three styles, plus story backgrounds, highlight
@@ -74,7 +79,8 @@ the builder.
 - **Banners** for LinkedIn, X and Facebook, in Midnight Ice, Ice Mist and Pearl,
   laid out as the kit's banners are. Banners are shown at 40–50% of their width,
   so the horse is one colour: Frost White (the email version) on Midnight Ice,
-  and Midnight Graphite (mono dark) on the light two. Both have a 20px floor.
+  and Midnight Graphite (mono dark) on the light two. Both have a 20px floor. The tagline is
+  enlarged until it is at least 14px as shown (the guide's tagline floor), as on the kit's banners.
 
 ## Business cards (`print/`)
 
@@ -133,7 +139,7 @@ rebuilt only on a Mac (the file records the profile's MD5).
 In the virtualenv from `docs/brand/README.md`:
 
 ```bash
-python scripts/build_brand_marketing.py build --png-dir /Volumes/EquineSync/Evidence/<date>-brand-marketing
+python scripts/build_brand_marketing.py build --png-dir /Volumes/EquineSync/Evidence/2026-11-15-brand-marketing
 python scripts/brand_logo_contrast.py file --manifest docs/brand/marketing/contrast.json
 ```
 

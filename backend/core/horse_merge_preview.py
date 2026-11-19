@@ -283,7 +283,10 @@ async def other_urgent_change(db, own_plan_stays: bool, source: Dict[str, Any], 
         day = None
     return {"change_id": change.get("id"), "change_version": change.get("version"),
             "what": cir._paths_label(change.get("paths") or []), "reason": change.get("reason"), "changed_at": day,
-            "followed_by_later_change": bool(change.get("carried"))}
+            "followed_by_later_change": bool(change.get("carried")),
+            # False only in urgent_change_held's fallback: someone is held, no urgent change is found, and the change
+            # shown is the current routine one, so the screen must not call it urgent (#1469's follow-up).
+            "urgent": bool(change.get("urgent"))}
 
 
 async def own_plan_stays_now(db, barn_id: str, source_id: str, target_id: str, session=None) -> bool:
@@ -312,7 +315,7 @@ def unit_query(collection: str, barn_id: str, horse_id: str, not_ids: Optional[L
     return query
 
 
-async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, Any]:
+async def build(db, *, target: Dict[str, Any], source: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     from core.horse_owner_needed import owners_to_copy
     barn_id, source_id, target_id = target.get("barn_id"), source["id"], target["id"]
     moves: Dict[str, int] = {}
@@ -347,7 +350,9 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
         # Only while care-instruction reviews are on, and only if the plan holds anything someone carries out.
         "staff_asked_to_review": plan["record"] and care_instruction_reviews.enabled()
         and bool(await _instructions_in(db, care_instruction_reviews, source_id)),
-        # The other plan stays and its current change is urgent: the merge waits for the tick (urgent_change_read).
+        # The other plan stays and an urgent change is still in play there (urgent_change_held: the current change is
+        # urgent, or someone is held for an earlier one, carried, or with none found, the fallback): the merge waits
+        # for the tick (urgent_change_read).
         "other_urgent_change": await other_urgent_change(db, plan["dup_plan"] and plan["kept_plan"], source),
     }
     stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}
@@ -357,7 +362,11 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
                                           {"_id": 0, "horse_id": 1, "name": 1}).to_list(200)
     named = {h: {str(m.get("name") or "").strip().lower() for m in medicines if m.get("horse_id") == h} for h in (source_id, target_id)}
     flagged = sorted((named[source_id] & named[target_id]) - {""})
-    picture = {"moves": moves, "refused": refused, "kept_as_they_are": kept_as_they_are,
+    # 21k: exact doubles end on this side, near ones are listed (horse_merge_same_work); titles only where the person reads both.
+    from core import horse_merge_same_work as same_work
+    same = await same_work.preview(db, barn_id=barn_id, source=source_id, target=target_id, user=user,
+                                   zone=await barn_zone_or_none(db, barn_id))
+    picture = {"moves": moves, "refused": refused, "kept_as_they_are": kept_as_they_are, "same_work": same,
                **care_plan, "stays": stays, "running_money": running,
                "differences": differences, "same_medications": flagged, "owner_comes_across": bool(owners_to_copy(target, source))}
     return {**picture, "name_only_note": "Older records that hold only a typed name stay as they are.",

@@ -170,6 +170,10 @@ def build_router(db) -> APIRouter:
         ready_body.update(runtime_state.snapshot())
         ready_body["stripe_account"] = await _stripe_account_snapshot()
         ready_body["release"] = _release_snapshot()
+        # Who must pay before access now, and any role name in PAYWALL_GATE_ROLES that was not recognised: a
+        # mistyped name covers nobody, so the setting is read back here after a build (core/paywall_gate.py).
+        from core import paywall_gate
+        ready_body["payment_before_access"] = paywall_gate.snapshot()
         if ready_body["index_blocks_failed"]:
             ready_body["status"] = "degraded"
             status = 503

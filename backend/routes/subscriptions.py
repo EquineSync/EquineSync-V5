@@ -109,6 +109,34 @@ def trial_days_for(user: dict, tier: str, prior_sub_count: int, *, invited: Opti
     return TRIAL_DAYS
 
 
+# The indexes ``plans_ever_had`` is answered through, one for each side of its query; startup makes them
+# (core/lifespan.py). Without them each Checkout walked every subscription three times.
+PLANS_EVER_HAD_INDEXES = [[("barn_id", 1)], [("moved_from_account_id", 1)]]
+
+
+def plans_ever_had_query(account_id: Optional[str]) -> dict:
+    """The plans an account has had: filed under it now, or bought on it and moved to a barn since. core.barn_plan
+    moves a barn plan bought before the barn existed to the barn its buyer creates, and the buyer's own account is
+    left with no plan filed under it. It is still a plan that account has had: the trial is given once (founder,
+    14 Nov 2026: "free trials occur only once"). Asked of the account a Checkout bills, so a barn is judged on its
+    own history whoever buys for it."""
+    return {"$or": [{"barn_id": account_id}, {"moved_from_account_id": account_id}]}
+
+
+async def plans_ever_had(db, account_id: Optional[str]) -> int:
+    """Every plan this account has had: the rows filed under it now, and the plans bought on it that moved to a barn
+    (``plans_ever_had_query``). The trial is decided from this, and Checkout's two re-checks compare it again, so a plan
+    stored for the account and then moved to a barn while one request waits on Stripe is still seen: the rows filed
+    under the account would be back where they were (CodeRabbit on #1533, 16 Nov 2026).
+
+    ONE read, so each plan is counted once wherever it is at that moment. As two reads, a plan that moved between
+    them was counted on both sides, and the re-check then refused one honest request for nothing (the lead's reviewer
+    on #1539). No account: none."""
+    if not account_id:
+        return 0
+    return await db.subscriptions.count_documents(plans_ever_had_query(account_id))
+
+
 class TrialEligibilityUnavailable(Exception):
     """The invite lookup that decides the Provider trial could not be read."""
 
@@ -214,6 +242,96 @@ def _stored_when(row: dict) -> str:
 TWO_PLANS_QUERY = {"status": {"$in": ["active", "trialing", "past_due", None, ""]},
                    "stripe_subscription_id": {"$nin": [None, ""]}}
 TWO_PLANS_INDEX = [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)]
+
+
+def _kept_barn_plan_still_billing(row: Optional[dict]) -> bool:
+    """One stored row is a barn's plan that Stripe will bill again: what "kept, and still billing a departed
+    person's card" needs before anyone is told so (lead's review, 16 Nov 2026). A Stripe-billed paid plan in force;
+    a BARN plan (``core.barn_plan.BARN_TIERS``, the only kind the webhook keeps: a manager's own plan that sits on a
+    facility is theirs); not one set to end with no further charge (``ends_without_another_charge``, the rule
+    account deletion itself lets a buyer through by: a past-due plan, and one whose end date is after the paid
+    period, are still billed); and not one whose cancel Stripe did not confirm (being ended, the other alert's).
+
+    Judged from the stored row, as Stripe's last event wrote it (deletion itself reads Stripe). Events can be stored
+    out of order, so a plan set to end and then renewed can read as ending until its next event, the renewal's
+    among them, rewrites the row; it is listed from then (independent review, 16 Nov 2026)."""
+    from core import barn_plan
+    from core.account_lifecycle import ends_without_another_charge
+    return bool(stripe_plan_row_in_force(row)
+                and normalize_plan_code(row.get("plan_tier_code")) in barn_plan.BARN_TIERS
+                and not ends_without_another_charge(row)
+                and not row.get("owner_deleted_cancel_failed_at"))
+
+
+async def plan_buyer_is_deleted(db, row: Optional[dict]) -> bool:
+    """Whether a barn plan in force that Stripe will bill again (``_kept_barn_plan_still_billing``) names, as its
+    buyer, an account that has been deleted."""
+    owner = (row or {}).get("owner_user_id")
+    if not isinstance(owner, str) or not owner or not _kept_barn_plan_still_billing(row):
+        return False
+    return bool(await db.users.find_one({"id": owner, "account_status": "deleted"}, {"_id": 1}))
+
+
+async def barn_plans_whose_buyer_is_deleted(db, *, limit: int = 500) -> list:
+    """Barns whose Stripe-billed paid plan in force names, as its buyer, an account that has been deleted. The plan
+    stays with the barn (founder, 14 Nov 2026: "21g Keep Barn Plan") and keeps billing the card that person entered;
+    nothing is cancelled automatically (founder's "21g Alert only"), so support is told.
+
+    Read from the rows as they are (lead's ruling, 15 Nov 2026), not from a mark an event wrote: it covers a plan
+    the webhook kept, a buyer deleted by any route afterwards, and a replayed event (one entry by construction),
+    and it ends by itself when the buyer on the row is a living account or the plan ends. A person's own plan is
+    not listed (the plan's account is the buyer's own workspace, or a person's own account row): the deletion ends
+    those. ``has_manager`` says whether the barn has a current management account left: with none, nobody there
+    can open the barn's billing. Oldest deletion first; ``limit`` barns at most. A row of another shape is passed
+    over, never raised on: the admin alerts read every row through this. A plan the handlers tried to end and
+    Stripe did not confirm (``owner_deleted_cancel_failed_at``) is not listed: it is not kept, its cancel is
+    retried, and ``deleted_owner_payment`` already lists it as critical. Nor is a plan of another kind than a
+    barn's, or a plan set to end with no further charge: the alert says "still billing", and that one is not
+    (``_kept_barn_plan_still_billing``; the fields it reads are in the projection).
+
+    The read is ``TWO_PLANS_QUERY`` over its index, as the two-plans alert's is, then one read of the buyers."""
+    from core.barn_members import member_ids
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
+    rows, read = [], 0
+    cursor = db.subscriptions.find(
+        TWO_PLANS_QUERY,
+        {"_id": 1, "barn_id": 1, "owner_user_id": 1, "status": 1, "plan_tier_code": 1, "billing_provider": 1,
+         "stripe_subscription_id": 1, "store": 1, "created_at": 1, "owner_deleted_cancel_failed_at": 1,
+         "cancel_at_period_end": 1, "cancel_at": 1, "current_period_end": 1},
+    ).sort("created_at", -1)
+    async for row in cursor:
+        read += 1
+        if read > 100_000:     # a bound on the walk itself, as in the two-plans read
+            break
+        try:
+            counts = (isinstance(row.get("barn_id"), str) and bool(row["barn_id"])
+                      and isinstance(row.get("owner_user_id"), str) and bool(row["owner_user_id"])
+                      and _kept_barn_plan_still_billing(row)
+                      and row["barn_id"] != billing_workspace.personal_workspace_id({"id": row["owner_user_id"]}))
+        except Exception:
+            counts = False
+        if counts:
+            rows.append(row)
+    buyers = sorted({row["owner_user_id"] for row in rows})
+    deleted: dict = {}
+    for start in range(0, len(buyers), 500):
+        async for person in db.users.find({"id": {"$in": buyers[start:start + 500]}, "account_status": "deleted"},
+                                          {"_id": 0, "id": 1, "deleted_at": 1}):
+            deleted[person["id"]] = person.get("deleted_at")
+    found = []
+    for row in rows:
+        if row["owner_user_id"] not in deleted:
+            continue
+        barn = await db.barns.find_one({"id": row["barn_id"]},
+                                       {"_id": 0, "id": 1, "billing_scope": 1, "account_type": 1})
+        if not barn or billing_workspace.is_personal_row(barn):
+            continue
+        since = deleted[row["owner_user_id"]]
+        found.append({"row_id": row["_id"], "account_id": row["barn_id"],
+                      "since": since if isinstance(since, str) and since else _stored_when(row),
+                      "has_manager": bool(await member_ids(db, row["barn_id"], BARN_MANAGEMENT_ROLES))})
+    found.sort(key=lambda entry: entry["since"])
+    return found[:limit]
 
 
 async def accounts_with_two_plans_in_force(db, *, limit: int = 500) -> list:
@@ -483,8 +601,9 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
     chosen = normalize_plan_code(user.get("subscription_plan_code") or "")
     if (not subscription and (user.get("subscription_status") or "").strip().lower() == "pending_payment"
             and chosen in SUBSCRIBABLE_TIERS
-            and await db.subscriptions.count_documents({"barn_id": row["id"]}, limit=1) == 0):
-        # Chosen at sign-up and never paid for: no subscription has ever existed on this account.
+            and await plans_ever_had(db, row["id"]) == 0):
+        # Chosen at sign-up and never paid for: no subscription has ever existed on this account, and none it paid
+        # for has moved to a barn its owner created (the user row still reads "pending_payment" after that).
         awaiting = chosen
     view = {"scope": OWN_SCOPE, "in_barn": in_barn, "plan_awaiting_payment": awaiting}
     if awaiting and _held_for_review(user):
@@ -878,10 +997,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # (core.billing_workspace).
         if tier in LOCAL_FREE_TIERS:
             # Lead's ruling, 10 Nov 2026: "free" is never a self-serve horse owner's choice (core/paywall_gate.py).
-            # Finalizing it would also spend the 14-day trial (prior_sub_count below counts every row).
+            # Finalizing it would also spend the 14-day trial (prior_total below counts every row).
             from core import paywall_gate
             if paywall_gate.applies_to(user):
-                raise HTTPException(422, paywall_gate.SIGNUP_DETAIL)
+                raise HTTPException(422, paywall_gate.signup_detail(user.get("role")))
             barn = await _resolve_or_create_barn(db, user, tier=tier)
             await _require_may_bill(db, user, barn)
             current = await db.subscriptions.find_one({"id": barn.get("subscription_id")}, {"_id": 0}) if barn.get("subscription_id") else None
@@ -937,6 +1056,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _require_checkout_permission(user, tier)
         if tier not in SUBSCRIBABLE_TIERS:
             raise HTTPException(400, f"Tier '{tier}' is not subscribable. Choose one of {sorted(SUBSCRIBABLE_TIERS)}.")
+        # While the paywall gate covers the account it buys a plan of its own family: any other paid plan would
+        # count as paid, and a barn owner's management permission lets them start one (core/paywall_gate.py).
+        from core import paywall_gate
+        if paywall_gate.checkout_refuses_tier(user, tier):
+            raise HTTPException(422, paywall_gate.checkout_detail(user.get("role")))
+        # A manager whose barn the barn rule refuses is sold the barn's plan and no other: a plan of their own would
+        # be charged to their own account and open nothing.
+        if await paywall_gate.barn_checkout_refuses_tier(db, user, tier):
+            raise HTTPException(422, dict(paywall_gate.BARN_CHECKOUT_DETAIL))
         if cycle not in BILLING_CYCLES:
             raise HTTPException(400, f"billing_cycle must be one of {', '.join(BILLING_CYCLES)}.")
         # FD-2026-09-11-03: one active subscription per account from one source.
@@ -976,18 +1104,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         # 14-day trial only if this barn has no prior subscription. Decided
         # before any Stripe call, so an unreadable invite leaves nothing behind.
-        prior_sub_count = await db.subscriptions.count_documents({"barn_id": barn["id"]})
+        # Every plan the account has had, wherever it sits now: a plan bought here that moved to the barn its buyer
+        # created still counts, so there is no second trial. One read (plans_ever_had), asked again by both re-checks.
+        prior_total = await plans_ever_had(db, barn["id"])
         # One paid Stripe plan in force, no second Checkout (PLAN_IN_FORCE; the cross-source rule above is the same
-        # rule for a store plan). Asked only of an account that has a subscription row, and before any Stripe call:
+        # rule for a store plan). Asked only of an account that has had a plan, and before any Stripe call:
         # nothing is created or expired for a refused request.
-        if prior_sub_count and await _stripe_plan_in_force(db, barn["id"]):
+        if prior_total and await _stripe_plan_in_force(db, barn["id"]):
             raise HTTPException(409, dict(PLAN_IN_FORCE))
         try:
             invited = await provider_was_invited(db, user) if tier == "service_provider_premium" else False
         except TrialEligibilityUnavailable:
             raise HTTPException(503, "We couldn't confirm whether this plan includes a free trial. "
                                      "Nothing was charged; please try again in a moment.")
-        trial_days: Optional[int] = trial_days_for(user, tier, prior_sub_count, invited=invited)
+        trial_days: Optional[int] = trial_days_for(user, tier, prior_total, invited=invited)
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         # A founder proof (Directive 23, FD-2026-09-23-31) must produce one
         # real charge, so a live session opened by a platform billing role
@@ -1023,7 +1153,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # and turns active without a new row (independent review, 15 Nov 2026).
         if await _stripe_plan_in_force(db, barn["id"]):
             raise HTTPException(409, dict(PLAN_IN_FORCE))
-        if await db.subscriptions.count_documents({"barn_id": barn["id"]}) != prior_sub_count:
+        if await plans_ever_had(db, barn["id"]) != prior_total:
             raise HTTPException(409, dict(checkout_in_flight.JUST_CONFIRMED))
         if held:
             return answer(held)
@@ -1098,7 +1228,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # And the count, as after Stripe was read: a row stored in that window that is not in force (a plan still
         # incomplete, a free plan finalized in another tab) changes the count the trial was decided from, and this
         # session carries a trial the account no longer has (CodeRabbit on #1477, 15 Nov 2026).
-        if await db.subscriptions.count_documents({"barn_id": barn["id"]}) != prior_sub_count:
+        if await plans_ever_had(db, barn["id"]) != prior_total:
             await checkout_in_flight.take_back(db, client, session["id"])
             raise HTTPException(409, dict(checkout_in_flight.JUST_CONFIRMED))
         return {
@@ -1181,6 +1311,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # period, trial info, and entitlements snapshot.
         barn, sub, own = await _billing_account(db, user, scope)
         account = await _own_account_view(db, user, barn, sub) if own else {"scope": "barn"}
+        # 21g-a: the barn's plan was set up by someone whose account has since been deleted. Said to the barn's
+        # management only (``own`` is False only for management reading the barn they manage), with no name.
+        if not own and await plan_buyer_is_deleted(db, sub):
+            account["plan_buyer_gone"] = True
         # What checkout would refuse, by the functions checkout itself asks: the page offers no Checkout button from
         # these answers, and keeps no rule of its own (independent review, 15 Nov 2026: judged from the pointed row's
         # status, the page offered buttons the server refused every time). ``stripe_plan_in_force`` is about the

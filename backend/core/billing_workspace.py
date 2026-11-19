@@ -29,9 +29,13 @@ def manages_own_barn(user: Optional[Dict[str, Any]]) -> bool:
     return role_of(user) in BARN_MANAGEMENT_ROLES or barn_id == personal_workspace_id(user)
 
 
-def _is_personal_row(barn: Dict[str, Any]) -> bool:
+def is_personal_row(barn: Dict[str, Any]) -> bool:
+    """Whether a barns row is a person's own account, not a barn."""
     return (barn.get("billing_scope") == "standalone_individual_owner" or barn.get("account_type") == "individual_owner"
             or str(barn.get("id") or "").startswith("acct_owner_"))
+
+
+_is_personal_row = is_personal_row
 
 
 async def may_bill_barn(db, user: Optional[Dict[str, Any]], barn_id: Optional[str]) -> bool:

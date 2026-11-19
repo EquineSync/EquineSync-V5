@@ -198,6 +198,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 kept = {id(r) for r in await readers.visible_to_minor(db, own, author_field="author_user_id", kind="care",
                                                                      barn_id=user.get("barn_id"))}
                 rows = [r for r in rows if r.get("horse_id") in guarded or id(r) in kept]
+            # FF-31-R009 (F5a-1, founder 3e-3): the previous owner's billing, incident and media notes stay theirs.
+            from core import ownership_period
+            rows = await ownership_period.owner_updates_readable(db, rows, reader_ids=[user["id"]], guarded=guarded)
             return [readers.for_child(r, guarded[r["horse_id"]], "body") if r.get("horse_id") in guarded
                     else readers.owner_view(r) for r in rows]
 
@@ -247,6 +250,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 or doc.get("status") != "published"
                 or doc.get("visibility") != "owner_facing"):
             # Generic 404 — never leak the existence of an internal/draft note.
+            raise HTTPException(404, "Owner update not found")
+        from core import ownership_period   # FF-31-R009 (F5a-1, founder 3e-3)
+        if not await ownership_period.owner_update_readable(db, doc, reader_ids=[user["id"]], guarded=guarded):
             raise HTTPException(404, "Owner update not found")
         if hid in guarded:
             return readers.for_child(doc, guarded[hid], "body")

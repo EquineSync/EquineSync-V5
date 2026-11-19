@@ -16,6 +16,7 @@ history and leases read ``substitute_rider_id`` first, so it isn't the first fam
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
@@ -23,6 +24,8 @@ from typing import Any, Dict, Optional
 from fastapi import HTTPException
 
 from core.tenancy import barn_filter
+
+logger = logging.getLogger(__name__)
 
 LATE_NOTICE = timedelta(hours=24)
 REASON = "Cancelled from My lessons"
@@ -69,6 +72,17 @@ async def _view(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     return {**(await family_lessons(db, user, [row]))[0], "late": row.get("cancel_late") is True}
 
 
+async def _close_waiting_move(db, barn_id: Optional[str], lesson_id: str) -> None:
+    """FF-15-R008 A2a: a move waiting on a cancelled lesson has nothing left to move, so it's withdrawn. The cancel is
+    already done when this runs, so a failure here is logged and never fails it (independent review, 17 Nov); a retry
+    of the same cancel tries again, and both request lists say the lesson was cancelled meanwhile."""
+    from core import lesson_move_requests
+    try:
+        await lesson_move_requests.close_waiting(db, barn_id, lesson_id, "The lesson was cancelled.")
+    except Exception:  # noqa: BLE001 - the cancel stands; the move is refused at approval anyway
+        logger.exception("closing the move waiting on cancelled lesson %s failed; the cancel stands", lesson_id)
+
+
 async def cancel(db, user, lesson_id: str, body: Any, request: Any) -> Dict[str, Any]:
     from core import audit, lesson_notices, lesson_op_identity as op_identity
     from core.finance_editor_commands import assert_source_record, proven_update
@@ -77,6 +91,7 @@ async def cancel(db, user, lesson_id: str, body: Any, request: Any) -> Dict[str,
     op = op_identity.request_of("cancel", lesson_id, body)
     cancelled = bool(row.get("cancelled") or row.get("status") == "cancelled")
     if op_identity.replayed(row, "cancel", op, user, outcome_holds=cancelled):
+        await _close_waiting_move(db, row.get("barn_id"), lesson_id)  # a retry also finishes closing a waiting move
         await lesson_notices.deliver_safely(db, lesson_id, row.get("barn_id"))  # a retry sends what is still owed
         return await _view(db, user, row)
     if cancelled:
@@ -114,5 +129,6 @@ async def cancel(db, user, lesson_id: str, body: Any, request: Any) -> Dict[str,
         "created_at": now, "created_by_user_id": user["id"]})
     await audit.record(action="lesson.cancelled_by_family", user=user, request=request, resource_type="lesson", resource_id=lesson_id,
                        outcome="success", status_code=200, metadata={"late": late}, _db=db)
+    await _close_waiting_move(db, row["barn_id"], lesson_id)
     await lesson_notices.deliver_safely(db, lesson_id, row["barn_id"])
     return await _view(db, user, await db.lessons.find_one({"id": lesson_id, "barn_id": row["barn_id"]}, {"_id": 0}))

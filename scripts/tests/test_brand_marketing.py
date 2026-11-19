@@ -22,7 +22,8 @@ OUT = ROOT / "docs/brand/marketing"
 TOKENS = json.loads((ROOT / "docs/brand/brand-colors.json").read_text())
 MANIFEST = json.loads((OUT / "contrast.json").read_text())
 TEXT = json.loads((OUT / "text-contrast.json").read_text())
-SVGS = sorted(str(p.relative_to(OUT)) for p in OUT.rglob("*.svg"))
+SVGS = sorted(str(p.relative_to(OUT)) for p in OUT.rglob("*.svg")
+              if p.relative_to(OUT).parts[0] not in ("tier2", "tier3", "animation"))  # each has its own builder and tests
 try:
     import PIL  # noqa: F401
     HAS_PIL = True

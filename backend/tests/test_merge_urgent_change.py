@@ -89,7 +89,7 @@ def test_the_preview_names_the_other_profiles_urgent_change_when_its_plan_stays(
     assert preview["own_care_plan_stays"] is True
     assert preview["other_urgent_change"] == {"change_id": change["id"], "change_version": change["version"],
                                               "what": "feeding", "reason": REASON, "changed_at": "2026-11-13",
-                                              "followed_by_later_change": False}
+                                              "followed_by_later_change": False, "urgent": True}
 
 
 @pytest.mark.parametrize("case", ["plan_moves", "head_moves", "no_urgent_change", "superseded_by_routine_nobody_held",
@@ -700,3 +700,100 @@ def test_the_merge_reads_membership_staff_at_its_own_transactions_snapshot(clien
     monkeypatch.setattr(horse_merge_preview, "own_plan_stays_now", membership_ends_meanwhile)
     made = _merge(client, preview["version"], urgent_change_read=True)
     assert made.status_code == 200, made.text
+
+
+# ---- #1469's follow-up (the lead, 14 Nov 2026): two workers, reads only, and the fallback's own words -------------
+
+def _read_by(db, uid, horse, version):
+    """A worker reviews the change through Care's own review, as _read_by_groom does for urg_groom."""
+    async def call():
+        from motor.motor_asyncio import AsyncIOMotorClient
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await cir.review(motor[db.name], {"id": uid, "role": "groom", "barn_id": BARN}, BARN, horse, version)
+        finally:
+            motor.close()
+    assert asyncio.run(call())["review"]["status"] == "reviewed"
+
+
+def _second_groom(db):
+    due = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+    db.users.insert_one({"id": "urg_groom2", "email": "urg_groom2@example.test", "full_name": "urg_groom2", "role": "groom",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "adult"})
+    db.tasks.insert_one({"id": "t_dup_2", "tenant_id": "default", "barn_id": BARN, "category": "custom", "title": "Hay",
+                         "linked_horse_ids": ["h_dup"], "assignee_user_id": "urg_groom2", "scheduled_at": due,
+                         "window_start": due, "window_end": due, "status": "scheduled", "priority": "standard",
+                         "created_at": due, "updated_at": due})
+
+
+def test_two_workers_who_have_not_read_it_keep_the_merge_asking_until_both_have(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _groom_on(db)
+    _second_groom(db)
+    _urgent(client, "h_dup")
+    urgent = db.care_instruction_changes.find_one({"horse_id": "h_dup", "urgent": True})
+    _routine(client, "h_dup", "3 qt")
+    current = db.care_instruction_changes.find_one({"horse_id": "h_dup"}, sort=[("version", -1)])
+    _asks_naming(client, urgent)
+    assert _preview(client)["other_urgent_change"]["urgent"] is True          # the change named is the urgent one
+    _read_by(db, "urg_groom", "h_dup", current["version"])
+    _asks_naming(client, urgent)                                               # the second groom still hasn't read it
+    _read_by(db, "urg_groom2", "h_dup", current["version"])
+    _asks_nothing(client)
+
+
+WRITES = ("insert_one", "insert_many", "update_one", "update_many", "replace_one", "delete_one", "delete_many",
+          "find_one_and_update", "find_one_and_replace", "find_one_and_delete", "bulk_write")
+
+
+class _Recording:
+    """A database that records every data write made through it, and makes the real call."""
+    def __init__(self, inner, writes, name=None):
+        self._inner, self._writes, self._name = inner, writes, name
+
+    def __getitem__(self, name):
+        return _Recording(self._inner[name], self._writes, name)
+
+    def __getattr__(self, attr):
+        target = getattr(self._inner, attr)
+        if self._name is None:
+            from motor.motor_asyncio import AsyncIOMotorCollection
+            return _Recording(target, self._writes, attr) if isinstance(target, AsyncIOMotorCollection) else target
+        if attr in WRITES:
+            def record(*args, **kwargs):
+                self._writes.append((self._name, attr))
+                return target(*args, **kwargs)
+            return record
+        return target
+
+
+def test_working_out_who_is_held_for_an_urgent_change_writes_nothing(client, isolated_app_database):
+    """urgent_change_held reads only (it never settles a need): the preview, the merge's own re-check and Care's carry
+    all call it, so a write there would change what the next call sees."""
+    db = isolated_app_database
+    urgent = _owed(client, db)
+    writes = []
+    held = _care(db, lambda mdb, horse: cir.urgent_change_held(_Recording(mdb, writes), horse))
+    assert held and held["id"] == urgent["id"] and held["carried"] is True
+    assert writes == []
+
+
+def test_held_with_no_urgent_change_to_name_the_preview_says_the_change_shown_is_not_the_urgent_one(
+        client, isolated_app_database):
+    """urgent_change_held's fallback (A): a worker is held for an urgent need, but no urgent change is found in the
+    stay, so the current routine change comes back, carried. The preview says it isn't urgent, so the screen can say
+    what is true, and the merge still waits for the tick."""
+    db = isolated_app_database
+    _seed(db)
+    _groom_on(db)
+    _routine(client, "h_dup", "3 qt")
+    current = db.care_instruction_changes.find_one({"horse_id": "h_dup"}, sort=[("version", -1)])
+    db.care_instruction_reviews.update_one({"horse_id": "h_dup", "worker_id": "urg_groom", "version": current["version"]},
+                                           {"$set": {"urgent": True}})    # held, with no urgent change to name
+    preview = _preview(client)
+    shown = preview["other_urgent_change"]
+    assert (shown["change_id"], shown["urgent"], shown["followed_by_later_change"]) == (current["id"], False, True)
+    refused = _merge(client, preview["version"])
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "urgent_change_unread", refused.text
