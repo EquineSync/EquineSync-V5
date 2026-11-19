@@ -40,7 +40,9 @@ def ok(response, status=200):
 
 
 def code(response):
-    return response.json()["detail"]["code"]
+    detail = response.json().get("detail")
+    assert isinstance(detail, dict) and "code" in detail, response.text
+    return detail["code"]
 
 
 def slot(day=None, at="10:00"):
@@ -315,35 +317,52 @@ def test_a_cancelled_rider_may_join_the_same_date_again(client, db, group):
 
 def test_two_joins_for_the_last_place_at_once_book_one(client, db, group):
     from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
     ok(join(client, group, rider="r_c", user="rider_c"))
+    start = Barrier(2)
+
+    def attempt(pair):
+        start.wait(timeout=30)
+        return join(client, group, rider=pair[0], user=pair[1])
+
     with ThreadPoolExecutor(2) as pool:
-        answers = list(pool.map(lambda pair: join(client, group, rider=pair[0], user=pair[1]),
-                                [("r_a", "rider_a"), ("r_b", "rider_b")]))
+        answers = list(pool.map(attempt, [("r_a", "rider_a"), ("r_b", "rider_b")]))
     assert sorted(r.status_code for r in answers) == [200, 409], [r.text for r in answers]
     assert [code(r) for r in answers if r.status_code == 409] == ["group_full"]
     assert len(booked(db)) == 2
 
 
-def test_a_capacity_cut_and_a_join_meet_on_the_groups_fence(client, db, group):
-    """Deterministic: an edit to the group holds its opening uncommitted (as change_opening writes it); the join's
-    transaction writes the same document, so it waits, retries after the edit commits, sees capacity 1 and is refused."""
+def test_a_capacity_cut_and_a_join_meet_on_the_groups_fence(client, db):
+    """A reachable capacity 3-to-2 cut and a join must not overfill the group.
+
+    A current-capacity read may refuse as group_full; a stale opening version may
+    refuse as opening_changed. Both are safe. The join must meet the held fence.
+    """
     import threading
     import time
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
+    group = ok(make_group(client, capacity=3))
     ok(join(client, group))
+    ok(join(client, group, rider="r_c", user="rider_c"))
     result = {}
-    with db.client.start_session() as session:
-        session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"))
-        db.lesson_openings.update_one({"id": group["id"]}, {"$set": {"capacity": 1}, "$inc": {"version": 1}}, session=session)
-        worker = threading.Thread(target=lambda: result.update(answer=join(client, group, rider="r_b", user="rider_b")))
-        worker.start()
-        time.sleep(1.5)
-        assert worker.is_alive()  # waiting on the group's fence, not booking past the uncommitted edit
-        session.commit_transaction()
-    worker.join(30)
-    assert code(result["answer"]) == "group_full", result["answer"].text
-    assert booked(db) == ["r_a"]
+    worker = None
+    try:
+        with db.client.start_session() as session:
+            session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"))
+            db.lesson_openings.update_one({"id": group["id"]}, {"$set": {"capacity": 2}, "$inc": {"version": 1}}, session=session)
+            worker = threading.Thread(target=lambda: result.update(answer=join(client, group, rider="r_b", user="rider_b")))
+            worker.start()
+            time.sleep(1.5)
+            assert worker.is_alive()  # waiting on the group's fence, never booking past the uncommitted cut
+            session.commit_transaction()
+    finally:
+        if worker is not None:
+            worker.join(30)
+    assert worker is not None and not worker.is_alive(), "join worker did not finish"
+    answer = result["answer"]
+    assert answer.status_code == 409 and code(answer) in {"group_full", "opening_changed"}, answer.text
+    assert booked(db) == ["r_a", "r_c"]
 
 
 @pytest.mark.parametrize("stale", ["eligible", "start", "status", "group"])
@@ -363,6 +382,8 @@ def test_a_group_changed_since_the_first_checks_books_nothing(client, db, group,
     refused = join(client, group)
     assert refused.status_code == 409 and code(refused) == "opening_changed", refused.text
     assert db.lessons.count_documents({}) == 0
+    assert db.lesson_group_join_receipts.count_documents({}) == 0
+    assert db.audit_log.count_documents({"action": "lesson_group.joined"}) == 0
 
 
 # ---------------------------------------------------------------- the trainer overlap: this group, date and time only
@@ -517,3 +538,190 @@ def test_many_group_openings_never_hide_a_private_time_from_the_family(client, d
         ok(make_group(client, rid=f"group-isolation-{number}", eligible=[]))
     private = _private_opening_for_group_isolation(client, "private-after-many-groups")
     assert _private_dates(client, private) == [DAY3.isoformat(), (DAY3 + timedelta(weeks=1)).isoformat()]
+
+
+# Request identity and its result commit with the lesson, even when callers race.
+def test_concurrent_retries_of_one_join_return_one_lesson_and_one_receipt(client, db, group):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    request_id = "gj-concurrent-same"
+    start = Barrier(2)
+
+    def attempt(_):
+        start.wait(timeout=30)
+        return join(client, group, rid=request_id)
+
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(attempt, range(2)))
+    assert [response.status_code for response in answers] == [200, 200], [r.text for r in answers]
+    assert answers[0].json() == answers[1].json()
+    lesson_id = answers[0].json()["lesson_id"]
+    assert db.lessons.count_documents({}) == 1 and db.lessons.find_one({"id": lesson_id})
+    assert db.lesson_group_join_receipts.count_documents({"barn_id": BARN, "request_id": request_id}) == 1
+    assert db.audit_log.count_documents({"action": "lesson_group.joined"}) == 1
+
+
+def test_concurrent_reuse_of_a_join_key_for_different_dates_books_only_the_winner(client, db, group):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    request_id = "gj-concurrent-different"
+    start = Barrier(2)
+
+    def attempt(day):
+        start.wait(timeout=30)
+        return join(client, group, rid=request_id, day=day)
+
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(attempt, [DAY3, DAY3 + timedelta(weeks=1)]))
+    assert sorted(response.status_code for response in answers) == [200, 409], [r.text for r in answers]
+    refused = next(response for response in answers if response.status_code == 409)
+    assert code(refused) == "request_id_reused", refused.text
+    winner = next(response.json() for response in answers if response.status_code == 200)
+    assert db.lessons.count_documents({}) == 1
+    assert db.lessons.find_one({"id": winner["lesson_id"]})["group_date"] == winner["date"]
+    assert db.lesson_group_join_receipts.count_documents({"barn_id": BARN, "request_id": request_id}) == 1
+    assert db.audit_log.count_documents({"action": "lesson_group.joined"}) == 1
+
+
+@pytest.mark.parametrize("shape", ["missing_duration", "text_duration", "naive_start"])
+def test_a_valid_same_group_overlap_never_hides_an_unreadable_recorded_span(client, db, shape):
+    """Explicit legacy corruption: another valid row must not hide an unreadable peer.
+
+    The normal API does not create these shapes. Lenient booking-window defaults
+    must not turn them into permission to share the trainer with a group.
+    """
+    group = ok(make_group(client, capacity=3, duration_min=60))
+    ok(join(client, group))
+    second = ok(join(client, group, rider="r_b", user="rider_b"))
+    malformed = {"missing_duration": {"duration_min": None}, "text_duration": {"duration_min": "60"},
+                 "naive_start": {"start_time": f"{DAY3.isoformat()}T10:00:00"}}[shape]
+    db.lessons.update_one({"id": second["lesson_id"]}, {"$set": malformed})
+    refused = join(client, group, rider="r_c", user="rider_c")
+    assert refused.status_code == 409 and code(refused) == "trainer_busy", refused.text
+    assert booked(db) == ["r_a", "r_b"]
+    assert db.lesson_group_join_receipts.count_documents({}) == 2
+    assert db.audit_log.count_documents({"action": "lesson_group.joined"}) == 2
+
+
+def test_a_failed_settlement_rolls_back_lesson_receipt_and_audit_then_same_key_retries(client, db, group, monkeypatch):
+    from fastapi import HTTPException
+    from core import lesson_booking_writer
+    real_book = lesson_booking_writer.book
+    request_id = "gj-settlement-fault"
+    revision = db.lesson_openings.find_one({"id": group["id"]}).get("group_join_revision")
+
+    async def fail_after_settlement(router, fields, request, user, also, **options):
+        async def fault(session, doc):
+            await also(session, doc)  # real lesson receipt and audit writes, before the transaction commits
+            raise HTTPException(503, "Synthetic settlement fault before commit")
+        return await real_book(router, fields, request, user, fault, **options)
+
+    monkeypatch.setattr(lesson_booking_writer, "book", fail_after_settlement)
+    refused = join(client, group, rid=request_id)
+    assert refused.status_code == 503, refused.text
+    assert db.lessons.count_documents({}) == 0
+    assert db.lesson_group_join_receipts.count_documents({}) == 0
+    assert db.audit_log.count_documents({"action": "lesson_group.joined"}) == 0
+    assert db.lesson_openings.find_one({"id": group["id"]}).get("group_join_revision") == revision
+    monkeypatch.setattr(lesson_booking_writer, "book", real_book)
+    done = ok(join(client, group, rid=request_id))
+    assert db.lessons.count_documents({"id": done["lesson_id"]}) == 1
+    assert db.lesson_group_join_receipts.count_documents({"request_id": request_id}) == 1
+    assert db.audit_log.count_documents({"action": "lesson_group.joined"}) == 1
+
+
+def test_a_concurrent_guardian_retry_rechecks_authority_before_returning_the_receipt(client, db, group, monkeypatch):
+    """Both calls pass initial checks; the second reaches its transactional hook after revocation."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from core import lesson_booking_writer
+    from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
+    db.guardian_workflow_consents.insert_one({
+        "id": "consent_retry", "barn_id": BARN, "student_profile_id": "s_m", "guardian_user_id": "guardian_g",
+        "workflow": WORKFLOW_LESSON_READY, "scope_reference": student_workflow_scope("s_m", WORKFLOW_LESSON_READY),
+        "policy_version": "lesson-ready-v1", "status": "granted", "version": 1})
+    real_book = lesson_booking_writer.book
+    state = {"calls": 0}
+
+    async def controlled_book(router, fields, request, user, also, **options):
+        if "second_prepared" not in state:
+            state["second_prepared"], state["first_committed"] = asyncio.Event(), asyncio.Event()
+        index = state["calls"]
+        state["calls"] += 1
+        original_before = options["before"]
+
+        async def controlled_before(session, doc):
+            if index == 0:
+                await asyncio.wait_for(state["second_prepared"].wait(), timeout=30)
+            else:
+                state["second_prepared"].set()
+                await asyncio.wait_for(state["first_committed"].wait(), timeout=30)
+                db.guardian_links.update_one({"id": "gl_g"}, {"$set": {"status": "revoked"}})
+            return await original_before(session, doc)
+
+        try:
+            return await real_book(router, fields, request, user, also, **{**options, "before": controlled_before})
+        finally:
+            if index == 0:
+                state["first_committed"].set()
+
+    monkeypatch.setattr(lesson_booking_writer, "book", controlled_book)
+    start = Barrier(2)
+
+    def attempt(_):
+        start.wait(timeout=30)
+        return join(client, group, rider="r_m", user="guardian_g", rid="gj-guardian-retry")
+
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(attempt, range(2)))
+    assert state["calls"] == 2, "both requests must reach the real booking writer before the first commits"
+    assert sum(response.status_code == 200 for response in answers) == 1, [r.text for r in answers]
+    refused = next(response for response in answers if response.status_code != 200)
+    assert refused.status_code in {403, 404, 409}, refused.text
+    assert "lesson_id" not in refused.json()
+    assert db.lessons.count_documents({}) == 1
+    assert db.lesson_group_join_receipts.count_documents({"request_id": "gj-guardian-retry"}) == 1
+    assert db.audit_log.count_documents({"action": "lesson_group.joined"}) == 1
+
+
+@pytest.mark.parametrize("opening_kind", ["private", "group"])
+def test_publishing_a_new_blackout_after_a_join_reads_the_day_refuses_that_join(client, db, group, monkeypatch, opening_kind):
+    """A new opening's day off must invalidate an older join snapshot, for private and group publishers alike."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from core import lesson_group_bookings as groups
+
+    read_day, release_join = Event(), Event()
+    real_slot = groups._slot
+
+    async def pause_after_read(database, *args, **kwargs):
+        result = await real_slot(database, *args, **kwargs)
+        if kwargs.get("joining") and isinstance(database, groups._SessionDB) and not read_day.is_set():
+            read_day.set()  # the join's snapshot has already read this day as open
+            assert await asyncio.to_thread(release_join.wait, 30), "join was not released after the blackout committed"
+        return result
+
+    def publish_blackout():
+        if opening_kind == "group":
+            return make_group(client, rid="new-blackout-group", eligible=[], blackout_dates=[DAY3.isoformat()])
+        return client.post("/api/lesson-openings", headers=h("trainer_g"), json={
+            "request_id": "new-blackout-private", "weekday": DAY3.weekday(), "start": "11:00", "duration_min": 45,
+            "valid_from": TODAY.isoformat(), "audience": {"kind": "all_riders"}, "blackout_dates": [DAY3.isoformat()]})
+
+    monkeypatch.setattr(groups, "_slot", pause_after_read)
+    with ThreadPoolExecutor(1) as pool:
+        joining = pool.submit(join, client, group)
+        try:
+            assert read_day.wait(30), "join did not reach its in-session day-off check"
+            published = ok(publish_blackout())
+            assert published["blackout_dates"] == [DAY3.isoformat()]
+        finally:
+            release_join.set()
+        refused = joining.result(timeout=30)
+    assert refused.status_code == 409 and code(refused) == "blackout", refused.text
+    assert db.lessons.count_documents({}) == 0
+    assert db.lesson_group_join_receipts.count_documents({}) == 0
+    assert db.audit_log.count_documents({"action": "lesson_group.joined"}) == 0
+    assert ok(publish_blackout())["id"] == published["id"]  # the publisher's retry retains its opening identity

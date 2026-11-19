@@ -16,7 +16,7 @@ import re
 from core import care_editor_commands
 
 import logging
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from core.finance_editor_commands import proven_update
@@ -861,7 +861,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         named = [kinds[k] for k in entry.get("with", []) if k in kinds] or ["a lesson"]
         return f"The {entry['subject']} already has {' and '.join(named)} at this time."
 
-    async def _insert_lesson_in_session(user, doc, session, *, refuse_overlaps=False, allow_trainer_overlap=False):
+    async def _insert_lesson_in_session(user, doc, session, *, refuse_overlaps=False, allow_trainer_overlap=False,
+                                        group_join=False):
         """FF-15-R010 slice 3a: the lesson insert, inside the caller's snapshot transaction, fenced against a safety
         stop raised on its rider or horse. Returns the lesson's overlaps (schedule_fences.lesson_overlaps); with
         ``refuse_overlaps`` (an approved lesson request, lead ruling 3 Nov) a recorded trainer, rider or horse
@@ -889,8 +890,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(409, "Safety Stop blocks lesson/training participation")
         overlaps = await schedule_fences.lesson_overlaps(db, user, doc, session)
         busy = [entry for entry in overlaps if entry["state"] == "recorded_conflict"]
-        refused = [entry for entry in busy if not (allow_trainer_overlap and entry["subject"] == "trainer"
-                                                   and await _trainer_clash_is_a_group_lesson(user, doc, entry, session))]
+        refused = []
+        for entry in busy:
+            if entry["subject"] == "trainer":
+                if group_join:
+                    if await _trainer_clash_is_same_group(user, doc, entry, session):
+                        continue
+                elif allow_trainer_overlap and await _trainer_clash_is_a_group_lesson(user, doc, entry, session):
+                    continue
+            refused.append(entry)
         if refuse_overlaps and refused:
             raise HTTPException(409, {"code": f"{refused[0]['subject']}_busy", "overlaps": overlaps,
                                       "message": f"{_busy_wording(refused[0])} Choose another time or decline."})
@@ -932,15 +940,73 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return False
         return not trainer_elsewhere.busy(away, trainer, start, end, {span["date"], span["end_date"]})
 
-    async def _insert_lesson_fenced(user, doc, also=None, refuse_overlaps=False, allow_trainer_overlap=False):
+    async def _trainer_clash_is_same_group(user, doc, entry, session) -> bool:
+        """A join shares only its exact group/date/span, with every overlap read in the booking transaction.
+
+        The calendar-import permission is deliberately broader. Unknown data,
+        truncated reads, another group, private lessons and teaching elsewhere
+        never qualify for the join's exception. Rider and horse conflicts are
+        still refused by the ordinary participant check.
+        """
+        from core import schedule_fences
+        from core.barn_clock import barn_zone
+        from core.schedule_participant_availability import effective_participants, _inactive, _row_time
+        if not isinstance(doc.get("group_opening_id"), str) or not isinstance(doc.get("group_date"), str):
+            return False
+        if not await _trainer_clash_is_a_group_lesson(user, doc, entry, session):
+            return False
+        zone = await barn_zone(db, resolve_barn_id(user))
+        span = schedule_fences.window(doc.get("start_time"), doc.get("duration_min"), zone)
+        trainer = effective_participants(doc).get("trainer")
+        if span is None or not trainer or doc["group_date"] != span["date"]:
+            return False
+        start = datetime.fromisoformat(span["start_at"])
+        end = start + timedelta(minutes=span["minutes"])
+        low = (date.fromisoformat(span["date"]) - timedelta(days=1)).isoformat()
+        high = (date.fromisoformat(span["end_date"]) + timedelta(days=2)).isoformat()
+        rows = await db.lessons.find(barn_filter(user, {"$and": [
+            {"$or": [{key: trainer} for key in ("trainer_id", "trainer_user_id", "substitute_trainer_id")]},
+            {"$or": [{"start_time": {"$gte": low, "$lt": high}},
+                     {"start_time": {"$not": {"$regex": r"^\d{4}-\d{2}-\d{2}"}}}]}]}),
+            {"_id": 0, "id": 1, "group_opening_id": 1, "group_date": 1, "start_time": 1, "duration_min": 1,
+             "trainer_id": 1, "trainer_user_id": 1, "substitute_trainer_id": 1,
+             "status": 1, "cancelled": 1, "completed": 1}, session=session).limit(501).to_list(501)
+        if len(rows) > 500:
+            return False
+        found = False
+        for row in rows:
+            if row.get("id") == doc.get("id") or _inactive(row) or effective_participants(row).get("trainer") != trainer:
+                continue
+            try:
+                other = _row_time("lessons", row, zone).get("window")
+            except (TypeError, ValueError, OverflowError):
+                return False
+            if other is None:
+                return False
+            at, other_end = other
+            if at >= end or start >= other_end:
+                continue
+            if (row.get("group_opening_id") != doc["group_opening_id"] or row.get("group_date") != doc["group_date"]
+                    or at != start or other_end != end):
+                return False
+            found = True
+        return found
+
+    async def _insert_lesson_fenced(user, doc, also=None, refuse_overlaps=False, allow_trainer_overlap=False,
+                                    before=None, group_join=False):
         """A lesson insert in its own snapshot transaction (_insert_lesson_in_session). ``also(session, doc)``, when
         given, is the caller's own write in that same transaction (an approved lesson request settling, slice 3b): a
         refusal there leaves no lesson. Returns (the lesson's overlaps, what ``also`` returns)."""
         from core import schedule_fences
 
         async def apply(session):
+            if before is not None:
+                from core.lesson_booking_writer import BookingReplay
+                replay = await before(session, doc)
+                if isinstance(replay, BookingReplay):
+                    return [], replay
             overlaps = await _insert_lesson_in_session(user, doc, session, refuse_overlaps=refuse_overlaps,
-                                                       allow_trainer_overlap=allow_trainer_overlap)
+                                                       allow_trainer_overlap=allow_trainer_overlap, group_join=group_join)
             return overlaps, (await also(session, doc) if also else None)
 
         return await _lesson_transaction(user, schedule_fences.lesson_subjects(doc), apply,
@@ -979,20 +1045,32 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         except PyMongoError:
             raise HTTPException(503, unconfirmed) from None
 
-    async def _book_lesson(fields: Dict[str, Any], request: Request, user, also, *, allow_trainer_overlap=False):
+    async def _book_lesson(fields: Dict[str, Any], request: Request, user, also, *, allow_trainer_overlap=False,
+                            before=None, group_join=False):
         """FF-15-R010 slice 3b: book a lesson from ``fields`` (a POST /lessons body) on create_lesson's own checks and
         fenced insert, with ``also(session, doc)`` committed in the same transaction. The one path an approved lesson
         request books by (core/lesson_booking_writer.py), which never sets ``allow_trainer_overlap``; a calendar import
         sets it (founder FQ-C2 C2-2)."""
         from pydantic import ValidationError
         from core import refusal_detail
+        from core.lesson_booking_writer import BookingReplay
+        if group_join:
+            from core import training_features
+            if not (training_features.enabled(training_features.LESSONS)
+                    and training_features.enabled(training_features.GROUP_LESSONS)):
+                raise HTTPException(404, "Not found")
+            if before is None:
+                raise HTTPException(503, "Group lesson booking is unavailable.")
         try:
             body = LessonIn(**fields)
         except ValidationError as error:
             raise HTTPException(422, refusal_detail.detail(error.errors())) from None
         doc = await _prepare_lesson(body, request, user)
         overlaps, result = await _insert_lesson_fenced(user, doc, also=also, refuse_overlaps=True,
-                                                       allow_trainer_overlap=allow_trainer_overlap)
+                                                       allow_trainer_overlap=allow_trainer_overlap,
+                                                       before=before, group_join=group_join)
+        if isinstance(result, BookingReplay):
+            return {**clean(result.lesson), "overlaps": []}, result.result
         from core import lesson_notices
         await lesson_notices.deliver_safely(db, doc["id"], doc.get("barn_id"))
         return {**clean(doc), "overlaps": overlaps}, result

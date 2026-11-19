@@ -312,7 +312,28 @@ async def create_opening(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
         row.update({"group": True, **await _group_values(db, barn_id, body, creating=True)})
     from pymongo.errors import DuplicateKeyError
     try:
-        await db[OPENINGS].insert_one(dict(row))
+        if row["blackout_dates"]:
+            # A newly published day off must meet the same trainer fence as a group join and a blackout edit.
+            # Prepare only after every input has been checked; the visible opening and fence commit together.
+            from core import schedule_fences
+            trainer_fence = [("trainers", row["trainer_user_id"])]
+            await schedule_fences.prepare_subject_fences(db, user, trainer_fence)
+
+            async def publish_with_blackouts(session):
+                saved = await db[OPENINGS].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0}, session=session)
+                if saved:
+                    if saved.get("create_body_hash") != body_hash:
+                        raise te._changed("request_id_reused", "This request id was already used for something else.")
+                    return saved, False
+                await schedule_fences.bump_subject_fences(db, user, trainer_fence, session)
+                await db[OPENINGS].insert_one(dict(row), session=session)
+                return row, True
+
+            published, created = await te._transaction(db, publish_with_blackouts)
+            if not created:
+                return await _shown(db, published)  # a concurrent retry answers the winning row, never this attempt's id
+        else:
+            await db[OPENINGS].insert_one(dict(row))
     except DuplicateKeyError:
         winner = await db[OPENINGS].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
         if not winner or winner.get("create_body_hash") != body_hash:
@@ -371,13 +392,22 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
     lengthens = "valid_to" in sets and (not sets["valid_to"] or (row.get("valid_to") and sets["valid_to"] > row["valid_to"]))
     from core import schedule_fences
     trainer_fence = [("trainers", row["trainer_user_id"])]
-    if lengthens:
+    blackout_change = "blackout_dates" in sets
+    if lengthens or blackout_change:
         await schedule_fences.prepare_subject_fences(db, user, trainer_fence)
 
     async def run(session):
         current = await _opening(db, user, opening_id, session=session)
         if current["version"] != row["version"]:
             raise te._changed("opening_changed", "This opening changed. Review it again.")
+        # A join writes this opening too, so its booked-date checks and these edits cannot pass unseen.
+        if current.get("group") is True:
+            from core import lesson_group_bookings
+            await lesson_group_bookings.check_opening_edit(db, user, current, merged, sets, today, session)
+        if blackout_change:
+            # A blackout on any opening blocks the trainer's day. Group joins bump this same trainer fence,
+            # so one added while a join is checking it forces that transaction to re-read the blackout.
+            await schedule_fences.bump_subject_fences(db, user, trainer_fence, session)
         holding = await _holding(db, current, today, session=session)
         if holding and lengthens:
             await schedule_fences.bump_subject_fences(db, user, trainer_fence, session)
