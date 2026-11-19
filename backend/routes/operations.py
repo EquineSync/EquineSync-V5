@@ -825,13 +825,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         named = [kinds[k] for k in entry.get("with", []) if k in kinds] or ["a lesson"]
         return f"The {entry['subject']} already has {' and '.join(named)} at this time."
 
-    async def _insert_lesson_in_session(user, doc, session, *, refuse_overlaps=False):
+    async def _insert_lesson_in_session(user, doc, session, *, refuse_overlaps=False, allow_trainer_overlap=False):
         """FF-15-R010 slice 3a: the lesson insert, inside the caller's snapshot transaction, fenced against a safety
         stop raised on its rider or horse. Returns the lesson's overlaps (schedule_fences.lesson_overlaps); with
         ``refuse_overlaps`` (an approved lesson request, lead ruling 3 Nov) a recorded trainer, rider or horse
         overlap refuses the lesson (409 trainer_busy / rider_busy / horse_busy), and "unknown" is returned as a
         warning, as a reschedule treats it (founder 2026-10-31T13:33Z). Without it, only a planned ride on the horse
-        refuses (409 horse_busy, ``with: ["planned_ride"]``).
+        refuses (409 horse_busy, ``with: ["planned_ride"]``). ``allow_trainer_overlap`` (a calendar import, founder
+        FQ-C2 C2-2, 18 Nov 2026: a group lesson imports every rider) leaves the trainer's own clash out of what
+        ``refuse_overlaps`` refuses; the rider's and horse's still refuse, and it is still reported in the overlaps.
 
         The stop check before it reads committed stops; a stop raised after that read would not otherwise stop the
         insert. Both bump the subject's fence (schedule_fences.prepare_subject_fences, which the caller runs before the
@@ -850,9 +852,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(409, "Safety Stop blocks lesson/training participation")
         overlaps = await schedule_fences.lesson_overlaps(db, user, doc, session)
         busy = [entry for entry in overlaps if entry["state"] == "recorded_conflict"]
-        if refuse_overlaps and busy:
-            raise HTTPException(409, {"code": f"{busy[0]['subject']}_busy", "overlaps": overlaps,
-                                      "message": f"{_busy_wording(busy[0])} Choose another time or decline."})
+        refused = [entry for entry in busy if not (allow_trainer_overlap and entry["subject"] == "trainer")]
+        if refuse_overlaps and refused:
+            raise HTTPException(409, {"code": f"{refused[0]['subject']}_busy", "overlaps": overlaps,
+                                      "message": f"{_busy_wording(refused[0])} Choose another time or decline."})
         # Lead ruling 3 Nov: a lessee's planned ride holds the horse even against the trainer's own booking, which only
         # warns of its other overlaps. The ride's rider, time and note are never given. A lesson already over is a
         # record of what happened, so it only warns; one still running could overlap a ride still to come.
@@ -863,14 +866,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await insert_quick_record(db,"lessons",doc,session=session)
         return overlaps
 
-    async def _insert_lesson_fenced(user, doc, also=None, refuse_overlaps=False):
+    async def _insert_lesson_fenced(user, doc, also=None, refuse_overlaps=False, allow_trainer_overlap=False):
         """A lesson insert in its own snapshot transaction (_insert_lesson_in_session). ``also(session, doc)``, when
         given, is the caller's own write in that same transaction (an approved lesson request settling, slice 3b): a
         refusal there leaves no lesson. Returns (the lesson's overlaps, what ``also`` returns)."""
         from core import schedule_fences
 
         async def apply(session):
-            overlaps = await _insert_lesson_in_session(user, doc, session, refuse_overlaps=refuse_overlaps)
+            overlaps = await _insert_lesson_in_session(user, doc, session, refuse_overlaps=refuse_overlaps,
+                                                       allow_trainer_overlap=allow_trainer_overlap)
             return overlaps, (await also(session, doc) if also else None)
 
         return await _lesson_transaction(user, schedule_fences.lesson_subjects(doc), apply,
@@ -909,10 +913,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         except PyMongoError:
             raise HTTPException(503, unconfirmed) from None
 
-    async def _book_lesson(fields: Dict[str, Any], request: Request, user, also):
+    async def _book_lesson(fields: Dict[str, Any], request: Request, user, also, *, allow_trainer_overlap=False):
         """FF-15-R010 slice 3b: book a lesson from ``fields`` (a POST /lessons body) on create_lesson's own checks and
         fenced insert, with ``also(session, doc)`` committed in the same transaction. The one path an approved lesson
-        request books by (core/lesson_booking_writer.py)."""
+        request books by (core/lesson_booking_writer.py), which never sets ``allow_trainer_overlap``; a calendar import
+        sets it (founder FQ-C2 C2-2)."""
         from pydantic import ValidationError
         from core import refusal_detail
         try:
@@ -920,7 +925,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         except ValidationError as error:
             raise HTTPException(422, refusal_detail.detail(error.errors())) from None
         doc = await _prepare_lesson(body, request, user)
-        overlaps, result = await _insert_lesson_fenced(user, doc, also=also, refuse_overlaps=True)
+        overlaps, result = await _insert_lesson_fenced(user, doc, also=also, refuse_overlaps=True,
+                                                       allow_trainer_overlap=allow_trainer_overlap)
         from core import lesson_notices
         await lesson_notices.deliver_safely(db, doc["id"], doc.get("barn_id"))
         return {**clean(doc), "overlaps": overlaps}, result
@@ -1801,11 +1807,21 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             counts: Dict[str, int] = {}
             for row in results:
                 counts[row["status"]] = counts.get(row["status"], 0) + 1
+            # Founder FQ-C2 C2-1: one summary per person for the lessons this run booked (each lesson's own notice
+            # was dropped in its transaction), a run that stopped partway too. Counts only, never titles.
+            from core import lesson_notices
+            notices = None
+            if lesson_notices.on():
+                notices = await calendar_import.send_summary(
+                    db, user, resolve_barn_id(user),
+                    [row["id"] for row in results if row["status"] == "created" and row.get("kind") == calendar_import.LESSON])
             await audit.record(action="calendar_import.committed", user=user, request=request,
                                resource_type="calendar_import", resource_id=plan["trainer_id"],
                                outcome="success" if finished else "failure", status_code=200 if finished else 500,
-                               metadata={"trainer_user_id": plan["trainer_id"], "counts": counts})
-        return {"trainer_user_id": plan["trainer_id"], "results": results, "counts": counts}
+                               metadata={"trainer_user_id": plan["trainer_id"], "counts": counts,
+                                         **({"notices": notices} if notices is not None else {})})
+        return {"trainer_user_id": plan["trainer_id"], "results": results, "counts": counts,
+                **({"notices": notices} if notices is not None else {})}
 
     async def _commit_calendar_rows(plan, results, request, user) -> None:
         from pydantic import ValidationError
@@ -1824,8 +1840,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                                           stamp["calendar_trainer_id"])},
                                                      {"_id": 1}, session=session):
                             raise HTTPException(409, calendar_import.ALREADY_IMPORTED)
-                        await db.lessons.update_one({"id": doc["id"]}, {"$set": stamp}, session=session)
-                    lesson, _ = await _book_lesson(action["fields"], request, user, also)
+                        # FQ-C2 C2-1: this lesson's own "Lesson booked" notice is not owed (only that entry); the
+                        # run sends one summary instead.
+                        await db.lessons.update_one({"id": doc["id"]}, {
+                            "$set": stamp, "$pull": {"notice_outbox": {"op": "booked", "ref": doc["id"]}}},
+                            session=session)
+                    # FQ-C2 C2-2: a group lesson imports every rider; the rider's and horse's clashes still refuse.
+                    lesson, _ = await _book_lesson(action["fields"], request, user, also, allow_trainer_overlap=True)
                     results.append({"key": key, "status": "created", "kind": kind, "id": lesson["id"], "reasons": []})
                 else:
                     try:

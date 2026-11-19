@@ -220,6 +220,15 @@ async def _audience(db, lesson: Dict[str, Any], op: str, ref: str, by: Optional[
     return audience, cases, uncertain, name
 
 
+async def booked_audience(db, lesson: Dict[str, Any], by: Optional[str]):
+    """Who a "booked" notice for ``lesson`` would go to as things stand now, by the rule ``deliver`` uses (_audience):
+    ({user: (role, reason or None)}, {guardian: case id}, rider name). A calendar import tells each person once per
+    run instead (founder FQ-C2 C2-1, core/calendar_import.py). Who could not be read is already withheld here, with a
+    reason (rider_assessments.guardian_audience fails closed)."""
+    audience, cases, _uncertain, name = await _audience(db, lesson, "booked", str(lesson.get("id") or ""), by)
+    return audience, cases, name
+
+
 async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
     """Send what a lesson owes. Returns counts: sent, skipped, failed, owed (entries left)."""
     from core import audit

@@ -281,8 +281,9 @@ def test_two_commits_of_one_session_under_different_ids_log_it_once(client, db):
 
 def test_another_rider_picked_is_checked_as_itself(client, db):
     # Ada already has 4pm with this trainer, so the title's match reads "already here"; the event is really Bea's.
-    # Bea is checked as herself: not "this rider already has a lesson" (untrue of Bea), but the lesson path's own
-    # answer, the trainer is busy then (a clash refusal, as an approved lesson request gets).
+    # Bea is checked as herself: not "this rider already has a lesson" (untrue of Bea), but by the lesson path's own
+    # checks. The trainer teaching Ada then is no refusal on an import (founder FQ-C2 C2-2: a group lesson), so Bea's
+    # lesson is booked beside Ada's.
     db.lessons.insert_one({"id": "l_ada", "barn_id": BARN, "rider_id": "r_ada", "trainer_id": "trainer_cal",
                            "start_time": "2099-01-05T22:00:00+00:00", "duration_min": 60})
     text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA))
@@ -290,8 +291,138 @@ def test_another_rider_picked_is_checked_as_itself(client, db):
     assert rows(client, text)[0]["status"] == "already_here"
     assert ok_commit(client, text, [{"key": key}])[key]["status"] == "already_here"
     picked = ok_commit(client, text, [{"key": key, "rider_id": "r_bea"}])[key]
-    assert picked["status"] == "refused" and picked["detail"]["code"] == "trainer_busy", picked
+    assert picked["status"] == "created", picked
+    assert db.lessons.find_one({"id": picked["id"]})["rider_id"] == "r_bea"
+    assert db.lessons.count_documents({}) == 2
+
+
+# ---------------------------------------------------------------- FQ-C2 C2-2: a group lesson imports every rider
+
+def test_a_group_lesson_imports_every_rider(client, db):
+    # Founder FQ-C2 C2-2 (18 Nov 2026): two riders, one trainer, the same time. The trainer's clash isn't refused on an
+    # import; each rider is checked as themselves.
+    text = cal(ev("u1", "Lesson Ada Lovelace on Apple", LESSON_ADA), ev("u2", "Lesson Bea Smith on Berry", LESSON_ADA))
+    results = ok_commit(client, text, [{"key": r["key"]} for r in rows(client, text)])
+    assert {r["status"] for r in results.values()} == {"created"}, results
+    booked = list(db.lessons.find({"trainer_id": "trainer_cal"}, {"_id": 0, "rider_id": 1, "start_time": 1}))
+    assert sorted(b["rider_id"] for b in booked) == ["r_ada", "r_bea"] and len({b["start_time"] for b in booked}) == 1
+
+
+def test_a_rider_busy_with_another_trainer_is_still_refused(client, db):
+    db.lessons.insert_one({"id": "l_busy", "barn_id": BARN, "rider_id": "r_ada", "trainer_id": "trainer_two",
+                           "start_time": "2099-01-05T22:00:00+00:00", "duration_min": 60})
+    text = cal(ev("u1", "Lesson Ada Lovelace", LESSON_ADA))
+    key = key_of(client, text)
+    result = ok_commit(client, text, [{"key": key}])[key]
+    assert result["status"] == "refused" and result["detail"]["code"] == "rider_busy", result
     assert db.lessons.count_documents({}) == 1
+
+
+def test_a_horse_busy_at_that_time_is_still_refused(client, db):
+    # Bea rides Apple then with another trainer: Ada's imported lesson on Apple is refused, the group-lesson rule
+    # notwithstanding (it lets the trainer overlap only).
+    db.lessons.insert_one({"id": "l_busy", "barn_id": BARN, "rider_id": "r_bea", "trainer_id": "trainer_two",
+                           "horse_id": "h_apple", "start_time": "2099-01-05T22:00:00+00:00", "duration_min": 60})
+    text = cal(ev("u1", "Lesson Ada Lovelace on Apple", LESSON_ADA))
+    key = key_of(client, text)
+    result = ok_commit(client, text, [{"key": key}])[key]
+    assert result["status"] == "refused" and result["detail"]["code"] == "horse_busy", result
+    assert db.lessons.count_documents({}) == 1
+
+
+def test_two_riders_on_one_horse_in_a_group_lesson_are_refused_for_the_second(client, db):
+    text = cal(ev("u1", "Lesson Ada Lovelace on Apple", LESSON_ADA), ev("u2", "Lesson Bea Smith on Apple", LESSON_ADA))
+    got = {r["uid"]: r["key"] for r in rows(client, text)}
+    results = ok_commit(client, text, [{"key": got["u1"]}, {"key": got["u2"]}])
+    assert results[got["u1"]]["status"] == "created"
+    assert results[got["u2"]]["status"] == "refused" and results[got["u2"]]["detail"]["code"] == "horse_busy"
+    assert db.lessons.count_documents({}) == 1
+
+
+# ---------------------------------------------------------------- FQ-C2 C2-1: one summary notice per import run
+
+def _rider_logins(db):
+    """Ada and Bea each have their own login (a student profile linked to a user), so a lesson notice reaches them."""
+    for rider, name in (("r_ada", "ada"), ("r_bea", "bea")):
+        db.users.insert_one({"id": f"{name}_user", "email": f"{name}@example.test", "full_name": name, "role": "rider",
+                             "barn_id": BARN, "email_verified": True, "account_status": "active",
+                             "role_status": "active", "minor_status": "adult"})
+        db.student_profiles.insert_one({"id": f"s_{name}", "barn_id": BARN, "linked_user_id": f"{name}_user",
+                                        "minor_status": "adult", "status": "active"})
+        db.riders.update_one({"id": rider}, {"$set": {"student_profile_id": f"s_{name}"}})
+
+
+THREE_LESSONS = (ev("u1", "Lesson Ada Lovelace", LESSON_ADA), ev("u2", "Lesson Ada Lovelace", "20990112T160000"),
+                 ev("u3", "Lesson Bea Smith", "20990105T170000"))
+
+
+def test_an_import_sends_one_summary_per_person_not_a_notice_per_lesson(client, db, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs,calendar_import,lesson_notices")
+    _rider_logins(db)
+    text = cal(*THREE_LESSONS)
+    keys = [r["key"] for r in rows(client, text, user="manager_cal", trainer_user_id="trainer_cal")]
+    response = commit(client, text, [{"key": k} for k in keys], user="manager_cal", trainer_user_id="trainer_cal")
+    assert response.status_code == 200, response.text
+    assert {r["status"] for r in response.json()["results"]} == {"created"}
+    # No lesson owes or sent its own "Lesson booked" notice.
+    assert db.notifications.count_documents({"event_type": "lesson.booked"}) == 0
+    assert db.lesson_notice_deliveries.count_documents({}) == 0
+    assert all(not row.get("notice_outbox") for row in db.lessons.find({}))
+    # One summary each: the trainer about all three, each rider about their own, naming no one else's.
+    told = {n["user_id"]: n for n in db.notifications.find({"event_type": "lesson.calendar_import"}, {"_id": 0})}
+    assert sorted(told) == ["ada_user", "bea_user", "trainer_cal"]
+    assert told["trainer_cal"]["summary"].startswith("3 lessons were booked from your calendar.")
+    assert told["ada_user"]["summary"].startswith("2 lessons were booked for you from your trainer's calendar.")
+    assert told["bea_user"]["summary"].startswith("1 lesson was booked for you from your trainer's calendar.")
+    assert "Bea" not in told["ada_user"]["summary"] and "Ada" not in told["bea_user"]["summary"]
+    assert (told["trainer_cal"]["link"], told["ada_user"]["link"]) == ("/lessons", "/my-lessons")
+    assert response.json()["notices"] == {"sent": 3, "skipped": 0, "failed": 0}
+    row = db.audit_log.find_one({"action": "calendar_import.committed"}, {"_id": 0})
+    assert row["metadata"]["notices"] == {"sent": 3, "skipped": 0, "failed": 0}
+    assert "Lovelace" not in str(row)
+    # A re-run books nothing, so tells no one again.
+    assert commit(client, text, [{"key": k} for k in keys], user="manager_cal",
+                  trainer_user_id="trainer_cal").json()["notices"] == {"sent": 0, "skipped": 0, "failed": 0}
+    assert db.notifications.count_documents({}) == 3
+
+
+def test_the_summary_skips_whoever_a_lesson_notice_would(client, db, monkeypatch):
+    # The same rule as a lesson notice (lesson_notices.booked_audience): the trainer importing their own calendar isn't
+    # told of their own action, and a rider whose account is unavailable isn't told.
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs,calendar_import,lesson_notices")
+    _rider_logins(db)
+    db.users.update_one({"id": "bea_user"}, {"$set": {"account_status": "disabled"}})
+    text = cal(*THREE_LESSONS)
+    response = commit(client, text, [{"key": r["key"]} for r in rows(client, text)])
+    assert response.status_code == 200, response.text
+    assert sorted(n["user_id"] for n in db.notifications.find({})) == ["ada_user"]
+    assert response.json()["notices"] == {"sent": 1, "skipped": 2, "failed": 0}
+
+
+def test_with_lesson_notices_off_an_import_tells_no_one(client, db):
+    _rider_logins(db)
+    text = cal(*THREE_LESSONS)
+    response = commit(client, text, [{"key": r["key"]} for r in rows(client, text)], user="manager_cal",
+                      trainer_user_id="trainer_cal")
+    assert response.status_code == 200 and "notices" not in response.json()
+    assert db.notifications.count_documents({}) == 0
+    assert "notices" not in db.audit_log.find_one({"action": "calendar_import.committed"})["metadata"]
+
+
+def test_a_summary_that_fails_to_write_never_fails_the_import(client, db, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,programs,calendar_import,lesson_notices")
+    _rider_logins(db)
+    import core.in_app_notices as in_app
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("notice store down")
+    monkeypatch.setattr(in_app, "update_one", broken)
+    text = cal(*THREE_LESSONS)
+    response = commit(client, text, [{"key": r["key"]} for r in rows(client, text)], user="manager_cal",
+                      trainer_user_id="trainer_cal")
+    assert response.status_code == 200, response.text
+    assert db.lessons.count_documents({}) == 3
+    assert response.json()["notices"] == {"sent": 0, "skipped": 0, "failed": 3}
 
 
 def test_an_imported_event_stays_already_here_whoever_is_picked(client, db):

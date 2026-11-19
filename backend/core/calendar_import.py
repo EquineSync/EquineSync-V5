@@ -23,6 +23,7 @@ What an event becomes (the importer can pick the rider or horse before the commi
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
@@ -30,6 +31,8 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException
+
+logger = logging.getLogger("equinesync.calendar_import")
 
 IMPORTING_MANAGEMENT = frozenset({"admin", "barn_manager"})   # hold training:write (core/permissions), as trainers do
 MAX_TEXT = 5_000_000          # characters of calendar text read
@@ -841,3 +844,89 @@ def _training_row(uid, start, local, now, today, horses, existing, when) -> Dict
                     horse_id=horse_id, **when)
     reasons = [] if past else ["Planned on the horse's training program when imported; held if no program covers the day."]
     return _row(key, uid, kind, READY, reasons, horse_id=horse_id, **when)
+
+
+# ---------------------------------------------------------------- one summary notice per import run (C2-1)
+
+SUMMARY_TITLE = "Lessons booked"
+
+
+def _lessons(count: int) -> str:
+    return f"{count} lesson{'' if count == 1 else 's'} {'was' if count == 1 else 'were'}"
+
+
+def _summary_text(parts: Dict[str, Any]) -> str:
+    """One person's summary: the trainer's, a rider's own, and a guardian's by each rider they are told about. A
+    guardian's names only riders they are told about; a rider's and the trainer's name no rider."""
+    lines = []
+    if parts.get("trainer"):
+        lines.append(f"{_lessons(parts['trainer'])} booked from your calendar.")
+    if parts.get("rider"):
+        lines.append(f"{_lessons(parts['rider'])} booked for you from your trainer's calendar.")
+    for name, count in sorted((parts.get("guardian") or {}).items()):
+        lines.append(f"{_lessons(count)} booked for {name} from the trainer's calendar.")
+    return " ".join(lines)
+
+
+async def send_summary(db, user: Dict[str, Any], barn_id: str, lesson_ids: List[str]) -> Dict[str, int]:
+    """Founder FQ-C2 C2-1 (18 Nov 2026): the lessons one import booked tell each person once, in one summary, instead
+    of a "Lesson booked" notice per lesson (the commit drops each one's own, in its transaction). Who is told is the
+    lesson-notice rule for each lesson (lesson_notices.booked_audience): the trainer about all of them, a rider or
+    guardian about their rider's, never the importer, never a withheld guardian. A skipped guardian is recorded as a
+    lesson notice records one (a case row, counts only, or an audit row), once per run.
+
+    Only while ``lesson_notices`` is on. Sent once, after the run: no outbox and no retry, so a failed write is counted
+    and not sent again (a named limit). Never raises. Returns counts: sent, skipped, failed (people)."""
+    from core import audit, in_app_notices, lesson_notices
+    from core.safeguarding import record_case_row
+    counts = {"sent": 0, "skipped": 0, "failed": 0}
+    if not lesson_ids:
+        return counts
+    run = hashlib.sha256(("|".join(sorted(lesson_ids))).encode()).hexdigest()[:24]   # the same booked lessons, one id
+    told: Dict[str, Dict[str, Any]] = {}
+    skipped = set()
+    held: Counter = Counter()   # (guardian, reason, case id or None): lessons they were not told about
+    try:
+        lessons = await db.lessons.find({"barn_id": barn_id, "id": {"$in": list(lesson_ids)}}, {"_id": 0}).to_list(None)
+        for lesson in lessons:
+            audience, cases, name = await lesson_notices.booked_audience(db, lesson, user.get("id"))
+            for person, (role, reason) in audience.items():
+                if reason is not None:
+                    skipped.add(person)
+                    if role == "guardian":
+                        held[(person, reason, cases.get(person))] += 1
+                    continue
+                parts = told.setdefault(person, {})
+                if role == "guardian":
+                    parts.setdefault("guardian", Counter())[name] += 1
+                else:
+                    parts[role] = parts.get(role, 0) + 1
+    except Exception:
+        logger.exception("calendar import: the summary's audience was not read; no summary sent")
+        return counts
+    now = datetime.now(timezone.utc).isoformat()
+    for person, parts in told.items():
+        notice = {"id": f"calendar-import-{run}-{person}", "user_id": person, "barn_id": barn_id, "event_id": run,
+                  "event_type": "lesson.calendar_import", "category": "training", "title": SUMMARY_TITLE,
+                  "summary": _summary_text(parts), "link": "/lessons" if parts.get("trainer") else "/my-lessons",
+                  "link_label": "View", "task_id": None, "subject_horse_ids": [], "occurred_at": now,
+                  "read_at": None, "created_at": now}
+        try:
+            await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+            counts["sent"] += 1
+        except Exception:
+            logger.exception("calendar import: a summary notice was not written")
+            counts["failed"] += 1
+    counts["skipped"] = len(skipped - set(told))   # people told nothing (one told of another rider is told)
+    for (person, reason, case), lessons in held.items():
+        try:
+            if case:   # C48: a case guardian's row is a case row, counts only
+                await record_case_row(db, "safeguarding.guardian_notice_held", case, barn_id, {"held": lessons})
+            else:
+                await audit.record(action="lesson.guardian_notice_skipped", user=None, request=None, barn_id=barn_id,
+                                   resource_type="calendar_import", resource_id=run, outcome="success",
+                                   metadata={"guardian_user_id": person, "reason": reason, "op": "booked",
+                                             "lessons": lessons}, _db=db)
+        except Exception:
+            logger.exception("calendar import: a skipped guardian's row was not written")
+    return counts
