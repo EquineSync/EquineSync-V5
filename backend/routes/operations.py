@@ -213,6 +213,7 @@ class SafetyStopLiftIn(BaseModel):
 
 
 SAFETY_STOP_ACTIVE = ["active", "hard_stop"]
+RECORD_FLAGS_MAX = 200  # each kind (horses, riders) in GET /safety-stops/record-flags
 
 
 class LessonSubstitutionIn(BaseModel):
@@ -1244,6 +1245,55 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         barn_scope.require_barn_lead(user)
         extra = {"status": {"$in": SAFETY_STOP_ACTIVE}} if status == "active" else {}
         return await list_collection("safety_stops", barn_filter(user, extra), sort_field="raised_at")
+
+    async def _record_stop_reasons(user, row):
+        """Which of a record's own marks a booking refuses, each field read by the booking's own check
+        (_enforce_safety_stop) with no id, so no stop row is read: marked_stopped, suitability_<value>,
+        status_unreadable."""
+        reasons = []
+        for field in ("safety_stop_active", "suitability_status"):
+            try:
+                await _enforce_safety_stop(user=user, horse={field: row.get(field)})
+            except HTTPException as refused:
+                if str(refused.detail).startswith("Safety status is unavailable"):
+                    reasons += [] if "status_unreadable" in reasons else ["status_unreadable"]
+                elif field == "safety_stop_active":
+                    reasons.append("marked_stopped")
+                else:
+                    reasons.append("suitability_" + row[field].strip().lower())
+        return reasons
+
+    @router.get(
+        "/safety-stops/record-flags",
+        dependencies=[Depends(require_capability("training:read", get_current_user))],
+    )
+    async def list_safety_stop_record_flags(user=Depends(get_current_user)):
+        """Lead, 19 Nov 2026 (after #1575): the horses and riders whose own record stops a booking (a stop flag, a
+        blocked / not_suitable / safety_stop suitability, or marks that can't be read), shown with the barn's stops.
+        No screen sets these (imports and older rows do), and a staff move's "Check the stop" warning points here.
+        For the same people as the stops list; reason codes only, at most RECORD_FLAGS_MAX of each kind."""
+        barn_scope.require_barn_lead(user)
+        # A query's $type also matches an array's elements, so an array ([false], ["suitable"]) slips past the "not a
+        # bool / string" clauses; the booking check refuses one as unreadable, so arrays are matched as such (CodeRabbit).
+        marked = {"$or": [
+            {"safety_stop_active": True},
+            {"safety_stop_active": {"$exists": True, "$not": {"$type": ["bool", "null"]}}},
+            {"safety_stop_active": {"$type": "array"}},
+            {"suitability_status": {"$regex": r"^\s*(blocked|not_suitable|safety_stop)\s*$", "$options": "i"}},
+            {"suitability_status": {"$exists": True, "$not": {"$type": ["string", "null"]}}},
+            {"suitability_status": {"$type": "array"}}]}
+        fields = {"_id": 0, "id": 1, "name": 1, "full_name": 1, "safety_stop_active": 1, "suitability_status": 1}
+        horses = await db.horses.find(horse_read_filter(user, marked), fields).sort(
+            [("name", 1), ("id", 1)]).to_list(RECORD_FLAGS_MAX + 1)
+        riders = await db.riders.find(barn_filter(user, {**marked, "deleted_at": {"$exists": False}}), fields).sort(
+            [("full_name", 1), ("id", 1)]).to_list(RECORD_FLAGS_MAX + 1)
+        flags = []
+        for kind, rows in (("horse", horses), ("rider", riders)):
+            for row in rows[:RECORD_FLAGS_MAX]:   # the query selects only records with at least one mark
+                flags.append({"subject_type": kind, "subject_id": row["id"],
+                              "subject_name": row.get("full_name") or row.get("name") or row["id"],
+                              "reasons": await _record_stop_reasons(user, row)})
+        return {"flags": flags, "truncated": len(horses) > RECORD_FLAGS_MAX or len(riders) > RECORD_FLAGS_MAX}
 
     @router.post(
         "/safety-stops/{stop_id}/lift",
