@@ -397,8 +397,10 @@ class Proposals:
         zone = await barn_zone(self.db, barn_id)
         now = datetime.now(timezone.utc)
         today = now.astimezone(zone).date()
+        # A private move cannot admit a group; exclude groups before the bounded read.
         openings = await self.db[lesson_openings.OPENINGS].find(
-            {'barn_id': barn_id, 'trainer_user_id': actor['id'], 'status': 'active', 'duration_min': {'$gte': selection['duration_min']}},
+            {'barn_id': barn_id, 'trainer_user_id': actor['id'], 'status': 'active',
+             'group': {'$ne': True}, 'duration_min': {'$gte': selection['duration_min']}},
             {'_id': 0}).sort('id', 1).to_list(100)
         dates = []
         for opening in openings:
