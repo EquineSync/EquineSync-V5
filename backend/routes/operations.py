@@ -1285,11 +1285,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             [("full_name", 1), ("id", 1)]).to_list(RECORD_FLAGS_MAX + 1)
         flags = []
         for kind, rows in (("horse", horses), ("rider", riders)):
-            for row in rows[:RECORD_FLAGS_MAX]:
-                reasons = await _record_stop_reasons(user, row)
-                if reasons:
-                    flags.append({"subject_type": kind, "subject_id": row["id"],
-                                  "subject_name": row.get("full_name") or row.get("name") or row["id"], "reasons": reasons})
+            for row in rows[:RECORD_FLAGS_MAX]:   # the query selects only records with at least one mark
+                flags.append({"subject_type": kind, "subject_id": row["id"],
+                              "subject_name": row.get("full_name") or row.get("name") or row["id"],
+                              "reasons": await _record_stop_reasons(user, row)})
         return {"flags": flags, "truncated": len(horses) > RECORD_FLAGS_MAX or len(riders) > RECORD_FLAGS_MAX}
 
     @router.post(
