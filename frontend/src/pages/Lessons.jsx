@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Plus, GraduationCap, RotateCcw, XCircle, ShieldAlert, CheckCircle2, CalendarClock, MoreHorizontal, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { activeBarn, api, fmtDate, fmtTime } from "../lib/api";
@@ -12,7 +12,8 @@ import LessonActuals from "../components/LessonActuals";
 import LessonImpactReview from "../components/LessonImpactReview";
 import { useLessonReviewScreens } from "../lib/lessonReview";
 import { stopWarningText } from "../lib/lessonStopWarning";
-import { RECORD_FLAGS_NOTE, RECORD_FLAGS_TRUNCATED, recordFlagLines, stoppedByRecord } from "../lib/recordStopFlags";
+import { RECORD_FLAGS_NOTE, RECORD_FLAGS_SUPPORT, RECORD_FLAGS_SUPPORT_TAIL, RECORD_FLAGS_TRUNCATED, recordFlagLines,
+  stoppedByRecord } from "../lib/recordStopFlags";
 import TrainerPackagesPanel from "../components/TrainerPackagesPanel";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
@@ -585,7 +586,9 @@ const SafetyStopsCard = ({ stops, recordFlags = { flags: [] }, canLift, onLifted
       {flags.length > 0 && (
         <div className="mt-3" data-testid="safety-stop-record-flags">
           <h3 className="text-[13px] text-equine-ivory">Marked on the horse's or rider's record</h3>
-          <div className="text-[12.5px] text-equine-inkMuted mb-1">{RECORD_FLAGS_NOTE}</div>
+          <div className="text-[12.5px] text-equine-inkMuted mb-1" data-testid="safety-stop-record-flags-note">
+            {RECORD_FLAGS_NOTE} <Link to="/support" className="underline underline-offset-4">{RECORD_FLAGS_SUPPORT}</Link> {RECORD_FLAGS_SUPPORT_TAIL}
+          </div>
           {flags.map((flag) => (
             <div key={`${flag.subject_type}:${flag.subject_id}`} className="py-3 hairline" data-testid={`safety-stop-record-${flag.subject_id}`}>
               <div className="text-equine-ivory">{flag.subject_name || flag.subject_id} <span className="text-equine-inkMuted text-[12px]">({flag.subject_type})</span></div>

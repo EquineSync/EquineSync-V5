@@ -84,9 +84,14 @@ test("a horse marked as stopped on its record shows on the card and badges its l
   const horse = await screen.findByTestId("safety-stop-record-h1");
   expect(horse).toHaveTextContent("Comet (horse)");
   expect(horse).toHaveTextContent("Marked as stopped on its record.");
-  expect(horse).toHaveTextContent("Its record's suitability is \"blocked\".");
+  expect(horse).toHaveTextContent("Its record's suitability is “blocked”.");
   expect(screen.getByTestId("safety-stop-record-r9")).toHaveTextContent("Its record's safety status can't be read.");
-  expect(screen.getByTestId("safety-stop-record-flags")).toHaveTextContent("can't be lifted on this card");
+  // Nothing in the app clears these marks, so the note points to support (lead, 19 Nov), never to "lifting" them here.
+  const note = screen.getByTestId("safety-stop-record-flags-note");
+  expect(note).toHaveTextContent("Set on the record itself, not raised as a stop here. A booking refuses them and a staff move "
+    + "warns. They can't be cleared in the app; EquineSync support can clear one.");
+  expect(screen.getByRole("link", { name: "EquineSync support" })).toHaveAttribute("href", "/support");
+  expect(note).not.toHaveTextContent("lifted");
   expect(screen.getByTestId("safety-stop-record-flags-truncated")).toBeInTheDocument();
   expect(screen.queryByTestId("safety-stops-empty")).not.toBeInTheDocument();
   expect(screen.getByTestId("lesson-safety-stop-badge-l1")).toBeInTheDocument();

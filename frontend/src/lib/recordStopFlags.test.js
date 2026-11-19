@@ -4,12 +4,12 @@ import { recordFlagLines, stoppedByRecord } from "./recordStopFlags";
 test("each reason code has its own line, and unknown codes say nothing", () => {
   expect(recordFlagLines(["marked_stopped", "suitability_not_suitable", "status_unreadable", "made_up"])).toEqual([
     "Marked as stopped on its record.",
-    "Its record's suitability is \"not suitable\".",
+    "Its record's suitability is “not suitable”.",
     "Its record's safety status can't be read.",
   ]);
   expect(recordFlagLines(["suitability_blocked", "suitability_safety_stop"])).toEqual([
-    "Its record's suitability is \"blocked\".",
-    "Its record's suitability is \"safety stop\".",
+    "Its record's suitability is “blocked”.",
+    "Its record's suitability is “safety stop”.",
   ]);
   expect(recordFlagLines(undefined)).toEqual([]);
 });

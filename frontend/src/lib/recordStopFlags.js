@@ -4,14 +4,18 @@
 
 const WORDS = {
   marked_stopped: "Marked as stopped on its record.",
-  suitability_blocked: "Its record's suitability is \"blocked\".",
-  suitability_not_suitable: "Its record's suitability is \"not suitable\".",
-  suitability_safety_stop: "Its record's suitability is \"safety stop\".",
+  suitability_blocked: "Its record's suitability is “blocked”.",
+  suitability_not_suitable: "Its record's suitability is “not suitable”.",
+  suitability_safety_stop: "Its record's suitability is “safety stop”.",
   status_unreadable: "Its record's safety status can't be read.",
 };
 
-export const RECORD_FLAGS_NOTE = "Set on the record itself, not raised here, so they can't be lifted on this card. "
-  + "A booking refuses them; a staff move warns.";
+// Nothing in the app clears these marks (no route or screen writes them), so the note points to support, not a place
+// that doesn't exist (lead, 19 Nov). The card links "EquineSync support" to /support.
+export const RECORD_FLAGS_NOTE = "Set on the record itself, not raised as a stop here. A booking refuses them and a "
+  + "staff move warns. They can't be cleared in the app;";
+export const RECORD_FLAGS_SUPPORT = "EquineSync support";
+export const RECORD_FLAGS_SUPPORT_TAIL = "can clear one.";
 export const RECORD_FLAGS_TRUNCATED = "Only the first 200 horses and the first 200 riders are shown.";
 
 export function recordFlagLines(reasons) {
