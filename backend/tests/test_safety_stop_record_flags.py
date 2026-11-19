@@ -39,6 +39,8 @@ def db(isolated_app_database):
     d.riders.insert_many([
         {"id": "r_stop", "barn_id": BARN, "full_name": "Ada", "suitability_status": "safety_stop", "status": "active"},
         {"id": "r_bad", "barn_id": BARN, "full_name": "Bea", "suitability_status": 3, "status": "active"},
+        {"id": "r_badboth", "barn_id": BARN, "full_name": "Bo", "safety_stop_active": "no", "suitability_status": 7,
+         "status": "active"},
         {"id": "r_fine", "barn_id": BARN, "full_name": "Cal", "status": "active", "minor_status": "adult", "age": 30},
         {"id": "r_gone", "barn_id": BARN, "full_name": "Dot", "safety_stop_active": True, "status": "active",
          "deleted_at": "2026-11-01T00:00:00Z"}])
@@ -55,6 +57,7 @@ EXPECTED = [
      "reasons": ["marked_stopped", "suitability_blocked"]},
     {"subject_type": "rider", "subject_id": "r_stop", "subject_name": "Ada", "reasons": ["suitability_safety_stop"]},
     {"subject_type": "rider", "subject_id": "r_bad", "subject_name": "Bea", "reasons": ["status_unreadable"]},
+    {"subject_type": "rider", "subject_id": "r_badboth", "subject_name": "Bo", "reasons": ["status_unreadable"]},  # once
 ]
 
 
