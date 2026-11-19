@@ -569,6 +569,42 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if source_suitability in {"blocked", "not_suitable", "safety_stop"}:
                 raise HTTPException(409, "Safety Stop blocks lesson/training participation")
 
+    async def _lesson_stop_subjects(user, lesson, rider_id):
+        """The rider row and the horse a lesson's stop check reads: the horse it rides (its substitute horse, if any),
+        with the stop flags only, and its bare id where the row can't be read here (the stops collection still names it)."""
+        rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
+        horse_id = lesson.get("substitute_horse_id") or lesson.get("horse_id")
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}),
+                                         {"_id": 0, "id": 1, "safety_stop_active": 1, "suitability_status": 1}) if horse_id else None
+        return rider, horse or ({"id": horse_id} if horse_id else None), horse_id
+
+    async def _staff_move_stop_warnings(user, lesson):
+        """Founder, 18 Nov 2026 ("Q4 warn"): a staff move of a lesson whose horse or rider has an active safety stop goes
+        ahead with a warning. Each is read by the booking's own check (_enforce_safety_stop), so the move warns exactly
+        where a booking would refuse. Only which one, and whether its status could be read, is returned: never the
+        stop's reason."""
+        rider_id = lesson.get("substitute_rider_id") or lesson.get("rider_id")
+        rider, horse, _ = await _lesson_stop_subjects(user, lesson, rider_id)
+        # As for the horse: a rider whose row can't be read here is still named in the stops collection (review, 19 Nov).
+        rider = rider or ({"id": rider_id} if rider_id else None)
+        from pymongo.errors import PyMongoError
+        warnings = []
+        for subject, record in (("horse", horse), ("rider", rider)):
+            if not record:
+                continue
+            try:
+                await _enforce_safety_stop(user=user, **{subject: record})
+            except HTTPException as refused:   # the check refuses only with 409
+                state = "unreadable" if str(refused.detail).startswith("Safety status is unavailable") else "stopped"
+                warnings.append({"subject": subject, "state": state})
+            except PyMongoError:
+                # A failed stop read is a status that couldn't be read: the warning says so and the move goes ahead,
+                # as a failed availability read does (CodeRabbit, 19 Nov). Logged, so a recurring failure is seen.
+                logger.warning("lesson %s: the %s's safety stops could not be read; the staff move went ahead",
+                               lesson.get("id"), subject)
+                warnings.append({"subject": subject, "state": "unreadable"})
+        return warnings
+
     async def _record_lesson_training_event(
         collection_name: str,
         record_id: str,
@@ -1529,9 +1565,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if body.duration_min is not None and (body.duration_min <= 0 or body.duration_min > 480):
             raise HTTPException(422, "duration_min must be between 1 and 480")
         checked = await _reschedule_conflicts(user, existing, body.start_time, body.duration_min or existing.get("duration_min"))
+        # Q4 (founder 18 Nov, "warn"): a stop doesn't refuse a staff move to a time to come; it warns. A move to a time
+        # already past is a correction, as _reschedule_conflicts treats it, so it doesn't warn. The stored start has an offset.
+        to_come = datetime.fromisoformat(checked["start_time"].replace("Z", "+00:00")) > datetime.now(timezone.utc)
+        stops = await _staff_move_stop_warnings(user, existing) if to_come else []
         moved = await _move_lesson(scope, existing, start_time=checked["start_time"], duration_min=body.duration_min,
                                    reason=body.reason, user=user, request=request)
-        return {**moved, "conflict_warnings": checked["warnings"]} if checked["warnings"] else moved
+        if checked["warnings"]:
+            moved = {**moved, "conflict_warnings": checked["warnings"]}
+        return {**moved, "safety_stop_warnings": stops} if stops else moved
 
     async def _reschedule_conflicts(user, existing, start_time, duration_min):
         """Founder 2026-10-31T12:48Z: a move to a future time is refused when the shared
@@ -1686,11 +1728,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                       "message": "This lesson has already started. Decline the request with a reason."})
         # As a booking is checked (_prepare_lesson), and a staff move is not (traced 17 Nov): a family's move doesn't
         # land a lesson whose rider or horse has a safety stop. The stop's reason is never echoed.
-        rider = await db.riders.find_one(barn_filter(user, {"id": existing.get("rider_id")}), {"_id": 0})
-        horse_id = existing.get("substitute_horse_id") or existing.get("horse_id")
-        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}),
-                                         {"_id": 0, "id": 1, "safety_stop_active": 1, "suitability_status": 1}) if horse_id else None
-        await _enforce_safety_stop(user=user, horse=horse or ({"id": horse_id} if horse_id else None), rider=rider)
+        rider, horse, horse_id = await _lesson_stop_subjects(user, existing, existing.get("rider_id"))
+        await _enforce_safety_stop(user=user, horse=horse, rider=rider)
         stop_subjects = [subject for subject in (existing.get("rider_id"), horse_id) if subject]
 
         async def stops_then_settle(session):
