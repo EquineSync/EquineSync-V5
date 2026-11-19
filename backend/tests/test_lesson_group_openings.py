@@ -450,10 +450,13 @@ def test_a_request_approval_never_shares_the_trainer_with_a_group(client, db, gr
 
 # ---------------------------------------------------------------- what the trainer may change while riders are booked
 
-@pytest.mark.parametrize("body", [{"start": "11:00"}, {"weekday": (DAY3.weekday() + 1) % 7}, {"duration_min": 60},
-                                  {"status": "archived"}, {"valid_to": (DAY3 - timedelta(days=1)).isoformat()},
-                                  {"valid_from": (DAY3 + timedelta(days=1)).isoformat()}])
-def test_what_a_booked_date_relies_on_cannot_change_under_it(client, db, group, body):
+@pytest.mark.parametrize("edit", ["start", "weekday", "duration_min", "status", "valid_to", "valid_from"])
+def test_what_a_booked_date_relies_on_cannot_change_under_it(client, db, group, edit):
+    # All date-relative values follow the per-test clock, including a run crossing UTC midnight.
+    body = {"start": {"start": "11:00"}, "weekday": {"weekday": (DAY3.weekday() + 1) % 7},
+            "duration_min": {"duration_min": 60}, "status": {"status": "archived"},
+            "valid_to": {"valid_to": (DAY3 - timedelta(days=1)).isoformat()},
+            "valid_from": {"valid_from": (DAY3 + timedelta(days=1)).isoformat()}}[edit]
     ok(join(client, group))
     refused = patch(client, group, **body)
     assert refused.status_code == 409 and code(refused) == "group_has_bookings", refused.text
@@ -583,7 +586,7 @@ def test_concurrent_reuse_of_a_join_key_for_different_dates_books_only_the_winne
     assert db.audit_log.count_documents({"action": "lesson_group.joined"}) == 1
 
 
-@pytest.mark.parametrize("shape", ["missing_duration", "text_duration", "naive_start"])
+@pytest.mark.parametrize("shape", ["missing_duration", "null_duration", "text_duration", "naive_start"])
 def test_a_valid_same_group_overlap_never_hides_an_unreadable_recorded_span(client, db, shape):
     """Explicit legacy corruption: another valid row must not hide an unreadable peer.
 
@@ -593,14 +596,20 @@ def test_a_valid_same_group_overlap_never_hides_an_unreadable_recorded_span(clie
     group = ok(make_group(client, capacity=3, duration_min=60))
     ok(join(client, group))
     second = ok(join(client, group, rider="r_b", user="rider_b"))
-    malformed = {"missing_duration": {"duration_min": None}, "text_duration": {"duration_min": "60"},
-                 "naive_start": {"start_time": f"{DAY3.isoformat()}T10:00:00"}}[shape]
-    db.lessons.update_one({"id": second["lesson_id"]}, {"$set": malformed})
+    if shape == "missing_duration":
+        db.lessons.update_one({"id": second["lesson_id"]}, {"$unset": {"duration_min": ""}})
+    else:
+        malformed = {"null_duration": {"duration_min": None}, "text_duration": {"duration_min": "60"},
+                     "naive_start": {"start_time": f"{DAY3.isoformat()}T10:00:00"}}[shape]
+        db.lessons.update_one({"id": second["lesson_id"]}, {"$set": malformed})
+    seen = dates(client, user="rider_c")
     refused = join(client, group, rider="r_c", user="rider_c")
     assert refused.status_code == 409 and code(refused) == "trainer_busy", refused.text
     assert booked(db) == ["r_a", "r_b"]
     assert db.lesson_group_join_receipts.count_documents({}) == 2
     assert db.audit_log.count_documents({"action": "lesson_group.joined"}) == 2
+    assert DAY3.isoformat() not in {entry["date"] for entry in seen}
+    assert (DAY3 + timedelta(weeks=1)).isoformat() in {entry["date"] for entry in seen}
 
 
 def test_a_failed_settlement_rolls_back_lesson_receipt_and_audit_then_same_key_retries(client, db, group, monkeypatch):

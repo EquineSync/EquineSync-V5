@@ -71,8 +71,15 @@ async def _slot(db, opening, day, now, *, joining):
     notice = lo._int(opening.get("notice_hours"), "notice_hours", 0, 24 * 30)
     horizon = lo._int(opening.get("horizon_days"), "horizon_days", 1, 365)
     try:
-        start = datetime.combine(on, time(hh, mm), tzinfo=zone).astimezone(timezone.utc)
+        local_start = datetime.combine(on, time(hh, mm), tzinfo=zone)
+        start = local_start.astimezone(timezone.utc)
+        if start.astimezone(zone).replace(tzinfo=None) != local_start.replace(tzinfo=None):
+            raise _changed("group_unavailable", "The group's local time does not occur on that date.")
         end = start + timedelta(minutes=duration)
+        first_day = start.astimezone(zone).date()
+        last_day = (end - timedelta(microseconds=1)).astimezone(zone).date()
+        used_days = {(first_day + timedelta(days=offset)).isoformat()
+                     for offset in range((last_day - first_day).days + 1)}
     except (TypeError, ValueError, OverflowError):
         raise _changed("group_unavailable", "The group's time needs review.") from None
     runs = (on.weekday() == opening["weekday"] and opening["valid_from"] <= day
@@ -81,7 +88,7 @@ async def _slot(db, opening, day, now, *, joining):
         raise HTTPException(422, "The opening does not run on that date.")
     if start <= now:
         raise HTTPException(422, "That time has passed.")
-    if day in (await lo.trainer_blackouts(db, opening["barn_id"], [opening["trainer_user_id"]])).get(opening["trainer_user_id"], set()):
+    if used_days & (await lo.trainer_blackouts(db, opening["barn_id"], [opening["trainer_user_id"]])).get(opening["trainer_user_id"], set()):
         raise _changed("blackout", "The trainer has blocked out that date.")
     if not now + timedelta(hours=notice) <= start <= now + timedelta(days=horizon):
         raise _changed("outside_limits", "That date is outside the group's joining window.")
@@ -124,6 +131,30 @@ async def _receipt(db, key, body_hash, session=None):
         raise HTTPException(503, "Join not confirmed. Refresh your lessons before joining again.")
     from core.lesson_booking_writer import BookingReplay
     return BookingReplay(lesson=lesson, result=result)
+
+
+async def _replay_receipt(db, user, rider_id, key, body_hash, *, required=False):
+    """Confirm a historical result with current family authority, never new booking terms."""
+    from pymongo.errors import PyMongoError
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+
+    async def read_receipt(session):
+        _on()
+        current = await _receipt(db, key, body_hash, session=session)
+        if current is None:
+            if required:
+                raise HTTPException(503, "Join receipt changed. Refresh your lessons before trying again.")
+            return None
+        await _family_authority(db, user, rider_id, session)
+        return current.result
+
+    try:
+        async with await db.client.start_session() as session:
+            return await session.with_transaction(read_receipt, read_concern=ReadConcern("snapshot"),
+                                                   write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+    except PyMongoError:
+        raise HTTPException(503, "Join receipt could not be confirmed. Refresh your lessons before trying again.") from None
 
 
 async def _fence_source(db, collection, query, session, seen):
@@ -243,74 +274,68 @@ async def join(db, user, body: Dict[str, Any], *, request=None, operations_route
     body_hash = te._digest(["group_join", user.get("id"), body])
     replay = await _receipt(db, key, body_hash)
     if replay is not None:
-        # A replay is a separate receipt read/fence transaction, never a nested booking transaction.
-        async def read_receipt(session):
-            current = await _receipt(db, key, body_hash, session=session)
-            if current is None:
-                raise HTTPException(503, "Join receipt changed. Refresh your lessons before trying again.")
-            await _family_authority(db, user, rider_id, session)
-            return current.result
-        from pymongo.errors import PyMongoError
-        from pymongo.read_concern import ReadConcern
-        from pymongo.write_concern import WriteConcern
-        try:
-            async with await db.client.start_session() as session:
-                return await session.with_transaction(read_receipt, read_concern=ReadConcern("snapshot"),
-                                                       write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
-        except PyMongoError:
-            raise HTTPException(503, "Join receipt could not be confirmed. Refresh your lessons before trying again.") from None
-    opening, trainer = await _group(db, user, opening_id)
-    starts_on = _listed(opening, rider_id)
-    now = lo._now()
-    start, _, zone = await _slot(db, opening, day, now, joining=True)
-    if starts_on and starts_on > now.astimezone(zone).date().isoformat():
-        raise _changed("group_not_started", f"You can join this group from {starts_on}.")
-    await _indexes(db)
-    fields = {"rider_id": rider_id, "trainer_id": opening["trainer_user_id"], "start_time": start.isoformat(),
-              "duration_min": opening["duration_min"]}
+        return await _replay_receipt(db, user, rider_id, key, body_hash, required=True)
+    try:
+        opening, _trainer = await _group(db, user, opening_id)
+        starts_on = _listed(opening, rider_id)
+        now = lo._now()
+        start, _, zone = await _slot(db, opening, day, now, joining=True)
+        if starts_on and starts_on > now.astimezone(zone).date().isoformat():
+            raise _changed("group_not_started", f"You can join this group from {starts_on}.")
+        await _indexes(db)
+        fields = {"rider_id": rider_id, "trainer_id": opening["trainer_user_id"], "start_time": start.isoformat(),
+                  "duration_min": opening["duration_min"]}
 
-    async def before(session, doc):
-        _on()
-        replayed = await _receipt(db, key, body_hash, session=session)
-        if replayed is not None:
-            await _family_authority(db, user, rider_id, session)
-            return replayed
-        # This write meets both other joins and change_opening's existing write on the same document.
-        bumped = await db[lo.OPENINGS].update_one({"id": opening_id, "barn_id": key["barn_id"]},
-                                                 {"$inc": {"group_join_revision": 1}}, session=session)
-        if bumped.matched_count != 1:
-            raise _changed("opening_changed", "This opening changed. Review it again.")
-        current = await lo._opening(db, user, opening_id, session=session)
-        if (current["version"] != opening["version"] or current.get("group") is not True
-                or current.get("status") != "active"):
-            raise _changed("opening_changed", "This opening changed. Review it again.")
-        current_start, _, current_zone = await _slot(_SessionDB(db, session), current, day, lo._now(), joining=True)
-        if (current_start.isoformat(), current["duration_min"], current["trainer_user_id"]) != (fields["start_time"], fields["duration_min"], fields["trainer_id"]):
-            raise _changed("opening_changed", "This opening changed. Review it again.")
-        eligible_from = _listed(current, rider_id)
-        if eligible_from and eligible_from > lo._now().astimezone(current_zone).date().isoformat():
-            raise _changed("group_not_started", f"You can join this group from {eligible_from}.")
-        capacity = lo._int(current.get("capacity"), "capacity", 2, lo.GROUP_CAPACITY_MAX)
-        occupied = await db.lessons.count_documents({"barn_id": key["barn_id"], "group_opening_id": opening_id,
-                                                    "group_date": day, **ACTIVE}, session=session)
-        if occupied >= capacity:
-            raise _changed("group_full", "This group date is full.")
-        await _authority(db, user, current, rider_id, doc, session)
-        doc.update({"group_opening_id": opening_id, "group_date": day})
-        return None
+        async def before(session, doc):
+            _on()
+            replayed = await _receipt(db, key, body_hash, session=session)
+            if replayed is not None:
+                await _family_authority(db, user, rider_id, session)
+                return replayed
+            # This write meets both other joins and change_opening's existing write on the same document.
+            bumped = await db[lo.OPENINGS].update_one({"id": opening_id, "barn_id": key["barn_id"]},
+                                                     {"$inc": {"group_join_revision": 1}}, session=session)
+            if bumped.matched_count != 1:
+                raise _changed("opening_changed", "This opening changed. Review it again.")
+            current = await lo._opening(db, user, opening_id, session=session)
+            if (current["version"] != opening["version"] or current.get("group") is not True
+                    or current.get("status") != "active"):
+                raise _changed("opening_changed", "This opening changed. Review it again.")
+            current_start, _, current_zone = await _slot(_SessionDB(db, session), current, day, lo._now(), joining=True)
+            if (current_start.isoformat(), current["duration_min"], current["trainer_user_id"]) != (fields["start_time"], fields["duration_min"], fields["trainer_id"]):
+                raise _changed("opening_changed", "This opening changed. Review it again.")
+            eligible_from = _listed(current, rider_id)
+            if eligible_from and eligible_from > lo._now().astimezone(current_zone).date().isoformat():
+                raise _changed("group_not_started", f"You can join this group from {eligible_from}.")
+            capacity = lo._int(current.get("capacity"), "capacity", 2, lo.GROUP_CAPACITY_MAX)
+            occupied = await db.lessons.count_documents({"barn_id": key["barn_id"], "group_opening_id": opening_id,
+                                                        "group_date": day, **ACTIVE}, session=session)
+            if occupied >= capacity:
+                raise _changed("group_full", "This group date is full.")
+            await _authority(db, user, current, rider_id, doc, session)
+            doc.update({"group_opening_id": opening_id, "group_date": day})
+            return None
 
-    async def also(session, doc):
-        result = {"lesson_id": doc["id"], "opening_id": opening_id, "date": day, "rider_id": rider_id,
-                  "start_time": doc["start_time"], "duration_min": doc["duration_min"], "trainer_name": doc.get("trainer_name")}
-        await db[RECEIPTS].insert_one({**key, "body_hash": body_hash, "actor_user_id": user["id"], "lesson_id": doc["id"], "result": result}, session=session)
-        entry = audit.build_entry(action="lesson_group.joined", user=user, request=request, resource_type="lesson",
-                                  resource_id=doc["id"], outcome="success", status_code=200,
-                                  metadata={"opening_id": opening_id, "date": day, "rider_id": rider_id, "lesson_id": doc["id"]})
-        await db.audit_log.insert_one(entry, session=session)
+        async def also(session, doc):
+            result = {"lesson_id": doc["id"], "opening_id": opening_id, "date": day, "rider_id": rider_id,
+                      "start_time": doc["start_time"], "duration_min": doc["duration_min"], "trainer_name": doc.get("trainer_name")}
+            await db[RECEIPTS].insert_one({**key, "body_hash": body_hash, "actor_user_id": user["id"], "lesson_id": doc["id"], "result": result}, session=session)
+            entry = audit.build_entry(action="lesson_group.joined", user=user, request=request, resource_type="lesson",
+                                      resource_id=doc["id"], outcome="success", status_code=200,
+                                      metadata={"opening_id": opening_id, "date": day, "rider_id": rider_id, "lesson_id": doc["id"]})
+            await db.audit_log.insert_one(entry, session=session)
+            return result
+
+        _, result = await lesson_booking_writer.book(operations_router, fields, request, user, also, before=before, group_join=True)
         return result
+    except HTTPException:
+        # A concurrent identical join may have committed after our first receipt read.
+        # Even booking preparation can refuse before the transactional before hook.
+        recovered = await _replay_receipt(db, user, rider_id, key, body_hash)
+        if recovered is not None:
+            return recovered
+        raise
 
-    _, result = await lesson_booking_writer.book(operations_router, fields, request, user, also, before=before, group_join=True)
-    return result
 
 
 async def check_opening_edit(db, user, opening, merged, changes, today, session):
@@ -336,7 +361,8 @@ async def _trainer_available(db, user, opening, day, start, end, zone):
     from core import schedule_fences, schedule_participant_availability as availability
     doc = {"trainer_id": opening["trainer_user_id"], "start_time": start.isoformat(), "duration_min": opening["duration_min"]}
     span = schedule_fences.window(doc["start_time"], doc["duration_min"], zone)
-    checked = await availability.assess(db, user, doc, span, explain=True)
+    checked = await availability.assess(db, user, doc, span, explain=True,
+                                        lesson_filter={"deleted_at": {"$exists": False}})
     state = checked["view"]["subjects"]["trainer"]["state"]
     if state != availability.CONFLICT:
         return True  # an unrecorded time/day warns at booking, as it does on the existing path
@@ -354,6 +380,7 @@ async def _trainer_available(db, user, opening, day, start, end, zone):
         actual = await db.lessons.find_one({"id": row.get("id"), "barn_id": opening["barn_id"]}, {"_id": 0})
         if (not actual or actual.get("group_opening_id") != opening["id"] or actual.get("group_date") != day
                 or availability.effective_participants(actual).get("trainer") != opening["trainer_user_id"]
+                or type(actual.get("duration_min")) is not int or not 1 <= actual["duration_min"] <= 480
                 or availability._row_time("lessons", actual, zone).get("window") != (start, end)):
             return False
     return True
@@ -369,12 +396,14 @@ async def family_dates(db, user, days=14):
     if not mine:
         return {"dates": []}
     barn = resolve_barn_id(user)
-    rows = await db[lo.OPENINGS].find({"barn_id": barn, "group": True, "status": "active", "eligible.rider_id": {"$in": mine}},
-                                       {"_id": 0}).sort([("weekday", 1), ("start", 1), ("id", 1)]).to_list(501)
-    if len(rows) > 500:
-        raise HTTPException(503, "Group dates need a narrower window before they can be shown.")
     zone, now = await barn_clock.barn_zone(db, barn), lo._now()
     today, last = now.astimezone(zone).date(), (now + timedelta(days=days)).astimezone(zone).date()
+    rows = await db[lo.OPENINGS].find({"barn_id": barn, "group": True, "status": "active", "eligible.rider_id": {"$in": mine},
+                                      "valid_from": {"$lte": last.isoformat()},
+                                      "$or": [{"valid_to": None}, {"valid_to": {"$gte": today.isoformat()}}]},
+                                       {"_id": 0}).sort([("weekday", 1), ("start", 1), ("id", 1)]).to_list(501)
+    if len(rows) > 500:
+        raise HTTPException(503, "Too many group openings match this date range. Ask your trainer to review the published group openings.")
     dates = []
     for opening in rows:
         trainer = await lo.current_trainer(db, barn, opening["trainer_user_id"])
@@ -382,10 +411,16 @@ async def family_dates(db, user, days=14):
             continue
         eligible = {rid: _listed(opening, rid) for rid in mine if any(entry.get("rider_id") == rid for entry in opening["eligible"])}
         on = max(today, date.fromisoformat(opening["valid_from"]))
-        on += timedelta(days=(opening["weekday"] - on.weekday()) % 7)
-        while on <= last and (not opening.get("valid_to") or on.isoformat() <= opening["valid_to"]):
-            day = on.isoformat()
-            on += timedelta(weeks=1)
+        if on > last or (opening.get("valid_to") and opening["valid_to"] < today.isoformat()):
+            continue
+        advance = (opening["weekday"] - on.weekday()) % 7
+        if advance > (last - on).days:
+            continue
+        on += timedelta(days=advance)
+        for offset in range(0, (last - on).days + 1, 7):
+            day = (on + timedelta(days=offset)).isoformat()
+            if opening.get("valid_to") and day > opening["valid_to"]:
+                break
             try:
                 start, end, _ = await _slot(db, opening, day, now, joining=False)
             except HTTPException as refused:

@@ -240,13 +240,15 @@ def _sort_key(pair) -> Tuple[str, str, str]:
 
 
 async def assess(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: Dict[str, Any], *,
-                 session=None, explain: bool = False) -> Dict[str, Any]:
+                 session=None, explain: bool = False, lesson_filter: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Read recorded lessons and sessions for the lesson's participants.
 
     Returns ``{"view": ..., "version_material": ...}``. Any failure makes
     every subject unknown; it never reports a clear schedule. ``session``: read
     inside the caller's transaction (a lesson booking, FF-15-R010). ``explain``:
     a conflicting subject also names the kinds of booking it overlaps (classify).
+    ``lesson_filter`` is an optional server-only predicate, applied to lessons before
+    the read cap. Other collections and callers retain their existing reads.
     """
     participants = effective_participants(lesson)
     try:
@@ -272,7 +274,10 @@ async def assess(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: 
             if not ors:
                 continue
             for bound in ({field: {"$gte": low, "$lt": high}}, {field: {"$not": {"$regex": _ISO_DAY}}}):
-                found = await db[collection].find(barn_filter(actor, {"$or": ors, **bound}), PROJECTION, session=session
+                query = {"$or": ors, **bound}
+                if collection == "lessons" and lesson_filter:
+                    query = {"$and": [query, lesson_filter]}
+                found = await db[collection].find(barn_filter(actor, query), PROJECTION, session=session
                                                   ).sort("id", 1).limit(ROW_LIMIT + 2).to_list(ROW_LIMIT + 2)
                 if collection == "lessons":
                     found = [row for row in found if row.get("id") != lesson.get("id")]

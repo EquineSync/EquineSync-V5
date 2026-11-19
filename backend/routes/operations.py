@@ -889,7 +889,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             {"_id": 0, "id": 1}, session=session)
         if stopped:
             raise HTTPException(409, "Safety Stop blocks lesson/training participation")
-        overlaps = await schedule_fences.lesson_overlaps(db, user, doc, session)
+        overlap_options = {"lesson_filter": {"deleted_at": {"$exists": False}}} if group_join else {}
+        overlaps = await schedule_fences.lesson_overlaps(db, user, doc, session, **overlap_options)
         busy = [entry for entry in overlaps if entry["state"] == "recorded_conflict"]
         refused = []
         for entry in busy:
@@ -965,7 +966,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         end = start + timedelta(minutes=span["minutes"])
         low = (date.fromisoformat(span["date"]) - timedelta(days=1)).isoformat()
         high = (date.fromisoformat(span["end_date"]) + timedelta(days=2)).isoformat()
-        rows = await db.lessons.find(barn_filter(user, {"$and": [
+        rows = await db.lessons.find(barn_filter(user, {"deleted_at": {"$exists": False}, "$and": [
             {"$or": [{key: trainer} for key in ("trainer_id", "trainer_user_id", "substitute_trainer_id")]},
             {"$or": [{"start_time": {"$gte": low, "$lt": high}},
                      {"start_time": {"$not": {"$regex": r"^\d{4}-\d{2}-\d{2}"}}}]}]}),
@@ -978,6 +979,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         for row in rows:
             if row.get("id") == doc.get("id") or _inactive(row) or effective_participants(row).get("trainer") != trainer:
                 continue
+            if "duration_min" not in row:
+                return False  # A legacy default cannot establish an exact recorded group span.
             try:
                 other = _row_time("lessons", row, zone).get("window")
             except (TypeError, ValueError, OverflowError):
