@@ -240,6 +240,12 @@ UNKNOWN_BLOCKS = False
 PARTICIPANT_UNKNOWN = "participant_availability_unknown"
 
 
+def _require_individual_lesson_move(lesson):
+    """A joined group lesson keeps the published occurrence's identity and span."""
+    if lesson.get("group_opening_id"):
+        raise HTTPException(409, "This booking belongs to a group lesson and cannot be moved individually.")
+
+
 class LessonRescheduleIn(BaseModel):
     """Founder finding 27 Sep 2026: a lesson may move at any time until the
     trainer marks it complete, including after its start time."""
@@ -1717,6 +1723,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         a warning (founder 2026-10-31T13:33Z). Returns the start to store: a
         wall-clock time is stored with the barn's offset. The check and the write are separate
         steps, as on the AI apply path; the write's compare-and-set covers the lesson itself."""
+        _require_individual_lesson_move(existing)
         from core.barn_clock import barn_zone
         from core import lesson_arena
         barn_id = resolve_barn_id(user)
@@ -1799,6 +1806,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         ahead = at is None or at > datetime.now(timezone.utc)
 
         async def apply(session):
+            # The stored identity is authoritative, even when a caller's preflight row is older.
+            current = await db.lessons.find_one(scope, {"_id": 0, "id": 1, "group_opening_id": 1}, session=session)
+            if current is None:
+                raise HTTPException(409, "This session changed. Review the current record before another action.")
+            _require_individual_lesson_move(current)
             # As a booking: the lesson's fences, then (for a time still to come; a move to a past time is a correction)
             # its trainer, rider and horse re-read at the new time and the write in one snapshot transaction, so a
             # booking made after the checks above cannot be raced. A recorded conflict refuses, as /reschedule does.
@@ -1809,7 +1821,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     raise HTTPException(409, {"code": "lesson_conflict_review_required",
                                               "message": "This time has a conflict. Resolve it or choose another time; it cannot be overridden.",
                                               "blockers": ["participant_conflict_review_required"]})
-            changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}), session=session)
+            changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state", "group_opening_id", "group_date")}}, proven_update({"$set": updates}), session=session)
             if changed.matched_count != 1:
                 raise HTTPException(409, "This session changed. Review the current record before another action.")
             if also is not None:
