@@ -18,11 +18,12 @@ import Lessons from "./Lessons";
 const lesson = { id: "l1", rider_id: "r1", rider_name: "Riley", horse_id: "h1", horse_name: "Comet", start_time: "2026-10-01T10:00:00", status: "scheduled" };
 const stop = { id: "s1", subject_type: "horse", subject_id: "h1", subject_name: "Comet", reason: "Bolted twice", raised_at: "2026-10-01", raised_by_name: "Tess" };
 
-function mockLoads({ stops = [] } = {}) {
+function mockLoads({ stops = [], recordFlags = { flags: [], truncated: false } } = {}) {
   api.get.mockImplementation((url) => {
     if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"reviewed"}});
     if (url === "/lessons") return Promise.resolve({ data: [lesson] });
     if (url === "/safety-stops") return Promise.resolve({ data: stops });
+    if (url === "/safety-stops/record-flags") return Promise.resolve({ data: recordFlags });
     if (url === "/riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley", minor_status: "adult" }] });
     if (url === "/horses") return Promise.resolve({ data: [{ id: "h1", name: "Comet" }] });
     return Promise.resolve({ data: [] });
@@ -70,4 +71,37 @@ test("a groom gets no safety-stop action", async () => {
   await userEvent.click(await screen.findByTestId("lesson-more-l1"));
   await screen.findByTestId("lesson-cancel-l1");
   expect(screen.queryByTestId("lesson-safety-stop-l1")).not.toBeInTheDocument();
+});
+
+// Lead 19 Nov 2026 (after #1575): a horse's or rider's own stop marks show on the card with their own words.
+test("a horse marked as stopped on its record shows on the card and badges its lesson; an unreadable rider only shows", async () => {
+  useAuth.mockReturnValue({ user: { role: "trainer" } });
+  mockLoads({ recordFlags: { truncated: true, flags: [
+    { subject_type: "horse", subject_id: "h1", subject_name: "Comet", reasons: ["marked_stopped", "suitability_blocked"] },
+    { subject_type: "rider", subject_id: "r9", subject_name: "Robin", reasons: ["status_unreadable"] },
+  ] } });
+  render(<MemoryRouter><Lessons /></MemoryRouter>);
+  const horse = await screen.findByTestId("safety-stop-record-h1");
+  expect(horse).toHaveTextContent("Comet (horse)");
+  expect(horse).toHaveTextContent("Marked as stopped on its record.");
+  expect(horse).toHaveTextContent("Its record's suitability is \"blocked\".");
+  expect(screen.getByTestId("safety-stop-record-r9")).toHaveTextContent("Its record's safety status can't be read.");
+  expect(screen.getByTestId("safety-stop-record-flags")).toHaveTextContent("can't be lifted on this card");
+  expect(screen.getByTestId("safety-stop-record-flags-truncated")).toBeInTheDocument();
+  expect(screen.queryByTestId("safety-stops-empty")).not.toBeInTheDocument();
+  expect(screen.getByTestId("lesson-safety-stop-badge-l1")).toBeInTheDocument();
+});
+
+test("an unreadable record elsewhere badges nothing, and with no stops and no marked records the card says so", async () => {
+  useAuth.mockReturnValue({ user: { role: "trainer" } });
+  mockLoads({ recordFlags: { flags: [{ subject_type: "rider", subject_id: "r9", subject_name: "Robin", reasons: ["status_unreadable"] }] } });
+  const { unmount } = render(<MemoryRouter><Lessons /></MemoryRouter>);
+  await screen.findByTestId("safety-stop-record-r9");
+  expect(screen.queryByTestId("lesson-safety-stop-badge-l1")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("safety-stops-empty")).not.toBeInTheDocument();
+  unmount();
+  mockLoads();
+  render(<MemoryRouter><Lessons /></MemoryRouter>);
+  expect(await screen.findByTestId("safety-stops-empty")).toHaveTextContent("No active safety stops.");
+  expect(screen.queryByTestId("safety-stop-record-flags")).not.toBeInTheDocument();
 });
