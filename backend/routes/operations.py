@@ -587,6 +587,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         rider, horse, _ = await _lesson_stop_subjects(user, lesson, rider_id)
         # As for the horse: a rider whose row can't be read here is still named in the stops collection (review, 19 Nov).
         rider = rider or ({"id": rider_id} if rider_id else None)
+        from pymongo.errors import PyMongoError
         warnings = []
         for subject, record in (("horse", horse), ("rider", rider)):
             if not record:
@@ -596,6 +597,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             except HTTPException as refused:   # the check refuses only with 409
                 state = "unreadable" if str(refused.detail).startswith("Safety status is unavailable") else "stopped"
                 warnings.append({"subject": subject, "state": state})
+            except PyMongoError:
+                # A failed stop read is a status that couldn't be read: the warning says so and the move goes ahead,
+                # as a failed availability read does (CodeRabbit, 19 Nov). Logged, so a recurring failure is seen.
+                logger.warning("lesson %s: the %s's safety stops could not be read; the staff move went ahead",
+                               lesson.get("id"), subject)
+                warnings.append({"subject": subject, "state": "unreadable"})
         return warnings
 
     async def _record_lesson_training_event(

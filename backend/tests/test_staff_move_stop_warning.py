@@ -130,6 +130,26 @@ def test_a_stop_on_a_rider_whose_row_cant_be_read_here_still_warns(client, db):
     assert moved_with(client, db)["safety_stop_warnings"] == [{"subject": "rider", "state": "stopped"}]
 
 
+def test_a_failed_stop_read_warns_unreadable_and_the_move_goes_ahead(client, db, monkeypatch, caplog):
+    # CodeRabbit, 19 Nov: a stop read that fails is a status that couldn't be read, never a failed move.
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import ServerSelectionTimeoutError
+    real = AsyncIOMotorCollection.find_one
+
+    def failing(self, *args, **kwargs):
+        if self.name == "safety_stops":
+            async def unreachable():
+                raise ServerSelectionTimeoutError("synthetic stop read failure")
+            return unreachable()
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", failing)
+    with caplog.at_level("WARNING"):
+        warnings = moved_with(client, db)["safety_stop_warnings"]
+    assert warnings == [{"subject": "horse", "state": "unreadable"}, {"subject": "rider", "state": "unreadable"}]
+    assert any("safety stops could not be read; the staff move went ahead" in r.getMessage() for r in caplog.records)
+
+
 def test_a_move_to_a_past_time_is_a_correction_and_does_not_warn(client, db):
     stop(db, "h_comet")
     assert "safety_stop_warnings" not in moved_with(client, db, at(9, day=DAY - timedelta(days=4)))
