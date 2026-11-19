@@ -11,6 +11,7 @@ import LessonHorseChoices from "../components/LessonHorseChoices";
 import LessonActuals from "../components/LessonActuals";
 import LessonImpactReview from "../components/LessonImpactReview";
 import { useLessonReviewScreens } from "../lib/lessonReview";
+import { stopWarningText } from "../lib/lessonStopWarning";
 import TrainerPackagesPanel from "../components/TrainerPackagesPanel";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
@@ -397,6 +398,9 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
       if (Array.isArray(result?.conflict_warnings) && result.conflict_warnings.length) {
         toast.warning("Lesson moved. Some participants' availability could not be confirmed; check the schedule.");
       }
+      // Founder 18 Nov 2026 ("Q4 warn"): a safety stop doesn't refuse a staff move; it warns.
+      const stopWarning = stopWarningText(result?.safety_stop_warnings);
+      if (stopWarning) toast.warning(stopWarning);
       // A substitution's overlaps on what it did not change only warn (the kinds only, never whose booking).
       if (Array.isArray(result?.overlaps) && result.overlaps.length) {
         toast.warning(result.overlaps.some((entry) => entry?.state === "recorded_conflict")
