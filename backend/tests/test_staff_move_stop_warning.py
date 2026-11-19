@@ -121,6 +121,15 @@ def test_a_stop_on_a_horse_whose_row_cant_be_read_here_still_warns(client, db):
     assert moved_with(client, db)["safety_stop_warnings"] == [{"subject": "horse", "state": "stopped"}]
 
 
+def test_a_stop_on_a_rider_whose_row_cant_be_read_here_still_warns(client, db):
+    # Reachable when the lesson names an adult student profile, which the guardian check reads; without one, the move
+    # itself is refused as possibly a minor's.
+    db.student_profiles.insert_one({"id": "s_gone", "barn_id": BARN, "minor_status": "adult"})
+    db.lessons.update_one({"id": "l_sw"}, {"$set": {"rider_id": "r_gone", "student_profile_id": "s_gone"}})
+    stop(db, "r_gone")
+    assert moved_with(client, db)["safety_stop_warnings"] == [{"subject": "rider", "state": "stopped"}]
+
+
 def test_a_move_to_a_past_time_is_a_correction_and_does_not_warn(client, db):
     stop(db, "h_comet")
     assert "safety_stop_warnings" not in moved_with(client, db, at(9, day=DAY - timedelta(days=4)))

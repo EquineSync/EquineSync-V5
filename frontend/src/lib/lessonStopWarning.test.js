@@ -22,4 +22,10 @@ test("nothing to say for no warnings, a missing list or an unknown subject", () 
   expect(stopWarningText(undefined)).toBeNull();
   expect(stopWarningText([])).toBeNull();
   expect(stopWarningText([{ subject: "arena", state: "stopped" }, null])).toBeNull();
+  expect(stopWarningText([{ subject: "horse" }, { subject: "rider", state: "lifted" }])).toBeNull();
+});
+
+test("a subject listed twice is still one subject", () => {
+  expect(stopWarningText([stopped("horse"), stopped("horse")]))
+    .toBe("Lesson moved, but its horse has an active safety stop. Check the stop before the lesson.");
 });

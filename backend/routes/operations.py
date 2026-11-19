@@ -583,7 +583,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         ahead with a warning. Each is read by the booking's own check (_enforce_safety_stop), so the move warns exactly
         where a booking would refuse. Only which one, and whether its status could be read, is returned: never the
         stop's reason."""
-        rider, horse, _ = await _lesson_stop_subjects(user, lesson, lesson.get("substitute_rider_id") or lesson.get("rider_id"))
+        rider_id = lesson.get("substitute_rider_id") or lesson.get("rider_id")
+        rider, horse, _ = await _lesson_stop_subjects(user, lesson, rider_id)
+        # As for the horse: a rider whose row can't be read here is still named in the stops collection (review, 19 Nov).
+        rider = rider or ({"id": rider_id} if rider_id else None)
         warnings = []
         for subject, record in (("horse", horse), ("rider", rider)):
             if not record:

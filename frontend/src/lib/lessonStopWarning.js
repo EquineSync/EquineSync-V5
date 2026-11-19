@@ -14,11 +14,13 @@ const UNREADABLE = {
 };
 
 const which = (subjects) => (subjects.length > 1 ? "both" : subjects[0]);
+// Each subject once, and only the two states the reply sends; anything else says nothing (review, 19 Nov).
+const subjectsIn = (known, state) => [...new Set(known.filter((w) => w.state === state).map((w) => w.subject))];
 
 export function stopWarningText(warnings) {
   const known = (Array.isArray(warnings) ? warnings : []).filter((w) => w && (w.subject === "horse" || w.subject === "rider"));
-  const stopped = known.filter((w) => w.state === "stopped").map((w) => w.subject);
-  const unreadable = known.filter((w) => w.state !== "stopped").map((w) => w.subject);
+  const stopped = subjectsIn(known, "stopped");
+  const unreadable = subjectsIn(known, "unreadable");
   if (!stopped.length && !unreadable.length) return null;
   const parts = [stopped.length && STOPPED[which(stopped)], unreadable.length && UNREADABLE[which(unreadable)]].filter(Boolean);
   const check = stopped.length && unreadable.length ? "Check both before the lesson."
