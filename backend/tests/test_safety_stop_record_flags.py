@@ -42,6 +42,7 @@ def db(isolated_app_database):
         {"id": "r_badboth", "barn_id": BARN, "full_name": "Bo", "safety_stop_active": "no", "suitability_status": 7,
          "status": "active"},
         {"id": "r_fine", "barn_id": BARN, "full_name": "Cal", "status": "active", "minor_status": "adult", "age": 30},
+        {"id": "r_elsewhere", "barn_id": "barn_other", "full_name": "Cy", "suitability_status": "blocked", "status": "active"},
         {"id": "r_gone", "barn_id": BARN, "full_name": "Dot", "safety_stop_active": True, "status": "active",
          "deleted_at": "2026-11-01T00:00:00Z"}])
     d.safety_stops.insert_one({"id": "ss_row", "barn_id": BARN, "subject_id": "h_row_only", "subject_type": "horse",
@@ -74,7 +75,7 @@ def test_barn_management_sees_the_same_and_staff_outside_the_lead_do_not(client,
 
 def test_clean_records_stop_rows_another_barn_and_removed_riders_are_not_listed(client, db):
     listed = {row["subject_id"] for row in client.get("/api/safety-stops/record-flags", headers=h()).json()["flags"]}
-    assert not listed & {"h_fine", "h_row_only", "h_elsewhere", "r_fine", "r_gone"}
+    assert not listed & {"h_fine", "h_row_only", "h_elsewhere", "r_fine", "r_gone", "r_elsewhere"}
 
 
 def test_each_listed_mark_is_one_a_booking_refuses(client, db):
