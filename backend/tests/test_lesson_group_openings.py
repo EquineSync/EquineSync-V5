@@ -725,3 +725,48 @@ def test_publishing_a_new_blackout_after_a_join_reads_the_day_refuses_that_join(
     assert db.lesson_group_join_receipts.count_documents({}) == 0
     assert db.audit_log.count_documents({"action": "lesson_group.joined"}) == 0
     assert ok(publish_blackout())["id"] == published["id"]  # the publisher's retry retains its opening identity
+
+
+@pytest.mark.parametrize("opening_kind", ["private", "group"])
+def test_reactivating_a_retained_blackout_after_a_join_reads_the_day_refuses_that_join(client, db, group, monkeypatch, opening_kind):
+    """An archived opening's retained day off cannot reappear behind a join's snapshot."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from core import lesson_group_bookings as groups
+
+    if opening_kind == "group":
+        day_off = ok(make_group(client, rid="reactivation-dayoff-group", eligible=[], blackout_dates=[DAY3.isoformat()]))
+    else:
+        day_off = ok(client.post("/api/lesson-openings", headers=h("trainer_g"), json={
+            "request_id": "reactivation-dayoff-private", "weekday": DAY3.weekday(), "start": "11:00", "duration_min": 45,
+            "valid_from": TODAY.isoformat(), "audience": {"kind": "all_riders"}, "blackout_dates": [DAY3.isoformat()]}))
+    archived = ok(patch(client, day_off, rid=f"archive-dayoff-{opening_kind}", status="archived"))
+    assert archived["status"] == "archived" and archived["blackout_dates"] == [DAY3.isoformat()]
+    read_day, release_join = Event(), Event()
+    real_slot = groups._slot
+
+    async def pause_after_read(database, *args, **kwargs):
+        result = await real_slot(database, *args, **kwargs)
+        if kwargs.get("joining") and isinstance(database, groups._SessionDB) and not read_day.is_set():
+            read_day.set()
+            assert await asyncio.to_thread(release_join.wait, 30), "join was not released after reactivation committed"
+        return result
+
+    monkeypatch.setattr(groups, "_slot", pause_after_read)
+    with ThreadPoolExecutor(2) as pool:
+        joining = pool.submit(join, client, group)
+        try:
+            assert read_day.wait(30), "join did not reach its in-session day-off check"
+            reactivating = pool.submit(patch, client, archived, rid=f"reactivate-dayoff-{opening_kind}", status="active")
+            active = ok(reactivating.result(timeout=30))
+            assert active["status"] == "active" and active["blackout_dates"] == [DAY3.isoformat()]
+        finally:
+            release_join.set()
+        refused = joining.result(timeout=30)
+    assert refused.status_code == 409 and code(refused) == "blackout", refused.text
+    assert db.lessons.count_documents({}) == 0
+    assert db.lesson_group_join_receipts.count_documents({}) == 0
+    assert db.audit_log.count_documents({"action": "lesson_group.joined"}) == 0
+    replayed = ok(patch(client, archived, rid=f"reactivate-dayoff-{opening_kind}", status="active"))
+    assert replayed["id"] == active["id"] and replayed["version"] == active["version"]

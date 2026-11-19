@@ -392,7 +392,9 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
     lengthens = "valid_to" in sets and (not sets["valid_to"] or (row.get("valid_to") and sets["valid_to"] > row["valid_to"]))
     from core import schedule_fences
     trainer_fence = [("trainers", row["trainer_user_id"])]
-    blackout_change = "blackout_dates" in sets
+    blackout_change = ("blackout_dates" in sets or (
+        "status" in sets and bool(merged.get("blackout_dates"))
+        and (row.get("status") == "active") != (merged.get("status") == "active")))
     if lengthens or blackout_change:
         await schedule_fences.prepare_subject_fences(db, user, trainer_fence)
 
@@ -406,7 +408,7 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
             await lesson_group_bookings.check_opening_edit(db, user, current, merged, sets, today, session)
         if blackout_change:
             # A blackout on any opening blocks the trainer's day. Group joins bump this same trainer fence,
-            # so one added while a join is checking it forces that transaction to re-read the blackout.
+            # so one added or reactivated while a join is checking it forces a fresh blackout read.
             await schedule_fences.bump_subject_fences(db, user, trainer_fence, session)
         holding = await _holding(db, current, today, session=session)
         if holding and lengthens:
