@@ -176,6 +176,27 @@ async def _fence_source(db, collection, query, session, seen):
     return row
 
 
+async def _fence_facility(db, store, user, session, seen):
+    """Fence the existing rows used by the canonical facility/profile reader.
+
+    Existing-row fences meet updates/deletes of those rows. They do not fence
+    a new platform/profile row inserted after an absent-source snapshot read.
+    Current family access still comes from the canonical family readers.
+    """
+    from core.tenancy import BARN_PROFILE_FLAG
+    barn_id = resolve_barn_id(user)
+    platform = await store.barns.find_one({"id": barn_id}, {"_id": 0})
+    legacy = None
+    if platform:
+        await _fence_source(db, "barns", {"id": barn_id}, session, seen)
+    if not platform or not platform.get(BARN_PROFILE_FLAG):
+        legacy = await store.barn.find_one({"id": barn_id}, {"_id": 0})
+        if legacy:
+            await _fence_source(db, "barn", {"id": barn_id}, session, seen)
+    if not platform and not legacy:
+        raise _changed("group_authority_changed", "The current facility needs review.")
+
+
 async def _family_authority(db, user, rider_id, session):
     """Current family relationship for a new join or historical receipt, without current booking terms."""
     from core import billing_responsibility as br, lesson_booking_requests as requests, training_event_guardians as guardians
@@ -198,7 +219,7 @@ async def _family_authority(db, user, rider_id, session):
     await _fence_source(db, "users", {"id": actor["id"]}, session, seen)
     if actor.get("active_membership_id"):
         await _fence_source(db, "account_memberships", {"id": actor["active_membership_id"], "user_id": actor["id"]}, session, seen)
-    await _fence_source(db, "barns", {"id": resolve_barn_id(user)}, session, seen)
+    await _fence_facility(db, store, user, session, seen)
     rider = await _fence_source(db, "riders", barn_filter(user, {"id": rider_id}), session, seen)
     if rider.get("deleted_at") or rider.get("status") in {"deleted", "inactive", "archived"}:
         raise HTTPException(404, "Rider not found")
