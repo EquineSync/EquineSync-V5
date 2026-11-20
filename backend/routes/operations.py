@@ -1465,6 +1465,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                          "rider_id", "horse_id", "trainer_id", "substitution_state", "substitute_rider_id",
                          "substitute_horse_id", "substitute_trainer_id", "substitution_reason", "substituted_at",
                          "substituted_by_user_id", "substitution_guardian_guard_state_token")
+        from core import lesson_openings
+        settle_waitlist = ("rider" in plan["changed"] and lesson_openings._group_on()
+                           and isinstance(existing.get("group_opening_id"), str)
+                           and isinstance(existing.get("group_date"), str))
+        if settle_waitlist:
+            source_fields += ("group_opening_id", "group_date")
         from core import schedule_fences
 
         async def apply(session):
@@ -1485,6 +1491,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             )
             if changed.matched_count != 1:
                 raise HTTPException(409, "This session changed. Review the current record before another action.")
+            if settle_waitlist:
+                from core import lesson_group_waitlist
+                await lesson_group_waitlist.settle_booked(db, user, {**existing, **plan["fields"]},
+                                                         session=session, request=request)
             return overlaps
 
         overlaps = await _lesson_transaction(user, plan["subjects"], apply,

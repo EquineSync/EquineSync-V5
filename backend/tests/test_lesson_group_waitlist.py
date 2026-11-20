@@ -474,3 +474,68 @@ def test_waitlist_intents_do_not_change_private_opening_discovery(client, db, fu
     assert gt._private_dates(client, private) == before
     monkeypatch.setenv("TRAINING_FEATURES", "lessons")
     assert gt._private_dates(client, private) == before
+
+
+@pytest.mark.parametrize("staff", ["trainer_g", "manager_g"])
+def test_staff_substitution_settles_only_the_effective_riders_exact_waiting_intent(client, db, full, staff):
+    entry = gt.ok(enroll(client, full))
+    unrelated = gt.ok(enroll(client, full, user="guardian_g", rider="r_m", request_id="wait-sub-other-family"))
+    later = gt.DAY3 + timedelta(weeks=1)
+    gt.ok(gt.join(client, full, rider="r_b", user="rider_b", day=later))
+    gt.ok(gt.join(client, full, rider="r_c", user="rider_c", day=later))
+    other_date = gt.ok(enroll(client, full, request_id="wait-sub-other-date", day=later))
+    lesson = db.lessons.find_one({"rider_id": "r_b", "group_date": gt.DAY3.isoformat()})
+    response = client.post(f"/api/lessons/{lesson['id']}/substitute", headers=gt.h(staff),
+                           json={"substitute_rider_id": "r_a", "reason": "Synthetic waitlisted replacement"})
+    saved = gt.ok(response)
+    assert saved["rider_id"] == "r_b" and saved["substitute_rider_id"] == "r_a"
+    row = db.lesson_group_waitlist.find_one({"id": entry["id"]})
+    assert row["status"] == "booked" and row["lesson_id"] == lesson["id"]
+    assert db.lesson_group_waitlist.find_one({"id": unrelated["id"]})["status"] == "waiting"
+    assert db.lesson_group_waitlist.find_one({"id": other_date["id"]})["status"] == "waiting"
+    assert mine(client) == [other_date] and mine(client, "guardian_g") == [unrelated]
+    assert db.audit_log.count_documents({"action": "lesson_group.waitlist_booked"}) == 1
+    assert db.lessons.count_documents({}) == 4  # A substitution never inserts a replacement lesson.
+
+
+def test_staff_substitution_and_waitlist_settlement_roll_back_together_on_bookkeeping_failure(client, db, full, monkeypatch):
+    from core import lesson_group_waitlist as wl
+    from fastapi import HTTPException
+    entry = gt.ok(enroll(client, full))
+    lesson = db.lessons.find_one({"rider_id": "r_b"})
+    before_entry = db.lesson_group_waitlist.find_one({"id": entry["id"]})
+    before_receipts = list(db.lesson_group_waitlist_receipts.find({}))
+    before_events = db.lesson_training_events.count_documents({})
+    original = wl._audit
+    async def fail_booked_audit(*args, **kwargs):
+        raise HTTPException(503, "Synthetic substitution bookkeeping interruption")
+    monkeypatch.setattr(wl, "_audit", fail_booked_audit)
+    response = client.post(f"/api/lessons/{lesson['id']}/substitute", headers=gt.h("trainer_g"),
+                           json={"substitute_rider_id": "r_a", "reason": "Synthetic rollback proof"})
+    assert response.status_code == 503 and "Synthetic substitution bookkeeping interruption" in response.text, response.text
+    assert db.lessons.find_one({"id": lesson["id"]}) == lesson
+    assert db.lesson_group_waitlist.find_one({"id": entry["id"]}) == before_entry
+    assert list(db.lesson_group_waitlist_receipts.find({})) == before_receipts
+    assert db.lesson_training_events.count_documents({}) == before_events
+    assert db.audit_log.count_documents({"action": "lesson_group.waitlist_booked"}) == 0
+    monkeypatch.setattr(wl, "_audit", original)
+    done = gt.ok(client.post(f"/api/lessons/{lesson['id']}/substitute", headers=gt.h("trainer_g"),
+                             json={"substitute_rider_id": "r_a", "reason": "Synthetic rollback proof"}))
+    assert done["substitute_rider_id"] == "r_a"
+    row = db.lesson_group_waitlist.find_one({"id": entry["id"]})
+    assert row["status"] == "booked" and row["lesson_id"] == lesson["id"]
+    assert db.audit_log.count_documents({"action": "lesson_group.waitlist_booked"}) == 1
+
+
+def test_switch_off_preserves_normal_staff_substitution_without_settling_parked_intents(client, db, full, monkeypatch):
+    entry = gt.ok(enroll(client, full))
+    before = db.lesson_group_waitlist.find_one({"id": entry["id"]})
+    lesson = db.lessons.find_one({"rider_id": "r_b"})
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons")
+    saved = gt.ok(client.post(f"/api/lessons/{lesson['id']}/substitute", headers=gt.h("trainer_g"),
+                              json={"substitute_rider_id": "r_a", "reason": "Synthetic switch-off compatibility"}))
+    assert saved["rider_id"] == "r_b" and saved["substitute_rider_id"] == "r_a"
+    assert db.lesson_group_waitlist.find_one({"id": entry["id"]}) == before
+    assert before["status"] == "waiting"
+    assert client.get(URL, headers=gt.h()).status_code == 404
+    assert db.audit_log.count_documents({"action": "lesson_group.waitlist_booked"}) == 0

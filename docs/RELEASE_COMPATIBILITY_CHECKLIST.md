@@ -14,3 +14,5 @@ This prospective checklist records the evidence the release owner must bind to a
 
 
 FF-44-R001/AC001 and FF-44-R005/AC005 remain separate governed acceptance obligations. The presence of this checklist or a passing workflow is not their execution evidence. Coordinate restoration with `STAGING_REHEARSAL_RUNBOOK.md`; keep unverified assertions explicit.
+
+**Re-enabling group lessons after a rollback.** Families cannot access waitlists while `group_lessons` is off. Staff can still substitute riders on previously booked lessons. Before re-enabling, reconcile waiting entries against lesson and substitution history for the disabled interval. Match the barn, group opening, lesson date and effective rider (`substitute_rider_id` when present, otherwise `rider_id`). A family may already have received the place it was waiting for. Keep the switch off until any affected entries have a reviewed disposition and their booking, receipt and audit histories are preserved.

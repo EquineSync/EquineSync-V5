@@ -271,15 +271,12 @@ async def withdraw(db, user, entry_id, body: Dict[str, Any], *, request=None):
 
 
 async def settle_booked(db, user, doc, *, session, request=None):
-    """Settle the caller's own intent beside its actual successful group insert.
-
-    The caller already holds the opening fence. Failure rolls this back. There
-    is no preflight lookup, leave-first refusal or automatic admission.
-    """
+    """Settle the effective rider's waiting entry in the booking or substitution transaction."""
     groups._on()
     moment = lo._now().isoformat()
     row = await db[ENTRIES].find_one_and_update({"barn_id": resolve_barn_id(user),
-        "opening_id": doc["group_opening_id"], "date": doc["group_date"], "rider_id": doc["rider_id"], "status": WAITING},
+        "opening_id": doc["group_opening_id"], "date": doc["group_date"],
+        "rider_id": doc.get("substitute_rider_id") or doc["rider_id"], "status": WAITING},
         {"$set": {"status": BOOKED, "lesson_id": doc["id"], "booked_at": moment, "updated_at": moment}},
         return_document=ReturnDocument.AFTER, session=session)
     if row is not None:
