@@ -197,16 +197,13 @@ async def _fence_facility(db, store, user, session, seen):
         raise _changed("group_authority_changed", "The current facility needs review.")
 
 
-async def _family_authority(db, user, rider_id, session):
-    """Current family relationship for a new join or historical receipt, without current booking terms."""
-    from core import billing_responsibility as br, lesson_booking_requests as requests, training_event_guardians as guardians
-    from core import minor_communication
+async def current_family_actor(db, user):
+    """Resolve the current account in the requested barn before serving group lesson requests."""
+    from core import billing_responsibility as br
     from core.auth import pending_account_blocked
-    from core.config import user_verification_ok
     from core.barn_members import person_is_current
-    from core.minor_safety import load_verified_guardian_linked_students
-    store, seen = _SessionDB(db, session), set()
-    actor = await br.member_in_context(store, user, user["id"])
+    from core.config import user_verification_ok
+    actor = await br.member_in_context(db, user, user["id"])
     if (actor.get("role") != user.get("role") or not person_is_current(actor)
             or pending_account_blocked(actor, "/api/my-lessons/group-lessons/join") or not user_verification_ok(actor)):
         raise HTTPException(403, "Your lesson workspace is unavailable in this context")
@@ -215,6 +212,15 @@ async def _family_authority(db, user, rider_id, session):
             raise HTTPException(403, "This lesson session changed; sign in again")
     except (TypeError, ValueError):
         raise HTTPException(403, "This lesson session is unavailable") from None
+    return actor
+
+
+async def _family_authority(db, user, rider_id, session):
+    """Current family relationship for a new join or historical receipt, without current booking terms."""
+    from core import lesson_booking_requests as requests, minor_communication, training_event_guardians as guardians
+    from core.minor_safety import load_verified_guardian_linked_students
+    store, seen = _SessionDB(db, session), set()
+    actor = await current_family_actor(store, user)
     rider = await requests._asker(store, actor, rider_id)  # C103 and the current family relationship
     await _fence_source(db, "users", {"id": actor["id"]}, session, seen)
     if actor.get("active_membership_id"):
@@ -245,11 +251,9 @@ async def _family_authority(db, user, rider_id, session):
     return store, actor, rider, student, seen
 
 
-async def _authority(db, user, opening, rider_id, doc, session):
-    from core import billing_responsibility as br, training_event_guardians as guardians
-    from core.minor_safety import (DECISION_ALLOW, MINOR_STATUS_ADULT, WORKFLOW_LESSON_READY,
-        guardian_minor_public_error_detail, guardian_minor_workflow_gate, load_guardian_minor_authority_rows)
-    store, actor, rider, student, seen = await _family_authority(db, user, rider_id, session)
+async def _trainer_authority(db, store, user, opening, session, seen):
+    """Resolve and fence the same current home/guest trainer for joins and intents."""
+    from core import billing_responsibility as br
     trainer = await lo.current_trainer(store, opening["barn_id"], opening["trainer_user_id"])
     if not lo._active_person(trainer):
         raise HTTPException(404, "Opening not found")
@@ -260,6 +264,15 @@ async def _authority(db, user, opening, rider_id, doc, session):
     await _fence_source(db, "users", {"id": trainer["id"]}, session, seen)
     if trainer_actor.get("active_membership_id"):
         await _fence_source(db, "account_memberships", {"id": trainer_actor["active_membership_id"], "user_id": trainer["id"]}, session, seen)
+    return trainer
+
+
+async def _authority(db, user, opening, rider_id, doc, session):
+    from core import training_event_guardians as guardians
+    from core.minor_safety import (DECISION_ALLOW, MINOR_STATUS_ADULT, WORKFLOW_LESSON_READY,
+        guardian_minor_public_error_detail, guardian_minor_workflow_gate, load_guardian_minor_authority_rows)
+    store, actor, rider, student, seen = await _family_authority(db, user, rider_id, session)
+    await _trainer_authority(db, store, user, opening, session, seen)
     flag, suitability = rider.get("safety_stop_active"), rider.get("suitability_status")
     if (flag is not None and type(flag) is not bool) or (suitability is not None and not isinstance(suitability, str)):
         raise HTTPException(409, "Safety status is unavailable. Refresh the horse and rider records before scheduling.")
@@ -338,6 +351,8 @@ async def join(db, user, body: Dict[str, Any], *, request=None, operations_route
             return None
 
         async def also(session, doc):
+            from core import lesson_group_waitlist
+            await lesson_group_waitlist.settle_booked(db, user, doc, session=session, request=request)
             result = {"lesson_id": doc["id"], "opening_id": opening_id, "date": day, "rider_id": rider_id,
                       "start_time": doc["start_time"], "duration_min": doc["duration_min"], "trainer_name": doc.get("trainer_name")}
             await db[RECEIPTS].insert_one({**key, "body_hash": body_hash, "actor_user_id": user["id"], "lesson_id": doc["id"], "result": result}, session=session)
