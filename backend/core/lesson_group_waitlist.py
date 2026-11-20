@@ -305,4 +305,5 @@ async def family_entries(db, user):
     # Recheck the family relationship after the read, as on the ordinary My Lessons page.
     actor = await groups.current_family_actor(db, user)
     allowed = set(await requests.riders_they_may_ask_for(db, actor, sorted({row["rider_id"] for row in rows})))
+    groups._on()
     return {"entries": [row for row in rows if row["rider_id"] in allowed]}

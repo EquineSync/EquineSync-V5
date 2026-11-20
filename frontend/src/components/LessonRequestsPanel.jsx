@@ -17,7 +17,7 @@ const choiceKey = (openingId, riderId) => `${openingId}:${riderId}`;
 const TRAINER_CHOOSES = ""; // no horse named: the trainer assigns one, as when the option is off
 const HORSE_READ_MS = 10000; // the times wait for these reads, so one that hangs counts as failed and the times show
 
-export default function LessonRequestsPanel({ riders, onBooked }) {
+export default function LessonRequestsPanel({ riders, onBooked, children }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState(null);
   const [failed, setFailed] = useState(false);
@@ -154,6 +154,7 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
   return <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Find a lesson time" data-testid="lesson-requests-panel">
     <button className="btn-secondary" type="button" aria-expanded={open} onClick={toggle}>Find a lesson time</button>
     {open && <div className="mt-4">
+      {children}
       {failed ? <div role="alert">Lesson times could not be loaded. <button className="underline" type="button" onClick={load}>Try again</button></div>
         : !view ? <p role="status">Loading lesson times…</p>
           : <>

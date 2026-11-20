@@ -445,13 +445,18 @@ async def _trainer_available(db, user, opening, day, start, end, zone):
     return True
 
 
-async def family_dates(db, user, days=14):
+async def _family_rider_ids(db, user):
     from core import lesson_booking_requests as requests
     from core.own_lessons import visible_riders
+    riders = await visible_riders(db, user)
+    return await requests.riders_they_may_ask_for(db, user, [row["id"] for row in riders])
+
+
+async def family_dates(db, user, days=14):
     _on()
     days = lo._int(days, "days", 1, lo.DAYS_MAX)
-    riders = await visible_riders(db, user)  # staff are refused; C103 permits the guardian's current wards
-    mine = await requests.riders_they_may_ask_for(db, user, [row["id"] for row in riders])
+    user = await current_family_actor(db, user)
+    mine = await _family_rider_ids(db, user)
     if not mine:
         return {"dates": []}
     barn = resolve_barn_id(user)
@@ -499,5 +504,18 @@ async def family_dates(db, user, days=14):
             if pending:  # GL4: visible before the start date, with no premature Join offer
                 entry["joining_from"] = pending
             dates.append(entry)
+    # The scan above may span several trainers/weeks. Do not return a date based on a revoked
+    # family relationship or an opening which was edited or archived while the scan was in flight.
+    if dates:
+        user = await current_family_actor(db, user)
+        allowed = set(await _family_rider_ids(db, user))
+        ids = {entry["opening_id"] for entry in dates}
+        versions = {row["id"]: row.get("version") for row in rows if row["id"] in ids}
+        current = {row["id"] async for row in db[lo.OPENINGS].find(
+            {"barn_id": barn, "group": True, "status": "active", "id": {"$in": list(ids)}}, {"_id": 0, "id": 1, "version": 1})
+            if row.get("version") == versions[row["id"]]}
+        dates = [entry for entry in dates if entry["opening_id"] in current and allowed.issuperset(
+            entry["for_rider_ids"] + entry["joined_rider_ids"] + list(entry.get("joining_from", {})))]
+    _on()
     dates.sort(key=lambda entry: (entry["start_time"], entry["opening_id"]))
     return {"dates": dates}
