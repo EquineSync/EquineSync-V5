@@ -380,7 +380,7 @@ async def join(db, user, body: Dict[str, Any], *, request=None, operations_route
                                       metadata={"opening_id": opening_id, "date": day, "rider_id": rider_id, "lesson_id": doc["id"]})
             await db.audit_log.insert_one(entry, session=session)
             if promotion is not None:
-                promotion.check_enabled_and_cutoff(start, lo._now())
+                promotion.check_enabled_and_cutoff(start, lo._now(), opening["notice_hours"])
             return result
 
         _, result = await lesson_booking_writer.book(operations_router, fields, request, user, also, before=before, group_join=True)

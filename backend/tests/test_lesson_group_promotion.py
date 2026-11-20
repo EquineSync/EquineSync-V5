@@ -241,6 +241,31 @@ def test_cutoff_crossed_inside_booking_rolls_back_every_part_of_promotion(client
     assert db.lessons.find_one({"id": original["id"]}).get("group_waitlist_promotion_pending") is not True
 
 
+def test_configured_notice_crossed_inside_booking_rolls_back_promotion(client, db, full, monkeypatch):
+    from core import lesson_group_waitlist
+
+    entry = gt.ok(wt.enroll(client, full))
+    gt.ok(gt.patch(client, full, notice_hours=12))
+    start = datetime.fromisoformat(gt.slot())
+    clock = [start - timedelta(hours=12, seconds=1)]
+    monkeypatch.setattr(lesson_openings, "_now", lambda: clock[0])
+    audit = lesson_group_waitlist._audit
+    settled = []
+
+    async def reach_notice_limit(database, user, row, action, request, session):
+        await audit(database, user, row, action, request, session)
+        if action == "lesson_group.waitlist_booked":
+            settled.append(row["id"])
+            clock[0] = start - timedelta(hours=12) + timedelta(seconds=1)
+
+    monkeypatch.setattr(lesson_group_waitlist, "_audit", reach_notice_limit)
+    gt.ok(staff_cancel(client, active(db, "r_b")))
+    assert settled == [entry["id"]]
+    assert gt.booked(db) == ["r_c"] and wt.mine(client) == [entry]
+    assert db.lessons.count_documents({"group_waitlist_entry_id": entry["id"]}) == 0
+    assert db.audit_log.count_documents({"action": "lesson_group.waitlist_booked"}) == 0
+
+
 def test_direct_join_during_unresolved_vacancy_cannot_pass_the_waitlist(client, db, full, monkeypatch):
     from core import lesson_group_promotion, lesson_group_vacancies
     import server

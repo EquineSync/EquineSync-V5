@@ -95,15 +95,17 @@ class _Admission:
     def receipt_id(self):
         return "auto:" + lo._te()._digest([_progress_key(self.vacancy, self.capacity_increase), self.entry["id"]])
 
-    def check_enabled_and_cutoff(self, start, now):
+    def check_enabled_and_cutoff(self, start, now, notice_hours):
         if not vacancies.available():
             raise waitlist._unavailable()
         if start - now <= vacancies.CUTOFF:
             raise _QueueChanged()
+        if start - now < timedelta(hours=notice_hours):
+            raise _QueueChanged()
 
     async def claim(self, db, user, rider_id, opening, day, start, doc, session):
         """Consume exactly one cancelled seat in the transaction that inserts its replacement."""
-        self.check_enabled_and_cutoff(start, lo._now())
+        self.check_enabled_and_cutoff(start, lo._now(), opening["notice_hours"])
         if start != _start(self.vacancy):
             raise groups._changed("opening_changed", "The group lesson time changed.")
         barn, opening_id = opening["barn_id"], opening["id"]
