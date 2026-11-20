@@ -137,7 +137,10 @@ export default function FamilyGroupLessons({ riders, zone, onBooked, onSchedule,
       // A subsequent re-enrollment after a withdrawal is a distinct intent.
       attempts.current.delete(key);
       if (withdraw) attempts.current.delete(JSON.stringify([selectedRider, selected, "wait", null]));
-      if (action === "join") { onBooked(selectedRider); return; }
+      if (action === "join") {
+        onBooked({ lesson_id: data.lesson_id, opening_id: row.opening_id, date: row.date, rider_id: selectedRider });
+        return;
+      }
       setNotice({ text: withdraw ? "Waitlist withdrawal confirmed." : "Waitlist request confirmed." });
       await load();
     } catch (error) {
@@ -182,6 +185,7 @@ export default function FamilyGroupLessons({ riders, zone, onBooked, onSchedule,
               {dates.map(item => <option key={occurrence(item)} value={occurrence(item)}>{item.label}</option>)}
             </select></label> : <p>{view.datesFailed ? "No waiting entries for this rider." : "No group dates or waitlist entries are available for this rider."}</p>)}
           {row && <div className="border-t border-equine-hairline pt-3 space-y-2">
+            {row.trainer_name && <p className="break-words">With {groupName(row.trainer_name, "Trainer")}</p>}
             {count(row.places_left) && <p>{row.duration_min} minutes · {row.places_left} of {row.capacity} places available</p>}
             {joined ? <><p>Booked</p><button type="button" className="underline" onClick={() => onSchedule(selectedRider)}>View my schedule</button></>
               : row.wait ? <><p>On the waitlist</p><button type="button" className="btn-secondary" disabled={busy}

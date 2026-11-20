@@ -28,8 +28,8 @@ function MyLessonsWorkspace() {
   const groupAttempts = useRef(new Map());
   const scheduleHeadings = useRef(new Map());
   const focusAfterRefresh = useRef(null);
-  const joinedRider = useRef(null);
-  const [groupConfirmed, setGroupConfirmed] = useState(false);
+  const joinReceipt = useRef(null);
+  const [groupNotice, setGroupNotice] = useState(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const { capture, requestConfig, locked } = useOperationalContext(() => setData(null));
@@ -43,13 +43,19 @@ function MyLessonsWorkspace() {
       if (!current()) return;
       if (!Array.isArray(result?.riders) || !Array.isArray(result?.lessons) || !Array.isArray(result?.allowances)) throw new Error("Unavailable");
       setData(result);
-      setGroupConfirmed(Boolean(joinedRider.current));
-      joinedRider.current = null;
+      const receipt = joinReceipt.current;
+      if (receipt) {
+        const currentBooking = result.group_schedule_unavailable !== true && Array.isArray(result.group_bookings)
+          && result.group_bookings.some(row => row.lesson_id === receipt.lesson_id && row.opening_id === receipt.opening_id
+            && row.date === receipt.date && row.rider_id === receipt.rider_id);
+        setGroupNotice(currentBooking ? "Group lesson booked." : "Your earlier booking request was confirmed. Check your current schedule below.");
+        joinReceipt.current = null;
+      }
     }).catch(() => { if (current()) { setData(null); setError(true); } });
     return () => { mounted = false; };
   }, [attempt, capture, requestConfig, locked]);
 
-  const refresh = () => { joinedRider.current = null; setGroupConfirmed(false); setAttempt(value => value + 1); };
+  const refresh = () => { joinReceipt.current = null; setGroupNotice(null); setAttempt(value => value + 1); };
   useEffect(() => {
     if (data && focusAfterRefresh.current) {
       scheduleHeadings.current.get(focusAfterRefresh.current)?.focus();
@@ -59,7 +65,7 @@ function MyLessonsWorkspace() {
   const offeredGroups = data?.group_lessons_available === true;
   const groupFinder = offeredGroups && <FamilyGroupLessons riders={data.riders} zone={data.barn_timezone} attempts={groupAttempts}
     onSchedule={riderId => { focusAfterRefresh.current = riderId; refresh(); }}
-    onBooked={riderId => { focusAfterRefresh.current = riderId; joinedRider.current = riderId; setAttempt(value => value + 1); }} />;
+    onBooked={receipt => { focusAfterRefresh.current = receipt.rider_id; joinReceipt.current = receipt; setAttempt(value => value + 1); }} />;
   if (locked) return <p role="status">Your lesson workspace is locked. Reopen after signing in.</p>;
   return <main className="max-w-5xl mx-auto pb-20 lg:pb-8" data-testid="my-lessons-page">
     <header className="mb-7">
@@ -70,7 +76,7 @@ function MyLessonsWorkspace() {
     {offeredGroups && data.group_schedule_unavailable === true && <p role="alert" className="mb-4">
       Your booked group lessons could not be loaded. Use Refresh lessons to try again.
     </p>}
-    {groupConfirmed && offeredGroups && <p role="status" className="mb-4">Group lesson booked.</p>}
+    {groupNotice && offeredGroups && <p role="status" className="mb-4">{groupNotice}</p>}
     {data?.lesson_requests_available
       ? <LessonRequestsPanel riders={data.riders} onBooked={refresh}>{groupFinder}</LessonRequestsPanel> : groupFinder}
     {error ? <div role="alert">Your lesson information could not be loaded. Refresh to try again.</div>

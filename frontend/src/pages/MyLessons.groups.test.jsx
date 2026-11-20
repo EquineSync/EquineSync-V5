@@ -275,3 +275,28 @@ test.each([
   expect(await panel.findByRole("alert")).toHaveTextContent(message);
   expect(panel.queryByText(/Private diagnostic/)).toBeNull();
 });
+
+test.each([
+  { lesson_id: "a-different-lesson" }, { opening_id: "another-opening" }, { date: second.date }, { rider_id: "r-b" },
+])("a historical receipt cannot announce a different current group booking for %o", async difference => {
+  const panel = await open();
+  await choose(panel);
+  api.post.mockImplementationOnce(() => {
+    home = { ...home, group_bookings: [{ ...booking, ...difference }] };
+    return reply(confirmedJoin);
+  });
+  await userEvent.click(panel.getByRole("button", { name: "Join lesson" }));
+  expect(await screen.findByText("Your earlier booking request was confirmed. Check your current schedule below.")).toBeInTheDocument();
+  expect(screen.queryByText("Group lesson booked.")).toBeNull();
+});
+
+test("the chosen trainer remains readable outside the date selector when two trainers teach at the same time", async () => {
+  dates = [first, { ...first, opening_id: "group-2", trainer_name: "Valerie Villa" }];
+  const panel = await open();
+  await choose(panel);
+  expect(panel.getByText("With Tess T.")).toBeInTheDocument();
+  await choose(panel, "r-a", 2);
+  expect(panel.getByText("With Valerie V.")).toBeInTheDocument();
+  expect(panel.queryByText("With Tess T.")).toBeNull();
+  expect(panel.queryByText(/Temple|Villa/)).toBeNull();
+});
