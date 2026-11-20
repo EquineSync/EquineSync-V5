@@ -33,7 +33,9 @@ async def member_in_context(db, user, target_id):
     person["barn_id"] = resolve_barn_id(person)  # same in-memory legacy-primary home rule as get_current_user
     try:
         await apply_active_barn(db, person, resolve_barn_id(user))
-    except HTTPException:
+    except HTTPException as error:
+        if error.status_code != 403:
+            raise
         raise HTTPException(409, 'The account is unavailable in this facility') from None
     return person
 

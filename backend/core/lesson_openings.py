@@ -398,6 +398,13 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
     if lengthens or blackout_change:
         await schedule_fences.prepare_subject_fences(db, user, trainer_fence)
 
+    from core import lesson_group_vacancies as vacancies
+    extra = 0
+    if group and "capacity" in sets and vacancies.available():
+        extra = sets["capacity"] - row["capacity"]
+    if extra > 0:
+        await vacancies.prepare_capacity_work(db)
+
     async def run(session):
         current = await _opening(db, user, opening_id, session=session)
         if current["version"] != row["version"]:
@@ -406,6 +413,8 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
         if current.get("group") is True:
             from core import lesson_group_bookings
             await lesson_group_bookings.check_opening_edit(db, user, current, merged, sets, today, session)
+        if extra > 0:
+            await vacancies.record_increase(db, merged, extra, today, request_id, session)
         if blackout_change:
             # A blackout on any opening blocks the trainer's day. Group joins bump this same trainer fence,
             # so one added or reactivated while a join is checking it forces a fresh blackout read.

@@ -42,6 +42,10 @@ def build_router(*, db, get_current_user, operations_router=None) -> APIRouter:
     async def change(opening_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _on()
         view = await lo.change_opening(db, user, opening_id, body)
+        if "capacity" in body and view.get("group"):
+            from core import lesson_group_vacancies
+            from core.tenancy import resolve_barn_id
+            await lesson_group_vacancies.after_increase(db, operations_router, resolve_barn_id(user), opening_id, body["request_id"])
         await _audit("lesson_opening.changed", user, request, opening_id, {"fields": sorted(k for k in body if k not in ("request_id", "version"))})
         return view
 

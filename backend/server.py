@@ -756,7 +756,7 @@ api_router.include_router(build_adulthood_me_router(
 ))
 
 api_router.include_router(build_own_lessons_router(
-    db=db, get_current_user=get_current_user,
+    db=db, get_current_user=get_current_user, operations_router=operations_router,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # Guardian stop-contact requests (FD-2026-09-20-02, routes/minor_contact_restrictions.py).
@@ -1534,7 +1534,7 @@ app.add_middleware(ClientIpMiddleware)
 hold_outside_error_handler(app)
 
 # ---------------- Lifecycle (startup/shutdown + background loops) ----------------
-register_lifecycle(app, send_nudges=_send_nudges)
+register_lifecycle(app, send_nudges=_send_nudges, operations_router=operations_router)
 
 if _care_w1.switch_on():
     # Registered after register_lifecycle, so it runs after Identity's FW-01

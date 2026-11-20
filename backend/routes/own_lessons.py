@@ -21,7 +21,7 @@ class FamilyCancelIn(BaseModel):
     request_id: str
 
 
-def build_router(*, db, get_current_user):
+def build_router(*, db, get_current_user, operations_router=None):
     router = APIRouter()
 
     @router.get('/my-lessons')
@@ -46,7 +46,7 @@ def build_router(*, db, get_current_user):
     async def cancel_my_lesson(lesson_id: str, body: FamilyCancelIn, request: Request, user=Depends(get_current_user)):
         if not lesson_client_cancel.available():
             raise HTTPException(404, 'Not found')
-        return await lesson_client_cancel.cancel(db, user, lesson_id, body, request)
+        return await lesson_client_cancel.cancel(db, user, lesson_id, body, request, operations_router=operations_router)
 
     @router.get('/my-lessons/{lesson_id}/replacements')
     async def my_lesson_replacements(lesson_id: str, response: Response, user=Depends(get_current_user)):

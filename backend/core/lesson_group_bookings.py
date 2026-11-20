@@ -2,7 +2,7 @@
 
 Both lessons and group_lessons must be on. Operations owns the transaction;
 its before hook owns the opening fence and admission checks, and its also
-hook records the receipt and audit beside the lesson. No money or waitlist.
+hook settles any waitlist entry and records the booking audit beside the lesson.
 """
 from __future__ import annotations
 
@@ -51,11 +51,25 @@ def _changed(code, words):
     return lo._te()._changed(code, words)
 
 
-def _listed(opening, rider_id):
+def _listed(opening, rider_id, *, automatic=False):
     entries = opening.get("eligible")
     if not isinstance(entries, list):
         raise _changed("group_unavailable", "The group's eligible list needs review.")
+    if automatic:
+        # A corrupt list is a group-wide problem; it cannot establish a rider-specific refusal.
+        ids = set()
+        for entry in entries:
+            if not isinstance(entry, dict) or set(entry) - {"rider_id", "starts_on"}:
+                raise _changed("group_unavailable", "The group's eligible list needs review.")
+            listed_id = lo._te()._id(entry.get("rider_id"), "eligible.rider_id")
+            if listed_id in ids:
+                raise _changed("group_unavailable", "The group's eligible list needs review.")
+            ids.add(listed_id)
+            lo._date(entry.get("starts_on"), "starts_on", required=False)
     found = [entry for entry in entries if isinstance(entry, dict) and entry.get("rider_id") == rider_id]
+    if not found and automatic:
+        from core.lesson_group_promotion import Ineligible
+        raise Ineligible()
     if len(found) != 1:
         raise HTTPException(404, "Opening not found")
     starts_on = lo._date(found[0].get("starts_on"), "starts_on", required=False)
@@ -293,8 +307,8 @@ async def _authority(db, user, opening, rider_id, doc, session):
     doc["guardian_guard_state_token"] = gate.get("state_token")
 
 
-async def join(db, user, body: Dict[str, Any], *, request=None, operations_router=None):
-    from core import lesson_booking_requests as requests, lesson_booking_writer
+async def join(db, user, body: Dict[str, Any], *, request=None, operations_router=None, promotion=None):
+    from core import lesson_booking_requests as requests, lesson_booking_writer, lesson_group_promotion
     _on()
     if set(body) - JOIN_FIELDS:
         raise HTTPException(422, "Join one date with request_id, opening_id, date and rider_id only.")
@@ -304,14 +318,14 @@ async def join(db, user, body: Dict[str, Any], *, request=None, operations_route
     rider_id = te._id(body.get("rider_id"), "rider_id")
     day = lo._date(body.get("date"), "date")
     await requests._asker(db, user, rider_id)
-    key = {"barn_id": resolve_barn_id(user), "request_id": request_id}
+    key = {"barn_id": resolve_barn_id(user), "request_id": request_id if promotion is None else promotion.receipt_id}
     body_hash = te._digest(["group_join", user.get("id"), body])
-    replay = await _receipt(db, key, body_hash)
+    replay = await _receipt(db, key, body_hash) if promotion is None else None
     if replay is not None:
         return await _replay_receipt(db, user, rider_id, key, body_hash, required=True)
     try:
         opening, _trainer = await _group(db, user, opening_id)
-        starts_on = _listed(opening, rider_id)
+        starts_on = _listed(opening, rider_id, automatic=promotion is not None)
         now = lo._now()
         start, _, zone = await _slot(db, opening, day, now, joining=True)
         if starts_on and starts_on > now.astimezone(zone).date().isoformat():
@@ -322,7 +336,7 @@ async def join(db, user, body: Dict[str, Any], *, request=None, operations_route
 
         async def before(session, doc):
             _on()
-            replayed = await _receipt(db, key, body_hash, session=session)
+            replayed = await _receipt(db, key, body_hash, session=session) if promotion is None else None
             if replayed is not None:
                 await _family_authority(db, user, rider_id, session)
                 return replayed
@@ -338,7 +352,7 @@ async def join(db, user, body: Dict[str, Any], *, request=None, operations_route
             current_start, _, current_zone = await _slot(_SessionDB(db, session), current, day, lo._now(), joining=True)
             if (current_start.isoformat(), current["duration_min"], current["trainer_user_id"]) != (fields["start_time"], fields["duration_min"], fields["trainer_id"]):
                 raise _changed("opening_changed", "This opening changed. Review it again.")
-            eligible_from = _listed(current, rider_id)
+            eligible_from = _listed(current, rider_id, automatic=promotion is not None)
             if eligible_from and eligible_from > lo._now().astimezone(current_zone).date().isoformat():
                 raise _changed("group_not_started", f"You can join this group from {eligible_from}.")
             capacity = lo._int(current.get("capacity"), "capacity", 2, lo.GROUP_CAPACITY_MAX)
@@ -346,13 +360,18 @@ async def join(db, user, body: Dict[str, Any], *, request=None, operations_route
                                                         "group_date": day, **ACTIVE}, session=session)
             if occupied >= capacity:
                 raise _changed("group_full", "This group date is full.")
+            if promotion is None:
+                await lesson_group_promotion.respect_queue(db, current, day, current_start, session)
+            else:
+                await promotion.claim(db, user, rider_id, current, day, current_start, doc, session)
             await _authority(db, user, current, rider_id, doc, session)
             doc.update({"group_opening_id": opening_id, "group_date": day})
             return None
 
         async def also(session, doc):
             from core import lesson_group_waitlist
-            await lesson_group_waitlist.settle_booked(db, user, doc, session=session, request=request)
+            await lesson_group_waitlist.settle_booked(db, user, doc, session=session, request=request,
+                expected_entry_id=promotion.entry["id"] if promotion is not None else None)
             result = {"lesson_id": doc["id"], "opening_id": opening_id, "date": day, "rider_id": rider_id,
                       "start_time": doc["start_time"], "duration_min": doc["duration_min"], "trainer_name": doc.get("trainer_name")}
             await db[RECEIPTS].insert_one({**key, "body_hash": body_hash, "actor_user_id": user["id"], "lesson_id": doc["id"], "result": result}, session=session)
@@ -360,11 +379,15 @@ async def join(db, user, body: Dict[str, Any], *, request=None, operations_route
                                       resource_id=doc["id"], outcome="success", status_code=200,
                                       metadata={"opening_id": opening_id, "date": day, "rider_id": rider_id, "lesson_id": doc["id"]})
             await db.audit_log.insert_one(entry, session=session)
+            if promotion is not None:
+                promotion.check_enabled_and_cutoff(start, lo._now())
             return result
 
         _, result = await lesson_booking_writer.book(operations_router, fields, request, user, also, before=before, group_join=True)
         return result
     except HTTPException:
+        if promotion is not None:
+            raise
         # A concurrent identical join may have committed after our first receipt read.
         # Even booking preparation can refuse before the transactional before hook.
         recovered = await _replay_receipt(db, user, rider_id, key, body_hash)
