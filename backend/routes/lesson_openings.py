@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 
 from core import audit, training_features
 from core.permissions import require_capability
@@ -27,9 +27,16 @@ def build_router(*, db, get_current_user, operations_router=None) -> APIRouter:
                            outcome="success", status_code=200, metadata=metadata, _db=db)
 
     @router.get("/lesson-openings")
-    async def staff_list(user=Depends(get_current_user)):
+    async def staff_list(response: Response, user=Depends(get_current_user)):
+        response.headers.update({"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"})
         _on()
         return await lo.staff_list(db, user)
+
+    @router.get("/lesson-openings/{opening_id}/roster")
+    async def group_roster(opening_id: str, date: str, response: Response, user=Depends(get_current_user)):
+        from core import lesson_group_roster
+        response.headers.update({"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"})
+        return await lesson_group_roster.roster(db, user, opening_id, date)
 
     @router.post("/lesson-openings")
     async def create(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):

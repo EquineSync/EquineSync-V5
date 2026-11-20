@@ -561,6 +561,9 @@ async def end_commitment(db, user, commitment_id: str, body: Dict[str, Any]) -> 
 async def staff_list(db, user) -> Dict[str, Any]:
     _require_staff(user)
     query = barn_filter(user, {"status": "active"})
+    group_enabled = _group_on()
+    if not group_enabled:
+        query["group"] = {"$ne": True}
     if _role(user) not in MANAGEMENT_ROLES:
         query["trainer_user_id"] = user.get("id")
     rows = await db[OPENINGS].find(query, {"_id": 0}).sort([("weekday", 1), ("start", 1), ("id", 1)]).to_list(500)
@@ -571,7 +574,10 @@ async def staff_list(db, user) -> Dict[str, Any]:
     by_opening: Dict[str, List[Dict[str, Any]]] = {}
     for c in holding:
         by_opening.setdefault(c["opening_id"], []).append(c)
-    return {"openings": [_view(r, by_opening.get(r["id"], [])) for r in rows]}
+    result = {"openings": [_view(r, by_opening.get(r["id"], [])) for r in rows]}
+    if group_enabled:
+        result["group_lessons_enabled"] = True
+    return result
 
 
 # ---------------------------------------------------------------- families: Find a lesson time
