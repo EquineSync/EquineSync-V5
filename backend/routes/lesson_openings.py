@@ -73,6 +73,22 @@ def build_router(*, db, get_current_user, operations_router=None) -> APIRouter:
         # The lesson, completed receipt and success audit are recorded by the same booking transaction.
         return await lesson_group_bookings.join(db, user, body, request=request, operations_router=operations_router)
 
+    @router.get("/my-lessons/group-lessons/waitlist")
+    async def my_group_waitlist(user=Depends(get_current_user)):
+        from core import lesson_group_waitlist
+        return await lesson_group_waitlist.family_entries(db, user)
+
+    @router.post("/my-lessons/group-lessons/waitlist")
+    async def enroll_group_waitlist(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        from core import lesson_group_waitlist
+        return await lesson_group_waitlist.enroll(db, user, body, request=request)
+
+    @router.post("/my-lessons/group-lessons/waitlist/{entry_id}/withdraw")
+    async def leave_group_waitlist(entry_id: str, request: Request, body: Dict[str, Any] = Body(...),
+                                  user=Depends(get_current_user)):
+        from core import lesson_group_waitlist
+        return await lesson_group_waitlist.withdraw(db, user, entry_id, body, request=request)
+
     # FF-15-R002: requests in approval mode and extra-lesson requests. Only an approval books a lesson (FF-15-R010 3b).
     @router.post("/my-lessons/booking-requests")
     async def ask(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
