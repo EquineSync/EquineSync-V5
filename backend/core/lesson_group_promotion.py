@@ -18,7 +18,7 @@ BATCH_SIZE = 12
 
 
 class Ineligible(Exception):
-    """The waitlisted rider is no longer on the opening's eligibility list."""
+    """The waitlisted rider definitively cannot take this vacancy."""
 
 
 class _QueueChanged(Exception):
@@ -126,8 +126,15 @@ class _Admission:
         if updated.matched_count != 1:
             raise _QueueChanged()
         doc["group_waitlist_entry_id"] = self.entry["id"]
-        # The enroller did not initiate this booking; the normal audience includes the eligible family.
-        doc["notice_outbox"] = [lesson_notices.entry("booked", doc["id"], None)]
+        # The worker initiates the booking. An eligible family member must receive
+        # their notice in this transaction. The normal outbox completes the audience.
+        owed = lesson_notices.entry("booked", doc["id"], None)
+        recipient = await lesson_notices.notify_waitlisted_family(groups._SessionDB(db, session), doc, owed)
+        if recipient is None:
+            raise Ineligible()
+        # The eligible login may differ from the enroller whose authority the join fences.
+        await groups._fence_source(db, "users", {"id": recipient}, session, set())
+        doc["notice_outbox"] = [owed]
 
     async def skip(self, db):
         """Advance only this vacancy. Preserve the family's standing for a different cancellation."""
