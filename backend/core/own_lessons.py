@@ -100,13 +100,15 @@ def with_offset(value, zone):
 
 
 async def family_lessons(db, user, rows):
-    from core import lesson_group_vacancies as vacancies
+    from core import lesson_openings, lesson_group_vacancies as vacancies
+    groups_visible = lesson_openings._group_on()
     group_rules = vacancies.available()
     rows = [row for row in rows if not row.get('deleted_at')]
     zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
     # An arena move changes the Facilities booking, not the lesson (FF-15-R007).
     arenas = await lesson_arena.booked_arenas(db, resolve_barn_id(user), rows)
     return [{k: row.get(k) for k in FAMILY_LESSON_FIELDS}
+            | ({'group': True} if groups_visible and vacancies.is_group(row) else {})
             | ({'group_cancel_policy': 'waitlist' if row.get('group_waitlist_entry_id') else 'direct'}
                if group_rules and vacancies.is_group(row) else {})
             | dict(zip(('location_name', 'location_source'), lesson_arena.location(row, arenas, row.get('location_name'))))

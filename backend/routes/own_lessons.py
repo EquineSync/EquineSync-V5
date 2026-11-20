@@ -2,7 +2,7 @@
 A family's request to move a lesson is a lesson request (core/lesson_move_requests); its replacements are read here."""
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
-from core import barn_clock, lesson_client_cancel, lesson_move_requests, training_features
+from core import barn_clock, lesson_client_cancel, lesson_move_requests, lesson_openings, training_features
 from core.own_lessons import workspace
 from core.lesson_preparation import preparation
 from core.tenancy import resolve_barn_id
@@ -29,12 +29,34 @@ def build_router(*, db, get_current_user, operations_router=None):
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Vary'] = 'Authorization, X-Active-Barn'
         view = await workspace(db, user)
+        may_ask = await _may_ask(db, user, view['riders'])
+        group_view = {}
+        if may_ask and lesson_openings._group_on():
+            from core import lesson_group_family
+            try:
+                bookings = await lesson_group_family.upcoming(db, user)
+                group_view = {'group_lessons_available': True, 'group_bookings': bookings}
+            except HTTPException as exc:
+                if exc.status_code != 503 and not (exc.status_code == 404 and not lesson_openings._group_on()):
+                    raise
+                # Group storage can fail or the feature can roll back during a read. Keep private lessons
+                # available after a fresh workspace authorization, and distinguish an unavailable schedule.
+                view = await workspace(db, user)
+                may_ask = await _may_ask(db, user, view['riders'])
+                if may_ask and lesson_openings._group_on():
+                    group_view = {'group_lessons_available': True, 'group_schedule_unavailable': True}
         if lesson_move_requests.available():  # FF-15-R008 A2a: a waiting move shows on its lesson, not "Ask to move it"
             waiting = await lesson_move_requests.waiting_for(db, resolve_barn_id(user), [row['id'] for row in view['lessons']])
             view['lessons'] = [{**row, 'move_waiting': waiting.get(row['id'])} for row in view['lessons']]
         zone = await barn_clock.barn_zone(db, resolve_barn_id(user))  # a lesson happens at the barn: its time reads on the barn's clock
+        if not lesson_openings._group_on():
+            group_view = {}
+            for lesson in view['lessons']:
+                lesson.pop('group', None)
+                lesson.pop('group_cancel_policy', None)
         return {**view, 'barn_timezone': getattr(zone, 'key', None),
-                'lesson_requests_available': await _may_ask(db, user, view['riders']),
+                'lesson_requests_available': may_ask,
+                **group_view,
                 'practice_available': training_features.enabled(training_features.PRACTICE),
                 **({'cancellable_rider_ids': await lesson_client_cancel.cancellable_rider_ids(db, user, [rider['id'] for rider in view['riders']])}
                    if lesson_client_cancel.available() else {}),

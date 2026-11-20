@@ -70,12 +70,25 @@ def build_router(*, db, get_current_user, operations_router=None) -> APIRouter:
         await _audit("lesson_opening.standing_ended", user, request, view["id"], {"commitment_id": commitment_id})
         return view
 
-    # FF-15-R003: family group dates and one-date joins, never a roster or a private booking request.
+    # Family discovery and enrollment return only the family's own rider IDs. Participant names require a booked place.
     @router.get("/my-lessons/group-lessons")
-    async def group_dates(days: int = 14, user=Depends(get_current_user)):
+    async def group_dates(response: Response, days: int = 14, user=Depends(get_current_user)):
         from core import lesson_group_bookings
+        response.headers.update({"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"})
         _on()
         return await lesson_group_bookings.family_dates(db, user, days)
+
+    @router.get("/my-lessons/group-lessons/{opening_id}/participants")
+    async def group_participants(opening_id: str, date: str, rider_id: str, response: Response, user=Depends(get_current_user)):
+        from core import lesson_group_family
+        headers = {"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"}
+        try:
+            view = await lesson_group_family.participants(db, user, opening_id, date, rider_id)
+        except HTTPException as refused:
+            refused.headers = {**(refused.headers or {}), **headers}
+            raise
+        response.headers.update(headers)
+        return view
 
     @router.post("/my-lessons/group-lessons/join")
     async def join_group(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
@@ -85,8 +98,9 @@ def build_router(*, db, get_current_user, operations_router=None) -> APIRouter:
         return await lesson_group_bookings.join(db, user, body, request=request, operations_router=operations_router)
 
     @router.get("/my-lessons/group-lessons/waitlist")
-    async def my_group_waitlist(user=Depends(get_current_user)):
+    async def my_group_waitlist(response: Response, user=Depends(get_current_user)):
         from core import lesson_group_waitlist
+        response.headers.update({"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"})
         return await lesson_group_waitlist.family_entries(db, user)
 
     @router.post("/my-lessons/group-lessons/waitlist")

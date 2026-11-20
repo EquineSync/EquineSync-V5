@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../lib/api";
 
-const publicName = /^[\p{L}][\p{L}\p{M}'’-]*(?: [\p{L}][\p{M}]*\.)?$/u;
+import { isGroupLabel } from "../lib/groupLessonNames";
+
 const hasCount = count => Number.isSafeInteger(count) && count >= 0;
 
 function readRoster(data, opening, date) {
@@ -10,7 +11,7 @@ function readRoster(data, opening, date) {
   const namesShown = opening.show_names === true && data.show_names;
   const readList = (names, count) => {
     if (!namesShown) return [];
-    if (!Array.isArray(names) || names.length !== count || !names.every(name => typeof name === "string" && publicName.test(name))) {
+    if (!Array.isArray(names) || names.length !== count || !names.every(isGroupLabel)) {
       throw new Error("Unavailable");
     }
     return names;
