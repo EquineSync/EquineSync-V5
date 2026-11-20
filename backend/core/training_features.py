@@ -15,6 +15,8 @@ ENV_VAR = "TRAINING_FEATURES"
 EVENTS = "events"
 PRACTICE = "practice"  # FF-16 rider practice checklists, self-reports, responses
 LESSONS = "lessons"  # FF-15 lesson scheduling additions
+# FF-15-R003: group opening definitions only so far; needs lessons too. Keep off until every round is verified.
+GROUP_LESSONS = "group_lessons"
 RESULTS = "results"  # FF-17-R011 actual results; needs ``events`` too
 PROGRAMS = "programs"  # FF-13 training programs and enrollment
 PACKAGES = "packages"  # FF-14 lesson packages; expiring credits also need ``credit_expiry``

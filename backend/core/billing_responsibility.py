@@ -30,6 +30,7 @@ async def member_in_context(db, user, target_id):
     person = await db.users.find_one({'id': target_id}, {'_id': 0})
     if not person or person.get('disabled') or person.get('status') in {'disabled', 'deleted', 'suspended'} or person.get('account_status') in {'disabled', 'deleted', 'suspended'}:
         raise HTTPException(409, 'The account is unavailable in this facility')
+    person["barn_id"] = resolve_barn_id(person)  # same in-memory legacy-primary home rule as get_current_user
     try:
         await apply_active_barn(db, person, resolve_barn_id(user))
     except HTTPException:

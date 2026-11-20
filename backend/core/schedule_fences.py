@@ -91,11 +91,14 @@ def window(start_time: Any, duration_min: Any, zone) -> Optional[Dict[str, str]]
             "end_date": last_moment.date().isoformat()}
 
 
-async def lesson_overlaps(db, user: Dict[str, Any], doc: Dict[str, Any], session) -> List[Dict[str, Any]]:
+async def lesson_overlaps(db, user: Dict[str, Any], doc: Dict[str, Any], session, *,
+                          lesson_filter: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """The booking's recorded trainer, rider and horse overlaps, read inside the caller's transaction:
     ``[{"subject", "state"}]`` for each of the booking's own subjects that is not clear, with ``"with"`` (the kinds
     of booking it overlaps: "lesson", "training_session", "planned_ride") on a recorded conflict. "unknown" (a time or a day that
-    cannot be read) is never clear. Names no other rider, trainer or note."""
+    cannot be read) is never clear. Names no other rider, trainer or note.
+    An optional server-only lesson_filter is forwarded only when explicitly supplied.
+    """
     from core import schedule_participant_availability as participant_availability
     from core.barn_clock import barn_zone
     present = [subject for subject, value in participant_availability.effective_participants(doc).items() if value]
@@ -107,7 +110,8 @@ async def lesson_overlaps(db, user: Dict[str, Any], doc: Dict[str, Any], session
     span = window(doc.get("start_time"), doc.get("duration_min"), zone)
     if span is None:
         return unknown
-    result = await participant_availability.assess(db, user, doc, span, session=session, explain=True)
+    options = {"lesson_filter": lesson_filter} if lesson_filter is not None else {}
+    result = await participant_availability.assess(db, user, doc, span, session=session, explain=True, **options)
     out = []
     for subject, entry in result["view"]["subjects"].items():
         if subject not in present:  # a booking with no horse (or no trainer) has none to warn about

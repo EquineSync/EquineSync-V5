@@ -59,6 +59,20 @@ def build_router(*, db, get_current_user, operations_router=None) -> APIRouter:
         await _audit("lesson_opening.standing_ended", user, request, view["id"], {"commitment_id": commitment_id})
         return view
 
+    # FF-15-R003: family group dates and one-date joins, never a roster or a private booking request.
+    @router.get("/my-lessons/group-lessons")
+    async def group_dates(days: int = 14, user=Depends(get_current_user)):
+        from core import lesson_group_bookings
+        _on()
+        return await lesson_group_bookings.family_dates(db, user, days)
+
+    @router.post("/my-lessons/group-lessons/join")
+    async def join_group(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        from core import lesson_group_bookings
+        _on()
+        # The lesson, completed receipt and success audit are recorded by the same booking transaction.
+        return await lesson_group_bookings.join(db, user, body, request=request, operations_router=operations_router)
+
     # FF-15-R002: requests in approval mode and extra-lesson requests. Only an approval books a lesson (FF-15-R010 3b).
     @router.post("/my-lessons/booking-requests")
     async def ask(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
