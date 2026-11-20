@@ -383,7 +383,7 @@ async def _trainer_available(db, user, opening, day, start, end, zone):
     doc = {"trainer_id": opening["trainer_user_id"], "start_time": start.isoformat(), "duration_min": opening["duration_min"]}
     span = schedule_fences.window(doc["start_time"], doc["duration_min"], zone)
     checked = await availability.assess(db, user, doc, span, explain=True,
-                                        lesson_filter={"deleted_at": {"$exists": False}})
+                                        lesson_filter=availability.group_lesson_rows_filter())
     state = checked["view"]["subjects"]["trainer"]["state"]
     if state != availability.CONFLICT:
         return True  # an unrecorded time/day warns at booking, as it does on the existing path

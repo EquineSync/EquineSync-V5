@@ -895,7 +895,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             {"_id": 0, "id": 1}, session=session)
         if stopped:
             raise HTTPException(409, "Safety Stop blocks lesson/training participation")
-        overlap_options = {"lesson_filter": {"deleted_at": {"$exists": False}}} if group_join else {}
+        from core.schedule_participant_availability import group_lesson_rows_filter
+        overlap_options = {"lesson_filter": group_lesson_rows_filter()} if group_join else {}
         overlaps = await schedule_fences.lesson_overlaps(db, user, doc, session, **overlap_options)
         busy = [entry for entry in overlaps if entry["state"] == "recorded_conflict"]
         refused = []
@@ -958,7 +959,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """
         from core import schedule_fences
         from core.barn_clock import barn_zone
-        from core.schedule_participant_availability import effective_participants, _inactive, _row_time
+        from core.schedule_participant_availability import (effective_participants, group_lesson_rows_filter,
+                                                               _aware, _inactive, _row_time)
         if not isinstance(doc.get("group_opening_id"), str) or not isinstance(doc.get("group_date"), str):
             return False
         if not await _trainer_clash_is_a_group_lesson(user, doc, entry, session):
@@ -972,7 +974,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         end = start + timedelta(minutes=span["minutes"])
         low = (date.fromisoformat(span["date"]) - timedelta(days=1)).isoformat()
         high = (date.fromisoformat(span["end_date"]) + timedelta(days=2)).isoformat()
-        rows = await db.lessons.find(barn_filter(user, {"deleted_at": {"$exists": False}, "$and": [
+        rows = await db.lessons.find(barn_filter(user, {**group_lesson_rows_filter(), "$and": [
             {"$or": [{key: trainer} for key in ("trainer_id", "trainer_user_id", "substitute_trainer_id")]},
             {"$or": [{"start_time": {"$gte": low, "$lt": high}},
                      {"start_time": {"$not": {"$regex": r"^\d{4}-\d{2}-\d{2}"}}}]}]}),
@@ -985,6 +987,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         for row in rows:
             if row.get("id") == doc.get("id") or _inactive(row) or effective_participants(row).get("trainer") != trainer:
                 continue
+            known_start = _aware(row.get("start_time"))
+            if known_start is not None and known_start >= end:
+                continue  # A later start cannot overlap, regardless of an unreadable duration.
             if "duration_min" not in row:
                 return False  # A legacy default cannot establish an exact recorded group span.
             try:

@@ -37,6 +37,7 @@ CLEAR, CONFLICT, UNKNOWN = "no_recorded_conflict", "recorded_conflict", "unknown
 NOT_APPLICABLE = "not_applicable"  # a lesson without a horse has no horse to check
 SUBJECTS = ("trainer", "horse", "rider")
 ROW_LIMIT = 500
+_INACTIVE_STATUSES = ("cancelled", "completed", "not_ridden")
 _ISO_DAY = r"^\d{4}-\d{2}-\d{2}"
 # Collection -> the field holding its recorded time.
 TIME_FIELD = {"lessons": "start_time", "training": "date", "planned_rides": "start_time"}
@@ -74,7 +75,23 @@ def _inactive(row: Dict[str, Any]) -> bool:
     # A planned ride recorded not_ridden frees the horse for the rest of its window, like cancelled and completed
     # (lead, 3 Nov, from Training's #1022).
     status = row.get("status")
-    return (isinstance(status, str) and status in {"cancelled", "completed", "not_ridden"}) or row.get("cancelled") is True or row.get("completed") is True
+    return (isinstance(status, str) and status in _INACTIVE_STATUSES) or row.get("cancelled") is True or row.get("completed") is True
+
+
+def group_lesson_rows_filter() -> Dict[str, Any]:
+    """Exclude only the inactive lessons before a group read reaches its cap.
+
+    Whole-field BSON types preserve _inactive's scalar semantics: an array
+    containing an inactive value, or numeric1, must still be inspected.
+    Other participant-check callers do not opt into this predicate.
+    """
+    inactive_status = {"$and": [{"$eq": [{"$type": "$status"}, "string"]},
+                                {"$in": ["$status", list(_INACTIVE_STATUSES)]}]}
+    inactive_flags = [{"$and": [{"$eq": [{"$type": "$" + field}, "bool"]},
+                                {"$eq": ["$" + field, True]}]}
+                      for field in ("cancelled", "completed")]
+    return {"deleted_at": {"$exists": False},
+            "$expr": {"$not": [{"$or": [inactive_status, *inactive_flags]}]}}
 
 
 def _aware(value: Any) -> Optional[datetime]:
