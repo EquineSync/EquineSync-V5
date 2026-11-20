@@ -20,7 +20,7 @@ JOIN_FIELDS = frozenset({"request_id", "opening_id", "date", "rider_id"})
 
 
 class _SessionCollection:
-    """The existing read-only authority resolvers use the booking snapshot."""
+    """Bind the authority reads and automatic booking notice writes to the booking transaction."""
     def __init__(self, collection, session):
         self.collection, self.session = collection, session
 
@@ -29,6 +29,15 @@ class _SessionCollection:
 
     def find(self, *args, **kwargs):
         return self.collection.find(*args, **{**kwargs, "session": self.session})
+
+    def aggregate(self, *args, **kwargs):
+        return self.collection.aggregate(*args, **{**kwargs, "session": self.session})
+
+    async def update_one(self, *args, **kwargs):
+        return await self.collection.update_one(*args, **{**kwargs, "session": self.session})
+
+    async def insert_one(self, *args, **kwargs):
+        return await self.collection.insert_one(*args, **{**kwargs, "session": self.session})
 
 
 class _SessionDB:

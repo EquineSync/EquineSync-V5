@@ -238,6 +238,7 @@ def test_cutoff_crossed_inside_booking_rolls_back_every_part_of_promotion(client
     assert wt.mine(client) == [entry]
     assert db.lessons.count_documents({"group_waitlist_entry_id": entry["id"]}) == 0
     assert db.audit_log.count_documents({"action": "lesson_group.waitlist_booked"}) == 0
+    assert db.notifications.count_documents({"event_type": "lesson.booked", "user_id": "rider_a"}) == 0
     assert db.lessons.find_one({"id": original["id"]}).get("group_waitlist_promotion_pending") is not True
 
 
@@ -456,3 +457,147 @@ def test_bounded_sweep_resumes_after_the_last_definitely_ineligible_rider(client
     assert gt.booked(db) == ["r_a", "r_c"]
     assert active(db, "r_a")["group_waitlist_entry_id"] == second["id"]
     assert db.lessons.count_documents({"group_waitlist_entry_id": first["id"]}) == 0
+
+
+@pytest.mark.parametrize("vacancy", ["cancellation", "capacity"])
+def test_linked_adult_without_personal_login_waits_while_next_family_gets_the_seat(client, db, full, vacancy):
+    # The staging case: this account may act for the adult but is not their student-profile login.
+    db.riders.update_one({"id": "r_a"}, {"$set": {"account_user_id": "stranger_g"}, "$unset": {"student_profile_id": ""}})
+    first = gt.ok(wt.enroll(client, full, user="stranger_g"))
+    second = ward_waits(client, db, full)
+    if vacancy == "cancellation":
+        gt.ok(staff_cancel(client, active(db, "r_b")))
+    else:
+        gt.ok(gt.patch(client, full, capacity=3))
+    assert wt.mine(client, "stranger_g") == [first]
+    assert db.lessons.count_documents({"group_waitlist_entry_id": first["id"]}) == 0
+    replacement = active(db, "r_m")
+    assert replacement["group_waitlist_entry_id"] == second["id"]
+    assert "guardian_g" in recipients(db, replacement)
+    assert db.notifications.count_documents({"user_id": "stranger_g", "event_type": "lesson.booked"}) == 0
+
+
+def test_adult_notifies_personal_login_even_when_another_authorized_account_enrolled(client, db, full):
+    db.riders.update_one({"id": "r_a"}, {"$set": {"account_user_id": "stranger_g"}})
+    entry = gt.ok(wt.enroll(client, full, user="stranger_g"))
+    original = active(db, "r_b")
+    gt.ok(staff_cancel(client, original))
+    gt.ok(staff_cancel(client, original))
+    replacement = active(db, "r_a")
+    assert replacement["group_waitlist_entry_id"] == entry["id"]
+    assert recipients(db, replacement) == ["rider_a", "trainer_g"]
+
+
+def test_withheld_guardian_and_teen_alone_do_not_qualify_for_automatic_booking(client, db, full):
+    first = ward_waits(client, db, full)
+    second = gt.ok(wt.enroll(client, full))
+    db.safeguarding_reports.insert_one({"id": "sg_wait", "barn_id": gt.BARN, "student_profile_id": "s_m",
+                                        "status": "open", "guardian_notice_exception": True,
+                                        "about_user_id": "guardian_g"})
+    gt.ok(staff_cancel(client, active(db, "r_b")))
+    assert db.lesson_group_waitlist.find_one({"id": first["id"]})["status"] == "waiting"
+    assert db.lessons.count_documents({"group_waitlist_entry_id": first["id"]}) == 0
+    assert active(db, "r_a")["group_waitlist_entry_id"] == second["id"]
+    assert db.notifications.count_documents({"user_id": {"$in": ["minor_g", "guardian_g"]},
+                                              "event_type": "lesson.booked"}) == 0
+
+
+@pytest.mark.parametrize("failure", ["safeguarding_read", "family_notice_write"])
+def test_transient_notice_failure_keeps_head_and_vacancy_for_retry(client, db, full, monkeypatch, failure):
+    from core import in_app_notices, lesson_group_vacancies, safeguarding
+    import server
+
+    first = ward_waits(client, db, full)
+    second = gt.ok(wt.enroll(client, full))
+    original = active(db, "r_b")
+    write = in_app_notices.update_one
+    failed = []
+
+    async def unavailable_reports(*args, **kwargs):
+        failed.append("read")
+        raise RuntimeError("Synthetic report store outage")
+
+    async def unavailable_guardian_notice(database, query, update, **kwargs):
+        notice = update.get("$setOnInsert", {})
+        if notice.get("event_type") == "lesson.booked" and notice.get("user_id") == "guardian_g":
+            failed.append("write")
+            raise RuntimeError("Synthetic family notice store outage")
+        return await write(database, query, update, **kwargs)
+
+    with monkeypatch.context() as down:
+        if failure == "safeguarding_read":
+            down.setattr(safeguarding, "notice_cases", unavailable_reports)
+        else:
+            down.setattr(in_app_notices, "update_one", unavailable_guardian_notice)
+        gt.ok(staff_cancel(client, original))
+    assert failed
+    assert gt.booked(db) == ["r_c"]
+    assert db.lessons.find_one({"id": original["id"]})["group_waitlist_promotion_pending"] is True
+    assert wt.mine(client, "guardian_g") == [first] and wt.mine(client) == [second]
+    assert db.notifications.count_documents({"user_id": {"$in": ["minor_g", "guardian_g"]},
+                                              "event_type": "lesson.booked"}) == 0
+    for _ in range(2):
+        assert client.portal.call(lesson_group_vacancies.sweep, server.db, server.operations_router) == 0
+    replacement = active(db, "r_m")
+    assert replacement["group_waitlist_entry_id"] == first["id"]
+    assert recipients(db, replacement).count("guardian_g") == 1
+    assert wt.mine(client) == [second]
+
+
+def test_minor_messaging_hold_cannot_count_as_family_notification(client, db, full, monkeypatch):
+    # The rider/profile still say adult. The stricter login record makes the bell hold delivery.
+    db.riders.update_one({"id": "r_a"}, {"$set": {"account_user_id": "stranger_g"}})
+    first = gt.ok(wt.enroll(client, full, user="stranger_g"))
+    second = ward_waits(client, db, full)
+    db.users.update_one({"id": "rider_a"}, {"$set": {"minor_status": "under_13", "student_profile_id": "s_a"}})
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    gt.ok(staff_cancel(client, active(db, "r_b")))
+    assert db.lessons.count_documents({"group_waitlist_entry_id": first["id"]}) == 0
+    assert wt.mine(client, "stranger_g") == [first]
+    replacement = active(db, "r_m")
+    assert replacement["group_waitlist_entry_id"] == second["id"]
+    assert recipients(db, replacement).count("guardian_g") == 1
+    assert db.notifications.count_documents({"user_id": "rider_a", "event_type": "lesson.booked"}) == 0
+
+
+def test_suspended_personal_login_can_receive_a_later_vacancy_once_reactivated(client, db, full):
+    db.riders.update_one({"id": "r_a"}, {"$set": {"account_user_id": "stranger_g"}})
+    first = gt.ok(wt.enroll(client, full, user="stranger_g"))
+    second = ward_waits(client, db, full)
+    db.users.update_one({"id": "rider_a"}, {"$set": {"account_status": "suspended"}})
+    gt.ok(staff_cancel(client, active(db, "r_b")))
+    assert active(db, "r_m")["group_waitlist_entry_id"] == second["id"]
+    assert wt.mine(client, "stranger_g") == [first]
+    assert active(db, "r_a") is None
+
+    db.users.update_one({"id": "rider_a"}, {"$set": {"account_status": "active"}})
+    gt.ok(staff_cancel(client, active(db, "r_c")))
+    replacement = active(db, "r_a")
+    assert replacement["group_waitlist_entry_id"] == first["id"]
+    assert recipients(db, replacement) == ["rider_a", "trainer_g"]
+    assert wt.mine(client, "stranger_g") == []
+
+
+@pytest.mark.parametrize("restriction,status", [("unverified_email", 403), ("guardian_managed_login", 401)])
+def test_recipient_must_be_able_to_open_their_own_inbox(client, db, full, monkeypatch, restriction, status):
+    db.riders.update_one({"id": "r_a"}, {"$set": {"account_user_id": "stranger_g"}})
+    first = gt.ok(wt.enroll(client, full, user="stranger_g"))
+    second = ward_waits(client, db, full)
+    if restriction == "unverified_email":
+        monkeypatch.setenv("ENFORCE_EMAIL_VERIFICATION", "true")
+        db.users.update_one({"id": "rider_a"}, {"$set": {"email_verified": False}})
+    else:
+        monkeypatch.setenv("IDENTITY_FEATURES", "under_13_guardian_profiles")
+        monkeypatch.delenv("COMMS_FEATURES", raising=False)
+        db.student_profiles.insert_one({"id": "s_child", "barn_id": gt.BARN,
+                                        "linked_user_id": "rider_a", "minor_status": "under_13"})
+        db.guardian_links.insert_one({"id": "gl_child", "barn_id": gt.BARN, "student_profile_id": "s_child",
+                                      "guardian_user_id": "guardian_g", "status": "active"})
+    assert client.get("/api/notifications", headers=gt.h("rider_a")).status_code == status
+    gt.ok(staff_cancel(client, active(db, "r_b")))
+    assert wt.mine(client, "stranger_g") == [first]
+    assert db.lessons.count_documents({"group_waitlist_entry_id": first["id"]}) == 0
+    replacement = active(db, "r_m")
+    assert replacement["group_waitlist_entry_id"] == second["id"]
+    assert recipients(db, replacement).count("guardian_g") == 1
+    assert db.notifications.count_documents({"user_id": "rider_a", "event_type": "lesson.booked"}) == 0
