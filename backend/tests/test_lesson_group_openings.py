@@ -151,8 +151,7 @@ def test_the_switch_keeps_every_group_field_off(client, db, monkeypatch):
     made = ok(make_group(client))
     monkeypatch.setenv("TRAINING_FEATURES", "lessons")
     assert make_group(client, rid="grp-open-off").status_code == 422                  # nothing writes group fields
-    listed = ok(client.get("/api/lesson-openings", headers=h("trainer_g")))["openings"][0]
-    assert "capacity" not in listed and "eligible" not in listed and listed["audience"] == {"kind": "group"}
+    assert ok(client.get("/api/lesson-openings", headers=h("trainer_g"))) == {"openings": []}
     assert patch(client, made, capacity=3).status_code == 422
     assert client.get("/api/my-lessons/group-lessons", headers=h()).status_code == 404
     assert join(client, made).status_code == 404
