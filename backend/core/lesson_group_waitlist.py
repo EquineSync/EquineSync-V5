@@ -1,4 +1,4 @@
-"""One-date family waitlist intents; no promotion, cancellation or notification.
+"""One-date family waitlist intents and transactional booking settlement.
 
 Intents meet the existing opening and trainer schedule fences. A bounded write
 on the actual occupied lessons establishes full against concurrent cancels and
@@ -40,6 +40,8 @@ async def _indexes(db):
     await db[ENTRIES].create_index([("barn_id", 1), ("rider_id", 1), ("opening_id", 1), ("date", 1)],
                                    unique=True, partialFilterExpression={"status": WAITING},
                                    name="lesson_group_waitlist_one_waiting")
+    await db[ENTRIES].create_index([("barn_id", 1), ("opening_id", 1), ("date", 1), ("status", 1), ("sequence", 1)],
+                                   name="lesson_group_waitlist_fifo")
     await db[RECEIPTS].create_index([("barn_id", 1), ("request_id", 1)], unique=True,
                                     name="lesson_group_waitlist_request_once")
     try:
@@ -270,15 +272,19 @@ async def withdraw(db, user, entry_id, body: Dict[str, Any], *, request=None):
         raise _unavailable() from None
 
 
-async def settle_booked(db, user, doc, *, session, request=None):
+async def settle_booked(db, user, doc, *, session, request=None, expected_entry_id=None):
     """Settle the effective rider's waiting entry in the booking or substitution transaction."""
     groups._on()
     moment = lo._now().isoformat()
-    row = await db[ENTRIES].find_one_and_update({"barn_id": resolve_barn_id(user),
-        "opening_id": doc["group_opening_id"], "date": doc["group_date"],
-        "rider_id": doc.get("substitute_rider_id") or doc["rider_id"], "status": WAITING},
+    entry_filter = {"barn_id": resolve_barn_id(user), "opening_id": doc["group_opening_id"],
+        "date": doc["group_date"], "rider_id": doc.get("substitute_rider_id") or doc["rider_id"], "status": WAITING}
+    if expected_entry_id is not None:
+        entry_filter["id"] = expected_entry_id
+    row = await db[ENTRIES].find_one_and_update(entry_filter,
         {"$set": {"status": BOOKED, "lesson_id": doc["id"], "booked_at": moment, "updated_at": moment}},
         return_document=ReturnDocument.AFTER, session=session)
+    if row is None and expected_entry_id is not None:
+        raise _unavailable()
     if row is not None:
         await _audit(db, user, row, "lesson_group.waitlist_booked", request, session)
 

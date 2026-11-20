@@ -171,15 +171,18 @@ async def _backfill_barn_id(db) -> int:
     return total
 
 
-def register_lifecycle(app, *, send_nudges):
+def register_lifecycle(app, *, send_nudges, operations_router=None):
     """Attach startup/shutdown handlers (with background loops) to ``app``.
 
     ``send_nudges`` is the reports router's nudge sender, injected from the
     app-assembly layer so this module avoids importing ``server.py``.
     """
 
+    group_retry = None
+
     @app.on_event("startup")
     async def on_startup():
+        nonlocal group_retry
         # Phase 10B: mark process start for the readiness probe (no DB, no secrets).
         runtime_state.mark_started()
         # Optional local reset if empty, disabled by default and never allowed in
@@ -761,6 +764,25 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_LESSON_NOTICE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_lesson_notice_retry_loop())
 
+        async def _group_waitlist_booking_loop():
+            from core import lesson_group_vacancies
+            indexed = False
+            while True:
+                try:
+                    if operations_router is not None and lesson_group_vacancies.available():
+                        if not indexed:
+                            await lesson_group_vacancies.prepare_sweep(db)
+                            indexed = True
+                        if await lesson_group_vacancies.sweep(db, operations_router):
+                            runtime_state.mark_job_failure("group_waitlist_booking")
+                except Exception:
+                    logger.exception("Group waitlist booking sweep failed")
+                    runtime_state.mark_job_failure("group_waitlist_booking")
+                await asyncio.sleep(60)
+
+        if os.environ.get("DISABLE_GROUP_WAITLIST_RETRY", "").lower() not in ("1", "true", "yes"):
+            group_retry = asyncio.create_task(_group_waitlist_booking_loop())
+
         # Founder 11c, PR C2: training hand-over notices still owed are retried, a bounded batch, with their fixed ids.
         async def _handover_notice_retry_loop():
             await asyncio.sleep(8 * 60)
@@ -1328,6 +1350,9 @@ def register_lifecycle(app, *, send_nudges):
 
     @app.on_event("shutdown")
     async def shutdown_db_client():
+        if group_retry is not None:
+            group_retry.cancel()
+            await asyncio.gather(group_retry, return_exceptions=True)
         # P2 (12 Nov 2026): a provider's client-request delivery runs after the answer; let the ones already
         # started finish (bounded) before the database closes, so a restart rarely drops an inbox row or invite.
         try:

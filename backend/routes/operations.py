@@ -618,6 +618,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         event_type: str,
         user: Dict[str, Any],
         metadata: Dict[str, Any],
+        *, session=None,
     ) -> None:
         await db.lesson_training_events.insert_one({
             "id": new_id(),
@@ -628,7 +629,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "metadata": metadata,
             "created_at": _iso(_now_utc()),
             "created_by_user_id": user["id"],
-        })
+        }, **({"session": session} if session is not None else {}))
 
     async def _require_same_barn_horse(user: Dict[str, Any], horse_id: Optional[str]) -> Optional[Dict[str, Any]]:
         if not horse_id:
@@ -1181,12 +1182,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core import lesson_op_identity as op_identity
         op = op_identity.request_of("cancel", lesson_id, body)
         cancelled = bool(existing.get("cancelled") or existing.get("status") == "cancelled")
-        from core import lesson_notices
+        from core import lesson_group_vacancies, lesson_notices
         if op_identity.replayed(existing, "cancel", op, user, outcome_holds=cancelled):
             await lesson_notices.deliver_safely(db, lesson_id, existing.get("barn_id"))  # a retry sends what is still owed
+            await lesson_group_vacancies.reconcile_safely(db, existing, router)
             return clean(existing)
         if cancelled:
             raise HTTPException(409, "Lesson is already cancelled")
+        if (lesson_group_vacancies.available() and lesson_group_vacancies.is_group(existing)
+                and (existing.get("completed") or existing.get("status") == "completed")):
+            raise HTTPException(409, "This group lesson is already recorded as completed.")
         now = _iso(_now_utc())
         cancelled_at = body.cancelled_at or now
         updates = {
@@ -1198,20 +1203,29 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "cancel_request": op_identity.stamp(op, user) or None,
             "updated_at": now,
         }
-        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in op_identity.CANCEL_FENCE}}, proven_update(lesson_notices.with_owed({"$set": updates}, "cancelled", lesson_id, user["id"])))
-        if changed.matched_count != 1:
-            raise HTTPException(409, "This session changed. Review the current record before another action.")
-        await _record_lesson_training_event(
-            "lessons",
-            lesson_id,
-            "lesson.cancelled",
-            user,
-            {"reason": body.reason[:500], "cancelled_at": cancelled_at},
-        )
+        match = {**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in op_identity.CANCEL_FENCE}}
+
+        async def apply(session=None):
+            fields = dict(updates)
+            if session is not None and await lesson_group_vacancies.fence_existing(db, existing, session):
+                fields.update(lesson_group_vacancies.mark(existing))
+            txn = {"session": session} if session is not None else {}
+            changed = await db.lessons.update_one(match, proven_update(
+                lesson_notices.with_owed({"$set": fields}, "cancelled", lesson_id, user["id"])), **txn)
+            if changed.matched_count != 1:
+                raise HTTPException(409, "This session changed. Review the current record before another action.")
+            await _record_lesson_training_event("lessons", lesson_id, "lesson.cancelled", user,
+                                               {"reason": body.reason[:500], "cancelled_at": cancelled_at}, **txn)
+
+        if lesson_group_vacancies.mark(existing):
+            await lesson_group_vacancies.transaction(db, apply)
+        else:
+            await apply()
         await lesson_notices.deliver_safely(db, lesson_id, existing.get("barn_id"))
+        await lesson_group_vacancies.reconcile_safely(db, existing, router)
         return clean(await db.lessons.find_one(scope, {"_id": 0}))
 
-    async def _raise_stop_fenced(user, scope, subject, subject_id, stop, reason, now):
+    async def _raise_stop_fenced(user, scope, lesson, subject, subject_id, stop, reason, now):
         """FF-15-R010 slice 1: a stop joins the subject revision fence lesson completion uses, in one transaction.
 
         Completion bumps lesson_completion_authority_revision on the rider and horse rows in its snapshot
@@ -1223,7 +1237,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from pymongo.errors import CollectionInvalid, OperationFailure, PyMongoError
         from pymongo.read_concern import ReadConcern
         from pymongo.write_concern import WriteConcern
-        from core import lesson_notices
+        from core import lesson_group_vacancies, lesson_notices
         collection = "horses" if subject == "horse" else "riders"
         try:
             for name in ("safety_stops", "lessons", "lesson_training_events", collection):  # none can be created in the txn
@@ -1251,11 +1265,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 if already:
                     raise HTTPException(409, f"A safety stop is already active for this {subject}")
                 await db.safety_stops.insert_one(dict(stop), session=session)
+                active_lesson = {**scope, "completed": {"$ne": True}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}
+                vacancy = {}
+                if lesson_group_vacancies.mark(lesson):
+                    current = await db.lessons.find_one(active_lesson, session=session)
+                    if current and lesson_group_vacancies.is_group(current) and await lesson_group_vacancies.fence_existing(db, current, session):
+                        vacancy = lesson_group_vacancies.mark(current)
                 await db.lessons.update_one(
-                    {**scope, "completed": {"$ne": True}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}},
+                    active_lesson,
                     lesson_notices.with_owed({"$set": {"status": "cancelled", "cancelled": True, "cancelled_at": now,
                               "cancelled_by_user_id": user["id"], "cancel_reason": f"Safety stop: {reason[:480]}",
-                              "safety_stop": True, "safety_stop_id": stop["id"], "updated_at": now}},
+                              "safety_stop": True, "safety_stop_id": stop["id"], "updated_at": now,
+                              **vacancy}},
                                              "stopped", stop["id"], user["id"]),
                     session=session)
                 # The training event commits with the stop, so a stop never lacks it (as completion records its own).
@@ -1311,10 +1332,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "raised_at": now,
         }
         stamp_barn(user, stop)
-        from core import lesson_notices
+        from core import lesson_group_vacancies, lesson_notices
         if lesson_notices.on():  # C52: barn management is told of every stop raised
             stop[lesson_notices.STOP_OWED] = True
-        await _raise_stop_fenced(user, scope, subject, subject_id, stop, reason, now)  # records its training event too
+        await _raise_stop_fenced(user, scope, lesson, subject, subject_id, stop, reason, now)  # records its training event too
         await audit.record(
             action="safety_stop.raised", user=user, request=request,
             resource_type="safety_stop", resource_id=stop["id"], outcome="success", status_code=200,
@@ -1325,6 +1346,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await lesson_notices.deliver_stop(db, stop["id"], stop.get("barn_id"))
         except Exception:
             logger.exception("safety stop %s: management notices not delivered; they stay owed", stop["id"])
+        await lesson_group_vacancies.reconcile_safely(db, lesson, router)
         return clean({k: v for k, v in stop.items() if k != lesson_notices.STOP_OWED})
 
     @router.get(
